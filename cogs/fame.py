@@ -47,4 +47,3 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
 
 async def setup(bot: commands.Bot):
     await bot.add_cog(FameCog(bot))
-

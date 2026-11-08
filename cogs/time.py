@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -11,8 +12,7 @@ class TimeCog(commands.Cog):
     @app_commands.command(name="time", description="Displays the current UTC and local time.")
     async def time_command(self, interaction: discord.Interaction):
         """Slash command to get the current UTC and local time."""
-        now_local = datetime.now().astimezone()
-        now_utc = datetime.now(timezone.utc)
+        now_utc = datetime.now(UTC)
         epoch = int(now_utc.timestamp())
 
         embed = discord.Embed(
@@ -36,4 +36,3 @@ class TimeCog(commands.Cog):
 
 async def setup(bot: commands.Bot):
     await bot.add_cog(TimeCog(bot))
-

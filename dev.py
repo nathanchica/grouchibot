@@ -1,8 +1,10 @@
-import sys
 import logging
-from watchfiles import run_process, PythonFilter
+import sys
+
+from watchfiles import PythonFilter, run_process
 
 logger = logging.getLogger("grouchibot.dev")
+
 
 def main():
     print("Starting Grouchibot with hot reloading enabled...")
@@ -13,6 +15,6 @@ def main():
         watch_filter=PythonFilter(extra_extensions=(".env",)),
     )
 
+
 if __name__ == "__main__":
     main()
-
