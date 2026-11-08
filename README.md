@@ -1,2 +1,66 @@
 # grouchibot
-A python discord bot with various features
+
+A simple Python Discord bot with various features
+
+## Features
+
+- **Slash Commands**:
+  - `/time`: Returns the current time in UTC time, and local timestamp.
+  - `/fame board`: Leaderboard report with custom embed and banner.
+
+### Technical Features
+
+- **Modular Cog Architecture**: Commands are organized in `cogs/` for easy extension.
+- **On-Demand Slash Command Sync**: Fast bot startup with rate-limit protection using `sync.py`.
+- **Hot Reloading**: Fast local development via `dev.py`.
+
+## Setup & Running
+
+### 1. Installation
+
+```bash
+# Create and activate virtual environment
+python3 -m venv .venv
+source .venv/bin/activate
+
+# Install dependencies
+pip install -r requirements.txt
+```
+
+### 2. Configure `.env`
+
+Copy `.env.example` to `.env` and fill in your values:
+
+```bash
+cp .env.example .env
+```
+
+```env
+DISCORD_TOKEN=your_bot_token_here
+DISCORD_GUILD_ID=your_testing_server_id
+```
+
+### 3. Sync Slash Commands
+
+Run the sync script whenever you add, delete, or rename slash commands:
+
+```bash
+# Sync to your dev server (uses DISCORD_GUILD_ID in .env)
+python sync.py
+
+# Or sync globally to all servers
+python sync.py --global
+
+# Or clear commands
+python sync.py --clear
+```
+
+### 4. Run the Bot
+
+```bash
+# Normal run:
+python bot.py
+
+# Or run with hot-reloading (auto-restarts on code edits):
+python dev.py
+```
