@@ -1,8 +1,9 @@
 import argparse
 import asyncio
+import logging
 import os
 import sys
-import logging
+
 import discord
 from dotenv import load_dotenv
 
@@ -45,10 +46,7 @@ async def main():
     args = parser.parse_args()
 
     if not TOKEN or TOKEN == "your_bot_token_here":
-        logger.error(
-            "DISCORD_TOKEN is missing or not set in .env! "
-            "Please add your bot token before syncing."
-        )
+        logger.error("DISCORD_TOKEN is missing or not set in .env! Please add your bot token before syncing.")
         sys.exit(1)
 
     bot = GrouchiBot()
@@ -91,11 +89,11 @@ async def main():
         else:
             logger.warning(
                 "No DISCORD_GUILD_ID set in .env and --global was not specified.\n"
-                "To sync instantly to your test server: set DISCORD_GUILD_ID in .env or run with --guild <ID>.\n"
+                "To sync instantly to your test server: set DISCORD_GUILD_ID in .env or run with "
+                "--guild <ID>.\n"
                 "To sync globally to all servers: run with --global."
             )
 
 
 if __name__ == "__main__":
     asyncio.run(main())
-

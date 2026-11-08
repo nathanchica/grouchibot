@@ -25,6 +25,10 @@ source .venv/bin/activate
 
 # Install dependencies
 pip install -r requirements.txt
+
+# Install development tools and Git hooks
+pip install -r requirements-dev.txt
+pre-commit install
 ```
 
 ### 2. Configure `.env`
@@ -63,4 +67,21 @@ python bot.py
 
 # Or run with hot-reloading (auto-restarts on code edits):
 python dev.py
+```
+
+## Development & Code Quality
+
+This project uses **[Ruff](https://docs.astral.sh/ruff/)** for linting/formatting and **[pre-commit](https://pre-commit.com/)** to trigger checks automatically before git commits.
+
+Whenever you want to run checks manually:
+
+```bash
+# Run all pre-commit hooks on all files
+pre-commit run --all-files
+
+# Run Ruff linter (with auto-fixes)
+ruff check . --fix
+
+# Run Ruff formatter
+ruff format .
 ```
