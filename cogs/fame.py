@@ -2,10 +2,112 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from db import get_user_fame_profile, raise_user_fame
+
 
 class FameCog(commands.GroupCog, group_name="fame", group_description="Fame related commands"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+
+    @app_commands.command(name="raise", description="Raise a user's fame level by 1")
+    @app_commands.describe(user="The server member to give fame to")
+    async def raise_fame(self, interaction: discord.Interaction, user: discord.Member):
+        """Increments the target user's fame level by 1 (once per user per UTC day)."""
+        if not interaction.guild:
+            await interaction.response.send_message(
+                "❌ This command can only be used within a server.",
+                ephemeral=True,
+            )
+            return
+
+        if user.id == interaction.user.id:
+            await interaction.response.send_message(
+                "❌ You cannot raise your own fame!",
+                ephemeral=True,
+            )
+            return
+
+        if user.bot:
+            await interaction.response.send_message(
+                "❌ You cannot give fame to a bot!",
+                ephemeral=True,
+            )
+            return
+
+        db = getattr(self.bot, "db", None)
+        if db is None:
+            await interaction.response.send_message(
+                "⚠️ Database is not connected. Please ensure MongoDB is configured.",
+                ephemeral=True,
+            )
+            return
+
+        result = await raise_user_fame(
+            db=db,
+            server_id=str(interaction.guild.id),
+            giver_id=str(interaction.user.id),
+            receiver_id=str(user.id),
+        )
+
+        if not result.success:
+            await interaction.response.send_message(
+                f"❌ {result.message}",
+                ephemeral=True,
+            )
+            return
+
+        formatted_fame = str(result.new_total)
+        embed = discord.Embed(
+            title="Fame raised!",
+            description=(
+                f"{interaction.user.mention} has raised {user.mention}'s level of fame!\n\n"
+                f"**{user.display_name}**'s fame is now `{formatted_fame}`."
+            ),
+            color=0x00FFFF,
+        )
+        embed.set_thumbnail(url=user.display_avatar.url)
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(name="check", description="Check a user's fame level")
+    @app_commands.describe(user="The server member to check (defaults to yourself)")
+    async def check_fame(
+        self,
+        interaction: discord.Interaction,
+        user: discord.Member | None = None,
+    ):
+        """Displays the fame level of a server member without altering database records."""
+        if not interaction.guild:
+            await interaction.response.send_message(
+                "❌ This command can only be used within a server.",
+                ephemeral=True,
+            )
+            return
+
+        target = user or interaction.user
+        db = getattr(self.bot, "db", None)
+        if db is None:
+            await interaction.response.send_message(
+                "⚠️ Database is not connected. Please ensure MongoDB is configured.",
+                ephemeral=True,
+            )
+            return
+
+        profile = await get_user_fame_profile(
+            db=db,
+            server_id=str(interaction.guild.id),
+            user_id=str(target.id),
+        )
+
+        formatted_fame = str(profile.total_fame)
+        embed = discord.Embed(
+            title=target.display_name,
+            url=f"https://discord.com/users/{target.id}",
+            color=0x00FFFF,
+        )
+        embed.add_field(name="Fame", value=f"`{formatted_fame}`", inline=True)
+
+        embed.set_thumbnail(url=target.display_avatar.url)
+        await interaction.response.send_message(embed=embed)
 
     @app_commands.command(name="board", description="Fame report")
     async def board(self, interaction: discord.Interaction):

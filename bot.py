@@ -6,6 +6,8 @@ import discord
 from discord.ext import commands
 from dotenv import load_dotenv
 
+from db import close_mongo_client, get_database, init_db, ping_database
+
 # Load environment variables from .env file
 load_dotenv()
 
@@ -21,11 +23,30 @@ logger = logging.getLogger("grouchibot")
 
 
 class GrouchiBot(commands.Bot):
-    def __init__(self):
+    def __init__(self, connect_db: bool = True):
         intents = discord.Intents.default()
         super().__init__(command_prefix="!", intents=intents)
+        self.db = None
+        self.connect_db = connect_db
 
     async def setup_hook(self):
+        # Initialize MongoDB connection if connect_db is True and MONGODB_URI is provided
+        if self.connect_db:
+            mongo_uri = os.getenv("MONGODB_URI")
+            if mongo_uri and mongo_uri != "your_mongodb_uri_here":
+                try:
+                    self.db = get_database()
+                    await ping_database(self.db)
+                    await init_db(self.db)
+                    logger.info("MongoDB Atlas connected and initialized: %s", self.db.name)
+                except Exception as e:
+                    logger.error("Failed to connect/initialize MongoDB: %s", e, exc_info=True)
+                    raise
+            else:
+                logger.warning(
+                    "MONGODB_URI is not set in .env. MongoDB features will remain uninitialized until configured."
+                )
+
         # Dynamically load all cogs from the cogs/ directory
         cogs_dir = os.path.join(os.path.dirname(__file__), "cogs")
         if os.path.exists(cogs_dir):
@@ -38,6 +59,11 @@ class GrouchiBot(commands.Bot):
                     except Exception as e:
                         logger.error("Failed to load cog %s: %s", extension, e, exc_info=True)
                         raise
+
+    async def close(self):
+        if self.connect_db:
+            await close_mongo_client()
+        await super().close()
 
     async def on_ready(self):
         logger.info("Logged in as %s (ID: %s)", self.user, self.user.id)

@@ -7,6 +7,8 @@ A simple Python Discord bot with various features
 - **Slash Commands**:
   - `/time`: Returns the current time in UTC time, and local timestamp.
   - `/fame board`: Leaderboard report with custom embed and banner.
+  - `/fame raise @user`: Increments target user's fame level by 1 (once per user per day).
+  - `/fame check [@user]`: Checks a user's fame level (defaults to yourself).
 
 ### Technical Features
 
@@ -42,9 +44,21 @@ cp .env.example .env
 ```env
 DISCORD_TOKEN=your_bot_token_here
 DISCORD_GUILD_ID=your_testing_server_id
+
+# MongoDB Atlas
+MONGODB_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/?retryWrites=true&w=majority
+MONGODB_DATABASE=grouchibot
 ```
 
-### 3. Sync Slash Commands
+### 3. Initialize MongoDB Atlas (Optional / Initial Setup)
+
+To test your connection to MongoDB Atlas and ensure all collections and indexes are created:
+
+```bash
+python setup_db.py
+```
+
+### 4. Sync Slash Commands
 
 Run the sync script whenever you add, delete, or rename slash commands:
 
@@ -59,7 +73,7 @@ python sync.py --global
 python sync.py --clear
 ```
 
-### 4. Run the Bot
+### 5. Run the Bot
 
 ```bash
 # Normal run:
@@ -76,6 +90,9 @@ This project uses **[Ruff](https://docs.astral.sh/ruff/)** for linting/formattin
 Whenever you want to run checks manually:
 
 ```bash
+# Run tests with pytest
+pytest
+
 # Run all pre-commit hooks on all files
 pre-commit run --all-files
 

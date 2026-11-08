@@ -49,7 +49,7 @@ async def main():
         logger.error("DISCORD_TOKEN is missing or not set in .env! Please add your bot token before syncing.")
         sys.exit(1)
 
-    bot = GrouchiBot()
+    bot = GrouchiBot(connect_db=False)
 
     async with bot:
         logger.info("Logging into Discord to sync application commands...")
