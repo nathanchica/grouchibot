@@ -90,6 +90,8 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         if db is None:
             return
 
+        await interaction.response.defer()
+
         result = await modify_user_fame(
             db=db,
             server_id=str(interaction.guild.id),
@@ -99,7 +101,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         )
 
         if not result.success:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"❌ {result.message}",
                 ephemeral=True,
             )
@@ -111,7 +113,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             action_past=action_past,
             new_total=result.new_total,
         )
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="raise", description="Raise a user's fame level by 1")
     @app_commands.describe(user="The server member to give fame to")
@@ -134,6 +136,8 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         if db is None:
             return
 
+        await interaction.response.defer()
+
         result = await set_user_fame_as_admin(
             db=db,
             server_id=str(interaction.guild.id),
@@ -143,7 +147,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         )
 
         if not result.success:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"❌ {result.message}",
                 ephemeral=True,
             )
@@ -155,7 +159,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             action_past="set",
             new_total=result.new_total,
         )
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="check", description="Check a user's fame level")
     @app_commands.describe(user="The server member to check (defaults to yourself)")

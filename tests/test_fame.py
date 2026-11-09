@@ -489,6 +489,9 @@ async def test_fame_cog_commands():
     interaction.guild = MagicMock(id=111)
     interaction.user = MagicMock(id=222, mention="<@222>")
     interaction.response.send_message = AsyncMock()
+    interaction.response.defer = AsyncMock()
+    interaction.followup = MagicMock()
+    interaction.followup.send = AsyncMock()
 
     target = MagicMock()
     target.id = 333
@@ -508,13 +511,15 @@ async def test_fame_cog_commands():
             receiver_id="333",
             amount=1,
         )
-        interaction.response.send_message.assert_called_once()
-        embed = interaction.response.send_message.call_args[1]["embed"]
+        interaction.response.defer.assert_called_once()
+        interaction.followup.send.assert_called_once()
+        embed = interaction.followup.send.call_args[1]["embed"]
         assert embed.title == "Fame raised!"
         assert "raised" in embed.description
 
     # Test /fame drop
-    interaction.response.send_message.reset_mock()
+    interaction.response.defer.reset_mock()
+    interaction.followup.send.reset_mock()
     with patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
         mock_modify.return_value = MagicMock(success=True, new_total=9)
         await cog.drop_fame.callback(cog, interaction, target)
@@ -525,13 +530,15 @@ async def test_fame_cog_commands():
             receiver_id="333",
             amount=-1,
         )
-        interaction.response.send_message.assert_called_once()
-        embed = interaction.response.send_message.call_args[1]["embed"]
+        interaction.response.defer.assert_called_once()
+        interaction.followup.send.assert_called_once()
+        embed = interaction.followup.send.call_args[1]["embed"]
         assert embed.title == "Fame dropped!"
         assert "dropped" in embed.description
 
     # Test /fame set
-    interaction.response.send_message.reset_mock()
+    interaction.response.defer.reset_mock()
+    interaction.followup.send.reset_mock()
     with patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set:
         mock_set.return_value = MagicMock(success=True, new_total=42)
         await cog.set_fame.callback(cog, interaction, target, value=42)
@@ -542,33 +549,54 @@ async def test_fame_cog_commands():
             target_id="333",
             new_fame=42,
         )
-        interaction.response.send_message.assert_called_once()
-        embed = interaction.response.send_message.call_args[1]["embed"]
+        interaction.response.defer.assert_called_once()
+        interaction.followup.send.assert_called_once()
+        embed = interaction.followup.send.call_args[1]["embed"]
         assert embed.title == "Fame set!"
         assert "set" in embed.description
 
-    # Test drop on self rejected
+    # Test failure after defer (e.g. already famed today)
+    interaction.response.defer.reset_mock()
+    interaction.followup.send.reset_mock()
+    with patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+        mock_modify.return_value = MagicMock(success=False, message="You can't raise or drop anymore today!")
+        await cog.raise_fame.callback(cog, interaction, target)
+        interaction.response.defer.assert_called_once()
+        interaction.followup.send.assert_called_once_with(
+            "❌ You can't raise or drop anymore today!",
+            ephemeral=True,
+        )
+
+    # Test drop on self rejected (validation fails before defer)
     interaction.response.send_message.reset_mock()
+    interaction.response.defer.reset_mock()
+    interaction.followup.send.reset_mock()
     target.id = 222  # same as interaction.user.id
     await cog.drop_fame.callback(cog, interaction, target)
     interaction.response.send_message.assert_called_once()
     msg = interaction.response.send_message.call_args[0][0]
     assert "You cannot drop your own fame!" in msg
+    interaction.response.defer.assert_not_called()
+    interaction.followup.send.assert_not_called()
 
-    # Test drop on bot rejected
+    # Test drop on bot rejected (validation fails before defer)
     interaction.response.send_message.reset_mock()
+    interaction.response.defer.reset_mock()
     target.id = 444
     target.bot = True
     await cog.drop_fame.callback(cog, interaction, target)
     interaction.response.send_message.assert_called_once()
     msg = interaction.response.send_message.call_args[0][0]
     assert "You cannot drop fame for a bot!" in msg
+    interaction.response.defer.assert_not_called()
 
     # Test set on self is permitted
-    interaction.response.send_message.reset_mock()
+    interaction.response.defer.reset_mock()
+    interaction.followup.send.reset_mock()
     target.id = 222  # same as interaction.user.id
     target.bot = False
     with patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set:
         mock_set.return_value = MagicMock(success=True, new_total=100)
         await cog.set_fame.callback(cog, interaction, target, value=100)
-        mock_set.assert_called_once()
+        interaction.response.defer.assert_called_once()
+        interaction.followup.send.assert_called_once()
