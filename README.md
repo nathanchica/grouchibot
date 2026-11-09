@@ -8,6 +8,8 @@ A simple Python Discord bot with various features
   - `/time`: Returns the current time in UTC time, and local timestamp.
   - `/fame board`: Leaderboard report with custom embed and banner.
   - `/fame raise @user`: Increments target user's fame level by 1 (once per user per day).
+  - `/fame drop @user`: Decrements target user's fame level by 1 (once per user per day).
+  - `/fame set @user <value>`: Overwrites a user's fame level to a specified value.
   - `/fame check [@user]`: Checks a user's fame level (defaults to yourself).
 
 ### Technical Features

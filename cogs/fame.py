@@ -2,37 +2,21 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from db import get_user_fame_profile, raise_user_fame
+from db import get_user_fame_profile, modify_user_fame, set_user_fame
 
 
 class FameCog(commands.GroupCog, group_name="fame", group_description="Fame related commands"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @app_commands.command(name="raise", description="Raise a user's fame level by 1")
-    @app_commands.describe(user="The server member to give fame to")
-    async def raise_fame(self, interaction: discord.Interaction, user: discord.Member):
-        """Increments the target user's fame level by 1 (once per user per UTC day)."""
+    async def _get_guild_db(self, interaction: discord.Interaction):
+        """Validates interaction guild and database connection."""
         if not interaction.guild:
             await interaction.response.send_message(
                 "❌ This command can only be used within a server.",
                 ephemeral=True,
             )
-            return
-
-        if user.id == interaction.user.id:
-            await interaction.response.send_message(
-                "❌ You cannot raise your own fame!",
-                ephemeral=True,
-            )
-            return
-
-        if user.bot:
-            await interaction.response.send_message(
-                "❌ You cannot give fame to a bot!",
-                ephemeral=True,
-            )
-            return
+            return None
 
         db = getattr(self.bot, "db", None)
         if db is None:
@@ -40,13 +24,78 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
                 "⚠️ Database is not connected. Please ensure MongoDB is configured.",
                 ephemeral=True,
             )
+            return None
+
+        return db
+
+    async def _validate_target(
+        self,
+        interaction: discord.Interaction,
+        user: discord.Member,
+        allow_self: bool = False,
+        action: str = "raise",
+    ):
+        """Validates target member, self-action permissions, and database connection."""
+        db = await self._get_guild_db(interaction)
+        if db is None:
+            return None
+
+        if not allow_self and user.id == interaction.user.id:
+            await interaction.response.send_message(
+                f"❌ You cannot {action} your own fame!",
+                ephemeral=True,
+            )
+            return None
+
+        if user.bot:
+            action_phrase = "give fame to" if action == "raise" else f"{action} fame for"
+            await interaction.response.send_message(
+                f"❌ You cannot {action_phrase} a bot!",
+                ephemeral=True,
+            )
+            return None
+
+        return db
+
+    @staticmethod
+    def _create_action_embed(
+        actor: discord.User | discord.Member,
+        target: discord.Member,
+        action_past: str,
+        new_total: int,
+    ) -> discord.Embed:
+        """Constructs a consistent fame action notification embed."""
+        formatted_fame = str(new_total)
+        embed = discord.Embed(
+            title=f"Fame {action_past}!",
+            description=(
+                f"{actor.mention} has {action_past} {target.mention}'s level of fame!\n\n"
+                f"**{target.display_name}**'s fame is now `{formatted_fame}`."
+            ),
+            color=0x00FFFF,
+        )
+        embed.set_thumbnail(url=target.display_avatar.url)
+        return embed
+
+    async def _adjust_fame(
+        self,
+        interaction: discord.Interaction,
+        user: discord.Member,
+        delta: int,
+        action: str,
+        action_past: str,
+    ):
+        """Helper to process standard fame adjustments (+1 raise, -1 drop)."""
+        db = await self._validate_target(interaction, user, allow_self=False, action=action)
+        if db is None:
             return
 
-        result = await raise_user_fame(
+        result = await modify_user_fame(
             db=db,
             server_id=str(interaction.guild.id),
             giver_id=str(interaction.user.id),
             receiver_id=str(user.id),
+            amount=delta,
         )
 
         if not result.success:
@@ -56,16 +105,56 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             )
             return
 
-        formatted_fame = str(result.new_total)
-        embed = discord.Embed(
-            title="Fame raised!",
-            description=(
-                f"{interaction.user.mention} has raised {user.mention}'s level of fame!\n\n"
-                f"**{user.display_name}**'s fame is now `{formatted_fame}`."
-            ),
-            color=0x00FFFF,
+        embed = self._create_action_embed(
+            actor=interaction.user,
+            target=user,
+            action_past=action_past,
+            new_total=result.new_total,
         )
-        embed.set_thumbnail(url=user.display_avatar.url)
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(name="raise", description="Raise a user's fame level by 1")
+    @app_commands.describe(user="The server member to give fame to")
+    async def raise_fame(self, interaction: discord.Interaction, user: discord.Member):
+        """Increments the target user's fame level by 1 (once per user per UTC day)."""
+        await self._adjust_fame(interaction, user, delta=1, action="raise", action_past="raised")
+
+    @app_commands.command(name="drop", description="Decrease a user's fame level by 1")
+    @app_commands.describe(user="The server member to drop fame for")
+    async def drop_fame(self, interaction: discord.Interaction, user: discord.Member):
+        """Decrements the target user's fame level by 1 (once per user per UTC day)."""
+        await self._adjust_fame(interaction, user, delta=-1, action="drop", action_past="dropped")
+
+    @app_commands.command(name="set", description="Set a user's fame level to a specified value")
+    @app_commands.describe(user="The server member to set fame for", value="The fame level to set")
+    async def set_fame(self, interaction: discord.Interaction, user: discord.Member, value: int):
+        """Overwrites the target user's fame level to a specified value."""
+        # NOTE: Available to everyone for now; will be restricted to admin role in the future.
+        db = await self._validate_target(interaction, user, allow_self=True, action="set")
+        if db is None:
+            return
+
+        result = await set_user_fame(
+            db=db,
+            server_id=str(interaction.guild.id),
+            setter_id=str(interaction.user.id),
+            target_id=str(user.id),
+            new_fame=value,
+        )
+
+        if not result.success:
+            await interaction.response.send_message(
+                f"❌ {result.message}",
+                ephemeral=True,
+            )
+            return
+
+        embed = self._create_action_embed(
+            actor=interaction.user,
+            target=user,
+            action_past="set",
+            new_total=result.new_total,
+        )
         await interaction.response.send_message(embed=embed)
 
     @app_commands.command(name="check", description="Check a user's fame level")
@@ -76,22 +165,11 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         user: discord.Member | None = None,
     ):
         """Displays the fame level of a server member without altering database records."""
-        if not interaction.guild:
-            await interaction.response.send_message(
-                "❌ This command can only be used within a server.",
-                ephemeral=True,
-            )
+        db = await self._get_guild_db(interaction)
+        if db is None:
             return
 
         target = user or interaction.user
-        db = getattr(self.bot, "db", None)
-        if db is None:
-            await interaction.response.send_message(
-                "⚠️ Database is not connected. Please ensure MongoDB is configured.",
-                ephemeral=True,
-            )
-            return
-
         profile = await get_user_fame_profile(
             db=db,
             server_id=str(interaction.guild.id),

@@ -5,7 +5,16 @@ from db.constants import (
     DEFAULT_DATABASE_NAME,
     TransactionType,
 )
-from db.fame import FameResult, UserFameProfile, get_user_fame, get_user_fame_profile, raise_user_fame
+from db.fame import (
+    FameResult,
+    UserFameProfile,
+    drop_user_fame,
+    get_user_fame,
+    get_user_fame_profile,
+    modify_user_fame,
+    raise_user_fame,
+    set_user_fame,
+)
 from db.models import FameTransaction, UserFameTotal
 from db.schemas import (
     FAME_TRANSACTIONS_INDEXES,
@@ -29,11 +38,14 @@ __all__ = [
     "UserFameProfile",
     "UserFameTotal",
     "close_mongo_client",
+    "drop_user_fame",
     "get_database",
     "get_mongo_client",
     "get_user_fame",
     "get_user_fame_profile",
     "init_db",
+    "modify_user_fame",
     "ping_database",
     "raise_user_fame",
+    "set_user_fame",
 ]
