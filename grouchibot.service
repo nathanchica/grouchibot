@@ -1,0 +1,18 @@
+[Unit]
+Description=Grouchibot Discord Bot
+After=network.target
+
+[Service]
+Type=simple
+User=chicanathan
+WorkingDirectory=/home/chicanathan/grouchibot
+ExecStart=/home/chicanathan/grouchibot/.venv/bin/python /home/chicanathan/grouchibot/bot.py
+Restart=always
+RestartSec=10
+
+# Output logs to syslog / journalctl
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
