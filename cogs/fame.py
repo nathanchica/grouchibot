@@ -1,8 +1,10 @@
+import contextlib
+
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from db import get_user_fame_profile, modify_user_fame, set_user_fame_as_admin
+from db import FameResult, get_user_fame_profile, modify_user_fame, set_user_fame_as_admin
 
 
 class FameCog(commands.GroupCog, group_name="fame", group_description="Fame related commands"):
@@ -77,6 +79,38 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         embed.set_thumbnail(url=target.display_avatar.url)
         return embed
 
+    async def _send_action_result(
+        self,
+        interaction: discord.Interaction,
+        target: discord.Member,
+        result: FameResult,
+        action_past: str,
+    ):
+        """Sends an ephemeral followup on failure or publishes a public channel notification on success."""
+        if not result.success:
+            await interaction.followup.send(
+                f"❌ {result.message}",
+                ephemeral=True,
+            )
+            return
+
+        embed = self._create_action_embed(
+            actor=interaction.user,
+            target=target,
+            action_past=action_past,
+            new_total=result.new_total,
+        )
+
+        # Publish the notification to the channel so the whole server sees the update
+        if interaction.channel and hasattr(interaction.channel, "send"):
+            await interaction.channel.send(embed=embed)
+        else:
+            await interaction.followup.send(embed=embed)
+
+        # Clean up the ephemeral "thinking..." state for the invoking user
+        with contextlib.suppress(discord.HTTPException):
+            await interaction.delete_original_response()
+
     async def _adjust_fame(
         self,
         interaction: discord.Interaction,
@@ -90,7 +124,8 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         if db is None:
             return
 
-        await interaction.response.defer()
+        # Defer ephemerally so failure responses remain private while satisfying the 3s deadline
+        await interaction.response.defer(ephemeral=True)
 
         result = await modify_user_fame(
             db=db,
@@ -100,20 +135,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             amount=delta,
         )
 
-        if not result.success:
-            await interaction.followup.send(
-                f"❌ {result.message}",
-                ephemeral=True,
-            )
-            return
-
-        embed = self._create_action_embed(
-            actor=interaction.user,
-            target=user,
-            action_past=action_past,
-            new_total=result.new_total,
-        )
-        await interaction.followup.send(embed=embed)
+        await self._send_action_result(interaction, user, result, action_past)
 
     @app_commands.command(name="raise", description="Raise a user's fame level by 1")
     @app_commands.describe(user="The server member to give fame to")
@@ -136,7 +158,8 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         if db is None:
             return
 
-        await interaction.response.defer()
+        # Defer ephemerally so failure responses remain private while satisfying the 3s deadline
+        await interaction.response.defer(ephemeral=True)
 
         result = await set_user_fame_as_admin(
             db=db,
@@ -146,20 +169,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             new_fame=value,
         )
 
-        if not result.success:
-            await interaction.followup.send(
-                f"❌ {result.message}",
-                ephemeral=True,
-            )
-            return
-
-        embed = self._create_action_embed(
-            actor=interaction.user,
-            target=user,
-            action_past="set",
-            new_total=result.new_total,
-        )
-        await interaction.followup.send(embed=embed)
+        await self._send_action_result(interaction, user, result, action_past="set")
 
     @app_commands.command(name="check", description="Check a user's fame level")
     @app_commands.describe(user="The server member to check (defaults to yourself)")
