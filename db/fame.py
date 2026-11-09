@@ -99,11 +99,32 @@ async def modify_user_fame(
         timestamp=now,
     )
 
-    # 1. Attempt to insert transaction record.
-    # The unique compound index on (server_id, giver_id, receiver_id, date) with
-    # partialFilterExpression { transaction_type: 'standard' } atomically prevents duplicate daily actions.
+    # Execute transaction record and total adjustment inside a multi-document ACID transaction
     try:
-        await db[COLLECTION_FAME_TRANSACTIONS].insert_one(tx.to_dict())
+        async with await db.client.start_session() as session, session.start_transaction():
+            # 1. Attempt to insert transaction record.
+            # The unique compound index on (server_id, giver_id, receiver_id, date) with
+            # partialFilterExpression { transaction_type: 'standard' } atomically prevents duplicate daily actions.
+            await db[COLLECTION_FAME_TRANSACTIONS].insert_one(tx.to_dict(), session=session)
+
+            # 2. Adjust receiver's total fame atomically.
+            result = await db[COLLECTION_USER_FAME_TOTALS].find_one_and_update(
+                {
+                    "server_id": server_id_str,
+                    "user_id": receiver_id_str,
+                },
+                {
+                    "$inc": {"total_fame": amount},
+                    "$set": {"last_famed_at": now},
+                    "$setOnInsert": {
+                        "server_id": server_id_str,
+                        "user_id": receiver_id_str,
+                    },
+                },
+                upsert=True,
+                return_document=ReturnDocument.AFTER,
+                session=session,
+            )
     except DuplicateKeyError:
         return FameResult(
             success=False,
@@ -111,24 +132,6 @@ async def modify_user_fame(
             message=f"You can't raise or drop a level of fame anymore for <@{receiver_id_str}> today!",
             already_famed_today=True,
         )
-
-    # 2. Adjust receiver's total fame atomically.
-    result = await db[COLLECTION_USER_FAME_TOTALS].find_one_and_update(
-        {
-            "server_id": server_id_str,
-            "user_id": receiver_id_str,
-        },
-        {
-            "$inc": {"total_fame": amount},
-            "$set": {"last_famed_at": now},
-            "$setOnInsert": {
-                "server_id": server_id_str,
-                "user_id": receiver_id_str,
-            },
-        },
-        upsert=True,
-        return_document=ReturnDocument.AFTER,
-    )
 
     new_total = int(result["total_fame"]) if result and "total_fame" in result else amount
     return FameResult(
@@ -170,7 +173,7 @@ async def drop_user_fame(
     )
 
 
-async def set_user_fame(
+async def set_user_fame_as_admin(
     db: AsyncIOMotorDatabase,
     server_id: str,
     setter_id: str,
@@ -188,39 +191,42 @@ async def set_user_fame(
     new_fame_val = int(new_fame)
     now = datetime.now(UTC)
 
-    # 1. Overwrite receiver's total fame atomically and retrieve pre-update document
-    old_doc = await db[COLLECTION_USER_FAME_TOTALS].find_one_and_update(
-        {
-            "server_id": server_id_str,
-            "user_id": target_id_str,
-        },
-        {
-            "$set": {
-                "total_fame": new_fame_val,
-                "last_famed_at": now,
-            },
-            "$setOnInsert": {
+    # Execute total overwrite and override audit transaction inside a multi-document ACID transaction
+    async with await db.client.start_session() as session, session.start_transaction():
+        # 1. Overwrite receiver's total fame atomically and retrieve pre-update document
+        old_doc = await db[COLLECTION_USER_FAME_TOTALS].find_one_and_update(
+            {
                 "server_id": server_id_str,
                 "user_id": target_id_str,
             },
-        },
-        upsert=True,
-        return_document=ReturnDocument.BEFORE,
-    )
+            {
+                "$set": {
+                    "total_fame": new_fame_val,
+                    "last_famed_at": now,
+                },
+                "$setOnInsert": {
+                    "server_id": server_id_str,
+                    "user_id": target_id_str,
+                },
+            },
+            upsert=True,
+            return_document=ReturnDocument.BEFORE,
+            session=session,
+        )
 
-    old_fame = int(old_doc.get("total_fame", 0)) if old_doc else 0
-    delta = new_fame_val - old_fame
+        old_fame = int(old_doc.get("total_fame", 0)) if old_doc else 0
+        delta = new_fame_val - old_fame
 
-    # 2. Record the override transaction with the exact delta
-    tx = FameTransaction(
-        server_id=server_id_str,
-        giver_id=setter_id_str,
-        receiver_id=target_id_str,
-        amount=delta,
-        transaction_type="admin_override",
-        timestamp=now,
-    )
-    await db[COLLECTION_FAME_TRANSACTIONS].insert_one(tx.to_dict())
+        # 2. Record the override transaction with the exact delta
+        tx = FameTransaction(
+            server_id=server_id_str,
+            giver_id=setter_id_str,
+            receiver_id=target_id_str,
+            amount=delta,
+            transaction_type="admin_override",
+            timestamp=now,
+        )
+        await db[COLLECTION_FAME_TRANSACTIONS].insert_one(tx.to_dict(), session=session)
 
     return FameResult(
         success=True,

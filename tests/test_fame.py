@@ -1,5 +1,6 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from pymongo.errors import DuplicateKeyError
 
 from db.constants import COLLECTION_FAME_TRANSACTIONS, COLLECTION_USER_FAME_TOTALS
@@ -9,8 +10,23 @@ from db.fame import (
     get_user_fame_profile,
     modify_user_fame,
     raise_user_fame,
-    set_user_fame,
+    set_user_fame_as_admin,
 )
+
+
+def setup_mock_session(mock_db: MagicMock):
+    """Sets up an async mock transaction session on mock_db.client."""
+    mock_session = MagicMock()
+    mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session.__aexit__ = AsyncMock(return_value=None)
+
+    mock_tx_context = MagicMock()
+    mock_tx_context.__aenter__ = AsyncMock(return_value=mock_tx_context)
+    mock_tx_context.__aexit__ = AsyncMock(return_value=None)
+    mock_session.start_transaction = MagicMock(return_value=mock_tx_context)
+
+    mock_db.client.start_session = AsyncMock(return_value=mock_session)
+    return mock_session
 
 
 async def test_get_user_fame_profile_no_data_returns_zero_read_only():
@@ -88,6 +104,7 @@ async def test_raise_user_fame_self_fame_rejected():
 
 async def test_raise_user_fame_new_user_initialized_and_incremented():
     mock_db = MagicMock()
+    mock_session = setup_mock_session(mock_db)
     mock_tx = MagicMock()
     mock_tx.insert_one = AsyncMock(return_value=MagicMock())
 
@@ -121,8 +138,9 @@ async def test_raise_user_fame_new_user_initialized_and_incremented():
     assert res.new_total == 1
     assert "Successfully raised" in res.message
 
-    # Ensure transaction was recorded
+    # Ensure transaction was recorded with session
     mock_tx.insert_one.assert_called_once()
+    assert mock_tx.insert_one.call_args[1]["session"] == mock_session
     tx_doc = mock_tx.insert_one.call_args[0][0]
     assert tx_doc["server_id"] == "guild_1"
     assert tx_doc["giver_id"] == "giver_1"
@@ -130,8 +148,9 @@ async def test_raise_user_fame_new_user_initialized_and_incremented():
     assert tx_doc["amount"] == 1
     assert tx_doc["transaction_type"] == "standard"
 
-    # Ensure upsert on totals was invoked with $inc: 1
+    # Ensure upsert on totals was invoked with $inc: 1 and session
     mock_totals.find_one_and_update.assert_called_once()
+    assert mock_totals.find_one_and_update.call_args[1]["session"] == mock_session
     filter_arg, update_arg = (
         mock_totals.find_one_and_update.call_args[0][0],
         mock_totals.find_one_and_update.call_args[0][1],
@@ -143,6 +162,7 @@ async def test_raise_user_fame_new_user_initialized_and_incremented():
 
 async def test_raise_user_fame_already_famed_today():
     mock_db = MagicMock()
+    setup_mock_session(mock_db)
     mock_tx = MagicMock()
     # Simulate duplicate key error from unique compound index on fame_transactions
     mock_tx.insert_one = AsyncMock(side_effect=DuplicateKeyError("E11000 duplicate key error"))
@@ -168,6 +188,7 @@ async def test_raise_user_fame_already_famed_today():
 
 async def test_modify_user_fame_direct_call():
     mock_db = MagicMock()
+    setup_mock_session(mock_db)
     mock_tx = MagicMock()
     mock_tx.insert_one = AsyncMock(return_value=MagicMock())
 
@@ -186,6 +207,9 @@ async def test_modify_user_fame_direct_call():
     assert res.success
     assert res.new_total == 5
     assert "Successfully raised" in res.message
+
+
+async def test_drop_user_fame_self_fame_rejected():
     mock_db = MagicMock()
     res = await drop_user_fame(mock_db, server_id="123", giver_id="user_1", receiver_id="user_1")
 
@@ -196,6 +220,7 @@ async def test_modify_user_fame_direct_call():
 
 async def test_drop_user_fame_new_user_initialized_and_decremented():
     mock_db = MagicMock()
+    mock_session = setup_mock_session(mock_db)
     mock_tx = MagicMock()
     mock_tx.insert_one = AsyncMock(return_value=MagicMock())
 
@@ -228,8 +253,9 @@ async def test_drop_user_fame_new_user_initialized_and_decremented():
     assert res.new_total == -1
     assert "Successfully dropped" in res.message
 
-    # Ensure transaction was recorded
+    # Ensure transaction was recorded with session
     mock_tx.insert_one.assert_called_once()
+    assert mock_tx.insert_one.call_args[1]["session"] == mock_session
     tx_doc = mock_tx.insert_one.call_args[0][0]
     assert tx_doc["server_id"] == "guild_1"
     assert tx_doc["giver_id"] == "giver_1"
@@ -237,8 +263,9 @@ async def test_drop_user_fame_new_user_initialized_and_decremented():
     assert tx_doc["amount"] == -1
     assert tx_doc["transaction_type"] == "standard"
 
-    # Ensure upsert on totals was invoked with $inc: -1
+    # Ensure upsert on totals was invoked with $inc: -1 and session
     mock_totals.find_one_and_update.assert_called_once()
+    assert mock_totals.find_one_and_update.call_args[1]["session"] == mock_session
     filter_arg, update_arg = (
         mock_totals.find_one_and_update.call_args[0][0],
         mock_totals.find_one_and_update.call_args[0][1],
@@ -250,6 +277,7 @@ async def test_drop_user_fame_new_user_initialized_and_decremented():
 
 async def test_drop_user_fame_already_famed_today():
     mock_db = MagicMock()
+    setup_mock_session(mock_db)
     mock_tx = MagicMock()
     mock_tx.insert_one = AsyncMock(side_effect=DuplicateKeyError("E11000 duplicate key error"))
 
@@ -271,8 +299,9 @@ async def test_drop_user_fame_already_famed_today():
     mock_totals.find_one_and_update.assert_not_called()
 
 
-async def test_set_user_fame_existing_user_calculates_delta_and_updates():
+async def test_set_user_fame_as_admin_existing_user_calculates_delta_and_updates():
     mock_db = MagicMock()
+    mock_session = setup_mock_session(mock_db)
     mock_tx = MagicMock()
     mock_tx.insert_one = AsyncMock(return_value=MagicMock())
 
@@ -295,7 +324,7 @@ async def test_set_user_fame_existing_user_calculates_delta_and_updates():
 
     mock_db.__getitem__.side_effect = get_collection
 
-    res = await set_user_fame(
+    res = await set_user_fame_as_admin(
         mock_db,
         server_id="guild_1",
         setter_id="admin_1",
@@ -307,8 +336,9 @@ async def test_set_user_fame_existing_user_calculates_delta_and_updates():
     assert res.new_total == 25
     assert "Successfully set" in res.message
 
-    # Ensure admin_override transaction recorded with delta = 25 - 10 = 15
+    # Ensure admin_override transaction recorded with delta = 25 - 10 = 15 and session
     mock_tx.insert_one.assert_called_once()
+    assert mock_tx.insert_one.call_args[1]["session"] == mock_session
     tx_doc = mock_tx.insert_one.call_args[0][0]
     assert tx_doc["server_id"] == "guild_1"
     assert tx_doc["giver_id"] == "admin_1"
@@ -316,8 +346,9 @@ async def test_set_user_fame_existing_user_calculates_delta_and_updates():
     assert tx_doc["amount"] == 15
     assert tx_doc["transaction_type"] == "admin_override"
 
-    # Ensure totals was updated with $set
+    # Ensure totals was updated with $set and session
     mock_totals.find_one_and_update.assert_called_once()
+    assert mock_totals.find_one_and_update.call_args[1]["session"] == mock_session
     filter_arg, update_arg = (
         mock_totals.find_one_and_update.call_args[0][0],
         mock_totals.find_one_and_update.call_args[0][1],
@@ -326,8 +357,9 @@ async def test_set_user_fame_existing_user_calculates_delta_and_updates():
     assert update_arg["$set"]["total_fame"] == 25
 
 
-async def test_set_user_fame_new_user_sets_value():
+async def test_set_user_fame_as_admin_new_user_sets_value():
     mock_db = MagicMock()
+    mock_session = setup_mock_session(mock_db)
     mock_tx = MagicMock()
     mock_tx.insert_one = AsyncMock(return_value=MagicMock())
 
@@ -344,7 +376,7 @@ async def test_set_user_fame_new_user_sets_value():
 
     mock_db.__getitem__.side_effect = get_collection
 
-    res = await set_user_fame(
+    res = await set_user_fame_as_admin(
         mock_db,
         server_id="guild_1",
         setter_id="admin_1",
@@ -356,12 +388,15 @@ async def test_set_user_fame_new_user_sets_value():
     assert res.new_total == 7
     # Delta from 0 to 7 is 7
     mock_tx.insert_one.assert_called_once()
+    assert mock_tx.insert_one.call_args[1]["session"] == mock_session
     assert mock_tx.insert_one.call_args[0][0]["amount"] == 7
     assert mock_tx.insert_one.call_args[0][0]["transaction_type"] == "admin_override"
+    assert mock_totals.find_one_and_update.call_args[1]["session"] == mock_session
 
 
-async def test_set_user_fame_negative_delta():
+async def test_set_user_fame_as_admin_negative_delta():
     mock_db = MagicMock()
+    mock_session = setup_mock_session(mock_db)
     mock_tx = MagicMock()
     mock_tx.insert_one = AsyncMock(return_value=MagicMock())
 
@@ -384,7 +419,7 @@ async def test_set_user_fame_negative_delta():
 
     mock_db.__getitem__.side_effect = get_collection
 
-    res = await set_user_fame(
+    res = await set_user_fame_as_admin(
         mock_db,
         server_id="guild_1",
         setter_id="admin_1",
@@ -396,7 +431,51 @@ async def test_set_user_fame_negative_delta():
     assert res.new_total == -5
     # Delta: -5 - 10 = -15
     mock_tx.insert_one.assert_called_once()
+    assert mock_tx.insert_one.call_args[1]["session"] == mock_session
     assert mock_tx.insert_one.call_args[0][0]["amount"] == -15
+    assert mock_totals.find_one_and_update.call_args[1]["session"] == mock_session
+
+
+async def test_modify_user_fame_aborts_transaction_on_unexpected_error():
+    mock_db = MagicMock()
+    setup_mock_session(mock_db)
+    mock_tx = MagicMock()
+    mock_tx.insert_one = AsyncMock(return_value=MagicMock())
+
+    mock_totals = MagicMock()
+    mock_totals.find_one_and_update = AsyncMock(side_effect=RuntimeError("Connection lost"))
+
+    mock_db.__getitem__.side_effect = lambda name: mock_tx if name == COLLECTION_FAME_TRANSACTIONS else mock_totals
+
+    with pytest.raises(RuntimeError, match="Connection lost"):
+        await modify_user_fame(
+            mock_db,
+            server_id="guild_1",
+            giver_id="giver_1",
+            receiver_id="receiver_1",
+            amount=1,
+        )
+
+
+async def test_set_user_fame_as_admin_aborts_transaction_on_unexpected_error():
+    mock_db = MagicMock()
+    setup_mock_session(mock_db)
+    mock_tx = MagicMock()
+    mock_tx.insert_one = AsyncMock(side_effect=RuntimeError("Insert failed"))
+
+    mock_totals = MagicMock()
+    mock_totals.find_one_and_update = AsyncMock(return_value={"total_fame": 10})
+
+    mock_db.__getitem__.side_effect = lambda name: mock_tx if name == COLLECTION_FAME_TRANSACTIONS else mock_totals
+
+    with pytest.raises(RuntimeError, match="Insert failed"):
+        await set_user_fame_as_admin(
+            mock_db,
+            server_id="guild_1",
+            setter_id="admin_1",
+            target_id="target_1",
+            new_fame=20,
+        )
 
 
 async def test_fame_cog_commands():
@@ -454,7 +533,7 @@ async def test_fame_cog_commands():
 
     # Test /fame set
     interaction.response.send_message.reset_mock()
-    with patch("cogs.fame.set_user_fame", new=AsyncMock()) as mock_set:
+    with patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set:
         mock_set.return_value = MagicMock(success=True, new_total=42)
         await cog.set_fame.callback(cog, interaction, target, value=42)
         mock_set.assert_called_once_with(
@@ -490,7 +569,7 @@ async def test_fame_cog_commands():
     interaction.response.send_message.reset_mock()
     target.id = 222  # same as interaction.user.id
     target.bot = False
-    with patch("cogs.fame.set_user_fame", new=AsyncMock()) as mock_set:
+    with patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set:
         mock_set.return_value = MagicMock(success=True, new_total=100)
         await cog.set_fame.callback(cog, interaction, target, value=100)
         mock_set.assert_called_once()

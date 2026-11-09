@@ -2,7 +2,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from db import get_user_fame_profile, modify_user_fame, set_user_fame
+from db import get_user_fame_profile, modify_user_fame, set_user_fame_as_admin
 
 
 class FameCog(commands.GroupCog, group_name="fame", group_description="Fame related commands"):
@@ -134,7 +134,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         if db is None:
             return
 
-        result = await set_user_fame(
+        result = await set_user_fame_as_admin(
             db=db,
             server_id=str(interaction.guild.id),
             setter_id=str(interaction.user.id),

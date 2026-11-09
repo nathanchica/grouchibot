@@ -13,7 +13,7 @@ from db.fame import (
     get_user_fame_profile,
     modify_user_fame,
     raise_user_fame,
-    set_user_fame,
+    set_user_fame_as_admin,
 )
 from db.models import FameTransaction, UserFameTotal
 from db.schemas import (
@@ -47,5 +47,5 @@ __all__ = [
     "modify_user_fame",
     "ping_database",
     "raise_user_fame",
-    "set_user_fame",
+    "set_user_fame_as_admin",
 ]
