@@ -179,33 +179,17 @@ async def set_user_fame(
 ) -> FameResult:
     """Overwrites a target user's fame level to a specified value (admin override).
 
-    Calculates the delta between the new value and existing total, records an
-    admin_override transaction, and updates the user's total fame.
+    Atomically updates total fame and uses the pre-update state (ReturnDocument.BEFORE)
+    to calculate the exact override delta, preventing race conditions during concurrent calls.
     """
     server_id_str = str(server_id)
     setter_id_str = str(setter_id)
     target_id_str = str(target_id)
     new_fame_val = int(new_fame)
-
-    # 1. Fetch current fame to determine override delta
-    current_fame = await get_user_fame(db, server_id=server_id_str, user_id=target_id_str)
-    delta = new_fame_val - current_fame
-
     now = datetime.now(UTC)
-    tx = FameTransaction(
-        server_id=server_id_str,
-        giver_id=setter_id_str,
-        receiver_id=target_id_str,
-        amount=delta,
-        transaction_type="admin_override",
-        timestamp=now,
-    )
 
-    # 2. Record the override transaction
-    await db[COLLECTION_FAME_TRANSACTIONS].insert_one(tx.to_dict())
-
-    # 3. Overwrite receiver's total fame atomically
-    result = await db[COLLECTION_USER_FAME_TOTALS].find_one_and_update(
+    # 1. Overwrite receiver's total fame atomically and retrieve pre-update document
+    old_doc = await db[COLLECTION_USER_FAME_TOTALS].find_one_and_update(
         {
             "server_id": server_id_str,
             "user_id": target_id_str,
@@ -221,12 +205,25 @@ async def set_user_fame(
             },
         },
         upsert=True,
-        return_document=ReturnDocument.AFTER,
+        return_document=ReturnDocument.BEFORE,
     )
 
-    new_total = int(result["total_fame"]) if result and "total_fame" in result else new_fame_val
+    old_fame = int(old_doc.get("total_fame", 0)) if old_doc else 0
+    delta = new_fame_val - old_fame
+
+    # 2. Record the override transaction with the exact delta
+    tx = FameTransaction(
+        server_id=server_id_str,
+        giver_id=setter_id_str,
+        receiver_id=target_id_str,
+        amount=delta,
+        transaction_type="admin_override",
+        timestamp=now,
+    )
+    await db[COLLECTION_FAME_TRANSACTIONS].insert_one(tx.to_dict())
+
     return FameResult(
         success=True,
-        new_total=new_total,
-        message=f"Successfully set <@{target_id_str}>'s fame to {new_total}!",
+        new_total=new_fame_val,
+        message=f"Successfully set <@{target_id_str}>'s fame to {new_fame_val}!",
     )

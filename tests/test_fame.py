@@ -277,13 +277,12 @@ async def test_set_user_fame_existing_user_calculates_delta_and_updates():
     mock_tx.insert_one = AsyncMock(return_value=MagicMock())
 
     mock_totals = MagicMock()
-    # Existing user has 10 fame
-    mock_totals.find_one = AsyncMock(return_value={"total_fame": 10})
+    # ReturnDocument.BEFORE returns the document prior to the atomic update (10 fame)
     mock_totals.find_one_and_update = AsyncMock(
         return_value={
             "server_id": "guild_1",
             "user_id": "target_1",
-            "total_fame": 25,
+            "total_fame": 10,
         }
     )
 
@@ -333,15 +332,8 @@ async def test_set_user_fame_new_user_sets_value():
     mock_tx.insert_one = AsyncMock(return_value=MagicMock())
 
     mock_totals = MagicMock()
-    # No prior data -> get_user_fame returns 0
-    mock_totals.find_one = AsyncMock(return_value=None)
-    mock_totals.find_one_and_update = AsyncMock(
-        return_value={
-            "server_id": "guild_1",
-            "user_id": "target_new",
-            "total_fame": 7,
-        }
-    )
+    # ReturnDocument.BEFORE returns None on an upsert of a new document
+    mock_totals.find_one_and_update = AsyncMock(return_value=None)
 
     def get_collection(name):
         if name == COLLECTION_FAME_TRANSACTIONS:
@@ -374,12 +366,12 @@ async def test_set_user_fame_negative_delta():
     mock_tx.insert_one = AsyncMock(return_value=MagicMock())
 
     mock_totals = MagicMock()
-    mock_totals.find_one = AsyncMock(return_value={"total_fame": 10})
+    # ReturnDocument.BEFORE returns pre-update total (10 fame)
     mock_totals.find_one_and_update = AsyncMock(
         return_value={
             "server_id": "guild_1",
             "user_id": "target_1",
-            "total_fame": -5,
+            "total_fame": 10,
         }
     )
 
