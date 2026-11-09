@@ -20,11 +20,10 @@ def setup_mock_session(mock_db: MagicMock):
     mock_session.__aenter__ = AsyncMock(return_value=mock_session)
     mock_session.__aexit__ = AsyncMock(return_value=None)
 
-    mock_tx_context = MagicMock()
-    mock_tx_context.__aenter__ = AsyncMock(return_value=mock_tx_context)
-    mock_tx_context.__aexit__ = AsyncMock(return_value=None)
-    mock_session.start_transaction = MagicMock(return_value=mock_tx_context)
+    async def fake_with_transaction(coro):
+        return await coro(mock_session)
 
+    mock_session.with_transaction = AsyncMock(side_effect=fake_with_transaction)
     mock_db.client.start_session = AsyncMock(return_value=mock_session)
     return mock_session
 

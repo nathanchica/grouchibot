@@ -100,31 +100,34 @@ async def modify_user_fame(
     )
 
     # Execute transaction record and total adjustment inside a multi-document ACID transaction
-    try:
-        async with await db.client.start_session() as session, session.start_transaction():
-            # 1. Attempt to insert transaction record.
-            # The unique compound index on (server_id, giver_id, receiver_id, date) with
-            # partialFilterExpression { transaction_type: 'standard' } atomically prevents duplicate daily actions.
-            await db[COLLECTION_FAME_TRANSACTIONS].insert_one(tx.to_dict(), session=session)
+    async def _execute_modification(session):
+        # 1. Attempt to insert transaction record.
+        # The unique compound index on (server_id, giver_id, receiver_id, date) with
+        # partialFilterExpression { transaction_type: 'standard' } atomically prevents duplicate daily actions.
+        await db[COLLECTION_FAME_TRANSACTIONS].insert_one(tx.to_dict(), session=session)
 
-            # 2. Adjust receiver's total fame atomically.
-            result = await db[COLLECTION_USER_FAME_TOTALS].find_one_and_update(
-                {
+        # 2. Adjust receiver's total fame atomically.
+        return await db[COLLECTION_USER_FAME_TOTALS].find_one_and_update(
+            {
+                "server_id": server_id_str,
+                "user_id": receiver_id_str,
+            },
+            {
+                "$inc": {"total_fame": amount},
+                "$set": {"last_famed_at": now},
+                "$setOnInsert": {
                     "server_id": server_id_str,
                     "user_id": receiver_id_str,
                 },
-                {
-                    "$inc": {"total_fame": amount},
-                    "$set": {"last_famed_at": now},
-                    "$setOnInsert": {
-                        "server_id": server_id_str,
-                        "user_id": receiver_id_str,
-                    },
-                },
-                upsert=True,
-                return_document=ReturnDocument.AFTER,
-                session=session,
-            )
+            },
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+            session=session,
+        )
+
+    try:
+        async with await db.client.start_session() as session:
+            result = await session.with_transaction(_execute_modification)
     except DuplicateKeyError:
         return FameResult(
             success=False,
@@ -192,7 +195,7 @@ async def set_user_fame_as_admin(
     now = datetime.now(UTC)
 
     # Execute total overwrite and override audit transaction inside a multi-document ACID transaction
-    async with await db.client.start_session() as session, session.start_transaction():
+    async def _execute_admin_set(session):
         # 1. Overwrite receiver's total fame atomically and retrieve pre-update document
         old_doc = await db[COLLECTION_USER_FAME_TOTALS].find_one_and_update(
             {
@@ -227,6 +230,9 @@ async def set_user_fame_as_admin(
             timestamp=now,
         )
         await db[COLLECTION_FAME_TRANSACTIONS].insert_one(tx.to_dict(), session=session)
+
+    async with await db.client.start_session() as session:
+        await session.with_transaction(_execute_admin_set)
 
     return FameResult(
         success=True,
