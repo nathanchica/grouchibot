@@ -1,5 +1,3 @@
-import contextlib
-
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -86,12 +84,9 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         result: FameResult,
         action_past: str,
     ):
-        """Sends an ephemeral followup on failure or publishes a public channel notification on success."""
+        """Sends an ephemeral followup interaction response with the action result."""
         if not result.success:
-            await interaction.followup.send(
-                f"❌ {result.message}",
-                ephemeral=True,
-            )
+            await interaction.followup.send(f"❌ {result.message}", ephemeral=True)
             return
 
         embed = self._create_action_embed(
@@ -100,16 +95,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             action_past=action_past,
             new_total=result.new_total,
         )
-
-        # Publish the notification to the channel so the whole server sees the update
-        if interaction.channel and hasattr(interaction.channel, "send"):
-            await interaction.channel.send(embed=embed)
-        else:
-            await interaction.followup.send(embed=embed)
-
-        # Clean up the ephemeral "thinking..." state for the invoking user
-        with contextlib.suppress(discord.HTTPException):
-            await interaction.delete_original_response()
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     async def _adjust_fame(
         self,
@@ -124,7 +110,6 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         if db is None:
             return
 
-        # Defer ephemerally so failure responses remain private while satisfying the 3s deadline
         await interaction.response.defer(ephemeral=True)
 
         result = await modify_user_fame(
@@ -158,7 +143,6 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         if db is None:
             return
 
-        # Defer ephemerally so failure responses remain private while satisfying the 3s deadline
         await interaction.response.defer(ephemeral=True)
 
         result = await set_user_fame_as_admin(
