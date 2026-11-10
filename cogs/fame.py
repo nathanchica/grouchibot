@@ -13,7 +13,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         """Validates interaction guild and database connection."""
         if not interaction.guild:
             await interaction.response.send_message(
-                "❌ This command can only be used within a server.",
+                "This command can only be used within a server.",
                 ephemeral=True,
             )
             return None
@@ -42,15 +42,14 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
 
         if not allow_self and user.id == interaction.user.id:
             await interaction.response.send_message(
-                f"❌ You cannot {action} your own fame!",
+                f"You cannot {action} your own fame!",
                 ephemeral=True,
             )
             return None
 
         if user.bot:
-            action_phrase = "give fame to" if action == "raise" else f"{action} fame for"
             await interaction.response.send_message(
-                f"❌ You cannot {action_phrase} a bot!",
+                f"You cannot {action} fame for a bot!",
                 ephemeral=True,
             )
             return None
@@ -67,10 +66,9 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         """Constructs a consistent fame action notification embed."""
         formatted_fame = str(new_total)
         embed = discord.Embed(
-            title=f"Fame {action_past}!",
             description=(
                 f"{actor.mention} has {action_past} {target.mention}'s level of fame!\n\n"
-                f"**{target.display_name}**'s fame is now `{formatted_fame}`."
+                f"**{target.display_name}**'s fame level is now `{formatted_fame}`."
             ),
             color=0x00FFFF,
         )
@@ -134,7 +132,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         """Decrements the target user's fame level by 1 (once per user per UTC day)."""
         await self._adjust_fame(interaction, user, delta=-1, action="drop", action_past="dropped")
 
-    @app_commands.command(name="set", description="Set a user's fame level to a specified value")
+    @app_commands.command(name="set", description="(Admin only) Set a user's fame level to a specified value")
     @app_commands.describe(user="The server member to set fame for", value="The fame level to set")
     async def set_fame(self, interaction: discord.Interaction, user: discord.Member, value: int):
         """Overwrites the target user's fame level to a specified value."""
@@ -162,7 +160,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         interaction: discord.Interaction,
         user: discord.Member | None = None,
     ):
-        """Displays the fame level of a server member without altering database records."""
+        """Displays the fame level of a server member."""
         db = await self._get_guild_db(interaction)
         if db is None:
             return

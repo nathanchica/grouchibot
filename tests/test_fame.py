@@ -518,7 +518,6 @@ async def test_fame_cog_commands():
         interaction.followup.send.assert_called_once()
         assert interaction.followup.send.call_args[1]["ephemeral"] is True
         embed = interaction.followup.send.call_args[1]["embed"]
-        assert embed.title == "Fame raised!"
         assert "raised" in embed.description
 
     # Test /fame drop
@@ -538,7 +537,6 @@ async def test_fame_cog_commands():
         interaction.followup.send.assert_called_once()
         assert interaction.followup.send.call_args[1]["ephemeral"] is True
         embed = interaction.followup.send.call_args[1]["embed"]
-        assert embed.title == "Fame dropped!"
         assert "dropped" in embed.description
 
     # Test /fame set
@@ -558,7 +556,6 @@ async def test_fame_cog_commands():
         interaction.followup.send.assert_called_once()
         assert interaction.followup.send.call_args[1]["ephemeral"] is True
         embed = interaction.followup.send.call_args[1]["embed"]
-        assert embed.title == "Fame set!"
         assert "set" in embed.description
 
     # Test failure after defer (error message sent via ephemeral followup)
