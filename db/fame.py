@@ -25,14 +25,6 @@ class UserFameProfile:
     last_famed_at: datetime | None = None
 
 
-async def get_user_fame(db: AsyncIOMotorDatabase, server_id: str, user_id: str) -> int:
-    """Returns the total fame points for a user in a given server, or 0 if not found."""
-    doc = await db[COLLECTION_USER_FAME_TOTALS].find_one({"server_id": str(server_id), "user_id": str(user_id)})
-    if doc is None:
-        return 0
-    return int(doc.get("total_fame", 0))
-
-
 async def get_user_fame_profile(
     db: AsyncIOMotorDatabase,
     server_id: str,
@@ -183,11 +175,7 @@ async def set_user_fame_as_admin(
     target_id: str,
     new_fame: int,
 ) -> FameResult:
-    """Overwrites a target user's fame level to a specified value (admin override).
-
-    Atomically updates total fame and uses the pre-update state (ReturnDocument.BEFORE)
-    to calculate the exact override delta, preventing race conditions during concurrent calls.
-    """
+    """Overwrites a target user's fame level to a specified value (admin override)."""
     server_id_str = str(server_id)
     setter_id_str = str(setter_id)
     target_id_str = str(target_id)

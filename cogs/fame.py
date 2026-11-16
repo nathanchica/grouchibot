@@ -5,28 +5,20 @@ from discord.ext import commands
 from db import FameResult, get_user_fame_profile, modify_user_fame, set_user_fame_as_admin
 
 
+@app_commands.guild_only()
 class FameCog(commands.GroupCog, group_name="fame", group_description="Fame related commands"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    async def _get_guild_db(self, interaction: discord.Interaction):
-        """Validates interaction guild and database connection."""
+    async def _validate_guild(self, interaction: discord.Interaction) -> bool:
+        """Validates that the interaction occurred within a server."""
         if not interaction.guild:
             await interaction.response.send_message(
                 "This command can only be used within a server.",
                 ephemeral=True,
             )
-            return None
-
-        db = getattr(self.bot, "db", None)
-        if db is None:
-            await interaction.response.send_message(
-                "⚠️ Database is not connected. Please ensure MongoDB is configured.",
-                ephemeral=True,
-            )
-            return None
-
-        return db
+            return False
+        return True
 
     async def _validate_target(
         self,
@@ -34,27 +26,26 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         user: discord.Member,
         allow_self: bool = False,
         action: str = "raise",
-    ):
-        """Validates target member, self-action permissions, and database connection."""
-        db = await self._get_guild_db(interaction)
-        if db is None:
-            return None
+    ) -> bool:
+        """Validates interaction guild, target member, and self-action permissions."""
+        if not await self._validate_guild(interaction):
+            return False
 
         if not allow_self and user.id == interaction.user.id:
             await interaction.response.send_message(
                 f"You cannot {action} your own fame!",
                 ephemeral=True,
             )
-            return None
+            return False
 
         if user.bot:
             await interaction.response.send_message(
                 f"You cannot {action} fame for a bot!",
                 ephemeral=True,
             )
-            return None
+            return False
 
-        return db
+        return True
 
     @staticmethod
     def _create_action_embed(
@@ -84,7 +75,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
     ):
         """Sends an ephemeral followup interaction response with the action result."""
         if not result.success:
-            await interaction.followup.send(f"❌ {result.message}", ephemeral=True)
+            await interaction.followup.send(result.message, ephemeral=True)
             return
 
         embed = self._create_action_embed(
@@ -104,14 +95,13 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         action_past: str,
     ):
         """Helper to process standard fame adjustments (+1 raise, -1 drop)."""
-        db = await self._validate_target(interaction, user, allow_self=False, action=action)
-        if db is None:
+        if not await self._validate_target(interaction, user, allow_self=False, action=action):
             return
 
         await interaction.response.defer(ephemeral=True)
 
         result = await modify_user_fame(
-            db=db,
+            db=self.bot.db,
             server_id=str(interaction.guild.id),
             giver_id=str(interaction.user.id),
             receiver_id=str(user.id),
@@ -137,14 +127,13 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
     async def set_fame(self, interaction: discord.Interaction, user: discord.Member, value: int):
         """Overwrites the target user's fame level to a specified value."""
         # NOTE: Available to everyone for now; will be restricted to admin role in the future.
-        db = await self._validate_target(interaction, user, allow_self=True, action="set")
-        if db is None:
+        if not await self._validate_target(interaction, user, allow_self=True, action="set"):
             return
 
         await interaction.response.defer(ephemeral=True)
 
         result = await set_user_fame_as_admin(
-            db=db,
+            db=self.bot.db,
             server_id=str(interaction.guild.id),
             setter_id=str(interaction.user.id),
             target_id=str(user.id),
@@ -161,13 +150,12 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         user: discord.Member | None = None,
     ):
         """Displays the fame level of a server member."""
-        db = await self._get_guild_db(interaction)
-        if db is None:
+        if not await self._validate_guild(interaction):
             return
 
         target = user or interaction.user
         profile = await get_user_fame_profile(
-            db=db,
+            db=self.bot.db,
             server_id=str(interaction.guild.id),
             user_id=str(target.id),
         )

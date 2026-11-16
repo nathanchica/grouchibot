@@ -6,7 +6,6 @@ from pymongo.errors import DuplicateKeyError
 from db.constants import COLLECTION_FAME_TRANSACTIONS, COLLECTION_USER_FAME_TOTALS
 from db.fame import (
     drop_user_fame,
-    get_user_fame,
     get_user_fame_profile,
     modify_user_fame,
     raise_user_fame,
@@ -69,27 +68,6 @@ async def test_get_user_fame_profile_with_existing_data():
 
     assert profile.total_fame == 1337
     assert profile.last_famed_at == now
-
-
-async def test_get_user_fame_initializes_to_zero_when_no_data():
-    mock_db = MagicMock()
-    mock_totals = MagicMock()
-    mock_totals.find_one = AsyncMock(return_value=None)
-    mock_db.__getitem__.side_effect = lambda name: mock_totals if name == COLLECTION_USER_FAME_TOTALS else MagicMock()
-
-    total = await get_user_fame(mock_db, server_id="123", user_id="456")
-    assert total == 0
-    mock_totals.find_one.assert_called_once_with({"server_id": "123", "user_id": "456"})
-
-
-async def test_get_user_fame_returns_existing_total():
-    mock_db = MagicMock()
-    mock_totals = MagicMock()
-    mock_totals.find_one = AsyncMock(return_value={"total_fame": 42})
-    mock_db.__getitem__.side_effect = lambda name: mock_totals if name == COLLECTION_USER_FAME_TOTALS else MagicMock()
-
-    total = await get_user_fame(mock_db, server_id="123", user_id="456")
-    assert total == 42
 
 
 async def test_raise_user_fame_self_fame_rejected():
@@ -566,7 +544,7 @@ async def test_fame_cog_commands():
         await cog.raise_fame.callback(cog, interaction, target)
         interaction.response.defer.assert_called_once_with(ephemeral=True)
         interaction.followup.send.assert_called_once_with(
-            "❌ You can't raise or drop anymore today!",
+            "You can't raise or drop anymore today!",
             ephemeral=True,
         )
 
@@ -606,3 +584,27 @@ async def test_fame_cog_commands():
         interaction.response.defer.assert_called_once_with(ephemeral=True)
         interaction.followup.send.assert_called_once()
         assert interaction.followup.send.call_args[1]["ephemeral"] is True
+
+    # Test outside guild rejected
+    interaction.response.send_message.reset_mock()
+    interaction.guild = None
+    await cog.raise_fame.callback(cog, interaction, target)
+    interaction.response.send_message.assert_called_once_with(
+        "This command can only be used within a server.",
+        ephemeral=True,
+    )
+
+    # Test /fame check
+    interaction.guild = MagicMock(id=111)
+    interaction.response.send_message.reset_mock()
+    with patch("cogs.fame.get_user_fame_profile", new=AsyncMock()) as mock_profile:
+        mock_profile.return_value = MagicMock(total_fame=25)
+        await cog.check_fame.callback(cog, interaction, user=target)
+        mock_profile.assert_called_once_with(
+            db=mock_bot.db,
+            server_id="111",
+            user_id="222",
+        )
+        interaction.response.send_message.assert_called_once()
+        embed = interaction.response.send_message.call_args[1]["embed"]
+        assert embed.fields[0].value == "`25`"
