@@ -17,7 +17,7 @@ select = [
 ignore = []
 
 [tool.ruff.lint.isort]
-known-first-party = ["bot", "cogs", "db"]
+known-first-party = ["bot", "cogs", "db", "views"]
 
 [tool.ruff.format]
 quote-style = "double"

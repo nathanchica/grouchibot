@@ -6,6 +6,12 @@ from discord import app_commands
 from discord.ext import commands
 
 from db import FameResult, get_user_fame_profile, modify_user_fame, set_user_fame_as_admin
+from views.fame import (
+    FAME_EMBED_COLOR,
+    GENERIC_FAME_ERROR,
+    FameActionView,
+    format_action_headline,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,14 +65,11 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         action_past: str,
         new_total: int,
     ) -> discord.Embed:
-        """Constructs a consistent fame action notification embed."""
-        formatted_fame = str(new_total)
+        """Constructs an embed notification for admin fame updates."""
+        headline = format_action_headline(actor, target, action_past)
         embed = discord.Embed(
-            description=(
-                f"{actor.mention} has {action_past} {target.mention}'s level of fame!\n\n"
-                f"**{target.display_name}**'s fame level is now `{formatted_fame}`."
-            ),
-            color=0x00FFFF,
+            description=f"{headline}\n\n**{target.display_name}**'s fame level is now `{new_total}`.",
+            color=FAME_EMBED_COLOR,
         )
         embed.set_thumbnail(url=target.display_avatar.url)
         return embed
@@ -91,19 +94,33 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         target: discord.Member,
         result: FameResult,
         action_past: str,
+        action: str | None = None,
+        delta: int | None = None,
     ):
-        """Sends a public embed followup on success, or deletes the thinking state and sends an ephemeral failure."""
+        """Sends a public followup on success, or deletes the thinking state and sends an ephemeral failure."""
         if not result.success:
             await self._send_ephemeral_followup_error(interaction, result.message)
             return
 
-        embed = self._create_action_embed(
+        if action is None or delta is None:
+            embed = self._create_action_embed(
+                actor=interaction.user,
+                target=target,
+                action_past=action_past,
+                new_total=result.new_total,
+            )
+            await interaction.followup.send(embed=embed)
+            return
+
+        view = FameActionView(
+            db=self.bot.db,
             actor=interaction.user,
             target=target,
+            action=action,
             action_past=action_past,
-            new_total=result.new_total,
+            delta=delta,
         )
-        await interaction.followup.send(embed=embed)
+        view.message = await interaction.followup.send(view=view)
 
     async def _execute_deferred_fame_action(
         self,
@@ -111,6 +128,8 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         target: discord.Member,
         action_past: str,
         operation: Callable[[], Awaitable[FameResult]],
+        action: str | None = None,
+        delta: int | None = None,
     ):
         """Defers publicly, runs a fame DB operation, and handles unexpected errors cleanly."""
         await interaction.response.defer()
@@ -121,11 +140,18 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             logger.exception("Failed to %s fame for user %s", action_past, target.id)
             await self._send_ephemeral_followup_error(
                 interaction,
-                "Something went wrong while updating fame. Please try again later.",
+                GENERIC_FAME_ERROR,
             )
             return
 
-        await self._send_action_result(interaction, target, result, action_past)
+        await self._send_action_result(
+            interaction,
+            target,
+            result,
+            action_past,
+            action=action,
+            delta=delta,
+        )
 
     async def _adjust_fame(
         self,
@@ -150,6 +176,8 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
                 receiver_id=str(user.id),
                 amount=delta,
             ),
+            action=action,
+            delta=delta,
         )
 
     @app_commands.command(name="raise", description="Raise a user's fame level by 1")

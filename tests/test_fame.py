@@ -7,12 +7,14 @@ from pymongo.errors import DuplicateKeyError
 from cogs.fame import FameCog
 from db.constants import COLLECTION_FAME_TRANSACTIONS, COLLECTION_USER_FAME_TOTALS
 from db.fame import (
+    FameResult,
     drop_user_fame,
     get_user_fame_profile,
     modify_user_fame,
     raise_user_fame,
     set_user_fame_as_admin,
 )
+from views.fame import FAME_ACTION_BUTTON_TIMEOUT, GENERIC_FAME_ERROR, FameActionView
 
 
 def setup_mock_session(mock_db: MagicMock):
@@ -492,23 +494,26 @@ def mock_target() -> MagicMock:
 
 
 @pytest.mark.parametrize(
-    ("command_name", "expected_amount", "expected_verb"),
+    ("command_name", "expected_amount", "expected_verb", "expected_button_label"),
     [
-        ("raise_fame", 1, "raised"),
-        ("drop_fame", -1, "dropped"),
+        ("raise_fame", 1, "raised", "Raise fame"),
+        ("drop_fame", -1, "dropped", "Drop fame"),
     ],
 )
-async def test_fame_cog_adjust_command_defers_and_sends_public_embed(
+async def test_fame_cog_adjust_command_defers_and_sends_layout_card(
     fame_cog: FameCog,
     mock_interaction: MagicMock,
     mock_target: MagicMock,
     command_name: str,
     expected_amount: int,
     expected_verb: str,
+    expected_button_label: str,
 ):
     command = getattr(fame_cog, command_name)
     events: list[str] = []
     mock_interaction.response.defer.side_effect = lambda **kwargs: events.append("defer")
+    sent_message = MagicMock()
+    mock_interaction.followup.send = AsyncMock(return_value=sent_message)
 
     with patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
         mock_modify.side_effect = lambda **kwargs: events.append("db") or MagicMock(success=True, new_total=10)
@@ -525,9 +530,21 @@ async def test_fame_cog_adjust_command_defers_and_sends_public_embed(
     mock_interaction.response.defer.assert_called_once_with()
     mock_interaction.delete_original_response.assert_not_called()
     mock_interaction.followup.send.assert_called_once()
-    assert mock_interaction.followup.send.call_args[1].get("ephemeral", False) is False
-    embed = mock_interaction.followup.send.call_args[1]["embed"]
-    assert expected_verb in embed.description
+    send_kwargs = mock_interaction.followup.send.call_args[1]
+    assert send_kwargs.get("ephemeral", False) is False
+    assert "embed" not in send_kwargs
+
+    view = send_kwargs["view"]
+    assert isinstance(view, FameActionView)
+    assert view.has_components_v2() is True
+    assert view.timeout == FAME_ACTION_BUTTON_TIMEOUT
+    assert view.container.accent_colour == 0x00FFFF
+    assert expected_verb in view.text_display.content
+    assert "fame level is now" not in view.text_display.content
+    assert view.prompt_display.content == "-# Join in:"
+    assert view.action_button.label == expected_button_label
+    assert view.action_button.disabled is False
+    assert view.message is sent_message
 
 
 async def test_fame_cog_set_fame_defers_and_sends_public_embed(
@@ -554,8 +571,10 @@ async def test_fame_cog_set_fame_defers_and_sends_public_embed(
     mock_interaction.delete_original_response.assert_not_called()
     mock_interaction.followup.send.assert_called_once()
     assert mock_interaction.followup.send.call_args[1].get("ephemeral", False) is False
+    assert "view" not in mock_interaction.followup.send.call_args[1]
     embed = mock_interaction.followup.send.call_args[1]["embed"]
     assert "set" in embed.description
+    assert "fame level is now `42`" in embed.description
 
 
 async def test_fame_cog_set_fame_on_self_is_permitted(
@@ -761,6 +780,244 @@ async def test_fame_cog_cleans_up_on_unexpected_db_error(
     mock_interaction.response.defer.assert_called_once_with()
     mock_interaction.delete_original_response.assert_called_once()
     mock_interaction.followup.send.assert_called_once_with(
-        "Something went wrong while updating fame. Please try again later.",
+        "Something went wrong. Please try again later.",
         ephemeral=True,
     )
+
+
+def _make_action_view(
+    mock_target: MagicMock,
+    *,
+    db: MagicMock | None = None,
+    action: str = "raise",
+    action_past: str = "raised",
+    delta: int = 1,
+    timeout: float = FAME_ACTION_BUTTON_TIMEOUT,
+) -> FameActionView:
+    actor = MagicMock(mention="<@222>")
+    return FameActionView(
+        db=db or MagicMock(),
+        actor=actor,
+        target=mock_target,
+        action=action,
+        action_past=action_past,
+        delta=delta,
+        timeout=timeout,
+    )
+
+
+@pytest.mark.parametrize(
+    ("action", "action_past", "delta", "expected_label", "expected_style"),
+    [
+        ("raise", "raised", 1, "Raise fame", discord.ButtonStyle.success),
+        ("drop", "dropped", -1, "Drop fame", discord.ButtonStyle.danger),
+    ],
+)
+async def test_fame_action_view_button_success_sends_ephemeral_confirmation(
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+    action: str,
+    action_past: str,
+    delta: int,
+    expected_label: str,
+    expected_style: discord.ButtonStyle,
+):
+    mock_db = MagicMock()
+    view = _make_action_view(
+        mock_target,
+        db=mock_db,
+        action=action,
+        action_past=action_past,
+        delta=delta,
+    )
+    view.message = MagicMock()
+    view.message.edit = AsyncMock()
+
+    assert view.action_button.label == expected_label
+    assert view.action_button.style == expected_style
+    assert isinstance(view.container.children[0], discord.ui.TextDisplay)
+    assert isinstance(view.container.children[1], discord.ui.Separator)
+    assert view.container.children[1].visible is False
+    assert view.container.children[1].spacing == discord.SeparatorSpacing.small
+    assert isinstance(view.container.children[2], discord.ui.TextDisplay)
+    assert isinstance(view.container.children[3], discord.ui.ActionRow)
+
+    mock_interaction.user.id = 555
+    events: list[str] = []
+    mock_interaction.response.defer.side_effect = lambda **kwargs: events.append("defer")
+    expected_msg = f"Successfully {action_past} <@333>'s fame to 11!"
+
+    with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+        mock_modify.side_effect = lambda **kwargs: (
+            events.append("db")
+            or FameResult(
+                success=True,
+                new_total=11,
+                message=expected_msg,
+            )
+        )
+        await view.action_button.callback(mock_interaction)
+
+    assert events == ["defer", "db"]
+    mock_interaction.response.defer.assert_called_once_with(ephemeral=True, thinking=True)
+    mock_modify.assert_called_once_with(
+        db=mock_db,
+        server_id="111",
+        giver_id="555",
+        receiver_id="333",
+        amount=delta,
+    )
+    mock_interaction.followup.send.assert_called_once_with(expected_msg, ephemeral=True)
+    assert view.action_button.label == expected_label
+    view.message.edit.assert_not_called()
+
+
+async def test_fame_action_view_button_daily_limit_sends_ephemeral_error(
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+):
+    view = _make_action_view(mock_target)
+    mock_interaction.user.id = 555
+    limit_msg = "You can't raise or drop a level of fame anymore for <@333> today!"
+
+    with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+        mock_modify.return_value = FameResult(
+            success=False,
+            new_total=0,
+            message=limit_msg,
+            already_famed_today=True,
+        )
+        await view.action_button.callback(mock_interaction)
+
+    mock_interaction.response.defer.assert_called_once_with(ephemeral=True, thinking=True)
+    mock_interaction.followup.send.assert_called_once_with(limit_msg, ephemeral=True)
+
+
+async def test_fame_action_view_button_rejects_self_target_before_defer(
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+):
+    view = _make_action_view(mock_target, action="drop", action_past="dropped", delta=-1)
+    mock_interaction.user.id = 333
+
+    with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+        await view.action_button.callback(mock_interaction)
+
+    mock_modify.assert_not_called()
+    mock_interaction.response.defer.assert_not_called()
+    mock_interaction.response.send_message.assert_called_once_with(
+        "You cannot drop your own fame!",
+        ephemeral=True,
+    )
+
+
+async def test_fame_action_view_button_rejects_outside_guild(
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+):
+    view = _make_action_view(mock_target)
+    mock_interaction.guild = None
+
+    with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+        await view.action_button.callback(mock_interaction)
+
+    mock_modify.assert_not_called()
+    mock_interaction.response.defer.assert_not_called()
+    mock_interaction.response.send_message.assert_called_once_with(
+        "This button can only be used within a server.",
+        ephemeral=True,
+    )
+
+
+async def test_fame_action_view_button_handles_unexpected_db_error(
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+):
+    view = _make_action_view(mock_target)
+    mock_interaction.user.id = 555
+
+    with patch("views.fame.modify_user_fame", new=AsyncMock(side_effect=RuntimeError("MongoDB timeout"))):
+        await view.action_button.callback(mock_interaction)
+
+    mock_interaction.response.defer.assert_called_once_with(ephemeral=True, thinking=True)
+    mock_interaction.followup.send.assert_called_once_with(GENERIC_FAME_ERROR, ephemeral=True)
+
+
+async def test_fame_action_view_keeps_fixed_deadline_on_click(
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+):
+    with patch("views.fame.time.monotonic", side_effect=[1000.0, 1120.0]):
+        view = _make_action_view(mock_target, timeout=300.0)
+        mock_interaction.user.id = 555
+
+        with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+            mock_modify.return_value = FameResult(success=True, new_total=5, message="ok")
+            await view.action_button.callback(mock_interaction)
+
+    assert view.timeout == pytest.approx(180.0)
+
+
+async def test_fame_action_view_rejects_click_after_deadline_and_disables_button(
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+):
+    with patch("views.fame.time.monotonic", side_effect=[1000.0, 1300.0]):
+        view = _make_action_view(mock_target, timeout=300.0)
+        view.message = MagicMock()
+        view.message.edit = AsyncMock()
+        mock_interaction.user.id = 555
+
+        with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+            await view.action_button.callback(mock_interaction)
+
+    mock_modify.assert_not_called()
+    mock_interaction.response.defer.assert_not_called()
+    mock_interaction.response.send_message.assert_called_once_with(
+        "This fame button has expired.",
+        ephemeral=True,
+    )
+    assert view.is_finished()
+    assert view.action_button.disabled is True
+    view.message.edit.assert_called_once_with(view=view)
+
+
+async def test_fame_action_view_on_timeout_disables_button(mock_target: MagicMock):
+    view = _make_action_view(mock_target, action="drop", action_past="dropped", delta=-1)
+    view.message = MagicMock()
+    view.message.edit = AsyncMock()
+
+    await view.on_timeout()
+
+    assert view.action_button.disabled is True
+    view.message.edit.assert_called_once_with(view=view)
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "exc_cls"),
+    [
+        (404, "Not Found", "NotFound"),
+        (500, "Internal Server Error", "HTTPException"),
+    ],
+)
+async def test_fame_action_view_on_timeout_handles_edit_errors(
+    mock_target: MagicMock,
+    status: int,
+    reason: str,
+    exc_cls: str,
+):
+    view = _make_action_view(mock_target)
+    mock_response = MagicMock(status=status, reason=reason)
+    exc = getattr(discord, exc_cls)(mock_response, {"code": 0, "message": reason})
+    view.message = MagicMock()
+    view.message.edit = AsyncMock(side_effect=exc)
+
+    await view.on_timeout()
+
+    assert view.action_button.disabled is True
+    view.message.edit.assert_called_once_with(view=view)
+
+
+def test_fame_action_view_rejects_invalid_action(mock_target: MagicMock):
+    with pytest.raises(ValueError, match="Unsupported fame button action"):
+        _make_action_view(mock_target, action="set", action_past="set", delta=0)
