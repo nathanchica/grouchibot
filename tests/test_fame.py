@@ -4,7 +4,7 @@ import discord
 import pytest
 from pymongo.errors import DuplicateKeyError
 
-from cogs.fame import FAME_ACTION_BUTTON_TIMEOUT, GENERIC_FAME_ERROR, FameActionView, FameCog
+from cogs.fame import FameCog
 from db.constants import COLLECTION_FAME_TRANSACTIONS, COLLECTION_USER_FAME_TOTALS
 from db.fame import (
     FameResult,
@@ -14,6 +14,7 @@ from db.fame import (
     raise_user_fame,
     set_user_fame_as_admin,
 )
+from views.fame import FAME_ACTION_BUTTON_TIMEOUT, GENERIC_FAME_ERROR, FameActionView
 
 
 def setup_mock_session(mock_db: MagicMock):
@@ -779,7 +780,7 @@ async def test_fame_cog_cleans_up_on_unexpected_db_error(
     mock_interaction.response.defer.assert_called_once_with()
     mock_interaction.delete_original_response.assert_called_once()
     mock_interaction.followup.send.assert_called_once_with(
-        "Something went wrong while updating fame. Please try again later.",
+        "Something went wrong. Please try again later.",
         ephemeral=True,
     )
 
@@ -846,7 +847,7 @@ async def test_fame_action_view_button_success_sends_ephemeral_confirmation(
     mock_interaction.response.defer.side_effect = lambda **kwargs: events.append("defer")
     expected_msg = f"Successfully {action_past} <@333>'s fame to 11!"
 
-    with patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+    with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
         mock_modify.side_effect = lambda **kwargs: (
             events.append("db")
             or FameResult(
@@ -879,7 +880,7 @@ async def test_fame_action_view_button_daily_limit_sends_ephemeral_error(
     mock_interaction.user.id = 555
     limit_msg = "You can't raise or drop a level of fame anymore for <@333> today!"
 
-    with patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+    with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
         mock_modify.return_value = FameResult(
             success=False,
             new_total=0,
@@ -899,7 +900,7 @@ async def test_fame_action_view_button_rejects_self_target_before_defer(
     view = _make_action_view(mock_target, action="drop", action_past="dropped", delta=-1)
     mock_interaction.user.id = 333
 
-    with patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+    with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
         await view.action_button.callback(mock_interaction)
 
     mock_modify.assert_not_called()
@@ -917,7 +918,7 @@ async def test_fame_action_view_button_rejects_outside_guild(
     view = _make_action_view(mock_target)
     mock_interaction.guild = None
 
-    with patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+    with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
         await view.action_button.callback(mock_interaction)
 
     mock_modify.assert_not_called()
@@ -935,7 +936,7 @@ async def test_fame_action_view_button_handles_unexpected_db_error(
     view = _make_action_view(mock_target)
     mock_interaction.user.id = 555
 
-    with patch("cogs.fame.modify_user_fame", new=AsyncMock(side_effect=RuntimeError("MongoDB timeout"))):
+    with patch("views.fame.modify_user_fame", new=AsyncMock(side_effect=RuntimeError("MongoDB timeout"))):
         await view.action_button.callback(mock_interaction)
 
     mock_interaction.response.defer.assert_called_once_with(ephemeral=True, thinking=True)
@@ -946,11 +947,11 @@ async def test_fame_action_view_keeps_fixed_deadline_on_click(
     mock_interaction: MagicMock,
     mock_target: MagicMock,
 ):
-    with patch("cogs.fame.time.monotonic", side_effect=[1000.0, 1120.0]):
+    with patch("views.fame.time.monotonic", side_effect=[1000.0, 1120.0]):
         view = _make_action_view(mock_target, timeout=300.0)
         mock_interaction.user.id = 555
 
-        with patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+        with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
             mock_modify.return_value = FameResult(success=True, new_total=5, message="ok")
             await view.action_button.callback(mock_interaction)
 
@@ -961,13 +962,13 @@ async def test_fame_action_view_rejects_click_after_deadline_and_disables_button
     mock_interaction: MagicMock,
     mock_target: MagicMock,
 ):
-    with patch("cogs.fame.time.monotonic", side_effect=[1000.0, 1300.0]):
+    with patch("views.fame.time.monotonic", side_effect=[1000.0, 1300.0]):
         view = _make_action_view(mock_target, timeout=300.0)
         view.message = MagicMock()
         view.message.edit = AsyncMock()
         mock_interaction.user.id = 555
 
-        with patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+        with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
             await view.action_button.callback(mock_interaction)
 
     mock_modify.assert_not_called()
