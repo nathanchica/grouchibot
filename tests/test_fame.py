@@ -39,7 +39,7 @@ async def test_get_user_fame_profile_no_data_returns_zero_read_only():
     mock_totals.find_one_and_update = AsyncMock()
     mock_db.__getitem__.side_effect = lambda name: mock_totals if name == COLLECTION_USER_FAME_TOTALS else MagicMock()
 
-    profile = await get_user_fame_profile(mock_db, server_id="guild_1", user_id="user_unknown")
+    profile = await get_user_fame_profile(db=mock_db, server_id="guild_1", user_id="user_unknown")
 
     assert profile.server_id == "guild_1"
     assert profile.user_id == "user_unknown"
@@ -68,7 +68,7 @@ async def test_get_user_fame_profile_with_existing_data():
     )
     mock_db.__getitem__.side_effect = lambda name: mock_totals if name == COLLECTION_USER_FAME_TOTALS else MagicMock()
 
-    profile = await get_user_fame_profile(mock_db, server_id="guild_1", user_id="user_pro")
+    profile = await get_user_fame_profile(db=mock_db, server_id="guild_1", user_id="user_pro")
 
     assert profile.total_fame == 1337
     assert profile.last_famed_at == now
@@ -76,7 +76,7 @@ async def test_get_user_fame_profile_with_existing_data():
 
 async def test_raise_user_fame_self_fame_rejected():
     mock_db = MagicMock()
-    res = await raise_user_fame(mock_db, server_id="123", giver_id="user_1", receiver_id="user_1")
+    res = await raise_user_fame(db=mock_db, server_id="123", giver_id="user_1", receiver_id="user_1")
 
     assert not res.success
     assert res.message == "You cannot raise your own fame!"
@@ -109,7 +109,7 @@ async def test_raise_user_fame_new_user_initialized_and_incremented():
     mock_db.__getitem__.side_effect = get_collection
 
     res = await raise_user_fame(
-        mock_db,
+        db=mock_db,
         server_id="guild_1",
         giver_id="giver_1",
         receiver_id="receiver_1",
@@ -154,7 +154,7 @@ async def test_raise_user_fame_already_famed_today():
     mock_db.__getitem__.side_effect = lambda name: mock_tx if name == COLLECTION_FAME_TRANSACTIONS else mock_totals
 
     res = await raise_user_fame(
-        mock_db,
+        db=mock_db,
         server_id="guild_1",
         giver_id="giver_1",
         receiver_id="receiver_1",
@@ -184,7 +184,7 @@ async def test_modify_user_fame_direct_call():
 
     mock_db.__getitem__.side_effect = lambda name: mock_tx if name == COLLECTION_FAME_TRANSACTIONS else mock_totals
 
-    res = await modify_user_fame(mock_db, server_id="guild_1", giver_id="user_1", receiver_id="user_2", amount=1)
+    res = await modify_user_fame(db=mock_db, server_id="guild_1", giver_id="user_1", receiver_id="user_2", amount=1)
     assert res.success
     assert res.new_total == 5
     assert "Successfully raised" in res.message
@@ -192,7 +192,7 @@ async def test_modify_user_fame_direct_call():
 
 async def test_drop_user_fame_self_fame_rejected():
     mock_db = MagicMock()
-    res = await drop_user_fame(mock_db, server_id="123", giver_id="user_1", receiver_id="user_1")
+    res = await drop_user_fame(db=mock_db, server_id="123", giver_id="user_1", receiver_id="user_1")
 
     assert not res.success
     assert res.message == "You cannot drop your own fame!"
@@ -224,7 +224,7 @@ async def test_drop_user_fame_new_user_initialized_and_decremented():
     mock_db.__getitem__.side_effect = get_collection
 
     res = await drop_user_fame(
-        mock_db,
+        db=mock_db,
         server_id="guild_1",
         giver_id="giver_1",
         receiver_id="receiver_1",
@@ -268,7 +268,7 @@ async def test_drop_user_fame_already_famed_today():
     mock_db.__getitem__.side_effect = lambda name: mock_tx if name == COLLECTION_FAME_TRANSACTIONS else mock_totals
 
     res = await drop_user_fame(
-        mock_db,
+        db=mock_db,
         server_id="guild_1",
         giver_id="giver_1",
         receiver_id="receiver_1",
@@ -306,7 +306,7 @@ async def test_set_user_fame_as_admin_existing_user_calculates_delta_and_updates
     mock_db.__getitem__.side_effect = get_collection
 
     res = await set_user_fame_as_admin(
-        mock_db,
+        db=mock_db,
         server_id="guild_1",
         setter_id="admin_1",
         target_id="target_1",
@@ -358,7 +358,7 @@ async def test_set_user_fame_as_admin_new_user_sets_value():
     mock_db.__getitem__.side_effect = get_collection
 
     res = await set_user_fame_as_admin(
-        mock_db,
+        db=mock_db,
         server_id="guild_1",
         setter_id="admin_1",
         target_id="target_new",
@@ -401,7 +401,7 @@ async def test_set_user_fame_as_admin_negative_delta():
     mock_db.__getitem__.side_effect = get_collection
 
     res = await set_user_fame_as_admin(
-        mock_db,
+        db=mock_db,
         server_id="guild_1",
         setter_id="admin_1",
         target_id="target_1",
@@ -430,7 +430,7 @@ async def test_modify_user_fame_aborts_transaction_on_unexpected_error():
 
     with pytest.raises(RuntimeError, match="Connection lost"):
         await modify_user_fame(
-            mock_db,
+            db=mock_db,
             server_id="guild_1",
             giver_id="giver_1",
             receiver_id="receiver_1",
@@ -451,7 +451,7 @@ async def test_set_user_fame_as_admin_aborts_transaction_on_unexpected_error():
 
     with pytest.raises(RuntimeError, match="Insert failed"):
         await set_user_fame_as_admin(
-            mock_db,
+            db=mock_db,
             server_id="guild_1",
             setter_id="admin_1",
             target_id="target_1",
@@ -557,7 +557,7 @@ async def test_fame_cog_set_fame_defers_and_sends_public_embed(
 
     with patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set:
         mock_set.side_effect = lambda **kwargs: events.append("db") or MagicMock(success=True, new_total=42)
-        await fame_cog.set_fame.callback(fame_cog, mock_interaction, mock_target, value=42)
+        await fame_cog.set_fame.callback(fame_cog, mock_interaction, user=mock_target, value=42)
 
     mock_set.assert_called_once_with(
         db=fame_cog.bot.db,
@@ -586,7 +586,7 @@ async def test_fame_cog_set_fame_on_self_is_permitted(
 
     with patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set:
         mock_set.return_value = MagicMock(success=True, new_total=100)
-        await fame_cog.set_fame.callback(fame_cog, mock_interaction, mock_target, value=100)
+        await fame_cog.set_fame.callback(fame_cog, mock_interaction, user=mock_target, value=100)
 
     mock_interaction.response.defer.assert_called_once_with()
     mock_interaction.delete_original_response.assert_not_called()
@@ -657,7 +657,7 @@ async def test_fame_cog_rejects_bot_target_before_defer(
     mock_target.bot = True
     command = getattr(fame_cog, command_name)
 
-    await command.callback(fame_cog, mock_interaction, mock_target, **extra_kwargs)
+    await command.callback(fame_cog, mock_interaction, user=mock_target, **extra_kwargs)
 
     mock_interaction.response.send_message.assert_called_once()
     assert mock_interaction.response.send_message.call_args[1]["ephemeral"] is True
@@ -685,7 +685,7 @@ async def test_fame_cog_rejects_outside_guild(
     mock_interaction.guild = None
     command = getattr(fame_cog, command_name)
 
-    await command.callback(fame_cog, mock_interaction, mock_target, **extra_kwargs)
+    await command.callback(fame_cog, mock_interaction, user=mock_target, **extra_kwargs)
 
     mock_interaction.response.send_message.assert_called_once_with(
         "This command can only be used within a server.",
@@ -775,7 +775,7 @@ async def test_fame_cog_cleans_up_on_unexpected_db_error(
     command = getattr(fame_cog, command_name)
 
     with patch(patch_target, new=AsyncMock(side_effect=RuntimeError("MongoDB timeout"))):
-        await command.callback(fame_cog, mock_interaction, mock_target, **extra_kwargs)
+        await command.callback(fame_cog, mock_interaction, user=mock_target, **extra_kwargs)
 
     mock_interaction.response.defer.assert_called_once_with()
     mock_interaction.delete_original_response.assert_called_once()

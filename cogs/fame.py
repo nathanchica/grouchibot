@@ -33,6 +33,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
 
     async def _validate_target(
         self,
+        *,
         interaction: discord.Interaction,
         user: discord.Member,
         allow_self: bool = False,
@@ -60,13 +61,14 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
 
     @staticmethod
     def _create_action_embed(
+        *,
         actor: discord.User | discord.Member,
         target: discord.Member,
         action_past: str,
         new_total: int,
     ) -> discord.Embed:
         """Constructs an embed notification for admin fame updates."""
-        headline = format_action_headline(actor, target, action_past)
+        headline = format_action_headline(actor=actor, target=target, action_past=action_past)
         embed = discord.Embed(
             description=f"{headline}\n\n**{target.display_name}**'s fame level is now `{new_total}`.",
             color=FAME_EMBED_COLOR,
@@ -90,6 +92,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
 
     async def _send_action_result(
         self,
+        *,
         interaction: discord.Interaction,
         target: discord.Member,
         result: FameResult,
@@ -124,6 +127,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
 
     async def _execute_deferred_fame_action(
         self,
+        *,
         interaction: discord.Interaction,
         target: discord.Member,
         action_past: str,
@@ -145,16 +149,17 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             return
 
         await self._send_action_result(
-            interaction,
-            target,
-            result,
-            action_past,
+            interaction=interaction,
+            target=target,
+            result=result,
+            action_past=action_past,
             action=action,
             delta=delta,
         )
 
     async def _adjust_fame(
         self,
+        *,
         interaction: discord.Interaction,
         user: discord.Member,
         delta: int,
@@ -162,14 +167,14 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         action_past: str,
     ):
         """Helper to process standard fame adjustments (+1 raise, -1 drop)."""
-        if not await self._validate_target(interaction, user, allow_self=False, action=action):
+        if not await self._validate_target(interaction=interaction, user=user, allow_self=False, action=action):
             return
 
         await self._execute_deferred_fame_action(
-            interaction,
-            user,
-            action_past,
-            lambda: modify_user_fame(
+            interaction=interaction,
+            target=user,
+            action_past=action_past,
+            operation=lambda: modify_user_fame(
                 db=self.bot.db,
                 server_id=str(interaction.guild.id),
                 giver_id=str(interaction.user.id),
@@ -184,27 +189,27 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
     @app_commands.describe(user="The server member to give fame to")
     async def raise_fame(self, interaction: discord.Interaction, user: discord.Member):
         """Increments the target user's fame level by 1 (once per user per UTC day)."""
-        await self._adjust_fame(interaction, user, delta=1, action="raise", action_past="raised")
+        await self._adjust_fame(interaction=interaction, user=user, delta=1, action="raise", action_past="raised")
 
     @app_commands.command(name="drop", description="Decrease a user's fame level by 1")
     @app_commands.describe(user="The server member to drop fame for")
     async def drop_fame(self, interaction: discord.Interaction, user: discord.Member):
         """Decrements the target user's fame level by 1 (once per user per UTC day)."""
-        await self._adjust_fame(interaction, user, delta=-1, action="drop", action_past="dropped")
+        await self._adjust_fame(interaction=interaction, user=user, delta=-1, action="drop", action_past="dropped")
 
     @app_commands.command(name="set", description="(Admin only) Set a user's fame level to a specified value")
     @app_commands.describe(user="The server member to set fame for", value="The fame level to set")
-    async def set_fame(self, interaction: discord.Interaction, user: discord.Member, value: int):
+    async def set_fame(self, interaction: discord.Interaction, *, user: discord.Member, value: int):
         """Overwrites the target user's fame level to a specified value."""
         # NOTE: Available to everyone for now; will be restricted to admin role in the future.
-        if not await self._validate_target(interaction, user, allow_self=True, action="set"):
+        if not await self._validate_target(interaction=interaction, user=user, allow_self=True, action="set"):
             return
 
         await self._execute_deferred_fame_action(
-            interaction,
-            user,
-            "set",
-            lambda: set_user_fame_as_admin(
+            interaction=interaction,
+            target=user,
+            action_past="set",
+            operation=lambda: set_user_fame_as_admin(
                 db=self.bot.db,
                 server_id=str(interaction.guild.id),
                 setter_id=str(interaction.user.id),
