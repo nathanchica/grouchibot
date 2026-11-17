@@ -1,13 +1,137 @@
 import logging
+import time
 from collections.abc import Awaitable, Callable
 
 import discord
 from discord import app_commands
 from discord.ext import commands
+from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db import FameResult, get_user_fame_profile, modify_user_fame, set_user_fame_as_admin
 
 logger = logging.getLogger(__name__)
+
+FAME_EMBED_COLOR = 0x00FFFF
+FAME_ACTION_BUTTON_TIMEOUT = 300.0
+FAME_ACTION_PROMPT = "-# Join in:"
+GENERIC_FAME_ERROR = "Something went wrong while updating fame. Please try again later."
+
+_BUTTON_CONFIG: dict[str, tuple[str, discord.ButtonStyle]] = {
+    "raise": ("Raise fame", discord.ButtonStyle.success),
+    "drop": ("Drop fame", discord.ButtonStyle.danger),
+}
+
+
+def _format_action_headline(
+    actor: discord.User | discord.Member,
+    target: discord.Member,
+    action_past: str,
+) -> str:
+    """Formats the shared fame action headline used in embeds and layout cards."""
+    return f"{actor.mention} has {action_past} {target.mention}'s level of fame!"
+
+
+class FameActionView(discord.ui.LayoutView):
+    """Temporary Components V2 card allowing other users to repeat a raise/drop fame action for 5 minutes."""
+
+    def __init__(
+        self,
+        db: AsyncIOMotorDatabase,
+        actor: discord.User | discord.Member,
+        target: discord.Member,
+        action: str,
+        action_past: str,
+        delta: int,
+        timeout: float = FAME_ACTION_BUTTON_TIMEOUT,
+    ):
+        if action not in _BUTTON_CONFIG:
+            raise ValueError(f"Unsupported fame button action: {action!r}")
+
+        super().__init__(timeout=timeout)
+        self.db = db
+        self.target_id = target.id
+        self.action = action
+        self.delta = delta
+        self._deadline = time.monotonic() + timeout
+        self.message: discord.Message | discord.WebhookMessage | None = None
+
+        label, style = _BUTTON_CONFIG[action]
+        self.action_button = discord.ui.Button(label=label, style=style)
+        self.action_button.callback = self._on_action_button_click
+
+        self.text_display = discord.ui.TextDisplay(_format_action_headline(actor, target, action_past))
+        self.prompt_display = discord.ui.TextDisplay(FAME_ACTION_PROMPT)
+        self.container = discord.ui.Container(
+            self.text_display,
+            discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.small),
+            self.prompt_display,
+            discord.ui.ActionRow(self.action_button),
+            accent_color=FAME_EMBED_COLOR,
+        )
+        self.add_item(self.container)
+
+    async def _disable_button_on_message(self) -> None:
+        """Disables the action button and updates the original message if available."""
+        self.action_button.disabled = True
+        if self.message is None:
+            return
+        try:
+            await self.message.edit(view=self)
+        except discord.NotFound:
+            logger.debug("Fame message %s was deleted before button timeout edit", getattr(self.message, "id", None))
+        except discord.HTTPException as err:
+            logger.warning("Failed to disable expired fame button (status=%s)", err.status)
+
+    async def on_timeout(self) -> None:
+        """Disables the button once the 5-minute window elapses."""
+        await self._disable_button_on_message()
+
+    async def _on_action_button_click(self, interaction: discord.Interaction) -> None:
+        """Handles another user clicking the button to raise or drop the target's fame."""
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            self.stop()
+            await interaction.response.send_message(
+                "This fame button has expired.",
+                ephemeral=True,
+            )
+            if not self.action_button.disabled:
+                await self._disable_button_on_message()
+            return
+
+        # Keep the timeout pinned to the original 5-minute message deadline instead of resetting on each click.
+        self.timeout = remaining
+
+        if not interaction.guild:
+            await interaction.response.send_message(
+                "This button can only be used within a server.",
+                ephemeral=True,
+            )
+            return
+
+        if interaction.user.id == self.target_id:
+            await interaction.response.send_message(
+                f"You cannot {self.action} your own fame!",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        try:
+            result = await modify_user_fame(
+                db=self.db,
+                server_id=str(interaction.guild.id),
+                giver_id=str(interaction.user.id),
+                receiver_id=str(self.target_id),
+                amount=self.delta,
+            )
+        except Exception:
+            logger.exception("Failed to %s fame for user %s via button", self.action, self.target_id)
+            await interaction.followup.send(GENERIC_FAME_ERROR, ephemeral=True)
+            return
+
+        await interaction.followup.send(result.message, ephemeral=True)
 
 
 @app_commands.guild_only()
@@ -59,14 +183,11 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         action_past: str,
         new_total: int,
     ) -> discord.Embed:
-        """Constructs a consistent fame action notification embed."""
-        formatted_fame = str(new_total)
+        """Constructs an embed notification for admin fame updates."""
+        headline = _format_action_headline(actor, target, action_past)
         embed = discord.Embed(
-            description=(
-                f"{actor.mention} has {action_past} {target.mention}'s level of fame!\n\n"
-                f"**{target.display_name}**'s fame level is now `{formatted_fame}`."
-            ),
-            color=0x00FFFF,
+            description=f"{headline}\n\n**{target.display_name}**'s fame level is now `{new_total}`.",
+            color=FAME_EMBED_COLOR,
         )
         embed.set_thumbnail(url=target.display_avatar.url)
         return embed
@@ -91,19 +212,33 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         target: discord.Member,
         result: FameResult,
         action_past: str,
+        action: str | None = None,
+        delta: int | None = None,
     ):
-        """Sends a public embed followup on success, or deletes the thinking state and sends an ephemeral failure."""
+        """Sends a public followup on success, or deletes the thinking state and sends an ephemeral failure."""
         if not result.success:
             await self._send_ephemeral_followup_error(interaction, result.message)
             return
 
-        embed = self._create_action_embed(
+        if action is None or delta is None:
+            embed = self._create_action_embed(
+                actor=interaction.user,
+                target=target,
+                action_past=action_past,
+                new_total=result.new_total,
+            )
+            await interaction.followup.send(embed=embed)
+            return
+
+        view = FameActionView(
+            db=self.bot.db,
             actor=interaction.user,
             target=target,
+            action=action,
             action_past=action_past,
-            new_total=result.new_total,
+            delta=delta,
         )
-        await interaction.followup.send(embed=embed)
+        view.message = await interaction.followup.send(view=view)
 
     async def _execute_deferred_fame_action(
         self,
@@ -111,6 +246,8 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         target: discord.Member,
         action_past: str,
         operation: Callable[[], Awaitable[FameResult]],
+        action: str | None = None,
+        delta: int | None = None,
     ):
         """Defers publicly, runs a fame DB operation, and handles unexpected errors cleanly."""
         await interaction.response.defer()
@@ -121,11 +258,18 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             logger.exception("Failed to %s fame for user %s", action_past, target.id)
             await self._send_ephemeral_followup_error(
                 interaction,
-                "Something went wrong while updating fame. Please try again later.",
+                GENERIC_FAME_ERROR,
             )
             return
 
-        await self._send_action_result(interaction, target, result, action_past)
+        await self._send_action_result(
+            interaction,
+            target,
+            result,
+            action_past,
+            action=action,
+            delta=delta,
+        )
 
     async def _adjust_fame(
         self,
@@ -150,6 +294,8 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
                 receiver_id=str(user.id),
                 amount=delta,
             ),
+            action=action,
+            delta=delta,
         )
 
     @app_commands.command(name="raise", description="Raise a user's fame level by 1")
