@@ -7,14 +7,15 @@ A simple Python Discord bot with various features
 - **Slash Commands**:
   - `/time`: Returns the current time in UTC time, and local timestamp.
   - `/fame board`: Leaderboard report with custom embed and banner.
-  - `/fame raise @user`: Increments target user's fame level by 1 (once per user per day).
-  - `/fame drop @user`: Decrements target user's fame level by 1 (once per user per day).
+  - `/fame raise @user`: Increments target user's fame level by 1 (once per user per UTC day) with an interactive **Raise fame** card so others can join in.
+  - `/fame drop @user`: Decrements target user's fame level by 1 (once per user per UTC day) with an interactive **Drop fame** card so others can join in.
   - `/fame set @user <value>`: Overwrites a user's fame level to a specified value.
   - `/fame check [@user]`: Checks a user's fame level (defaults to yourself).
 
 ### Technical Features
 
-- **Modular Cog Architecture**: Commands are organized in `cogs/` for easy extension.
+- **Modular Cog & View Architecture**: Slash commands are organized in `cogs/`, Discord Components V2 (`LayoutView`) cards in `views/`, and database persistence in `db/`.
+- **Atomic MongoDB Persistence**: Uses Motor async multi-document transactions, JSON Schema validation, and a unique compound index in `db/` to enforce daily fame limits.
 - **On-Demand Slash Command Sync**: Fast bot startup with rate-limit protection using `sync.py`.
 - **Hot Reloading**: Fast local development via `dev.py`.
 
