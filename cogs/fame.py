@@ -1,8 +1,12 @@
+import logging
+
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from db import FameResult, get_user_fame_profile, modify_user_fame, set_user_fame_as_admin
+
+logger = logging.getLogger(__name__)
 
 
 @app_commands.guild_only()
@@ -73,18 +77,26 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         result: FameResult,
         action_past: str,
     ):
-        """Sends an ephemeral followup interaction response with the action result."""
-        if not result.success:
-            await interaction.followup.send(result.message, ephemeral=True)
-            return
+        """Sends a public embed on success or an ephemeral message on failure."""
+        try:
+            if not result.success:
+                await interaction.response.send_message(result.message, ephemeral=True)
+                return
 
-        embed = self._create_action_embed(
-            actor=interaction.user,
-            target=target,
-            action_past=action_past,
-            new_total=result.new_total,
-        )
-        await interaction.followup.send(embed=embed, ephemeral=True)
+            embed = self._create_action_embed(
+                actor=interaction.user,
+                target=target,
+                action_past=action_past,
+                new_total=result.new_total,
+            )
+            await interaction.response.send_message(embed=embed)
+        except discord.NotFound:
+            logger.warning(
+                "Interaction timed out before responding to fame %s by %s on %s",
+                action_past,
+                interaction.user.id,
+                target.id,
+            )
 
     async def _adjust_fame(
         self,
@@ -97,8 +109,6 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         """Helper to process standard fame adjustments (+1 raise, -1 drop)."""
         if not await self._validate_target(interaction, user, allow_self=False, action=action):
             return
-
-        await interaction.response.defer(ephemeral=True)
 
         result = await modify_user_fame(
             db=self.bot.db,
@@ -129,8 +139,6 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         # NOTE: Available to everyone for now; will be restricted to admin role in the future.
         if not await self._validate_target(interaction, user, allow_self=True, action="set"):
             return
-
-        await interaction.response.defer(ephemeral=True)
 
         result = await set_user_fame_as_admin(
             db=self.bot.db,
