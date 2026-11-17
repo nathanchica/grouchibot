@@ -1,8 +1,13 @@
+import logging
+from collections.abc import Awaitable, Callable
+
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from db import FameResult, get_user_fame_profile, modify_user_fame, set_user_fame_as_admin
+
+logger = logging.getLogger(__name__)
 
 
 @app_commands.guild_only()
@@ -66,6 +71,20 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         embed.set_thumbnail(url=target.display_avatar.url)
         return embed
 
+    async def _send_ephemeral_followup_error(self, interaction: discord.Interaction, message: str):
+        """Deletes the deferred public thinking placeholder and sends an ephemeral error followup."""
+        try:
+            await interaction.delete_original_response()
+        except discord.NotFound:
+            pass
+        except discord.HTTPException as err:
+            logger.warning(
+                "Failed to delete deferred response (status=%s); skipping followup to keep error private",
+                err.status,
+            )
+            return
+        await interaction.followup.send(message, ephemeral=True)
+
     async def _send_action_result(
         self,
         interaction: discord.Interaction,
@@ -73,9 +92,9 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         result: FameResult,
         action_past: str,
     ):
-        """Sends an ephemeral followup interaction response with the action result."""
+        """Sends a public embed followup on success, or deletes the thinking state and sends an ephemeral failure."""
         if not result.success:
-            await interaction.followup.send(result.message, ephemeral=True)
+            await self._send_ephemeral_followup_error(interaction, result.message)
             return
 
         embed = self._create_action_embed(
@@ -84,7 +103,29 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             action_past=action_past,
             new_total=result.new_total,
         )
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed)
+
+    async def _execute_deferred_fame_action(
+        self,
+        interaction: discord.Interaction,
+        target: discord.Member,
+        action_past: str,
+        operation: Callable[[], Awaitable[FameResult]],
+    ):
+        """Defers publicly, runs a fame DB operation, and handles unexpected errors cleanly."""
+        await interaction.response.defer()
+
+        try:
+            result = await operation()
+        except Exception:
+            logger.exception("Failed to %s fame for user %s", action_past, target.id)
+            await self._send_ephemeral_followup_error(
+                interaction,
+                "Something went wrong while updating fame. Please try again later.",
+            )
+            return
+
+        await self._send_action_result(interaction, target, result, action_past)
 
     async def _adjust_fame(
         self,
@@ -98,17 +139,18 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         if not await self._validate_target(interaction, user, allow_self=False, action=action):
             return
 
-        await interaction.response.defer(ephemeral=True)
-
-        result = await modify_user_fame(
-            db=self.bot.db,
-            server_id=str(interaction.guild.id),
-            giver_id=str(interaction.user.id),
-            receiver_id=str(user.id),
-            amount=delta,
+        await self._execute_deferred_fame_action(
+            interaction,
+            user,
+            action_past,
+            lambda: modify_user_fame(
+                db=self.bot.db,
+                server_id=str(interaction.guild.id),
+                giver_id=str(interaction.user.id),
+                receiver_id=str(user.id),
+                amount=delta,
+            ),
         )
-
-        await self._send_action_result(interaction, user, result, action_past)
 
     @app_commands.command(name="raise", description="Raise a user's fame level by 1")
     @app_commands.describe(user="The server member to give fame to")
@@ -130,17 +172,18 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         if not await self._validate_target(interaction, user, allow_self=True, action="set"):
             return
 
-        await interaction.response.defer(ephemeral=True)
-
-        result = await set_user_fame_as_admin(
-            db=self.bot.db,
-            server_id=str(interaction.guild.id),
-            setter_id=str(interaction.user.id),
-            target_id=str(user.id),
-            new_fame=value,
+        await self._execute_deferred_fame_action(
+            interaction,
+            user,
+            "set",
+            lambda: set_user_fame_as_admin(
+                db=self.bot.db,
+                server_id=str(interaction.guild.id),
+                setter_id=str(interaction.user.id),
+                target_id=str(user.id),
+                new_fame=value,
+            ),
         )
-
-        await self._send_action_result(interaction, user, result, action_past="set")
 
     @app_commands.command(name="check", description="Check a user's fame level")
     @app_commands.describe(user="The server member to check (defaults to yourself)")

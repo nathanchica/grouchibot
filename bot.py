@@ -25,7 +25,7 @@ logger = logging.getLogger("grouchibot")
 class GrouchiBot(commands.Bot):
     def __init__(self, connect_db: bool = True):
         intents = discord.Intents.default()
-        super().__init__(command_prefix="!", intents=intents)
+        super().__init__(command_prefix=commands.when_mentioned, help_command=None, intents=intents)
         self.db = None
         self.connect_db = connect_db
 
