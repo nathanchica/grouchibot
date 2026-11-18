@@ -20,6 +20,7 @@ _BUTTON_CONFIG: dict[str, tuple[str, discord.ButtonStyle]] = {
 
 
 def format_action_headline(
+    *,
     actor: discord.User | discord.Member,
     target: discord.Member,
     action_past: str,
@@ -33,6 +34,7 @@ class FameActionView(discord.ui.LayoutView):
 
     def __init__(
         self,
+        *,
         db: AsyncIOMotorDatabase,
         actor: discord.User | discord.Member,
         target: discord.Member,
@@ -56,7 +58,9 @@ class FameActionView(discord.ui.LayoutView):
         self.action_button = discord.ui.Button(label=label, style=style)
         self.action_button.callback = self._on_action_button_click
 
-        self.text_display = discord.ui.TextDisplay(format_action_headline(actor, target, action_past))
+        self.text_display = discord.ui.TextDisplay(
+            format_action_headline(actor=actor, target=target, action_past=action_past)
+        )
         self.prompt_display = discord.ui.TextDisplay(FAME_ACTION_PROMPT)
         self.container = discord.ui.Container(
             self.text_display,

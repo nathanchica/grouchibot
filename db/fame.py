@@ -26,6 +26,7 @@ class UserFameProfile:
 
 
 async def get_user_fame_profile(
+    *,
     db: AsyncIOMotorDatabase,
     server_id: str,
     user_id: str,
@@ -52,6 +53,7 @@ async def get_user_fame_profile(
 
 
 async def modify_user_fame(
+    *,
     db: AsyncIOMotorDatabase,
     server_id: str,
     giver_id: str,
@@ -137,6 +139,7 @@ async def modify_user_fame(
 
 
 async def raise_user_fame(
+    *,
     db: AsyncIOMotorDatabase,
     server_id: str,
     giver_id: str,
@@ -153,6 +156,7 @@ async def raise_user_fame(
 
 
 async def drop_user_fame(
+    *,
     db: AsyncIOMotorDatabase,
     server_id: str,
     giver_id: str,
@@ -169,6 +173,7 @@ async def drop_user_fame(
 
 
 async def set_user_fame_as_admin(
+    *,
     db: AsyncIOMotorDatabase,
     server_id: str,
     setter_id: str,
