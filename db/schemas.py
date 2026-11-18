@@ -3,6 +3,8 @@ from typing import Any
 import pymongo
 from pymongo import IndexModel
 
+from db.constants import EmbedColor
+
 USER_FAME_TOTALS_VALIDATOR: dict[str, Any] = {
     "$jsonSchema": {
         "bsonType": "object",
@@ -74,6 +76,32 @@ FAME_TRANSACTIONS_VALIDATOR: dict[str, Any] = {
     }
 }
 
+SERVER_CONFIGS_VALIDATOR: dict[str, Any] = {
+    "$jsonSchema": {
+        "bsonType": "object",
+        "required": ["server_id", "embed_color", "admin_role_ids"],
+        "properties": {
+            "server_id": {
+                "bsonType": "string",
+                "description": "Discord guild/server ID (string)",
+            },
+            "embed_color": {
+                "bsonType": "string",
+                "enum": [color.value for color in EmbedColor],
+                "description": "Preset embed color name for the server",
+            },
+            "admin_role_ids": {
+                "bsonType": "array",
+                "uniqueItems": True,
+                "items": {
+                    "bsonType": "string",
+                },
+                "description": "List of Discord role ID strings granted admin permissions",
+            },
+        },
+    }
+}
+
 USER_FAME_TOTALS_INDEXES: list[IndexModel] = [
     # Unique compound index: (server_id, user_id)
     IndexModel(
@@ -113,5 +141,14 @@ FAME_TRANSACTIONS_INDEXES: list[IndexModel] = [
     IndexModel(
         [("server_id", pymongo.ASCENDING), ("giver_id", pymongo.ASCENDING), ("timestamp", pymongo.DESCENDING)],
         name="idx_server_giver_timestamp",
+    ),
+]
+
+SERVER_CONFIGS_INDEXES: list[IndexModel] = [
+    # Unique index: one configuration document per server
+    IndexModel(
+        [("server_id", pymongo.ASCENDING)],
+        unique=True,
+        name="uniq_server_id",
     ),
 ]
