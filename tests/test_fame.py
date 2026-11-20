@@ -509,8 +509,8 @@ def mock_target() -> MagicMock:
 @pytest.mark.parametrize(
     ("command_name", "expected_amount", "expected_verb", "expected_button_label"),
     [
-        ("raise_fame", 1, "raised", "Raise fame"),
-        ("drop_fame", -1, "dropped", "Drop fame"),
+        ("raise_fame", 1, "raised", "Give fame"),
+        ("drop_fame", -1, "dropped", None),
     ],
 )
 async def test_fame_cog_adjust_command_defers_and_sends_layout_card(
@@ -520,7 +520,7 @@ async def test_fame_cog_adjust_command_defers_and_sends_layout_card(
     command_name: str,
     expected_amount: int,
     expected_verb: str,
-    expected_button_label: str,
+    expected_button_label: str | None,
 ):
     command = getattr(fame_cog, command_name)
     events: list[str] = []
@@ -555,20 +555,28 @@ async def test_fame_cog_adjust_command_defers_and_sends_layout_card(
     view = send_kwargs["view"]
     assert isinstance(view, FameActionView)
     assert view.has_components_v2() is True
-    assert view.timeout == FAME_ACTION_BUTTON_TIMEOUT
     assert view.container.accent_colour == 0x00FFFF
     assert expected_verb in view.text_display.content
     assert "fame level is now" not in view.text_display.content
-    assert view.prompt_display.content == "-# Join in:"
     assert view.message_display is None
     assert view.container.children[0] is view.header_section
     assert view.header_section.children == [view.text_display]
     assert view.header_section.accessory is view.thumbnail
     assert isinstance(view.thumbnail, discord.ui.Thumbnail)
     assert view.thumbnail.media.url == mock_target.display_avatar.url
-    assert isinstance(view.container.children[1], discord.ui.Separator)
-    assert view.action_button.label == expected_button_label
-    assert view.action_button.disabled is False
+    if expected_button_label is not None:
+        assert view.timeout == FAME_ACTION_BUTTON_TIMEOUT
+        assert view.prompt_display is not None
+        assert view.prompt_display.content == "-# Join in:"
+        assert isinstance(view.container.children[1], discord.ui.Separator)
+        assert view.action_button is not None
+        assert view.action_button.label == expected_button_label
+        assert view.action_button.disabled is False
+    else:
+        assert view.timeout is None
+        assert view.prompt_display is None
+        assert view.action_button is None
+        assert view.container.children == [view.header_section]
     assert view.message is sent_message
 
 
@@ -629,10 +637,13 @@ async def test_fame_cog_adjust_command_with_message_displays_message_without_sto
     assert view.header_section.children == [view.text_display, view.message_display]
     assert view.header_section.accessory is view.thumbnail
     assert view.thumbnail.media.url == mock_target.display_avatar.url
-    assert isinstance(view.container.children[1], discord.ui.Separator)
-    assert view.container.children[1].visible is False
-    assert view.container.children[2] is view.prompt_display
-    assert isinstance(view.container.children[3], discord.ui.ActionRow)
+    if command_name == "raise_fame":
+        assert isinstance(view.container.children[1], discord.ui.Separator)
+        assert view.container.children[1].visible is False
+        assert view.container.children[2] is view.prompt_display
+        assert isinstance(view.container.children[3], discord.ui.ActionRow)
+    else:
+        assert view.container.children == [view.header_section]
 
     allowed_mentions = send_kwargs["allowed_mentions"]
     assert allowed_mentions.everyone is False
@@ -640,12 +651,19 @@ async def test_fame_cog_adjust_command_with_message_displays_message_without_sto
     assert allowed_mentions.users == [mock_interaction.user, mock_target]
 
 
-@pytest.mark.parametrize("command_name", ["raise_fame", "drop_fame"])
+@pytest.mark.parametrize(
+    ("command_name", "expected_container_len"),
+    [
+        ("raise_fame", 4),
+        ("drop_fame", 1),
+    ],
+)
 async def test_fame_cog_adjust_command_ignores_whitespace_only_message(
     fame_cog: FameCog,
     mock_interaction: MagicMock,
     mock_target: MagicMock,
     command_name: str,
+    expected_container_len: int,
 ):
     command = getattr(fame_cog, command_name)
     default_config = ServerConfig(server_id="111")
@@ -660,7 +678,7 @@ async def test_fame_cog_adjust_command_ignores_whitespace_only_message(
     assert view.message_display is None
     assert view.container.children[0] is view.header_section
     assert view.header_section.children == [view.text_display]
-    assert len(view.container.children) == 4
+    assert len(view.container.children) == expected_container_len
 
 
 @pytest.mark.parametrize("command_name", ["raise_fame", "drop_fame"])
@@ -1197,35 +1215,24 @@ def _make_action_view(
     return FameActionView(**kwargs)
 
 
-@pytest.mark.parametrize(
-    ("action", "action_past", "delta", "expected_label", "expected_style"),
-    [
-        ("raise", "raised", 1, "Raise fame", discord.ButtonStyle.success),
-        ("drop", "dropped", -1, "Drop fame", discord.ButtonStyle.danger),
-    ],
-)
 async def test_fame_action_view_button_success_sends_ephemeral_confirmation(
     mock_interaction: MagicMock,
     mock_target: MagicMock,
-    action: str,
-    action_past: str,
-    delta: int,
-    expected_label: str,
-    expected_style: discord.ButtonStyle,
 ):
     mock_db = MagicMock()
     view = _make_action_view(
         mock_target,
         db=mock_db,
-        action=action,
-        action_past=action_past,
-        delta=delta,
+        action="raise",
+        action_past="raised",
+        delta=1,
     )
     view.message = MagicMock()
     view.message.edit = AsyncMock()
 
-    assert view.action_button.label == expected_label
-    assert view.action_button.style == expected_style
+    assert view.action_button is not None
+    assert view.action_button.label == "Give fame"
+    assert view.action_button.style == discord.ButtonStyle.success
     assert isinstance(view.container.children[0], discord.ui.Section)
     assert view.container.children[0].children == [view.text_display]
     assert isinstance(view.container.children[0].accessory, discord.ui.Thumbnail)
@@ -1239,7 +1246,7 @@ async def test_fame_action_view_button_success_sends_ephemeral_confirmation(
     mock_interaction.user.id = 555
     events: list[str] = []
     mock_interaction.response.defer.side_effect = lambda **kwargs: events.append("defer")
-    expected_msg = f"Successfully {action_past} <@333>'s fame to 11!"
+    expected_msg = "Successfully raised <@333>'s fame to 11!"
 
     with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
         mock_modify.side_effect = lambda **kwargs: (
@@ -1259,10 +1266,24 @@ async def test_fame_action_view_button_success_sends_ephemeral_confirmation(
         server_id="111",
         giver_id="555",
         receiver_id="333",
-        amount=delta,
+        amount=1,
     )
     mock_interaction.followup.send.assert_called_once_with(expected_msg, ephemeral=True)
-    assert view.action_button.label == expected_label
+    assert view.action_button.label == "Give fame"
+    view.message.edit.assert_not_called()
+
+
+async def test_fame_action_view_drop_omits_button_and_prompt(mock_target: MagicMock):
+    view = _make_action_view(mock_target, action="drop", action_past="dropped", delta=-1)
+    view.message = MagicMock()
+    view.message.edit = AsyncMock()
+
+    assert view.action_button is None
+    assert view.prompt_display is None
+    assert view.timeout is None
+    assert view.container.children == [view.header_section]
+
+    await view.on_timeout()
     view.message.edit.assert_not_called()
 
 
@@ -1291,7 +1312,7 @@ async def test_fame_action_view_button_rejects_self_target_before_defer(
     mock_interaction: MagicMock,
     mock_target: MagicMock,
 ):
-    view = _make_action_view(mock_target, action="drop", action_past="dropped", delta=-1)
+    view = _make_action_view(mock_target, action="raise", action_past="raised", delta=1)
     mock_interaction.user.id = 333
 
     with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
@@ -1300,7 +1321,7 @@ async def test_fame_action_view_button_rejects_self_target_before_defer(
     mock_modify.assert_not_called()
     mock_interaction.response.defer.assert_not_called()
     mock_interaction.response.send_message.assert_called_once_with(
-        "You cannot drop your own fame!",
+        "You cannot raise your own fame!",
         ephemeral=True,
     )
 
@@ -1377,7 +1398,7 @@ async def test_fame_action_view_rejects_click_after_deadline_and_disables_button
 
 
 async def test_fame_action_view_on_timeout_disables_button(mock_target: MagicMock):
-    view = _make_action_view(mock_target, action="drop", action_past="dropped", delta=-1)
+    view = _make_action_view(mock_target, action="raise", action_past="raised", delta=1)
     view.message = MagicMock()
     view.message.edit = AsyncMock()
 

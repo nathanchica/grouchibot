@@ -7,8 +7,8 @@ A simple Python Discord bot with various features
 - **Slash Commands**:
   - `/time`: Returns the current time in UTC time, and local timestamp.
   - `/fame board`: Leaderboard report with custom embed and banner.
-  - `/fame raise @user`: Increments target user's fame level by 1 (once per user per UTC day) with an interactive **Raise fame** card so others can join in.
-  - `/fame drop @user`: Decrements target user's fame level by 1 (once per user per UTC day) with an interactive **Drop fame** card so others can join in.
+  - `/fame raise @user [message]`: Increments target user's fame level by 1 (once per user per UTC day) with an optional message (up to 140 characters) and an interactive **Give fame** card so others can join in.
+  - `/fame drop @user [message]`: Decrements target user's fame level by 1 (once per user per UTC day) with an optional message (up to 140 characters).
   - `/fame set @user <value>`: Overwrites a user's fame level to a specified value.
   - `/fame check [@user]`: Checks a user's fame level (defaults to yourself).
 

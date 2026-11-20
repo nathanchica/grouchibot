@@ -14,9 +14,9 @@ FAME_ACTION_PROMPT = "-# Join in:"
 GENERIC_FAME_ERROR = "Something went wrong. Please try again later."
 MAX_FAME_MESSAGE_LENGTH = 140
 
+_SUPPORTED_ACTIONS = {"raise", "drop"}
 _BUTTON_CONFIG: dict[str, tuple[str, discord.ButtonStyle]] = {
-    "raise": ("Raise fame", discord.ButtonStyle.success),
-    "drop": ("Drop fame", discord.ButtonStyle.danger),
+    "raise": ("Give fame", discord.ButtonStyle.success),
 }
 
 
@@ -44,7 +44,7 @@ def format_action_message(message: str) -> str:
 
 
 class FameActionView(discord.ui.LayoutView):
-    """Temporary Components V2 card allowing other users to repeat a raise/drop fame action for 5 minutes."""
+    """Components V2 card for raise/drop fame actions, with an optional Give fame button on raise."""
 
     def __init__(
         self,
@@ -59,10 +59,11 @@ class FameActionView(discord.ui.LayoutView):
         embed_color: int = FAME_EMBED_COLOR,
         timeout: float = FAME_ACTION_BUTTON_TIMEOUT,
     ):
-        if action not in _BUTTON_CONFIG:
+        if action not in _SUPPORTED_ACTIONS:
             raise ValueError(f"Unsupported fame button action: {action!r}")
 
-        super().__init__(timeout=timeout)
+        button_spec = _BUTTON_CONFIG.get(action)
+        super().__init__(timeout=timeout if button_spec is not None else None)
         self.db = db
         self.target_id = target.id
         self.action = action
@@ -70,9 +71,13 @@ class FameActionView(discord.ui.LayoutView):
         self._deadline = time.monotonic() + timeout
         self.message: discord.Message | discord.WebhookMessage | None = None
 
-        label, style = _BUTTON_CONFIG[action]
-        self.action_button = discord.ui.Button(label=label, style=style)
-        self.action_button.callback = self._on_action_button_click
+        self.action_button: discord.ui.Button | None = None
+        self.prompt_display: discord.ui.TextDisplay | None = None
+        if button_spec is not None:
+            label, style = button_spec
+            self.action_button = discord.ui.Button(label=label, style=style)
+            self.action_button.callback = self._on_action_button_click
+            self.prompt_display = discord.ui.TextDisplay(FAME_ACTION_PROMPT)
 
         self.text_display = discord.ui.TextDisplay(
             format_action_headline(actor=actor, target=target, action_past=action_past)
@@ -90,19 +95,27 @@ class FameActionView(discord.ui.LayoutView):
             *section_items,
             accessory=self.thumbnail,
         )
-        self.prompt_display = discord.ui.TextDisplay(FAME_ACTION_PROMPT)
+
+        container_items: list[discord.ui.Item] = [self.header_section]
+        if self.prompt_display is not None and self.action_button is not None:
+            container_items.extend(
+                [
+                    discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.small),
+                    self.prompt_display,
+                    discord.ui.ActionRow(self.action_button),
+                ]
+            )
 
         self.container = discord.ui.Container(
-            self.header_section,
-            discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.small),
-            self.prompt_display,
-            discord.ui.ActionRow(self.action_button),
+            *container_items,
             accent_color=embed_color,
         )
         self.add_item(self.container)
 
     async def _disable_button_on_message(self) -> None:
         """Disables the action button and updates the original message if available."""
+        if self.action_button is None:
+            return
         self.action_button.disabled = True
         if self.message is None:
             return
