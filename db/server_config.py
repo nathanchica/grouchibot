@@ -8,6 +8,13 @@ from db.constants import COLLECTION_SERVER_CONFIGS, DEFAULT_EMBED_COLOR, EmbedCo
 from db.models import ServerConfig, normalize_discord_id, validate_embed_color
 
 
+def _normalize_role_ids(role_ids: Iterable[str]) -> list[str]:
+    """Validates and deduplicates an iterable of Discord role ID strings."""
+    if isinstance(role_ids, str | bytes):
+        raise TypeError("role_ids must be an iterable of role ID strings, not a single string or bytes")
+    return list(dict.fromkeys(normalize_discord_id(role_id, field_name="role_id") for role_id in role_ids))
+
+
 async def _upsert_server_config(
     *,
     db: AsyncIOMotorDatabase,
@@ -110,12 +117,33 @@ async def set_admin_roles(
     role_ids: Iterable[str],
 ) -> ServerConfig:
     """Replaces the server's admin role ID list with the deduplicated role IDs."""
-    if isinstance(role_ids, str | bytes):
-        raise TypeError("role_ids must be an iterable of role ID strings, not a single string or bytes")
-    normalized_roles = list(dict.fromkeys(normalize_discord_id(role_id, field_name="role_id") for role_id in role_ids))
+    normalized_roles = _normalize_role_ids(role_ids)
     return await _upsert_server_config(
         db=db,
         server_id=server_id,
         update_ops={"$set": {"admin_role_ids": normalized_roles}},
         set_on_insert={"embed_color": DEFAULT_EMBED_COLOR.value},
+    )
+
+
+async def upsert_server_config(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+    embed_color: EmbedColor | str = DEFAULT_EMBED_COLOR,
+    admin_role_ids: Iterable[str] = (),
+) -> ServerConfig:
+    """Creates or updates a server's configuration, replacing embed_color and admin_role_ids."""
+    validated_color = validate_embed_color(embed_color)
+    normalized_roles = _normalize_role_ids(admin_role_ids)
+    return await _upsert_server_config(
+        db=db,
+        server_id=server_id,
+        update_ops={
+            "$set": {
+                "embed_color": validated_color.value,
+                "admin_role_ids": normalized_roles,
+            }
+        },
+        set_on_insert={},
     )
