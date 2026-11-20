@@ -18,6 +18,7 @@ from utils.perms import is_server_admin
 from views.fame import (
     FAME_EMBED_COLOR,
     GENERIC_FAME_ERROR,
+    MAX_FAME_MESSAGE_LENGTH,
     FameActionView,
     format_action_headline,
 )
@@ -136,6 +137,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         action_past: str,
         action: str | None = None,
         delta: int | None = None,
+        message: str | None = None,
         embed_color: int | None = None,
     ):
         """Sends a public followup on success, or deletes the thinking state and sends an ephemeral failure."""
@@ -165,9 +167,15 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             action=action,
             action_past=action_past,
             delta=delta,
+            message=message,
             embed_color=resolved_color,
         )
-        view.message = await interaction.followup.send(view=view)
+        allowed_mentions = discord.AllowedMentions(
+            everyone=False,
+            roles=False,
+            users=[interaction.user, target],
+        )
+        view.message = await interaction.followup.send(view=view, allowed_mentions=allowed_mentions)
 
     async def _execute_deferred_fame_action(
         self,
@@ -178,6 +186,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         operation: Callable[[], Awaitable[FameResult]],
         action: str | None = None,
         delta: int | None = None,
+        message: str | None = None,
         require_admin: bool = False,
     ):
         """Defers publicly, runs a fame DB operation, and handles unexpected errors cleanly."""
@@ -208,6 +217,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             action_past=action_past,
             action=action,
             delta=delta,
+            message=message,
             embed_color=embed_color,
         )
 
@@ -219,9 +229,20 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         delta: int,
         action: str,
         action_past: str,
+        message: str | None = None,
     ):
         """Helper to process standard fame adjustments (+1 raise, -1 drop)."""
         if not await self._validate_target(interaction=interaction, user=user, allow_self=False, action=action):
+            return
+
+        normalized_message = message.strip() if message is not None else None
+        if normalized_message == "":
+            normalized_message = None
+        if normalized_message is not None and len(normalized_message) > MAX_FAME_MESSAGE_LENGTH:
+            await interaction.response.send_message(
+                f"Message must be {MAX_FAME_MESSAGE_LENGTH} characters or fewer.",
+                ephemeral=True,
+            )
             return
 
         await self._execute_deferred_fame_action(
@@ -237,19 +258,52 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             ),
             action=action,
             delta=delta,
+            message=normalized_message,
         )
 
     @app_commands.command(name="raise", description="Raise a user's fame level by 1")
-    @app_commands.describe(user="The server member to give fame to")
-    async def raise_fame(self, interaction: discord.Interaction, user: discord.Member):
+    @app_commands.describe(
+        user="The server member to give fame to",
+        message=f"Optional message to include (max {MAX_FAME_MESSAGE_LENGTH} characters)",
+    )
+    async def raise_fame(
+        self,
+        interaction: discord.Interaction,
+        user: discord.Member,
+        *,
+        message: app_commands.Range[str, 1, MAX_FAME_MESSAGE_LENGTH] | None = None,
+    ):
         """Increments the target user's fame level by 1 (once per user per UTC day)."""
-        await self._adjust_fame(interaction=interaction, user=user, delta=1, action="raise", action_past="raised")
+        await self._adjust_fame(
+            interaction=interaction,
+            user=user,
+            delta=1,
+            action="raise",
+            action_past="raised",
+            message=message,
+        )
 
     @app_commands.command(name="drop", description="Decrease a user's fame level by 1")
-    @app_commands.describe(user="The server member to drop fame for")
-    async def drop_fame(self, interaction: discord.Interaction, user: discord.Member):
+    @app_commands.describe(
+        user="The server member to drop fame for",
+        message=f"Optional message to include (max {MAX_FAME_MESSAGE_LENGTH} characters)",
+    )
+    async def drop_fame(
+        self,
+        interaction: discord.Interaction,
+        user: discord.Member,
+        *,
+        message: app_commands.Range[str, 1, MAX_FAME_MESSAGE_LENGTH] | None = None,
+    ):
         """Decrements the target user's fame level by 1 (once per user per UTC day)."""
-        await self._adjust_fame(interaction=interaction, user=user, delta=-1, action="drop", action_past="dropped")
+        await self._adjust_fame(
+            interaction=interaction,
+            user=user,
+            delta=-1,
+            action="drop",
+            action_past="dropped",
+            message=message,
+        )
 
     @app_commands.command(name="set", description="(Admin only) Set a user's fame level to a specified value")
     @app_commands.describe(user="The server member to set fame for", value="The fame level to set")
