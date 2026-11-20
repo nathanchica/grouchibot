@@ -20,7 +20,12 @@ from db.fame import (
     set_user_fame_as_admin,
 )
 from db.models import ServerConfig
-from views.fame import FAME_ACTION_BUTTON_TIMEOUT, GENERIC_FAME_ERROR, FameActionView
+from views.fame import (
+    FAME_ACTION_BUTTON_TIMEOUT,
+    GENERIC_FAME_ERROR,
+    MAX_FAME_MESSAGE_LENGTH,
+    FameActionView,
+)
 
 
 def setup_mock_session(mock_db: MagicMock):
@@ -555,9 +560,150 @@ async def test_fame_cog_adjust_command_defers_and_sends_layout_card(
     assert expected_verb in view.text_display.content
     assert "fame level is now" not in view.text_display.content
     assert view.prompt_display.content == "-# Join in:"
+    assert view.message_display is None
+    assert view.container.children[0] is view.header_section
+    assert view.header_section.children == [view.text_display]
+    assert view.header_section.accessory is view.thumbnail
+    assert isinstance(view.thumbnail, discord.ui.Thumbnail)
+    assert view.thumbnail.media.url == mock_target.display_avatar.url
+    assert isinstance(view.container.children[1], discord.ui.Separator)
     assert view.action_button.label == expected_button_label
     assert view.action_button.disabled is False
     assert view.message is sent_message
+
+
+@pytest.mark.parametrize("command_name", ["raise_fame", "drop_fame"])
+def test_fame_cog_adjust_command_exposes_optional_140_char_message_param(
+    fame_cog: FameCog,
+    command_name: str,
+):
+    command = getattr(fame_cog, command_name)
+    params = {param.name: param for param in command.parameters}
+    assert "message" in params
+    message_param = params["message"]
+    assert message_param.required is False
+    assert message_param.min_value == 1
+    assert message_param.max_value == MAX_FAME_MESSAGE_LENGTH
+
+
+@pytest.mark.parametrize(
+    ("command_name", "expected_amount", "expected_verb"),
+    [
+        ("raise_fame", 1, "raised"),
+        ("drop_fame", -1, "dropped"),
+    ],
+)
+async def test_fame_cog_adjust_command_with_message_displays_message_without_storing_in_db(
+    fame_cog: FameCog,
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+    command_name: str,
+    expected_amount: int,
+    expected_verb: str,
+):
+    command = getattr(fame_cog, command_name)
+    default_config = ServerConfig(server_id="111")
+
+    with (
+        patch(
+            "cogs.fame.modify_user_fame", new=AsyncMock(return_value=MagicMock(success=True, new_total=10))
+        ) as mock_modify,
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=default_config)),
+    ):
+        await command.callback(fame_cog, mock_interaction, mock_target, message="  Great carry in raid!  ")
+
+    mock_modify.assert_called_once_with(
+        db=fame_cog.bot.db,
+        server_id="111",
+        giver_id="222",
+        receiver_id="333",
+        amount=expected_amount,
+    )
+    send_kwargs = mock_interaction.followup.send.call_args[1]
+    view = send_kwargs["view"]
+    assert isinstance(view, FameActionView)
+    assert expected_verb in view.text_display.content
+    assert view.message_display is not None
+    assert view.message_display.content == '### "Great carry in raid!"'
+    assert view.container.children[0] is view.header_section
+    assert view.header_section.children == [view.text_display, view.message_display]
+    assert view.header_section.accessory is view.thumbnail
+    assert view.thumbnail.media.url == mock_target.display_avatar.url
+    assert isinstance(view.container.children[1], discord.ui.Separator)
+    assert view.container.children[1].visible is False
+    assert view.container.children[2] is view.prompt_display
+    assert isinstance(view.container.children[3], discord.ui.ActionRow)
+
+    allowed_mentions = send_kwargs["allowed_mentions"]
+    assert allowed_mentions.everyone is False
+    assert allowed_mentions.roles is False
+    assert allowed_mentions.users == [mock_interaction.user, mock_target]
+
+
+@pytest.mark.parametrize("command_name", ["raise_fame", "drop_fame"])
+async def test_fame_cog_adjust_command_ignores_whitespace_only_message(
+    fame_cog: FameCog,
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+    command_name: str,
+):
+    command = getattr(fame_cog, command_name)
+    default_config = ServerConfig(server_id="111")
+
+    with (
+        patch("cogs.fame.modify_user_fame", new=AsyncMock(return_value=MagicMock(success=True, new_total=10))),
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=default_config)),
+    ):
+        await command.callback(fame_cog, mock_interaction, mock_target, message="   \t  ")
+
+    view = mock_interaction.followup.send.call_args[1]["view"]
+    assert view.message_display is None
+    assert view.container.children[0] is view.header_section
+    assert view.header_section.children == [view.text_display]
+    assert len(view.container.children) == 4
+
+
+@pytest.mark.parametrize("command_name", ["raise_fame", "drop_fame"])
+async def test_fame_cog_adjust_command_accepts_max_length_message(
+    fame_cog: FameCog,
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+    command_name: str,
+):
+    command = getattr(fame_cog, command_name)
+    default_config = ServerConfig(server_id="111")
+    max_msg = "a" * MAX_FAME_MESSAGE_LENGTH
+
+    with (
+        patch("cogs.fame.modify_user_fame", new=AsyncMock(return_value=MagicMock(success=True, new_total=10))),
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=default_config)),
+    ):
+        await command.callback(fame_cog, mock_interaction, mock_target, message=f"  {max_msg}  ")
+
+    view = mock_interaction.followup.send.call_args[1]["view"]
+    assert view.message_display is not None
+    assert view.message_display.content == f'### "{max_msg}"'
+
+
+@pytest.mark.parametrize("command_name", ["raise_fame", "drop_fame"])
+async def test_fame_cog_adjust_command_rejects_message_over_max_length_before_defer(
+    fame_cog: FameCog,
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+    command_name: str,
+):
+    command = getattr(fame_cog, command_name)
+    too_long = "a" * (MAX_FAME_MESSAGE_LENGTH + 1)
+
+    with patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+        await command.callback(fame_cog, mock_interaction, mock_target, message=too_long)
+
+    mock_modify.assert_not_called()
+    mock_interaction.response.defer.assert_not_called()
+    mock_interaction.response.send_message.assert_called_once_with(
+        f"Message must be {MAX_FAME_MESSAGE_LENGTH} characters or fewer.",
+        ephemeral=True,
+    )
 
 
 @pytest.mark.parametrize("command_name", ["raise_fame", "drop_fame"])
@@ -1031,6 +1177,7 @@ def _make_action_view(
     action: str = "raise",
     action_past: str = "raised",
     delta: int = 1,
+    message: str | None = None,
     embed_color: int | None = None,
     timeout: float = FAME_ACTION_BUTTON_TIMEOUT,
 ) -> FameActionView:
@@ -1042,6 +1189,7 @@ def _make_action_view(
         "action": action,
         "action_past": action_past,
         "delta": delta,
+        "message": message,
         "timeout": timeout,
     }
     if embed_color is not None:
@@ -1078,7 +1226,10 @@ async def test_fame_action_view_button_success_sends_ephemeral_confirmation(
 
     assert view.action_button.label == expected_label
     assert view.action_button.style == expected_style
-    assert isinstance(view.container.children[0], discord.ui.TextDisplay)
+    assert isinstance(view.container.children[0], discord.ui.Section)
+    assert view.container.children[0].children == [view.text_display]
+    assert isinstance(view.container.children[0].accessory, discord.ui.Thumbnail)
+    assert view.container.children[0].accessory.media.url == mock_target.display_avatar.url
     assert isinstance(view.container.children[1], discord.ui.Separator)
     assert view.container.children[1].visible is False
     assert view.container.children[1].spacing == discord.SeparatorSpacing.small
@@ -1269,3 +1420,17 @@ def test_fame_action_view_rejects_invalid_action(mock_target: MagicMock):
 def test_fame_action_view_accepts_custom_embed_color(mock_target: MagicMock):
     view = _make_action_view(mock_target, embed_color=EmbedColor.PURPLE.hex_value)
     assert view.container.accent_colour == EmbedColor.PURPLE.hex_value
+
+
+def test_fame_action_view_renders_multiline_message_as_quoted_heading(mock_target: MagicMock):
+    view = _make_action_view(mock_target, message="line one\nline two")
+    assert view.message_display is not None
+    assert view.message_display.content == '### "line one\n### line two"'
+    assert view.container.children[0] is view.header_section
+    assert view.header_section.children == [view.text_display, view.message_display]
+    assert view.header_section.accessory is view.thumbnail
+    assert view.thumbnail.media.url == mock_target.display_avatar.url
+    assert isinstance(view.container.children[1], discord.ui.Separator)
+    assert view.container.children[1].visible is False
+    assert view.container.children[2] is view.prompt_display
+    assert isinstance(view.container.children[3], discord.ui.ActionRow)

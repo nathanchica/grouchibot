@@ -3,8 +3,10 @@ from views.fame import (
     FAME_ACTION_PROMPT,
     FAME_EMBED_COLOR,
     GENERIC_FAME_ERROR,
+    MAX_FAME_MESSAGE_LENGTH,
     FameActionView,
     format_action_headline,
+    format_action_message,
 )
 
 __all__ = [
@@ -12,6 +14,8 @@ __all__ = [
     "FAME_ACTION_PROMPT",
     "FAME_EMBED_COLOR",
     "GENERIC_FAME_ERROR",
+    "MAX_FAME_MESSAGE_LENGTH",
     "FameActionView",
     "format_action_headline",
+    "format_action_message",
 ]

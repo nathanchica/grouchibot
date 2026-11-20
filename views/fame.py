@@ -12,6 +12,7 @@ FAME_EMBED_COLOR = DEFAULT_EMBED_COLOR.hex_value
 FAME_ACTION_BUTTON_TIMEOUT = 300.0
 FAME_ACTION_PROMPT = "-# Join in:"
 GENERIC_FAME_ERROR = "Something went wrong. Please try again later."
+MAX_FAME_MESSAGE_LENGTH = 140
 
 _BUTTON_CONFIG: dict[str, tuple[str, discord.ButtonStyle]] = {
     "raise": ("Raise fame", discord.ButtonStyle.success),
@@ -29,6 +30,19 @@ def format_action_headline(
     return f"{actor.mention} has {action_past} {target.mention}'s level of fame!"
 
 
+def format_action_message(message: str) -> str:
+    """Formats an optional user fame message as a quoted heading."""
+    lines = message.splitlines()
+    if not lines:
+        return ""
+    if len(lines) == 1:
+        return f'### "{lines[0]}"'
+    formatted = [f'### "{lines[0]}']
+    formatted.extend(f"### {line}" for line in lines[1:-1])
+    formatted.append(f'### {lines[-1]}"')
+    return "\n".join(formatted)
+
+
 class FameActionView(discord.ui.LayoutView):
     """Temporary Components V2 card allowing other users to repeat a raise/drop fame action for 5 minutes."""
 
@@ -41,6 +55,7 @@ class FameActionView(discord.ui.LayoutView):
         action: str,
         action_past: str,
         delta: int,
+        message: str | None = None,
         embed_color: int = FAME_EMBED_COLOR,
         timeout: float = FAME_ACTION_BUTTON_TIMEOUT,
     ):
@@ -62,9 +77,23 @@ class FameActionView(discord.ui.LayoutView):
         self.text_display = discord.ui.TextDisplay(
             format_action_headline(actor=actor, target=target, action_past=action_past)
         )
+        normalized_message = message.strip() if message is not None else None
+        self.message_display: discord.ui.TextDisplay | None = (
+            discord.ui.TextDisplay(format_action_message(normalized_message)) if normalized_message else None
+        )
+        section_items: list[discord.ui.TextDisplay] = [self.text_display]
+        if self.message_display is not None:
+            section_items.append(self.message_display)
+
+        self.thumbnail = discord.ui.Thumbnail(target.display_avatar.url)
+        self.header_section = discord.ui.Section(
+            *section_items,
+            accessory=self.thumbnail,
+        )
         self.prompt_display = discord.ui.TextDisplay(FAME_ACTION_PROMPT)
+
         self.container = discord.ui.Container(
-            self.text_display,
+            self.header_section,
             discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.small),
             self.prompt_display,
             discord.ui.ActionRow(self.action_button),
