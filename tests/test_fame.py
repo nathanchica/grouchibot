@@ -4,8 +4,13 @@ import discord
 import pytest
 from pymongo.errors import DuplicateKeyError
 
-from cogs.fame import FameCog
-from db.constants import COLLECTION_FAME_TRANSACTIONS, COLLECTION_USER_FAME_TOTALS
+from cogs.fame import ADMIN_PERMISSION_ERROR, FameCog
+from db.constants import (
+    COLLECTION_FAME_TRANSACTIONS,
+    COLLECTION_USER_FAME_TOTALS,
+    DEFAULT_EMBED_COLOR,
+    EmbedColor,
+)
 from db.fame import (
     FameResult,
     drop_user_fame,
@@ -14,6 +19,7 @@ from db.fame import (
     raise_user_fame,
     set_user_fame_as_admin,
 )
+from db.models import ServerConfig
 from views.fame import FAME_ACTION_BUTTON_TIMEOUT, GENERIC_FAME_ERROR, FameActionView
 
 
@@ -471,6 +477,8 @@ def mock_interaction() -> MagicMock:
     interaction = MagicMock()
     interaction.guild = MagicMock(id=111)
     interaction.user = MagicMock(id=222, mention="<@222>", display_name="ActorUser")
+    interaction.user.roles = []
+    interaction.user.guild_permissions = discord.Permissions.none()
     interaction.user.display_avatar.url = "https://example.com/actor.png"
     interaction.response.send_message = AsyncMock()
     interaction.response.defer = AsyncMock()
@@ -514,8 +522,12 @@ async def test_fame_cog_adjust_command_defers_and_sends_layout_card(
     mock_interaction.response.defer.side_effect = lambda **kwargs: events.append("defer")
     sent_message = MagicMock()
     mock_interaction.followup.send = AsyncMock(return_value=sent_message)
+    default_config = ServerConfig(server_id="111")
 
-    with patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+    with (
+        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=default_config)) as mock_get_config,
+    ):
         mock_modify.side_effect = lambda **kwargs: events.append("db") or MagicMock(success=True, new_total=10)
         await command.callback(fame_cog, mock_interaction, mock_target)
 
@@ -526,6 +538,7 @@ async def test_fame_cog_adjust_command_defers_and_sends_layout_card(
         receiver_id="333",
         amount=expected_amount,
     )
+    mock_get_config.assert_awaited_once_with(db=fame_cog.bot.db, server_id="111")
     assert events == ["defer", "db"]
     mock_interaction.response.defer.assert_called_once_with()
     mock_interaction.delete_original_response.assert_not_called()
@@ -547,6 +560,41 @@ async def test_fame_cog_adjust_command_defers_and_sends_layout_card(
     assert view.message is sent_message
 
 
+@pytest.mark.parametrize("command_name", ["raise_fame", "drop_fame"])
+async def test_fame_cog_adjust_command_uses_configured_embed_color(
+    fame_cog: FameCog,
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+    command_name: str,
+):
+    command = getattr(fame_cog, command_name)
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.BLURPLE)
+
+    with (
+        patch("cogs.fame.modify_user_fame", new=AsyncMock(return_value=MagicMock(success=True, new_total=10))),
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+    ):
+        await command.callback(fame_cog, mock_interaction, mock_target)
+
+    view = mock_interaction.followup.send.call_args[1]["view"]
+    assert view.container.accent_colour == EmbedColor.BLURPLE.hex_value
+
+
+async def test_fame_cog_adjust_command_falls_back_to_default_color_on_config_error(
+    fame_cog: FameCog,
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+):
+    with (
+        patch("cogs.fame.modify_user_fame", new=AsyncMock(return_value=MagicMock(success=True, new_total=10))),
+        patch("cogs.fame.get_server_config", new=AsyncMock(side_effect=RuntimeError("Config lookup failed"))),
+    ):
+        await fame_cog.raise_fame.callback(fame_cog, mock_interaction, mock_target)
+
+    view = mock_interaction.followup.send.call_args[1]["view"]
+    assert view.container.accent_colour == DEFAULT_EMBED_COLOR.hex_value
+
+
 async def test_fame_cog_set_fame_defers_and_sends_public_embed(
     fame_cog: FameCog,
     mock_interaction: MagicMock,
@@ -554,11 +602,18 @@ async def test_fame_cog_set_fame_defers_and_sends_public_embed(
 ):
     events: list[str] = []
     mock_interaction.response.defer.side_effect = lambda **kwargs: events.append("defer")
+    mock_interaction.user.roles = [MagicMock(id=999)]
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD, admin_role_ids=["999"])
 
-    with patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set:
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock()) as mock_get_config,
+        patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set,
+    ):
+        mock_get_config.side_effect = lambda **kwargs: events.append("config_db") or config
         mock_set.side_effect = lambda **kwargs: events.append("db") or MagicMock(success=True, new_total=42)
         await fame_cog.set_fame.callback(fame_cog, mock_interaction, user=mock_target, value=42)
 
+    mock_get_config.assert_awaited_once_with(db=fame_cog.bot.db, server_id="111")
     mock_set.assert_called_once_with(
         db=fame_cog.bot.db,
         server_id="111",
@@ -566,13 +621,14 @@ async def test_fame_cog_set_fame_defers_and_sends_public_embed(
         target_id="333",
         new_fame=42,
     )
-    assert events == ["defer", "db"]
+    assert events == ["defer", "config_db", "db"]
     mock_interaction.response.defer.assert_called_once_with()
     mock_interaction.delete_original_response.assert_not_called()
     mock_interaction.followup.send.assert_called_once()
     assert mock_interaction.followup.send.call_args[1].get("ephemeral", False) is False
     assert "view" not in mock_interaction.followup.send.call_args[1]
     embed = mock_interaction.followup.send.call_args[1]["embed"]
+    assert embed.color.value == EmbedColor.GOLD.hex_value
     assert "set" in embed.description
     assert "fame level is now `42`" in embed.description
 
@@ -583,15 +639,138 @@ async def test_fame_cog_set_fame_on_self_is_permitted(
     mock_target: MagicMock,
 ):
     mock_target.id = mock_interaction.user.id
+    mock_interaction.user.roles = [MagicMock(id=555), MagicMock(id=999)]
+    config = ServerConfig(server_id="111", admin_role_ids=["888", "999"])
 
-    with patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set:
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set,
+    ):
         mock_set.return_value = MagicMock(success=True, new_total=100)
         await fame_cog.set_fame.callback(fame_cog, mock_interaction, user=mock_target, value=100)
 
+    mock_set.assert_awaited_once()
     mock_interaction.response.defer.assert_called_once_with()
     mock_interaction.delete_original_response.assert_not_called()
     mock_interaction.followup.send.assert_called_once()
     assert mock_interaction.followup.send.call_args[1].get("ephemeral", False) is False
+
+
+@pytest.mark.parametrize(
+    ("user_roles", "guild_permissions"),
+    [
+        ([], discord.Permissions.none()),
+        ([MagicMock(id=777)], discord.Permissions.none()),
+        ([MagicMock(id=777)], discord.Permissions(moderate_members=True)),
+        (None, discord.Permissions(moderate_members=True)),
+    ],
+)
+async def test_fame_cog_set_fame_rejects_non_admin_with_ephemeral_error(
+    fame_cog: FameCog,
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+    user_roles: list[MagicMock] | None,
+    guild_permissions: discord.Permissions,
+):
+    if user_roles is None:
+        del mock_interaction.user.roles
+    else:
+        mock_interaction.user.roles = user_roles
+    mock_interaction.user.guild_permissions = guild_permissions
+    config = ServerConfig(server_id="111", admin_role_ids=["999"])
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set,
+    ):
+        await fame_cog.set_fame.callback(fame_cog, mock_interaction, user=mock_target, value=42)
+
+    mock_set.assert_not_called()
+    mock_interaction.response.defer.assert_called_once_with()
+    mock_interaction.delete_original_response.assert_called_once()
+    mock_interaction.followup.send.assert_called_once_with(ADMIN_PERMISSION_ERROR, ephemeral=True)
+
+
+async def test_fame_cog_set_fame_falls_back_to_moderate_members_when_no_admin_roles_configured(
+    fame_cog: FameCog,
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+):
+    mock_interaction.user.roles = []
+    mock_interaction.user.guild_permissions = discord.Permissions(moderate_members=True)
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.BLURPLE, admin_role_ids=[])
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set,
+    ):
+        mock_set.return_value = MagicMock(success=True, new_total=15)
+        await fame_cog.set_fame.callback(fame_cog, mock_interaction, user=mock_target, value=15)
+
+    mock_set.assert_awaited_once_with(
+        db=fame_cog.bot.db,
+        server_id="111",
+        setter_id="222",
+        target_id="333",
+        new_fame=15,
+    )
+    mock_interaction.response.defer.assert_called_once_with()
+    mock_interaction.delete_original_response.assert_not_called()
+    embed = mock_interaction.followup.send.call_args[1]["embed"]
+    assert embed.color.value == EmbedColor.BLURPLE.hex_value
+    assert "fame level is now `15`" in embed.description
+
+
+@pytest.mark.parametrize(
+    "guild_permissions",
+    [
+        discord.Permissions.none(),
+        MagicMock(),
+        None,
+    ],
+)
+async def test_fame_cog_set_fame_rejects_without_moderate_members_when_no_admin_roles_configured(
+    fame_cog: FameCog,
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+    guild_permissions: discord.Permissions | MagicMock | None,
+):
+    mock_interaction.user.roles = [MagicMock(id=999)]
+    if guild_permissions is None:
+        del mock_interaction.user.guild_permissions
+    else:
+        mock_interaction.user.guild_permissions = guild_permissions
+    config = ServerConfig(server_id="111", admin_role_ids=[])
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set,
+    ):
+        await fame_cog.set_fame.callback(fame_cog, mock_interaction, user=mock_target, value=42)
+
+    mock_set.assert_not_called()
+    mock_interaction.response.defer.assert_called_once_with()
+    mock_interaction.delete_original_response.assert_called_once()
+    mock_interaction.followup.send.assert_called_once_with(ADMIN_PERMISSION_ERROR, ephemeral=True)
+
+
+async def test_fame_cog_set_fame_fails_closed_on_server_config_error(
+    fame_cog: FameCog,
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+):
+    mock_interaction.user.roles = [MagicMock(id=999)]
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(side_effect=RuntimeError("MongoDB timeout"))),
+        patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set,
+    ):
+        await fame_cog.set_fame.callback(fame_cog, mock_interaction, user=mock_target, value=42)
+
+    mock_set.assert_not_called()
+    mock_interaction.response.defer.assert_called_once_with()
+    mock_interaction.delete_original_response.assert_called_once()
+    mock_interaction.followup.send.assert_called_once_with(GENERIC_FAME_ERROR, ephemeral=True)
 
 
 async def test_fame_cog_failure_after_defer_deletes_thinking_and_sends_ephemeral(
@@ -599,10 +778,14 @@ async def test_fame_cog_failure_after_defer_deletes_thinking_and_sends_ephemeral
     mock_interaction: MagicMock,
     mock_target: MagicMock,
 ):
-    with patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+    with (
+        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+        patch("cogs.fame.get_server_config", new=AsyncMock()) as mock_get_config,
+    ):
         mock_modify.return_value = MagicMock(success=False, message="You can't raise or drop anymore today!")
         await fame_cog.raise_fame.callback(fame_cog, mock_interaction, mock_target)
 
+    mock_get_config.assert_not_called()
     mock_interaction.response.defer.assert_called_once_with()
     mock_interaction.delete_original_response.assert_called_once()
     mock_interaction.followup.send.assert_called_once_with(
@@ -709,8 +892,12 @@ async def test_fame_cog_check_fame(
     expected_user_id: str,
 ):
     target_arg = mock_target if use_explicit_target else None
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.GREEN)
 
-    with patch("cogs.fame.get_user_fame_profile", new=AsyncMock()) as mock_profile:
+    with (
+        patch("cogs.fame.get_user_fame_profile", new=AsyncMock()) as mock_profile,
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)) as mock_get_config,
+    ):
         mock_profile.return_value = MagicMock(total_fame=25)
         await fame_cog.check_fame.callback(fame_cog, mock_interaction, user=target_arg)
 
@@ -719,9 +906,56 @@ async def test_fame_cog_check_fame(
         server_id="111",
         user_id=expected_user_id,
     )
+    mock_get_config.assert_awaited_once_with(db=fame_cog.bot.db, server_id="111")
     mock_interaction.response.send_message.assert_called_once()
     embed = mock_interaction.response.send_message.call_args[1]["embed"]
+    assert embed.color.value == EmbedColor.GREEN.hex_value
     assert embed.fields[0].value == "`25`"
+
+
+async def test_fame_cog_check_fame_falls_back_to_default_color_on_config_error(
+    fame_cog: FameCog,
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+):
+    with (
+        patch("cogs.fame.get_user_fame_profile", new=AsyncMock(return_value=MagicMock(total_fame=10))),
+        patch("cogs.fame.get_server_config", new=AsyncMock(side_effect=RuntimeError("Config error"))),
+    ):
+        await fame_cog.check_fame.callback(fame_cog, mock_interaction, user=mock_target)
+
+    embed = mock_interaction.response.send_message.call_args[1]["embed"]
+    assert embed.color.value == DEFAULT_EMBED_COLOR.hex_value
+
+
+async def test_fame_cog_board_uses_configured_embed_color(
+    fame_cog: FameCog,
+    mock_interaction: MagicMock,
+):
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.RED)
+
+    with patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)) as mock_get_config:
+        await fame_cog.board.callback(fame_cog, mock_interaction)
+
+    mock_get_config.assert_awaited_once_with(db=fame_cog.bot.db, server_id="111")
+    mock_interaction.response.send_message.assert_called_once()
+    embed = mock_interaction.response.send_message.call_args[1]["embed"]
+    assert embed.color.value == EmbedColor.RED.hex_value
+
+
+async def test_fame_cog_board_uses_default_color_without_guild_or_db(
+    fame_cog: FameCog,
+    mock_interaction: MagicMock,
+):
+    mock_interaction.guild = None
+    fame_cog.bot.db = None
+
+    with patch("cogs.fame.get_server_config", new=AsyncMock()) as mock_get_config:
+        await fame_cog.board.callback(fame_cog, mock_interaction)
+
+    mock_get_config.assert_not_called()
+    embed = mock_interaction.response.send_message.call_args[1]["embed"]
+    assert embed.color.value == DEFAULT_EMBED_COLOR.hex_value
 
 
 @pytest.mark.parametrize(
@@ -773,8 +1007,13 @@ async def test_fame_cog_cleans_up_on_unexpected_db_error(
     extra_kwargs: dict,
 ):
     command = getattr(fame_cog, command_name)
+    mock_interaction.user.roles = [MagicMock(id=999)]
+    config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch(patch_target, new=AsyncMock(side_effect=RuntimeError("MongoDB timeout"))):
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch(patch_target, new=AsyncMock(side_effect=RuntimeError("MongoDB timeout"))),
+    ):
         await command.callback(fame_cog, mock_interaction, user=mock_target, **extra_kwargs)
 
     mock_interaction.response.defer.assert_called_once_with()
@@ -792,18 +1031,22 @@ def _make_action_view(
     action: str = "raise",
     action_past: str = "raised",
     delta: int = 1,
+    embed_color: int | None = None,
     timeout: float = FAME_ACTION_BUTTON_TIMEOUT,
 ) -> FameActionView:
     actor = MagicMock(mention="<@222>")
-    return FameActionView(
-        db=db or MagicMock(),
-        actor=actor,
-        target=mock_target,
-        action=action,
-        action_past=action_past,
-        delta=delta,
-        timeout=timeout,
-    )
+    kwargs: dict = {
+        "db": db or MagicMock(),
+        "actor": actor,
+        "target": mock_target,
+        "action": action,
+        "action_past": action_past,
+        "delta": delta,
+        "timeout": timeout,
+    }
+    if embed_color is not None:
+        kwargs["embed_color"] = embed_color
+    return FameActionView(**kwargs)
 
 
 @pytest.mark.parametrize(
@@ -1021,3 +1264,8 @@ async def test_fame_action_view_on_timeout_handles_edit_errors(
 def test_fame_action_view_rejects_invalid_action(mock_target: MagicMock):
     with pytest.raises(ValueError, match="Unsupported fame button action"):
         _make_action_view(mock_target, action="set", action_past="set", delta=0)
+
+
+def test_fame_action_view_accepts_custom_embed_color(mock_target: MagicMock):
+    view = _make_action_view(mock_target, embed_color=EmbedColor.PURPLE.hex_value)
+    assert view.container.accent_colour == EmbedColor.PURPLE.hex_value

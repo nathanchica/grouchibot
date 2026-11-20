@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 
@@ -5,7 +6,15 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from db import FameResult, get_user_fame_profile, modify_user_fame, set_user_fame_as_admin
+from db import (
+    DEFAULT_EMBED_COLOR,
+    FameResult,
+    get_server_config,
+    get_user_fame_profile,
+    modify_user_fame,
+    set_user_fame_as_admin,
+)
+from utils.perms import is_server_admin
 from views.fame import (
     FAME_EMBED_COLOR,
     GENERIC_FAME_ERROR,
@@ -14,6 +23,8 @@ from views.fame import (
 )
 
 logger = logging.getLogger(__name__)
+
+ADMIN_PERMISSION_ERROR = "You do not have permission to use this command."
 
 
 @app_commands.guild_only()
@@ -59,6 +70,31 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
 
         return True
 
+    async def _get_embed_color(self, *, interaction: discord.Interaction) -> int:
+        """Returns the configured embed hex color for the interaction's server, or the default color."""
+        if interaction.guild is None or self.bot.db is None:
+            return DEFAULT_EMBED_COLOR.hex_value
+        try:
+            config = await get_server_config(db=self.bot.db, server_id=str(interaction.guild.id))
+            return config.embed_color.hex_value
+        except Exception:
+            logger.warning(
+                "Failed to load server config embed color for server %s; using default",
+                interaction.guild.id,
+                exc_info=True,
+            )
+            return DEFAULT_EMBED_COLOR.hex_value
+
+    async def _authorize_admin(self, *, interaction: discord.Interaction) -> tuple[str | None, int | None]:
+        """Loads server config and verifies the user is authorized for admin fame actions.
+
+        Returns `(error_message, embed_color)`. When `error_message` is None, authorization succeeded.
+        """
+        config = await get_server_config(db=self.bot.db, server_id=str(interaction.guild.id))
+        if not is_server_admin(user=interaction.user, admin_role_ids=config.admin_role_ids):
+            return ADMIN_PERMISSION_ERROR, None
+        return None, config.embed_color.hex_value
+
     @staticmethod
     def _create_action_embed(
         *,
@@ -66,12 +102,13 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         target: discord.Member,
         action_past: str,
         new_total: int,
+        embed_color: int = FAME_EMBED_COLOR,
     ) -> discord.Embed:
         """Constructs an embed notification for admin fame updates."""
         headline = format_action_headline(actor=actor, target=target, action_past=action_past)
         embed = discord.Embed(
             description=f"{headline}\n\n**{target.display_name}**'s fame level is now `{new_total}`.",
-            color=FAME_EMBED_COLOR,
+            color=embed_color,
         )
         embed.set_thumbnail(url=target.display_avatar.url)
         return embed
@@ -99,11 +136,16 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         action_past: str,
         action: str | None = None,
         delta: int | None = None,
+        embed_color: int | None = None,
     ):
         """Sends a public followup on success, or deletes the thinking state and sends an ephemeral failure."""
         if not result.success:
             await self._send_ephemeral_followup_error(interaction, result.message)
             return
+
+        resolved_color = (
+            embed_color if embed_color is not None else await self._get_embed_color(interaction=interaction)
+        )
 
         if action is None or delta is None:
             embed = self._create_action_embed(
@@ -111,6 +153,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
                 target=target,
                 action_past=action_past,
                 new_total=result.new_total,
+                embed_color=resolved_color,
             )
             await interaction.followup.send(embed=embed)
             return
@@ -122,6 +165,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             action=action,
             action_past=action_past,
             delta=delta,
+            embed_color=resolved_color,
         )
         view.message = await interaction.followup.send(view=view)
 
@@ -134,12 +178,21 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         operation: Callable[[], Awaitable[FameResult]],
         action: str | None = None,
         delta: int | None = None,
+        require_admin: bool = False,
     ):
         """Defers publicly, runs a fame DB operation, and handles unexpected errors cleanly."""
         await interaction.response.defer()
 
+        embed_color: int | None = None
         try:
-            result = await operation()
+            if require_admin:
+                auth_error, embed_color = await self._authorize_admin(interaction=interaction)
+                if auth_error is not None:
+                    result = FameResult(success=False, new_total=0, message=auth_error)
+                else:
+                    result = await operation()
+            else:
+                result = await operation()
         except Exception:
             logger.exception("Failed to %s fame for user %s", action_past, target.id)
             await self._send_ephemeral_followup_error(
@@ -155,6 +208,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             action_past=action_past,
             action=action,
             delta=delta,
+            embed_color=embed_color,
         )
 
     async def _adjust_fame(
@@ -201,7 +255,6 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
     @app_commands.describe(user="The server member to set fame for", value="The fame level to set")
     async def set_fame(self, interaction: discord.Interaction, *, user: discord.Member, value: int):
         """Overwrites the target user's fame level to a specified value."""
-        # NOTE: Available to everyone for now; will be restricted to admin role in the future.
         if not await self._validate_target(interaction=interaction, user=user, allow_self=True, action="set"):
             return
 
@@ -209,6 +262,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             interaction=interaction,
             target=user,
             action_past="set",
+            require_admin=True,
             operation=lambda: set_user_fame_as_admin(
                 db=self.bot.db,
                 server_id=str(interaction.guild.id),
@@ -230,17 +284,20 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             return
 
         target = user or interaction.user
-        profile = await get_user_fame_profile(
-            db=self.bot.db,
-            server_id=str(interaction.guild.id),
-            user_id=str(target.id),
+        profile, embed_color = await asyncio.gather(
+            get_user_fame_profile(
+                db=self.bot.db,
+                server_id=str(interaction.guild.id),
+                user_id=str(target.id),
+            ),
+            self._get_embed_color(interaction=interaction),
         )
 
         formatted_fame = str(profile.total_fame)
         embed = discord.Embed(
             title=target.display_name,
             url=f"https://discord.com/users/{target.id}",
-            color=0x00FFFF,
+            color=embed_color,
         )
         embed.add_field(name="Fame", value=f"`{formatted_fame}`", inline=True)
 
@@ -273,10 +330,11 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
 > **5.** <@567890123456789012> gave out **5** fame
 """
 
+        embed_color = await self._get_embed_color(interaction=interaction)
         embed = discord.Embed(
             title="Aqua Fame Report for Oct 31 - Nov 07",
             description=description,
-            color=0x00FFFF,
+            color=embed_color,
         )
         embed.set_image(
             url="https://media.discordapp.net/attachments/1560956010074480730/1567828856189223053/image.png?ex=6af0e5a8&is=6aef9428&hm=3acfce7af3b1c8d84c2d590632d2058b65a4d674114e55fef7c94cdea5082502&=&format=webp&quality=lossless&width=512&height=289"
