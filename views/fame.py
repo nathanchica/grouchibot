@@ -4,11 +4,11 @@ import time
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import modify_user_fame
+from db import DEFAULT_EMBED_COLOR, modify_user_fame
 
 logger = logging.getLogger(__name__)
 
-FAME_EMBED_COLOR = 0x00FFFF
+FAME_EMBED_COLOR = DEFAULT_EMBED_COLOR.hex_value
 FAME_ACTION_BUTTON_TIMEOUT = 300.0
 FAME_ACTION_PROMPT = "-# Join in:"
 GENERIC_FAME_ERROR = "Something went wrong. Please try again later."
@@ -41,6 +41,7 @@ class FameActionView(discord.ui.LayoutView):
         action: str,
         action_past: str,
         delta: int,
+        embed_color: int = FAME_EMBED_COLOR,
         timeout: float = FAME_ACTION_BUTTON_TIMEOUT,
     ):
         if action not in _BUTTON_CONFIG:
@@ -67,7 +68,7 @@ class FameActionView(discord.ui.LayoutView):
             discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.small),
             self.prompt_display,
             discord.ui.ActionRow(self.action_button),
-            accent_color=FAME_EMBED_COLOR,
+            accent_color=embed_color,
         )
         self.add_item(self.container)
 
