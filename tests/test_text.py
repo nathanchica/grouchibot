@@ -1,0 +1,106 @@
+import pytest
+
+from utils.text import (
+    contains_url_or_invite,
+    escape_discord_text,
+    normalize_single_line,
+    sanitize_user_message,
+    strip_unsafe_chars,
+)
+
+
+def test_strip_unsafe_chars_removes_control_and_cf_format_chars():
+    dirty = "hello\x00\x07\u061c\u200b\u202e\u206a\U000e0001\U000e0061world\ufeff\u2066!"
+    assert strip_unsafe_chars(text=dirty) == "helloworld!"
+
+
+def test_strip_unsafe_chars_preserves_emoji_zwj_and_standard_whitespace():
+    text = "great job \n\t 👨‍👩‍👧"
+    assert strip_unsafe_chars(text=text) == text
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("  hello   world  ", "hello world"),
+        ("line one\n\nline\ttwo", "line one line two"),
+        ("   \t\n  ", None),
+        ("\u200b\u200d\ufeff  ", None),
+        ("\u061c\u206a\U000e0020\U000e007f", None),
+        ("\ufe0f", None),
+        ("\u0301\u20e3", None),
+        ("family 👨‍👩‍👧", "family 👨‍👩‍👧"),
+        ("heart ❤️ cafe\u0301 1\ufe0f\u20e3", "heart ❤️ cafe\u0301 1\ufe0f\u20e3"),
+    ],
+)
+def test_normalize_single_line(raw: str, expected: str | None):
+    assert normalize_single_line(text=raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("https://example.com", True),
+        ("HTTP://example.com/path", True),
+        ("check www.example.com now", True),
+        ("join discord.gg/abc123", True),
+        ("join discord.com/invite/abc123", True),
+        ("join discordapp.com/invite/abc123", True),
+        ("ftp://files.example.com", True),
+        ("great carry in raid!", False),
+        ("gg wp!", False),
+        ("2.5x xp coupon", False),
+        ("wait... what?!", False),
+    ],
+)
+def test_contains_url_or_invite(text: str, expected: bool):
+    assert contains_url_or_invite(text=text) is expected
+
+
+def test_sanitize_user_message_allows_clean_message_within_limit():
+    msg, err = sanitize_user_message(message="  hello\nworld  ", max_length=140)
+    assert msg == "hello world"
+    assert err is None
+
+
+def test_sanitize_user_message_treats_none_and_invisible_only_as_none():
+    assert sanitize_user_message(message=None, max_length=140) == (None, None)
+    assert sanitize_user_message(message=" \u200b\u200d\n ", max_length=140) == (None, None)
+
+
+def test_sanitize_user_message_rejects_over_limit_after_normalization():
+    msg, err = sanitize_user_message(message="a" * 141, max_length=140)
+    assert msg is None
+    assert err == "Message must be 140 characters or fewer."
+
+
+def test_sanitize_user_message_allows_over_140_raw_if_extra_whitespace_collapses_under_limit():
+    raw = ("   " * 20) + ("a" * 140)
+    msg, err = sanitize_user_message(message=raw, max_length=140)
+    assert msg == "a" * 140
+    assert err is None
+
+
+@pytest.mark.parametrize(
+    "bad_message",
+    [
+        "free stuff https://evil.example",
+        "join discord.gg/scam",
+        "visit www.phishing.example",
+    ],
+)
+def test_sanitize_user_message_rejects_urls_and_invites(bad_message: str):
+    msg, err = sanitize_user_message(message=bad_message, max_length=140)
+    assert msg is None
+    assert err == "Message cannot contain links or server invites."
+
+
+def test_escape_discord_text_escapes_markdown_and_mentions_while_preserving_custom_emojis():
+    raw = "@everyone <@123456789012345678> ||spoiler|| *bold* [click](x) <:happy_pepe:123456789012345678>"
+    escaped = escape_discord_text(text=raw)
+    assert "@\u200beveryone" in escaped
+    assert "<@\u200b123456789012345678>" in escaped
+    assert "\\|\\|spoiler\\|\\|" in escaped
+    assert "\\*bold\\*" in escaped
+    assert "\\[click](x)" in escaped
+    assert "<:happy_pepe:123456789012345678>" in escaped
