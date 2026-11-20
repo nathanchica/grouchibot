@@ -1,0 +1,121 @@
+from collections.abc import Iterable
+from typing import Any
+
+from motor.motor_asyncio import AsyncIOMotorDatabase
+from pymongo import ReturnDocument
+
+from db.constants import COLLECTION_SERVER_CONFIGS, DEFAULT_EMBED_COLOR, EmbedColor
+from db.models import ServerConfig, normalize_discord_id, validate_embed_color
+
+
+async def _upsert_server_config(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+    update_ops: dict[str, Any],
+    set_on_insert: dict[str, Any],
+) -> ServerConfig:
+    """Atomically upserts fields on a server's configuration document and returns the updated config."""
+    server_id_str = normalize_discord_id(server_id, field_name="server_id")
+    update: dict[str, Any] = {
+        **update_ops,
+        "$setOnInsert": {
+            "server_id": server_id_str,
+            **set_on_insert,
+        },
+    }
+    doc = await db[COLLECTION_SERVER_CONFIGS].find_one_and_update(
+        {"server_id": server_id_str},
+        update,
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+    if doc is None:
+        raise RuntimeError(f"Failed to upsert server config for server '{server_id_str}'")
+    return ServerConfig.from_dict(doc)
+
+
+async def get_server_config(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+) -> ServerConfig:
+    """Returns the configuration for a server without modifying the database.
+
+    If the server has no record in server_configs, returns a default ServerConfig
+    with embed_color = DEFAULT_EMBED_COLOR and admin_role_ids = [].
+    """
+    server_id_str = normalize_discord_id(server_id, field_name="server_id")
+    doc = await db[COLLECTION_SERVER_CONFIGS].find_one({"server_id": server_id_str})
+    if doc is None:
+        return ServerConfig(server_id=server_id_str)
+    return ServerConfig.from_dict(doc)
+
+
+async def set_embed_color(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+    embed_color: EmbedColor | str,
+) -> ServerConfig:
+    """Sets the default embed color for a server (upserting the config document if needed)."""
+    validated_color = validate_embed_color(embed_color)
+    return await _upsert_server_config(
+        db=db,
+        server_id=server_id,
+        update_ops={"$set": {"embed_color": validated_color.value}},
+        set_on_insert={"admin_role_ids": []},
+    )
+
+
+async def add_admin_role(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+    role_id: str,
+) -> ServerConfig:
+    """Adds a role ID to the server's admin role list without duplicates."""
+    normalized_role_id = normalize_discord_id(role_id, field_name="role_id")
+    return await _upsert_server_config(
+        db=db,
+        server_id=server_id,
+        update_ops={"$addToSet": {"admin_role_ids": normalized_role_id}},
+        set_on_insert={"embed_color": DEFAULT_EMBED_COLOR.value},
+    )
+
+
+async def remove_admin_role(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+    role_id: str,
+) -> ServerConfig:
+    """Removes a role ID from the server's admin role list if the config exists."""
+    server_id_str = normalize_discord_id(server_id, field_name="server_id")
+    normalized_role_id = normalize_discord_id(role_id, field_name="role_id")
+    doc = await db[COLLECTION_SERVER_CONFIGS].find_one_and_update(
+        {"server_id": server_id_str},
+        {"$pull": {"admin_role_ids": normalized_role_id}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if doc is None:
+        return ServerConfig(server_id=server_id_str)
+    return ServerConfig.from_dict(doc)
+
+
+async def set_admin_roles(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+    role_ids: Iterable[str],
+) -> ServerConfig:
+    """Replaces the server's admin role ID list with the deduplicated role IDs."""
+    if isinstance(role_ids, str | bytes):
+        raise TypeError("role_ids must be an iterable of role ID strings, not a single string or bytes")
+    normalized_roles = list(dict.fromkeys(normalize_discord_id(role_id, field_name="role_id") for role_id in role_ids))
+    return await _upsert_server_config(
+        db=db,
+        server_id=server_id,
+        update_ops={"$set": {"admin_role_ids": normalized_roles}},
+        set_on_insert={"embed_color": DEFAULT_EMBED_COLOR.value},
+    )

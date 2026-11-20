@@ -6,14 +6,25 @@ import pytest
 from bson import ObjectId
 
 from db.client import get_database, get_mongo_client, ping_database
-from db.constants import DEFAULT_DATABASE_NAME
-from db.models import FameTransaction, UserFameTotal
+from db.constants import (
+    COLLECTION_FAME_TRANSACTIONS,
+    COLLECTION_SERVER_CONFIGS,
+    COLLECTION_USER_FAME_TOTALS,
+    DEFAULT_DATABASE_NAME,
+    DEFAULT_EMBED_COLOR,
+    EMBED_COLOR_VALUES,
+    EmbedColor,
+)
+from db.models import FameTransaction, ServerConfig, UserFameTotal
 from db.schemas import (
     FAME_TRANSACTIONS_INDEXES,
     FAME_TRANSACTIONS_VALIDATOR,
+    SERVER_CONFIGS_INDEXES,
+    SERVER_CONFIGS_VALIDATOR,
     USER_FAME_TOTALS_INDEXES,
     USER_FAME_TOTALS_VALIDATOR,
 )
+from db.setup import init_db
 
 
 def test_user_fame_totals_schema_validator():
@@ -183,3 +194,122 @@ async def test_grouchibot_connect_db_false_skips_mongo():
         mock_get_db.assert_not_called()
         mock_ping.assert_not_called()
         assert bot.db is None
+
+
+def test_embed_color_enum_and_hex_values():
+    assert DEFAULT_EMBED_COLOR == EmbedColor.AQUA
+    assert DEFAULT_EMBED_COLOR == "aqua"
+    assert EmbedColor.AQUA.hex_value == 0x00FFFF
+    assert set(EMBED_COLOR_VALUES.keys()) == set(EmbedColor)
+    for color in EmbedColor:
+        assert 0 <= color.hex_value <= 0xFFFFFF
+
+
+def test_server_configs_schema_validator():
+    schema = SERVER_CONFIGS_VALIDATOR["$jsonSchema"]
+    assert schema["bsonType"] == "object"
+    assert set(schema["required"]) == {"server_id", "embed_color", "admin_role_ids"}
+    assert "additionalProperties" not in schema
+
+    props = schema["properties"]
+    assert props["server_id"]["bsonType"] == "string"
+    assert props["embed_color"]["bsonType"] == "string"
+    assert props["embed_color"]["enum"] == [color.value for color in EmbedColor]
+    assert props["admin_role_ids"]["bsonType"] == "array"
+    assert props["admin_role_ids"]["uniqueItems"] is True
+    assert props["admin_role_ids"]["items"]["bsonType"] == "string"
+
+
+def test_server_configs_indexes():
+    unique_idx = next(
+        (idx for idx in SERVER_CONFIGS_INDEXES if idx.document.get("unique") is True),
+        None,
+    )
+    assert unique_idx is not None, "Missing unique index on server_configs"
+
+    keys = list(unique_idx.document["key"].items())
+    assert keys == [("server_id", pymongo.ASCENDING)]
+    assert unique_idx.document["name"] == "uniq_server_id"
+
+
+def test_server_config_model():
+    default_config = ServerConfig(server_id="123456")
+    assert default_config.embed_color == EmbedColor.AQUA
+    assert default_config.embed_color.hex_value == 0x00FFFF
+    assert default_config.admin_role_ids == []
+
+    config = ServerConfig(
+        server_id="123456",
+        embed_color=EmbedColor.ORANGE,
+        admin_role_ids=["111", "222", "111"],
+    )
+    assert config.admin_role_ids == ["111", "222"]
+
+    d = config.to_dict()
+    assert d == {
+        "server_id": "123456",
+        "embed_color": "orange",
+        "admin_role_ids": ["111", "222"],
+    }
+    assert "_id" not in d
+
+    # from_dict roundtrip
+    oid = ObjectId()
+    d["_id"] = oid
+    reconstructed = ServerConfig.from_dict(d)
+    assert reconstructed.server_id == "123456"
+    assert reconstructed.embed_color == EmbedColor.ORANGE
+    assert reconstructed.admin_role_ids == ["111", "222"]
+    assert reconstructed._id == oid
+
+
+def test_server_config_model_normalizes_and_validates():
+    normalized = ServerConfig.from_dict({"server_id": "123", "embed_color": "  BLURPLE ", "admin_role_ids": []})
+    assert normalized.embed_color == EmbedColor.BLURPLE
+    assert normalized.embed_color.hex_value == 0x5865F2
+
+    partial = ServerConfig.from_dict({"server_id": "123"})
+    assert partial.embed_color == DEFAULT_EMBED_COLOR
+    assert partial.admin_role_ids == []
+
+    for invalid_color in ("", "cyan", "#00FFFF", 0x00FFFF, True):
+        with pytest.raises(ValueError, match="embed_color"):
+            ServerConfig(server_id="123", embed_color=invalid_color)  # type: ignore[arg-type]
+
+    for invalid_id in ("", "   "):
+        with pytest.raises(ValueError, match="server_id"):
+            ServerConfig(server_id=invalid_id)
+        with pytest.raises(ValueError, match="role_id"):
+            ServerConfig(server_id="123", admin_role_ids=[invalid_id])
+
+
+async def test_init_db_initializes_all_collections_including_server_configs():
+    mock_db = MagicMock()
+    mock_db.name = "grouchibot_test"
+    mock_db.list_collection_names = AsyncMock(return_value=[COLLECTION_USER_FAME_TOTALS])
+    mock_db.create_collection = AsyncMock()
+    mock_db.command = AsyncMock(return_value={"ok": 1})
+
+    collections = {}
+    for name, idx_name in [
+        (COLLECTION_USER_FAME_TOTALS, "uniq_server_user"),
+        (COLLECTION_FAME_TRANSACTIONS, "uniq_server_giver_receiver_date_standard"),
+        (COLLECTION_SERVER_CONFIGS, "uniq_server_id"),
+    ]:
+        col = MagicMock()
+        col.create_indexes = AsyncMock(return_value=[idx_name])
+        collections[name] = col
+
+    mock_db.__getitem__.side_effect = collections.__getitem__
+
+    results = await init_db(mock_db)
+
+    assert set(results.keys()) == {
+        COLLECTION_USER_FAME_TOTALS,
+        COLLECTION_FAME_TRANSACTIONS,
+        COLLECTION_SERVER_CONFIGS,
+    }
+    assert results[COLLECTION_SERVER_CONFIGS] == ["uniq_server_id"]
+
+    mock_db.create_collection.assert_any_call(COLLECTION_SERVER_CONFIGS, validator=SERVER_CONFIGS_VALIDATOR)
+    collections[COLLECTION_SERVER_CONFIGS].create_indexes.assert_awaited_once_with(SERVER_CONFIGS_INDEXES)

@@ -9,10 +9,16 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo.errors import OperationFailure
 
 from db.client import close_mongo_client, get_database, ping_database
-from db.constants import COLLECTION_FAME_TRANSACTIONS, COLLECTION_USER_FAME_TOTALS
+from db.constants import (
+    COLLECTION_FAME_TRANSACTIONS,
+    COLLECTION_SERVER_CONFIGS,
+    COLLECTION_USER_FAME_TOTALS,
+)
 from db.schemas import (
     FAME_TRANSACTIONS_INDEXES,
     FAME_TRANSACTIONS_VALIDATOR,
+    SERVER_CONFIGS_INDEXES,
+    SERVER_CONFIGS_VALIDATOR,
     USER_FAME_TOTALS_INDEXES,
     USER_FAME_TOTALS_VALIDATOR,
 )
@@ -50,44 +56,31 @@ async def ensure_collection_schema(
 
 
 async def init_db(database: AsyncIOMotorDatabase) -> dict[str, list[str]]:
-    """Initializes schemas and compound indexes for both fame collections.
+    """Initializes schemas and indexes for all database collections.
 
     Returns a mapping of collection name to list of active index names.
     """
     logger.info("Initializing database collections and indexes for database '%s'...", database.name)
 
-    # 1. Setup user_fame_totals collection & indexes
-    await ensure_collection_schema(
-        database=database,
-        collection_name=COLLECTION_USER_FAME_TOTALS,
-        validator=USER_FAME_TOTALS_VALIDATOR,
-    )
-    user_totals_col = database[COLLECTION_USER_FAME_TOTALS]
-    created_user_indexes = await user_totals_col.create_indexes(USER_FAME_TOTALS_INDEXES)
-    logger.info(
-        "Ensured indexes on '%s': %s",
-        COLLECTION_USER_FAME_TOTALS,
-        created_user_indexes,
-    )
+    collections = [
+        (COLLECTION_USER_FAME_TOTALS, USER_FAME_TOTALS_VALIDATOR, USER_FAME_TOTALS_INDEXES),
+        (COLLECTION_FAME_TRANSACTIONS, FAME_TRANSACTIONS_VALIDATOR, FAME_TRANSACTIONS_INDEXES),
+        (COLLECTION_SERVER_CONFIGS, SERVER_CONFIGS_VALIDATOR, SERVER_CONFIGS_INDEXES),
+    ]
 
-    # 2. Setup fame_transactions collection & indexes
-    await ensure_collection_schema(
-        database=database,
-        collection_name=COLLECTION_FAME_TRANSACTIONS,
-        validator=FAME_TRANSACTIONS_VALIDATOR,
-    )
-    transactions_col = database[COLLECTION_FAME_TRANSACTIONS]
-    created_tx_indexes = await transactions_col.create_indexes(FAME_TRANSACTIONS_INDEXES)
-    logger.info(
-        "Ensured indexes on '%s': %s",
-        COLLECTION_FAME_TRANSACTIONS,
-        created_tx_indexes,
-    )
+    results: dict[str, list[str]] = {}
+    for collection_name, validator, indexes in collections:
+        await ensure_collection_schema(
+            database=database,
+            collection_name=collection_name,
+            validator=validator,
+        )
+        collection = database[collection_name]
+        created_indexes = await collection.create_indexes(indexes)
+        logger.info("Ensured indexes on '%s': %s", collection_name, created_indexes)
+        results[collection_name] = created_indexes
 
-    return {
-        COLLECTION_USER_FAME_TOTALS: created_user_indexes,
-        COLLECTION_FAME_TRANSACTIONS: created_tx_indexes,
-    }
+    return results
 
 
 async def cli_main() -> None:

@@ -1,7 +1,53 @@
+from enum import StrEnum
 from typing import Final, Literal
 
 COLLECTION_USER_FAME_TOTALS: Final[str] = "user_fame_totals"
 COLLECTION_FAME_TRANSACTIONS: Final[str] = "fame_transactions"
+COLLECTION_SERVER_CONFIGS: Final[str] = "server_configs"
 DEFAULT_DATABASE_NAME: Final[str] = "grouchibot"
+
+
+class EmbedColor(StrEnum):
+    """Supported preset embed colors for server configurations."""
+
+    AQUA = "aqua"
+    BLUE = "blue"
+    BLURPLE = "blurple"
+    GOLD = "gold"
+    GREEN = "green"
+    ORANGE = "orange"
+    PINK = "pink"
+    PURPLE = "purple"
+    RED = "red"
+    TEAL = "teal"
+    YELLOW = "yellow"
+    GREY = "grey"
+    WHITE = "white"
+    BLACK = "black"
+
+    @property
+    def hex_value(self) -> int:
+        """Returns the 24-bit RGB integer value for this embed color."""
+        return EMBED_COLOR_VALUES[self]
+
+
+EMBED_COLOR_VALUES: Final[dict[EmbedColor, int]] = {
+    EmbedColor.AQUA: 0x00FFFF,
+    EmbedColor.BLUE: 0x3498DB,
+    EmbedColor.BLURPLE: 0x5865F2,
+    EmbedColor.GOLD: 0xF1C40F,
+    EmbedColor.GREEN: 0x2ECC71,
+    EmbedColor.ORANGE: 0xE67E22,
+    EmbedColor.PINK: 0xEB459F,
+    EmbedColor.PURPLE: 0x9B59B6,
+    EmbedColor.RED: 0xED4245,
+    EmbedColor.TEAL: 0x1ABC9C,
+    EmbedColor.YELLOW: 0xFEE75C,
+    EmbedColor.GREY: 0x95A5A6,
+    EmbedColor.WHITE: 0xFFFFFF,
+    EmbedColor.BLACK: 0x000000,
+}
+
+DEFAULT_EMBED_COLOR: Final[EmbedColor] = EmbedColor.AQUA
 
 TransactionType = Literal["standard", "admin_override"]
