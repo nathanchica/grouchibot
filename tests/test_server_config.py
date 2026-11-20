@@ -10,6 +10,7 @@ from db.server_config import (
     remove_admin_role,
     set_admin_roles,
     set_embed_color,
+    upsert_server_config,
 )
 
 
@@ -222,5 +223,54 @@ async def test_admin_role_validation_rejects_bad_inputs():
 
     with pytest.raises(TypeError, match="role_ids"):
         await set_admin_roles(db=mock_db, server_id="guild_1", role_ids="role_1")
+
+    col.find_one_and_update.assert_not_called()
+
+
+async def test_upsert_server_config_replaces_existing_fields_and_deduplicates():
+    col = MagicMock()
+    col.find_one_and_update = AsyncMock(
+        return_value={
+            "server_id": "guild_1",
+            "embed_color": "red",
+            "admin_role_ids": ["111", "222"],
+        }
+    )
+    mock_db = _mock_server_configs_db(col)
+
+    config = await upsert_server_config(
+        db=mock_db,
+        server_id="guild_1",
+        embed_color="RED",
+        admin_role_ids=["111", "222", "111"],
+    )
+
+    assert config.server_id == "guild_1"
+    assert config.embed_color == EmbedColor.RED
+    assert config.admin_role_ids == ["111", "222"]
+    col.find_one_and_update.assert_awaited_once_with(
+        {"server_id": "guild_1"},
+        {
+            "$set": {
+                "embed_color": "red",
+                "admin_role_ids": ["111", "222"],
+            },
+            "$setOnInsert": {"server_id": "guild_1"},
+        },
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+
+
+async def test_upsert_server_config_validates_before_db_write():
+    col = MagicMock()
+    col.find_one_and_update = AsyncMock()
+    mock_db = _mock_server_configs_db(col)
+
+    with pytest.raises(ValueError, match="embed_color"):
+        await upsert_server_config(db=mock_db, server_id="guild_1", embed_color="invalid")
+
+    with pytest.raises(ValueError, match="role_id"):
+        await upsert_server_config(db=mock_db, server_id="guild_1", admin_role_ids=[""])
 
     col.find_one_and_update.assert_not_called()
