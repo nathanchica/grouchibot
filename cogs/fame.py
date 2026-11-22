@@ -9,6 +9,7 @@ from discord.ext import commands
 from db import (
     DEFAULT_EMBED_COLOR,
     FameResult,
+    ServerConfig,
     get_server_config,
     get_user_fame_profile,
     modify_user_fame,
@@ -16,6 +17,7 @@ from db import (
 )
 from utils.perms import is_server_admin
 from utils.text import sanitize_user_message
+from utils.user import is_bot_or_unresolvable, resolve_reaction_author_id
 from views.fame import (
     FAME_EMBED_COLOR,
     GENERIC_FAME_ERROR,
@@ -397,6 +399,78 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         )
 
         await interaction.response.send_message(embed=embed)
+
+    @staticmethod
+    def _get_reaction_fame_delta(*, config: ServerConfig, emoji_id: str) -> int | None:
+        """Returns +1 or -1 when emoji_id matches a configured fame/defame emoji, otherwise None."""
+        if config.fame_emoji_id is not None and emoji_id == config.fame_emoji_id:
+            return 1
+        if config.defame_emoji_id is not None and emoji_id == config.defame_emoji_id:
+            return -1
+        return None
+
+    @commands.Cog.listener()
+    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        """Silently adjusts a message author's fame when a configured custom fame/defame reaction is added."""
+        if self.bot.db is None or payload.guild_id is None or payload.emoji.id is None:
+            return
+
+        if self.bot.user is not None and payload.user_id == self.bot.user.id:
+            return
+
+        if payload.member is not None and getattr(payload.member, "bot", False) is True:
+            return
+
+        if payload.message_author_id is not None and payload.message_author_id == payload.user_id:
+            return
+
+        server_id = str(payload.guild_id)
+        try:
+            config = await get_server_config(db=self.bot.db, server_id=server_id)
+        except Exception:
+            logger.warning(
+                "Failed to load server config for reaction fame in server %s",
+                payload.guild_id,
+                exc_info=True,
+            )
+            return
+
+        delta = self._get_reaction_fame_delta(config=config, emoji_id=str(payload.emoji.id))
+        if delta is None:
+            return
+
+        guild = self.bot.get_guild(payload.guild_id)
+        if payload.member is None and await is_bot_or_unresolvable(
+            bot=self.bot,
+            guild=guild,
+            user_id=payload.user_id,
+        ):
+            return
+
+        receiver_id = await resolve_reaction_author_id(
+            bot=self.bot,
+            payload=payload,
+            guild=guild,
+        )
+        if receiver_id is None:
+            return
+
+        try:
+            await modify_user_fame(
+                db=self.bot.db,
+                server_id=server_id,
+                giver_id=str(payload.user_id),
+                receiver_id=str(receiver_id),
+                amount=delta,
+            )
+        except Exception:
+            logger.exception(
+                "Failed to apply reaction fame (delta=%s) from user %s to %s in server %s",
+                delta,
+                payload.user_id,
+                receiver_id,
+                payload.guild_id,
+            )
 
 
 async def setup(bot: commands.Bot):

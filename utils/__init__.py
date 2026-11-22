@@ -6,14 +6,17 @@ from utils.text import (
     sanitize_user_message,
     strip_unsafe_chars,
 )
+from utils.user import is_bot_or_unresolvable, resolve_reaction_author_id
 
 __all__ = [
     "contains_url_or_invite",
     "escape_discord_text",
     "has_any_role",
     "has_moderate_members_permission",
+    "is_bot_or_unresolvable",
     "is_server_admin",
     "normalize_single_line",
+    "resolve_reaction_author_id",
     "sanitize_user_message",
     "strip_unsafe_chars",
 ]

@@ -5,7 +5,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument
 
 from db.constants import COLLECTION_SERVER_CONFIGS, DEFAULT_EMBED_COLOR, EmbedColor
-from db.models import ServerConfig, normalize_discord_id, validate_embed_color
+from db.models import ServerConfig, normalize_discord_id, validate_embed_color, validate_fame_emoji_ids
 
 
 def _normalize_role_ids(role_ids: Iterable[str]) -> list[str]:
@@ -50,7 +50,7 @@ async def get_server_config(
     """Returns the configuration for a server without modifying the database.
 
     If the server has no record in server_configs, returns a default ServerConfig
-    with embed_color = DEFAULT_EMBED_COLOR and admin_role_ids = [].
+    with embed_color = DEFAULT_EMBED_COLOR, admin_role_ids = [], and no reaction emojis configured.
     """
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
     doc = await db[COLLECTION_SERVER_CONFIGS].find_one({"server_id": server_id_str})
@@ -126,16 +126,50 @@ async def set_admin_roles(
     )
 
 
+async def set_fame_emojis(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+    fame_emoji_id: str | None = None,
+    defame_emoji_id: str | None = None,
+) -> ServerConfig:
+    """Sets the custom fame and defame emoji IDs for a server."""
+    normalized_fame, normalized_defame = validate_fame_emoji_ids(
+        fame_emoji_id=fame_emoji_id,
+        defame_emoji_id=defame_emoji_id,
+    )
+    return await _upsert_server_config(
+        db=db,
+        server_id=server_id,
+        update_ops={
+            "$set": {
+                "fame_emoji_id": normalized_fame,
+                "defame_emoji_id": normalized_defame,
+            }
+        },
+        set_on_insert={
+            "embed_color": DEFAULT_EMBED_COLOR.value,
+            "admin_role_ids": [],
+        },
+    )
+
+
 async def upsert_server_config(
     *,
     db: AsyncIOMotorDatabase,
     server_id: str,
     embed_color: EmbedColor | str = DEFAULT_EMBED_COLOR,
     admin_role_ids: Iterable[str] = (),
+    fame_emoji_id: str | None = None,
+    defame_emoji_id: str | None = None,
 ) -> ServerConfig:
-    """Creates or updates a server's configuration, replacing embed_color and admin_role_ids."""
+    """Creates or updates a server's configuration, replacing all configurable fields."""
     validated_color = validate_embed_color(embed_color)
     normalized_roles = _normalize_role_ids(admin_role_ids)
+    normalized_fame, normalized_defame = validate_fame_emoji_ids(
+        fame_emoji_id=fame_emoji_id,
+        defame_emoji_id=defame_emoji_id,
+    )
     return await _upsert_server_config(
         db=db,
         server_id=server_id,
@@ -143,6 +177,8 @@ async def upsert_server_config(
             "$set": {
                 "embed_color": validated_color.value,
                 "admin_role_ids": normalized_roles,
+                "fame_emoji_id": normalized_fame,
+                "defame_emoji_id": normalized_defame,
             }
         },
         set_on_insert={},

@@ -33,6 +33,7 @@ from db.server_config import (
     remove_admin_role,
     set_admin_roles,
     set_embed_color,
+    set_fame_emojis,
     upsert_server_config,
 )
 from db.setup import init_db
@@ -71,6 +72,7 @@ __all__ = [
     "remove_admin_role",
     "set_admin_roles",
     "set_embed_color",
+    "set_fame_emojis",
     "set_user_fame_as_admin",
     "upsert_server_config",
 ]

@@ -218,6 +218,8 @@ def test_server_configs_schema_validator():
     assert props["admin_role_ids"]["bsonType"] == "array"
     assert props["admin_role_ids"]["uniqueItems"] is True
     assert props["admin_role_ids"]["items"]["bsonType"] == "string"
+    assert props["fame_emoji_id"]["bsonType"] == ["string", "null"]
+    assert props["defame_emoji_id"]["bsonType"] == ["string", "null"]
 
 
 def test_server_configs_indexes():
@@ -237,19 +239,27 @@ def test_server_config_model():
     assert default_config.embed_color == EmbedColor.AQUA
     assert default_config.embed_color.hex_value == 0x00FFFF
     assert default_config.admin_role_ids == []
+    assert default_config.fame_emoji_id is None
+    assert default_config.defame_emoji_id is None
 
     config = ServerConfig(
         server_id="123456",
         embed_color=EmbedColor.ORANGE,
         admin_role_ids=["111", "222", "111"],
+        fame_emoji_id="333",
+        defame_emoji_id="444",
     )
     assert config.admin_role_ids == ["111", "222"]
+    assert config.fame_emoji_id == "333"
+    assert config.defame_emoji_id == "444"
 
     d = config.to_dict()
     assert d == {
         "server_id": "123456",
         "embed_color": "orange",
         "admin_role_ids": ["111", "222"],
+        "fame_emoji_id": "333",
+        "defame_emoji_id": "444",
     }
     assert "_id" not in d
 
@@ -260,17 +270,31 @@ def test_server_config_model():
     assert reconstructed.server_id == "123456"
     assert reconstructed.embed_color == EmbedColor.ORANGE
     assert reconstructed.admin_role_ids == ["111", "222"]
+    assert reconstructed.fame_emoji_id == "333"
+    assert reconstructed.defame_emoji_id == "444"
     assert reconstructed._id == oid
 
 
 def test_server_config_model_normalizes_and_validates():
-    normalized = ServerConfig.from_dict({"server_id": "123", "embed_color": "  BLURPLE ", "admin_role_ids": []})
+    normalized = ServerConfig.from_dict(
+        {
+            "server_id": "123",
+            "embed_color": "  BLURPLE ",
+            "admin_role_ids": [],
+            "fame_emoji_id": " 555 ",
+            "defame_emoji_id": " 666 ",
+        }
+    )
     assert normalized.embed_color == EmbedColor.BLURPLE
     assert normalized.embed_color.hex_value == 0x5865F2
+    assert normalized.fame_emoji_id == "555"
+    assert normalized.defame_emoji_id == "666"
 
     partial = ServerConfig.from_dict({"server_id": "123"})
     assert partial.embed_color == DEFAULT_EMBED_COLOR
     assert partial.admin_role_ids == []
+    assert partial.fame_emoji_id is None
+    assert partial.defame_emoji_id is None
 
     for invalid_color in ("", "cyan", "#00FFFF", 0x00FFFF, True):
         with pytest.raises(ValueError, match="embed_color"):
@@ -281,6 +305,13 @@ def test_server_config_model_normalizes_and_validates():
             ServerConfig(server_id=invalid_id)
         with pytest.raises(ValueError, match="role_id"):
             ServerConfig(server_id="123", admin_role_ids=[invalid_id])
+        with pytest.raises(ValueError, match="fame_emoji_id"):
+            ServerConfig(server_id="123", fame_emoji_id=invalid_id)
+        with pytest.raises(ValueError, match="defame_emoji_id"):
+            ServerConfig(server_id="123", defame_emoji_id=invalid_id)
+
+    with pytest.raises(ValueError, match="different"):
+        ServerConfig(server_id="123", fame_emoji_id="777", defame_emoji_id=" 777 ")
 
 
 async def test_init_db_initializes_all_collections_including_server_configs():

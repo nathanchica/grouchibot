@@ -10,6 +10,7 @@ from db.server_config import (
     remove_admin_role,
     set_admin_roles,
     set_embed_color,
+    set_fame_emojis,
     upsert_server_config,
 )
 
@@ -33,6 +34,8 @@ async def test_get_server_config_no_data_returns_defaults_read_only():
     assert config.embed_color == DEFAULT_EMBED_COLOR
     assert config.embed_color.hex_value == 0x00FFFF
     assert config.admin_role_ids == []
+    assert config.fame_emoji_id is None
+    assert config.defame_emoji_id is None
 
     col.find_one.assert_awaited_once_with({"server_id": "guild_1"})
     col.insert_one.assert_not_called()
@@ -46,6 +49,8 @@ async def test_get_server_config_with_existing_data():
             "server_id": "guild_1",
             "embed_color": "blurple",
             "admin_role_ids": ["role_1", "role_2"],
+            "fame_emoji_id": "emoji_up",
+            "defame_emoji_id": "emoji_down",
         }
     )
     mock_db = _mock_server_configs_db(col)
@@ -56,6 +61,8 @@ async def test_get_server_config_with_existing_data():
     assert config.embed_color == EmbedColor.BLURPLE
     assert config.embed_color.hex_value == 0x5865F2
     assert config.admin_role_ids == ["role_1", "role_2"]
+    assert config.fame_emoji_id == "emoji_up"
+    assert config.defame_emoji_id == "emoji_down"
 
 
 @pytest.mark.parametrize("color_input", [EmbedColor.ORANGE, "orange", "  ORANGE "])
@@ -227,6 +234,63 @@ async def test_admin_role_validation_rejects_bad_inputs():
     col.find_one_and_update.assert_not_called()
 
 
+async def test_set_fame_emojis_upserts_and_clears():
+    col = MagicMock()
+    col.find_one_and_update = AsyncMock(
+        return_value={
+            "server_id": "guild_1",
+            "embed_color": "aqua",
+            "admin_role_ids": [],
+            "fame_emoji_id": "123",
+            "defame_emoji_id": None,
+        }
+    )
+    mock_db = _mock_server_configs_db(col)
+
+    config = await set_fame_emojis(
+        db=mock_db,
+        server_id="guild_1",
+        fame_emoji_id=" 123 ",
+        defame_emoji_id=None,
+    )
+
+    assert config.fame_emoji_id == "123"
+    assert config.defame_emoji_id is None
+    col.find_one_and_update.assert_awaited_once_with(
+        {"server_id": "guild_1"},
+        {
+            "$set": {
+                "fame_emoji_id": "123",
+                "defame_emoji_id": None,
+            },
+            "$setOnInsert": {
+                "server_id": "guild_1",
+                "embed_color": "aqua",
+                "admin_role_ids": [],
+            },
+        },
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+
+
+async def test_set_fame_emojis_validates_before_db_write():
+    col = MagicMock()
+    col.find_one_and_update = AsyncMock()
+    mock_db = _mock_server_configs_db(col)
+
+    with pytest.raises(ValueError, match="fame_emoji_id"):
+        await set_fame_emojis(db=mock_db, server_id="guild_1", fame_emoji_id="   ")
+
+    with pytest.raises(ValueError, match="defame_emoji_id"):
+        await set_fame_emojis(db=mock_db, server_id="guild_1", defame_emoji_id="")
+
+    with pytest.raises(ValueError, match="different"):
+        await set_fame_emojis(db=mock_db, server_id="guild_1", fame_emoji_id="999", defame_emoji_id="999")
+
+    col.find_one_and_update.assert_not_called()
+
+
 async def test_upsert_server_config_replaces_existing_fields_and_deduplicates():
     col = MagicMock()
     col.find_one_and_update = AsyncMock(
@@ -234,6 +298,8 @@ async def test_upsert_server_config_replaces_existing_fields_and_deduplicates():
             "server_id": "guild_1",
             "embed_color": "red",
             "admin_role_ids": ["111", "222"],
+            "fame_emoji_id": "333",
+            "defame_emoji_id": "444",
         }
     )
     mock_db = _mock_server_configs_db(col)
@@ -243,17 +309,23 @@ async def test_upsert_server_config_replaces_existing_fields_and_deduplicates():
         server_id="guild_1",
         embed_color="RED",
         admin_role_ids=["111", "222", "111"],
+        fame_emoji_id=" 333 ",
+        defame_emoji_id="444",
     )
 
     assert config.server_id == "guild_1"
     assert config.embed_color == EmbedColor.RED
     assert config.admin_role_ids == ["111", "222"]
+    assert config.fame_emoji_id == "333"
+    assert config.defame_emoji_id == "444"
     col.find_one_and_update.assert_awaited_once_with(
         {"server_id": "guild_1"},
         {
             "$set": {
                 "embed_color": "red",
                 "admin_role_ids": ["111", "222"],
+                "fame_emoji_id": "333",
+                "defame_emoji_id": "444",
             },
             "$setOnInsert": {"server_id": "guild_1"},
         },
@@ -272,5 +344,11 @@ async def test_upsert_server_config_validates_before_db_write():
 
     with pytest.raises(ValueError, match="role_id"):
         await upsert_server_config(db=mock_db, server_id="guild_1", admin_role_ids=[""])
+
+    with pytest.raises(ValueError, match="fame_emoji_id"):
+        await upsert_server_config(db=mock_db, server_id="guild_1", fame_emoji_id=" ")
+
+    with pytest.raises(ValueError, match="different"):
+        await upsert_server_config(db=mock_db, server_id="guild_1", fame_emoji_id="123", defame_emoji_id="123")
 
     col.find_one_and_update.assert_not_called()

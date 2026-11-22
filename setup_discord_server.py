@@ -73,6 +73,49 @@ def prompt_admin_role_ids(*, input_fn: Callable[[str], str] = input) -> list[str
         return list(dict.fromkeys(parts))
 
 
+def _prompt_optional_emoji_id(
+    *,
+    prompt_text: str,
+    disallowed_id: str | None = None,
+    disallowed_message: str | None = None,
+    input_fn: Callable[[str], str] = input,
+) -> str | None:
+    """Prompts for an optional numeric Discord custom emoji ID (blank for none)."""
+    while True:
+        raw = input_fn(prompt_text).strip()
+        if not raw:
+            return None
+        if not _is_valid_discord_id(raw):
+            print("Invalid emoji ID. Discord custom emoji IDs must contain digits only.")
+            continue
+        if disallowed_id is not None and raw == disallowed_id:
+            print(disallowed_message or "Emoji ID must be different from the other configured emoji ID.")
+            continue
+        return raw
+
+
+def prompt_fame_emoji_id(*, input_fn: Callable[[str], str] = input) -> str | None:
+    """Prompts for an optional custom Discord emoji ID to raise fame via reactions."""
+    return _prompt_optional_emoji_id(
+        prompt_text="\nFame custom emoji ID (leave blank for none): ",
+        input_fn=input_fn,
+    )
+
+
+def prompt_defame_emoji_id(
+    *,
+    fame_emoji_id: str | None = None,
+    input_fn: Callable[[str], str] = input,
+) -> str | None:
+    """Prompts for an optional custom Discord emoji ID to drop fame via reactions."""
+    return _prompt_optional_emoji_id(
+        prompt_text="\nDefame custom emoji ID (leave blank for none): ",
+        disallowed_id=fame_emoji_id,
+        disallowed_message="Defame emoji ID cannot be the same as fame emoji ID.",
+        input_fn=input_fn,
+    )
+
+
 async def cli_main(*, input_fn: Callable[[str], str] = input) -> None:
     """Interactive CLI script to create or replace a server configuration in server_configs."""
     logging.basicConfig(
@@ -98,19 +141,27 @@ async def cli_main(*, input_fn: Callable[[str], str] = input) -> None:
         server_id = prompt_server_id(input_fn=input_fn)
         embed_color = prompt_embed_color(input_fn=input_fn)
         admin_role_ids = prompt_admin_role_ids(input_fn=input_fn)
+        fame_emoji_id = prompt_fame_emoji_id(input_fn=input_fn)
+        defame_emoji_id = prompt_defame_emoji_id(fame_emoji_id=fame_emoji_id, input_fn=input_fn)
 
         config = await upsert_server_config(
             db=db,
             server_id=server_id,
             embed_color=embed_color,
             admin_role_ids=admin_role_ids,
+            fame_emoji_id=fame_emoji_id,
+            defame_emoji_id=defame_emoji_id,
         )
 
         roles_display = ", ".join(config.admin_role_ids) if config.admin_role_ids else "(none)"
+        fame_emoji_display = config.fame_emoji_id or "(none)"
+        defame_emoji_display = config.defame_emoji_id or "(none)"
         print("\nSaved server configuration:")
-        print(f"  • Server ID:      {config.server_id}")
-        print(f"  • Embed Color:    {config.embed_color.value} (#{config.embed_color.hex_value:06X})")
-        print(f"  • Admin Role IDs: {roles_display}")
+        print(f"  • Server ID:       {config.server_id}")
+        print(f"  • Embed Color:     {config.embed_color.value} (#{config.embed_color.hex_value:06X})")
+        print(f"  • Admin Role IDs:  {roles_display}")
+        print(f"  • Fame Emoji ID:   {fame_emoji_display}")
+        print(f"  • Defame Emoji ID: {defame_emoji_display}")
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.")
         sys.exit(1)
