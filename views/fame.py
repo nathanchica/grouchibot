@@ -5,6 +5,7 @@ import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db import DEFAULT_EMBED_COLOR, modify_user_fame
+from utils.text import escape_discord_text, normalize_single_line
 
 logger = logging.getLogger(__name__)
 
@@ -31,16 +32,12 @@ def format_action_headline(
 
 
 def format_action_message(message: str) -> str:
-    """Formats an optional user fame message as a quoted heading."""
-    lines = message.splitlines()
-    if not lines:
+    """Formats an optional user fame message as an escaped single-line quoted heading."""
+    normalized = normalize_single_line(text=message)
+    if not normalized:
         return ""
-    if len(lines) == 1:
-        return f'### "{lines[0]}"'
-    formatted = [f'### "{lines[0]}']
-    formatted.extend(f"### {line}" for line in lines[1:-1])
-    formatted.append(f'### {lines[-1]}"')
-    return "\n".join(formatted)
+    escaped = escape_discord_text(text=normalized)
+    return f'### "{escaped}"'
 
 
 class FameActionView(discord.ui.LayoutView):
@@ -82,7 +79,7 @@ class FameActionView(discord.ui.LayoutView):
         self.text_display = discord.ui.TextDisplay(
             format_action_headline(actor=actor, target=target, action_past=action_past)
         )
-        normalized_message = message.strip() if message is not None else None
+        normalized_message = normalize_single_line(text=message) if message is not None else None
         self.message_display: discord.ui.TextDisplay | None = (
             discord.ui.TextDisplay(format_action_message(normalized_message)) if normalized_message else None
         )

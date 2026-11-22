@@ -15,6 +15,7 @@ from db import (
     set_user_fame_as_admin,
 )
 from utils.perms import is_server_admin
+from utils.text import sanitize_user_message
 from views.fame import (
     FAME_EMBED_COLOR,
     GENERIC_FAME_ERROR,
@@ -235,12 +236,13 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         if not await self._validate_target(interaction=interaction, user=user, allow_self=False, action=action):
             return
 
-        normalized_message = message.strip() if message is not None else None
-        if normalized_message == "":
-            normalized_message = None
-        if normalized_message is not None and len(normalized_message) > MAX_FAME_MESSAGE_LENGTH:
+        normalized_message, error_message = sanitize_user_message(
+            message=message,
+            max_length=MAX_FAME_MESSAGE_LENGTH,
+        )
+        if error_message is not None:
             await interaction.response.send_message(
-                f"Message must be {MAX_FAME_MESSAGE_LENGTH} characters or fewer.",
+                error_message,
                 ephemeral=True,
             )
             return

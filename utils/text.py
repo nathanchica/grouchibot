@@ -1,0 +1,82 @@
+import re
+import unicodedata
+
+import discord
+
+_CUSTOM_EMOJI_RE = re.compile(r"(<a?:[a-zA-Z0-9_]{2,32}:[0-9]{17,20}>)")
+_URL_OR_INVITE_RE = re.compile(
+    r"(?:\b[a-z][a-z0-9+.-]*://\S+|\bwww\.\S+|\b(?:discord\.gg|discord(?:app)?\.com/invite)/\S+)",
+    re.IGNORECASE,
+)
+
+
+def strip_unsafe_chars(*, text: str) -> str:
+    """Removes control characters (except standard whitespace) and Unicode Cf format characters except ZWJ (U+200D)."""
+    cleaned_chars: list[str] = []
+    for ch in text:
+        category = unicodedata.category(ch)
+        # Preserve U+200D (ZWJ) so composite emojis stay intact; normalize_single_line rejects standalone Cf text.
+        if category == "Cf" and ch != "\u200d":
+            continue
+        if category == "Cc" and not ch.isspace():
+            continue
+        cleaned_chars.append(ch)
+    return "".join(cleaned_chars)
+
+
+def normalize_single_line(*, text: str) -> str | None:
+    """Strips unsafe characters and collapses all whitespace/newlines into single spaces.
+
+    Returns None when no visible non-format characters remain.
+    """
+    cleaned = strip_unsafe_chars(text=text)
+    collapsed = " ".join(cleaned.split())
+    if not collapsed:
+        return None
+    if not any(unicodedata.category(ch)[0] not in {"C", "Z", "M"} for ch in collapsed):
+        return None
+    return collapsed
+
+
+def contains_url_or_invite(*, text: str) -> bool:
+    """Returns True if the text contains a URL or Discord server invite."""
+    return bool(_URL_OR_INVITE_RE.search(text))
+
+
+def sanitize_user_message(
+    *,
+    message: str | None,
+    max_length: int,
+) -> tuple[str | None, str | None]:
+    """Validates and normalizes an optional user-supplied message.
+
+    Returns `(normalized_message, error_message)`. When `error_message` is not None,
+    validation failed and `normalized_message` is None.
+    """
+    if message is None:
+        return None, None
+
+    normalized = normalize_single_line(text=message)
+    if normalized is None:
+        return None, None
+
+    if len(normalized) > max_length:
+        return None, f"Message must be {max_length} characters or fewer."
+
+    if contains_url_or_invite(text=normalized):
+        return None, "Message cannot contain links or server invites."
+
+    return normalized, None
+
+
+def escape_discord_text(*, text: str) -> str:
+    """Escapes Discord markdown and mentions while preserving valid custom emojis."""
+    parts = _CUSTOM_EMOJI_RE.split(text)
+    escaped_parts: list[str] = []
+    for index, part in enumerate(parts):
+        if index % 2 == 1:
+            escaped_parts.append(part)
+        else:
+            escaped_md = discord.utils.escape_markdown(part, ignore_links=False)
+            escaped_parts.append(discord.utils.escape_mentions(escaped_md))
+    return "".join(escaped_parts)

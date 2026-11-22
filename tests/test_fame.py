@@ -725,6 +725,31 @@ async def test_fame_cog_adjust_command_rejects_message_over_max_length_before_de
 
 
 @pytest.mark.parametrize("command_name", ["raise_fame", "drop_fame"])
+async def test_fame_cog_adjust_command_rejects_urls_and_invites_before_defer(
+    fame_cog: FameCog,
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+    command_name: str,
+):
+    command = getattr(fame_cog, command_name)
+
+    with patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+        await command.callback(
+            fame_cog,
+            mock_interaction,
+            mock_target,
+            message="join discord.gg/abc123",
+        )
+
+    mock_modify.assert_not_called()
+    mock_interaction.response.defer.assert_not_called()
+    mock_interaction.response.send_message.assert_called_once_with(
+        "Message cannot contain links or server invites.",
+        ephemeral=True,
+    )
+
+
+@pytest.mark.parametrize("command_name", ["raise_fame", "drop_fame"])
 async def test_fame_cog_adjust_command_uses_configured_embed_color(
     fame_cog: FameCog,
     mock_interaction: MagicMock,
@@ -1443,10 +1468,10 @@ def test_fame_action_view_accepts_custom_embed_color(mock_target: MagicMock):
     assert view.container.accent_colour == EmbedColor.PURPLE.hex_value
 
 
-def test_fame_action_view_renders_multiline_message_as_quoted_heading(mock_target: MagicMock):
-    view = _make_action_view(mock_target, message="line one\nline two")
+def test_fame_action_view_collapses_multiline_and_escapes_markdown_and_mentions(mock_target: MagicMock):
+    view = _make_action_view(mock_target, message="line one\n@everyone *bold*")
     assert view.message_display is not None
-    assert view.message_display.content == '### "line one\n### line two"'
+    assert view.message_display.content == '### "line one @\u200beveryone \\*bold\\*"'
     assert view.container.children[0] is view.header_section
     assert view.header_section.children == [view.text_display, view.message_display]
     assert view.header_section.accessory is view.thumbnail
