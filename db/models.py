@@ -17,6 +17,26 @@ def normalize_discord_id(value: str, *, field_name: str = "id") -> str:
     return normalized
 
 
+def normalize_optional_discord_id(value: str | None, *, field_name: str = "id") -> str | None:
+    """Validates and normalizes an optional Discord snowflake ID, returning None if unset."""
+    if value is None:
+        return None
+    return normalize_discord_id(value, field_name=field_name)
+
+
+def validate_fame_emoji_ids(
+    *,
+    fame_emoji_id: str | None = None,
+    defame_emoji_id: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Normalizes optional fame/defame emoji IDs and ensures they do not collide."""
+    normalized_fame = normalize_optional_discord_id(fame_emoji_id, field_name="fame_emoji_id")
+    normalized_defame = normalize_optional_discord_id(defame_emoji_id, field_name="defame_emoji_id")
+    if normalized_fame is not None and normalized_fame == normalized_defame:
+        raise ValueError("fame_emoji_id and defame_emoji_id must be different")
+    return normalized_fame, normalized_defame
+
+
 def validate_embed_color(embed_color: EmbedColor | str) -> EmbedColor:
     """Validates and normalizes an embed color preset name to an EmbedColor enum member."""
     if isinstance(embed_color, EmbedColor):
@@ -112,6 +132,8 @@ class ServerConfig:
     server_id: str
     embed_color: EmbedColor = DEFAULT_EMBED_COLOR
     admin_role_ids: list[str] = field(default_factory=list)
+    fame_emoji_id: str | None = None
+    defame_emoji_id: str | None = None
     _id: ObjectId | None = None
 
     def __post_init__(self) -> None:
@@ -120,12 +142,18 @@ class ServerConfig:
         self.admin_role_ids = list(
             dict.fromkeys(normalize_discord_id(role_id, field_name="role_id") for role_id in self.admin_role_ids)
         )
+        self.fame_emoji_id, self.defame_emoji_id = validate_fame_emoji_ids(
+            fame_emoji_id=self.fame_emoji_id,
+            defame_emoji_id=self.defame_emoji_id,
+        )
 
     def to_dict(self, include_id: bool = True) -> dict[str, Any]:
         doc: dict[str, Any] = {
             "server_id": self.server_id,
             "embed_color": self.embed_color.value,
             "admin_role_ids": list(self.admin_role_ids),
+            "fame_emoji_id": self.fame_emoji_id,
+            "defame_emoji_id": self.defame_emoji_id,
         }
         if include_id and self._id is not None:
             doc["_id"] = self._id
@@ -141,5 +169,7 @@ class ServerConfig:
             server_id=data["server_id"],
             embed_color=embed_color,
             admin_role_ids=admin_role_ids,
+            fame_emoji_id=data.get("fame_emoji_id"),
+            defame_emoji_id=data.get("defame_emoji_id"),
             _id=data.get("_id"),
         )

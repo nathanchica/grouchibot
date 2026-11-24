@@ -16,6 +16,7 @@ A simple Python Discord bot with various features
 
 - **Modular Cog & View Architecture**: Slash commands are organized in `cogs/`, Discord Components V2 (`LayoutView`) cards in `views/`, and database persistence in `db/`.
 - **Atomic MongoDB Persistence**: Uses Motor async multi-document transactions, JSON Schema validation, and a unique compound index in `db/` to enforce daily fame limits.
+- **In-Memory Config Caching**: Uses `async-lru` in `db/` to cache server configurations and minimize MongoDB reads.
 - **On-Demand Slash Command Sync**: Fast bot startup with rate-limit protection using `sync.py`.
 - **Hot Reloading**: Fast local development via `dev.py`.
 

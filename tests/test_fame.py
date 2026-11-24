@@ -1480,3 +1480,297 @@ def test_fame_action_view_collapses_multiline_and_escapes_markdown_and_mentions(
     assert view.container.children[1].visible is False
     assert view.container.children[2] is view.prompt_display
     assert isinstance(view.container.children[3], discord.ui.ActionRow)
+
+
+def _configure_reaction_bot(
+    fame_cog: FameCog,
+    *,
+    bot_id: int = 999,
+    guild: MagicMock | None = None,
+    cached_user: MagicMock | None = None,
+    fetched_user: MagicMock | None = None,
+    fetch_user_side_effect: Exception | None = None,
+    channel: MagicMock | None = None,
+    partial_channel: MagicMock | None = None,
+) -> MagicMock:
+    bot = fame_cog.bot
+    bot.user = MagicMock(id=bot_id)
+    bot.get_guild.return_value = guild
+    bot.get_user.return_value = cached_user
+    if fetch_user_side_effect is not None:
+        bot.fetch_user = AsyncMock(side_effect=fetch_user_side_effect)
+    else:
+        bot.fetch_user = AsyncMock(return_value=fetched_user)
+    bot.get_channel.return_value = channel
+    bot.get_partial_messageable.return_value = partial_channel
+    return bot
+
+
+def _make_reaction_payload(
+    *,
+    guild_id: int | None = 111,
+    channel_id: int = 444,
+    message_id: int = 555,
+    user_id: int = 222,
+    emoji_id: int | None = 777,
+    emoji_name: str = "plusfame",
+    member_bot: bool | None = False,
+    message_author_id: int | None = 333,
+) -> MagicMock:
+    payload = MagicMock()
+    payload.guild_id = guild_id
+    payload.channel_id = channel_id
+    payload.message_id = message_id
+    payload.user_id = user_id
+    payload.message_author_id = message_author_id
+    payload.emoji = MagicMock(id=emoji_id, name=emoji_name)
+    if member_bot is None:
+        payload.member = None
+    else:
+        payload.member = MagicMock(id=user_id, bot=member_bot)
+        payload.member.send = AsyncMock()
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("emoji_id", "expected_amount", "is_admin_giver"),
+    [
+        (777, 1, False),
+        (888, -1, False),
+        (777, 1, True),
+    ],
+)
+async def test_reaction_add_fame_and_defame_adjust_author_silently(
+    fame_cog: FameCog,
+    emoji_id: int,
+    expected_amount: int,
+    is_admin_giver: bool,
+):
+    human_author = MagicMock(id=333, bot=False)
+    human_author.send = AsyncMock()
+    _configure_reaction_bot(fame_cog, fetched_user=human_author)
+    payload = _make_reaction_payload(emoji_id=emoji_id, message_author_id=333)
+    if is_admin_giver:
+        payload.member.roles = [MagicMock(id=999)]
+        payload.member.guild_permissions = discord.Permissions(administrator=True)
+
+    config = ServerConfig(
+        server_id="111",
+        admin_role_ids=["999"],
+        fame_emoji_id="777",
+        defame_emoji_id="888",
+    )
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch(
+            "cogs.fame.modify_user_fame",
+            new=AsyncMock(return_value=FameResult(success=True, new_total=1, message="ok")),
+        ) as mock_modify,
+    ):
+        await fame_cog.on_raw_reaction_add(payload)
+
+    mock_modify.assert_awaited_once_with(
+        db=fame_cog.bot.db,
+        server_id="111",
+        giver_id="222",
+        receiver_id="333",
+        amount=expected_amount,
+    )
+    payload.member.send.assert_not_called()
+    human_author.send.assert_not_called()
+
+
+async def test_reaction_add_daily_limit_reached_gives_no_feedback(fame_cog: FameCog):
+    human_author = MagicMock(id=333, bot=False)
+    human_author.send = AsyncMock()
+    _configure_reaction_bot(fame_cog, fetched_user=human_author)
+    payload = _make_reaction_payload(emoji_id=777, message_author_id=333)
+    config = ServerConfig(server_id="111", fame_emoji_id="777", defame_emoji_id="888")
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch(
+            "cogs.fame.modify_user_fame",
+            new=AsyncMock(
+                return_value=FameResult(
+                    success=False,
+                    new_total=0,
+                    message="You can't raise or drop a level of fame anymore for <@333> today!",
+                    already_famed_today=True,
+                )
+            ),
+        ) as mock_modify,
+    ):
+        await fame_cog.on_raw_reaction_add(payload)
+
+    mock_modify.assert_awaited_once()
+    payload.member.send.assert_not_called()
+    human_author.send.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("fame_emoji_id", "defame_emoji_id", "reaction_emoji_id"),
+    [
+        (None, None, 777),
+        ("777", None, 888),
+        (None, "888", 777),
+        ("777", "888", 123456),
+    ],
+)
+async def test_reaction_add_skips_when_emojis_unconfigured_or_non_matching(
+    fame_cog: FameCog,
+    fame_emoji_id: str | None,
+    defame_emoji_id: str | None,
+    reaction_emoji_id: int,
+):
+    bot = _configure_reaction_bot(fame_cog)
+    payload = _make_reaction_payload(emoji_id=reaction_emoji_id)
+    config = ServerConfig(
+        server_id="111",
+        fame_emoji_id=fame_emoji_id,
+        defame_emoji_id=defame_emoji_id,
+    )
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+    ):
+        await fame_cog.on_raw_reaction_add(payload)
+
+    mock_modify.assert_not_called()
+    bot.fetch_user.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("db_present", "guild_id", "emoji_id", "user_id", "message_author_id"),
+    [
+        (False, 111, 777, 222, 333),
+        (True, None, 777, 222, 333),
+        (True, 111, None, 222, 333),
+        (True, 111, 777, 222, 222),
+        (True, 111, 777, 999, 333),
+    ],
+)
+async def test_reaction_add_early_filters_skip_db_lookups(
+    fame_cog: FameCog,
+    db_present: bool,
+    guild_id: int | None,
+    emoji_id: int | None,
+    user_id: int,
+    message_author_id: int,
+):
+    _configure_reaction_bot(fame_cog, bot_id=999)
+    if not db_present:
+        fame_cog.bot.db = None
+    payload = _make_reaction_payload(
+        guild_id=guild_id,
+        emoji_id=emoji_id,
+        user_id=user_id,
+        message_author_id=message_author_id,
+    )
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock()) as mock_get_config,
+        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+    ):
+        await fame_cog.on_raw_reaction_add(payload)
+
+    mock_get_config.assert_not_called()
+    mock_modify.assert_not_called()
+
+
+async def test_reaction_add_ignores_bot_member_giver_before_db(fame_cog: FameCog):
+    _configure_reaction_bot(fame_cog)
+    payload = _make_reaction_payload(member_bot=True)
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock()) as mock_get_config,
+        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+    ):
+        await fame_cog.on_raw_reaction_add(payload)
+
+    mock_get_config.assert_not_called()
+    mock_modify.assert_not_called()
+
+
+async def test_reaction_add_ignores_bot_giver_when_payload_member_missing(fame_cog: FameCog):
+    bot_giver = MagicMock(id=222, bot=True)
+    _configure_reaction_bot(fame_cog, fetched_user=bot_giver)
+    payload = _make_reaction_payload(member_bot=None)
+    config = ServerConfig(server_id="111", fame_emoji_id="777")
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+    ):
+        await fame_cog.on_raw_reaction_add(payload)
+
+    mock_modify.assert_not_called()
+
+
+async def test_reaction_add_skips_when_resolve_reaction_author_id_returns_none(fame_cog: FameCog):
+    _configure_reaction_bot(fame_cog)
+    payload = _make_reaction_payload(emoji_id=777, message_author_id=333)
+    config = ServerConfig(server_id="111", fame_emoji_id="777")
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("cogs.fame.resolve_reaction_author_id", new=AsyncMock(return_value=None)) as mock_resolve,
+        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+    ):
+        await fame_cog.on_raw_reaction_add(payload)
+
+    mock_resolve.assert_awaited_once()
+    mock_modify.assert_not_called()
+
+
+async def test_reaction_add_falls_back_to_fetch_message_when_author_id_missing(fame_cog: FameCog):
+    mock_message = MagicMock()
+    mock_message.webhook_id = None
+    mock_message.author = MagicMock(id=333, bot=False)
+    mock_channel = MagicMock()
+    mock_channel.fetch_message = AsyncMock(return_value=mock_message)
+
+    _configure_reaction_bot(fame_cog, channel=mock_channel)
+    payload = _make_reaction_payload(emoji_id=777, message_author_id=None)
+    config = ServerConfig(server_id="111", fame_emoji_id="777")
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch(
+            "cogs.fame.modify_user_fame",
+            new=AsyncMock(return_value=FameResult(success=True, new_total=1, message="ok")),
+        ) as mock_modify,
+    ):
+        await fame_cog.on_raw_reaction_add(payload)
+
+    mock_channel.fetch_message.assert_awaited_once_with(555)
+    mock_modify.assert_awaited_once_with(
+        db=fame_cog.bot.db,
+        server_id="111",
+        giver_id="222",
+        receiver_id="333",
+        amount=1,
+    )
+
+
+async def test_reaction_add_handles_config_and_modify_errors_silently(fame_cog: FameCog):
+    human_author = MagicMock(id=333, bot=False)
+    _configure_reaction_bot(fame_cog, fetched_user=human_author)
+    payload = _make_reaction_payload(emoji_id=777, message_author_id=333)
+    config = ServerConfig(server_id="111", fame_emoji_id="777")
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(side_effect=RuntimeError("Mongo error"))),
+        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+    ):
+        await fame_cog.on_raw_reaction_add(payload)
+    mock_modify.assert_not_called()
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("cogs.fame.modify_user_fame", new=AsyncMock(side_effect=RuntimeError("Write error"))),
+    ):
+        await fame_cog.on_raw_reaction_add(payload)
+    payload.member.send.assert_not_called()

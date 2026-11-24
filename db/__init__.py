@@ -28,11 +28,16 @@ from db.schemas import (
     USER_FAME_TOTALS_VALIDATOR,
 )
 from db.server_config import (
+    SERVER_CONFIG_CACHE_MAXSIZE,
+    SERVER_CONFIG_CACHE_TTL_SECONDS,
     add_admin_role,
+    clear_server_config_cache,
     get_server_config,
+    invalidate_server_config_cache,
     remove_admin_role,
     set_admin_roles,
     set_embed_color,
+    set_fame_emojis,
     upsert_server_config,
 )
 from db.setup import init_db
@@ -48,6 +53,8 @@ __all__ = [
     "FAME_TRANSACTIONS_VALIDATOR",
     "SERVER_CONFIGS_INDEXES",
     "SERVER_CONFIGS_VALIDATOR",
+    "SERVER_CONFIG_CACHE_MAXSIZE",
+    "SERVER_CONFIG_CACHE_TTL_SECONDS",
     "USER_FAME_TOTALS_INDEXES",
     "USER_FAME_TOTALS_VALIDATOR",
     "EmbedColor",
@@ -58,6 +65,7 @@ __all__ = [
     "UserFameProfile",
     "UserFameTotal",
     "add_admin_role",
+    "clear_server_config_cache",
     "close_mongo_client",
     "drop_user_fame",
     "get_database",
@@ -65,12 +73,14 @@ __all__ = [
     "get_server_config",
     "get_user_fame_profile",
     "init_db",
+    "invalidate_server_config_cache",
     "modify_user_fame",
     "ping_database",
     "raise_user_fame",
     "remove_admin_role",
     "set_admin_roles",
     "set_embed_color",
+    "set_fame_emojis",
     "set_user_fame_as_admin",
     "upsert_server_config",
 ]

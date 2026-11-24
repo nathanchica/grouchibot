@@ -1,3 +1,4 @@
+async-lru>=2.0.5
 discord.py>=2.6.0
 motor>=3.7.0
 python-dotenv>=1.0.1

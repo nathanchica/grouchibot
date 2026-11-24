@@ -62,6 +62,36 @@ def test_prompt_admin_role_ids_parses_deduplicates_and_reprompts(capsys):
     assert "Invalid role ID(s): admin_role" in captured.out
 
 
+def test_prompt_fame_emoji_id_blank_returns_none():
+    result = setup_discord_server.prompt_fame_emoji_id(input_fn=_make_inputs(["   "]))
+    assert result is None
+
+
+def test_prompt_fame_emoji_id_reprompts_until_valid_digits(capsys):
+    result = setup_discord_server.prompt_fame_emoji_id(input_fn=_make_inputs(["<:star:123>", "444555666777 "]))
+
+    assert result == "444555666777"
+    captured = capsys.readouterr()
+    assert "Invalid emoji ID" in captured.out
+
+
+def test_prompt_defame_emoji_id_blank_returns_none():
+    result = setup_discord_server.prompt_defame_emoji_id(fame_emoji_id="444", input_fn=_make_inputs([""]))
+    assert result is None
+
+
+def test_prompt_defame_emoji_id_rejects_invalid_and_duplicate_fame_emoji(capsys):
+    result = setup_discord_server.prompt_defame_emoji_id(
+        fame_emoji_id="444",
+        input_fn=_make_inputs(["not_digits", "444", "555"]),
+    )
+
+    assert result == "555"
+    captured = capsys.readouterr()
+    assert "Invalid emoji ID" in captured.out
+    assert "cannot be the same as fame emoji ID" in captured.out
+
+
 async def test_cli_main_exits_when_mongodb_uri_missing(monkeypatch, capsys):
     monkeypatch.setenv("MONGODB_URI", "")
 
@@ -86,6 +116,8 @@ async def test_cli_main_upserts_server_config_and_closes_client(monkeypatch, cap
         server_id="123456789",
         embed_color=EmbedColor.BLURPLE,
         admin_role_ids=["111", "222"],
+        fame_emoji_id="333",
+        defame_emoji_id="444",
     )
 
     with (
@@ -98,7 +130,7 @@ async def test_cli_main_upserts_server_config_and_closes_client(monkeypatch, cap
         ) as mock_upsert,
         patch("setup_discord_server.close_mongo_client", new=AsyncMock()) as mock_close,
     ):
-        await setup_discord_server.cli_main(input_fn=_make_inputs(["123456789", "blurple", "111, 222"]))
+        await setup_discord_server.cli_main(input_fn=_make_inputs(["123456789", "blurple", "111, 222", "333", "444"]))
 
     mock_ping.assert_awaited_once_with(mock_db)
     mock_upsert.assert_awaited_once_with(
@@ -106,6 +138,8 @@ async def test_cli_main_upserts_server_config_and_closes_client(monkeypatch, cap
         server_id="123456789",
         embed_color=EmbedColor.BLURPLE,
         admin_role_ids=["111", "222"],
+        fame_emoji_id="333",
+        defame_emoji_id="444",
     )
     mock_close.assert_awaited_once()
 
@@ -113,6 +147,46 @@ async def test_cli_main_upserts_server_config_and_closes_client(monkeypatch, cap
     assert "123456789" in out
     assert "blurple (#5865F2)" in out
     assert "111, 222" in out
+    assert "333" in out
+    assert "444" in out
+
+
+async def test_cli_main_allows_blank_optional_emoji_ids(monkeypatch, capsys):
+    monkeypatch.setenv("MONGODB_URI", "mongodb+srv://user:pass@cluster.mongodb.net/")
+    mock_db = MagicMock()
+    mock_db.name = "grouchibot"
+
+    saved_config = ServerConfig(
+        server_id="123456789",
+        embed_color=EmbedColor.AQUA,
+        admin_role_ids=[],
+        fame_emoji_id=None,
+        defame_emoji_id=None,
+    )
+
+    with (
+        patch("setup_discord_server.load_dotenv"),
+        patch("setup_discord_server.get_database", return_value=mock_db),
+        patch("setup_discord_server.ping_database", new=AsyncMock()),
+        patch(
+            "setup_discord_server.upsert_server_config",
+            new=AsyncMock(return_value=saved_config),
+        ) as mock_upsert,
+        patch("setup_discord_server.close_mongo_client", new=AsyncMock()),
+    ):
+        await setup_discord_server.cli_main(input_fn=_make_inputs(["123456789", "", "", "", ""]))
+
+    mock_upsert.assert_awaited_once_with(
+        db=mock_db,
+        server_id="123456789",
+        embed_color=EmbedColor.AQUA,
+        admin_role_ids=[],
+        fame_emoji_id=None,
+        defame_emoji_id=None,
+    )
+    out = capsys.readouterr().out
+    assert "Fame Emoji ID:   (none)" in out
+    assert "Defame Emoji ID: (none)" in out
 
 
 async def test_cli_main_handles_cancel_and_closes_client(monkeypatch, capsys):
