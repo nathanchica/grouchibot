@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -5,8 +6,11 @@ from pymongo import ReturnDocument
 
 from db.constants import COLLECTION_SERVER_CONFIGS, DEFAULT_EMBED_COLOR, EmbedColor
 from db.server_config import (
+    SERVER_CONFIG_CACHE_TTL_SECONDS,
     add_admin_role,
+    clear_server_config_cache,
     get_server_config,
+    invalidate_server_config_cache,
     remove_admin_role,
     set_admin_roles,
     set_embed_color,
@@ -352,3 +356,193 @@ async def test_upsert_server_config_validates_before_db_write():
         await upsert_server_config(db=mock_db, server_id="guild_1", fame_emoji_id="123", defame_emoji_id="123")
 
     col.find_one_and_update.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        None,
+        {
+            "server_id": "guild_1",
+            "embed_color": "gold",
+            "admin_role_ids": ["111"],
+            "fame_emoji_id": "777",
+            "defame_emoji_id": "888",
+        },
+    ],
+)
+async def test_get_server_config_caches_reads_within_ttl(doc: dict | None):
+    clear_server_config_cache()
+    col = MagicMock()
+    col.find_one = AsyncMock(return_value=doc)
+    mock_db = _mock_server_configs_db(col)
+
+    first = await get_server_config(db=mock_db, server_id="guild_1")
+    second = await get_server_config(db=mock_db, server_id=" guild_1 ")
+
+    assert first == second
+    col.find_one.assert_awaited_once_with({"server_id": "guild_1"})
+
+
+async def test_get_server_config_coalesces_concurrent_cache_misses():
+    clear_server_config_cache()
+    col = MagicMock()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_find_one(_query):
+        started.set()
+        await release.wait()
+        return {"server_id": "guild_1", "embed_color": "green", "admin_role_ids": []}
+
+    col.find_one = AsyncMock(side_effect=slow_find_one)
+    mock_db = _mock_server_configs_db(col)
+
+    task1 = asyncio.create_task(get_server_config(db=mock_db, server_id="guild_1"))
+    await started.wait()
+    task2 = asyncio.create_task(get_server_config(db=mock_db, server_id="guild_1"))
+    release.set()
+
+    res1, res2 = await asyncio.gather(task1, task2)
+
+    assert res1 == res2
+    assert res1.embed_color == EmbedColor.GREEN
+    col.find_one.assert_awaited_once_with({"server_id": "guild_1"})
+
+
+async def test_get_server_config_does_not_cache_errors():
+    clear_server_config_cache()
+    col = MagicMock()
+    col.find_one = AsyncMock(
+        side_effect=[
+            RuntimeError("Mongo timeout"),
+            {"server_id": "guild_1", "embed_color": "blue", "admin_role_ids": []},
+        ]
+    )
+    mock_db = _mock_server_configs_db(col)
+
+    with pytest.raises(RuntimeError, match="Mongo timeout"):
+        await get_server_config(db=mock_db, server_id="guild_1")
+
+    config = await get_server_config(db=mock_db, server_id="guild_1")
+    assert config.embed_color == EmbedColor.BLUE
+    assert col.find_one.await_count == 2
+
+
+async def test_get_server_config_use_cache_false_bypasses_cache():
+    clear_server_config_cache()
+    col = MagicMock()
+    col.find_one = AsyncMock(
+        side_effect=[
+            {"server_id": "guild_1", "embed_color": "aqua", "admin_role_ids": []},
+            {"server_id": "guild_1", "embed_color": "pink", "admin_role_ids": []},
+        ]
+    )
+    mock_db = _mock_server_configs_db(col)
+
+    first = await get_server_config(db=mock_db, server_id="guild_1", use_cache=False)
+    second = await get_server_config(db=mock_db, server_id="guild_1", use_cache=False)
+
+    assert first.embed_color == EmbedColor.AQUA
+    assert second.embed_color == EmbedColor.PINK
+    assert col.find_one.await_count == 2
+
+
+async def test_get_server_config_expires_after_ttl(monkeypatch):
+    clear_server_config_cache()
+    loop = asyncio.get_running_loop()
+    orig_call_later = loop.call_later
+    scheduled: list[tuple[float, object, tuple[object, ...]]] = []
+
+    def spy_call_later(delay, callback, *args, context=None):
+        scheduled.append((delay, callback, args))
+        return orig_call_later(delay, callback, *args, context=context)
+
+    monkeypatch.setattr(loop, "call_later", spy_call_later)
+
+    col = MagicMock()
+    col.find_one = AsyncMock(
+        side_effect=[
+            {"server_id": "guild_1", "embed_color": "aqua", "admin_role_ids": []},
+            {"server_id": "guild_1", "embed_color": "gold", "admin_role_ids": []},
+        ]
+    )
+    mock_db = _mock_server_configs_db(col)
+
+    first = await get_server_config(db=mock_db, server_id="guild_1")
+    assert first.embed_color == EmbedColor.AQUA
+    assert len(scheduled) == 1
+    delay, callback, args = scheduled[0]
+    assert delay == SERVER_CONFIG_CACHE_TTL_SECONDS
+
+    # Simulate TTL timer firing
+    callback(*args)  # type: ignore[operator]
+
+    second = await get_server_config(db=mock_db, server_id="guild_1")
+    assert second.embed_color == EmbedColor.GOLD
+    assert col.find_one.await_count == 2
+
+
+@pytest.mark.parametrize(
+    "mutate_fn",
+    [
+        lambda db: set_embed_color(db=db, server_id="guild_1", embed_color=EmbedColor.RED),
+        lambda db: add_admin_role(db=db, server_id="guild_1", role_id="999"),
+        lambda db: remove_admin_role(db=db, server_id="guild_1", role_id="999"),
+        lambda db: set_admin_roles(db=db, server_id="guild_1", role_ids=["999"]),
+        lambda db: set_fame_emojis(db=db, server_id="guild_1", fame_emoji_id="777"),
+        lambda db: upsert_server_config(db=db, server_id="guild_1", embed_color=EmbedColor.RED),
+    ],
+)
+async def test_server_config_mutations_invalidate_cache(mutate_fn):
+    clear_server_config_cache()
+    col = MagicMock()
+    col.find_one = AsyncMock(
+        side_effect=[
+            {"server_id": "guild_1", "embed_color": "aqua", "admin_role_ids": []},
+            {"server_id": "guild_1", "embed_color": "red", "admin_role_ids": ["999"], "fame_emoji_id": "777"},
+        ]
+    )
+    col.find_one_and_update = AsyncMock(
+        return_value={"server_id": "guild_1", "embed_color": "red", "admin_role_ids": ["999"], "fame_emoji_id": "777"}
+    )
+    mock_db = _mock_server_configs_db(col)
+
+    initial = await get_server_config(db=mock_db, server_id="guild_1")
+    assert initial.embed_color == EmbedColor.AQUA
+
+    await mutate_fn(mock_db)
+
+    refreshed = await get_server_config(db=mock_db, server_id="guild_1")
+    assert refreshed.embed_color == EmbedColor.RED
+    assert col.find_one.await_count == 2
+
+
+async def test_invalidate_and_clear_server_config_cache_and_no_bool_evaluation():
+    clear_server_config_cache()
+    col = MagicMock()
+    col.find_one = AsyncMock(return_value={"server_id": "guild_1", "embed_color": "teal", "admin_role_ids": []})
+
+    class FakeMongoDb:
+        def __bool__(self):
+            raise NotImplementedError("Database objects do not implement truth value testing or bool()")
+
+        def __getitem__(self, name):
+            return col if name == COLLECTION_SERVER_CONFIGS else MagicMock()
+
+    fake_db = FakeMongoDb()
+
+    first = await get_server_config(db=fake_db, server_id="guild_1")  # type: ignore[arg-type]
+    second = await get_server_config(db=fake_db, server_id="guild_1")  # type: ignore[arg-type]
+    assert first == second
+    assert col.find_one.await_count == 1
+
+    assert invalidate_server_config_cache(db=fake_db, server_id="guild_1") is True  # type: ignore[arg-type]
+    assert invalidate_server_config_cache(db=fake_db, server_id="guild_1") is False  # type: ignore[arg-type]
+
+    await get_server_config(db=fake_db, server_id="guild_1")  # type: ignore[arg-type]
+    assert col.find_one.await_count == 2
+
+    clear_server_config_cache()
+    await get_server_config(db=fake_db, server_id="guild_1")  # type: ignore[arg-type]
+    assert col.find_one.await_count == 3

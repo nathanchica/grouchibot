@@ -1,11 +1,15 @@
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, Final
 
+from async_lru import alru_cache
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument
 
 from db.constants import COLLECTION_SERVER_CONFIGS, DEFAULT_EMBED_COLOR, EmbedColor
 from db.models import ServerConfig, normalize_discord_id, validate_embed_color, validate_fame_emoji_ids
+
+SERVER_CONFIG_CACHE_MAXSIZE: Final[int] = 1024
+SERVER_CONFIG_CACHE_TTL_SECONDS: Final[int] = 60
 
 
 def _normalize_role_ids(role_ids: Iterable[str]) -> list[str]:
@@ -39,24 +43,51 @@ async def _upsert_server_config(
     )
     if doc is None:
         raise RuntimeError(f"Failed to upsert server config for server '{server_id_str}'")
+    invalidate_server_config_cache(db=db, server_id=server_id_str)
     return ServerConfig.from_dict(doc)
+
+
+async def _load_server_config(*, db: AsyncIOMotorDatabase, server_id: str) -> ServerConfig:
+    """Fetches a server's configuration directly from MongoDB without caching."""
+    doc = await db[COLLECTION_SERVER_CONFIGS].find_one({"server_id": server_id})
+    if doc is None:
+        return ServerConfig(server_id=server_id)
+    return ServerConfig.from_dict(doc)
+
+
+@alru_cache(maxsize=SERVER_CONFIG_CACHE_MAXSIZE, ttl=SERVER_CONFIG_CACHE_TTL_SECONDS)
+async def _get_cached_server_config(*, db: AsyncIOMotorDatabase, server_id: str) -> ServerConfig:
+    """Returns a TTL-cached ServerConfig for `(db, server_id)`."""
+    return await _load_server_config(db=db, server_id=server_id)
+
+
+def invalidate_server_config_cache(*, db: AsyncIOMotorDatabase, server_id: str) -> bool:
+    """Invalidates the cached configuration entry for `(db, server_id)` if present."""
+    server_id_str = normalize_discord_id(server_id, field_name="server_id")
+    return _get_cached_server_config.cache_invalidate(db=db, server_id=server_id_str)
+
+
+def clear_server_config_cache() -> None:
+    """Clears all cached server configuration entries."""
+    _get_cached_server_config.cache_clear()
 
 
 async def get_server_config(
     *,
     db: AsyncIOMotorDatabase,
     server_id: str,
+    use_cache: bool = True,
 ) -> ServerConfig:
     """Returns the configuration for a server without modifying the database.
 
-    If the server has no record in server_configs, returns a default ServerConfig
-    with embed_color = DEFAULT_EMBED_COLOR, admin_role_ids = [], and no reaction emojis configured.
+    Uses an in-memory TTL cache by default (`use_cache=True`). If the server has no
+    record in server_configs, returns a default ServerConfig with embed_color =
+    DEFAULT_EMBED_COLOR, admin_role_ids = [], and no reaction emojis configured.
     """
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
-    doc = await db[COLLECTION_SERVER_CONFIGS].find_one({"server_id": server_id_str})
-    if doc is None:
-        return ServerConfig(server_id=server_id_str)
-    return ServerConfig.from_dict(doc)
+    if not use_cache:
+        return await _load_server_config(db=db, server_id=server_id_str)
+    return await _get_cached_server_config(db=db, server_id=server_id_str)
 
 
 async def set_embed_color(
@@ -105,6 +136,7 @@ async def remove_admin_role(
         {"$pull": {"admin_role_ids": normalized_role_id}},
         return_document=ReturnDocument.AFTER,
     )
+    invalidate_server_config_cache(db=db, server_id=server_id_str)
     if doc is None:
         return ServerConfig(server_id=server_id_str)
     return ServerConfig.from_dict(doc)
