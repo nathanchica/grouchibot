@@ -11,12 +11,14 @@ A simple Python Discord bot with various features
   - `/fame drop @user [message]`: Decrements target user's fame level by 1 (once per user per UTC day) with an optional message (up to 140 characters).
   - `/fame set @user <value>`: Overwrites a user's fame level to a specified value.
   - `/fame check [@user]`: Checks a user's fame level (defaults to yourself).
+- **Reaction-Based Fame**:
+  - Reacting to a user's message with a server's configured custom fame or defame emoji silently raises (+1) or drops (-1) their fame, sharing the daily 1-per-target UTC limit and ignoring self-reactions, bots, system accounts, and webhooks.
 
 ### Technical Features
 
 - **Modular Cog & View Architecture**: Slash commands are organized in `cogs/`, Discord Components V2 (`LayoutView`) cards in `views/`, and database persistence in `db/`.
-- **Atomic MongoDB Persistence**: Uses Motor async multi-document transactions, JSON Schema validation, and a unique compound index in `db/` to enforce daily fame limits.
-- **In-Memory Config Caching**: Uses `async-lru` in `db/` to cache server configurations and minimize MongoDB reads.
+- **Atomic MongoDB Persistence & Pydantic Models**: Uses Motor async multi-document transactions, frozen Pydantic v2 models (`db/models.py`), JSON Schema validation, and a unique compound index in `db/` to enforce daily fame limits.
+- **In-Memory Caching**: Uses `async-lru` TTL caching in `db/` for server configurations (minimizing MongoDB reads) and in `utils/` for Discord user/webhook bot checks (alongside `bot.cached_messages` lookups to minimize REST calls).
 - **On-Demand Slash Command Sync**: Fast bot startup with rate-limit protection using `sync.py`.
 - **Hot Reloading**: Fast local development via `dev.py`.
 
@@ -62,7 +64,15 @@ To test your connection to MongoDB Atlas and ensure all collections and indexes 
 python setup_db.py
 ```
 
-### 4. Sync Slash Commands
+### 4. Configure a Discord Server (Optional)
+
+To interactively configure a server's embed color, admin role IDs, and custom fame/defame reaction emoji IDs in `server_configs`:
+
+```bash
+python setup_discord_server.py
+```
+
+### 5. Sync Slash Commands
 
 Run the sync script whenever you add, delete, or rename slash commands:
 
@@ -77,7 +87,7 @@ python sync.py --global
 python sync.py --clear
 ```
 
-### 5. Run the Bot
+### 6. Run the Bot
 
 ```bash
 # Normal run:

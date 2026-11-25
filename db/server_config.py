@@ -6,17 +6,16 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument
 
 from db.constants import COLLECTION_SERVER_CONFIGS, DEFAULT_EMBED_COLOR, EmbedColor
-from db.models import ServerConfig, normalize_discord_id, validate_embed_color, validate_fame_emoji_ids
+from db.models import (
+    ServerConfig,
+    normalize_discord_id,
+    normalize_role_ids,
+    validate_embed_color,
+    validate_fame_emoji_ids,
+)
 
 SERVER_CONFIG_CACHE_MAXSIZE: Final[int] = 1024
 SERVER_CONFIG_CACHE_TTL_SECONDS: Final[int] = 60
-
-
-def _normalize_role_ids(role_ids: Iterable[str]) -> list[str]:
-    """Validates and deduplicates an iterable of Discord role ID strings."""
-    if isinstance(role_ids, str | bytes):
-        raise TypeError("role_ids must be an iterable of role ID strings, not a single string or bytes")
-    return list(dict.fromkeys(normalize_discord_id(role_id, field_name="role_id") for role_id in role_ids))
 
 
 async def _upsert_server_config(
@@ -87,7 +86,8 @@ async def get_server_config(
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
     if not use_cache:
         return await _load_server_config(db=db, server_id=server_id_str)
-    return await _get_cached_server_config(db=db, server_id=server_id_str)
+    cached_config = await _get_cached_server_config(db=db, server_id=server_id_str)
+    return cached_config.model_copy(deep=True)
 
 
 async def set_embed_color(
@@ -149,7 +149,7 @@ async def set_admin_roles(
     role_ids: Iterable[str],
 ) -> ServerConfig:
     """Replaces the server's admin role ID list with the deduplicated role IDs."""
-    normalized_roles = _normalize_role_ids(role_ids)
+    normalized_roles = normalize_role_ids(role_ids)
     return await _upsert_server_config(
         db=db,
         server_id=server_id,
@@ -197,7 +197,7 @@ async def upsert_server_config(
 ) -> ServerConfig:
     """Creates or updates a server's configuration, replacing all configurable fields."""
     validated_color = validate_embed_color(embed_color)
-    normalized_roles = _normalize_role_ids(admin_role_ids)
+    normalized_roles = normalize_role_ids(admin_role_ids)
     normalized_fame, normalized_defame = validate_fame_emoji_ids(
         fame_emoji_id=fame_emoji_id,
         defame_emoji_id=defame_emoji_id,

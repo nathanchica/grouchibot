@@ -20,6 +20,7 @@ from db.fame import (
     set_user_fame_as_admin,
 )
 from db.models import ServerConfig
+from utils.user import clear_user_bot_cache
 from views.fame import (
     FAME_ACTION_BUTTON_TIMEOUT,
     GENERIC_FAME_ERROR,
@@ -1650,6 +1651,7 @@ async def test_reaction_add_skips_when_emojis_unconfigured_or_non_matching(
         (True, 111, None, 222, 333),
         (True, 111, 777, 222, 222),
         (True, 111, 777, 999, 333),
+        (True, 111, 777, 222, 999),
     ],
 )
 async def test_reaction_add_early_filters_skip_db_lookups(
@@ -1680,9 +1682,15 @@ async def test_reaction_add_early_filters_skip_db_lookups(
     mock_modify.assert_not_called()
 
 
-async def test_reaction_add_ignores_bot_member_giver_before_db(fame_cog: FameCog):
+@pytest.mark.parametrize(("member_bot", "member_system"), [(True, False), (False, True)])
+async def test_reaction_add_ignores_bot_or_system_member_giver_before_db(
+    fame_cog: FameCog,
+    member_bot: bool,
+    member_system: bool,
+):
     _configure_reaction_bot(fame_cog)
-    payload = _make_reaction_payload(member_bot=True)
+    payload = _make_reaction_payload(member_bot=member_bot)
+    payload.member.system = member_system
 
     with (
         patch("cogs.fame.get_server_config", new=AsyncMock()) as mock_get_config,
@@ -1774,3 +1782,46 @@ async def test_reaction_add_handles_config_and_modify_errors_silently(fame_cog: 
     ):
         await fame_cog.on_raw_reaction_add(payload)
     payload.member.send.assert_not_called()
+
+
+async def test_reaction_add_ignores_cached_webhook_message_without_fetch_user(fame_cog: FameCog):
+    clear_user_bot_cache()
+    bot = _configure_reaction_bot(fame_cog)
+    cached_webhook_msg = MagicMock(id=555, webhook_id=88888)
+    cached_webhook_msg.author = MagicMock(id=88888, bot=True)
+    bot.cached_messages = discord.utils.SequenceProxy([cached_webhook_msg])
+
+    payload = _make_reaction_payload(emoji_id=777, message_id=555, message_author_id=88888)
+    config = ServerConfig(server_id="111", fame_emoji_id="777")
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+    ):
+        await fame_cog.on_raw_reaction_add(payload)
+
+    bot.fetch_user.assert_not_called()
+    mock_modify.assert_not_called()
+
+
+async def test_reaction_add_caches_uncached_author_and_webhook_lookups_across_reactions(fame_cog: FameCog):
+    clear_user_bot_cache()
+    bot = _configure_reaction_bot(
+        fame_cog,
+        fetch_user_side_effect=discord.NotFound(
+            MagicMock(status=404, reason="Not Found"), {"code": 0, "message": "Unknown"}
+        ),
+    )
+    config = ServerConfig(server_id="111", fame_emoji_id="777")
+    payload_one = _make_reaction_payload(emoji_id=777, user_id=222, message_id=555, message_author_id=88888)
+    payload_two = _make_reaction_payload(emoji_id=777, user_id=223, message_id=556, message_author_id=88888)
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+    ):
+        await fame_cog.on_raw_reaction_add(payload_one)
+        await fame_cog.on_raw_reaction_add(payload_two)
+
+    bot.fetch_user.assert_awaited_once_with(88888)
+    mock_modify.assert_not_called()
