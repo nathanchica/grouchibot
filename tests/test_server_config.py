@@ -2,6 +2,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import ValidationError
 from pymongo import ReturnDocument
 
 from db.constants import COLLECTION_SERVER_CONFIGS, DEFAULT_EMBED_COLOR, EmbedColor
@@ -546,3 +547,29 @@ async def test_invalidate_and_clear_server_config_cache_and_no_bool_evaluation()
     clear_server_config_cache()
     await get_server_config(db=fake_db, server_id="guild_1")  # type: ignore[arg-type]
     assert col.find_one.await_count == 3
+
+
+async def test_get_server_config_guards_cached_state_against_mutation():
+    clear_server_config_cache()
+    col = MagicMock()
+    col.find_one = AsyncMock(
+        return_value={
+            "server_id": "guild_1",
+            "embed_color": "gold",
+            "admin_role_ids": ["111"],
+            "fame_emoji_id": "777",
+            "defame_emoji_id": "888",
+        }
+    )
+    mock_db = _mock_server_configs_db(col)
+
+    first = await get_server_config(db=mock_db, server_id="guild_1")
+    first.admin_role_ids.append("999")
+
+    second = await get_server_config(db=mock_db, server_id="guild_1")
+    assert second is not first
+    assert second.admin_role_ids == ["111"]
+    assert col.find_one.await_count == 1
+
+    with pytest.raises(ValidationError, match="frozen"):
+        second.fame_emoji_id = "000"  # type: ignore[misc]

@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pymongo
 import pytest
 from bson import ObjectId
+from pydantic import ValidationError
 
 from db.client import get_database, get_mongo_client, ping_database
 from db.constants import (
@@ -312,6 +313,80 @@ def test_server_config_model_normalizes_and_validates():
 
     with pytest.raises(ValueError, match="different"):
         ServerConfig(server_id="123", fame_emoji_id="777", defame_emoji_id=" 777 ")
+
+
+def test_server_config_is_frozen_and_model_copy_isolates_admin_role_ids():
+    oid = ObjectId()
+    config = ServerConfig(
+        server_id="123",
+        embed_color=EmbedColor.GOLD,
+        admin_role_ids=["111"],
+        fame_emoji_id="777",
+        defame_emoji_id="888",
+        _id=oid,
+    )
+
+    with pytest.raises(ValidationError, match="frozen"):
+        config.embed_color = EmbedColor.RED  # type: ignore[misc]
+
+    with pytest.raises(ValidationError, match="frozen"):
+        config.admin_role_ids = ["999"]  # type: ignore[misc]
+
+    cloned = config.model_copy(deep=True)
+    assert cloned == config
+    assert cloned is not config
+    assert cloned._id == oid
+    assert cloned.admin_role_ids is not config.admin_role_ids
+
+    cloned.admin_role_ids.append("999")
+    assert config.admin_role_ids == ["111"]
+    assert cloned.admin_role_ids == ["111", "999"]
+
+
+def test_server_config_from_dict_defaults_null_optional_fields():
+    config = ServerConfig.from_dict(
+        {
+            "server_id": "123",
+            "embed_color": None,
+            "admin_role_ids": None,
+            "extra_legacy_field": "ignored",
+        }
+    )
+    assert config.embed_color == DEFAULT_EMBED_COLOR
+    assert config.admin_role_ids == []
+
+    with pytest.raises(ValidationError, match="embed_color"):
+        ServerConfig(server_id="123", embed_color=None)  # type: ignore[arg-type]
+
+
+def test_fame_transaction_and_total_validation_and_frozen():
+    dt = datetime(2026, 11, 8, 14, 30, 0, tzinfo=UTC)
+    tx = FameTransaction.from_dict(
+        {
+            "server_id": 111,
+            "giver_id": 222,
+            "receiver_id": 333,
+            "amount": 1,
+            "timestamp": dt,
+            "date": None,
+            "transaction_type": None,
+        }
+    )
+    assert tx.server_id == "111"
+    assert tx.date == "2026-11-08"
+    assert tx.transaction_type == "standard"
+
+    with pytest.raises(ValidationError, match="frozen"):
+        tx.amount = 2  # type: ignore[misc]
+
+    total = UserFameTotal.from_dict({"server_id": 111, "user_id": 333, "last_famed_at": None})
+    assert total.server_id == "111"
+    assert total.user_id == "333"
+    assert total.total_fame == 0
+    assert isinstance(total.last_famed_at, datetime)
+
+    with pytest.raises(ValidationError, match="frozen"):
+        total.total_fame = 10  # type: ignore[misc]
 
 
 async def test_init_db_initializes_all_collections_including_server_configs():

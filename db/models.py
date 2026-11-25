@@ -1,13 +1,33 @@
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any, Self
 
 from bson import ObjectId
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor, TransactionType
 
 
-def normalize_discord_id(value: str, *, field_name: str = "id") -> str:
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _coerce_id_str(value: object) -> str:
+    if value is None or isinstance(value, bool):
+        raise ValueError("ID must be a non-empty string")
+    return str(value)
+
+
+def normalize_discord_id(value: object, *, field_name: str = "id") -> str:
     """Validates and normalizes a Discord snowflake ID to a non-empty string."""
     if value is None or isinstance(value, bool):
         raise ValueError(f"{field_name} must be a non-empty string")
@@ -17,11 +37,18 @@ def normalize_discord_id(value: str, *, field_name: str = "id") -> str:
     return normalized
 
 
-def normalize_optional_discord_id(value: str | None, *, field_name: str = "id") -> str | None:
+def normalize_optional_discord_id(value: object, *, field_name: str = "id") -> str | None:
     """Validates and normalizes an optional Discord snowflake ID, returning None if unset."""
     if value is None:
         return None
     return normalize_discord_id(value, field_name=field_name)
+
+
+def normalize_role_ids(role_ids: Iterable[str]) -> list[str]:
+    """Validates and deduplicates an iterable of Discord role ID strings."""
+    if isinstance(role_ids, str | bytes):
+        raise TypeError("role_ids must be an iterable of role ID strings, not a single string or bytes")
+    return list(dict.fromkeys(normalize_discord_id(role_id, field_name="role_id") for role_id in role_ids))
 
 
 def validate_fame_emoji_ids(
@@ -37,7 +64,7 @@ def validate_fame_emoji_ids(
     return normalized_fame, normalized_defame
 
 
-def validate_embed_color(embed_color: EmbedColor | str) -> EmbedColor:
+def validate_embed_color(embed_color: object) -> EmbedColor:
     """Validates and normalizes an embed color preset name to an EmbedColor enum member."""
     if isinstance(embed_color, EmbedColor):
         return embed_color
@@ -52,124 +79,114 @@ def validate_embed_color(embed_color: EmbedColor | str) -> EmbedColor:
     raise ValueError(f"embed_color must be a color name string ({valid}), got {embed_color!r}")
 
 
-@dataclass
-class UserFameTotal:
-    server_id: str
-    user_id: str
-    total_fame: int = 0
-    last_famed_at: datetime = field(default_factory=lambda: datetime.now(UTC))
-    _id: ObjectId | None = None
+class _MongoModel(BaseModel):
+    """Shared frozen Pydantic base model with MongoDB `_id` serialization support."""
+
+    model_config = ConfigDict(
+        frozen=True,
+        arbitrary_types_allowed=True,
+        populate_by_name=True,
+    )
+
+    id: ObjectId | None = Field(default=None, alias="_id")
+
+    @property
+    def _id(self) -> ObjectId | None:
+        return self.id
 
     def to_dict(self, include_id: bool = True) -> dict[str, Any]:
-        doc: dict[str, Any] = {
-            "server_id": str(self.server_id),
-            "user_id": str(self.user_id),
-            "total_fame": int(self.total_fame),
-            "last_famed_at": self.last_famed_at,
-        }
-        if include_id and self._id is not None:
-            doc["_id"] = self._id
-        return doc
+        exclude = None if (include_id and self.id is not None) else {"id"}
+        return self.model_dump(by_alias=True, exclude=exclude)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "UserFameTotal":
-        return cls(
-            server_id=str(data["server_id"]),
-            user_id=str(data["user_id"]),
-            total_fame=int(data.get("total_fame", 0)),
-            last_famed_at=data.get("last_famed_at") or datetime.now(UTC),
-            _id=data.get("_id"),
-        )
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        return cls.model_validate(data)
 
 
-@dataclass
-class FameTransaction:
-    server_id: str
-    giver_id: str
-    receiver_id: str
+class UserFameTotal(_MongoModel):
+    """Running fame total document stored in the user_fame_totals collection."""
+
+    server_id: Annotated[str, BeforeValidator(_coerce_id_str)]
+    user_id: Annotated[str, BeforeValidator(_coerce_id_str)]
+    total_fame: int = 0
+    last_famed_at: datetime = Field(default_factory=_utc_now)
+
+    @field_validator("last_famed_at", mode="before")
+    @classmethod
+    def _default_last_famed_at(cls, value: object) -> object:
+        return _utc_now() if value is None else value
+
+
+class FameTransaction(_MongoModel):
+    """Audit and daily-uniqueness transaction stored in the fame_transactions collection."""
+
+    server_id: Annotated[str, BeforeValidator(_coerce_id_str)]
+    giver_id: Annotated[str, BeforeValidator(_coerce_id_str)]
+    receiver_id: Annotated[str, BeforeValidator(_coerce_id_str)]
     amount: int
     transaction_type: TransactionType = "standard"
-    timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
-    date: str = ""
-    _id: ObjectId | None = None
+    timestamp: datetime = Field(default_factory=_utc_now)
+    date: str = Field(default_factory=lambda data: data["timestamp"].strftime("%Y-%m-%d"))
 
-    def __post_init__(self) -> None:
-        if not self.date:
-            self.date = self.timestamp.strftime("%Y-%m-%d")
-
-    def to_dict(self, include_id: bool = True) -> dict[str, Any]:
-        doc: dict[str, Any] = {
-            "server_id": str(self.server_id),
-            "timestamp": self.timestamp,
-            "date": self.date,
-            "giver_id": str(self.giver_id),
-            "receiver_id": str(self.receiver_id),
-            "amount": int(self.amount),
-            "transaction_type": self.transaction_type,
-        }
-        if include_id and self._id is not None:
-            doc["_id"] = self._id
-        return doc
-
+    @field_validator("transaction_type", mode="before")
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "FameTransaction":
-        return cls(
-            server_id=str(data["server_id"]),
-            giver_id=str(data["giver_id"]),
-            receiver_id=str(data["receiver_id"]),
-            amount=int(data["amount"]),
-            transaction_type=data.get("transaction_type", "standard"),
-            timestamp=data.get("timestamp") or datetime.now(UTC),
-            date=data.get("date") or "",
-            _id=data.get("_id"),
-        )
+    def _default_transaction_type(cls, value: object) -> object:
+        return "standard" if value is None else value
+
+    @field_validator("timestamp", mode="before")
+    @classmethod
+    def _default_timestamp(cls, value: object) -> object:
+        return _utc_now() if value is None else value
+
+    @field_validator("date", mode="before")
+    @classmethod
+    def _default_date_when_blank(cls, value: object, info: ValidationInfo) -> object:
+        if not value:
+            ts = info.data.get("timestamp")
+            if isinstance(ts, datetime):
+                return ts.strftime("%Y-%m-%d")
+        return value
 
 
-@dataclass
-class ServerConfig:
+class ServerConfig(_MongoModel):
     """Per-server configuration stored in the server_configs collection."""
 
-    server_id: str
-    embed_color: EmbedColor = DEFAULT_EMBED_COLOR
-    admin_role_ids: list[str] = field(default_factory=list)
-    fame_emoji_id: str | None = None
-    defame_emoji_id: str | None = None
-    _id: ObjectId | None = None
+    server_id: Annotated[str, BeforeValidator(lambda v: normalize_discord_id(v, field_name="server_id"))]
+    embed_color: Annotated[EmbedColor, BeforeValidator(validate_embed_color)] = DEFAULT_EMBED_COLOR
+    admin_role_ids: list[str] = Field(default_factory=list)
+    fame_emoji_id: Annotated[
+        str | None,
+        BeforeValidator(lambda v: normalize_optional_discord_id(v, field_name="fame_emoji_id")),
+    ] = None
+    defame_emoji_id: Annotated[
+        str | None,
+        BeforeValidator(lambda v: normalize_optional_discord_id(v, field_name="defame_emoji_id")),
+    ] = None
 
-    def __post_init__(self) -> None:
-        self.server_id = normalize_discord_id(self.server_id, field_name="server_id")
-        self.embed_color = validate_embed_color(self.embed_color)
-        self.admin_role_ids = list(
-            dict.fromkeys(normalize_discord_id(role_id, field_name="role_id") for role_id in self.admin_role_ids)
-        )
-        self.fame_emoji_id, self.defame_emoji_id = validate_fame_emoji_ids(
-            fame_emoji_id=self.fame_emoji_id,
-            defame_emoji_id=self.defame_emoji_id,
-        )
+    @field_validator("admin_role_ids", mode="before")
+    @classmethod
+    def _normalize_admin_role_ids(cls, value: object) -> list[str]:
+        if value is None:
+            return []
+        if not isinstance(value, Iterable):
+            raise TypeError("admin_role_ids must be an iterable of role ID strings")
+        return normalize_role_ids(value)
 
-    def to_dict(self, include_id: bool = True) -> dict[str, Any]:
-        doc: dict[str, Any] = {
-            "server_id": self.server_id,
-            "embed_color": self.embed_color.value,
-            "admin_role_ids": list(self.admin_role_ids),
-            "fame_emoji_id": self.fame_emoji_id,
-            "defame_emoji_id": self.defame_emoji_id,
-        }
-        if include_id and self._id is not None:
-            doc["_id"] = self._id
-        return doc
+    @model_validator(mode="after")
+    def _validate_distinct_emojis(self) -> Self:
+        if self.fame_emoji_id is not None and self.fame_emoji_id == self.defame_emoji_id:
+            raise ValueError("fame_emoji_id and defame_emoji_id must be different")
+        return self
+
+    @field_serializer("embed_color")
+    def _serialize_embed_color(self, value: EmbedColor) -> str:
+        return value.value
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "ServerConfig":
-        raw_color = data.get("embed_color")
-        embed_color = DEFAULT_EMBED_COLOR if raw_color is None else validate_embed_color(raw_color)
-        raw_roles = data.get("admin_role_ids")
-        admin_role_ids = list(raw_roles) if raw_roles is not None else []
-        return cls(
-            server_id=data["server_id"],
-            embed_color=embed_color,
-            admin_role_ids=admin_role_ids,
-            fame_emoji_id=data.get("fame_emoji_id"),
-            defame_emoji_id=data.get("defame_emoji_id"),
-            _id=data.get("_id"),
-        )
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        normalized = dict(data)
+        if normalized.get("embed_color") is None:
+            normalized["embed_color"] = DEFAULT_EMBED_COLOR
+        if normalized.get("admin_role_ids") is None:
+            normalized["admin_role_ids"] = []
+        return cls.model_validate(normalized)
