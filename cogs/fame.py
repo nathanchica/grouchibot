@@ -17,7 +17,7 @@ from db import (
 )
 from utils.perms import is_server_admin
 from utils.text import sanitize_user_message
-from utils.user import is_bot_or_unresolvable, resolve_reaction_author_id
+from utils.user import is_bot_or_system_user, is_bot_or_unresolvable, resolve_reaction_author_id
 from views.fame import (
     FAME_EMBED_COLOR,
     GENERIC_FAME_ERROR,
@@ -412,15 +412,21 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
         """Silently adjusts a message author's fame when a configured custom fame/defame reaction is added."""
+        # Fast-path guards before DB/API calls: require DB, guild context, and a custom emoji.
         if self.bot.db is None or payload.guild_id is None or payload.emoji.id is None:
             return
 
-        if self.bot.user is not None and payload.user_id == self.bot.user.id:
+        # Ignore reactions added by the bot itself or placed on the bot's own messages.
+        if self.bot.user is not None and (
+            payload.user_id == self.bot.user.id or payload.message_author_id == self.bot.user.id
+        ):
             return
 
-        if payload.member is not None and getattr(payload.member, "bot", False) is True:
+        # Ignore reactions from bots or Discord system accounts (when member payload is present).
+        if payload.member is not None and is_bot_or_system_user(payload.member):
             return
 
+        # Ignore self-reactions when Discord includes message_author_id in the gateway payload.
         if payload.message_author_id is not None and payload.message_author_id == payload.user_id:
             return
 

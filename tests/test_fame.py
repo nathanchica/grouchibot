@@ -1651,6 +1651,7 @@ async def test_reaction_add_skips_when_emojis_unconfigured_or_non_matching(
         (True, 111, None, 222, 333),
         (True, 111, 777, 222, 222),
         (True, 111, 777, 999, 333),
+        (True, 111, 777, 222, 999),
     ],
 )
 async def test_reaction_add_early_filters_skip_db_lookups(
@@ -1681,9 +1682,15 @@ async def test_reaction_add_early_filters_skip_db_lookups(
     mock_modify.assert_not_called()
 
 
-async def test_reaction_add_ignores_bot_member_giver_before_db(fame_cog: FameCog):
+@pytest.mark.parametrize(("member_bot", "member_system"), [(True, False), (False, True)])
+async def test_reaction_add_ignores_bot_or_system_member_giver_before_db(
+    fame_cog: FameCog,
+    member_bot: bool,
+    member_system: bool,
+):
     _configure_reaction_bot(fame_cog)
-    payload = _make_reaction_payload(member_bot=True)
+    payload = _make_reaction_payload(member_bot=member_bot)
+    payload.member.system = member_system
 
     with (
         patch("cogs.fame.get_server_config", new=AsyncMock()) as mock_get_config,

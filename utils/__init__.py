@@ -10,6 +10,7 @@ from utils.user import (
     USER_BOT_CACHE_MAXSIZE,
     USER_BOT_CACHE_TTL_SECONDS,
     clear_user_bot_cache,
+    is_bot_or_system_user,
     is_bot_or_unresolvable,
     resolve_reaction_author_id,
 )
@@ -22,6 +23,7 @@ __all__ = [
     "escape_discord_text",
     "has_any_role",
     "has_moderate_members_permission",
+    "is_bot_or_system_user",
     "is_bot_or_unresolvable",
     "is_server_admin",
     "normalize_single_line",

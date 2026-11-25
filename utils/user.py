@@ -11,9 +11,14 @@ USER_BOT_CACHE_MAXSIZE: Final[int] = 4096
 USER_BOT_CACHE_TTL_SECONDS: Final[int] = 3600
 
 
+def is_bot_or_system_user(user: object) -> bool:
+    """Returns True when a Discord user/member object is marked as a bot or official system account."""
+    return getattr(user, "bot", False) is True or getattr(user, "system", False) is True
+
+
 @alru_cache(maxsize=USER_BOT_CACHE_MAXSIZE, ttl=USER_BOT_CACHE_TTL_SECONDS)
 async def _fetch_is_bot_or_not_found(*, bot: discord.Client, user_id: int) -> bool:
-    """Fetches a Discord user and returns True for bots or unknown/webhook IDs (404).
+    """Fetches a Discord user and returns True for bots, system accounts, or unknown/webhook IDs (404).
 
     Transient HTTPException errors are intentionally left uncached so subsequent checks can retry.
     """
@@ -21,7 +26,7 @@ async def _fetch_is_bot_or_not_found(*, bot: discord.Client, user_id: int) -> bo
         user = await bot.fetch_user(user_id)
     except discord.NotFound:
         return True
-    return getattr(user, "bot", False) is True
+    return is_bot_or_system_user(user)
 
 
 def clear_user_bot_cache() -> None:
@@ -39,11 +44,7 @@ def _get_cached_message(*, bot: discord.Client, message_id: int) -> discord.Mess
 
 def _extract_eligible_author_id(*, message: discord.Message, reactor_user_id: int) -> int | None:
     """Returns the message author's ID when the message is from an eligible non-self, non-bot, non-webhook user."""
-    if (
-        message.webhook_id is not None
-        or getattr(message.author, "bot", False) is True
-        or message.author.id == reactor_user_id
-    ):
+    if message.webhook_id is not None or is_bot_or_system_user(message.author) or message.author.id == reactor_user_id:
         return None
     return message.author.id
 
@@ -54,12 +55,12 @@ async def is_bot_or_unresolvable(
     user_id: int,
     guild: discord.Guild | None = None,
 ) -> bool:
-    """Returns True when the user is a bot or cannot be verified as a non-bot Discord user."""
+    """Returns True when the user is a bot, system account, or cannot be verified as a regular Discord user."""
     user: discord.User | discord.Member | None = guild.get_member(user_id) if guild is not None else None
     if user is None:
         user = bot.get_user(user_id)
     if user is not None:
-        return getattr(user, "bot", False) is True
+        return is_bot_or_system_user(user)
 
     try:
         return await _fetch_is_bot_or_not_found(bot=bot, user_id=user_id)

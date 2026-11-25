@@ -7,6 +7,7 @@ import pytest
 from utils.user import (
     USER_BOT_CACHE_TTL_SECONDS,
     clear_user_bot_cache,
+    is_bot_or_system_user,
     is_bot_or_unresolvable,
     resolve_reaction_author_id,
 )
@@ -406,3 +407,59 @@ async def test_resolve_reaction_author_id_rejects_ineligible_cached_message_with
     assert author_id_resolved is None
     bot.fetch_user.assert_not_called()
     mock_channel.fetch_message.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("user", "expected"),
+    [
+        (MagicMock(bot=False, system=False), False),
+        (MagicMock(bot=False), False),
+        (MagicMock(bot=True, system=False), True),
+        (MagicMock(bot=False, system=True), True),
+        (object(), False),
+    ],
+)
+def test_is_bot_or_system_user(user: object, expected: bool):
+    assert is_bot_or_system_user(user) is expected
+
+
+async def test_is_bot_or_unresolvable_rejects_system_users_across_lookups():
+    clear_user_bot_cache()
+
+    guild = MagicMock()
+    guild.get_member.return_value = MagicMock(id=333, bot=False, system=True)
+    assert await is_bot_or_unresolvable(bot=_make_bot(guild=guild), guild=guild, user_id=333) is True
+
+    cached_bot = _make_bot(cached_user=MagicMock(id=333, bot=False, system=True))
+    assert await is_bot_or_unresolvable(bot=cached_bot, guild=None, user_id=333) is True
+
+    fetched_bot = _make_bot(fetched_user=MagicMock(id=333, bot=False, system=True))
+    assert await is_bot_or_unresolvable(bot=fetched_bot, guild=None, user_id=333) is True
+    assert await is_bot_or_unresolvable(bot=fetched_bot, guild=None, user_id=333) is True
+    fetched_bot.fetch_user.assert_awaited_once_with(333)
+
+
+async def test_resolve_reaction_author_id_rejects_system_message_author():
+    cached_msg = MagicMock(id=555, webhook_id=None)
+    cached_msg.author = MagicMock(id=333, bot=False, system=True)
+    bot_with_cache = _make_bot(cached_messages=[cached_msg])
+    assert (
+        await resolve_reaction_author_id(
+            bot=bot_with_cache,
+            payload=_make_payload(message_id=555, user_id=222, message_author_id=333),
+        )
+        is None
+    )
+
+    fetched_msg = MagicMock(id=555, webhook_id=None)
+    fetched_msg.author = MagicMock(id=333, bot=False, system=True)
+    mock_channel = MagicMock()
+    mock_channel.fetch_message = AsyncMock(return_value=fetched_msg)
+    bot_with_channel = _make_bot(channel=mock_channel)
+    assert (
+        await resolve_reaction_author_id(
+            bot=bot_with_channel,
+            payload=_make_payload(message_id=555, user_id=222, message_author_id=None),
+        )
+        is None
+    )
