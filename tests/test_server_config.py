@@ -54,8 +54,8 @@ async def test_get_server_config_with_existing_data():
             "server_id": "guild_1",
             "embed_color": "blurple",
             "admin_role_ids": ["role_1", "role_2"],
-            "fame_emoji_id": "emoji_up",
-            "defame_emoji_id": "emoji_down",
+            "fame_emoji_id": "⭐",
+            "defame_emoji_id": "👎",
         }
     )
     mock_db = _mock_server_configs_db(col)
@@ -66,8 +66,8 @@ async def test_get_server_config_with_existing_data():
     assert config.embed_color == EmbedColor.BLURPLE
     assert config.embed_color.hex_value == 0x5865F2
     assert config.admin_role_ids == ["role_1", "role_2"]
-    assert config.fame_emoji_id == "emoji_up"
-    assert config.defame_emoji_id == "emoji_down"
+    assert config.fame_emoji_id == "⭐"
+    assert config.defame_emoji_id == "👎"
 
 
 @pytest.mark.parametrize("color_input", [EmbedColor.ORANGE, "orange", "  ORANGE "])
@@ -279,6 +279,46 @@ async def test_set_fame_emojis_upserts_and_clears():
     )
 
 
+async def test_set_fame_emojis_supports_standard_unicode_and_custom_tags():
+    col = MagicMock()
+    col.find_one_and_update = AsyncMock(
+        return_value={
+            "server_id": "guild_1",
+            "embed_color": "aqua",
+            "admin_role_ids": [],
+            "fame_emoji_id": "⭐",
+            "defame_emoji_id": "999888777",
+        }
+    )
+    mock_db = _mock_server_configs_db(col)
+
+    config = await set_fame_emojis(
+        db=mock_db,
+        server_id="guild_1",
+        fame_emoji_id=" ⭐ ",
+        defame_emoji_id="<:boo:999888777>",
+    )
+
+    assert config.fame_emoji_id == "⭐"
+    assert config.defame_emoji_id == "999888777"
+    col.find_one_and_update.assert_awaited_once_with(
+        {"server_id": "guild_1"},
+        {
+            "$set": {
+                "fame_emoji_id": "⭐",
+                "defame_emoji_id": "999888777",
+            },
+            "$setOnInsert": {
+                "server_id": "guild_1",
+                "embed_color": "aqua",
+                "admin_role_ids": [],
+            },
+        },
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+
+
 async def test_set_fame_emojis_validates_before_db_write():
     col = MagicMock()
     col.find_one_and_update = AsyncMock()
@@ -287,11 +327,20 @@ async def test_set_fame_emojis_validates_before_db_write():
     with pytest.raises(ValueError, match="fame_emoji_id"):
         await set_fame_emojis(db=mock_db, server_id="guild_1", fame_emoji_id="   ")
 
+    with pytest.raises(ValueError, match="fame_emoji_id"):
+        await set_fame_emojis(db=mock_db, server_id="guild_1", fame_emoji_id="star")
+
     with pytest.raises(ValueError, match="defame_emoji_id"):
         await set_fame_emojis(db=mock_db, server_id="guild_1", defame_emoji_id="")
 
+    with pytest.raises(ValueError, match="defame_emoji_id"):
+        await set_fame_emojis(db=mock_db, server_id="guild_1", defame_emoji_id=":thumbsdown:")
+
     with pytest.raises(ValueError, match="different"):
         await set_fame_emojis(db=mock_db, server_id="guild_1", fame_emoji_id="999", defame_emoji_id="999")
+
+    with pytest.raises(ValueError, match="different"):
+        await set_fame_emojis(db=mock_db, server_id="guild_1", fame_emoji_id="⭐", defame_emoji_id="⭐️")
 
     col.find_one_and_update.assert_not_called()
 

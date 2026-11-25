@@ -311,8 +311,45 @@ def test_server_config_model_normalizes_and_validates():
         with pytest.raises(ValueError, match="defame_emoji_id"):
             ServerConfig(server_id="123", defame_emoji_id=invalid_id)
 
+    for invalid_emoji in (
+        "star",
+        ":star:",
+        "⭐⭐",
+        "⭐ ⭐",
+        "<:star:abc>",
+        "<:star:123",
+        "★",
+        "♡",
+        "🏽",
+        "⭐\u200d🚀",
+        "⭐\ufe0f\ufe0f",
+        "❤️\ufe0f",
+        "1️⃣\ufe0f",
+    ):
+        with pytest.raises(ValueError, match="fame_emoji_id"):
+            ServerConfig(server_id="123", fame_emoji_id=invalid_emoji)
+        with pytest.raises(ValueError, match="defame_emoji_id"):
+            ServerConfig(server_id="123", defame_emoji_id=invalid_emoji)
+
     with pytest.raises(ValueError, match="different"):
         ServerConfig(server_id="123", fame_emoji_id="777", defame_emoji_id=" 777 ")
+
+    with pytest.raises(ValueError, match="different"):
+        ServerConfig(server_id="123", fame_emoji_id="777", defame_emoji_id="<:star:777>")
+
+    with pytest.raises(ValueError, match="different"):
+        ServerConfig(server_id="123", fame_emoji_id="⭐", defame_emoji_id="⭐️")
+
+    unicode_config = ServerConfig(
+        server_id="123",
+        fame_emoji_id=" ⭐ ",
+        defame_emoji_id="<a:booing:987654321>",
+    )
+    assert unicode_config.fame_emoji_id == "⭐"
+    assert unicode_config.defame_emoji_id == "987654321"
+
+    for standard_emoji in ("⭐", "⭐️", "👍🏽", "❤️", "1️⃣", "🇺🇸", "👨‍👩‍👧‍👦", "🏴󠁧󠁢󠁥󠁮󠁧󠁿"):
+        assert ServerConfig(server_id="123", fame_emoji_id=standard_emoji).fame_emoji_id == standard_emoji
 
 
 def test_server_config_is_frozen_and_model_copy_isolates_admin_role_ids():

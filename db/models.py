@@ -15,6 +15,7 @@ from pydantic import (
 )
 
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor, TransactionType
+from utils.emoji import emoji_comparison_key, normalize_optional_emoji
 
 
 def _utc_now() -> datetime:
@@ -56,10 +57,14 @@ def validate_fame_emoji_ids(
     fame_emoji_id: str | None = None,
     defame_emoji_id: str | None = None,
 ) -> tuple[str | None, str | None]:
-    """Normalizes optional fame/defame emoji IDs and ensures they do not collide."""
-    normalized_fame = normalize_optional_discord_id(fame_emoji_id, field_name="fame_emoji_id")
-    normalized_defame = normalize_optional_discord_id(defame_emoji_id, field_name="defame_emoji_id")
-    if normalized_fame is not None and normalized_fame == normalized_defame:
+    """Normalizes optional fame/defame emojis (custom ID or Unicode) and ensures they do not collide."""
+    normalized_fame = normalize_optional_emoji(fame_emoji_id, field_name="fame_emoji_id")
+    normalized_defame = normalize_optional_emoji(defame_emoji_id, field_name="defame_emoji_id")
+    if (
+        normalized_fame is not None
+        and normalized_defame is not None
+        and emoji_comparison_key(normalized_fame) == emoji_comparison_key(normalized_defame)
+    ):
         raise ValueError("fame_emoji_id and defame_emoji_id must be different")
     return normalized_fame, normalized_defame
 
@@ -156,11 +161,11 @@ class ServerConfig(_MongoModel):
     admin_role_ids: list[str] = Field(default_factory=list)
     fame_emoji_id: Annotated[
         str | None,
-        BeforeValidator(lambda v: normalize_optional_discord_id(v, field_name="fame_emoji_id")),
+        BeforeValidator(lambda v: normalize_optional_emoji(v, field_name="fame_emoji_id")),
     ] = None
     defame_emoji_id: Annotated[
         str | None,
-        BeforeValidator(lambda v: normalize_optional_discord_id(v, field_name="defame_emoji_id")),
+        BeforeValidator(lambda v: normalize_optional_emoji(v, field_name="defame_emoji_id")),
     ] = None
 
     @field_validator("admin_role_ids", mode="before")
@@ -174,7 +179,11 @@ class ServerConfig(_MongoModel):
 
     @model_validator(mode="after")
     def _validate_distinct_emojis(self) -> Self:
-        if self.fame_emoji_id is not None and self.fame_emoji_id == self.defame_emoji_id:
+        if (
+            self.fame_emoji_id is not None
+            and self.defame_emoji_id is not None
+            and emoji_comparison_key(self.fame_emoji_id) == emoji_comparison_key(self.defame_emoji_id)
+        ):
             raise ValueError("fame_emoji_id and defame_emoji_id must be different")
         return self
 

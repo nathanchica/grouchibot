@@ -12,7 +12,7 @@ A simple Python Discord bot with various features
   - `/fame set @user <value>`: Overwrites a user's fame level to a specified value.
   - `/fame check [@user]`: Checks a user's fame level (defaults to yourself).
 - **Reaction-Based Fame**:
-  - Reacting to a user's message with a server's configured custom fame or defame emoji silently raises (+1) or drops (-1) their fame, sharing the daily 1-per-target UTC limit and ignoring self-reactions, bots, system accounts, and webhooks.
+  - Reacting to a user's message with a server's configured fame or defame emoji (standard Unicode emoji like `⭐` or custom server emoji) silently raises (+1) or drops (-1) their fame, sharing the daily 1-per-target UTC limit and ignoring self-reactions, bots, system accounts, and webhooks.
 
 ### Technical Features
 
@@ -66,7 +66,7 @@ python setup_db.py
 
 ### 4. Configure a Discord Server (Optional)
 
-To interactively configure a server's embed color, admin role IDs, and custom fame/defame reaction emoji IDs in `server_configs`:
+To interactively configure a server's embed color, admin role IDs, and fame/defame reaction emojis (standard Unicode emojis, `<:name:id>`, or custom emoji IDs) in `server_configs`:
 
 ```bash
 python setup_discord_server.py
