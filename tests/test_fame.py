@@ -1514,7 +1514,7 @@ def _make_reaction_payload(
     message_id: int = 555,
     user_id: int = 222,
     emoji_id: int | None = 777,
-    emoji_name: str = "plusfame",
+    emoji_name: str | None = "plusfame",
     member_bot: bool | None = False,
     message_author_id: int | None = 333,
 ) -> MagicMock:
@@ -1524,7 +1524,8 @@ def _make_reaction_payload(
     payload.message_id = message_id
     payload.user_id = user_id
     payload.message_author_id = message_author_id
-    payload.emoji = MagicMock(id=emoji_id, name=emoji_name)
+    payload.emoji = MagicMock(id=emoji_id)
+    payload.emoji.name = emoji_name
     if member_bot is None:
         payload.member = None
     else:
@@ -1534,23 +1535,42 @@ def _make_reaction_payload(
 
 
 @pytest.mark.parametrize(
-    ("emoji_id", "expected_amount", "is_admin_giver"),
+    (
+        "fame_emoji_id",
+        "defame_emoji_id",
+        "reaction_emoji_id",
+        "reaction_emoji_name",
+        "expected_amount",
+        "is_admin_giver",
+    ),
     [
-        (777, 1, False),
-        (888, -1, False),
-        (777, 1, True),
+        ("777", "888", 777, "plusfame", 1, False),
+        ("777", "888", 888, "minusfame", -1, False),
+        ("777", "888", 777, "plusfame", 1, True),
+        ("⭐", "👎", None, "⭐", 1, False),
+        ("⭐", "👎", None, "⭐️", 1, False),
+        ("❤️", "👎", None, "❤", 1, False),
+        ("⭐", "👎", None, "👎", -1, False),
+        ("⭐", "888", 888, "minusfame", -1, False),
     ],
 )
 async def test_reaction_add_fame_and_defame_adjust_author_silently(
     fame_cog: FameCog,
-    emoji_id: int,
+    fame_emoji_id: str,
+    defame_emoji_id: str,
+    reaction_emoji_id: int | None,
+    reaction_emoji_name: str,
     expected_amount: int,
     is_admin_giver: bool,
 ):
     human_author = MagicMock(id=333, bot=False)
     human_author.send = AsyncMock()
     _configure_reaction_bot(fame_cog, fetched_user=human_author)
-    payload = _make_reaction_payload(emoji_id=emoji_id, message_author_id=333)
+    payload = _make_reaction_payload(
+        emoji_id=reaction_emoji_id,
+        emoji_name=reaction_emoji_name,
+        message_author_id=333,
+    )
     if is_admin_giver:
         payload.member.roles = [MagicMock(id=999)]
         payload.member.guild_permissions = discord.Permissions(administrator=True)
@@ -1558,8 +1578,8 @@ async def test_reaction_add_fame_and_defame_adjust_author_silently(
     config = ServerConfig(
         server_id="111",
         admin_role_ids=["999"],
-        fame_emoji_id="777",
-        defame_emoji_id="888",
+        fame_emoji_id=fame_emoji_id,
+        defame_emoji_id=defame_emoji_id,
     )
 
     with (
@@ -1611,22 +1631,27 @@ async def test_reaction_add_daily_limit_reached_gives_no_feedback(fame_cog: Fame
 
 
 @pytest.mark.parametrize(
-    ("fame_emoji_id", "defame_emoji_id", "reaction_emoji_id"),
+    ("fame_emoji_id", "defame_emoji_id", "reaction_emoji_id", "reaction_emoji_name"),
     [
-        (None, None, 777),
-        ("777", None, 888),
-        (None, "888", 777),
-        ("777", "888", 123456),
+        (None, None, 777, "plusfame"),
+        (None, None, None, "⭐"),
+        ("777", None, 888, "minusfame"),
+        (None, "888", 777, "plusfame"),
+        ("777", "888", 123456, "other"),
+        ("⭐", "👎", None, "🔥"),
+        ("⭐", "👎", None, "star"),
+        ("⭐", "👎", 777, "star"),
     ],
 )
 async def test_reaction_add_skips_when_emojis_unconfigured_or_non_matching(
     fame_cog: FameCog,
     fame_emoji_id: str | None,
     defame_emoji_id: str | None,
-    reaction_emoji_id: int,
+    reaction_emoji_id: int | None,
+    reaction_emoji_name: str,
 ):
     bot = _configure_reaction_bot(fame_cog)
-    payload = _make_reaction_payload(emoji_id=reaction_emoji_id)
+    payload = _make_reaction_payload(emoji_id=reaction_emoji_id, emoji_name=reaction_emoji_name)
     config = ServerConfig(
         server_id="111",
         fame_emoji_id=fame_emoji_id,
@@ -1644,14 +1669,15 @@ async def test_reaction_add_skips_when_emojis_unconfigured_or_non_matching(
 
 
 @pytest.mark.parametrize(
-    ("db_present", "guild_id", "emoji_id", "user_id", "message_author_id"),
+    ("db_present", "guild_id", "emoji_id", "emoji_name", "user_id", "message_author_id"),
     [
-        (False, 111, 777, 222, 333),
-        (True, None, 777, 222, 333),
-        (True, 111, None, 222, 333),
-        (True, 111, 777, 222, 222),
-        (True, 111, 777, 999, 333),
-        (True, 111, 777, 222, 999),
+        (False, 111, 777, "plusfame", 222, 333),
+        (True, None, 777, "plusfame", 222, 333),
+        (True, 111, None, "", 222, 333),
+        (True, 111, None, None, 222, 333),
+        (True, 111, 777, "plusfame", 222, 222),
+        (True, 111, 777, "plusfame", 999, 333),
+        (True, 111, 777, "plusfame", 222, 999),
     ],
 )
 async def test_reaction_add_early_filters_skip_db_lookups(
@@ -1659,6 +1685,7 @@ async def test_reaction_add_early_filters_skip_db_lookups(
     db_present: bool,
     guild_id: int | None,
     emoji_id: int | None,
+    emoji_name: str | None,
     user_id: int,
     message_author_id: int,
 ):
@@ -1668,6 +1695,7 @@ async def test_reaction_add_early_filters_skip_db_lookups(
     payload = _make_reaction_payload(
         guild_id=guild_id,
         emoji_id=emoji_id,
+        emoji_name=emoji_name,
         user_id=user_id,
         message_author_id=message_author_id,
     )
@@ -1825,3 +1853,28 @@ async def test_reaction_add_caches_uncached_author_and_webhook_lookups_across_re
 
     bot.fetch_user.assert_awaited_once_with(88888)
     mock_modify.assert_not_called()
+
+
+async def test_reaction_add_with_real_discord_partial_emoji_standard_star(fame_cog: FameCog):
+    human_author = MagicMock(id=333, bot=False)
+    _configure_reaction_bot(fame_cog, fetched_user=human_author)
+    payload = _make_reaction_payload(message_author_id=333)
+    payload.emoji = discord.PartialEmoji(name="⭐")
+    config = ServerConfig(server_id="111", fame_emoji_id="⭐")
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch(
+            "cogs.fame.modify_user_fame",
+            new=AsyncMock(return_value=FameResult(success=True, new_total=1, message="ok")),
+        ) as mock_modify,
+    ):
+        await fame_cog.on_raw_reaction_add(payload)
+
+    mock_modify.assert_awaited_once_with(
+        db=fame_cog.bot.db,
+        server_id="111",
+        giver_id="222",
+        receiver_id="333",
+        amount=1,
+    )

@@ -15,6 +15,7 @@ from db import (
     upsert_server_config,
 )
 from db.models import validate_embed_color
+from utils.emoji import emoji_comparison_key, normalize_emoji
 
 
 def _is_valid_discord_id(value: str) -> bool:
@@ -73,31 +74,35 @@ def prompt_admin_role_ids(*, input_fn: Callable[[str], str] = input) -> list[str
         return list(dict.fromkeys(parts))
 
 
-def _prompt_optional_emoji_id(
+def _prompt_optional_emoji(
     *,
     prompt_text: str,
-    disallowed_id: str | None = None,
+    disallowed_emoji: str | None = None,
     disallowed_message: str | None = None,
     input_fn: Callable[[str], str] = input,
 ) -> str | None:
-    """Prompts for an optional numeric Discord custom emoji ID (blank for none)."""
+    """Prompts for an optional standard Unicode emoji, custom emoji ID, or `<:name:id>` tag (blank for none)."""
     while True:
         raw = input_fn(prompt_text).strip()
         if not raw:
             return None
-        if not _is_valid_discord_id(raw):
-            print("Invalid emoji ID. Discord custom emoji IDs must contain digits only.")
+        try:
+            parsed = normalize_emoji(raw, field_name="emoji")
+        except ValueError:
+            print("Invalid emoji. Enter a standard Unicode emoji (e.g. ⭐), a custom emoji ID, or <:name:id>.")
+            if raw.startswith(":") and raw.endswith(":") and len(raw) > 2:
+                print("Tip: Shortcodes like :star: are not supported—paste the emoji character itself (e.g. ⭐).")
             continue
-        if disallowed_id is not None and raw == disallowed_id:
-            print(disallowed_message or "Emoji ID must be different from the other configured emoji ID.")
+        if disallowed_emoji is not None and emoji_comparison_key(parsed) == emoji_comparison_key(disallowed_emoji):
+            print(disallowed_message or "Emoji must be different from the other configured emoji.")
             continue
-        return raw
+        return parsed
 
 
 def prompt_fame_emoji_id(*, input_fn: Callable[[str], str] = input) -> str | None:
-    """Prompts for an optional custom Discord emoji ID to raise fame via reactions."""
-    return _prompt_optional_emoji_id(
-        prompt_text="\nFame custom emoji ID (leave blank for none): ",
+    """Prompts for an optional standard or custom Discord emoji to raise fame via reactions."""
+    return _prompt_optional_emoji(
+        prompt_text="\nFame emoji (e.g. ⭐, <:name:id>, or custom emoji ID; leave blank for none): ",
         input_fn=input_fn,
     )
 
@@ -107,11 +112,11 @@ def prompt_defame_emoji_id(
     fame_emoji_id: str | None = None,
     input_fn: Callable[[str], str] = input,
 ) -> str | None:
-    """Prompts for an optional custom Discord emoji ID to drop fame via reactions."""
-    return _prompt_optional_emoji_id(
-        prompt_text="\nDefame custom emoji ID (leave blank for none): ",
-        disallowed_id=fame_emoji_id,
-        disallowed_message="Defame emoji ID cannot be the same as fame emoji ID.",
+    """Prompts for an optional standard or custom Discord emoji to drop fame via reactions."""
+    return _prompt_optional_emoji(
+        prompt_text="\nDefame emoji (e.g. 👎, <:name:id>, or custom emoji ID; leave blank for none): ",
+        disallowed_emoji=fame_emoji_id,
+        disallowed_message="Defame emoji cannot be the same as fame emoji.",
         input_fn=input_fn,
     )
 
@@ -160,8 +165,8 @@ async def cli_main(*, input_fn: Callable[[str], str] = input) -> None:
         print(f"  • Server ID:       {config.server_id}")
         print(f"  • Embed Color:     {config.embed_color.value} (#{config.embed_color.hex_value:06X})")
         print(f"  • Admin Role IDs:  {roles_display}")
-        print(f"  • Fame Emoji ID:   {fame_emoji_display}")
-        print(f"  • Defame Emoji ID: {defame_emoji_display}")
+        print(f"  • Fame Emoji:      {fame_emoji_display}")
+        print(f"  • Defame Emoji:    {defame_emoji_display}")
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.")
         sys.exit(1)

@@ -165,7 +165,7 @@ async def set_fame_emojis(
     fame_emoji_id: str | None = None,
     defame_emoji_id: str | None = None,
 ) -> ServerConfig:
-    """Sets the custom fame and defame emoji IDs for a server."""
+    """Sets the fame and defame reaction emojis (custom emoji ID or Unicode emoji) for a server."""
     normalized_fame, normalized_defame = validate_fame_emoji_ids(
         fame_emoji_id=fame_emoji_id,
         defame_emoji_id=defame_emoji_id,

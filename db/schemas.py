@@ -100,11 +100,11 @@ SERVER_CONFIGS_VALIDATOR: dict[str, Any] = {
             },
             "fame_emoji_id": {
                 "bsonType": ["string", "null"],
-                "description": "Optional custom Discord emoji ID used to raise fame via reaction",
+                "description": "Optional custom emoji ID or Unicode emoji used to raise fame via reaction",
             },
             "defame_emoji_id": {
                 "bsonType": ["string", "null"],
-                "description": "Optional custom Discord emoji ID used to drop fame via reaction",
+                "description": "Optional custom emoji ID or Unicode emoji used to drop fame via reaction",
             },
         },
     }

@@ -15,6 +15,7 @@ from db import (
     modify_user_fame,
     set_user_fame_as_admin,
 )
+from utils.emoji import emoji_comparison_key, extract_reaction_emoji
 from utils.perms import is_server_admin
 from utils.text import sanitize_user_message
 from utils.user import is_bot_or_system_user, is_bot_or_unresolvable, resolve_reaction_author_id
@@ -401,19 +402,24 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         await interaction.response.send_message(embed=embed)
 
     @staticmethod
-    def _get_reaction_fame_delta(*, config: ServerConfig, emoji_id: str) -> int | None:
-        """Returns +1 or -1 when emoji_id matches a configured fame/defame emoji, otherwise None."""
-        if config.fame_emoji_id is not None and emoji_id == config.fame_emoji_id:
+    def _get_reaction_fame_delta(*, config: ServerConfig, reaction_emoji: str) -> int | None:
+        """Returns +1 or -1 when reaction_emoji matches a configured fame/defame emoji, otherwise None."""
+        normalized_reaction = emoji_comparison_key(reaction_emoji)
+        if config.fame_emoji_id is not None and normalized_reaction == emoji_comparison_key(config.fame_emoji_id):
             return 1
-        if config.defame_emoji_id is not None and emoji_id == config.defame_emoji_id:
+        if config.defame_emoji_id is not None and normalized_reaction == emoji_comparison_key(config.defame_emoji_id):
             return -1
         return None
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
-        """Silently adjusts a message author's fame when a configured custom fame/defame reaction is added."""
-        # Fast-path guards before DB/API calls: require DB, guild context, and a custom emoji.
-        if self.bot.db is None or payload.guild_id is None or payload.emoji.id is None:
+        """Silently adjusts a message author's fame when a configured fame/defame reaction is added."""
+        # Fast-path guards before DB/API calls: require DB, guild context, and an emoji identifier.
+        if self.bot.db is None or payload.guild_id is None:
+            return
+
+        reaction_emoji = extract_reaction_emoji(payload=payload)
+        if reaction_emoji is None:
             return
 
         # Ignore reactions added by the bot itself or placed on the bot's own messages.
@@ -441,7 +447,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             )
             return
 
-        delta = self._get_reaction_fame_delta(config=config, emoji_id=str(payload.emoji.id))
+        delta = self._get_reaction_fame_delta(config=config, reaction_emoji=reaction_emoji)
         if delta is None:
             return
 
