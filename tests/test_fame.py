@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
@@ -10,6 +11,7 @@ from db.constants import (
     COLLECTION_USER_FAME_TOTALS,
     DEFAULT_EMBED_COLOR,
     EmbedColor,
+    FameSource,
 )
 from db.fame import (
     FameResult,
@@ -22,10 +24,11 @@ from db.fame import (
 from db.models import ServerConfig
 from utils.user import clear_user_bot_cache
 from views.fame import (
-    FAME_ACTION_BUTTON_TIMEOUT,
+    FAME_ACTION_BUTTON_TTL,
     GENERIC_FAME_ERROR,
     MAX_FAME_MESSAGE_LENGTH,
     FameActionView,
+    GiveFameButton,
 )
 
 
@@ -92,7 +95,7 @@ async def test_raise_user_fame_self_fame_rejected():
 
     assert not res.success
     assert res.message == "You cannot raise your own fame!"
-    assert not res.already_famed_today
+    assert not res.duplicate_source
 
 
 async def test_raise_user_fame_new_user_initialized_and_incremented():
@@ -140,6 +143,9 @@ async def test_raise_user_fame_new_user_initialized_and_incremented():
     assert tx_doc["receiver_id"] == "receiver_1"
     assert tx_doc["amount"] == 1
     assert tx_doc["transaction_type"] == "standard"
+    assert tx_doc["source"] == FameSource.FAME_RAISE_COMMAND.value
+    assert tx_doc["source_id"] is None
+    assert "date" not in tx_doc
 
     # Ensure upsert on totals was invoked with $inc: 1 and session
     mock_totals.find_one_and_update.assert_called_once()
@@ -153,11 +159,45 @@ async def test_raise_user_fame_new_user_initialized_and_incremented():
     assert update_arg["$setOnInsert"] == {"server_id": "guild_1", "user_id": "receiver_1"}
 
 
-async def test_raise_user_fame_already_famed_today():
+async def test_raise_and_drop_user_fame_allow_repeated_actions_from_same_giver():
     mock_db = MagicMock()
     setup_mock_session(mock_db)
     mock_tx = MagicMock()
-    # Simulate duplicate key error from unique compound index on fame_transactions
+    mock_tx.insert_one = AsyncMock(return_value=MagicMock())
+
+    mock_totals = MagicMock()
+    mock_totals.find_one_and_update = AsyncMock(
+        side_effect=[
+            {"server_id": "guild_1", "user_id": "receiver_1", "total_fame": 1},
+            {"server_id": "guild_1", "user_id": "receiver_1", "total_fame": 2},
+            {"server_id": "guild_1", "user_id": "receiver_1", "total_fame": 1},
+        ]
+    )
+
+    mock_db.__getitem__.side_effect = lambda name: mock_tx if name == COLLECTION_FAME_TRANSACTIONS else mock_totals
+
+    res1 = await raise_user_fame(db=mock_db, server_id="guild_1", giver_id="giver_1", receiver_id="receiver_1")
+    res2 = await raise_user_fame(db=mock_db, server_id="guild_1", giver_id="giver_1", receiver_id="receiver_1")
+    res3 = await drop_user_fame(db=mock_db, server_id="guild_1", giver_id="giver_1", receiver_id="receiver_1")
+
+    assert res1.success and res1.new_total == 1
+    assert res2.success and res2.new_total == 2
+    assert res3.success and res3.new_total == 1
+    assert mock_tx.insert_one.call_count == 3
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_fragment"),
+    [
+        (FameSource.GIVE_FAME_BUTTON, "already used this button"),
+        (FameSource.FAME_REACTION, "already performed this fame action"),
+    ],
+)
+async def test_modify_user_fame_duplicate_source_id_rejected(source: FameSource, expected_fragment: str):
+    mock_db = MagicMock()
+    setup_mock_session(mock_db)
+    mock_tx = MagicMock()
+    # Simulate duplicate key error from unique partial index on (server_id, source, source_id, giver_id)
     mock_tx.insert_one = AsyncMock(side_effect=DuplicateKeyError("E11000 duplicate key error"))
 
     mock_totals = MagicMock()
@@ -165,18 +205,40 @@ async def test_raise_user_fame_already_famed_today():
 
     mock_db.__getitem__.side_effect = lambda name: mock_tx if name == COLLECTION_FAME_TRANSACTIONS else mock_totals
 
-    res = await raise_user_fame(
+    res = await modify_user_fame(
         db=mock_db,
         server_id="guild_1",
         giver_id="giver_1",
         receiver_id="receiver_1",
+        amount=1,
+        source=source,
+        source_id="msg_999",
     )
 
     assert not res.success
-    assert res.already_famed_today
-    assert "raise or drop" in res.message
+    assert res.duplicate_source
+    assert expected_fragment in res.message
     # user_fame_totals should NOT be updated if transaction was duplicate
     mock_totals.find_one_and_update.assert_not_called()
+
+
+@pytest.mark.parametrize("bad_source_id", ["", "   ", True])
+async def test_modify_user_fame_rejects_invalid_source_id_before_session(bad_source_id: object):
+    mock_db = MagicMock()
+    mock_db.client.start_session = AsyncMock()
+
+    with pytest.raises(ValueError, match="source_id"):
+        await modify_user_fame(
+            db=mock_db,
+            server_id="guild_1",
+            giver_id="giver_1",
+            receiver_id="receiver_1",
+            amount=1,
+            source=FameSource.FAME_REACTION,
+            source_id=bad_source_id,  # type: ignore[arg-type]
+        )
+
+    mock_db.client.start_session.assert_not_called()
 
 
 async def test_modify_user_fame_direct_call():
@@ -208,7 +270,7 @@ async def test_drop_user_fame_self_fame_rejected():
 
     assert not res.success
     assert res.message == "You cannot drop your own fame!"
-    assert not res.already_famed_today
+    assert not res.duplicate_source
 
 
 async def test_drop_user_fame_new_user_initialized_and_decremented():
@@ -255,6 +317,9 @@ async def test_drop_user_fame_new_user_initialized_and_decremented():
     assert tx_doc["receiver_id"] == "receiver_1"
     assert tx_doc["amount"] == -1
     assert tx_doc["transaction_type"] == "standard"
+    assert tx_doc["source"] == FameSource.FAME_DROP_COMMAND.value
+    assert tx_doc["source_id"] is None
+    assert "date" not in tx_doc
 
     # Ensure upsert on totals was invoked with $inc: -1 and session
     mock_totals.find_one_and_update.assert_called_once()
@@ -266,30 +331,6 @@ async def test_drop_user_fame_new_user_initialized_and_decremented():
     assert filter_arg == {"server_id": "guild_1", "user_id": "receiver_1"}
     assert update_arg["$inc"] == {"total_fame": -1}
     assert update_arg["$setOnInsert"] == {"server_id": "guild_1", "user_id": "receiver_1"}
-
-
-async def test_drop_user_fame_already_famed_today():
-    mock_db = MagicMock()
-    setup_mock_session(mock_db)
-    mock_tx = MagicMock()
-    mock_tx.insert_one = AsyncMock(side_effect=DuplicateKeyError("E11000 duplicate key error"))
-
-    mock_totals = MagicMock()
-    mock_totals.find_one_and_update = AsyncMock()
-
-    mock_db.__getitem__.side_effect = lambda name: mock_tx if name == COLLECTION_FAME_TRANSACTIONS else mock_totals
-
-    res = await drop_user_fame(
-        db=mock_db,
-        server_id="guild_1",
-        giver_id="giver_1",
-        receiver_id="receiver_1",
-    )
-
-    assert not res.success
-    assert res.already_famed_today
-    assert "raise or drop" in res.message
-    mock_totals.find_one_and_update.assert_not_called()
 
 
 async def test_set_user_fame_as_admin_existing_user_calculates_delta_and_updates():
@@ -338,6 +379,8 @@ async def test_set_user_fame_as_admin_existing_user_calculates_delta_and_updates
     assert tx_doc["receiver_id"] == "target_1"
     assert tx_doc["amount"] == 15
     assert tx_doc["transaction_type"] == "admin_override"
+    assert tx_doc["source"] == FameSource.FAME_SET_COMMAND.value
+    assert tx_doc["source_id"] is None
 
     # Ensure totals was updated with $set and session
     mock_totals.find_one_and_update.assert_called_once()
@@ -384,6 +427,8 @@ async def test_set_user_fame_as_admin_new_user_sets_value():
     assert mock_tx.insert_one.call_args[1]["session"] == mock_session
     assert mock_tx.insert_one.call_args[0][0]["amount"] == 7
     assert mock_tx.insert_one.call_args[0][0]["transaction_type"] == "admin_override"
+    assert mock_tx.insert_one.call_args[0][0]["source"] == FameSource.FAME_SET_COMMAND.value
+    assert mock_tx.insert_one.call_args[0][0]["source_id"] is None
     assert mock_totals.find_one_and_update.call_args[1]["session"] == mock_session
 
 
@@ -480,12 +525,16 @@ def fame_cog() -> FameCog:
 
 @pytest.fixture
 def mock_interaction() -> MagicMock:
+    now = datetime.now(UTC)
     interaction = MagicMock()
     interaction.guild = MagicMock(id=111)
     interaction.user = MagicMock(id=222, mention="<@222>", display_name="ActorUser")
     interaction.user.roles = []
     interaction.user.guild_permissions = discord.Permissions.none()
     interaction.user.display_avatar.url = "https://example.com/actor.png"
+    interaction.client = MagicMock(db=None)
+    interaction.message = MagicMock(id=discord.utils.time_snowflake(now), created_at=now)
+    interaction.message.edit = AsyncMock()
     interaction.response.send_message = AsyncMock()
     interaction.response.defer = AsyncMock()
     interaction.delete_original_response = AsyncMock()
@@ -508,10 +557,10 @@ def mock_target() -> MagicMock:
 
 
 @pytest.mark.parametrize(
-    ("command_name", "expected_amount", "expected_verb", "expected_button_label"),
+    ("command_name", "expected_amount", "expected_verb", "expected_source", "expected_button_label"),
     [
-        ("raise_fame", 1, "raised", "Give fame"),
-        ("drop_fame", -1, "dropped", None),
+        ("raise_fame", 1, "raised", FameSource.FAME_RAISE_COMMAND, "Give fame"),
+        ("drop_fame", -1, "dropped", FameSource.FAME_DROP_COMMAND, None),
     ],
 )
 async def test_fame_cog_adjust_command_defers_and_sends_layout_card(
@@ -521,6 +570,7 @@ async def test_fame_cog_adjust_command_defers_and_sends_layout_card(
     command_name: str,
     expected_amount: int,
     expected_verb: str,
+    expected_source: FameSource,
     expected_button_label: str | None,
 ):
     command = getattr(fame_cog, command_name)
@@ -543,6 +593,7 @@ async def test_fame_cog_adjust_command_defers_and_sends_layout_card(
         giver_id="222",
         receiver_id="333",
         amount=expected_amount,
+        source=expected_source,
     )
     mock_get_config.assert_awaited_once_with(db=fame_cog.bot.db, server_id="111")
     assert events == ["defer", "db"]
@@ -556,6 +607,8 @@ async def test_fame_cog_adjust_command_defers_and_sends_layout_card(
     view = send_kwargs["view"]
     assert isinstance(view, FameActionView)
     assert view.has_components_v2() is True
+    assert view.timeout is None
+    assert view.is_persistent() is True
     assert view.container.accent_colour == 0x00FFFF
     assert expected_verb in view.text_display.content
     assert "fame level is now" not in view.text_display.content
@@ -566,19 +619,24 @@ async def test_fame_cog_adjust_command_defers_and_sends_layout_card(
     assert isinstance(view.thumbnail, discord.ui.Thumbnail)
     assert view.thumbnail.media.url == mock_target.display_avatar.url
     if expected_button_label is not None:
-        assert view.timeout == FAME_ACTION_BUTTON_TIMEOUT
         assert view.prompt_display is not None
         assert view.prompt_display.content == "-# Join in:"
         assert isinstance(view.container.children[1], discord.ui.Separator)
-        assert view.action_button is not None
+        assert isinstance(view.action_button, GiveFameButton)
         assert view.action_button.label == expected_button_label
         assert view.action_button.disabled is False
+        assert view.action_button.custom_id == "fame:raise:333:222"
     else:
-        assert view.timeout is None
         assert view.prompt_display is None
         assert view.action_button is None
         assert view.container.children == [view.header_section]
     assert view.message is sent_message
+
+
+async def test_fame_cog_load_registers_give_fame_dynamic_item(fame_cog: FameCog):
+    fame_cog.bot.add_dynamic_items = MagicMock()
+    await fame_cog.cog_load()
+    fame_cog.bot.add_dynamic_items.assert_called_once_with(GiveFameButton)
 
 
 @pytest.mark.parametrize("command_name", ["raise_fame", "drop_fame"])
@@ -596,10 +654,10 @@ def test_fame_cog_adjust_command_exposes_optional_140_char_message_param(
 
 
 @pytest.mark.parametrize(
-    ("command_name", "expected_amount", "expected_verb"),
+    ("command_name", "expected_amount", "expected_verb", "expected_source"),
     [
-        ("raise_fame", 1, "raised"),
-        ("drop_fame", -1, "dropped"),
+        ("raise_fame", 1, "raised", FameSource.FAME_RAISE_COMMAND),
+        ("drop_fame", -1, "dropped", FameSource.FAME_DROP_COMMAND),
     ],
 )
 async def test_fame_cog_adjust_command_with_message_displays_message_without_storing_in_db(
@@ -609,6 +667,7 @@ async def test_fame_cog_adjust_command_with_message_displays_message_without_sto
     command_name: str,
     expected_amount: int,
     expected_verb: str,
+    expected_source: FameSource,
 ):
     command = getattr(fame_cog, command_name)
     default_config = ServerConfig(server_id="111")
@@ -627,6 +686,7 @@ async def test_fame_cog_adjust_command_with_message_displays_message_without_sto
         giver_id="222",
         receiver_id="333",
         amount=expected_amount,
+        source=expected_source,
     )
     send_kwargs = mock_interaction.followup.send.call_args[1]
     view = send_kwargs["view"]
@@ -1218,14 +1278,15 @@ def _make_action_view(
     mock_target: MagicMock,
     *,
     db: MagicMock | None = None,
+    actor_id: int = 222,
     action: str = "raise",
     action_past: str = "raised",
     delta: int = 1,
     message: str | None = None,
     embed_color: int | None = None,
-    timeout: float = FAME_ACTION_BUTTON_TIMEOUT,
+    button_ttl: timedelta = FAME_ACTION_BUTTON_TTL,
 ) -> FameActionView:
-    actor = MagicMock(mention="<@222>")
+    actor = MagicMock(id=actor_id, mention=f"<@{actor_id}>")
     kwargs: dict = {
         "db": db or MagicMock(),
         "actor": actor,
@@ -1234,7 +1295,7 @@ def _make_action_view(
         "action_past": action_past,
         "delta": delta,
         "message": message,
-        "timeout": timeout,
+        "button_ttl": button_ttl,
     }
     if embed_color is not None:
         kwargs["embed_color"] = embed_color
@@ -1256,9 +1317,12 @@ async def test_fame_action_view_button_success_sends_ephemeral_confirmation(
     view.message = MagicMock()
     view.message.edit = AsyncMock()
 
-    assert view.action_button is not None
+    assert view.is_persistent() is True
+    assert view.timeout is None
+    assert isinstance(view.action_button, GiveFameButton)
     assert view.action_button.label == "Give fame"
     assert view.action_button.style == discord.ButtonStyle.success
+    assert view.action_button.custom_id == "fame:raise:333:222"
     assert isinstance(view.container.children[0], discord.ui.Section)
     assert view.container.children[0].children == [view.text_display]
     assert isinstance(view.container.children[0].accessory, discord.ui.Thumbnail)
@@ -1293,6 +1357,8 @@ async def test_fame_action_view_button_success_sends_ephemeral_confirmation(
         giver_id="555",
         receiver_id="333",
         amount=1,
+        source=FameSource.GIVE_FAME_BUTTON,
+        source_id=str(mock_interaction.message.id),
     )
     mock_interaction.followup.send.assert_called_once_with(expected_msg, ephemeral=True)
     assert view.action_button.label == "Give fame"
@@ -1301,37 +1367,33 @@ async def test_fame_action_view_button_success_sends_ephemeral_confirmation(
 
 async def test_fame_action_view_drop_omits_button_and_prompt(mock_target: MagicMock):
     view = _make_action_view(mock_target, action="drop", action_past="dropped", delta=-1)
-    view.message = MagicMock()
-    view.message.edit = AsyncMock()
 
     assert view.action_button is None
     assert view.prompt_display is None
     assert view.timeout is None
+    assert view.is_persistent() is True
     assert view.container.children == [view.header_section]
 
-    await view.on_timeout()
-    view.message.edit.assert_not_called()
 
-
-async def test_fame_action_view_button_daily_limit_sends_ephemeral_error(
+async def test_fame_action_view_button_duplicate_click_sends_ephemeral_error(
     mock_interaction: MagicMock,
     mock_target: MagicMock,
 ):
     view = _make_action_view(mock_target)
     mock_interaction.user.id = 555
-    limit_msg = "You can't raise or drop a level of fame anymore for <@333> today!"
+    dup_msg = "You have already used this button to give fame to <@333>!"
 
     with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
         mock_modify.return_value = FameResult(
             success=False,
             new_total=0,
-            message=limit_msg,
-            already_famed_today=True,
+            message=dup_msg,
+            duplicate_source=True,
         )
         await view.action_button.callback(mock_interaction)
 
     mock_interaction.response.defer.assert_called_once_with(ephemeral=True, thinking=True)
-    mock_interaction.followup.send.assert_called_once_with(limit_msg, ephemeral=True)
+    mock_interaction.followup.send.assert_called_once_with(dup_msg, ephemeral=True)
 
 
 async def test_fame_action_view_button_rejects_self_target_before_defer(
@@ -1348,6 +1410,24 @@ async def test_fame_action_view_button_rejects_self_target_before_defer(
     mock_interaction.response.defer.assert_not_called()
     mock_interaction.response.send_message.assert_called_once_with(
         "You cannot raise your own fame!",
+        ephemeral=True,
+    )
+
+
+async def test_fame_action_view_button_rejects_original_actor_before_defer(
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+):
+    view = _make_action_view(mock_target, actor_id=222)
+    mock_interaction.user.id = 222
+
+    with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+        await view.action_button.callback(mock_interaction)
+
+    mock_modify.assert_not_called()
+    mock_interaction.response.defer.assert_not_called()
+    mock_interaction.response.send_message.assert_called_once_with(
+        "You already gave fame when running this command!",
         ephemeral=True,
     )
 
@@ -1384,33 +1464,43 @@ async def test_fame_action_view_button_handles_unexpected_db_error(
     mock_interaction.followup.send.assert_called_once_with(GENERIC_FAME_ERROR, ephemeral=True)
 
 
-async def test_fame_action_view_keeps_fixed_deadline_on_click(
+async def test_give_fame_button_allows_click_just_before_24h_expiry(
     mock_interaction: MagicMock,
     mock_target: MagicMock,
 ):
-    with patch("views.fame.time.monotonic", side_effect=[1000.0, 1120.0]):
-        view = _make_action_view(mock_target, timeout=300.0)
-        mock_interaction.user.id = 555
+    view = _make_action_view(mock_target)
+    almost_expired = datetime.now(UTC) - timedelta(hours=23, minutes=59)
+    mock_interaction.message = MagicMock(
+        id=discord.utils.time_snowflake(almost_expired),
+        created_at=almost_expired,
+    )
+    mock_interaction.message.edit = AsyncMock()
+    mock_interaction.user.id = 555
 
-        with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
-            mock_modify.return_value = FameResult(success=True, new_total=5, message="ok")
-            await view.action_button.callback(mock_interaction)
+    with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+        mock_modify.return_value = FameResult(success=True, new_total=5, message="ok")
+        await view.action_button.callback(mock_interaction)
 
-    assert view.timeout == pytest.approx(180.0)
+    mock_modify.assert_awaited_once()
+    assert view.action_button.disabled is False
+    mock_interaction.message.edit.assert_not_called()
 
 
-async def test_fame_action_view_rejects_click_after_deadline_and_disables_button(
+async def test_give_fame_button_rejects_expired_24h_click_and_disables_button(
     mock_interaction: MagicMock,
     mock_target: MagicMock,
 ):
-    with patch("views.fame.time.monotonic", side_effect=[1000.0, 1300.0]):
-        view = _make_action_view(mock_target, timeout=300.0)
-        view.message = MagicMock()
-        view.message.edit = AsyncMock()
-        mock_interaction.user.id = 555
+    view = _make_action_view(mock_target)
+    expired_at = datetime.now(UTC) - timedelta(hours=24, minutes=1)
+    mock_interaction.message = MagicMock(
+        id=discord.utils.time_snowflake(expired_at),
+        created_at=expired_at,
+    )
+    mock_interaction.message.edit = AsyncMock()
+    mock_interaction.user.id = 555
 
-        with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
-            await view.action_button.callback(mock_interaction)
+    with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+        await view.action_button.callback(mock_interaction)
 
     mock_modify.assert_not_called()
     mock_interaction.response.defer.assert_not_called()
@@ -1418,20 +1508,8 @@ async def test_fame_action_view_rejects_click_after_deadline_and_disables_button
         "This fame button has expired.",
         ephemeral=True,
     )
-    assert view.is_finished()
     assert view.action_button.disabled is True
-    view.message.edit.assert_called_once_with(view=view)
-
-
-async def test_fame_action_view_on_timeout_disables_button(mock_target: MagicMock):
-    view = _make_action_view(mock_target, action="raise", action_past="raised", delta=1)
-    view.message = MagicMock()
-    view.message.edit = AsyncMock()
-
-    await view.on_timeout()
-
-    assert view.action_button.disabled is True
-    view.message.edit.assert_called_once_with(view=view)
+    mock_interaction.message.edit.assert_awaited_once_with(view=view)
 
 
 @pytest.mark.parametrize(
@@ -1441,22 +1519,85 @@ async def test_fame_action_view_on_timeout_disables_button(mock_target: MagicMoc
         (500, "Internal Server Error", "HTTPException"),
     ],
 )
-async def test_fame_action_view_on_timeout_handles_edit_errors(
+async def test_give_fame_button_expired_handles_edit_errors(
+    mock_interaction: MagicMock,
     mock_target: MagicMock,
     status: int,
     reason: str,
     exc_cls: str,
 ):
     view = _make_action_view(mock_target)
+    expired_at = datetime.now(UTC) - timedelta(hours=25)
     mock_response = MagicMock(status=status, reason=reason)
     exc = getattr(discord, exc_cls)(mock_response, {"code": 0, "message": reason})
-    view.message = MagicMock()
-    view.message.edit = AsyncMock(side_effect=exc)
+    mock_interaction.message = MagicMock(
+        id=discord.utils.time_snowflake(expired_at),
+        created_at=expired_at,
+    )
+    mock_interaction.message.edit = AsyncMock(side_effect=exc)
+    mock_interaction.user.id = 555
 
-    await view.on_timeout()
+    await view.action_button.callback(mock_interaction)
 
     assert view.action_button.disabled is True
-    view.message.edit.assert_called_once_with(view=view)
+    mock_interaction.response.send_message.assert_called_once_with(
+        "This fame button has expired.",
+        ephemeral=True,
+    )
+    mock_interaction.message.edit.assert_awaited_once_with(view=view)
+
+
+async def test_give_fame_button_from_custom_id_restores_across_restarts(
+    mock_interaction: MagicMock,
+):
+    mock_db = MagicMock()
+    mock_interaction.client.db = mock_db
+    mock_interaction.user.id = 555
+    custom_id = "fame:raise:333:222"
+    match = GiveFameButton.__discord_ui_compiled_template__.fullmatch(custom_id)
+    assert match is not None
+
+    base_item = discord.ui.Button(label="Give fame", custom_id=custom_id, disabled=False)
+    button = await GiveFameButton.from_custom_id(mock_interaction, base_item, match)
+    assert button.db is mock_db
+    assert button.target_id == 333
+    assert button.actor_id == 222
+    assert button.action == "raise"
+    assert button.disabled is False
+
+    with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+        mock_modify.return_value = FameResult(success=True, new_total=12, message="ok")
+        await button.callback(mock_interaction)
+
+    mock_modify.assert_awaited_once_with(
+        db=mock_db,
+        server_id="111",
+        giver_id="555",
+        receiver_id="333",
+        amount=1,
+        source=FameSource.GIVE_FAME_BUTTON,
+        source_id=str(mock_interaction.message.id),
+    )
+    mock_interaction.followup.send.assert_called_once_with("ok", ephemeral=True)
+
+
+async def test_give_fame_button_rejects_missing_message_or_db(
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+):
+    view = _make_action_view(mock_target)
+    mock_interaction.user.id = 555
+    mock_interaction.message = None
+    await view.action_button.callback(mock_interaction)
+    mock_interaction.response.send_message.assert_called_once_with(GENERIC_FAME_ERROR, ephemeral=True)
+
+    now = datetime.now(UTC)
+    mock_interaction.response.send_message.reset_mock()
+    mock_interaction.message = MagicMock(id=discord.utils.time_snowflake(now), created_at=now)
+    mock_interaction.client.db = None
+    btn_without_db = GiveFameButton(target_id=333, actor_id=222, db=None)
+    await btn_without_db.callback(mock_interaction)
+    mock_interaction.response.send_message.assert_called_once_with(GENERIC_FAME_ERROR, ephemeral=True)
 
 
 def test_fame_action_view_rejects_invalid_action(mock_target: MagicMock):
@@ -1511,7 +1652,7 @@ def _make_reaction_payload(
     *,
     guild_id: int | None = 111,
     channel_id: int = 444,
-    message_id: int = 555,
+    message_id: int | None = None,
     user_id: int = 222,
     emoji_id: int | None = 777,
     emoji_name: str | None = "plusfame",
@@ -1521,7 +1662,7 @@ def _make_reaction_payload(
     payload = MagicMock()
     payload.guild_id = guild_id
     payload.channel_id = channel_id
-    payload.message_id = message_id
+    payload.message_id = message_id if message_id is not None else discord.utils.time_snowflake(datetime.now(UTC))
     payload.user_id = user_id
     payload.message_author_id = message_author_id
     payload.emoji = MagicMock(id=emoji_id)
@@ -1541,17 +1682,18 @@ def _make_reaction_payload(
         "reaction_emoji_id",
         "reaction_emoji_name",
         "expected_amount",
+        "expected_source",
         "is_admin_giver",
     ),
     [
-        ("777", "888", 777, "plusfame", 1, False),
-        ("777", "888", 888, "minusfame", -1, False),
-        ("777", "888", 777, "plusfame", 1, True),
-        ("⭐", "👎", None, "⭐", 1, False),
-        ("⭐", "👎", None, "⭐️", 1, False),
-        ("❤️", "👎", None, "❤", 1, False),
-        ("⭐", "👎", None, "👎", -1, False),
-        ("⭐", "888", 888, "minusfame", -1, False),
+        ("777", "888", 777, "plusfame", 1, FameSource.FAME_REACTION, False),
+        ("777", "888", 888, "minusfame", -1, FameSource.DEFAME_REACTION, False),
+        ("777", "888", 777, "plusfame", 1, FameSource.FAME_REACTION, True),
+        ("⭐", "👎", None, "⭐", 1, FameSource.FAME_REACTION, False),
+        ("⭐", "👎", None, "⭐️", 1, FameSource.FAME_REACTION, False),
+        ("❤️", "👎", None, "❤", 1, FameSource.FAME_REACTION, False),
+        ("⭐", "👎", None, "👎", -1, FameSource.DEFAME_REACTION, False),
+        ("⭐", "888", 888, "minusfame", -1, FameSource.DEFAME_REACTION, False),
     ],
 )
 async def test_reaction_add_fame_and_defame_adjust_author_silently(
@@ -1561,6 +1703,7 @@ async def test_reaction_add_fame_and_defame_adjust_author_silently(
     reaction_emoji_id: int | None,
     reaction_emoji_name: str,
     expected_amount: int,
+    expected_source: FameSource,
     is_admin_giver: bool,
 ):
     human_author = MagicMock(id=333, bot=False)
@@ -1597,12 +1740,14 @@ async def test_reaction_add_fame_and_defame_adjust_author_silently(
         giver_id="222",
         receiver_id="333",
         amount=expected_amount,
+        source=expected_source,
+        source_id=str(payload.message_id),
     )
     payload.member.send.assert_not_called()
     human_author.send.assert_not_called()
 
 
-async def test_reaction_add_daily_limit_reached_gives_no_feedback(fame_cog: FameCog):
+async def test_reaction_add_duplicate_reaction_gives_no_feedback(fame_cog: FameCog):
     human_author = MagicMock(id=333, bot=False)
     human_author.send = AsyncMock()
     _configure_reaction_bot(fame_cog, fetched_user=human_author)
@@ -1617,8 +1762,8 @@ async def test_reaction_add_daily_limit_reached_gives_no_feedback(fame_cog: Fame
                 return_value=FameResult(
                     success=False,
                     new_total=0,
-                    message="You can't raise or drop a level of fame anymore for <@333> today!",
-                    already_famed_today=True,
+                    message="You have already performed this fame action for <@333>!",
+                    duplicate_source=True,
                 )
             ),
         ) as mock_modify,
@@ -1628,6 +1773,54 @@ async def test_reaction_add_daily_limit_reached_gives_no_feedback(fame_cog: Fame
     mock_modify.assert_awaited_once()
     payload.member.send.assert_not_called()
     human_author.send.assert_not_called()
+
+
+async def test_reaction_add_skips_messages_older_than_24_hours(fame_cog: FameCog):
+    bot = _configure_reaction_bot(fame_cog)
+    old_message_id = discord.utils.time_snowflake(datetime.now(UTC) - timedelta(hours=24, minutes=1))
+    payload = _make_reaction_payload(emoji_id=777, message_id=old_message_id, message_author_id=333)
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock()) as mock_get_config,
+        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+    ):
+        await fame_cog.on_raw_reaction_add(payload)
+
+    mock_get_config.assert_not_called()
+    mock_modify.assert_not_called()
+    bot.fetch_user.assert_not_called()
+
+
+async def test_reaction_add_accepts_message_within_24_hours_across_utc_midnight(fame_cog: FameCog):
+    now_after_midnight = datetime(2026, 11, 25, 0, 5, 0, tzinfo=UTC)
+    sent_before_midnight = datetime(2026, 11, 24, 23, 55, 0, tzinfo=UTC)
+    msg_id = discord.utils.time_snowflake(sent_before_midnight)
+
+    human_author = MagicMock(id=333, bot=False)
+    _configure_reaction_bot(fame_cog, fetched_user=human_author)
+    payload = _make_reaction_payload(emoji_id=777, message_id=msg_id, message_author_id=333)
+    config = ServerConfig(server_id="111", fame_emoji_id="777")
+
+    with (
+        patch("cogs.fame.datetime") as mock_datetime,
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch(
+            "cogs.fame.modify_user_fame",
+            new=AsyncMock(return_value=FameResult(success=True, new_total=1, message="ok")),
+        ) as mock_modify,
+    ):
+        mock_datetime.now.return_value = now_after_midnight
+        await fame_cog.on_raw_reaction_add(payload)
+
+    mock_modify.assert_awaited_once_with(
+        db=fame_cog.bot.db,
+        server_id="111",
+        giver_id="222",
+        receiver_id="333",
+        amount=1,
+        source=FameSource.FAME_REACTION,
+        source_id=str(msg_id),
+    )
 
 
 @pytest.mark.parametrize(
@@ -1769,7 +1962,8 @@ async def test_reaction_add_falls_back_to_fetch_message_when_author_id_missing(f
     mock_channel.fetch_message = AsyncMock(return_value=mock_message)
 
     _configure_reaction_bot(fame_cog, channel=mock_channel)
-    payload = _make_reaction_payload(emoji_id=777, message_author_id=None)
+    msg_id = discord.utils.time_snowflake(datetime.now(UTC))
+    payload = _make_reaction_payload(emoji_id=777, message_id=msg_id, message_author_id=None)
     config = ServerConfig(server_id="111", fame_emoji_id="777")
 
     with (
@@ -1781,13 +1975,15 @@ async def test_reaction_add_falls_back_to_fetch_message_when_author_id_missing(f
     ):
         await fame_cog.on_raw_reaction_add(payload)
 
-    mock_channel.fetch_message.assert_awaited_once_with(555)
+    mock_channel.fetch_message.assert_awaited_once_with(msg_id)
     mock_modify.assert_awaited_once_with(
         db=fame_cog.bot.db,
         server_id="111",
         giver_id="222",
         receiver_id="333",
         amount=1,
+        source=FameSource.FAME_REACTION,
+        source_id=str(msg_id),
     )
 
 
@@ -1815,11 +2011,12 @@ async def test_reaction_add_handles_config_and_modify_errors_silently(fame_cog: 
 async def test_reaction_add_ignores_cached_webhook_message_without_fetch_user(fame_cog: FameCog):
     clear_user_bot_cache()
     bot = _configure_reaction_bot(fame_cog)
-    cached_webhook_msg = MagicMock(id=555, webhook_id=88888)
+    msg_id = discord.utils.time_snowflake(datetime.now(UTC))
+    cached_webhook_msg = MagicMock(id=msg_id, webhook_id=88888)
     cached_webhook_msg.author = MagicMock(id=88888, bot=True)
     bot.cached_messages = discord.utils.SequenceProxy([cached_webhook_msg])
 
-    payload = _make_reaction_payload(emoji_id=777, message_id=555, message_author_id=88888)
+    payload = _make_reaction_payload(emoji_id=777, message_id=msg_id, message_author_id=88888)
     config = ServerConfig(server_id="111", fame_emoji_id="777")
 
     with (
@@ -1841,8 +2038,19 @@ async def test_reaction_add_caches_uncached_author_and_webhook_lookups_across_re
         ),
     )
     config = ServerConfig(server_id="111", fame_emoji_id="777")
-    payload_one = _make_reaction_payload(emoji_id=777, user_id=222, message_id=555, message_author_id=88888)
-    payload_two = _make_reaction_payload(emoji_id=777, user_id=223, message_id=556, message_author_id=88888)
+    now = datetime.now(UTC)
+    payload_one = _make_reaction_payload(
+        emoji_id=777,
+        user_id=222,
+        message_id=discord.utils.time_snowflake(now),
+        message_author_id=88888,
+    )
+    payload_two = _make_reaction_payload(
+        emoji_id=777,
+        user_id=223,
+        message_id=discord.utils.time_snowflake(now + timedelta(seconds=1)),
+        message_author_id=88888,
+    )
 
     with (
         patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
@@ -1877,4 +2085,6 @@ async def test_reaction_add_with_real_discord_partial_emoji_standard_star(fame_c
         giver_id="222",
         receiver_id="333",
         amount=1,
+        source=FameSource.FAME_REACTION,
+        source_id=str(payload.message_id),
     )

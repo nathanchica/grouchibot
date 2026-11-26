@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import sys
+from collections.abc import Mapping
 from typing import Any
 
 from dotenv import load_dotenv
@@ -25,34 +26,71 @@ from db.schemas import (
 
 logger = logging.getLogger("grouchibot.db.setup")
 
+LEGACY_FAME_TRANSACTIONS_INDEXES: tuple[str, ...] = ("uniq_server_giver_receiver_date_standard",)
+
 
 async def ensure_collection_schema(
     *,
     database: AsyncIOMotorDatabase,
     collection_name: str,
     validator: dict[str, Any],
-) -> None:
-    """Creates a collection with a JSON Schema validator, or updates it if it exists."""
+) -> bool:
+    """Creates a collection with a JSON Schema validator, or updates it if it exists.
+
+    Returns True if the collection already existed before this call.
+    """
     existing_collections = await database.list_collection_names()
     if collection_name not in existing_collections:
         logger.info("Creating collection '%s' with schema validation...", collection_name)
         await database.create_collection(collection_name, validator=validator)
-    else:
-        logger.info("Collection '%s' already exists. Updating schema validator...", collection_name)
-        try:
-            await database.command(
-                {
-                    "collMod": collection_name,
-                    "validator": validator,
-                    "validationLevel": "moderate",
-                }
-            )
-        except OperationFailure as err:
-            logger.warning(
-                "Could not modify validator for collection '%s' (insufficient permissions or unsupported): %s",
-                collection_name,
-                err,
-            )
+        return False
+
+    logger.info("Collection '%s' already exists. Updating schema validator...", collection_name)
+    try:
+        await database.command(
+            {
+                "collMod": collection_name,
+                "validator": validator,
+                "validationLevel": "moderate",
+            }
+        )
+    except OperationFailure as err:
+        logger.warning(
+            "Could not modify validator for collection '%s' (insufficient permissions or unsupported): %s",
+            collection_name,
+            err,
+        )
+    return True
+
+
+async def _drop_legacy_indexes(
+    *,
+    collection: Any,
+    collection_name: str,
+    legacy_index_names: tuple[str, ...],
+) -> None:
+    """Drops deprecated indexes if they exist on an existing collection."""
+    try:
+        existing_indexes = await collection.index_information()
+    except OperationFailure as err:
+        logger.warning("Could not inspect indexes for collection '%s': %s", collection_name, err)
+        return
+
+    if not isinstance(existing_indexes, Mapping):
+        return
+
+    for index_name in legacy_index_names:
+        if index_name in existing_indexes:
+            logger.info("Dropping legacy index '%s' from '%s'...", index_name, collection_name)
+            try:
+                await collection.drop_index(index_name)
+            except OperationFailure as err:
+                logger.warning(
+                    "Could not drop legacy index '%s' from '%s': %s",
+                    index_name,
+                    collection_name,
+                    err,
+                )
 
 
 async def init_db(database: AsyncIOMotorDatabase) -> dict[str, list[str]]:
@@ -63,19 +101,30 @@ async def init_db(database: AsyncIOMotorDatabase) -> dict[str, list[str]]:
     logger.info("Initializing database collections and indexes for database '%s'...", database.name)
 
     collections = [
-        (COLLECTION_USER_FAME_TOTALS, USER_FAME_TOTALS_VALIDATOR, USER_FAME_TOTALS_INDEXES),
-        (COLLECTION_FAME_TRANSACTIONS, FAME_TRANSACTIONS_VALIDATOR, FAME_TRANSACTIONS_INDEXES),
-        (COLLECTION_SERVER_CONFIGS, SERVER_CONFIGS_VALIDATOR, SERVER_CONFIGS_INDEXES),
+        (COLLECTION_USER_FAME_TOTALS, USER_FAME_TOTALS_VALIDATOR, USER_FAME_TOTALS_INDEXES, ()),
+        (
+            COLLECTION_FAME_TRANSACTIONS,
+            FAME_TRANSACTIONS_VALIDATOR,
+            FAME_TRANSACTIONS_INDEXES,
+            LEGACY_FAME_TRANSACTIONS_INDEXES,
+        ),
+        (COLLECTION_SERVER_CONFIGS, SERVER_CONFIGS_VALIDATOR, SERVER_CONFIGS_INDEXES, ()),
     ]
 
     results: dict[str, list[str]] = {}
-    for collection_name, validator, indexes in collections:
-        await ensure_collection_schema(
+    for collection_name, validator, indexes, legacy_indexes in collections:
+        already_existed = await ensure_collection_schema(
             database=database,
             collection_name=collection_name,
             validator=validator,
         )
         collection = database[collection_name]
+        if already_existed and legacy_indexes:
+            await _drop_legacy_indexes(
+                collection=collection,
+                collection_name=collection_name,
+                legacy_index_names=legacy_indexes,
+            )
         created_indexes = await collection.create_indexes(indexes)
         logger.info("Ensured indexes on '%s': %s", collection_name, created_indexes)
         results[collection_name] = created_indexes
