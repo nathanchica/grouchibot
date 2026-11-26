@@ -26,7 +26,7 @@ from db.schemas import (
     USER_FAME_TOTALS_INDEXES,
     USER_FAME_TOTALS_VALIDATOR,
 )
-from db.setup import LEGACY_FAME_TRANSACTIONS_INDEXES, init_db
+from db.setup import init_db
 
 
 def test_user_fame_totals_schema_validator():
@@ -170,21 +170,6 @@ def test_fame_transaction_model_with_source_and_source_id():
     assert reconstructed.source == FameSource.FAME_REACTION
     assert reconstructed.source_id == "999888"
     assert reconstructed._id == oid
-
-    # Legacy documents with 'date' and no 'source'/'source_id' still validate cleanly
-    legacy = FameTransaction.from_dict(
-        {
-            "server_id": "111",
-            "giver_id": "222",
-            "receiver_id": "333",
-            "amount": 1,
-            "transaction_type": "standard",
-            "date": "2026-11-08",
-            "timestamp": dt,
-        }
-    )
-    assert legacy.source is None
-    assert legacy.source_id is None
 
 
 def test_missing_uri_raises_value_error(monkeypatch):
@@ -454,6 +439,23 @@ def test_fame_transaction_and_total_validation_and_frozen():
     assert tx.source == FameSource.GIVE_FAME_BUTTON
     assert tx.source_id == "444"
 
+    with pytest.raises(ValidationError, match="Field required"):
+        FameTransaction(
+            server_id="111",
+            giver_id="222",
+            receiver_id="333",
+            amount=1,
+        )  # type: ignore[call-arg]
+
+    with pytest.raises(ValidationError, match="source"):
+        FameTransaction(
+            server_id="111",
+            giver_id="222",
+            receiver_id="333",
+            amount=1,
+            source=None,  # type: ignore[arg-type]
+        )
+
     with pytest.raises(ValidationError, match="Unsupported fame source"):
         FameTransaction(
             server_id="111",
@@ -470,6 +472,7 @@ def test_fame_transaction_and_total_validation_and_frozen():
                 giver_id="222",
                 receiver_id="333",
                 amount=1,
+                source=FameSource.FAME_RAISE_COMMAND,
                 source_id=bad_source_id,  # type: ignore[arg-type]
             )
 
@@ -516,29 +519,3 @@ async def test_init_db_initializes_all_collections_including_server_configs():
 
     mock_db.create_collection.assert_any_call(COLLECTION_SERVER_CONFIGS, validator=SERVER_CONFIGS_VALIDATOR)
     collections[COLLECTION_SERVER_CONFIGS].create_indexes.assert_awaited_once_with(SERVER_CONFIGS_INDEXES)
-
-
-async def test_init_db_drops_legacy_daily_fame_index_when_present():
-    legacy_idx = LEGACY_FAME_TRANSACTIONS_INDEXES[0]
-    mock_db = MagicMock()
-    mock_db.name = "grouchibot_test"
-    mock_db.list_collection_names = AsyncMock(
-        return_value=[COLLECTION_USER_FAME_TOTALS, COLLECTION_FAME_TRANSACTIONS, COLLECTION_SERVER_CONFIGS]
-    )
-    mock_db.command = AsyncMock(return_value={"ok": 1})
-
-    collections = {}
-    for name in (COLLECTION_USER_FAME_TOTALS, COLLECTION_FAME_TRANSACTIONS, COLLECTION_SERVER_CONFIGS):
-        col = MagicMock()
-        col.create_indexes = AsyncMock(return_value=["ok"])
-        col.index_information = AsyncMock(return_value={legacy_idx: {}, "idx_server_receiver_timestamp": {}})
-        col.drop_index = AsyncMock()
-        collections[name] = col
-
-    mock_db.__getitem__.side_effect = collections.__getitem__
-
-    await init_db(mock_db)
-
-    collections[COLLECTION_FAME_TRANSACTIONS].drop_index.assert_awaited_once_with(legacy_idx)
-    collections[COLLECTION_USER_FAME_TOTALS].drop_index.assert_not_called()
-    collections[COLLECTION_SERVER_CONFIGS].drop_index.assert_not_called()

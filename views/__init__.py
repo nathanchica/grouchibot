@@ -1,5 +1,4 @@
 from views.fame import (
-    FAME_ACTION_BUTTON_TIMEOUT,
     FAME_ACTION_BUTTON_TTL,
     FAME_ACTION_PROMPT,
     FAME_EMBED_COLOR,
@@ -12,7 +11,6 @@ from views.fame import (
 )
 
 __all__ = [
-    "FAME_ACTION_BUTTON_TIMEOUT",
     "FAME_ACTION_BUTTON_TTL",
     "FAME_ACTION_PROMPT",
     "FAME_EMBED_COLOR",

@@ -12,8 +12,7 @@ from utils.text import escape_discord_text, normalize_single_line
 logger = logging.getLogger(__name__)
 
 FAME_EMBED_COLOR = DEFAULT_EMBED_COLOR.hex_value
-FAME_ACTION_BUTTON_TIMEOUT = 86400.0
-FAME_ACTION_BUTTON_TTL = timedelta(seconds=FAME_ACTION_BUTTON_TIMEOUT)
+FAME_ACTION_BUTTON_TTL = timedelta(hours=24)
 FAME_ACTION_PROMPT = "-# Join in:"
 GENERIC_FAME_ERROR = "Something went wrong. Please try again later."
 MAX_FAME_MESSAGE_LENGTH = 140

@@ -155,10 +155,7 @@ class FameTransaction(_MongoModel):
     receiver_id: Annotated[str, BeforeValidator(_coerce_id_str)]
     amount: int
     transaction_type: TransactionType = "standard"
-    source: Annotated[
-        FameSource | None,
-        BeforeValidator(lambda v: None if v is None else validate_fame_source(v)),
-    ] = None
+    source: Annotated[FameSource, BeforeValidator(validate_fame_source)]
     source_id: Annotated[str | None, BeforeValidator(_coerce_optional_id_str)] = None
     timestamp: datetime = Field(default_factory=_utc_now)
 
@@ -173,8 +170,8 @@ class FameTransaction(_MongoModel):
         return _utc_now() if value is None else value
 
     @field_serializer("source")
-    def _serialize_source(self, value: FameSource | None) -> str | None:
-        return value.value if value is not None else None
+    def _serialize_source(self, value: FameSource) -> str:
+        return value.value
 
 
 class ServerConfig(_MongoModel):
