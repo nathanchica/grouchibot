@@ -24,6 +24,11 @@ def strip_unsafe_chars(*, text: str) -> str:
     return "".join(cleaned_chars)
 
 
+def _has_visible_chars(*, text: str) -> bool:
+    """Returns True if text contains at least one visible non-format, non-mark character."""
+    return any(unicodedata.category(ch)[0] not in {"C", "Z", "M"} for ch in text)
+
+
 def normalize_single_line(*, text: str) -> str | None:
     """Strips unsafe characters and collapses all whitespace/newlines into single spaces.
 
@@ -31,11 +36,20 @@ def normalize_single_line(*, text: str) -> str | None:
     """
     cleaned = strip_unsafe_chars(text=text)
     collapsed = " ".join(cleaned.split())
-    if not collapsed:
-        return None
-    if not any(unicodedata.category(ch)[0] not in {"C", "Z", "M"} for ch in collapsed):
+    if not collapsed or not _has_visible_chars(text=collapsed):
         return None
     return collapsed
+
+
+def normalize_multiline(*, text: str) -> str | None:
+    """Strips unsafe characters and outer whitespace while preserving internal line breaks.
+
+    Returns None when no visible non-format characters remain.
+    """
+    cleaned = strip_unsafe_chars(text=text).replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned or not _has_visible_chars(text=cleaned):
+        return None
+    return cleaned
 
 
 def contains_url_or_invite(*, text: str) -> bool:

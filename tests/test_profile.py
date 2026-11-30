@@ -6,7 +6,8 @@ from discord.ext import commands
 
 from bot import GrouchiBot
 from cogs.profile import (
-    MAX_AVATAR_BYTES,
+    MAX_BIO_LENGTH,
+    MAX_IMAGE_BYTES,
     MAX_NICKNAME_LENGTH,
     MISSING_MEMBER_ERROR,
     NICK_FORBIDDEN_ERROR,
@@ -187,7 +188,6 @@ async def test_set_avatar_falls_back_to_moderate_members_when_admin_roles_empty(
         await profile_cog.set_avatar.callback(profile_cog, context)
 
     context.guild.me.edit.assert_awaited_once_with(
-        nick=discord.utils.MISSING,
         avatar=VALID_PNG,
         reason="Updated server avatar by admin#0001 (222)",
     )
@@ -246,7 +246,6 @@ async def test_set_avatar_default_resets_avatar_to_global(profile_cog: ProfileCo
         await profile_cog.set_avatar.callback(profile_cog, context, option=default_arg)
 
     context.guild.me.edit.assert_awaited_once_with(
-        nick=discord.utils.MISSING,
         avatar=None,
         reason="Reset server avatar by admin#0001 (222)",
     )
@@ -291,7 +290,7 @@ async def test_set_avatar_rejects_unsupported_content_type_without_downloading(p
 
 
 async def test_set_avatar_rejects_oversized_attachment_before_download(profile_cog: ProfileCog):
-    attachment = _make_attachment(content_type="image/png", size=MAX_AVATAR_BYTES + 1)
+    attachment = _make_attachment(content_type="image/png", size=MAX_IMAGE_BYTES + 1)
     context = _make_context(attachments=[attachment])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
@@ -307,7 +306,7 @@ async def test_set_avatar_rejects_oversized_downloaded_bytes(profile_cog: Profil
     attachment = _make_attachment(
         content_type="image/png",
         size=100,
-        data=VALID_PNG + (b"x" * MAX_AVATAR_BYTES),
+        data=VALID_PNG + (b"x" * MAX_IMAGE_BYTES),
     )
     context = _make_context(attachments=[attachment])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
@@ -320,27 +319,34 @@ async def test_set_avatar_rejects_oversized_downloaded_bytes(profile_cog: Profil
     _assert_safe_reply(context, "too large")
 
 
-async def test_resolve_avatar_update_returns_bytes_or_none_and_raises_on_invalid():
+async def test_resolve_image_update_returns_bytes_or_none_and_raises_on_invalid():
     valid_attachment = _make_attachment(content_type="image/png", data=VALID_PNG)
     assert (
-        await ProfileCog._resolve_avatar_update(
+        await ProfileCog._resolve_image_update(
             attachments=[valid_attachment],
             option=None,
             guild_id=111,
+            field_name="avatar",
         )
         == VALID_PNG
     )
     assert (
-        await ProfileCog._resolve_avatar_update(
+        await ProfileCog._resolve_image_update(
             attachments=[],
             option="default",
             guild_id=111,
+            field_name="banner",
         )
         is None
     )
 
-    with pytest.raises(_ProfileInputError, match="Please attach an image"):
-        await ProfileCog._resolve_avatar_update(attachments=[], option=None, guild_id=111)
+    with pytest.raises(_ProfileInputError, match="reset my banner"):
+        await ProfileCog._resolve_image_update(
+            attachments=[],
+            option=None,
+            guild_id=111,
+            field_name="banner",
+        )
 
 
 async def test_set_avatar_handles_attachment_download_failure(profile_cog: ProfileCog):
@@ -391,11 +397,44 @@ async def test_set_avatar_accepts_valid_image_formats(
         await profile_cog.set_avatar.callback(profile_cog, context)
 
     context.guild.me.edit.assert_awaited_once_with(
-        nick=discord.utils.MISSING,
         avatar=data,
         reason="Updated server avatar by admin#0001 (222)",
     )
     _assert_safe_reply(context, "Updated my avatar for this server.")
+
+
+async def test_set_banner_updates_and_resets_banner(profile_cog: ProfileCog):
+    attachment = _make_attachment(content_type="image/png", data=VALID_PNG)
+    context = _make_context(attachments=[attachment])
+    reset_context = _make_context(attachments=[])
+    config = ServerConfig(server_id="111", admin_role_ids=["999"])
+
+    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+        await profile_cog.set_banner.callback(profile_cog, context)
+        await profile_cog.set_banner.callback(profile_cog, reset_context, option="default")
+
+    context.guild.me.edit.assert_awaited_once_with(
+        banner=VALID_PNG,
+        reason="Updated server banner by admin#0001 (222)",
+    )
+    _assert_safe_reply(context, "Updated my banner for this server.")
+
+    reset_context.guild.me.edit.assert_awaited_once_with(
+        banner=None,
+        reason="Reset server banner by admin#0001 (222)",
+    )
+    _assert_safe_reply(reset_context, "Reset my banner to the global default")
+
+
+async def test_set_banner_prompts_when_missing_attachment(profile_cog: ProfileCog):
+    context = _make_context(attachments=[])
+    config = ServerConfig(server_id="111", admin_role_ids=["999"])
+
+    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+        await profile_cog.set_banner.callback(profile_cog, context)
+
+    context.guild.me.edit.assert_not_called()
+    _assert_safe_reply(context, "reset my banner")
 
 
 @pytest.mark.parametrize("bad_nick", [None, "   ", "\u200b"])
@@ -430,7 +469,6 @@ async def test_set_nick_sets_and_escapes_nickname(profile_cog: ProfileCog):
 
     context.guild.me.edit.assert_awaited_once_with(
         nick="Cool *Bot*",
-        avatar=discord.utils.MISSING,
         reason="Updated server nickname by admin#0001 (222)",
     )
     _assert_safe_reply(context, r"\*Bot\*")
@@ -445,10 +483,54 @@ async def test_set_nick_default_resets_nickname(profile_cog: ProfileCog):
 
     context.guild.me.edit.assert_awaited_once_with(
         nick=None,
-        avatar=discord.utils.MISSING,
         reason="Reset server nickname by admin#0001 (222)",
     )
     _assert_safe_reply(context, "Reset my nickname to the global default")
+
+
+@pytest.mark.parametrize("bad_bio", [None, "  \n\t ", "\u200b\n\u200d"])
+async def test_set_bio_rejects_missing_or_invisible_bio(profile_cog: ProfileCog, bad_bio: str | None):
+    context = _make_context()
+    config = ServerConfig(server_id="111", admin_role_ids=["999"])
+
+    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+        await profile_cog.set_bio.callback(profile_cog, context, bio=bad_bio)
+
+    context.guild.me.edit.assert_not_called()
+    _assert_safe_reply(context, "Please provide a valid bio")
+
+
+async def test_set_bio_rejects_too_long_bio(profile_cog: ProfileCog):
+    context = _make_context()
+    config = ServerConfig(server_id="111", admin_role_ids=["999"])
+
+    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+        await profile_cog.set_bio.callback(profile_cog, context, bio="a" * (MAX_BIO_LENGTH + 1))
+
+    context.guild.me.edit.assert_not_called()
+    _assert_safe_reply(context, f"{MAX_BIO_LENGTH} characters or fewer")
+
+
+async def test_set_bio_preserves_multiline_and_resets_on_default(profile_cog: ProfileCog):
+    context = _make_context()
+    reset_context = _make_context()
+    config = ServerConfig(server_id="111", admin_role_ids=["999"])
+
+    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+        await profile_cog.set_bio.callback(profile_cog, context, bio="  Line 1\r\nLine 2\x00  ")
+        await profile_cog.set_bio.callback(profile_cog, reset_context, bio=" DEFAULT ")
+
+    context.guild.me.edit.assert_awaited_once_with(
+        bio="Line 1\nLine 2",
+        reason="Updated server bio by admin#0001 (222)",
+    )
+    _assert_safe_reply(context, "Updated my bio for this server.")
+
+    reset_context.guild.me.edit.assert_awaited_once_with(
+        bio=None,
+        reason="Reset server bio by admin#0001 (222)",
+    )
+    _assert_safe_reply(reset_context, "Reset my bio to the global default")
 
 
 async def test_set_nick_handles_forbidden_error(profile_cog: ProfileCog):
@@ -495,7 +577,9 @@ async def test_set_group_shows_usage_to_admin_and_rejects_non_admin(profile_cog:
         await profile_cog.set_group.callback(profile_cog, admin_context)
         await profile_cog.set_group.callback(profile_cog, user_context)
 
-    _assert_safe_reply(admin_context, "set avatar")
+    reply_text = _assert_safe_reply(admin_context, "set avatar")
+    assert "set banner" in reply_text
+    assert "set bio" in reply_text
     _assert_safe_reply(user_context, ADMIN_PERMISSION_ERROR)
 
 
@@ -541,13 +625,12 @@ async def test_grouchibot_mention_dispatch_whitespace_case_and_command_not_found
 
     bot_member_profile.edit.assert_awaited_once_with(
         nick="Cool Name",
-        avatar=discord.utils.MISSING,
         reason="Updated server nickname by admin#0001 (222)",
     )
     mock_reply.assert_awaited_once()
     assert "Cool Name" in mock_reply.await_args.args[0]
 
-    # Also test `@bot set avatar` end-to-end through `bot.get_context` + `bot.invoke`
+    # Also test `@bot set avatar`, `@bot set banner`, and `@bot set Description` alias end-to-end
     bot_member_profile.edit.reset_mock()
     avatar_msg = MagicMock(spec=discord.Message)
     avatar_msg.content = f"<@{fake_bot_user.id}> set avatar"
@@ -566,12 +649,59 @@ async def test_grouchibot_mention_dispatch_whitespace_case_and_command_not_found
         await bot.invoke(avatar_context)
 
     bot_member_profile.edit.assert_awaited_once_with(
-        nick=discord.utils.MISSING,
         avatar=VALID_PNG,
         reason="Updated server avatar by admin#0001 (222)",
     )
     mock_avatar_reply.assert_awaited_once()
     assert "Updated my avatar" in mock_avatar_reply.await_args.args[0]
+
+    bot_member_profile.edit.reset_mock()
+    banner_msg = MagicMock(spec=discord.Message)
+    banner_msg.content = f"<@{fake_bot_user.id}> set banner"
+    banner_msg.author = author
+    banner_msg.guild = guild
+    banner_msg.channel = message.channel
+    banner_msg.attachments = [_make_attachment(content_type="image/webp", data=VALID_WEBP)]
+    banner_msg._state = bot._connection
+
+    with (
+        patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)),
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_banner_reply,
+    ):
+        banner_context = await bot.get_context(banner_msg)
+        assert banner_context.valid
+        await bot.invoke(banner_context)
+
+    bot_member_profile.edit.assert_awaited_once_with(
+        banner=VALID_WEBP,
+        reason="Updated server banner by admin#0001 (222)",
+    )
+    mock_banner_reply.assert_awaited_once()
+    assert "Updated my banner" in mock_banner_reply.await_args.args[0]
+
+    bot_member_profile.edit.reset_mock()
+    bio_msg = MagicMock(spec=discord.Message)
+    bio_msg.content = f"<@{fake_bot_user.id}> set Description Line 1\nLine 2"
+    bio_msg.author = author
+    bio_msg.guild = guild
+    bio_msg.channel = message.channel
+    bio_msg.attachments = []
+    bio_msg._state = bot._connection
+
+    with (
+        patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)),
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_bio_reply,
+    ):
+        bio_context = await bot.get_context(bio_msg)
+        assert bio_context.valid
+        await bot.invoke(bio_context)
+
+    bot_member_profile.edit.assert_awaited_once_with(
+        bio="Line 1\nLine 2",
+        reason="Updated server bio by admin#0001 (222)",
+    )
+    mock_bio_reply.assert_awaited_once()
+    assert "Updated my bio" in mock_bio_reply.await_args.args[0]
 
     # Casual @bot mention should be silently ignored in on_command_error
     dummy_context = MagicMock(spec=commands.Context)

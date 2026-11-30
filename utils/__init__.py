@@ -16,6 +16,7 @@ from utils.perms import has_any_role, has_moderate_members_permission, is_server
 from utils.text import (
     contains_url_or_invite,
     escape_discord_text,
+    normalize_multiline,
     normalize_single_line,
     sanitize_user_message,
     strip_unsafe_chars,
@@ -49,6 +50,7 @@ __all__ = [
     "is_server_admin",
     "is_single_unicode_emoji",
     "normalize_emoji",
+    "normalize_multiline",
     "normalize_optional_emoji",
     "normalize_single_line",
     "resolve_reaction_author_id",

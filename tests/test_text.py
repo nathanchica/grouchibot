@@ -3,6 +3,7 @@ import pytest
 from utils.text import (
     contains_url_or_invite,
     escape_discord_text,
+    normalize_multiline,
     normalize_single_line,
     sanitize_user_message,
     strip_unsafe_chars,
@@ -35,6 +36,21 @@ def test_strip_unsafe_chars_preserves_emoji_zwj_and_standard_whitespace():
 )
 def test_normalize_single_line(raw: str, expected: str | None):
     assert normalize_single_line(text=raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("  line one\r\nline two  ", "line one\nline two"),
+        ("\n\nhello\x00\u200b\n\nworld\n", "hello\n\nworld"),
+        ("   \t\n  ", None),
+        ("\u200b\u200d\n\ufeff", None),
+        ("\ufe0f\n\u20e3", None),
+        ("family 👨‍👩‍👧\nnext line", "family 👨‍👩‍👧\nnext line"),
+    ],
+)
+def test_normalize_multiline(raw: str, expected: str | None):
+    assert normalize_multiline(text=raw) == expected
 
 
 @pytest.mark.parametrize(
