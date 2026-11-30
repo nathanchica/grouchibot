@@ -62,6 +62,11 @@ def get_bot_mention_label(
     return fallback
 
 
+def _format_name_with_aliases(*, label: str, aliases: Sequence[str]) -> str:
+    """Appends bracketed aliases (`[a/b]`) to a command label when aliases are defined."""
+    return f"{label} [{'/'.join(aliases)}]" if aliases else label
+
+
 def build_command_usage_embed(
     *,
     doc: CommandDoc,
@@ -70,7 +75,7 @@ def build_command_usage_embed(
     color: int,
 ) -> discord.Embed:
     """Constructs a tree-formatted usage embed for a command or command group."""
-    title = f"{command_path} [{'/'.join(doc.aliases)}]" if doc.aliases else command_path
+    title = _format_name_with_aliases(label=command_path, aliases=doc.aliases)
     embed = discord.Embed(title=title, description=doc.summary, color=color)
     embed.add_field(
         name=f"{bot_label} {command_path}",
@@ -78,7 +83,8 @@ def build_command_usage_embed(
         inline=False,
     )
     for child in doc.children:
-        signature = f"{bot_label} {command_path} {child.name}"
+        child_label = _format_name_with_aliases(label=child.name, aliases=child.aliases)
+        signature = f"{bot_label} {command_path} {child_label}"
         if child.args:
             signature = f"{signature} {child.args}"
         embed.add_field(name=signature, value=child.summary, inline=False)

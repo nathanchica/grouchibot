@@ -101,8 +101,8 @@ def test_build_command_usage_embed_formats_aliases_tree_and_children():
         summary="Manage your local timezone.",
         aliases=("tz", "t"),
         children=(
-            CommandDoc(name="set", args="<zone>", summary="Set your timezone."),
-            CommandDoc(name="reset", summary="Clear your saved timezone."),
+            CommandDoc(name="set", args="<zone>", aliases=("s",), summary="Set your timezone."),
+            CommandDoc(name="reset", aliases=("clear", "r"), summary="Clear your saved timezone."),
         ),
     )
 
@@ -120,6 +120,6 @@ def test_build_command_usage_embed_formats_aliases_tree_and_children():
     assert all(not field.inline for field in embed.fields)
     assert [(field.name, field.value) for field in embed.fields] == [
         ("@groucho timezone", "```\ntimezone\n├─ set\n└─ reset\n```"),
-        ("@groucho timezone set <zone>", "Set your timezone."),
-        ("@groucho timezone reset", "Clear your saved timezone."),
+        ("@groucho timezone set [s] <zone>", "Set your timezone."),
+        ("@groucho timezone reset [clear/r]", "Clear your saved timezone."),
     ]

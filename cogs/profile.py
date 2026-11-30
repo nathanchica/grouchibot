@@ -68,7 +68,7 @@ PROFILE_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
                     name="bio",
                     args="<text>",
                     aliases=("description",),
-                    summary="Set my server bio (alias: `description`, up to 190 characters).",
+                    summary="Set my server bio (up to 190 characters).",
                 ),
             ),
         ),
@@ -83,7 +83,7 @@ PROFILE_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
                 CommandDoc(
                     name="bio",
                     aliases=("description",),
-                    summary="Reset my server bio (alias: `description`).",
+                    summary="Reset my server bio.",
                 ),
                 CommandDoc(name="all", summary="Reset all server profile fields."),
             ),

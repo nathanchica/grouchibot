@@ -711,7 +711,7 @@ async def test_profile_set_and_reset_groups_show_usage_embed_to_admin_and_reject
         "@grouchibot profile set avatar <attachment>",
         "@grouchibot profile set banner <attachment>",
         "@grouchibot profile set nick <nickname>",
-        "@grouchibot profile set bio <text>",
+        "@grouchibot profile set bio [description] <text>",
     ]
     assert set_embed.fields[0].value == "```\nprofile set\n├─ avatar\n├─ banner\n├─ nick\n└─ bio\n```"
 
@@ -726,7 +726,7 @@ async def test_profile_set_and_reset_groups_show_usage_embed_to_admin_and_reject
         "@grouchibot profile reset avatar",
         "@grouchibot profile reset banner",
         "@grouchibot profile reset nick",
-        "@grouchibot profile reset bio",
+        "@grouchibot profile reset bio [description]",
         "@grouchibot profile reset all",
     ]
     assert reset_embed.fields[0].value == "```\nprofile reset\n├─ avatar\n├─ banner\n├─ nick\n├─ bio\n└─ all\n```"
