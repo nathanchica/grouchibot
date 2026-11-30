@@ -1,24 +1,37 @@
 import logging
-import time
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Self, override
 
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import DEFAULT_EMBED_COLOR, modify_user_fame
+from db import DEFAULT_EMBED_COLOR, FameSource, modify_user_fame
 from utils.text import escape_discord_text, normalize_single_line
 
 logger = logging.getLogger(__name__)
 
 FAME_EMBED_COLOR = DEFAULT_EMBED_COLOR.hex_value
-FAME_ACTION_BUTTON_TIMEOUT = 300.0
+FAME_ACTION_BUTTON_TTL = timedelta(hours=24)
 FAME_ACTION_PROMPT = "-# Join in:"
 GENERIC_FAME_ERROR = "Something went wrong. Please try again later."
 MAX_FAME_MESSAGE_LENGTH = 140
 
 _SUPPORTED_ACTIONS = {"raise", "drop"}
-_BUTTON_CONFIG: dict[str, tuple[str, discord.ButtonStyle]] = {
-    "raise": ("Give fame", discord.ButtonStyle.success),
+_BUTTON_CONFIG: dict[str, tuple[str, discord.ButtonStyle, int, FameSource]] = {
+    "raise": ("Give fame", discord.ButtonStyle.success, 1, FameSource.GIVE_FAME_BUTTON),
 }
+
+
+def _get_message_created_at(message: object) -> datetime | None:
+    """Returns the UTC creation timestamp of a Discord message."""
+    created_at = getattr(message, "created_at", None)
+    if isinstance(created_at, datetime):
+        return created_at if created_at.tzinfo is not None else created_at.replace(tzinfo=UTC)
+    message_id = getattr(message, "id", None)
+    if isinstance(message_id, int) and not isinstance(message_id, bool):
+        return discord.utils.snowflake_time(message_id)
+    return None
 
 
 def format_action_headline(
@@ -40,8 +53,159 @@ def format_action_message(message: str) -> str:
     return f'### "{escaped}"'
 
 
+class GiveFameButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"fame:(?P<action>raise):(?P<target_id>[0-9]+):(?P<actor_id>[0-9]+)",
+):
+    """Persistent button allowing other users to join in on a fame raise card once within 24 hours."""
+
+    def __init__(
+        self,
+        *,
+        target_id: int,
+        actor_id: int,
+        action: str = "raise",
+        db: AsyncIOMotorDatabase | None = None,
+        disabled: bool = False,
+        ttl: timedelta = FAME_ACTION_BUTTON_TTL,
+    ):
+        button_spec = _BUTTON_CONFIG.get(action)
+        if button_spec is None:
+            raise ValueError(f"Unsupported fame button action: {action!r}")
+
+        label, style, delta, source = button_spec
+        super().__init__(
+            discord.ui.Button(
+                label=label,
+                style=style,
+                custom_id=f"fame:{action}:{target_id}:{actor_id}",
+                disabled=disabled,
+            )
+        )
+        self.db = db
+        self.target_id = target_id
+        self.actor_id = actor_id
+        self.action = action
+        self.delta = delta
+        self.source = source
+        self.ttl = ttl
+
+    @property
+    def label(self) -> str | None:
+        return self.item.label
+
+    @property
+    def style(self) -> discord.ButtonStyle:
+        return self.item.style
+
+    @property
+    def disabled(self) -> bool:
+        return self.item.disabled
+
+    @disabled.setter
+    def disabled(self, value: bool) -> None:
+        self.item.disabled = value
+
+    @classmethod
+    @override
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Item,
+        match: re.Match[str],
+    ) -> Self:
+        """Reconstructs a GiveFameButton instance from a persisted Discord component interaction."""
+        action = match.group("action")
+        target_id = int(match.group("target_id"))
+        actor_id = int(match.group("actor_id"))
+        disabled = bool(getattr(item, "disabled", False))
+        db = getattr(interaction.client, "db", None)
+        return cls(
+            db=db,
+            target_id=target_id,
+            actor_id=actor_id,
+            action=action,
+            disabled=disabled,
+        )
+
+    async def _handle_expired_click(self, interaction: discord.Interaction) -> None:
+        """Replies ephemerally that the button expired and disables it on the card."""
+        self.disabled = True
+        await interaction.response.send_message(
+            "This fame button has expired.",
+            ephemeral=True,
+        )
+        if self.view is not None and interaction.message is not None:
+            try:
+                await interaction.message.edit(view=self.view)
+            except discord.NotFound:
+                logger.debug(
+                    "Fame message %s was deleted before expired button edit",
+                    getattr(interaction.message, "id", None),
+                )
+            except discord.HTTPException as err:
+                logger.warning("Failed to disable expired fame button (status=%s)", err.status)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        """Handles a user clicking the button to give fame once within the 24-hour window."""
+        if not interaction.guild:
+            await interaction.response.send_message(
+                "This button can only be used within a server.",
+                ephemeral=True,
+            )
+            return
+
+        if interaction.message is None:
+            await interaction.response.send_message(GENERIC_FAME_ERROR, ephemeral=True)
+            return
+
+        created_at = _get_message_created_at(interaction.message)
+        if created_at is not None and datetime.now(UTC) - created_at >= self.ttl:
+            await self._handle_expired_click(interaction)
+            return
+
+        if interaction.user.id == self.target_id:
+            await interaction.response.send_message(
+                f"You cannot {self.action} your own fame!",
+                ephemeral=True,
+            )
+            return
+
+        if interaction.user.id == self.actor_id:
+            await interaction.response.send_message(
+                "You already gave fame when running this command!",
+                ephemeral=True,
+            )
+            return
+
+        db = self.db if self.db is not None else getattr(interaction.client, "db", None)
+        if db is None:
+            logger.error("Database unavailable when handling %s button click", self.custom_id)
+            await interaction.response.send_message(GENERIC_FAME_ERROR, ephemeral=True)
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+
+        try:
+            result = await modify_user_fame(
+                db=db,
+                server_id=str(interaction.guild.id),
+                giver_id=str(interaction.user.id),
+                receiver_id=str(self.target_id),
+                amount=self.delta,
+                source=self.source,
+                source_id=str(interaction.message.id),
+            )
+        except Exception:
+            logger.exception("Failed to %s fame for user %s via button", self.action, self.target_id)
+            await interaction.followup.send(GENERIC_FAME_ERROR, ephemeral=True)
+            return
+
+        await interaction.followup.send(result.message, ephemeral=True)
+
+
 class FameActionView(discord.ui.LayoutView):
-    """Components V2 card for raise/drop fame actions, with an optional Give fame button on raise."""
+    """Components V2 card for raise/drop fame actions, with a persistent 24h Give fame button on raise."""
 
     def __init__(
         self,
@@ -54,26 +218,30 @@ class FameActionView(discord.ui.LayoutView):
         delta: int,
         message: str | None = None,
         embed_color: int = FAME_EMBED_COLOR,
-        timeout: float = FAME_ACTION_BUTTON_TIMEOUT,
+        button_ttl: timedelta = FAME_ACTION_BUTTON_TTL,
     ):
         if action not in _SUPPORTED_ACTIONS:
             raise ValueError(f"Unsupported fame button action: {action!r}")
 
         button_spec = _BUTTON_CONFIG.get(action)
-        super().__init__(timeout=timeout if button_spec is not None else None)
+        super().__init__(timeout=None)
         self.db = db
         self.target_id = target.id
+        self.actor_id = actor.id
         self.action = action
         self.delta = delta
-        self._deadline = time.monotonic() + timeout
         self.message: discord.Message | discord.WebhookMessage | None = None
 
-        self.action_button: discord.ui.Button | None = None
+        self.action_button: GiveFameButton | None = None
         self.prompt_display: discord.ui.TextDisplay | None = None
         if button_spec is not None:
-            label, style = button_spec
-            self.action_button = discord.ui.Button(label=label, style=style)
-            self.action_button.callback = self._on_action_button_click
+            self.action_button = GiveFameButton(
+                db=db,
+                target_id=target.id,
+                actor_id=actor.id,
+                action=action,
+                ttl=button_ttl,
+            )
             self.prompt_display = discord.ui.TextDisplay(FAME_ACTION_PROMPT)
 
         self.text_display = discord.ui.TextDisplay(
@@ -108,68 +276,3 @@ class FameActionView(discord.ui.LayoutView):
             accent_color=embed_color,
         )
         self.add_item(self.container)
-
-    async def _disable_button_on_message(self) -> None:
-        """Disables the action button and updates the original message if available."""
-        if self.action_button is None:
-            return
-        self.action_button.disabled = True
-        if self.message is None:
-            return
-        try:
-            await self.message.edit(view=self)
-        except discord.NotFound:
-            logger.debug("Fame message %s was deleted before button timeout edit", getattr(self.message, "id", None))
-        except discord.HTTPException as err:
-            logger.warning("Failed to disable expired fame button (status=%s)", err.status)
-
-    async def on_timeout(self) -> None:
-        """Disables the button once the 5-minute window elapses."""
-        await self._disable_button_on_message()
-
-    async def _on_action_button_click(self, interaction: discord.Interaction) -> None:
-        """Handles another user clicking the button to raise or drop the target's fame."""
-        remaining = self._deadline - time.monotonic()
-        if remaining <= 0:
-            self.stop()
-            await interaction.response.send_message(
-                "This fame button has expired.",
-                ephemeral=True,
-            )
-            if not self.action_button.disabled:
-                await self._disable_button_on_message()
-            return
-
-        # Keep the timeout pinned to the original 5-minute message deadline instead of resetting on each click.
-        self.timeout = remaining
-
-        if not interaction.guild:
-            await interaction.response.send_message(
-                "This button can only be used within a server.",
-                ephemeral=True,
-            )
-            return
-
-        if interaction.user.id == self.target_id:
-            await interaction.response.send_message(
-                f"You cannot {self.action} your own fame!",
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.defer(ephemeral=True, thinking=True)
-
-        try:
-            result = await modify_user_fame(
-                db=self.db,
-                server_id=str(interaction.guild.id),
-                giver_id=str(interaction.user.id),
-                receiver_id=str(self.target_id),
-                amount=self.delta,
-            )
-        except Exception:
-            logger.exception("Failed to %s fame for user %s via button", self.action, self.target_id)
-            await interaction.followup.send(GENERIC_FAME_ERROR, ephemeral=True)
-            return
-
-        await interaction.followup.send(result.message, ephemeral=True)

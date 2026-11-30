@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 
 import discord
 from discord import app_commands
@@ -9,6 +10,7 @@ from discord.ext import commands
 from db import (
     DEFAULT_EMBED_COLOR,
     FameResult,
+    FameSource,
     ServerConfig,
     get_server_config,
     get_user_fame_profile,
@@ -24,18 +26,24 @@ from views.fame import (
     GENERIC_FAME_ERROR,
     MAX_FAME_MESSAGE_LENGTH,
     FameActionView,
+    GiveFameButton,
     format_action_headline,
 )
 
 logger = logging.getLogger(__name__)
 
 ADMIN_PERMISSION_ERROR = "You do not have permission to use this command."
+REACTION_FAME_MAX_AGE = timedelta(hours=24)
 
 
 @app_commands.guild_only()
 class FameCog(commands.GroupCog, group_name="fame", group_description="Fame related commands"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+
+    async def cog_load(self) -> None:
+        """Registers persistent fame UI components when the cog loads."""
+        self.bot.add_dynamic_items(GiveFameButton)
 
     async def _validate_guild(self, interaction: discord.Interaction) -> bool:
         """Validates that the interaction occurred within a server."""
@@ -233,6 +241,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         delta: int,
         action: str,
         action_past: str,
+        source: FameSource,
         message: str | None = None,
     ):
         """Helper to process standard fame adjustments (+1 raise, -1 drop)."""
@@ -260,6 +269,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
                 giver_id=str(interaction.user.id),
                 receiver_id=str(user.id),
                 amount=delta,
+                source=source,
             ),
             action=action,
             delta=delta,
@@ -278,13 +288,14 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         *,
         message: app_commands.Range[str, 1, MAX_FAME_MESSAGE_LENGTH] | None = None,
     ):
-        """Increments the target user's fame level by 1 (once per user per UTC day)."""
+        """Increments the target user's fame level by 1."""
         await self._adjust_fame(
             interaction=interaction,
             user=user,
             delta=1,
             action="raise",
             action_past="raised",
+            source=FameSource.FAME_RAISE_COMMAND,
             message=message,
         )
 
@@ -300,13 +311,14 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         *,
         message: app_commands.Range[str, 1, MAX_FAME_MESSAGE_LENGTH] | None = None,
     ):
-        """Decrements the target user's fame level by 1 (once per user per UTC day)."""
+        """Decrements the target user's fame level by 1."""
         await self._adjust_fame(
             interaction=interaction,
             user=user,
             delta=-1,
             action="drop",
             action_past="dropped",
+            source=FameSource.FAME_DROP_COMMAND,
             message=message,
         )
 
@@ -414,8 +426,11 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
         """Silently adjusts a message author's fame when a configured fame/defame reaction is added."""
-        # Fast-path guards before DB/API calls: require DB, guild context, and an emoji identifier.
+        # Fast-path guards before DB/API calls: require DB, guild context, recent message (<= 24h), and emoji.
         if self.bot.db is None or payload.guild_id is None:
+            return
+
+        if datetime.now(UTC) - discord.utils.snowflake_time(payload.message_id) > REACTION_FAME_MAX_AGE:
             return
 
         reaction_emoji = extract_reaction_emoji(payload=payload)
@@ -467,6 +482,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         if receiver_id is None:
             return
 
+        source = FameSource.FAME_REACTION if delta > 0 else FameSource.DEFAME_REACTION
         try:
             await modify_user_fame(
                 db=self.bot.db,
@@ -474,6 +490,8 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
                 giver_id=str(payload.user_id),
                 receiver_id=str(receiver_id),
                 amount=delta,
+                source=source,
+                source_id=str(payload.message_id),
             )
         except Exception:
             logger.exception(

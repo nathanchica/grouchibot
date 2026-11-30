@@ -7,6 +7,7 @@ from db.constants import (
     DEFAULT_EMBED_COLOR,
     EMBED_COLOR_VALUES,
     EmbedColor,
+    FameSource,
     TransactionType,
 )
 from db.fame import (
@@ -59,6 +60,7 @@ __all__ = [
     "USER_FAME_TOTALS_VALIDATOR",
     "EmbedColor",
     "FameResult",
+    "FameSource",
     "FameTransaction",
     "ServerConfig",
     "TransactionType",

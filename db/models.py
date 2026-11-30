@@ -8,13 +8,12 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
-    ValidationInfo,
     field_serializer,
     field_validator,
     model_validator,
 )
 
-from db.constants import DEFAULT_EMBED_COLOR, EmbedColor, TransactionType
+from db.constants import DEFAULT_EMBED_COLOR, EmbedColor, FameSource, TransactionType
 from utils.emoji import emoji_comparison_key, normalize_optional_emoji
 
 
@@ -26,6 +25,32 @@ def _coerce_id_str(value: object) -> str:
     if value is None or isinstance(value, bool):
         raise ValueError("ID must be a non-empty string")
     return str(value)
+
+
+def _coerce_optional_id_str(value: object) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("source_id must be a non-empty string")
+    normalized = str(value).strip()
+    if not normalized:
+        raise ValueError("source_id must be a non-empty string")
+    return normalized
+
+
+def validate_fame_source(value: object) -> FameSource:
+    """Validates and normalizes a fame transaction source name to a FameSource enum member."""
+    if isinstance(value, FameSource):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        try:
+            return FameSource(normalized)
+        except ValueError as err:
+            valid = ", ".join(source.value for source in FameSource)
+            raise ValueError(f"Unsupported fame source {value!r}. Must be one of: {valid}") from err
+    valid = ", ".join(source.value for source in FameSource)
+    raise ValueError(f"source must be a source name string ({valid}), got {value!r}")
 
 
 def normalize_discord_id(value: object, *, field_name: str = "id") -> str:
@@ -123,15 +148,16 @@ class UserFameTotal(_MongoModel):
 
 
 class FameTransaction(_MongoModel):
-    """Audit and daily-uniqueness transaction stored in the fame_transactions collection."""
+    """Audit and per-source uniqueness transaction stored in the fame_transactions collection."""
 
     server_id: Annotated[str, BeforeValidator(_coerce_id_str)]
     giver_id: Annotated[str, BeforeValidator(_coerce_id_str)]
     receiver_id: Annotated[str, BeforeValidator(_coerce_id_str)]
     amount: int
     transaction_type: TransactionType = "standard"
+    source: Annotated[FameSource, BeforeValidator(validate_fame_source)]
+    source_id: Annotated[str | None, BeforeValidator(_coerce_optional_id_str)] = None
     timestamp: datetime = Field(default_factory=_utc_now)
-    date: str = Field(default_factory=lambda data: data["timestamp"].strftime("%Y-%m-%d"))
 
     @field_validator("transaction_type", mode="before")
     @classmethod
@@ -143,14 +169,9 @@ class FameTransaction(_MongoModel):
     def _default_timestamp(cls, value: object) -> object:
         return _utc_now() if value is None else value
 
-    @field_validator("date", mode="before")
-    @classmethod
-    def _default_date_when_blank(cls, value: object, info: ValidationInfo) -> object:
-        if not value:
-            ts = info.data.get("timestamp")
-            if isinstance(ts, datetime):
-                return ts.strftime("%Y-%m-%d")
-        return value
+    @field_serializer("source")
+    def _serialize_source(self, value: FameSource) -> str:
+        return value.value
 
 
 class ServerConfig(_MongoModel):

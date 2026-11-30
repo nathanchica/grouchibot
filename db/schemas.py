@@ -3,7 +3,7 @@ from typing import Any
 import pymongo
 from pymongo import IndexModel
 
-from db.constants import EmbedColor
+from db.constants import EmbedColor, FameSource
 
 USER_FAME_TOTALS_VALIDATOR: dict[str, Any] = {
     "$jsonSchema": {
@@ -36,11 +36,11 @@ FAME_TRANSACTIONS_VALIDATOR: dict[str, Any] = {
         "required": [
             "server_id",
             "timestamp",
-            "date",
             "giver_id",
             "receiver_id",
             "amount",
             "transaction_type",
+            "source",
         ],
         "properties": {
             "server_id": {
@@ -50,11 +50,6 @@ FAME_TRANSACTIONS_VALIDATOR: dict[str, Any] = {
             "timestamp": {
                 "bsonType": "date",
                 "description": "Timestamp of transaction (ISODate)",
-            },
-            "date": {
-                "bsonType": "string",
-                "pattern": r"^\d{4}-\d{2}-\d{2}$",
-                "description": "YYYY-MM-DD UTC date string for daily uniqueness",
             },
             "giver_id": {
                 "bsonType": "string",
@@ -71,6 +66,15 @@ FAME_TRANSACTIONS_VALIDATOR: dict[str, Any] = {
             "transaction_type": {
                 "enum": ["standard", "admin_override"],
                 "description": "Transaction type ('standard' or 'admin_override')",
+            },
+            "source": {
+                "bsonType": "string",
+                "enum": [source.value for source in FameSource],
+                "description": "Specific trigger source for the fame transaction",
+            },
+            "source_id": {
+                "bsonType": ["string", "null"],
+                "description": "Optional identifier for the source instance (e.g. Discord message ID)",
             },
         },
     }
@@ -125,22 +129,26 @@ USER_FAME_TOTALS_INDEXES: list[IndexModel] = [
 ]
 
 FAME_TRANSACTIONS_INDEXES: list[IndexModel] = [
-    # Unique compound index: (server_id, giver_id, receiver_id, date) with filter { transaction_type: 'standard' }
+    # Unique compound index per source instance (e.g. 1 button click or reaction per user per message)
     IndexModel(
         [
             ("server_id", pymongo.ASCENDING),
+            ("source", pymongo.ASCENDING),
+            ("source_id", pymongo.ASCENDING),
             ("giver_id", pymongo.ASCENDING),
-            ("receiver_id", pymongo.ASCENDING),
-            ("date", pymongo.ASCENDING),
         ],
         unique=True,
-        partialFilterExpression={"transaction_type": "standard"},
-        name="uniq_server_giver_receiver_date_standard",
+        partialFilterExpression={"source_id": {"$type": "string"}},
+        name="uniq_server_source_source_id_giver",
     ),
-    # Query optimizations for recent activity and user stats
+    # Query optimizations for time-windowed fame board stats and user activity
     IndexModel(
-        [("server_id", pymongo.ASCENDING), ("timestamp", pymongo.DESCENDING)],
-        name="idx_server_timestamp",
+        [
+            ("server_id", pymongo.ASCENDING),
+            ("transaction_type", pymongo.ASCENDING),
+            ("timestamp", pymongo.DESCENDING),
+        ],
+        name="idx_server_type_timestamp",
     ),
     IndexModel(
         [("server_id", pymongo.ASCENDING), ("receiver_id", pymongo.ASCENDING), ("timestamp", pymongo.DESCENDING)],

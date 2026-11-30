@@ -51,3 +51,14 @@ EMBED_COLOR_VALUES: Final[dict[EmbedColor, int]] = {
 DEFAULT_EMBED_COLOR: Final[EmbedColor] = EmbedColor.AQUA
 
 TransactionType = Literal["standard", "admin_override"]
+
+
+class FameSource(StrEnum):
+    """Supported trigger sources for fame transactions."""
+
+    FAME_RAISE_COMMAND = "fame_raise_command"
+    FAME_DROP_COMMAND = "fame_drop_command"
+    FAME_SET_COMMAND = "fame_set_command"
+    GIVE_FAME_BUTTON = "give_fame_button"
+    FAME_REACTION = "fame_reaction"
+    DEFAME_REACTION = "defame_reaction"

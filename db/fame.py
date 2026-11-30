@@ -5,8 +5,8 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from db.constants import COLLECTION_FAME_TRANSACTIONS, COLLECTION_USER_FAME_TOTALS
-from db.models import FameTransaction
+from db.constants import COLLECTION_FAME_TRANSACTIONS, COLLECTION_USER_FAME_TOTALS, FameSource
+from db.models import FameTransaction, _coerce_optional_id_str, validate_fame_source
 
 
 @dataclass
@@ -14,7 +14,7 @@ class FameResult:
     success: bool
     new_total: int
     message: str
-    already_famed_today: bool = False
+    duplicate_source: bool = False
 
 
 @dataclass
@@ -59,19 +59,27 @@ async def modify_user_fame(
     giver_id: str,
     receiver_id: str,
     amount: int = 1,
+    source: FameSource | str | None = None,
+    source_id: str | None = None,
 ) -> FameResult:
     """Adjusts a target user's fame level by amount (+1 or -1).
 
     Enforces the following rules:
     1. Users cannot give fame to or drop fame for themselves.
-    2. Users can only give 1 standard fame transaction per target per calendar day (UTC),
-       enforced atomically by the unique compound index on fame_transactions.
+    2. When `source_id` is provided, the unique partial index on
+       `(server_id, source, source_id, giver_id)` prevents duplicate actions for that source instance.
     3. If the target user has no prior fame data, their baseline is initialized to 0 and
        incremented/decremented by amount.
     """
     server_id_str = str(server_id)
     giver_id_str = str(giver_id)
     receiver_id_str = str(receiver_id)
+    resolved_source = (
+        validate_fame_source(source)
+        if source is not None
+        else (FameSource.FAME_RAISE_COMMAND if amount >= 0 else FameSource.FAME_DROP_COMMAND)
+    )
+    source_id_str = _coerce_optional_id_str(source_id)
 
     action_word = "raise" if amount >= 0 else "drop"
     action_past = "raised" if amount >= 0 else "dropped"
@@ -90,14 +98,15 @@ async def modify_user_fame(
         receiver_id=receiver_id_str,
         amount=amount,
         transaction_type="standard",
+        source=resolved_source,
+        source_id=source_id_str,
         timestamp=now,
     )
 
     # Execute transaction record and total adjustment inside a multi-document ACID transaction
     async def _execute_modification(session):
-        # 1. Attempt to insert transaction record.
-        # The unique compound index on (server_id, giver_id, receiver_id, date) with
-        # partialFilterExpression { transaction_type: 'standard' } atomically prevents duplicate daily actions.
+        # 1. Insert transaction record. When source_id is set, the unique partial index on
+        # (server_id, source, source_id, giver_id) atomically prevents duplicate actions per source instance.
         await db[COLLECTION_FAME_TRANSACTIONS].insert_one(tx.to_dict(), session=session)
 
         # 2. Adjust receiver's total fame atomically.
@@ -123,11 +132,16 @@ async def modify_user_fame(
         async with await db.client.start_session() as session:
             result = await session.with_transaction(_execute_modification)
     except DuplicateKeyError:
+        duplicate_msg = (
+            f"You have already used this button to give fame to <@{receiver_id_str}>!"
+            if resolved_source == FameSource.GIVE_FAME_BUTTON
+            else f"You have already performed this fame action for <@{receiver_id_str}>!"
+        )
         return FameResult(
             success=False,
             new_total=0,
-            message=f"You can't raise or drop a level of fame anymore for <@{receiver_id_str}> today!",
-            already_famed_today=True,
+            message=duplicate_msg,
+            duplicate_source=True,
         )
 
     new_total = int(result["total_fame"]) if result and "total_fame" in result else amount
@@ -144,6 +158,8 @@ async def raise_user_fame(
     server_id: str,
     giver_id: str,
     receiver_id: str,
+    source: FameSource | str | None = None,
+    source_id: str | None = None,
 ) -> FameResult:
     """Raises a target user's fame level by 1."""
     return await modify_user_fame(
@@ -152,6 +168,8 @@ async def raise_user_fame(
         giver_id=giver_id,
         receiver_id=receiver_id,
         amount=1,
+        source=FameSource.FAME_RAISE_COMMAND if source is None else source,
+        source_id=source_id,
     )
 
 
@@ -161,6 +179,8 @@ async def drop_user_fame(
     server_id: str,
     giver_id: str,
     receiver_id: str,
+    source: FameSource | str | None = None,
+    source_id: str | None = None,
 ) -> FameResult:
     """Decreases a target user's fame level by 1."""
     return await modify_user_fame(
@@ -169,6 +189,8 @@ async def drop_user_fame(
         giver_id=giver_id,
         receiver_id=receiver_id,
         amount=-1,
+        source=FameSource.FAME_DROP_COMMAND if source is None else source,
+        source_id=source_id,
     )
 
 
@@ -220,6 +242,8 @@ async def set_user_fame_as_admin(
             receiver_id=target_id_str,
             amount=delta,
             transaction_type="admin_override",
+            source=FameSource.FAME_SET_COMMAND,
+            source_id=None,
             timestamp=now,
         )
         await db[COLLECTION_FAME_TRANSACTIONS].insert_one(tx.to_dict(), session=session)

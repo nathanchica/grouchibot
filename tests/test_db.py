@@ -15,6 +15,7 @@ from db.constants import (
     DEFAULT_EMBED_COLOR,
     EMBED_COLOR_VALUES,
     EmbedColor,
+    FameSource,
 )
 from db.models import FameTransaction, ServerConfig, UserFameTotal
 from db.schemas import (
@@ -57,40 +58,55 @@ def test_fame_transactions_schema_validator():
     expected_required = {
         "server_id",
         "timestamp",
-        "date",
         "giver_id",
         "receiver_id",
         "amount",
         "transaction_type",
+        "source",
     }
     assert set(schema["required"]) == expected_required
 
     props = schema["properties"]
+    assert "date" not in props
     assert props["server_id"]["bsonType"] == "string"
     assert props["timestamp"]["bsonType"] == "date"
-    assert props["date"]["bsonType"] == "string"
     assert props["giver_id"]["bsonType"] == "string"
     assert props["receiver_id"]["bsonType"] == "string"
     assert "int" in props["amount"]["bsonType"]
     assert set(props["transaction_type"]["enum"]) == {"standard", "admin_override"}
+    assert props["source"]["bsonType"] == "string"
+    assert set(props["source"]["enum"]) == {source.value for source in FameSource}
+    assert props["source_id"]["bsonType"] == ["string", "null"]
 
 
-def test_fame_transactions_unique_partial_index():
-    unique_standard_idx = next(
+def test_fame_transactions_indexes():
+    unique_source_idx = next(
         (idx for idx in FAME_TRANSACTIONS_INDEXES if idx.document.get("unique") is True),
         None,
     )
-    assert unique_standard_idx is not None, "Missing unique index on fame_transactions"
+    assert unique_source_idx is not None, "Missing unique index on fame_transactions"
 
-    doc = unique_standard_idx.document
+    doc = unique_source_idx.document
     expected_keys = [
         ("server_id", pymongo.ASCENDING),
+        ("source", pymongo.ASCENDING),
+        ("source_id", pymongo.ASCENDING),
         ("giver_id", pymongo.ASCENDING),
-        ("receiver_id", pymongo.ASCENDING),
-        ("date", pymongo.ASCENDING),
     ]
     assert list(doc["key"].items()) == expected_keys
-    assert doc.get("partialFilterExpression") == {"transaction_type": "standard"}
+    assert doc.get("partialFilterExpression") == {"source_id": {"$type": "string"}}
+    assert doc["name"] == "uniq_server_source_source_id_giver"
+
+    type_ts_idx = next(
+        (idx for idx in FAME_TRANSACTIONS_INDEXES if idx.document.get("name") == "idx_server_type_timestamp"),
+        None,
+    )
+    assert type_ts_idx is not None
+    assert list(type_ts_idx.document["key"].items()) == [
+        ("server_id", pymongo.ASCENDING),
+        ("transaction_type", pymongo.ASCENDING),
+        ("timestamp", pymongo.DESCENDING),
+    ]
 
 
 def test_user_fame_total_model():
@@ -118,7 +134,7 @@ def test_user_fame_total_model():
     assert reconstructed._id == oid
 
 
-def test_fame_transaction_model_auto_date():
+def test_fame_transaction_model_with_source_and_source_id():
     dt = datetime(2026, 11, 8, 14, 30, 0, tzinfo=UTC)
     tx = FameTransaction(
         server_id="111",
@@ -126,14 +142,21 @@ def test_fame_transaction_model_auto_date():
         receiver_id="333",
         amount=1,
         transaction_type="standard",
+        source=FameSource.FAME_REACTION,
+        source_id=" 999888 ",
         timestamp=dt,
     )
-    assert tx.date == "2026-11-08"
+    assert tx.source == FameSource.FAME_REACTION
+    assert tx.source_id == "999888"
 
     d = tx.to_dict()
-    assert d["date"] == "2026-11-08"
+    assert "date" not in d
     assert d["amount"] == 1
     assert d["transaction_type"] == "standard"
+    assert d["source"] == "fame_reaction"
+    assert isinstance(d["source"], str)
+    assert d["source_id"] == "999888"
+    assert d["timestamp"] == dt
 
     # from_dict roundtrip
     oid = ObjectId()
@@ -144,7 +167,8 @@ def test_fame_transaction_model_auto_date():
     assert reconstructed.receiver_id == "333"
     assert reconstructed.amount == 1
     assert reconstructed.transaction_type == "standard"
-    assert reconstructed.date == "2026-11-08"
+    assert reconstructed.source == FameSource.FAME_REACTION
+    assert reconstructed.source_id == "999888"
     assert reconstructed._id == oid
 
 
@@ -405,13 +429,52 @@ def test_fame_transaction_and_total_validation_and_frozen():
             "receiver_id": 333,
             "amount": 1,
             "timestamp": dt,
-            "date": None,
+            "source": "  GIVE_FAME_BUTTON ",
+            "source_id": 444,
             "transaction_type": None,
         }
     )
     assert tx.server_id == "111"
-    assert tx.date == "2026-11-08"
     assert tx.transaction_type == "standard"
+    assert tx.source == FameSource.GIVE_FAME_BUTTON
+    assert tx.source_id == "444"
+
+    with pytest.raises(ValidationError, match="Field required"):
+        FameTransaction(
+            server_id="111",
+            giver_id="222",
+            receiver_id="333",
+            amount=1,
+        )  # type: ignore[call-arg]
+
+    with pytest.raises(ValidationError, match="source"):
+        FameTransaction(
+            server_id="111",
+            giver_id="222",
+            receiver_id="333",
+            amount=1,
+            source=None,  # type: ignore[arg-type]
+        )
+
+    with pytest.raises(ValidationError, match="Unsupported fame source"):
+        FameTransaction(
+            server_id="111",
+            giver_id="222",
+            receiver_id="333",
+            amount=1,
+            source="unknown_source",  # type: ignore[arg-type]
+        )
+
+    for bad_source_id in ("", "   ", True):
+        with pytest.raises(ValidationError, match="source_id"):
+            FameTransaction(
+                server_id="111",
+                giver_id="222",
+                receiver_id="333",
+                amount=1,
+                source=FameSource.FAME_RAISE_COMMAND,
+                source_id=bad_source_id,  # type: ignore[arg-type]
+            )
 
     with pytest.raises(ValidationError, match="frozen"):
         tx.amount = 2  # type: ignore[misc]
@@ -436,7 +499,7 @@ async def test_init_db_initializes_all_collections_including_server_configs():
     collections = {}
     for name, idx_name in [
         (COLLECTION_USER_FAME_TOTALS, "uniq_server_user"),
-        (COLLECTION_FAME_TRANSACTIONS, "uniq_server_giver_receiver_date_standard"),
+        (COLLECTION_FAME_TRANSACTIONS, "uniq_server_source_source_id_giver"),
         (COLLECTION_SERVER_CONFIGS, "uniq_server_id"),
     ]:
         col = MagicMock()
