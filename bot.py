@@ -1,12 +1,14 @@
 import logging
 import os
 import sys
+from datetime import UTC, datetime, timedelta
 
 import discord
 from discord.ext import commands
 from dotenv import load_dotenv
 
 from db import close_mongo_client, get_database, init_db, ping_database
+from utils.text import escape_discord_text
 
 # Load environment variables from .env file
 load_dotenv()
@@ -20,6 +22,10 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("grouchibot")
+
+
+MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH = 64
+COMMAND_EDIT_MAX_AGE = timedelta(minutes=15)
 
 
 class GrouchiBot(commands.Bot):
@@ -71,9 +77,46 @@ class GrouchiBot(commands.Bot):
             await close_mongo_client()
         await super().close()
 
+    async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
+        """Re-processes commands when a user edits a recent message's content or attachments."""
+        if after.author.bot:
+            return
+
+        before_attachment_ids = [attachment.id for attachment in before.attachments]
+        after_attachment_ids = [attachment.id for attachment in after.attachments]
+        if before.content == after.content and before_attachment_ids == after_attachment_ids:
+            return
+
+        created_at = after.created_at if after.created_at.tzinfo is not None else after.created_at.replace(tzinfo=UTC)
+        if datetime.now(UTC) - created_at > COMMAND_EDIT_MAX_AGE:
+            return
+
+        await self.process_commands(after)
+
     async def on_command_error(self, context: commands.Context, exception: commands.CommandError, /) -> None:
-        # Ignore CommandNotFound so casual @bot mentions in chat do not log error tracebacks.
+        # Reply cleanly on unknown @bot commands instead of silently ignoring or logging CommandNotFound tracebacks.
         if isinstance(exception, commands.CommandNotFound):
+            raw_command = context.invoked_with.strip() if isinstance(context.invoked_with, str) else ""
+            if not raw_command:
+                return
+            truncated_command = (
+                f"{raw_command[:MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH]}..."
+                if len(raw_command) > MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH
+                else raw_command
+            )
+            safe_command = escape_discord_text(text=truncated_command)
+            try:
+                await context.reply(
+                    f'No command called "{safe_command}" found.',
+                    mention_author=False,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except discord.HTTPException:
+                logger.warning(
+                    "Failed to send CommandNotFound reply in channel %s",
+                    getattr(context.channel, "id", None),
+                    exc_info=True,
+                )
             return
         await super().on_command_error(context, exception)
 

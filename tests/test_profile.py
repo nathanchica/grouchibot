@@ -1,10 +1,11 @@
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
 from discord.ext import commands
 
-from bot import GrouchiBot
+from bot import COMMAND_EDIT_MAX_AGE, GrouchiBot
 from cogs.profile import (
     MAX_BIO_LENGTH,
     MAX_IMAGE_BYTES,
@@ -17,6 +18,7 @@ from cogs.profile import (
     _ProfileInputError,
     setup,
 )
+from db.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from db.models import ServerConfig
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
@@ -76,7 +78,11 @@ def _make_context(
         if bot_member_profile is None:
             context.guild.me = None
         else:
-            context.guild.me = MagicMock() if bot_member_profile is _DEFAULT else bot_member_profile
+            if bot_member_profile is _DEFAULT:
+                context.guild.me = MagicMock()
+                context.guild.me.display_name = "grouchibot"
+            else:
+                context.guild.me = bot_member_profile
             context.guild.me.edit = AsyncMock()
 
     return context
@@ -86,6 +92,7 @@ def _make_context(
 def profile_cog() -> ProfileCog:
     bot = MagicMock(spec=commands.Bot)
     bot.db = MagicMock()
+    bot.user = MagicMock(display_name="grouchibot")
     return ProfileCog(bot)
 
 
@@ -102,6 +109,28 @@ def _assert_safe_reply(context: MagicMock, expected_substring: str | None = None
     if expected_substring is not None:
         assert expected_substring in reply_text
     return reply_text
+
+
+def _assert_safe_embed_reply(
+    context: MagicMock,
+    *,
+    expected_title: str,
+    expected_color: int,
+) -> discord.Embed:
+    context.reply.assert_awaited_once()
+    args, kwargs = context.reply.await_args
+    assert args == ()
+    assert kwargs["mention_author"] is False
+    allowed = kwargs["allowed_mentions"]
+    assert isinstance(allowed, discord.AllowedMentions)
+    assert not allowed.everyone
+    assert not allowed.users
+    assert not allowed.roles
+    embed = kwargs["embed"]
+    assert isinstance(embed, discord.Embed)
+    assert embed.title == expected_title
+    assert embed.color is not None and embed.color.value == expected_color
+    return embed
 
 
 @pytest.mark.parametrize(
@@ -623,14 +652,16 @@ async def test_set_avatar_handles_http_errors(
     _assert_safe_reply(context, expected_fragment)
 
 
-async def test_profile_set_and_reset_groups_show_usage_to_admin_and_reject_non_admin(profile_cog: ProfileCog):
-    admin_profile_context = _make_context(roles=[999], bot_member_profile=None)
+async def test_profile_set_and_reset_groups_show_usage_embed_to_admin_and_reject_non_admin(profile_cog: ProfileCog):
+    custom_member = MagicMock()
+    custom_member.display_name = "CustomBot"
+    admin_profile_context = _make_context(roles=[999], bot_member_profile=custom_member)
     admin_set_context = _make_context(roles=[999], bot_member_profile=None)
     admin_reset_context = _make_context(roles=[999], bot_member_profile=None)
     user_profile_context = _make_context(roles=[123])
     user_set_context = _make_context(roles=[123])
     user_reset_context = _make_context(roles=[123])
-    config = ServerConfig(server_id="111", admin_role_ids=["999"])
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD, admin_role_ids=["999"])
 
     with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.profile_group.callback(profile_cog, admin_profile_context)
@@ -640,23 +671,86 @@ async def test_profile_set_and_reset_groups_show_usage_to_admin_and_reject_non_a
         await profile_cog.set_group.callback(profile_cog, user_set_context)
         await profile_cog.reset_group.callback(profile_cog, user_reset_context)
 
-    profile_reply = _assert_safe_reply(admin_profile_context, "profile set")
-    assert "profile reset" in profile_reply
+    profile_embed = _assert_safe_embed_reply(
+        admin_profile_context,
+        expected_title="profile",
+        expected_color=EmbedColor.GOLD.hex_value,
+    )
+    assert profile_embed.footer.text is None
+    assert all(not field.inline for field in profile_embed.fields)
+    assert [field.name for field in profile_embed.fields] == [
+        "@CustomBot profile",
+        "@CustomBot profile set <subcommand>",
+        "@CustomBot profile reset <subcommand>",
+    ]
+    assert profile_embed.fields[0].value == (
+        "```\n"
+        "profile\n"
+        "├─ set\n"
+        "│  ├─ avatar\n"
+        "│  ├─ banner\n"
+        "│  ├─ nick\n"
+        "│  └─ bio\n"
+        "└─ reset\n"
+        "   ├─ avatar\n"
+        "   ├─ banner\n"
+        "   ├─ nick\n"
+        "   ├─ bio\n"
+        "   └─ all\n"
+        "```"
+    )
 
-    set_reply = _assert_safe_reply(admin_set_context, "profile set avatar")
-    assert "profile set banner" in set_reply
-    assert "profile set nick" in set_reply
-    assert "profile set bio" in set_reply
+    set_embed = _assert_safe_embed_reply(
+        admin_set_context,
+        expected_title="profile set",
+        expected_color=EmbedColor.GOLD.hex_value,
+    )
+    assert set_embed.footer.text is None
+    assert [field.name for field in set_embed.fields] == [
+        "@grouchibot profile set",
+        "@grouchibot profile set avatar <attachment>",
+        "@grouchibot profile set banner <attachment>",
+        "@grouchibot profile set nick <nickname>",
+        "@grouchibot profile set bio [description] <text>",
+    ]
+    assert set_embed.fields[0].value == "```\nprofile set\n├─ avatar\n├─ banner\n├─ nick\n└─ bio\n```"
 
-    reset_reply = _assert_safe_reply(admin_reset_context, "profile reset avatar")
-    assert "profile reset banner" in reset_reply
-    assert "profile reset nick" in reset_reply
-    assert "profile reset bio" in reset_reply
-    assert "profile reset all" in reset_reply
+    reset_embed = _assert_safe_embed_reply(
+        admin_reset_context,
+        expected_title="profile reset",
+        expected_color=EmbedColor.GOLD.hex_value,
+    )
+    assert reset_embed.footer.text is None
+    assert [field.name for field in reset_embed.fields] == [
+        "@grouchibot profile reset",
+        "@grouchibot profile reset avatar",
+        "@grouchibot profile reset banner",
+        "@grouchibot profile reset nick",
+        "@grouchibot profile reset bio [description]",
+        "@grouchibot profile reset all",
+    ]
+    assert reset_embed.fields[0].value == "```\nprofile reset\n├─ avatar\n├─ banner\n├─ nick\n├─ bio\n└─ all\n```"
 
     _assert_safe_reply(user_profile_context, ADMIN_PERMISSION_ERROR)
     _assert_safe_reply(user_set_context, ADMIN_PERMISSION_ERROR)
     _assert_safe_reply(user_reset_context, ADMIN_PERMISSION_ERROR)
+
+
+async def test_profile_group_usage_falls_back_to_default_embed_color_on_error(profile_cog: ProfileCog):
+    admin_context = _make_context(roles=[999])
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD, admin_role_ids=["999"])
+
+    with patch(
+        "cogs.profile.get_server_config",
+        new=AsyncMock(side_effect=[config, RuntimeError("cache error")]),
+    ):
+        await profile_cog.set_group.callback(profile_cog, admin_context)
+
+    _assert_safe_embed_reply(
+        admin_context,
+        expected_title="profile set",
+        expected_color=DEFAULT_EMBED_COLOR.hex_value,
+    )
 
 
 async def test_grouchibot_mention_dispatch_for_profile_commands_and_command_not_found():
@@ -676,11 +770,16 @@ async def test_grouchibot_mention_dispatch_for_profile_commands_and_command_not_
 
     author = MagicMock(spec=discord.Member)
     author.id = 222
+    author.bot = False
     author.__str__ = lambda self: "admin#0001"
     author.roles = [MagicMock(id=999)]
     author.guild_permissions = discord.Permissions.none()
 
-    def make_msg(content: str, attachments: list[MagicMock] | None = None) -> MagicMock:
+    def make_msg(
+        content: str,
+        attachments: list[MagicMock] | None = None,
+        created_at: datetime | None = None,
+    ) -> MagicMock:
         msg = MagicMock(spec=discord.Message)
         msg.content = content
         msg.author = author
@@ -688,6 +787,7 @@ async def test_grouchibot_mention_dispatch_for_profile_commands_and_command_not_
         msg.channel = MagicMock(spec=discord.TextChannel)
         msg.reply = AsyncMock()
         msg.attachments = attachments or []
+        msg.created_at = created_at or datetime.now(UTC)
         msg._state = bot._connection
         return msg
 
@@ -773,12 +873,130 @@ async def test_grouchibot_mention_dispatch_for_profile_commands_and_command_not_
         )
         assert "Reset my profile" in mock_reply.await_args.args[0]
 
-    # Casual @bot mention should be silently ignored in on_command_error
+    # Test unknown top-level commands end-to-end through get_context + on_command_error
+    for raw_text, expected_command in (
+        (f"<@{fake_bot_user.id}> profie set nick test", "profie"),
+        (f"<@{fake_bot_user.id}> test", "test"),
+        (f"<@{fake_bot_user.id}> @everyone", "@\u200beveryone"),
+        (f"<@{fake_bot_user.id}> {'a' * 80}", f"{'a' * 64}..."),
+    ):
+        unknown_context = await bot.get_context(make_msg(raw_text))
+        assert not unknown_context.valid
+        with patch.object(commands.Context, "reply", new=AsyncMock()) as mock_unknown_reply:
+            await bot.on_command_error(unknown_context, commands.CommandNotFound(expected_command))
+        mock_unknown_reply.assert_awaited_once()
+        args, kwargs = mock_unknown_reply.await_args
+        assert args == (f'No command called "{expected_command}" found.',)
+        assert kwargs["mention_author"] is False
+        allowed = kwargs["allowed_mentions"]
+        assert isinstance(allowed, discord.AllowedMentions)
+        assert not allowed.everyone
+        assert not allowed.users
+        assert not allowed.roles
+
+    # Empty mention with trailing whitespace should stay ignored
+    blank_context = await bot.get_context(make_msg(f"<@{fake_bot_user.id}>   "))
+    with patch.object(commands.Context, "reply", new=AsyncMock()) as mock_blank_reply:
+        await bot.on_command_error(blank_context, commands.CommandNotFound(""))
+    mock_blank_reply.assert_not_called()
+
+    # HTTPException during CommandNotFound reply should not propagate, and other errors delegate to super()
+    response = MagicMock(status=403, reason="Forbidden")
     dummy_context = MagicMock(spec=commands.Context)
+    dummy_context.invoked_with = "test"
+    dummy_context.channel = MagicMock(id=456)
+    dummy_context.reply = AsyncMock(side_effect=discord.HTTPException(response, "Missing Send Messages"))
     with patch("discord.ext.commands.Bot.on_command_error", new=AsyncMock()) as mock_super_error:
-        await bot.on_command_error(dummy_context, commands.CommandNotFound("hello"))
+        await bot.on_command_error(dummy_context, commands.CommandNotFound("test"))
         mock_super_error.assert_not_called()
 
         other_err = commands.CheckFailure("nope")
         await bot.on_command_error(dummy_context, other_err)
         mock_super_error.assert_awaited_once_with(dummy_context, other_err)
+
+
+async def test_grouchibot_on_message_edit_reprocesses_recent_command_edits():
+    bot = GrouchiBot(connect_db=False)
+    bot.db = MagicMock()
+    await bot.add_cog(ProfileCog(bot))
+
+    fake_bot_user = MagicMock(id=777777777777777777)
+    fake_bot_user.display_name = "grouchibot"
+    bot._connection.user = fake_bot_user
+
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 111
+    bot_member_profile = MagicMock(spec=discord.Member)
+    bot_member_profile.display_name = "grouchibot"
+    bot_member_profile.edit = AsyncMock()
+    guild.me = bot_member_profile
+
+    author = MagicMock(spec=discord.Member)
+    author.id = 222
+    author.bot = False
+    author.roles = [MagicMock(id=999)]
+    author.guild_permissions = discord.Permissions.none()
+
+    def make_msg(
+        content: str,
+        *,
+        attachment_ids: tuple[int, ...] = (),
+        created_at: datetime | None = None,
+        is_bot: bool = False,
+    ) -> MagicMock:
+        msg = MagicMock(spec=discord.Message)
+        msg.content = content
+        msg.author = MagicMock(spec=discord.Member) if is_bot else author
+        if is_bot:
+            msg.author.bot = True
+        msg.guild = guild
+        msg.channel = MagicMock(spec=discord.TextChannel)
+        msg.attachments = [MagicMock(id=att_id) for att_id in attachment_ids]
+        msg.created_at = created_at or datetime.now(UTC)
+        msg._state = bot._connection
+        return msg
+
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD, admin_role_ids=["999"])
+    with (
+        patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)),
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        initial_msg = make_msg(f"<@{fake_bot_user.id}> profile")
+        await bot.process_commands(initial_msg)
+
+        edited_msg = make_msg(f"<@{fake_bot_user.id}> profile set")
+        await bot.on_message_edit(initial_msg, edited_msg)
+
+        assert mock_reply.await_count == 2
+        assert mock_reply.await_args_list[0].kwargs["embed"].title == "profile"
+        assert mock_reply.await_args_list[1].kwargs["embed"].title == "profile set"
+
+        # Unchanged content and attachments (e.g., embed unfurl) should be ignored
+        mock_reply.reset_mock()
+        unfurl_before = make_msg(f"<@{fake_bot_user.id}> profile", attachment_ids=(10,))
+        unfurl_after = make_msg(f"<@{fake_bot_user.id}> profile", attachment_ids=(10,))
+        await bot.on_message_edit(unfurl_before, unfurl_after)
+        mock_reply.assert_not_called()
+
+        # Attachment removal/change should re-process the command
+        att_removed = make_msg(f"<@{fake_bot_user.id}> profile set avatar", attachment_ids=())
+        att_before = make_msg(f"<@{fake_bot_user.id}> profile set avatar", attachment_ids=(10,))
+        await bot.on_message_edit(att_before, att_removed)
+        mock_reply.assert_awaited_once()
+        assert "Please attach an image" in mock_reply.await_args.args[0]
+
+        # Old message edits (> COMMAND_EDIT_MAX_AGE) should be ignored
+        mock_reply.reset_mock()
+        stale_before = make_msg("hello")
+        stale_after = make_msg(
+            f"<@{fake_bot_user.id}> profile",
+            created_at=datetime.now(UTC) - COMMAND_EDIT_MAX_AGE - timedelta(seconds=1),
+        )
+        await bot.on_message_edit(stale_before, stale_after)
+        mock_reply.assert_not_called()
+
+        # Bot edits should be ignored
+        bot_before = make_msg("hello", is_bot=True)
+        bot_after = make_msg(f"<@{fake_bot_user.id}> profile", is_bot=True)
+        await bot.on_message_edit(bot_before, bot_after)
+        mock_reply.assert_not_called()
