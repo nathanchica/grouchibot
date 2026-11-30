@@ -5,16 +5,10 @@ from typing import Final, Literal
 import discord
 from discord.ext import commands
 
-from db import DEFAULT_EMBED_COLOR, get_server_config
-from utils.constants import (
-    ADMIN_PERMISSION_ERROR,
-    CONFIG_LOAD_ERROR,
-    DB_UNAVAILABLE_ERROR,
-    GUILD_ONLY_ERROR,
-    RATE_LIMITED_ERROR,
-)
-from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
-from utils.perms import is_server_admin
+from cogs._admin import AdminMentionCog
+from db import ServerConfig, get_server_config
+from utils.constants import RATE_LIMITED_ERROR
+from utils.documentation import CommandDoc
 from utils.text import escape_discord_text, normalize_multiline, normalize_single_line
 
 logger = logging.getLogger(__name__)
@@ -109,54 +103,11 @@ def _is_supported_image_bytes(*, data: bytes) -> bool:
     return data.startswith(b"RIFF") and data[8:12] == b"WEBP"
 
 
-class ProfileCog(commands.Cog):
+class ProfileCog(AdminMentionCog):
     """Mention commands for customizing or resetting the bot's per-server profile."""
 
-    def __init__(self, bot: commands.Bot):
-        self.bot = bot
-
-    @staticmethod
-    async def _reply(
-        *,
-        context: commands.Context,
-        message: str | None = None,
-        embed: discord.Embed | None = None,
-    ) -> None:
-        """Replies safely without pinging the caller or expanding user-supplied mentions."""
-        kwargs: dict[str, object] = {
-            "mention_author": False,
-            "allowed_mentions": discord.AllowedMentions.none(),
-        }
-        if embed is not None:
-            kwargs["embed"] = embed
-        if message is not None:
-            await context.reply(message, **kwargs)
-            return
-        await context.reply(**kwargs)
-
-    async def _authorize_guild_admin(self, *, context: commands.Context) -> bool:
-        """Validates guild context, DB availability, and server admin authorization."""
-        if context.guild is None:
-            await self._reply(context=context, message=GUILD_ONLY_ERROR)
-            return False
-
-        if self.bot.db is None:
-            logger.error("Profile command rejected in server %s: bot.db is None", context.guild.id)
-            await self._reply(context=context, message=DB_UNAVAILABLE_ERROR)
-            return False
-
-        try:
-            config = await get_server_config(db=self.bot.db, server_id=str(context.guild.id))
-        except Exception:
-            logger.exception("Failed to load server config for server %s", context.guild.id)
-            await self._reply(context=context, message=CONFIG_LOAD_ERROR)
-            return False
-
-        if not is_server_admin(user=context.author, admin_role_ids=config.admin_role_ids):
-            await self._reply(context=context, message=ADMIN_PERMISSION_ERROR)
-            return False
-
-        return True
+    async def _fetch_server_config(self, *, server_id: str) -> ServerConfig:
+        return await get_server_config(db=self.bot.db, server_id=server_id)
 
     async def _get_bot_member_profile(self, *, context: commands.Context) -> discord.Member | None:
         """Returns the bot's cached Member for the guild, or None after sending an error reply."""
@@ -392,39 +343,6 @@ class ProfileCog(commands.Cog):
             forbidden_message=forbidden_message,
             **edit_kwargs,
         )
-
-    async def _get_embed_color(self, *, context: commands.Context) -> int:
-        """Returns the configured embed hex color for the context's server, or the default color."""
-        if context.guild is None or self.bot.db is None:
-            return DEFAULT_EMBED_COLOR.hex_value
-        try:
-            config = await get_server_config(db=self.bot.db, server_id=str(context.guild.id))
-            return config.embed_color.hex_value
-        except Exception:
-            logger.warning(
-                "Failed to load server config embed color for server %s; using default",
-                context.guild.id,
-                exc_info=True,
-            )
-            return DEFAULT_EMBED_COLOR.hex_value
-
-    async def _reply_group_usage(
-        self,
-        *,
-        context: commands.Context,
-        doc: CommandDoc,
-        command_path: str,
-    ) -> None:
-        """Authorizes admin access and replies with a tree-formatted command usage embed."""
-        if not await self._authorize_guild_admin(context=context):
-            return
-        embed = build_command_usage_embed(
-            doc=doc,
-            bot_label=get_bot_mention_label(bot=self.bot, guild=context.guild),
-            command_path=command_path,
-            color=await self._get_embed_color(context=context),
-        )
-        await self._reply(context=context, embed=embed)
 
     @commands.group(name="profile", invoke_without_command=True, case_insensitive=True)
     async def profile_group(self, context: commands.Context) -> None:
