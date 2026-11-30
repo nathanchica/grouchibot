@@ -1,6 +1,6 @@
 import logging
-from collections.abc import Sequence
-from typing import Final
+from collections.abc import Callable, Sequence
+from typing import Final, Literal
 
 import discord
 from discord.ext import commands
@@ -14,7 +14,7 @@ from utils.constants import (
     RATE_LIMITED_ERROR,
 )
 from utils.perms import is_server_admin
-from utils.text import escape_discord_text, normalize_single_line
+from utils.text import escape_discord_text, normalize_multiline, normalize_single_line
 
 logger = logging.getLogger(__name__)
 
@@ -22,10 +22,14 @@ MISSING_MEMBER_ERROR: Final[str] = "Could not find my member profile in this ser
 NICK_FORBIDDEN_ERROR: Final[str] = (
     "I don't have permission to change my nickname in this server (requires Change Nickname)."
 )
+RESET_ALL_FORBIDDEN_ERROR: Final[str] = (
+    "I don't have permission to reset my full server profile (changing nickname requires Change Nickname)."
+)
 
-MAX_AVATAR_BYTES: Final[int] = 10 * 1024 * 1024
+MAX_IMAGE_BYTES: Final[int] = 10 * 1024 * 1024
 MAX_NICKNAME_LENGTH: Final[int] = 32
-ALLOWED_AVATAR_CONTENT_TYPES: Final[frozenset[str]] = frozenset(
+MAX_BIO_LENGTH: Final[int] = 190
+ALLOWED_IMAGE_CONTENT_TYPES: Final[frozenset[str]] = frozenset(
     {
         "image/png",
         "image/jpeg",
@@ -52,7 +56,7 @@ def _is_supported_image_bytes(*, data: bytes) -> bool:
 
 
 class ProfileCog(commands.Cog):
-    """Mention commands for customizing the bot's per-server profile."""
+    """Mention commands for customizing or resetting the bot's per-server profile."""
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -100,78 +104,85 @@ class ProfileCog(commands.Cog):
         return bot_member_profile
 
     @staticmethod
-    async def _resolve_avatar_update(
+    async def _resolve_image_update(
         *,
         attachments: Sequence[discord.Attachment],
-        option: str | None,
+        extra: str | None,
         guild_id: int,
-    ) -> bytes | None:
-        """Validates and reads `set avatar` inputs, returning image bytes or None to reset.
+        field_name: Literal["avatar", "banner"],
+    ) -> bytes:
+        """Validates and reads an attached image for `profile set avatar` or `profile set banner`.
 
         Raises `_ProfileInputError` with a user-facing message on validation or download failure.
         """
-        normalized_option = option.strip() if option else ""
-
-        if normalized_option.lower() == "default":
-            if attachments:
-                raise _ProfileInputError("Do not attach an image when resetting my avatar to `default`.")
-            return None
-
-        if normalized_option:
+        normalized_extra = extra.strip() if extra else ""
+        if normalized_extra.lower() == "default":
             raise _ProfileInputError(
-                "Please attach a PNG, JPEG, GIF, or WEBP image (links are not supported), "
-                "or pass `default` to reset my avatar."
+                f"Use `profile reset {field_name}` to reset my {field_name} to the global default."
+            )
+
+        if normalized_extra:
+            raise _ProfileInputError(
+                "Please attach a PNG, JPEG, GIF, or WEBP image (links and extra text are not supported)."
             )
 
         if not attachments:
-            raise _ProfileInputError(
-                "Please attach an image (PNG, JPEG, GIF, or WEBP) or pass `default` to reset my avatar."
-            )
+            raise _ProfileInputError(f"Please attach an image (PNG, JPEG, GIF, or WEBP) for my {field_name}.")
 
         if len(attachments) > 1:
             raise _ProfileInputError("Please attach only one image.")
 
         attachment = attachments[0]
         content_type = (attachment.content_type or "").split(";", 1)[0].strip().lower()
-        if content_type and content_type not in ALLOWED_AVATAR_CONTENT_TYPES:
+        if content_type and content_type not in ALLOWED_IMAGE_CONTENT_TYPES:
             raise _ProfileInputError("Please attach a PNG, JPEG, GIF, or WEBP image.")
 
-        if attachment.size > MAX_AVATAR_BYTES:
+        if attachment.size > MAX_IMAGE_BYTES:
             raise _ProfileInputError("Image is too large (max 10 MB).")
 
         try:
-            avatar_bytes = await attachment.read()
+            image_bytes = await attachment.read()
         except discord.HTTPException as err:
-            logger.warning("Failed to download avatar attachment in server %s", guild_id, exc_info=True)
+            logger.warning("Failed to download %s attachment in server %s", field_name, guild_id, exc_info=True)
             raise _ProfileInputError("Failed to download the attached image. Please try again.") from err
 
-        if len(avatar_bytes) > MAX_AVATAR_BYTES:
+        if len(image_bytes) > MAX_IMAGE_BYTES:
             raise _ProfileInputError("Image is too large (max 10 MB).")
 
-        if not _is_supported_image_bytes(data=avatar_bytes):
+        if not _is_supported_image_bytes(data=image_bytes):
             raise _ProfileInputError("Please attach a valid PNG, JPEG, GIF, or WEBP image.")
 
-        return avatar_bytes
+        return image_bytes
 
     @staticmethod
-    def _resolve_nickname_update(*, nickname: str | None) -> str | None:
-        """Validates and normalizes `set nick` input, returning a nickname or None to reset.
+    def _resolve_nickname_update(*, nickname: str | None) -> str:
+        """Validates and normalizes `profile set nick` input.
 
         Raises `_ProfileInputError` with a user-facing message on invalid input.
         """
         normalized_nick = normalize_single_line(text=nickname) if nickname is not None else None
         if normalized_nick is None:
-            raise _ProfileInputError(
-                f"Please provide a valid nickname (max {MAX_NICKNAME_LENGTH} characters) or pass `default` to reset it."
-            )
-
-        if normalized_nick.lower() == "default":
-            return None
+            raise _ProfileInputError(f"Please provide a valid nickname (max {MAX_NICKNAME_LENGTH} characters).")
 
         if len(normalized_nick) > MAX_NICKNAME_LENGTH:
             raise _ProfileInputError(f"Nickname must be {MAX_NICKNAME_LENGTH} characters or fewer.")
 
         return normalized_nick
+
+    @staticmethod
+    def _resolve_bio_update(*, bio: str | None) -> str:
+        """Validates and normalizes `profile set bio` input.
+
+        Raises `_ProfileInputError` with a user-facing message on invalid input.
+        """
+        normalized_bio = normalize_multiline(text=bio) if bio is not None else None
+        if normalized_bio is None:
+            raise _ProfileInputError(f"Please provide a valid bio (max {MAX_BIO_LENGTH} characters).")
+
+        if len(normalized_bio) > MAX_BIO_LENGTH:
+            raise _ProfileInputError(f"Bio must be {MAX_BIO_LENGTH} characters or fewer.")
+
+        return normalized_bio
 
     async def _apply_member_edit(
         self,
@@ -183,10 +194,17 @@ class ProfileCog(commands.Cog):
         forbidden_message: str,
         nick: str | None = discord.utils.MISSING,
         avatar: bytes | None = discord.utils.MISSING,
+        banner: bytes | None = discord.utils.MISSING,
+        bio: str | None = discord.utils.MISSING,
     ) -> None:
         """Applies a per-server profile edit and sends user-friendly success or error feedback."""
+        edit_fields = {
+            key: value
+            for key, value in (("nick", nick), ("avatar", avatar), ("banner", banner), ("bio", bio))
+            if value is not discord.utils.MISSING
+        }
         try:
-            await bot_member_profile.edit(nick=nick, avatar=avatar, reason=reason)
+            await bot_member_profile.edit(**edit_fields, reason=reason)
         except discord.Forbidden:
             await self._reply(context=context, message=forbidden_message)
             return
@@ -204,86 +222,212 @@ class ProfileCog(commands.Cog):
 
         await self._reply(context=context, message=success_message)
 
-    @commands.group(name="set", invoke_without_command=True, case_insensitive=True)
-    async def set_group(self, context: commands.Context) -> None:
-        """Displays available per-server profile customization subcommands."""
+    async def _set_image_field(
+        self,
+        *,
+        context: commands.Context,
+        field_name: Literal["avatar", "banner"],
+        extra: str | None,
+    ) -> None:
+        """Shared handler for `profile set avatar` and `profile set banner` commands."""
         if not await self._authorize_guild_admin(context=context):
             return
-        await self._reply(
+
+        bot_member_profile = await self._get_bot_member_profile(context=context)
+        if bot_member_profile is None:
+            return
+
+        try:
+            image_bytes = await self._resolve_image_update(
+                attachments=context.message.attachments,
+                extra=extra,
+                guild_id=context.guild.id,
+                field_name=field_name,
+            )
+        except _ProfileInputError as err:
+            await self._reply(context=context, message=str(err))
+            return
+
+        edit_kwargs: dict[str, bytes] = {field_name: image_bytes}
+        await self._apply_member_edit(
             context=context,
-            message="Available subcommands: `set avatar <attachment | default>` and `set nick <nickname | default>`.",
+            bot_member_profile=bot_member_profile,
+            reason=f"Updated server {field_name} by {context.author} ({context.author.id})",
+            success_message=f"Updated my {field_name} for this server.",
+            forbidden_message=f"I don't have permission to update my {field_name} in this server.",
+            **edit_kwargs,
+        )
+
+    async def _set_text_field(
+        self,
+        *,
+        context: commands.Context,
+        field_name: Literal["nick", "bio"],
+        label: str,
+        resolved_fn: Callable[[], str],
+        forbidden_message: str,
+        include_value_in_reply: bool = False,
+    ) -> None:
+        """Shared handler for `profile set nick` and `profile set bio` commands."""
+        if not await self._authorize_guild_admin(context=context):
+            return
+
+        bot_member_profile = await self._get_bot_member_profile(context=context)
+        if bot_member_profile is None:
+            return
+
+        try:
+            resolved_value = resolved_fn()
+        except _ProfileInputError as err:
+            await self._reply(context=context, message=str(err))
+            return
+
+        success_message = (
+            f"Updated my {label} for this server to **{escape_discord_text(text=resolved_value)}**."
+            if include_value_in_reply
+            else f"Updated my {label} for this server."
+        )
+        edit_kwargs: dict[str, str] = {field_name: resolved_value}
+        await self._apply_member_edit(
+            context=context,
+            bot_member_profile=bot_member_profile,
+            reason=f"Updated server {label} by {context.author} ({context.author.id})",
+            success_message=success_message,
+            forbidden_message=forbidden_message,
+            **edit_kwargs,
+        )
+
+    async def _reset_profile_fields(
+        self,
+        *,
+        context: commands.Context,
+        fields: tuple[Literal["nick", "avatar", "banner", "bio"], ...],
+        label: str,
+    ) -> None:
+        """Shared handler for `profile reset <field>` and `profile reset all` commands."""
+        if not await self._authorize_guild_admin(context=context):
+            return
+
+        bot_member_profile = await self._get_bot_member_profile(context=context)
+        if bot_member_profile is None:
+            return
+
+        if fields == ("nick",):
+            forbidden_message = NICK_FORBIDDEN_ERROR
+        elif len(fields) > 1:
+            forbidden_message = RESET_ALL_FORBIDDEN_ERROR
+        else:
+            forbidden_message = f"I don't have permission to reset my {label} in this server."
+
+        edit_kwargs: dict[str, None] = dict.fromkeys(fields, None)
+        await self._apply_member_edit(
+            context=context,
+            bot_member_profile=bot_member_profile,
+            reason=f"Reset server {label} by {context.author} ({context.author.id})",
+            success_message=f"Reset my {label} to the global default for this server.",
+            forbidden_message=forbidden_message,
+            **edit_kwargs,
+        )
+
+    async def _reply_group_usage(self, *, context: commands.Context, message: str) -> None:
+        """Authorizes admin access and replies with usage instructions for a profile command group."""
+        if not await self._authorize_guild_admin(context=context):
+            return
+        await self._reply(context=context, message=message)
+
+    @commands.group(name="profile", invoke_without_command=True, case_insensitive=True)
+    async def profile_group(self, context: commands.Context) -> None:
+        """Displays available per-server bot profile subcommands."""
+        await self._reply_group_usage(
+            context=context,
+            message=(
+                "Available subcommands: `profile set <avatar | banner | nick | bio>` "
+                "and `profile reset <avatar | banner | nick | bio | all>`."
+            ),
+        )
+
+    @profile_group.group(name="set", invoke_without_command=True, case_insensitive=True)
+    async def set_group(self, context: commands.Context) -> None:
+        """Displays available `profile set` subcommands."""
+        await self._reply_group_usage(
+            context=context,
+            message=(
+                "Available subcommands: `profile set avatar <attachment>`, `profile set banner <attachment>`, "
+                "`profile set nick <nickname>`, and `profile set bio <text>`."
+            ),
         )
 
     @set_group.command(name="avatar")
-    async def set_avatar(self, context: commands.Context, *, option: str | None = None) -> None:
-        """Sets or resets the bot's per-server avatar from an attached image."""
-        if not await self._authorize_guild_admin(context=context):
-            return
+    async def set_avatar(self, context: commands.Context, *, extra: str | None = None) -> None:
+        """Sets the bot's per-server avatar from an attached image."""
+        await self._set_image_field(context=context, field_name="avatar", extra=extra)
 
-        bot_member_profile = await self._get_bot_member_profile(context=context)
-        if bot_member_profile is None:
-            return
-
-        try:
-            avatar_bytes = await self._resolve_avatar_update(
-                attachments=context.message.attachments,
-                option=option,
-                guild_id=context.guild.id,
-            )
-        except _ProfileInputError as err:
-            await self._reply(context=context, message=str(err))
-            return
-
-        action = "Reset" if avatar_bytes is None else "Updated"
-        success_message = (
-            "Reset my avatar to the global default for this server."
-            if avatar_bytes is None
-            else "Updated my avatar for this server."
-        )
-        await self._apply_member_edit(
-            context=context,
-            bot_member_profile=bot_member_profile,
-            avatar=avatar_bytes,
-            reason=f"{action} server avatar by {context.author} ({context.author.id})",
-            success_message=success_message,
-            forbidden_message="I don't have permission to update my avatar in this server.",
-        )
+    @set_group.command(name="banner")
+    async def set_banner(self, context: commands.Context, *, extra: str | None = None) -> None:
+        """Sets the bot's per-server banner from an attached image."""
+        await self._set_image_field(context=context, field_name="banner", extra=extra)
 
     @set_group.command(name="nick")
     async def set_nick(self, context: commands.Context, *, nickname: str | None = None) -> None:
-        """Sets or resets the bot's per-server nickname."""
-        if not await self._authorize_guild_admin(context=context):
-            return
-
-        bot_member_profile = await self._get_bot_member_profile(context=context)
-        if bot_member_profile is None:
-            return
-
-        try:
-            resolved_nick = self._resolve_nickname_update(nickname=nickname)
-        except _ProfileInputError as err:
-            await self._reply(context=context, message=str(err))
-            return
-
-        if resolved_nick is None:
-            await self._apply_member_edit(
-                context=context,
-                bot_member_profile=bot_member_profile,
-                nick=None,
-                reason=f"Reset server nickname by {context.author} ({context.author.id})",
-                success_message="Reset my nickname to the global default for this server.",
-                forbidden_message=NICK_FORBIDDEN_ERROR,
-            )
-            return
-
-        safe_nick = escape_discord_text(text=resolved_nick)
-        await self._apply_member_edit(
+        """Sets the bot's per-server nickname."""
+        await self._set_text_field(
             context=context,
-            bot_member_profile=bot_member_profile,
-            nick=resolved_nick,
-            reason=f"Updated server nickname by {context.author} ({context.author.id})",
-            success_message=f"Updated my nickname for this server to **{safe_nick}**.",
+            field_name="nick",
+            label="nickname",
+            resolved_fn=lambda: self._resolve_nickname_update(nickname=nickname),
             forbidden_message=NICK_FORBIDDEN_ERROR,
+            include_value_in_reply=True,
+        )
+
+    @set_group.command(name="bio", aliases=["description"])
+    async def set_bio(self, context: commands.Context, *, bio: str | None = None) -> None:
+        """Sets the bot's per-server bio (About Me)."""
+        await self._set_text_field(
+            context=context,
+            field_name="bio",
+            label="bio",
+            resolved_fn=lambda: self._resolve_bio_update(bio=bio),
+            forbidden_message="I don't have permission to update my bio in this server.",
+        )
+
+    @profile_group.group(name="reset", invoke_without_command=True, case_insensitive=True)
+    async def reset_group(self, context: commands.Context) -> None:
+        """Displays available `profile reset` subcommands."""
+        await self._reply_group_usage(
+            context=context,
+            message=(
+                "Available subcommands: `profile reset avatar`, `profile reset banner`, "
+                "`profile reset nick`, `profile reset bio`, and `profile reset all`."
+            ),
+        )
+
+    @reset_group.command(name="avatar")
+    async def reset_avatar(self, context: commands.Context) -> None:
+        """Resets the bot's per-server avatar to its global default."""
+        await self._reset_profile_fields(context=context, fields=("avatar",), label="avatar")
+
+    @reset_group.command(name="banner")
+    async def reset_banner(self, context: commands.Context) -> None:
+        """Resets the bot's per-server banner to its global default."""
+        await self._reset_profile_fields(context=context, fields=("banner",), label="banner")
+
+    @reset_group.command(name="nick")
+    async def reset_nick(self, context: commands.Context) -> None:
+        """Resets the bot's per-server nickname to its global default."""
+        await self._reset_profile_fields(context=context, fields=("nick",), label="nickname")
+
+    @reset_group.command(name="bio", aliases=["description"])
+    async def reset_bio(self, context: commands.Context) -> None:
+        """Resets the bot's per-server bio to its global default."""
+        await self._reset_profile_fields(context=context, fields=("bio",), label="bio")
+
+    @reset_group.command(name="all")
+    async def reset_all(self, context: commands.Context) -> None:
+        """Resets all per-server bot profile fields to their global defaults."""
+        await self._reset_profile_fields(
+            context=context,
+            fields=("nick", "avatar", "banner", "bio"),
+            label="profile",
         )
 
 
