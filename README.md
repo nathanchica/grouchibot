@@ -12,7 +12,7 @@ A simple Python Discord bot with various features
   - `/fame set @user <value>`: Overwrites a user's fame level to a specified value.
   - `/fame check [@user]`: Checks a user's fame level (defaults to yourself).
 - **Mention Commands**:
-  - `@grouchibot config [show | edit | reset]` *(Admin only; alias: `settings`)*: View the current server configuration (`show` / `view`), open the interactive vertical editor (`edit` / `ui`), or reset all settings with confirmation (`reset`).
+  - `@grouchibot config [show | edit | reset]` *(Admin only; alias: `settings`)*: View the current server configuration (`show` / `view`), open the interactive vertical editor (`edit` / `ui`), or reset all settings with confirmation (`reset`). See the [Server Configuration Guide](docs/ServerConfig.md) for details.
   - `@grouchibot profile set avatar` *(Admin only; attach a PNG, JPEG, GIF, or WEBP image, up to 10 MB)*: Sets the bot's per-server profile picture.
   - `@grouchibot profile set banner` *(Admin only; attach a PNG, JPEG, GIF, or WEBP image, up to 10 MB)*: Sets the bot's per-server profile banner.
   - `@grouchibot profile set nick <nickname>` *(Admin only; requires `Change Nickname` permission)*: Sets the bot's per-server nickname (up to 32 characters).
