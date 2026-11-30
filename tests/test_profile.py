@@ -866,10 +866,41 @@ async def test_grouchibot_mention_dispatch_for_profile_commands_and_command_not_
         )
         assert "Reset my profile" in mock_reply.await_args.args[0]
 
-    # Casual @bot mention should be silently ignored in on_command_error
+    # Test unknown top-level commands end-to-end through get_context + on_command_error
+    for raw_text, expected_command in (
+        (f"<@{fake_bot_user.id}> profie set nick test", "profie"),
+        (f"<@{fake_bot_user.id}> test", "test"),
+        (f"<@{fake_bot_user.id}> @everyone", "@\u200beveryone"),
+        (f"<@{fake_bot_user.id}> {'a' * 80}", f"{'a' * 64}..."),
+    ):
+        unknown_context = await bot.get_context(make_msg(raw_text))
+        assert not unknown_context.valid
+        with patch.object(commands.Context, "reply", new=AsyncMock()) as mock_unknown_reply:
+            await bot.on_command_error(unknown_context, commands.CommandNotFound(expected_command))
+        mock_unknown_reply.assert_awaited_once()
+        args, kwargs = mock_unknown_reply.await_args
+        assert args == (f'No command called "{expected_command}" found.',)
+        assert kwargs["mention_author"] is False
+        allowed = kwargs["allowed_mentions"]
+        assert isinstance(allowed, discord.AllowedMentions)
+        assert not allowed.everyone
+        assert not allowed.users
+        assert not allowed.roles
+
+    # Empty mention with trailing whitespace should stay ignored
+    blank_context = await bot.get_context(make_msg(f"<@{fake_bot_user.id}>   "))
+    with patch.object(commands.Context, "reply", new=AsyncMock()) as mock_blank_reply:
+        await bot.on_command_error(blank_context, commands.CommandNotFound(""))
+    mock_blank_reply.assert_not_called()
+
+    # HTTPException during CommandNotFound reply should not propagate, and other errors delegate to super()
+    response = MagicMock(status=403, reason="Forbidden")
     dummy_context = MagicMock(spec=commands.Context)
+    dummy_context.invoked_with = "test"
+    dummy_context.channel = MagicMock(id=456)
+    dummy_context.reply = AsyncMock(side_effect=discord.HTTPException(response, "Missing Send Messages"))
     with patch("discord.ext.commands.Bot.on_command_error", new=AsyncMock()) as mock_super_error:
-        await bot.on_command_error(dummy_context, commands.CommandNotFound("hello"))
+        await bot.on_command_error(dummy_context, commands.CommandNotFound("test"))
         mock_super_error.assert_not_called()
 
         other_err = commands.CheckFailure("nope")
