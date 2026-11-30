@@ -13,11 +13,10 @@ A simple Python Discord bot with various features
   - `/fame check [@user]`: Checks a user's fame level (defaults to yourself).
 - **Mention Commands**:
   - `@grouchibot set avatar` *(Admin only; attach a PNG, JPEG, GIF, or WEBP image, up to 10 MB)*: Sets the bot's per-server profile picture.
-  - `@grouchibot set avatar default` *(Admin only)*: Resets the bot's per-server profile picture to its global default.
   - `@grouchibot set banner` *(Admin only; attach a PNG, JPEG, GIF, or WEBP image, up to 10 MB)*: Sets the bot's per-server profile banner.
-  - `@grouchibot set banner default` *(Admin only)*: Resets the bot's per-server profile banner to its global default.
-  - `@grouchibot set nick <nickname | default>` *(Admin only; requires `Change Nickname` permission)*: Sets the bot's per-server nickname (up to 32 characters) or resets it to its global default.
-  - `@grouchibot set bio <text | default>` *(Admin only; alias: `description`)*: Sets the bot's per-server bio (up to 190 characters) or resets it to its global default.
+  - `@grouchibot set nick <nickname>` *(Admin only; requires `Change Nickname` permission)*: Sets the bot's per-server nickname (up to 32 characters).
+  - `@grouchibot set bio <text>` *(Admin only; alias: `description`)*: Sets the bot's per-server bio (up to 190 characters).
+  - `@grouchibot reset <avatar | banner | nick | bio | profile>` *(Admin only; `description` alias supported for `bio`; `nick` / `profile` require `Change Nickname` permission)*: Resets the specified per-server profile field (or all profile fields) to its global default.
 - **Reaction-Based Fame**:
   - Reacting to a message sent within the last 24 hours using a server's configured fame or defame emoji (standard Unicode emoji like `⭐` or custom server emoji) silently raises (+1) or drops (-1) the author's fame once per user per message, ignoring self-reactions, bots, system accounts, and webhooks.
 
