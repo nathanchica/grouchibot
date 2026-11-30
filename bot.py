@@ -1,6 +1,7 @@
 import logging
 import os
 import sys
+from datetime import UTC, datetime, timedelta
 
 import discord
 from discord.ext import commands
@@ -24,6 +25,7 @@ logger = logging.getLogger("grouchibot")
 
 
 MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH = 64
+COMMAND_EDIT_MAX_AGE = timedelta(minutes=15)
 
 
 class GrouchiBot(commands.Bot):
@@ -74,6 +76,22 @@ class GrouchiBot(commands.Bot):
         if self.connect_db:
             await close_mongo_client()
         await super().close()
+
+    async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
+        """Re-processes commands when a user edits a recent message's content or attachments."""
+        if after.author.bot:
+            return
+
+        before_attachment_ids = [attachment.id for attachment in before.attachments]
+        after_attachment_ids = [attachment.id for attachment in after.attachments]
+        if before.content == after.content and before_attachment_ids == after_attachment_ids:
+            return
+
+        created_at = after.created_at if after.created_at.tzinfo is not None else after.created_at.replace(tzinfo=UTC)
+        if datetime.now(UTC) - created_at > COMMAND_EDIT_MAX_AGE:
+            return
+
+        await self.process_commands(after)
 
     async def on_command_error(self, context: commands.Context, exception: commands.CommandError, /) -> None:
         # Reply cleanly on unknown @bot commands instead of silently ignoring or logging CommandNotFound tracebacks.

@@ -1,10 +1,11 @@
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
 from discord.ext import commands
 
-from bot import GrouchiBot
+from bot import COMMAND_EDIT_MAX_AGE, GrouchiBot
 from cogs.profile import (
     MAX_BIO_LENGTH,
     MAX_IMAGE_BYTES,
@@ -769,11 +770,16 @@ async def test_grouchibot_mention_dispatch_for_profile_commands_and_command_not_
 
     author = MagicMock(spec=discord.Member)
     author.id = 222
+    author.bot = False
     author.__str__ = lambda self: "admin#0001"
     author.roles = [MagicMock(id=999)]
     author.guild_permissions = discord.Permissions.none()
 
-    def make_msg(content: str, attachments: list[MagicMock] | None = None) -> MagicMock:
+    def make_msg(
+        content: str,
+        attachments: list[MagicMock] | None = None,
+        created_at: datetime | None = None,
+    ) -> MagicMock:
         msg = MagicMock(spec=discord.Message)
         msg.content = content
         msg.author = author
@@ -781,6 +787,7 @@ async def test_grouchibot_mention_dispatch_for_profile_commands_and_command_not_
         msg.channel = MagicMock(spec=discord.TextChannel)
         msg.reply = AsyncMock()
         msg.attachments = attachments or []
+        msg.created_at = created_at or datetime.now(UTC)
         msg._state = bot._connection
         return msg
 
@@ -906,3 +913,90 @@ async def test_grouchibot_mention_dispatch_for_profile_commands_and_command_not_
         other_err = commands.CheckFailure("nope")
         await bot.on_command_error(dummy_context, other_err)
         mock_super_error.assert_awaited_once_with(dummy_context, other_err)
+
+
+async def test_grouchibot_on_message_edit_reprocesses_recent_command_edits():
+    bot = GrouchiBot(connect_db=False)
+    bot.db = MagicMock()
+    await bot.add_cog(ProfileCog(bot))
+
+    fake_bot_user = MagicMock(id=777777777777777777)
+    fake_bot_user.display_name = "grouchibot"
+    bot._connection.user = fake_bot_user
+
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 111
+    bot_member_profile = MagicMock(spec=discord.Member)
+    bot_member_profile.display_name = "grouchibot"
+    bot_member_profile.edit = AsyncMock()
+    guild.me = bot_member_profile
+
+    author = MagicMock(spec=discord.Member)
+    author.id = 222
+    author.bot = False
+    author.roles = [MagicMock(id=999)]
+    author.guild_permissions = discord.Permissions.none()
+
+    def make_msg(
+        content: str,
+        *,
+        attachment_ids: tuple[int, ...] = (),
+        created_at: datetime | None = None,
+        is_bot: bool = False,
+    ) -> MagicMock:
+        msg = MagicMock(spec=discord.Message)
+        msg.content = content
+        msg.author = MagicMock(spec=discord.Member) if is_bot else author
+        if is_bot:
+            msg.author.bot = True
+        msg.guild = guild
+        msg.channel = MagicMock(spec=discord.TextChannel)
+        msg.attachments = [MagicMock(id=att_id) for att_id in attachment_ids]
+        msg.created_at = created_at or datetime.now(UTC)
+        msg._state = bot._connection
+        return msg
+
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD, admin_role_ids=["999"])
+    with (
+        patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)),
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        initial_msg = make_msg(f"<@{fake_bot_user.id}> profile")
+        await bot.process_commands(initial_msg)
+
+        edited_msg = make_msg(f"<@{fake_bot_user.id}> profile set")
+        await bot.on_message_edit(initial_msg, edited_msg)
+
+        assert mock_reply.await_count == 2
+        assert mock_reply.await_args_list[0].kwargs["embed"].title == "profile"
+        assert mock_reply.await_args_list[1].kwargs["embed"].title == "profile set"
+
+        # Unchanged content and attachments (e.g., embed unfurl) should be ignored
+        mock_reply.reset_mock()
+        unfurl_before = make_msg(f"<@{fake_bot_user.id}> profile", attachment_ids=(10,))
+        unfurl_after = make_msg(f"<@{fake_bot_user.id}> profile", attachment_ids=(10,))
+        await bot.on_message_edit(unfurl_before, unfurl_after)
+        mock_reply.assert_not_called()
+
+        # Attachment removal/change should re-process the command
+        att_removed = make_msg(f"<@{fake_bot_user.id}> profile set avatar", attachment_ids=())
+        att_before = make_msg(f"<@{fake_bot_user.id}> profile set avatar", attachment_ids=(10,))
+        await bot.on_message_edit(att_before, att_removed)
+        mock_reply.assert_awaited_once()
+        assert "Please attach an image" in mock_reply.await_args.args[0]
+
+        # Old message edits (> COMMAND_EDIT_MAX_AGE) should be ignored
+        mock_reply.reset_mock()
+        stale_before = make_msg("hello")
+        stale_after = make_msg(
+            f"<@{fake_bot_user.id}> profile",
+            created_at=datetime.now(UTC) - COMMAND_EDIT_MAX_AGE - timedelta(seconds=1),
+        )
+        await bot.on_message_edit(stale_before, stale_after)
+        mock_reply.assert_not_called()
+
+        # Bot edits should be ignored
+        bot_before = make_msg("hello", is_bot=True)
+        bot_after = make_msg(f"<@{fake_bot_user.id}> profile", is_bot=True)
+        await bot.on_message_edit(bot_before, bot_after)
+        mock_reply.assert_not_called()
