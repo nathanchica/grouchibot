@@ -25,7 +25,13 @@ logger = logging.getLogger("grouchibot")
 class GrouchiBot(commands.Bot):
     def __init__(self, connect_db: bool = True):
         intents = discord.Intents.default()
-        super().__init__(command_prefix=commands.when_mentioned, help_command=None, intents=intents)
+        super().__init__(
+            command_prefix=commands.when_mentioned,
+            help_command=None,
+            intents=intents,
+            strip_after_prefix=True,
+            case_insensitive=True,
+        )
         self.db = None
         self.connect_db = connect_db
 
@@ -64,6 +70,12 @@ class GrouchiBot(commands.Bot):
         if self.connect_db:
             await close_mongo_client()
         await super().close()
+
+    async def on_command_error(self, context: commands.Context, exception: commands.CommandError, /) -> None:
+        # Ignore CommandNotFound so casual @bot mentions in chat do not log error tracebacks.
+        if isinstance(exception, commands.CommandNotFound):
+            return
+        await super().on_command_error(context, exception)
 
     async def on_ready(self):
         logger.info("Logged in as %s (ID: %s)", self.user, self.user.id)

@@ -11,12 +11,16 @@ A simple Python Discord bot with various features
   - `/fame drop @user [message]`: Decrements target user's fame level by 1 with an optional message (up to 140 characters).
   - `/fame set @user <value>`: Overwrites a user's fame level to a specified value.
   - `/fame check [@user]`: Checks a user's fame level (defaults to yourself).
+- **Mention Commands**:
+  - `@grouchibot set avatar` *(Admin only; attach a PNG, JPEG, GIF, or WEBP image, up to 10 MB)*: Sets the bot's per-server profile picture.
+  - `@grouchibot set avatar default` *(Admin only)*: Resets the bot's per-server profile picture to its global default.
+  - `@grouchibot set nick <nickname | default>` *(Admin only; requires `Change Nickname` permission)*: Sets the bot's per-server nickname (up to 32 characters) or resets it to its global default.
 - **Reaction-Based Fame**:
   - Reacting to a message sent within the last 24 hours using a server's configured fame or defame emoji (standard Unicode emoji like `⭐` or custom server emoji) silently raises (+1) or drops (-1) the author's fame once per user per message, ignoring self-reactions, bots, system accounts, and webhooks.
 
 ### Technical Features
 
-- **Modular Cog & View Architecture**: Slash commands are organized in `cogs/`, persistent Discord Components V2 (`LayoutView` + `DynamicItem`) cards in `views/`, and database persistence in `db/`.
+- **Modular Cog & View Architecture**: Slash and mention commands are organized in `cogs/`, persistent Discord Components V2 (`LayoutView` + `DynamicItem`) cards in `views/`, and database persistence in `db/`.
 - **Atomic MongoDB Persistence & Pydantic Models**: Uses Motor async multi-document transactions, frozen Pydantic v2 models (`db/models.py`), JSON Schema validation, and partial unique indexing on `(server_id, source, source_id, giver_id)` in `db/` to prevent duplicate button/reaction actions per message while keeping full transaction history.
 - **In-Memory Caching**: Uses `async-lru` TTL caching in `db/` for server configurations (minimizing MongoDB reads) and in `utils/` for Discord user/webhook bot checks (alongside `bot.cached_messages` lookups to minimize REST calls).
 - **On-Demand Slash Command Sync**: Fast bot startup with rate-limit protection using `sync.py`.
