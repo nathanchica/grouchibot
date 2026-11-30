@@ -107,12 +107,14 @@ def _assert_safe_reply(context: MagicMock, expected_substring: str | None = None
     [
         (VALID_PNG, True),
         (VALID_JPEG, True),
-        (b"\x00\x00\x00\x00\x00\x00JFIF", True),
+        (b"\xff\xd8\xff\xe0\x00\x10JFIF", True),
         (b"GIF87a123", True),
         (VALID_GIF, True),
         (VALID_WEBP, True),
         (b"", False),
         (b"not an image", False),
+        (b"\x00\x00\x00\x00\x00\x00JFIF", False),
+        (b"\x00\x00\x00\x00\x00\x00Exif", False),
         (b"RIFF1234WAVE", False),
     ],
 )

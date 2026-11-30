@@ -44,7 +44,7 @@ def _is_supported_image_bytes(*, data: bytes) -> bool:
     """Returns True if data starts with PNG, JPEG, GIF, or WEBP magic bytes."""
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return True
-    if data.startswith(b"\xff\xd8\xff") or data[6:10] in (b"JFIF", b"Exif"):
+    if data.startswith(b"\xff\xd8\xff"):
         return True
     if data.startswith((b"GIF87a", b"GIF89a")):
         return True
