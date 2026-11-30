@@ -137,6 +137,9 @@ def _make_interaction(
     interaction.response.send_message = AsyncMock()
     interaction.response.edit_message = AsyncMock()
     interaction.response.send_modal = AsyncMock()
+    original_msg = MagicMock(spec=discord.InteractionMessage)
+    original_msg.edit = AsyncMock()
+    interaction.original_response = AsyncMock(return_value=original_msg)
     return interaction
 
 
@@ -557,13 +560,31 @@ async def test_config_edit_view_interactions_clear_reset_and_done(config_cog: Co
     assert "embed" not in clear_emoji_interaction.response.edit_message.await_args.kwargs
     clear_emoji_interaction.response.edit_message.assert_awaited_once_with(view=edit_view)
 
-    # Reset All button opens ephemeral confirmation that refreshes parent editor message when confirmed
+    # Reset All button opens ephemeral confirmation that captures original_response and refreshes parent on confirm
     reset_btn_interaction = _make_interaction(guild=ctx.guild, user=ctx.author)
     with patch("views.config.common.get_server_config", new=AsyncMock(return_value=emojis_updated)):
         await edit_view.reset_button.callback(reset_btn_interaction)
     ephemeral_confirm_view = reset_btn_interaction.response.send_message.await_args.kwargs["view"]
     assert reset_btn_interaction.response.send_message.await_args.kwargs["ephemeral"] is True
     assert isinstance(ephemeral_confirm_view, ConfigResetConfirmView)
+    reset_btn_interaction.original_response.assert_awaited_once()
+    assert ephemeral_confirm_view.message is reset_btn_interaction.original_response.return_value
+
+    # Verify ephemeral confirmation message timeout disables controls via captured original_response
+    await ephemeral_confirm_view.on_timeout()
+    assert ephemeral_confirm_view.confirm_button.disabled is True
+    assert ephemeral_confirm_view.cancel_button.disabled is True
+    reset_btn_interaction.original_response.return_value.edit.assert_awaited_once()
+
+    # Re-open Reset All with original_response failing transiently (should still open confirmation cleanly)
+    http_err_interaction = _make_interaction(guild=ctx.guild, user=ctx.author)
+    http_err_interaction.original_response = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=500, reason="Error"), "Transient error")
+    )
+    with patch("views.config.common.get_server_config", new=AsyncMock(return_value=emojis_updated)):
+        await edit_view.reset_button.callback(http_err_interaction)
+    ephemeral_confirm_view = http_err_interaction.response.send_message.await_args.kwargs["view"]
+    assert ephemeral_confirm_view.message is None
 
     default_config = ServerConfig(server_id="111")
     ephemeral_confirm_interaction = _make_interaction(guild=ctx.guild, user=ctx.author)

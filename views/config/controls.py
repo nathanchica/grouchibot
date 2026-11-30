@@ -280,6 +280,10 @@ class ResetAllButton(discord.ui.Button["ConfigEditView"]):
             view=confirm_view,
             ephemeral=True,
         )
+        try:
+            confirm_view.message = await interaction.original_response()
+        except (discord.NotFound, discord.HTTPException):
+            logger.debug("Could not fetch ephemeral reset confirmation response in server %s", interaction.guild.id)
 
 
 class DoneEditingButton(discord.ui.Button["ConfigEditView"]):
