@@ -6,15 +6,18 @@ import discord
 from discord.ext import commands
 
 from db import get_server_config
+from utils.constants import (
+    ADMIN_PERMISSION_ERROR,
+    CONFIG_LOAD_ERROR,
+    DB_UNAVAILABLE_ERROR,
+    GUILD_ONLY_ERROR,
+    RATE_LIMITED_ERROR,
+)
 from utils.perms import is_server_admin
 from utils.text import escape_discord_text, normalize_single_line
 
 logger = logging.getLogger(__name__)
 
-GUILD_ONLY_ERROR: Final[str] = "This command can only be used within a server."
-ADMIN_PERMISSION_ERROR: Final[str] = "You do not have permission to use this command."
-DB_UNAVAILABLE_ERROR: Final[str] = "Bot database is not configured. Cannot verify server admin permissions."
-CONFIG_LOAD_ERROR: Final[str] = "Failed to verify your server admin permissions. Please try again later."
 MISSING_MEMBER_ERROR: Final[str] = "Could not find my member profile in this server."
 NICK_FORBIDDEN_ERROR: Final[str] = (
     "I don't have permission to change my nickname in this server (requires Change Nickname)."
@@ -190,10 +193,7 @@ class ProfileCog(commands.Cog):
         except discord.HTTPException as err:
             if err.status == 429:
                 logger.warning("Rate-limited while updating bot profile in server %s", context.guild.id)
-                await self._reply(
-                    context=context,
-                    message="I'm being rate-limited by Discord right now. Please try again in a little while.",
-                )
+                await self._reply(context=context, message=RATE_LIMITED_ERROR)
                 return
             logger.exception("Discord HTTPException updating bot profile in server %s", context.guild.id)
             await self._reply(

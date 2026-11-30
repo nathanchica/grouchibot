@@ -1,3 +1,10 @@
+from utils.constants import (
+    ADMIN_PERMISSION_ERROR,
+    CONFIG_LOAD_ERROR,
+    DB_UNAVAILABLE_ERROR,
+    GUILD_ONLY_ERROR,
+    RATE_LIMITED_ERROR,
+)
 from utils.emoji import (
     emoji_comparison_key,
     extract_reaction_emoji,
@@ -23,6 +30,11 @@ from utils.user import (
 )
 
 __all__ = [
+    "ADMIN_PERMISSION_ERROR",
+    "CONFIG_LOAD_ERROR",
+    "DB_UNAVAILABLE_ERROR",
+    "GUILD_ONLY_ERROR",
+    "RATE_LIMITED_ERROR",
     "USER_BOT_CACHE_MAXSIZE",
     "USER_BOT_CACHE_TTL_SECONDS",
     "clear_user_bot_cache",

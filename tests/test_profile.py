@@ -6,10 +6,6 @@ from discord.ext import commands
 
 from bot import GrouchiBot
 from cogs.profile import (
-    ADMIN_PERMISSION_ERROR,
-    CONFIG_LOAD_ERROR,
-    DB_UNAVAILABLE_ERROR,
-    GUILD_ONLY_ERROR,
     MAX_AVATAR_BYTES,
     MAX_NICKNAME_LENGTH,
     MISSING_MEMBER_ERROR,
@@ -20,6 +16,12 @@ from cogs.profile import (
     setup,
 )
 from db.models import ServerConfig
+from utils.constants import (
+    ADMIN_PERMISSION_ERROR,
+    CONFIG_LOAD_ERROR,
+    DB_UNAVAILABLE_ERROR,
+    GUILD_ONLY_ERROR,
+)
 
 VALID_PNG = b"\x89PNG\r\n\x1a\n" + b"png-data"
 VALID_JPEG = b"\xff\xd8\xff\xe0" + b"jpeg-data"
