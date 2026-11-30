@@ -11,7 +11,7 @@ from cogs.profile import (
     MAX_NICKNAME_LENGTH,
     MISSING_MEMBER_ERROR,
     NICK_FORBIDDEN_ERROR,
-    RESET_PROFILE_FORBIDDEN_ERROR,
+    RESET_ALL_FORBIDDEN_ERROR,
     ProfileCog,
     _is_supported_image_bytes,
     _ProfileInputError,
@@ -239,7 +239,7 @@ async def test_set_avatar_rejects_links_and_extra_text(profile_cog: ProfileCog, 
 
 
 @pytest.mark.parametrize("default_arg", ["default", " DEFAULT "])
-async def test_set_image_default_directs_user_to_reset_command(profile_cog: ProfileCog, default_arg: str):
+async def test_set_image_default_directs_user_to_profile_reset_command(profile_cog: ProfileCog, default_arg: str):
     context = _make_context(attachments=[])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
@@ -247,7 +247,7 @@ async def test_set_image_default_directs_user_to_reset_command(profile_cog: Prof
         await profile_cog.set_avatar.callback(profile_cog, context, extra=default_arg)
 
     context.guild.me.edit.assert_not_called()
-    _assert_safe_reply(context, "reset avatar")
+    _assert_safe_reply(context, "profile reset avatar")
 
 
 async def test_set_avatar_rejects_multiple_attachments(profile_cog: ProfileCog):
@@ -316,7 +316,7 @@ async def test_resolve_image_update_returns_bytes_and_raises_on_invalid():
         == VALID_PNG
     )
 
-    with pytest.raises(_ProfileInputError, match="Use `reset banner`"):
+    with pytest.raises(_ProfileInputError, match="Use `profile reset banner`"):
         await ProfileCog._resolve_image_update(
             attachments=[],
             extra="default",
@@ -514,7 +514,7 @@ async def test_reset_commands_clear_individual_and_all_fields(profile_cog: Profi
     banner_context = _make_context()
     nick_context = _make_context()
     bio_context = _make_context()
-    profile_context = _make_context()
+    all_context = _make_context()
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
     with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
@@ -522,7 +522,7 @@ async def test_reset_commands_clear_individual_and_all_fields(profile_cog: Profi
         await profile_cog.reset_banner.callback(profile_cog, banner_context)
         await profile_cog.reset_nick.callback(profile_cog, nick_context)
         await profile_cog.reset_bio.callback(profile_cog, bio_context)
-        await profile_cog.reset_profile.callback(profile_cog, profile_context)
+        await profile_cog.reset_all.callback(profile_cog, all_context)
 
     avatar_context.guild.me.edit.assert_awaited_once_with(
         avatar=None,
@@ -548,14 +548,14 @@ async def test_reset_commands_clear_individual_and_all_fields(profile_cog: Profi
     )
     _assert_safe_reply(bio_context, "Reset my bio to the global default")
 
-    profile_context.guild.me.edit.assert_awaited_once_with(
+    all_context.guild.me.edit.assert_awaited_once_with(
         nick=None,
         avatar=None,
         banner=None,
         bio=None,
         reason="Reset server profile by admin#0001 (222)",
     )
-    _assert_safe_reply(profile_context, "Reset my profile to the global default")
+    _assert_safe_reply(all_context, "Reset my profile to the global default")
 
 
 async def test_reset_rejects_non_admin_and_outside_guild(profile_cog: ProfileCog):
@@ -564,7 +564,7 @@ async def test_reset_rejects_non_admin_and_outside_guild(profile_cog: ProfileCog
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
     with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
-        await profile_cog.reset_profile.callback(profile_cog, dm_context)
+        await profile_cog.reset_all.callback(profile_cog, dm_context)
         await profile_cog.reset_avatar.callback(profile_cog, user_context)
 
     _assert_safe_reply(dm_context, GUILD_ONLY_ERROR)
@@ -574,18 +574,18 @@ async def test_reset_rejects_non_admin_and_outside_guild(profile_cog: ProfileCog
 
 async def test_reset_handles_forbidden_errors(profile_cog: ProfileCog):
     nick_context = _make_context()
-    profile_context = _make_context()
+    all_context = _make_context()
     response = MagicMock(status=403, reason="Forbidden")
     nick_context.guild.me.edit = AsyncMock(side_effect=discord.Forbidden(response, "Missing Permissions"))
-    profile_context.guild.me.edit = AsyncMock(side_effect=discord.Forbidden(response, "Missing Permissions"))
+    all_context.guild.me.edit = AsyncMock(side_effect=discord.Forbidden(response, "Missing Permissions"))
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
     with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.reset_nick.callback(profile_cog, nick_context)
-        await profile_cog.reset_profile.callback(profile_cog, profile_context)
+        await profile_cog.reset_all.callback(profile_cog, all_context)
 
     _assert_safe_reply(nick_context, NICK_FORBIDDEN_ERROR)
-    _assert_safe_reply(profile_context, RESET_PROFILE_FORBIDDEN_ERROR)
+    _assert_safe_reply(all_context, RESET_ALL_FORBIDDEN_ERROR)
 
 
 async def test_set_nick_handles_forbidden_error(profile_cog: ProfileCog):
@@ -623,38 +623,47 @@ async def test_set_avatar_handles_http_errors(
     _assert_safe_reply(context, expected_fragment)
 
 
-async def test_set_and_reset_groups_show_usage_to_admin_and_reject_non_admin(profile_cog: ProfileCog):
+async def test_profile_set_and_reset_groups_show_usage_to_admin_and_reject_non_admin(profile_cog: ProfileCog):
+    admin_profile_context = _make_context(roles=[999], bot_member_profile=None)
     admin_set_context = _make_context(roles=[999], bot_member_profile=None)
     admin_reset_context = _make_context(roles=[999], bot_member_profile=None)
+    user_profile_context = _make_context(roles=[123])
     user_set_context = _make_context(roles=[123])
     user_reset_context = _make_context(roles=[123])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
     with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+        await profile_cog.profile_group.callback(profile_cog, admin_profile_context)
         await profile_cog.set_group.callback(profile_cog, admin_set_context)
         await profile_cog.reset_group.callback(profile_cog, admin_reset_context)
+        await profile_cog.profile_group.callback(profile_cog, user_profile_context)
         await profile_cog.set_group.callback(profile_cog, user_set_context)
         await profile_cog.reset_group.callback(profile_cog, user_reset_context)
 
-    set_reply = _assert_safe_reply(admin_set_context, "set avatar")
-    assert "set banner" in set_reply
-    assert "set nick" in set_reply
-    assert "set bio" in set_reply
+    profile_reply = _assert_safe_reply(admin_profile_context, "profile set")
+    assert "profile reset" in profile_reply
 
-    reset_reply = _assert_safe_reply(admin_reset_context, "reset avatar")
-    assert "reset banner" in reset_reply
-    assert "reset nick" in reset_reply
-    assert "reset bio" in reset_reply
-    assert "reset profile" in reset_reply
+    set_reply = _assert_safe_reply(admin_set_context, "profile set avatar")
+    assert "profile set banner" in set_reply
+    assert "profile set nick" in set_reply
+    assert "profile set bio" in set_reply
 
+    reset_reply = _assert_safe_reply(admin_reset_context, "profile reset avatar")
+    assert "profile reset banner" in reset_reply
+    assert "profile reset nick" in reset_reply
+    assert "profile reset bio" in reset_reply
+    assert "profile reset all" in reset_reply
+
+    _assert_safe_reply(user_profile_context, ADMIN_PERMISSION_ERROR)
     _assert_safe_reply(user_set_context, ADMIN_PERMISSION_ERROR)
     _assert_safe_reply(user_reset_context, ADMIN_PERMISSION_ERROR)
 
 
-async def test_grouchibot_mention_dispatch_for_set_reset_and_command_not_found():
+async def test_grouchibot_mention_dispatch_for_profile_commands_and_command_not_found():
     bot = GrouchiBot(connect_db=False)
     bot.db = MagicMock()
     await bot.add_cog(ProfileCog(bot))
+    assert [cmd.name for cmd in bot.commands] == ["profile"]
 
     fake_bot_user = MagicMock(id=777777777777777777)
     bot._connection.user = fake_bot_user
@@ -687,8 +696,8 @@ async def test_grouchibot_mention_dispatch_for_set_reset_and_command_not_found()
         patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)),
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
-        nick_context = await bot.get_context(make_msg(f"<@{fake_bot_user.id}>   Set Nick   Cool   Name"))
-        assert nick_context.valid and nick_context.command.qualified_name == "set"
+        nick_context = await bot.get_context(make_msg(f"<@{fake_bot_user.id}>   Profile Set Nick   Cool   Name"))
+        assert nick_context.valid and nick_context.command.qualified_name == "profile"
         await bot.invoke(nick_context)
         bot_member_profile.edit.assert_awaited_once_with(
             nick="Cool Name",
@@ -700,7 +709,7 @@ async def test_grouchibot_mention_dispatch_for_set_reset_and_command_not_found()
         mock_reply.reset_mock()
         avatar_context = await bot.get_context(
             make_msg(
-                f"<@{fake_bot_user.id}> set avatar",
+                f"<@{fake_bot_user.id}> profile set avatar",
                 attachments=[_make_attachment(content_type="image/png", data=VALID_PNG)],
             )
         )
@@ -716,7 +725,7 @@ async def test_grouchibot_mention_dispatch_for_set_reset_and_command_not_found()
         mock_reply.reset_mock()
         banner_context = await bot.get_context(
             make_msg(
-                f"<@{fake_bot_user.id}> set banner",
+                f"<@{fake_bot_user.id}> profile set banner",
                 attachments=[_make_attachment(content_type="image/webp", data=VALID_WEBP)],
             )
         )
@@ -730,7 +739,7 @@ async def test_grouchibot_mention_dispatch_for_set_reset_and_command_not_found()
 
         bot_member_profile.edit.reset_mock()
         mock_reply.reset_mock()
-        bio_context = await bot.get_context(make_msg(f"<@{fake_bot_user.id}> set Description Line 1\nLine 2"))
+        bio_context = await bot.get_context(make_msg(f"<@{fake_bot_user.id}> profile set Description Line 1\nLine 2"))
         assert bio_context.valid
         await bot.invoke(bio_context)
         bot_member_profile.edit.assert_awaited_once_with(
@@ -741,8 +750,8 @@ async def test_grouchibot_mention_dispatch_for_set_reset_and_command_not_found()
 
         bot_member_profile.edit.reset_mock()
         mock_reply.reset_mock()
-        reset_desc_context = await bot.get_context(make_msg(f"<@{fake_bot_user.id}> reset Description"))
-        assert reset_desc_context.valid and reset_desc_context.command.qualified_name == "reset"
+        reset_desc_context = await bot.get_context(make_msg(f"<@{fake_bot_user.id}> profile reset Description"))
+        assert reset_desc_context.valid
         await bot.invoke(reset_desc_context)
         bot_member_profile.edit.assert_awaited_once_with(
             bio=None,
@@ -752,9 +761,9 @@ async def test_grouchibot_mention_dispatch_for_set_reset_and_command_not_found()
 
         bot_member_profile.edit.reset_mock()
         mock_reply.reset_mock()
-        reset_profile_context = await bot.get_context(make_msg(f"<@{fake_bot_user.id}>   Reset Profile"))
-        assert reset_profile_context.valid
-        await bot.invoke(reset_profile_context)
+        reset_all_context = await bot.get_context(make_msg(f"<@{fake_bot_user.id}>   Profile Reset All"))
+        assert reset_all_context.valid
+        await bot.invoke(reset_all_context)
         bot_member_profile.edit.assert_awaited_once_with(
             nick=None,
             avatar=None,

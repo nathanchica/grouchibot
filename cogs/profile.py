@@ -22,7 +22,7 @@ MISSING_MEMBER_ERROR: Final[str] = "Could not find my member profile in this ser
 NICK_FORBIDDEN_ERROR: Final[str] = (
     "I don't have permission to change my nickname in this server (requires Change Nickname)."
 )
-RESET_PROFILE_FORBIDDEN_ERROR: Final[str] = (
+RESET_ALL_FORBIDDEN_ERROR: Final[str] = (
     "I don't have permission to reset my full server profile (changing nickname requires Change Nickname)."
 )
 
@@ -111,13 +111,15 @@ class ProfileCog(commands.Cog):
         guild_id: int,
         field_name: Literal["avatar", "banner"],
     ) -> bytes:
-        """Validates and reads an attached image for `set avatar` or `set banner`.
+        """Validates and reads an attached image for `profile set avatar` or `profile set banner`.
 
         Raises `_ProfileInputError` with a user-facing message on validation or download failure.
         """
         normalized_extra = extra.strip() if extra else ""
         if normalized_extra.lower() == "default":
-            raise _ProfileInputError(f"Use `reset {field_name}` to reset my {field_name} to the global default.")
+            raise _ProfileInputError(
+                f"Use `profile reset {field_name}` to reset my {field_name} to the global default."
+            )
 
         if normalized_extra:
             raise _ProfileInputError(
@@ -154,7 +156,7 @@ class ProfileCog(commands.Cog):
 
     @staticmethod
     def _resolve_nickname_update(*, nickname: str | None) -> str:
-        """Validates and normalizes `set nick` input.
+        """Validates and normalizes `profile set nick` input.
 
         Raises `_ProfileInputError` with a user-facing message on invalid input.
         """
@@ -169,7 +171,7 @@ class ProfileCog(commands.Cog):
 
     @staticmethod
     def _resolve_bio_update(*, bio: str | None) -> str:
-        """Validates and normalizes `set bio` input.
+        """Validates and normalizes `profile set bio` input.
 
         Raises `_ProfileInputError` with a user-facing message on invalid input.
         """
@@ -227,7 +229,7 @@ class ProfileCog(commands.Cog):
         field_name: Literal["avatar", "banner"],
         extra: str | None,
     ) -> None:
-        """Shared handler for `set avatar` and `set banner` commands."""
+        """Shared handler for `profile set avatar` and `profile set banner` commands."""
         if not await self._authorize_guild_admin(context=context):
             return
 
@@ -266,7 +268,7 @@ class ProfileCog(commands.Cog):
         forbidden_message: str,
         include_value_in_reply: bool = False,
     ) -> None:
-        """Shared handler for `set nick` and `set bio` commands."""
+        """Shared handler for `profile set nick` and `profile set bio` commands."""
         if not await self._authorize_guild_admin(context=context):
             return
 
@@ -302,7 +304,7 @@ class ProfileCog(commands.Cog):
         fields: tuple[Literal["nick", "avatar", "banner", "bio"], ...],
         label: str,
     ) -> None:
-        """Shared handler for `reset <field>` and `reset profile` commands."""
+        """Shared handler for `profile reset <field>` and `profile reset all` commands."""
         if not await self._authorize_guild_admin(context=context):
             return
 
@@ -313,7 +315,7 @@ class ProfileCog(commands.Cog):
         if fields == ("nick",):
             forbidden_message = NICK_FORBIDDEN_ERROR
         elif len(fields) > 1:
-            forbidden_message = RESET_PROFILE_FORBIDDEN_ERROR
+            forbidden_message = RESET_ALL_FORBIDDEN_ERROR
         else:
             forbidden_message = f"I don't have permission to reset my {label} in this server."
 
@@ -327,16 +329,31 @@ class ProfileCog(commands.Cog):
             **edit_kwargs,
         )
 
-    @commands.group(name="set", invoke_without_command=True, case_insensitive=True)
-    async def set_group(self, context: commands.Context) -> None:
-        """Displays available per-server profile customization subcommands."""
+    async def _reply_group_usage(self, *, context: commands.Context, message: str) -> None:
+        """Authorizes admin access and replies with usage instructions for a profile command group."""
         if not await self._authorize_guild_admin(context=context):
             return
-        await self._reply(
+        await self._reply(context=context, message=message)
+
+    @commands.group(name="profile", invoke_without_command=True, case_insensitive=True)
+    async def profile_group(self, context: commands.Context) -> None:
+        """Displays available per-server bot profile subcommands."""
+        await self._reply_group_usage(
             context=context,
             message=(
-                "Available subcommands: `set avatar <attachment>`, `set banner <attachment>`, "
-                "`set nick <nickname>`, and `set bio <text>`."
+                "Available subcommands: `profile set <avatar | banner | nick | bio>` "
+                "and `profile reset <avatar | banner | nick | bio | all>`."
+            ),
+        )
+
+    @profile_group.group(name="set", invoke_without_command=True, case_insensitive=True)
+    async def set_group(self, context: commands.Context) -> None:
+        """Displays available `profile set` subcommands."""
+        await self._reply_group_usage(
+            context=context,
+            message=(
+                "Available subcommands: `profile set avatar <attachment>`, `profile set banner <attachment>`, "
+                "`profile set nick <nickname>`, and `profile set bio <text>`."
             ),
         )
 
@@ -373,15 +390,14 @@ class ProfileCog(commands.Cog):
             forbidden_message="I don't have permission to update my bio in this server.",
         )
 
-    @commands.group(name="reset", invoke_without_command=True, case_insensitive=True)
+    @profile_group.group(name="reset", invoke_without_command=True, case_insensitive=True)
     async def reset_group(self, context: commands.Context) -> None:
-        """Displays available per-server profile reset subcommands."""
-        if not await self._authorize_guild_admin(context=context):
-            return
-        await self._reply(
+        """Displays available `profile reset` subcommands."""
+        await self._reply_group_usage(
             context=context,
             message=(
-                "Available subcommands: `reset avatar`, `reset banner`, `reset nick`, `reset bio`, and `reset profile`."
+                "Available subcommands: `profile reset avatar`, `profile reset banner`, "
+                "`profile reset nick`, `profile reset bio`, and `profile reset all`."
             ),
         )
 
@@ -405,8 +421,8 @@ class ProfileCog(commands.Cog):
         """Resets the bot's per-server bio to its global default."""
         await self._reset_profile_fields(context=context, fields=("bio",), label="bio")
 
-    @reset_group.command(name="profile")
-    async def reset_profile(self, context: commands.Context) -> None:
+    @reset_group.command(name="all")
+    async def reset_all(self, context: commands.Context) -> None:
         """Resets all per-server bot profile fields to their global defaults."""
         await self._reset_profile_fields(
             context=context,
