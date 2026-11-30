@@ -17,6 +17,7 @@ from cogs.profile import (
     _ProfileInputError,
     setup,
 )
+from db.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from db.models import ServerConfig
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
@@ -76,7 +77,11 @@ def _make_context(
         if bot_member_profile is None:
             context.guild.me = None
         else:
-            context.guild.me = MagicMock() if bot_member_profile is _DEFAULT else bot_member_profile
+            if bot_member_profile is _DEFAULT:
+                context.guild.me = MagicMock()
+                context.guild.me.display_name = "grouchibot"
+            else:
+                context.guild.me = bot_member_profile
             context.guild.me.edit = AsyncMock()
 
     return context
@@ -86,6 +91,7 @@ def _make_context(
 def profile_cog() -> ProfileCog:
     bot = MagicMock(spec=commands.Bot)
     bot.db = MagicMock()
+    bot.user = MagicMock(display_name="grouchibot")
     return ProfileCog(bot)
 
 
@@ -102,6 +108,28 @@ def _assert_safe_reply(context: MagicMock, expected_substring: str | None = None
     if expected_substring is not None:
         assert expected_substring in reply_text
     return reply_text
+
+
+def _assert_safe_embed_reply(
+    context: MagicMock,
+    *,
+    expected_title: str,
+    expected_color: int,
+) -> discord.Embed:
+    context.reply.assert_awaited_once()
+    args, kwargs = context.reply.await_args
+    assert args == ()
+    assert kwargs["mention_author"] is False
+    allowed = kwargs["allowed_mentions"]
+    assert isinstance(allowed, discord.AllowedMentions)
+    assert not allowed.everyone
+    assert not allowed.users
+    assert not allowed.roles
+    embed = kwargs["embed"]
+    assert isinstance(embed, discord.Embed)
+    assert embed.title == expected_title
+    assert embed.color is not None and embed.color.value == expected_color
+    return embed
 
 
 @pytest.mark.parametrize(
@@ -623,14 +651,16 @@ async def test_set_avatar_handles_http_errors(
     _assert_safe_reply(context, expected_fragment)
 
 
-async def test_profile_set_and_reset_groups_show_usage_to_admin_and_reject_non_admin(profile_cog: ProfileCog):
-    admin_profile_context = _make_context(roles=[999], bot_member_profile=None)
+async def test_profile_set_and_reset_groups_show_usage_embed_to_admin_and_reject_non_admin(profile_cog: ProfileCog):
+    custom_member = MagicMock()
+    custom_member.display_name = "CustomBot"
+    admin_profile_context = _make_context(roles=[999], bot_member_profile=custom_member)
     admin_set_context = _make_context(roles=[999], bot_member_profile=None)
     admin_reset_context = _make_context(roles=[999], bot_member_profile=None)
     user_profile_context = _make_context(roles=[123])
     user_set_context = _make_context(roles=[123])
     user_reset_context = _make_context(roles=[123])
-    config = ServerConfig(server_id="111", admin_role_ids=["999"])
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD, admin_role_ids=["999"])
 
     with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.profile_group.callback(profile_cog, admin_profile_context)
@@ -640,23 +670,86 @@ async def test_profile_set_and_reset_groups_show_usage_to_admin_and_reject_non_a
         await profile_cog.set_group.callback(profile_cog, user_set_context)
         await profile_cog.reset_group.callback(profile_cog, user_reset_context)
 
-    profile_reply = _assert_safe_reply(admin_profile_context, "profile set")
-    assert "profile reset" in profile_reply
+    profile_embed = _assert_safe_embed_reply(
+        admin_profile_context,
+        expected_title="profile",
+        expected_color=EmbedColor.GOLD.hex_value,
+    )
+    assert profile_embed.footer.text is None
+    assert all(not field.inline for field in profile_embed.fields)
+    assert [field.name for field in profile_embed.fields] == [
+        "@CustomBot profile",
+        "@CustomBot profile set <subcommand>",
+        "@CustomBot profile reset <subcommand>",
+    ]
+    assert profile_embed.fields[0].value == (
+        "```\n"
+        "profile\n"
+        "├─ set\n"
+        "│  ├─ avatar\n"
+        "│  ├─ banner\n"
+        "│  ├─ nick\n"
+        "│  └─ bio\n"
+        "└─ reset\n"
+        "   ├─ avatar\n"
+        "   ├─ banner\n"
+        "   ├─ nick\n"
+        "   ├─ bio\n"
+        "   └─ all\n"
+        "```"
+    )
 
-    set_reply = _assert_safe_reply(admin_set_context, "profile set avatar")
-    assert "profile set banner" in set_reply
-    assert "profile set nick" in set_reply
-    assert "profile set bio" in set_reply
+    set_embed = _assert_safe_embed_reply(
+        admin_set_context,
+        expected_title="profile set",
+        expected_color=EmbedColor.GOLD.hex_value,
+    )
+    assert set_embed.footer.text is None
+    assert [field.name for field in set_embed.fields] == [
+        "@grouchibot profile set",
+        "@grouchibot profile set avatar <attachment>",
+        "@grouchibot profile set banner <attachment>",
+        "@grouchibot profile set nick <nickname>",
+        "@grouchibot profile set bio <text>",
+    ]
+    assert set_embed.fields[0].value == "```\nprofile set\n├─ avatar\n├─ banner\n├─ nick\n└─ bio\n```"
 
-    reset_reply = _assert_safe_reply(admin_reset_context, "profile reset avatar")
-    assert "profile reset banner" in reset_reply
-    assert "profile reset nick" in reset_reply
-    assert "profile reset bio" in reset_reply
-    assert "profile reset all" in reset_reply
+    reset_embed = _assert_safe_embed_reply(
+        admin_reset_context,
+        expected_title="profile reset",
+        expected_color=EmbedColor.GOLD.hex_value,
+    )
+    assert reset_embed.footer.text is None
+    assert [field.name for field in reset_embed.fields] == [
+        "@grouchibot profile reset",
+        "@grouchibot profile reset avatar",
+        "@grouchibot profile reset banner",
+        "@grouchibot profile reset nick",
+        "@grouchibot profile reset bio",
+        "@grouchibot profile reset all",
+    ]
+    assert reset_embed.fields[0].value == "```\nprofile reset\n├─ avatar\n├─ banner\n├─ nick\n├─ bio\n└─ all\n```"
 
     _assert_safe_reply(user_profile_context, ADMIN_PERMISSION_ERROR)
     _assert_safe_reply(user_set_context, ADMIN_PERMISSION_ERROR)
     _assert_safe_reply(user_reset_context, ADMIN_PERMISSION_ERROR)
+
+
+async def test_profile_group_usage_falls_back_to_default_embed_color_on_error(profile_cog: ProfileCog):
+    admin_context = _make_context(roles=[999])
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD, admin_role_ids=["999"])
+
+    with patch(
+        "cogs.profile.get_server_config",
+        new=AsyncMock(side_effect=[config, RuntimeError("cache error")]),
+    ):
+        await profile_cog.set_group.callback(profile_cog, admin_context)
+
+    _assert_safe_embed_reply(
+        admin_context,
+        expected_title="profile set",
+        expected_color=DEFAULT_EMBED_COLOR.hex_value,
+    )
 
 
 async def test_grouchibot_mention_dispatch_for_profile_commands_and_command_not_found():

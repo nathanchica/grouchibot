@@ -5,6 +5,12 @@ from utils.constants import (
     GUILD_ONLY_ERROR,
     RATE_LIMITED_ERROR,
 )
+from utils.documentation import (
+    CommandDoc,
+    build_command_usage_embed,
+    format_command_tree,
+    get_bot_mention_label,
+)
 from utils.emoji import (
     emoji_comparison_key,
     extract_reaction_emoji,
@@ -38,11 +44,15 @@ __all__ = [
     "RATE_LIMITED_ERROR",
     "USER_BOT_CACHE_MAXSIZE",
     "USER_BOT_CACHE_TTL_SECONDS",
+    "CommandDoc",
+    "build_command_usage_embed",
     "clear_user_bot_cache",
     "contains_url_or_invite",
     "emoji_comparison_key",
     "escape_discord_text",
     "extract_reaction_emoji",
+    "format_command_tree",
+    "get_bot_mention_label",
     "has_any_role",
     "has_moderate_members_permission",
     "is_bot_or_system_user",

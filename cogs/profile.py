@@ -5,7 +5,7 @@ from typing import Final, Literal
 import discord
 from discord.ext import commands
 
-from db import get_server_config
+from db import DEFAULT_EMBED_COLOR, get_server_config
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
     CONFIG_LOAD_ERROR,
@@ -13,6 +13,7 @@ from utils.constants import (
     GUILD_ONLY_ERROR,
     RATE_LIMITED_ERROR,
 )
+from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
 from utils.perms import is_server_admin
 from utils.text import escape_discord_text, normalize_multiline, normalize_single_line
 
@@ -39,6 +40,59 @@ ALLOWED_IMAGE_CONTENT_TYPES: Final[frozenset[str]] = frozenset(
     }
 )
 
+PROFILE_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
+    name="profile",
+    summary="Customize or reset my server-specific profile.",
+    children=(
+        CommandDoc(
+            name="set",
+            args="<subcommand>",
+            summary="Set my server avatar, banner, nickname, or bio.",
+            children=(
+                CommandDoc(
+                    name="avatar",
+                    args="<attachment>",
+                    summary="Set my server profile picture (PNG, JPEG, GIF, or WEBP, up to 10 MB).",
+                ),
+                CommandDoc(
+                    name="banner",
+                    args="<attachment>",
+                    summary="Set my server profile banner (PNG, JPEG, GIF, or WEBP, up to 10 MB).",
+                ),
+                CommandDoc(
+                    name="nick",
+                    args="<nickname>",
+                    summary="Set my server nickname (up to 32 characters).",
+                ),
+                CommandDoc(
+                    name="bio",
+                    args="<text>",
+                    aliases=("description",),
+                    summary="Set my server bio (alias: `description`, up to 190 characters).",
+                ),
+            ),
+        ),
+        CommandDoc(
+            name="reset",
+            args="<subcommand>",
+            summary="Reset one or all of my server profile fields to default.",
+            children=(
+                CommandDoc(name="avatar", summary="Reset my server profile picture."),
+                CommandDoc(name="banner", summary="Reset my server profile banner."),
+                CommandDoc(name="nick", summary="Reset my server nickname."),
+                CommandDoc(
+                    name="bio",
+                    aliases=("description",),
+                    summary="Reset my server bio (alias: `description`).",
+                ),
+                CommandDoc(name="all", summary="Reset all server profile fields."),
+            ),
+        ),
+    ),
+)
+_SET_COMMAND_DOCS: Final[CommandDoc] = PROFILE_COMMAND_DOCS.get_child(name="set")
+_RESET_COMMAND_DOCS: Final[CommandDoc] = PROFILE_COMMAND_DOCS.get_child(name="reset")
+
 
 class _ProfileInputError(Exception):
     """Raised when a profile command argument or attachment fails validation."""
@@ -62,13 +116,23 @@ class ProfileCog(commands.Cog):
         self.bot = bot
 
     @staticmethod
-    async def _reply(*, context: commands.Context, message: str) -> None:
+    async def _reply(
+        *,
+        context: commands.Context,
+        message: str | None = None,
+        embed: discord.Embed | None = None,
+    ) -> None:
         """Replies safely without pinging the caller or expanding user-supplied mentions."""
-        await context.reply(
-            message,
-            mention_author=False,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+        kwargs: dict[str, object] = {
+            "mention_author": False,
+            "allowed_mentions": discord.AllowedMentions.none(),
+        }
+        if embed is not None:
+            kwargs["embed"] = embed
+        if message is not None:
+            await context.reply(message, **kwargs)
+            return
+        await context.reply(**kwargs)
 
     async def _authorize_guild_admin(self, *, context: commands.Context) -> bool:
         """Validates guild context, DB availability, and server admin authorization."""
@@ -329,21 +393,46 @@ class ProfileCog(commands.Cog):
             **edit_kwargs,
         )
 
-    async def _reply_group_usage(self, *, context: commands.Context, message: str) -> None:
-        """Authorizes admin access and replies with usage instructions for a profile command group."""
+    async def _get_embed_color(self, *, context: commands.Context) -> int:
+        """Returns the configured embed hex color for the context's server, or the default color."""
+        if context.guild is None or self.bot.db is None:
+            return DEFAULT_EMBED_COLOR.hex_value
+        try:
+            config = await get_server_config(db=self.bot.db, server_id=str(context.guild.id))
+            return config.embed_color.hex_value
+        except Exception:
+            logger.warning(
+                "Failed to load server config embed color for server %s; using default",
+                context.guild.id,
+                exc_info=True,
+            )
+            return DEFAULT_EMBED_COLOR.hex_value
+
+    async def _reply_group_usage(
+        self,
+        *,
+        context: commands.Context,
+        doc: CommandDoc,
+        command_path: str,
+    ) -> None:
+        """Authorizes admin access and replies with a tree-formatted command usage embed."""
         if not await self._authorize_guild_admin(context=context):
             return
-        await self._reply(context=context, message=message)
+        embed = build_command_usage_embed(
+            doc=doc,
+            bot_label=get_bot_mention_label(bot=self.bot, guild=context.guild),
+            command_path=command_path,
+            color=await self._get_embed_color(context=context),
+        )
+        await self._reply(context=context, embed=embed)
 
     @commands.group(name="profile", invoke_without_command=True, case_insensitive=True)
     async def profile_group(self, context: commands.Context) -> None:
         """Displays available per-server bot profile subcommands."""
         await self._reply_group_usage(
             context=context,
-            message=(
-                "Available subcommands: `profile set <avatar | banner | nick | bio>` "
-                "and `profile reset <avatar | banner | nick | bio | all>`."
-            ),
+            doc=PROFILE_COMMAND_DOCS,
+            command_path="profile",
         )
 
     @profile_group.group(name="set", invoke_without_command=True, case_insensitive=True)
@@ -351,10 +440,8 @@ class ProfileCog(commands.Cog):
         """Displays available `profile set` subcommands."""
         await self._reply_group_usage(
             context=context,
-            message=(
-                "Available subcommands: `profile set avatar <attachment>`, `profile set banner <attachment>`, "
-                "`profile set nick <nickname>`, and `profile set bio <text>`."
-            ),
+            doc=_SET_COMMAND_DOCS,
+            command_path="profile set",
         )
 
     @set_group.command(name="avatar")
@@ -395,10 +482,8 @@ class ProfileCog(commands.Cog):
         """Displays available `profile reset` subcommands."""
         await self._reply_group_usage(
             context=context,
-            message=(
-                "Available subcommands: `profile reset avatar`, `profile reset banner`, "
-                "`profile reset nick`, `profile reset bio`, and `profile reset all`."
-            ),
+            doc=_RESET_COMMAND_DOCS,
+            command_path="profile reset",
         )
 
     @reset_group.command(name="avatar")
