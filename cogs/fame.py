@@ -17,6 +17,7 @@ from db import (
     modify_user_fame,
     set_user_fame_as_admin,
 )
+from utils.constants import ADMIN_PERMISSION_ERROR, GUILD_ONLY_ERROR
 from utils.emoji import emoji_comparison_key, extract_reaction_emoji
 from utils.perms import is_server_admin
 from utils.text import sanitize_user_message
@@ -32,7 +33,6 @@ from views.fame import (
 
 logger = logging.getLogger(__name__)
 
-ADMIN_PERMISSION_ERROR = "You do not have permission to use this command."
 REACTION_FAME_MAX_AGE = timedelta(hours=24)
 
 
@@ -49,7 +49,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         """Validates that the interaction occurred within a server."""
         if not interaction.guild:
             await interaction.response.send_message(
-                "This command can only be used within a server.",
+                GUILD_ONLY_ERROR,
                 ephemeral=True,
             )
             return False
