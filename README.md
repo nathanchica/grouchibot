@@ -74,15 +74,7 @@ To test your connection to MongoDB Atlas and ensure all collections and indexes 
 python setup_db.py
 ```
 
-### 4. Configure a Discord Server (Optional)
-
-To interactively configure a server's embed color, admin role IDs, and fame/defame reaction emojis (standard Unicode emojis, `<:name:id>`, or custom emoji IDs) in `server_configs`:
-
-```bash
-python setup_discord_server.py
-```
-
-### 5. Sync Slash Commands
+### 4. Sync Slash Commands
 
 Run the sync script whenever you add, delete, or rename slash commands:
 
@@ -97,7 +89,7 @@ python sync.py --global
 python sync.py --clear
 ```
 
-### 6. Run the Bot
+### 5. Run the Bot
 
 ```bash
 # Normal run:
@@ -106,6 +98,16 @@ python bot.py
 # Or run with hot-reloading (auto-restarts on code edits):
 python dev.py
 ```
+
+### 6. Configure a Discord Server (Optional)
+
+Once the bot is running in your server, server admins can configure the server's embed color, admin roles, and fame/defame reaction emojis directly inside Discord:
+
+```text
+@grouchibot config edit
+```
+
+See the [Server Configuration Guide](docs/ServerConfig.md) for all available commands, permissions, and options.
 
 ## Development & Code Quality
 
