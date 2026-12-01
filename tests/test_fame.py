@@ -46,6 +46,15 @@ def setup_mock_session(mock_db: MagicMock):
     return mock_session
 
 
+@pytest.fixture(autouse=True)
+def _mock_no_active_timeouts(monkeypatch: pytest.MonkeyPatch):
+    async def _no_timeout(*, db, guild_id, user_id, timeout_seconds=None):
+        return None
+
+    monkeypatch.setattr("views.fame.fetch_active_timeout", _no_timeout)
+    monkeypatch.setattr("cogs.fame.fetch_active_timeout", _no_timeout)
+
+
 async def test_get_user_fame_profile_no_data_returns_zero_read_only():
     mock_db = MagicMock()
     mock_totals = MagicMock()

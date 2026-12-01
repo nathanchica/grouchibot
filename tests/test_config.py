@@ -26,6 +26,16 @@ from views.config import (
 _DEFAULT = object()
 
 
+@pytest.fixture(autouse=True)
+def _mock_no_active_timeouts(monkeypatch: pytest.MonkeyPatch):
+    async def _no_timeout(*, db, guild_id, user_id, timeout_seconds=None):
+        return None
+
+    monkeypatch.setattr("bot.fetch_active_timeout", _no_timeout)
+    monkeypatch.setattr("views.common.fetch_active_timeout", _no_timeout)
+    monkeypatch.setattr("views.config.editor.fetch_active_timeout", _no_timeout)
+
+
 def _make_role(role_id: int, name: str, *, is_default: bool = False) -> MagicMock:
     role = MagicMock(spec=discord.Role)
     role.id = role_id

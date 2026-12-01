@@ -8,7 +8,18 @@ from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
-from db import close_mongo_client, fetch_active_timeout, get_database, init_db, ping_database
+from db import (
+    TimeoutLookupError,
+    close_mongo_client,
+    fetch_active_timeout,
+    get_database,
+    init_db,
+    is_database_error,
+    ping_database,
+)
+from utils.checks import command_requires_db
+from utils.constants import GENERIC_ERROR
+from utils.interactions import send_ephemeral_notice
 from utils.text import escape_discord_text
 from utils.timeouts import format_timeout_notice
 
@@ -47,8 +58,16 @@ class UserTimedOutAppError(app_commands.CheckFailure):
         super().__init__(f"User is timed out until {expires_at.isoformat()}")
 
 
+class DatabaseUnavailableCommandError(commands.CheckFailure):
+    """Raised when a mention command cannot run because the database is unavailable or unreachable."""
+
+
+class DatabaseUnavailableAppError(app_commands.CheckFailure):
+    """Raised when an application command cannot run because the database is unavailable or unreachable."""
+
+
 class GrouchiCommandTree(app_commands.CommandTree):
-    """Application command tree enforcing per-server user timeouts globally."""
+    """Application command tree enforcing per-server user timeouts and DB availability globally."""
 
     @staticmethod
     def _resolve_guild_id(interaction: discord.Interaction) -> int | None:
@@ -61,21 +80,47 @@ class GrouchiCommandTree(app_commands.CommandTree):
             return raw_guild_id
         return None
 
+    @staticmethod
+    async def _send_empty_autocomplete(*, interaction: discord.Interaction) -> None:
+        try:
+            await interaction.response.autocomplete([])
+        except discord.HTTPException:
+            logger.debug("Failed to respond to blocked autocomplete interaction", exc_info=True)
+
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
-        timeout = await fetch_active_timeout(
-            db=getattr(interaction.client, "db", None),
-            guild_id=self._resolve_guild_id(interaction),
-            user_id=interaction.user.id,
-        )
-        if timeout is None:
-            return True
-        if interaction.type is discord.InteractionType.autocomplete:
-            try:
-                await interaction.response.autocomplete([])
-            except discord.HTTPException:
-                logger.debug("Failed to respond to timed-out autocomplete interaction", exc_info=True)
-            return False
-        raise UserTimedOutAppError(expires_at=timeout.expires_at)
+        db = getattr(interaction.client, "db", None)
+        command = getattr(interaction, "command", None)
+        is_autocomplete = interaction.type is discord.InteractionType.autocomplete
+
+        try:
+            timeout = await fetch_active_timeout(
+                db=db,
+                guild_id=self._resolve_guild_id(interaction),
+                user_id=interaction.user.id,
+            )
+        except TimeoutLookupError as err:
+            if is_autocomplete:
+                await self._send_empty_autocomplete(interaction=interaction)
+                return False
+            raise DatabaseUnavailableAppError("Failed to verify timeout status.") from err
+
+        if timeout is not None:
+            if is_autocomplete:
+                await self._send_empty_autocomplete(interaction=interaction)
+                return False
+            raise UserTimedOutAppError(expires_at=timeout.expires_at)
+
+        if db is None and command_requires_db(command=command):
+            if is_autocomplete:
+                await self._send_empty_autocomplete(interaction=interaction)
+                return False
+            logger.error(
+                "App command %r rejected: bot.db is None",
+                getattr(command, "qualified_name", None),
+            )
+            raise DatabaseUnavailableAppError("Database is not configured.")
+
+        return True
 
     async def on_error(
         self,
@@ -84,19 +129,24 @@ class GrouchiCommandTree(app_commands.CommandTree):
         /,
     ) -> None:
         if isinstance(error, UserTimedOutAppError):
-            notice = format_timeout_notice(expires_at=error.expires_at)
-            try:
-                if interaction.response.is_done():
-                    await interaction.followup.send(notice, ephemeral=True)
-                else:
-                    await interaction.response.send_message(notice, ephemeral=True)
-            except discord.HTTPException:
-                logger.warning(
-                    "Failed to send ephemeral timeout notice in server %s",
-                    self._resolve_guild_id(interaction),
-                    exc_info=True,
-                )
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=format_timeout_notice(expires_at=error.expires_at),
+            )
             return
+
+        original = getattr(error, "original", error)
+        if isinstance(error, DatabaseUnavailableAppError) or is_database_error(exc=original):
+            if not isinstance(error, DatabaseUnavailableAppError):
+                logger.exception(
+                    "Database error during app command %r in server %s",
+                    getattr(getattr(interaction, "command", None), "qualified_name", None),
+                    self._resolve_guild_id(interaction),
+                    exc_info=original,
+                )
+            await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
+            return
+
         await super().on_error(interaction, error)
 
 
@@ -114,6 +164,7 @@ class GrouchiBot(commands.Bot):
         self.db = None
         self.connect_db = connect_db
         self.add_check(self._check_user_not_timed_out)
+        self.add_check(self._check_db_available)
 
     async def _check_user_not_timed_out(self, context: commands.Context) -> bool:
         """Global mention command check blocking users with an active server timeout."""
@@ -121,13 +172,28 @@ class GrouchiBot(commands.Bot):
         author = getattr(context, "author", None)
         if guild is None or author is None:
             return True
-        timeout = await fetch_active_timeout(
-            db=self.db,
-            guild_id=guild.id,
-            user_id=author.id,
-        )
+        try:
+            timeout = await fetch_active_timeout(
+                db=self.db,
+                guild_id=guild.id,
+                user_id=author.id,
+            )
+        except TimeoutLookupError as err:
+            raise DatabaseUnavailableCommandError("Failed to verify timeout status.") from err
         if timeout is not None:
             raise UserTimedOutCommandError(expires_at=timeout.expires_at)
+        return True
+
+    async def _check_db_available(self, context: commands.Context) -> bool:
+        """Global mention command check requiring an initialized DB for DB-backed commands."""
+        command = getattr(context, "command", None)
+        if self.db is None and command_requires_db(command=command):
+            logger.error(
+                "Mention command %r rejected in server %s: bot.db is None",
+                getattr(command, "qualified_name", None),
+                getattr(getattr(context, "guild", None), "id", None),
+            )
+            raise DatabaseUnavailableCommandError("Database is not configured.")
         return True
 
     async def setup_hook(self):
@@ -182,25 +248,52 @@ class GrouchiBot(commands.Bot):
 
         await self.process_commands(after)
 
-    async def _send_timeout_reply(self, *, context: commands.Context, expires_at: datetime) -> None:
-        """Sends a non-pinging auto-deleting timeout notice in response to a mention command."""
+    async def _send_safe_reply(
+        self,
+        *,
+        context: commands.Context,
+        message: str,
+        delete_after: float | None = None,
+    ) -> None:
+        """Sends a non-pinging reply and ignores Discord HTTP errors."""
+        reply_kwargs: dict[str, object] = {
+            "mention_author": False,
+            "allowed_mentions": discord.AllowedMentions.none(),
+        }
+        if delete_after is not None:
+            reply_kwargs["delete_after"] = delete_after
         try:
-            await context.reply(
-                format_timeout_notice(expires_at=expires_at),
-                mention_author=False,
-                allowed_mentions=discord.AllowedMentions.none(),
-                delete_after=TIMED_OUT_REPLY_DELETE_AFTER_SECONDS,
-            )
+            await context.reply(message, **reply_kwargs)
         except discord.HTTPException:
             logger.warning(
-                "Failed to send timeout reply in channel %s",
+                "Failed to send reply in channel %s",
                 getattr(context.channel, "id", None),
                 exc_info=True,
             )
 
+    async def _send_timeout_reply(self, *, context: commands.Context, expires_at: datetime) -> None:
+        """Sends a non-pinging auto-deleting timeout notice in response to a mention command."""
+        await self._send_safe_reply(
+            context=context,
+            message=format_timeout_notice(expires_at=expires_at),
+            delete_after=TIMED_OUT_REPLY_DELETE_AFTER_SECONDS,
+        )
+
     async def on_command_error(self, context: commands.Context, exception: commands.CommandError, /) -> None:
         if isinstance(exception, UserTimedOutCommandError):
             await self._send_timeout_reply(context=context, expires_at=exception.expires_at)
+            return
+
+        original = getattr(exception, "original", exception)
+        if isinstance(exception, DatabaseUnavailableCommandError) or is_database_error(exc=original):
+            if not isinstance(exception, DatabaseUnavailableCommandError):
+                logger.exception(
+                    "Database error during command %s in server %s",
+                    getattr(getattr(context, "command", None), "qualified_name", None),
+                    getattr(getattr(context, "guild", None), "id", None),
+                    exc_info=original,
+                )
+            await self._send_safe_reply(context=context, message=GENERIC_ERROR)
             return
 
         # Reply cleanly on unknown @bot commands instead of silently ignoring or logging CommandNotFound tracebacks.
@@ -211,11 +304,15 @@ class GrouchiBot(commands.Bot):
             guild = getattr(context, "guild", None)
             author = getattr(context, "author", None)
             if guild is not None and author is not None:
-                timeout = await fetch_active_timeout(
-                    db=self.db,
-                    guild_id=guild.id,
-                    user_id=author.id,
-                )
+                try:
+                    timeout = await fetch_active_timeout(
+                        db=self.db,
+                        guild_id=guild.id,
+                        user_id=author.id,
+                    )
+                except TimeoutLookupError:
+                    await self._send_safe_reply(context=context, message=GENERIC_ERROR)
+                    return
                 if timeout is not None:
                     await self._send_timeout_reply(context=context, expires_at=timeout.expires_at)
                     return
@@ -225,18 +322,10 @@ class GrouchiBot(commands.Bot):
                 else raw_command
             )
             safe_command = escape_discord_text(text=truncated_command)
-            try:
-                await context.reply(
-                    f'No command called "{safe_command}" found.',
-                    mention_author=False,
-                    allowed_mentions=discord.AllowedMentions.none(),
-                )
-            except discord.HTTPException:
-                logger.warning(
-                    "Failed to send CommandNotFound reply in channel %s",
-                    getattr(context.channel, "id", None),
-                    exc_info=True,
-                )
+            await self._send_safe_reply(
+                context=context,
+                message=f'No command called "{safe_command}" found.',
+            )
             return
         await super().on_command_error(context, exception)
 

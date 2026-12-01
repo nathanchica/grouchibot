@@ -34,6 +34,14 @@ VALID_WEBP = b"RIFF\x00\x00\x00\x00WEBP" + b"webp-data"
 _DEFAULT = object()
 
 
+@pytest.fixture(autouse=True)
+def _mock_no_active_timeouts(monkeypatch: pytest.MonkeyPatch):
+    async def _no_timeout(*, db, guild_id, user_id, timeout_seconds=None):
+        return None
+
+    monkeypatch.setattr("bot.fetch_active_timeout", _no_timeout)
+
+
 def _make_attachment(
     *,
     content_type: str | None = "image/png",

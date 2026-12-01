@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Final
@@ -8,12 +9,14 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument
 
 from db.constants import COLLECTION_USER_TIMEOUTS
+from db.errors import TimeoutLookupError
 from db.models import UserTimeout, ensure_utc_datetime, normalize_discord_id
 
 logger = logging.getLogger(__name__)
 
 TIMEOUT_CACHE_MAXSIZE: Final[int] = 1024
 TIMEOUT_CACHE_TTL_SECONDS: Final[int] = 60
+DEFAULT_TIMEOUT_LOOKUP_SECONDS: Final[float] = 2.0
 
 
 async def _load_server_timeouts(*, db: AsyncIOMotorDatabase, server_id: str) -> dict[str, UserTimeout]:
@@ -87,24 +90,34 @@ async def fetch_active_timeout(
     db: AsyncIOMotorDatabase | None,
     guild_id: int | str | None,
     user_id: int | str,
+    timeout_seconds: float | None = DEFAULT_TIMEOUT_LOOKUP_SECONDS,
 ) -> UserTimeout | None:
-    """Safely fetches an active timeout for a guild member, failing open if DB is unavailable or errors."""
+    """Fetches an active timeout for a guild member.
+
+    Returns None outside a guild or when `db` is unconfigured (`None`).
+    Raises TimeoutLookupError if the lookup fails or exceeds `timeout_seconds`.
+    """
+    if timeout_seconds is not None and timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be positive")
     if db is None or guild_id is None:
         return None
     try:
-        return await get_active_user_timeout(
+        lookup = get_active_user_timeout(
             db=db,
             server_id=str(guild_id),
             user_id=str(user_id),
         )
-    except Exception:
+        if timeout_seconds is not None:
+            return await asyncio.wait_for(lookup, timeout=timeout_seconds)
+        return await lookup
+    except Exception as err:
         logger.warning(
             "Failed to check active timeout for user %s in server %s",
             user_id,
             guild_id,
             exc_info=True,
         )
-        return None
+        raise TimeoutLookupError("Failed to verify active timeout status.") from err
 
 
 async def list_active_timeouts(

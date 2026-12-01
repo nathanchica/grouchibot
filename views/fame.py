@@ -6,7 +6,9 @@ from typing import Self, override
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import DEFAULT_EMBED_COLOR, FameSource, fetch_active_timeout, modify_user_fame
+from db import DEFAULT_EMBED_COLOR, FameSource, TimeoutLookupError, fetch_active_timeout, modify_user_fame
+from utils.constants import GENERIC_ERROR
+from utils.interactions import send_ephemeral_notice
 from utils.text import escape_discord_text, normalize_single_line
 from utils.timeouts import format_timeout_notice
 
@@ -15,7 +17,7 @@ logger = logging.getLogger(__name__)
 FAME_EMBED_COLOR = DEFAULT_EMBED_COLOR.hex_value
 FAME_ACTION_BUTTON_TTL = timedelta(hours=24)
 FAME_ACTION_PROMPT = "-# Join in:"
-GENERIC_FAME_ERROR = "Something went wrong. Please try again later."
+GENERIC_FAME_ERROR = GENERIC_ERROR
 MAX_FAME_MESSAGE_LENGTH = 140
 
 _SUPPORTED_ACTIONS = {"raise", "drop"}
@@ -157,19 +159,23 @@ class GiveFameButton(
             return
 
         if interaction.message is None:
-            await interaction.response.send_message(GENERIC_FAME_ERROR, ephemeral=True)
+            await send_ephemeral_notice(interaction=interaction, message=GENERIC_FAME_ERROR)
             return
 
         db = self.db if self.db is not None else getattr(interaction.client, "db", None)
-        timeout = await fetch_active_timeout(
-            db=db,
-            guild_id=interaction.guild.id,
-            user_id=interaction.user.id,
-        )
+        try:
+            timeout = await fetch_active_timeout(
+                db=db,
+                guild_id=interaction.guild.id,
+                user_id=interaction.user.id,
+            )
+        except TimeoutLookupError:
+            await send_ephemeral_notice(interaction=interaction, message=GENERIC_FAME_ERROR)
+            return
         if timeout is not None:
-            await interaction.response.send_message(
-                format_timeout_notice(expires_at=timeout.expires_at),
-                ephemeral=True,
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=format_timeout_notice(expires_at=timeout.expires_at),
             )
             return
 

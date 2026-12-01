@@ -3,7 +3,8 @@ import logging
 import discord
 from discord.ext import commands
 
-from db import DEFAULT_EMBED_COLOR, ServerConfig, get_server_config
+from db import DEFAULT_EMBED_COLOR, ServerConfig, get_server_config, is_database_error
+from utils.checks import requires_db
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, DB_UNAVAILABLE_ERROR, GUILD_ONLY_ERROR
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
 from utils.perms import is_server_admin
@@ -11,6 +12,7 @@ from utils.perms import is_server_admin
 logger = logging.getLogger(__name__)
 
 
+@requires_db
 class AdminMentionCog(commands.Cog):
     """Shared helper base for admin-only mention command cogs."""
 
@@ -55,7 +57,9 @@ class AdminMentionCog(commands.Cog):
 
         try:
             config = await self._fetch_server_config(server_id=str(context.guild.id))
-        except Exception:
+        except Exception as err:
+            if is_database_error(exc=err):
+                raise
             logger.exception("Failed to load server config for server %s", context.guild.id)
             await self._reply(context=context, message=CONFIG_LOAD_ERROR)
             return None

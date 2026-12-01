@@ -115,4 +115,4 @@ While a user's timeout is active, **grouchibot** blocks them across every bot fe
 | `Could not understand duration ...` | Use a duration string like `15mins`, `3 days`, or `1h 30m` (calendar dates like `tomorrow` are not supported). |
 | `Could not find server member ...` / `Unknown timeout subcommand or member ...` | Check the `@mention` or subcommand (`cancel`, `list`), or run `@grouchibot timeout` to view usage. |
 | `... is not currently timed out.` | That user does not have an active timeout to cancel. |
-| `Bot database is not configured...` / `Failed to save timeout...` | The bot's database is unavailable or hit a temporary error. Wait a moment and try again, or contact the bot host. |
+| `Something went wrong. Please try again later.` | A temporary backend error occurred while verifying or updating timeout state. Wait a moment and try again. |

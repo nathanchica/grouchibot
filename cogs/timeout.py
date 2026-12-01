@@ -1,4 +1,3 @@
-import logging
 from typing import Final
 
 from discord.ext import commands
@@ -18,12 +17,6 @@ from utils.text import format_code_preview
 from utils.timeouts import format_discord_timestamp, get_expires_at
 from utils.user import is_bot_or_system_user, resolve_guild_member, resolve_user_id
 from views.timeout import TIMEOUT_LIST_PAGE_SIZE, TimeoutListView, build_timeout_list_embed
-
-logger = logging.getLogger(__name__)
-
-TIMEOUT_SAVE_ERROR: Final[str] = "Failed to save timeout due to a database error. Please try again later."
-TIMEOUT_CANCEL_ERROR: Final[str] = "Failed to cancel timeout due to a database error. Please try again later."
-TIMEOUT_LIST_ERROR: Final[str] = "Failed to load active timeouts due to a database error. Please try again later."
 
 TIMEOUT_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     name="timeout",
@@ -123,18 +116,13 @@ class TimeoutCog(AdminMentionCog):
             return
 
         expires_at = get_expires_at(duration=duration)
-        try:
-            saved = await set_user_timeout(
-                db=self.bot.db,
-                server_id=str(context.guild.id),
-                user_id=str(target_member.id),
-                moderator_id=str(moderator_id),
-                expires_at=expires_at,
-            )
-        except Exception:
-            logger.exception("Failed to save timeout for user %s in server %s", target_member.id, context.guild.id)
-            await self._reply(context=context, message=TIMEOUT_SAVE_ERROR)
-            return
+        saved = await set_user_timeout(
+            db=self.bot.db,
+            server_id=str(context.guild.id),
+            user_id=str(target_member.id),
+            moderator_id=str(moderator_id),
+            expires_at=expires_at,
+        )
 
         formatted_end = format_discord_timestamp(timestamp=saved.expires_at)
         await self._reply(
@@ -179,16 +167,11 @@ class TimeoutCog(AdminMentionCog):
 
         target_id = str(resolved_user_id)
 
-        try:
-            removed = await cancel_user_timeout(
-                db=self.bot.db,
-                server_id=str(context.guild.id),
-                user_id=target_id,
-            )
-        except Exception:
-            logger.exception("Failed to cancel timeout for user %s in server %s", target_id, context.guild.id)
-            await self._reply(context=context, message=TIMEOUT_CANCEL_ERROR)
-            return
+        removed = await cancel_user_timeout(
+            db=self.bot.db,
+            server_id=str(context.guild.id),
+            user_id=target_id,
+        )
 
         if removed is None:
             await self._reply(context=context, message=f"<@{target_id}> is not currently timed out.")
@@ -207,15 +190,10 @@ class TimeoutCog(AdminMentionCog):
             await self._reply(context=context, message="Usage: `timeout list`")
             return
 
-        try:
-            timeouts = await list_active_timeouts(
-                db=self.bot.db,
-                server_id=str(context.guild.id),
-            )
-        except Exception:
-            logger.exception("Failed to list active timeouts in server %s", context.guild.id)
-            await self._reply(context=context, message=TIMEOUT_LIST_ERROR)
-            return
+        timeouts = await list_active_timeouts(
+            db=self.bot.db,
+            server_id=str(context.guild.id),
+        )
 
         embed_color = config.embed_color.hex_value
         if len(timeouts) <= TIMEOUT_LIST_PAGE_SIZE:

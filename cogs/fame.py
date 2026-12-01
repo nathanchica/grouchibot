@@ -12,12 +12,14 @@ from db import (
     FameResult,
     FameSource,
     ServerConfig,
+    TimeoutLookupError,
     fetch_active_timeout,
     get_server_config,
     get_user_fame_profile,
     modify_user_fame,
     set_user_fame_as_admin,
 )
+from utils.checks import requires_db
 from utils.constants import ADMIN_PERMISSION_ERROR, GUILD_ONLY_ERROR
 from utils.emoji import emoji_comparison_key, extract_reaction_emoji
 from utils.perms import is_server_admin
@@ -277,6 +279,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             message=normalized_message,
         )
 
+    @requires_db
     @app_commands.command(name="raise", description="Raise a user's fame level by 1")
     @app_commands.describe(
         user="The server member to give fame to",
@@ -300,6 +303,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             message=message,
         )
 
+    @requires_db
     @app_commands.command(name="drop", description="Decrease a user's fame level by 1")
     @app_commands.describe(
         user="The server member to drop fame for",
@@ -323,6 +327,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             message=message,
         )
 
+    @requires_db
     @app_commands.command(name="set", description="(Admin only) Set a user's fame level to a specified value")
     @app_commands.describe(user="The server member to set fame for", value="The fame level to set")
     async def set_fame(self, interaction: discord.Interaction, *, user: discord.Member, value: int):
@@ -344,6 +349,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             ),
         )
 
+    @requires_db
     @app_commands.command(name="check", description="Check a user's fame level")
     @app_commands.describe(user="The server member to check (defaults to yourself)")
     async def check_fame(
@@ -467,14 +473,15 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         if delta is None:
             return
 
-        if (
-            await fetch_active_timeout(
+        try:
+            active_timeout = await fetch_active_timeout(
                 db=self.bot.db,
                 guild_id=server_id,
                 user_id=str(payload.user_id),
             )
-            is not None
-        ):
+        except TimeoutLookupError:
+            return
+        if active_timeout is not None:
             return
 
         guild = self.bot.get_guild(payload.guild_id)
