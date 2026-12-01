@@ -66,11 +66,13 @@ def test_parse_timeout_duration_rejects_invalid_and_out_of_bounds_inputs(
         parse_timeout_duration(raw_duration=raw_duration)
 
 
-def test_parse_timeout_duration_escapes_mentions_in_error_preview():
+def test_parse_timeout_duration_escapes_mentions_and_backticks_in_error_preview():
     with pytest.raises(ValueError) as exc_info:
-        parse_timeout_duration(raw_duration="@everyone @here " + ("x" * 80))
+        parse_timeout_duration(raw_duration="@everyone @here bad`input " + ("x" * 80))
 
     msg = str(exc_info.value)
     assert "@everyone" not in msg
     assert "@\u200beveryone" in msg
+    assert "bad'input" in msg
+    assert msg.count("`") == 6
     assert "..." in msg

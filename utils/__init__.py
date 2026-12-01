@@ -23,6 +23,7 @@ from utils.perms import has_any_role, has_moderate_members_permission, is_server
 from utils.text import (
     contains_url_or_invite,
     escape_discord_text,
+    format_code_preview,
     normalize_multiline,
     normalize_single_line,
     sanitize_user_message,
@@ -59,6 +60,7 @@ __all__ = [
     "escape_discord_text",
     "extract_reaction_emoji",
     "extract_user_id",
+    "format_code_preview",
     "format_command_tree",
     "format_discord_timestamp",
     "format_timeout_notice",

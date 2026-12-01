@@ -4,22 +4,10 @@ from typing import Final
 
 import pytimeparse2
 
-from utils.text import escape_discord_text
+from utils.text import format_code_preview
 
 MIN_TIMEOUT_SECONDS: Final[int] = 60
 MAX_TIMEOUT_SECONDS: Final[int] = 5 * 365 * 24 * 60 * 60
-_MAX_DURATION_PREVIEW_LENGTH: Final[int] = 48
-
-
-def _format_duration_preview(*, cleaned: str) -> str:
-    """Truncates `cleaned` for display in error messages and escapes Discord markdown/mentions.
-
-    Examples:
-        `'@everyone 15'` -> `'@\\u200beveryone 15'`
-        `'a' * 60` -> `f"{'a' * 48}..."`
-    """
-    preview = f"{cleaned[:_MAX_DURATION_PREVIEW_LENGTH]}..." if len(cleaned) > _MAX_DURATION_PREVIEW_LENGTH else cleaned
-    return escape_discord_text(text=preview)
 
 
 def _is_unitless_number(*, value: str) -> bool:
@@ -43,12 +31,12 @@ def parse_timeout_duration(*, raw_duration: str | None) -> timedelta:
 
     cleaned = " ".join(raw_duration.strip().split())
     if _is_unitless_number(value=cleaned):
-        safe_preview = _format_duration_preview(cleaned=cleaned)
+        safe_preview = format_code_preview(text=cleaned)
         raise ValueError(f"Please include a time unit with `{safe_preview}` (e.g. `15mins` or `3 days`).")
 
     parsed = pytimeparse2.parse(cleaned)
     if parsed is None or isinstance(parsed, bool) or not isinstance(parsed, int | float) or not math.isfinite(parsed):
-        safe_preview = _format_duration_preview(cleaned=cleaned)
+        safe_preview = format_code_preview(text=cleaned)
         raise ValueError(f"Could not understand duration `{safe_preview}`. Try something like `15mins` or `3 days`.")
 
     if parsed <= 0:

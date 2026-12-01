@@ -14,14 +14,12 @@ from db import (
 )
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
 from utils.duration import parse_timeout_duration
-from utils.text import escape_discord_text
+from utils.text import format_code_preview
 from utils.timeouts import format_discord_timestamp, get_expires_at
 from utils.user import is_bot_or_system_user, resolve_guild_member, resolve_user_id
 from views.timeout import TIMEOUT_LIST_PAGE_SIZE, TimeoutListView, build_timeout_list_embed
 
 logger = logging.getLogger(__name__)
-
-_MAX_TOKEN_PREVIEW_LENGTH: Final[int] = 48
 
 TIMEOUT_SAVE_ERROR: Final[str] = "Failed to save timeout due to a database error. Please try again later."
 TIMEOUT_CANCEL_ERROR: Final[str] = "Failed to cancel timeout due to a database error. Please try again later."
@@ -46,11 +44,6 @@ TIMEOUT_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
         ),
     ),
 )
-
-
-def _preview_token(*, token: str) -> str:
-    truncated = f"{token[:_MAX_TOKEN_PREVIEW_LENGTH]}..." if len(token) > _MAX_TOKEN_PREVIEW_LENGTH else token
-    return escape_discord_text(text=truncated)
 
 
 def _split_first_token(*, raw_text: str) -> tuple[str, str]:
@@ -105,7 +98,7 @@ class TimeoutCog(AdminMentionCog):
 
         target_member = await resolve_guild_member(context=context, token=target_token)
         if target_member is None:
-            safe_token = _preview_token(token=target_token)
+            safe_token = format_code_preview(text=target_token)
             if not duration_str:
                 await self._reply(
                     context=context,
