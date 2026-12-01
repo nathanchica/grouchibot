@@ -1,5 +1,9 @@
-from views.config import (
+from views.common import (
     CALLER_ONLY_CONTROL_ERROR,
+    authorize_caller_interaction,
+    authorize_component_interaction,
+)
+from views.config import (
     CONFIG_EDIT_TIMEOUT_SECONDS,
     CONFIG_RESET_TIMEOUT_SECONDS,
     CONFIG_SAVE_ERROR,
@@ -53,6 +57,8 @@ __all__ = [
     "FameActionView",
     "GiveFameButton",
     "TimeoutListView",
+    "authorize_caller_interaction",
+    "authorize_component_interaction",
     "build_config_embed",
     "build_reset_prompt_embed",
     "build_timeout_list_embed",

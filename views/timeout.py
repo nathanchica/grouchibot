@@ -8,7 +8,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db import UserTimeout
 from utils.timeouts import format_discord_timestamp
-from views.config.common import authorize_component_interaction
+from views.common import authorize_component_interaction
 
 logger = logging.getLogger(__name__)
 

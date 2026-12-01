@@ -1,22 +1,11 @@
-import logging
 from collections.abc import Iterable, Sequence
 from typing import Final
 
 import discord
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import ServerConfig, fetch_active_timeout, get_server_config
-from utils.constants import (
-    ADMIN_PERMISSION_ERROR,
-    CONFIG_LOAD_ERROR,
-    DB_UNAVAILABLE_ERROR,
-    GUILD_ONLY_ERROR,
-)
+from db import ServerConfig
 from utils.emoji import normalize_emoji
 from utils.perms import is_server_admin
-from utils.timeouts import format_timeout_notice
-
-logger = logging.getLogger(__name__)
 
 CONFIG_EDIT_TIMEOUT_SECONDS: Final[int] = 300
 CONFIG_RESET_TIMEOUT_SECONDS: Final[int] = 60
@@ -27,7 +16,6 @@ SELF_LOCKOUT_ERROR: Final[str] = (
     "Cannot apply this change because it would remove your own admin access "
     "(you would no longer hold a configured admin role or have Moderate Members / Administrator permission)."
 )
-CALLER_ONLY_CONTROL_ERROR: Final[str] = "Only the admin who ran this command can use these controls."
 CONFIG_SAVE_ERROR: Final[str] = "Failed to save server configuration. Please try again later."
 
 
@@ -153,101 +141,3 @@ def build_reset_prompt_embed(
         ),
         color=config.embed_color.hex_value,
     )
-
-
-class _ComponentAuthError(Exception):
-    """Raised when a UI component interaction fails authorization and needs an ephemeral notice."""
-
-
-async def _validate_caller_and_timeout(
-    *,
-    interaction: discord.Interaction,
-    author_id: int,
-    db: AsyncIOMotorDatabase | None,
-    require_db: bool,
-) -> AsyncIOMotorDatabase | None:
-    """Verifies guild, caller identity, optional DB availability, and active timeout status."""
-    if interaction.guild is None:
-        raise _ComponentAuthError(GUILD_ONLY_ERROR)
-
-    if interaction.user.id != author_id:
-        raise _ComponentAuthError(CALLER_ONLY_CONTROL_ERROR)
-
-    resolved_db = db if db is not None else getattr(interaction.client, "db", None)
-    if require_db and resolved_db is None:
-        raise _ComponentAuthError(DB_UNAVAILABLE_ERROR)
-
-    timeout = await fetch_active_timeout(
-        db=resolved_db,
-        guild_id=interaction.guild.id,
-        user_id=interaction.user.id,
-    )
-    if timeout is not None:
-        raise _ComponentAuthError(format_timeout_notice(expires_at=timeout.expires_at))
-
-    return resolved_db
-
-
-async def _authorize_admin_component(
-    *,
-    interaction: discord.Interaction,
-    author_id: int,
-    db: AsyncIOMotorDatabase | None,
-) -> tuple[AsyncIOMotorDatabase, ServerConfig]:
-    resolved_db = await _validate_caller_and_timeout(
-        interaction=interaction,
-        author_id=author_id,
-        db=db,
-        require_db=True,
-    )
-    if resolved_db is None:
-        raise _ComponentAuthError(DB_UNAVAILABLE_ERROR)
-
-    try:
-        latest_config = await get_server_config(db=resolved_db, server_id=str(interaction.guild.id))
-    except Exception as err:
-        logger.exception("Failed to load server config for server %s", interaction.guild.id)
-        raise _ComponentAuthError(CONFIG_LOAD_ERROR) from err
-
-    if not is_server_admin(user=interaction.user, admin_role_ids=latest_config.admin_role_ids):
-        raise _ComponentAuthError(ADMIN_PERMISSION_ERROR)
-
-    return resolved_db, latest_config
-
-
-async def authorize_caller_interaction(
-    *,
-    interaction: discord.Interaction,
-    author_id: int,
-    db: AsyncIOMotorDatabase | None,
-) -> bool:
-    """Verifies guild, caller identity, and active timeout status for non-saving UI controls."""
-    try:
-        await _validate_caller_and_timeout(
-            interaction=interaction,
-            author_id=author_id,
-            db=db,
-            require_db=False,
-        )
-    except _ComponentAuthError as err:
-        await interaction.response.send_message(str(err), ephemeral=True)
-        return False
-    return True
-
-
-async def authorize_component_interaction(
-    *,
-    interaction: discord.Interaction,
-    author_id: int,
-    db: AsyncIOMotorDatabase | None,
-) -> tuple[AsyncIOMotorDatabase, ServerConfig] | None:
-    """Verifies guild, caller identity, DB availability, timeout status, and current admin permission."""
-    try:
-        return await _authorize_admin_component(
-            interaction=interaction,
-            author_id=author_id,
-            db=db,
-        )
-    except _ComponentAuthError as err:
-        await interaction.response.send_message(str(err), ephemeral=True)
-        return None

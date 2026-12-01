@@ -12,7 +12,7 @@ from cogs.fame import FameCog
 from cogs.timeout import TimeoutCog
 from db.models import ServerConfig, UserTimeout
 from utils.timeouts import format_timeout_notice
-from views.config.common import authorize_caller_interaction, authorize_component_interaction
+from views.common import authorize_caller_interaction, authorize_component_interaction
 from views.config.editor import ConfigEditView
 from views.config.reset import ConfigResetConfirmView
 from views.fame import GiveFameButton
@@ -264,7 +264,7 @@ async def test_config_panel_controls_and_reaction_picker_block_timed_out_admin()
     interaction.response = MagicMock()
     interaction.response.send_message = AsyncMock()
 
-    with patch("views.config.common.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
+    with patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
         result = await authorize_component_interaction(
             interaction=interaction,
             author_id=222,
@@ -321,7 +321,7 @@ async def test_config_panel_controls_and_reaction_picker_block_timed_out_admin()
     editor_view = ConfigEditView(db=MagicMock(), author_id=222, config=config, guild=guild, bot=mock_bot)
     reset_view = ConfigResetConfirmView(db=MagicMock(), author_id=222, config=config, guild=guild)
 
-    with patch("views.config.common.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
+    with patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
         cancel_pick_interaction = make_button_interaction()
         await picker_view.cancel_emoji_button.callback(cancel_pick_interaction)
         assert picker_view.pending_emoji_field == "fame"
@@ -389,7 +389,7 @@ async def test_timeout_list_pagination_blocks_timed_out_caller():
     interaction.response.send_message = AsyncMock()
     interaction.response.edit_message = AsyncMock()
 
-    with patch("views.config.common.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
+    with patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
         await view.next_button.callback(interaction)
 
     interaction.response.send_message.assert_awaited_once_with(

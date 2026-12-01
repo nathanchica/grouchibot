@@ -7,12 +7,11 @@ from typing import TYPE_CHECKING, Literal
 import discord
 
 from db import EmbedColor, set_admin_roles, set_embed_color, set_fame_emojis
+from views.common import authorize_caller_interaction, authorize_component_interaction
 from views.config.common import (
     CONFIG_SAVE_ERROR,
     MAX_ROLE_SELECT_VALUES,
     SELF_LOCKOUT_ERROR,
-    authorize_caller_interaction,
-    authorize_component_interaction,
     build_reset_prompt_embed,
     would_lock_out_admin,
 )

@@ -17,7 +17,7 @@ from cogs.timeout import (
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from db.models import ServerConfig, UserTimeout
 from utils.constants import ADMIN_PERMISSION_ERROR, DB_UNAVAILABLE_ERROR, GUILD_ONLY_ERROR
-from views.config.common import CALLER_ONLY_CONTROL_ERROR
+from views.common import CALLER_ONLY_CONTROL_ERROR
 from views.timeout import TIMEOUT_LIST_PAGE_SIZE, TimeoutListView, build_timeout_list_embed
 
 _DEFAULT = object()
@@ -465,8 +465,8 @@ async def test_timeout_list_view_pagination_caller_only_and_timeout():
     assert view.page == 0
 
     with (
-        patch("views.config.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
-        patch("views.config.common.get_server_config", new=AsyncMock(return_value=config)),
+        patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("views.common.get_server_config", new=AsyncMock(return_value=config)),
     ):
         # Caller flips to page 2
         next_1 = make_interaction(caller)

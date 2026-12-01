@@ -5,12 +5,11 @@ import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db import ServerConfig, upsert_server_config
+from views.common import authorize_caller_interaction, authorize_component_interaction
 from views.config.common import (
     CONFIG_RESET_TIMEOUT_SECONDS,
     CONFIG_SAVE_ERROR,
     SELF_LOCKOUT_ERROR,
-    authorize_caller_interaction,
-    authorize_component_interaction,
     build_config_embed,
     would_lock_out_admin,
 )
