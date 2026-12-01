@@ -541,7 +541,7 @@ def mock_interaction() -> MagicMock:
     interaction.user.roles = []
     interaction.user.guild_permissions = discord.Permissions.none()
     interaction.user.display_avatar.url = "https://example.com/actor.png"
-    interaction.client = MagicMock(db=None)
+    interaction.client = MagicMock(db=MagicMock())
     interaction.message = MagicMock(id=discord.utils.time_snowflake(now), created_at=now)
     interaction.message.edit = AsyncMock()
     interaction.response.send_message = AsyncMock()
@@ -1202,12 +1202,11 @@ async def test_fame_cog_board_uses_configured_embed_color(
     assert embed.color.value == EmbedColor.RED.hex_value
 
 
-async def test_fame_cog_board_uses_default_color_without_guild_or_db(
+async def test_fame_cog_board_uses_default_color_without_guild(
     fame_cog: FameCog,
     mock_interaction: MagicMock,
 ):
     mock_interaction.guild = None
-    fame_cog.bot.db = None
 
     with patch("cogs.fame.get_server_config", new=AsyncMock()) as mock_get_config:
         await fame_cog.board.callback(fame_cog, mock_interaction)
@@ -1590,7 +1589,7 @@ async def test_give_fame_button_from_custom_id_restores_across_restarts(
     mock_interaction.followup.send.assert_called_once_with("ok", ephemeral=True)
 
 
-async def test_give_fame_button_rejects_missing_message_or_db(
+async def test_give_fame_button_rejects_missing_message(
     mock_interaction: MagicMock,
     mock_target: MagicMock,
 ):
@@ -1598,14 +1597,6 @@ async def test_give_fame_button_rejects_missing_message_or_db(
     mock_interaction.user.id = 555
     mock_interaction.message = None
     await view.action_button.callback(mock_interaction)
-    mock_interaction.response.send_message.assert_called_once_with(GENERIC_FAME_ERROR, ephemeral=True)
-
-    now = datetime.now(UTC)
-    mock_interaction.response.send_message.reset_mock()
-    mock_interaction.message = MagicMock(id=discord.utils.time_snowflake(now), created_at=now)
-    mock_interaction.client.db = None
-    btn_without_db = GiveFameButton(target_id=333, actor_id=222, db=None)
-    await btn_without_db.callback(mock_interaction)
     mock_interaction.response.send_message.assert_called_once_with(GENERIC_FAME_ERROR, ephemeral=True)
 
 
@@ -1871,20 +1862,18 @@ async def test_reaction_add_skips_when_emojis_unconfigured_or_non_matching(
 
 
 @pytest.mark.parametrize(
-    ("db_present", "guild_id", "emoji_id", "emoji_name", "user_id", "message_author_id"),
+    ("guild_id", "emoji_id", "emoji_name", "user_id", "message_author_id"),
     [
-        (False, 111, 777, "plusfame", 222, 333),
-        (True, None, 777, "plusfame", 222, 333),
-        (True, 111, None, "", 222, 333),
-        (True, 111, None, None, 222, 333),
-        (True, 111, 777, "plusfame", 222, 222),
-        (True, 111, 777, "plusfame", 999, 333),
-        (True, 111, 777, "plusfame", 222, 999),
+        (None, 777, "plusfame", 222, 333),
+        (111, None, "", 222, 333),
+        (111, None, None, 222, 333),
+        (111, 777, "plusfame", 222, 222),
+        (111, 777, "plusfame", 999, 333),
+        (111, 777, "plusfame", 222, 999),
     ],
 )
 async def test_reaction_add_early_filters_skip_db_lookups(
     fame_cog: FameCog,
-    db_present: bool,
     guild_id: int | None,
     emoji_id: int | None,
     emoji_name: str | None,
@@ -1892,8 +1881,6 @@ async def test_reaction_add_early_filters_skip_db_lookups(
     message_author_id: int,
 ):
     _configure_reaction_bot(fame_cog, bot_id=999)
-    if not db_present:
-        fame_cog.bot.db = None
     payload = _make_reaction_payload(
         guild_id=guild_id,
         emoji_id=emoji_id,

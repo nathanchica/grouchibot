@@ -11,7 +11,7 @@ from bot import GrouchiBot
 from cogs.timeout import TIMEOUT_COMMAND_DOCS, TimeoutCog, setup
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from db.models import ServerConfig, UserTimeout
-from utils.constants import ADMIN_PERMISSION_ERROR, DB_UNAVAILABLE_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
+from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
 from utils.timeouts import get_expires_at
 from views.common import CALLER_ONLY_CONTROL_ERROR
 from views.timeout import TIMEOUT_LIST_PAGE_SIZE, TimeoutListView, build_timeout_list_embed
@@ -74,12 +74,11 @@ def _make_context(
     *,
     guild: MagicMock | object | None = _DEFAULT,
     author: MagicMock | None = None,
-    bot_db: object = _DEFAULT,
     members: list[MagicMock] | None = None,
     intents: discord.Intents | None = None,
 ) -> tuple[TimeoutCog, MagicMock]:
     bot = MagicMock(spec=commands.Bot)
-    bot.db = MagicMock() if bot_db is _DEFAULT else bot_db
+    bot.db = MagicMock()
     bot.intents = intents if intents is not None else discord.Intents.default()
     bot.user = MagicMock(display_name="grouchibot")
     bot.get_user = MagicMock(return_value=None)
@@ -112,21 +111,19 @@ async def test_setup_registers_timeout_cog():
 
 
 @pytest.mark.parametrize(
-    ("guild", "bot_db", "roles", "expected_error"),
+    ("guild", "roles", "expected_error"),
     [
-        (None, MagicMock(), [999], GUILD_ONLY_ERROR),
-        (_DEFAULT, None, [999], DB_UNAVAILABLE_ERROR),
-        (_DEFAULT, MagicMock(), [111], ADMIN_PERMISSION_ERROR),
+        (None, [999], GUILD_ONLY_ERROR),
+        (_DEFAULT, [111], ADMIN_PERMISSION_ERROR),
     ],
 )
-async def test_timeout_commands_reject_dm_missing_db_and_non_admins(
+async def test_timeout_commands_reject_dm_and_non_admins(
     guild: MagicMock | object | None,
-    bot_db: object,
     roles: list[int],
     expected_error: str,
 ):
     author = _make_member(user_id=ADMIN_ID, roles=roles)
-    cog, ctx = _make_context(guild=guild, bot_db=bot_db, author=author)
+    cog, ctx = _make_context(guild=guild, author=author)
     config = ServerConfig(server_id="111000000000000001", admin_role_ids=["999"])
 
     with (
@@ -237,7 +234,7 @@ async def test_timeout_user_validation_guards():
     mock_set.assert_not_awaited()
 
 
-async def test_timeout_commands_handle_db_failures_and_missing_db_globally():
+async def test_timeout_commands_handle_db_failures_globally():
     bot = GrouchiBot(connect_db=False)
     bot.db = MagicMock()
     bot.loop = asyncio.get_running_loop()
@@ -283,16 +280,6 @@ async def test_timeout_commands_handle_db_failures_and_missing_db_globally():
             assert mock_reply.await_args.args[0] == GENERIC_ERROR
             assert mock_reply.await_args.kwargs["mention_author"] is False
             assert isinstance(mock_reply.await_args.kwargs["allowed_mentions"], discord.AllowedMentions)
-
-    # Also verify global bot.db is None check replies GENERIC_ERROR before cog auth runs
-    bot.db = None
-    with (
-        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
-        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
-    ):
-        await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> timeout list"))
-        await asyncio.sleep(0)
-        assert mock_reply.await_args.args[0] == GENERIC_ERROR
 
 
 async def test_cancel_timeout_success_not_timed_out_self_cancel_and_departed_user_id():

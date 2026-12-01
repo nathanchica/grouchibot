@@ -70,19 +70,20 @@ class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
         view: ConfigEditView | None = self.view
         if view is None:
             return
-        auth = await authorize_component_interaction(
-            interaction=interaction,
-            author_id=view.author_id,
-            db=view.db,
-        )
-        if auth is None:
+        if (
+            await authorize_component_interaction(
+                interaction=interaction,
+                author_id=view.author_id,
+                db=view.db,
+            )
+            is None
+        ):
             return
-        resolved_db, _ = auth
 
         selected_value = self.values[0]
         try:
             updated_config = await set_embed_color(
-                db=resolved_db,
+                db=view.db,
                 server_id=str(interaction.guild.id),
                 embed_color=selected_value,
             )
@@ -120,14 +121,15 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
         view: ConfigEditView | None = self.view
         if view is None:
             return
-        auth = await authorize_component_interaction(
-            interaction=interaction,
-            author_id=view.author_id,
-            db=view.db,
-        )
-        if auth is None:
+        if (
+            await authorize_component_interaction(
+                interaction=interaction,
+                author_id=view.author_id,
+                db=view.db,
+            )
+            is None
+        ):
             return
-        resolved_db, _ = auth
 
         proposed_role_ids = [
             str(role.id) for role in self.values if not role.is_default() and str(role.id) != str(interaction.guild.id)
@@ -138,7 +140,7 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
 
         try:
             updated_config = await set_admin_roles(
-                db=resolved_db,
+                db=view.db,
                 server_id=str(interaction.guild.id),
                 role_ids=proposed_role_ids,
             )
@@ -170,14 +172,13 @@ class PickEmojiButton(discord.ui.Button["ConfigEditView"]):
         view: ConfigEditView | None = self.view
         if view is None:
             return
-        auth = await authorize_component_interaction(
+        latest_config = await authorize_component_interaction(
             interaction=interaction,
             author_id=view.author_id,
             db=view.db,
         )
-        if auth is None:
+        if latest_config is None:
             return
-        _, latest_config = auth
         if view.message is None and interaction.message is not None:
             view.message = interaction.message
         view.sync_from_config(config=latest_config, guild=interaction.guild, rebuild=False)
@@ -197,20 +198,19 @@ class ClearPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
         field = view.pending_emoji_field
         if field is None:
             return
-        auth = await authorize_component_interaction(
+        latest_config = await authorize_component_interaction(
             interaction=interaction,
             author_id=view.author_id,
             db=view.db,
         )
-        if auth is None:
+        if latest_config is None:
             return
-        resolved_db, latest_config = auth
 
         new_fame = None if field == "fame" else latest_config.fame_emoji_id
         new_defame = None if field == "defame" else latest_config.defame_emoji_id
         try:
             updated_config = await set_fame_emojis(
-                db=resolved_db,
+                db=view.db,
                 server_id=str(interaction.guild.id),
                 fame_emoji_id=new_fame,
                 defame_emoji_id=new_defame,
@@ -263,21 +263,20 @@ class ResetAllButton(discord.ui.Button["ConfigEditView"]):
         view: ConfigEditView | None = self.view
         if view is None:
             return
-        auth = await authorize_component_interaction(
+        latest_config = await authorize_component_interaction(
             interaction=interaction,
             author_id=view.author_id,
             db=view.db,
         )
-        if auth is None:
+        if latest_config is None:
             return
-        resolved_db, latest_config = auth
 
         if would_lock_out_admin(user=interaction.user, proposed_role_ids=[]):
             await interaction.response.send_message(SELF_LOCKOUT_ERROR, ephemeral=True)
             return
 
         confirm_view = ConfigResetConfirmView(
-            db=resolved_db,
+            db=view.db,
             author_id=view.author_id,
             config=latest_config,
             guild=interaction.guild,

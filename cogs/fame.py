@@ -19,7 +19,6 @@ from db import (
     modify_user_fame,
     set_user_fame_as_admin,
 )
-from utils.checks import requires_db
 from utils.constants import ADMIN_PERMISSION_ERROR, GUILD_ONLY_ERROR
 from utils.emoji import emoji_comparison_key, extract_reaction_emoji
 from utils.perms import is_server_admin
@@ -88,7 +87,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
 
     async def _get_embed_color(self, *, interaction: discord.Interaction) -> int:
         """Returns the configured embed hex color for the interaction's server, or the default color."""
-        if interaction.guild is None or self.bot.db is None:
+        if interaction.guild is None:
             return DEFAULT_EMBED_COLOR.hex_value
         try:
             config = await get_server_config(db=self.bot.db, server_id=str(interaction.guild.id))
@@ -279,7 +278,6 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             message=normalized_message,
         )
 
-    @requires_db
     @app_commands.command(name="raise", description="Raise a user's fame level by 1")
     @app_commands.describe(
         user="The server member to give fame to",
@@ -303,7 +301,6 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             message=message,
         )
 
-    @requires_db
     @app_commands.command(name="drop", description="Decrease a user's fame level by 1")
     @app_commands.describe(
         user="The server member to drop fame for",
@@ -327,7 +324,6 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             message=message,
         )
 
-    @requires_db
     @app_commands.command(name="set", description="(Admin only) Set a user's fame level to a specified value")
     @app_commands.describe(user="The server member to set fame for", value="The fame level to set")
     async def set_fame(self, interaction: discord.Interaction, *, user: discord.Member, value: int):
@@ -349,7 +345,6 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             ),
         )
 
-    @requires_db
     @app_commands.command(name="check", description="Check a user's fame level")
     @app_commands.describe(user="The server member to check (defaults to yourself)")
     async def check_fame(
@@ -433,8 +428,8 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
         """Silently adjusts a message author's fame when a configured fame/defame reaction is added."""
-        # Fast-path guards before DB/API calls: require DB, guild context, recent message (<= 24h), and emoji.
-        if self.bot.db is None or payload.guild_id is None:
+        # Fast-path guards before DB/API calls: require guild context, recent message (<= 24h), and emoji.
+        if payload.guild_id is None:
             return
 
         if datetime.now(UTC) - discord.utils.snowflake_time(payload.message_id) > REACTION_FAME_MAX_AGE:

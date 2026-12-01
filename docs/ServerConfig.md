@@ -130,6 +130,6 @@ The bot will block any **Admin Roles** change or **Reset** that would immediatel
 | `Custom emoji ... is not from this server.` | Pick a standard Unicode emoji or a custom emoji uploaded to this server. |
 | `fame_emoji_id and defame_emoji_id must be different` | Choose a different emoji than the one already used for Fame or Defame. |
 | `Unable to start the reaction picker here. Please run config edit again in a server text channel.` | The editor could not attach a reaction listener to the message. Run `@grouchibot config edit` again in a regular server text channel where reactions are enabled. |
-| `Bot database is not configured...` / `Failed to verify...` / `Failed to save...` | The bot's database is unavailable or encountered a temporary error. Wait a moment and try again, or contact the bot host. |
+| `Something went wrong...` / `Failed to verify...` / `Failed to save...` | The bot's database is unavailable or encountered a temporary error. Wait a moment and try again, or contact the bot host. |
 | `No command called "..." found.` | Check the spelling after `@grouchibot`, or run `@grouchibot config` to see valid subcommands. |
 | **Can't add reactions in the channel?** | Make sure both you and the bot have **Add Reactions** and **Read Message History** permissions in the channel, or run `@grouchibot config edit` in another channel where reactions are allowed. |

@@ -68,12 +68,14 @@ class _PaginationButton(discord.ui.Button["TimeoutListView"]):
         if view is None:
             return
 
-        auth = await authorize_component_interaction(
-            interaction=interaction,
-            author_id=view.author_id,
-            db=view.db,
-        )
-        if auth is None:
+        if (
+            await authorize_component_interaction(
+                interaction=interaction,
+                author_id=view.author_id,
+                db=view.db,
+            )
+            is None
+        ):
             return
 
         new_page = max(0, min(view.page + self.delta, view.total_pages - 1))
@@ -91,7 +93,7 @@ class TimeoutListView(discord.ui.View):
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase | None,
+        db: AsyncIOMotorDatabase,
         author_id: int,
         timeouts: Sequence[UserTimeout],
         embed_color: int,

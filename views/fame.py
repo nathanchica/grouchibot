@@ -65,10 +65,10 @@ class GiveFameButton(
     def __init__(
         self,
         *,
+        db: AsyncIOMotorDatabase,
         target_id: int,
         actor_id: int,
         action: str = "raise",
-        db: AsyncIOMotorDatabase | None = None,
         disabled: bool = False,
         ttl: timedelta = FAME_ACTION_BUTTON_TTL,
     ):
@@ -162,10 +162,9 @@ class GiveFameButton(
             await send_ephemeral_notice(interaction=interaction, message=GENERIC_FAME_ERROR)
             return
 
-        db = self.db if self.db is not None else getattr(interaction.client, "db", None)
         try:
             timeout = await fetch_active_timeout(
-                db=db,
+                db=self.db,
                 guild_id=interaction.guild.id,
                 user_id=interaction.user.id,
             )
@@ -198,16 +197,11 @@ class GiveFameButton(
             )
             return
 
-        if db is None:
-            logger.error("Database unavailable when handling %s button click", self.custom_id)
-            await send_ephemeral_notice(interaction=interaction, message=GENERIC_FAME_ERROR)
-            return
-
         await interaction.response.defer(ephemeral=True, thinking=True)
 
         try:
             result = await modify_user_fame(
-                db=db,
+                db=self.db,
                 server_id=str(interaction.guild.id),
                 giver_id=str(interaction.user.id),
                 receiver_id=str(self.target_id),

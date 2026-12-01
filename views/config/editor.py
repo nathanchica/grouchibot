@@ -45,7 +45,7 @@ class ConfigEditView(discord.ui.LayoutView):
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase | None,
+        db: AsyncIOMotorDatabase,
         author_id: int,
         config: ServerConfig,
         guild: discord.Guild | None = None,
@@ -290,15 +290,9 @@ class ConfigEditView(discord.ui.LayoutView):
                 if guild is None:
                     return
 
-                resolved_db = self.db if self.db is not None else getattr(bot, "db", None)
-                if resolved_db is None:
-                    self.exit_emoji_picker(guild=guild, note=GENERIC_ERROR)
-                    await self._safe_edit_view()
-                    return
-
                 try:
                     timeout = await fetch_active_timeout(
-                        db=resolved_db,
+                        db=self.db,
                         guild_id=guild.id,
                         user_id=payload.user_id,
                     )
@@ -315,7 +309,7 @@ class ConfigEditView(discord.ui.LayoutView):
                     return
 
                 try:
-                    latest_config = await get_server_config(db=resolved_db, server_id=str(guild.id))
+                    latest_config = await get_server_config(db=self.db, server_id=str(guild.id))
                 except Exception as err:
                     logger.exception("Failed to reload config during emoji reaction in server %s", guild.id)
                     self.exit_emoji_picker(
@@ -352,7 +346,7 @@ class ConfigEditView(discord.ui.LayoutView):
 
                 try:
                     updated_config = await set_fame_emojis(
-                        db=resolved_db,
+                        db=self.db,
                         server_id=str(guild.id),
                         fame_emoji_id=new_fame,
                         defame_emoji_id=new_defame,

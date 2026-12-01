@@ -6,7 +6,13 @@ import pytest
 from bson import ObjectId
 from pydantic import ValidationError
 
-from db.client import get_database, get_mongo_client, ping_database
+from db.client import (
+    MONGO_URI_PLACEHOLDERS,
+    get_database,
+    get_mongo_client,
+    is_configured_mongo_uri,
+    ping_database,
+)
 from db.constants import (
     COLLECTION_FAME_TRANSACTIONS,
     COLLECTION_SERVER_CONFIGS,
@@ -175,10 +181,26 @@ def test_fame_transaction_model_with_source_and_source_id():
     assert reconstructed._id == oid
 
 
-def test_missing_uri_raises_value_error(monkeypatch):
-    monkeypatch.setenv("MONGODB_URI", "")
+@pytest.mark.parametrize("bad_uri", ["", "   ", *sorted(MONGO_URI_PLACEHOLDERS)])
+def test_missing_or_placeholder_uri_raises_value_error(monkeypatch, bad_uri: str):
+    monkeypatch.setenv("MONGODB_URI", bad_uri)
+    assert is_configured_mongo_uri() is False
     with patch("db.client._client", None), pytest.raises(ValueError, match="MONGODB_URI is not set"):
         get_mongo_client()
+
+
+def test_configured_mongo_uri_strips_whitespace(monkeypatch):
+    monkeypatch.setenv("MONGODB_URI", "  mongodb+srv://user:pass@cluster.mongodb.net/  ")
+    assert is_configured_mongo_uri() is True
+    with (
+        patch("db.client._client", None),
+        patch("db.client.AsyncIOMotorClient") as mock_motor,
+    ):
+        get_mongo_client()
+    mock_motor.assert_called_once_with(
+        "mongodb+srv://user:pass@cluster.mongodb.net/",
+        serverSelectionTimeoutMS=5000,
+    )
 
 
 def test_default_database_name(monkeypatch):
@@ -222,6 +244,104 @@ async def test_grouchibot_connect_db_false_skips_mongo():
         mock_get_db.assert_not_called()
         mock_ping.assert_not_called()
         assert bot.db is None
+
+
+@pytest.mark.parametrize("bad_uri", ["", "   ", *sorted(MONGO_URI_PLACEHOLDERS)])
+async def test_grouchibot_setup_hook_fails_fast_when_mongo_uri_missing(monkeypatch, bad_uri: str):
+    from bot import GrouchiBot
+
+    monkeypatch.setenv("MONGODB_URI", bad_uri)
+    bot = GrouchiBot(connect_db=True)
+    with (
+        patch("bot.get_database") as mock_get_db,
+        patch.object(bot, "load_extension", new=AsyncMock()) as mock_load_ext,
+        pytest.raises(ValueError, match="MONGODB_URI is missing or not set"),
+    ):
+        await bot.setup_hook()
+
+    mock_get_db.assert_not_called()
+    mock_load_ext.assert_not_awaited()
+    assert bot.db is None
+
+
+async def test_grouchibot_setup_hook_fails_fast_when_ping_fails(monkeypatch):
+    from bot import GrouchiBot
+
+    monkeypatch.setenv("MONGODB_URI", "mongodb+srv://user:pass@cluster.mongodb.net/")
+    bot = GrouchiBot(connect_db=True)
+    fake_db = MagicMock()
+    with (
+        patch("bot.get_database", return_value=fake_db),
+        patch("bot.ping_database", new=AsyncMock(side_effect=RuntimeError("ping failed"))),
+        patch("bot.init_db", new=AsyncMock()) as mock_init_db,
+        patch.object(bot, "load_extension", new=AsyncMock()) as mock_load_ext,
+        pytest.raises(RuntimeError, match="ping failed"),
+    ):
+        await bot.setup_hook()
+
+    mock_init_db.assert_not_awaited()
+    mock_load_ext.assert_not_awaited()
+    assert bot.db is None
+
+
+async def test_grouchibot_setup_hook_fails_fast_when_init_db_fails(monkeypatch):
+    from bot import GrouchiBot
+
+    monkeypatch.setenv("MONGODB_URI", "mongodb+srv://user:pass@cluster.mongodb.net/")
+    bot = GrouchiBot(connect_db=True)
+    fake_db = MagicMock()
+    with (
+        patch("bot.get_database", return_value=fake_db),
+        patch("bot.ping_database", new=AsyncMock(return_value=True)),
+        patch("bot.init_db", new=AsyncMock(side_effect=RuntimeError("init failed"))),
+        patch.object(bot, "load_extension", new=AsyncMock()) as mock_load_ext,
+        pytest.raises(RuntimeError, match="init failed"),
+    ):
+        await bot.setup_hook()
+
+    mock_load_ext.assert_not_awaited()
+    assert bot.db is None
+
+
+async def test_grouchibot_setup_hook_and_close_manage_db_lifecycle(monkeypatch):
+    from bot import GrouchiBot
+
+    monkeypatch.setenv("MONGODB_URI", "mongodb+srv://user:pass@cluster.mongodb.net/")
+    bot = GrouchiBot(connect_db=True)
+    fake_db = MagicMock()
+    fake_db.name = "grouchibot"
+    with (
+        patch("bot.get_database", return_value=fake_db),
+        patch("bot.ping_database", new=AsyncMock(return_value=True)) as mock_ping,
+        patch("bot.init_db", new=AsyncMock()) as mock_init_db,
+        patch.object(bot, "load_extension", new=AsyncMock()),
+    ):
+        await bot.setup_hook()
+        mock_ping.assert_awaited_once_with(fake_db)
+        mock_init_db.assert_awaited_once_with(fake_db)
+        assert bot.db is fake_db
+
+    with patch("bot.close_mongo_client", new=AsyncMock()) as mock_close_mongo:
+        await bot.close()
+
+    mock_close_mongo.assert_awaited_once()
+    assert bot.db is None
+
+
+@pytest.mark.parametrize("bad_uri", ["", "   ", *sorted(MONGO_URI_PLACEHOLDERS)])
+def test_bot_main_exits_when_mongo_uri_missing(monkeypatch, bad_uri: str):
+    import bot as bot_module
+
+    monkeypatch.setattr(bot_module, "TOKEN", "valid_discord_token")
+    monkeypatch.setenv("MONGODB_URI", bad_uri)
+    with (
+        patch.object(bot_module.bot, "run") as mock_run,
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        bot_module.main()
+
+    assert exc_info.value.code == 1
+    mock_run.assert_not_called()
 
 
 def test_embed_color_enum_and_hex_values():

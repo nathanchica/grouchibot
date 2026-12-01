@@ -1,8 +1,6 @@
-from utils.checks import command_requires_db, requires_db
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
     CONFIG_LOAD_ERROR,
-    DB_UNAVAILABLE_ERROR,
     GENERIC_ERROR,
     GUILD_ONLY_ERROR,
     RATE_LIMITED_ERROR,
@@ -48,7 +46,6 @@ from utils.user import (
 __all__ = [
     "ADMIN_PERMISSION_ERROR",
     "CONFIG_LOAD_ERROR",
-    "DB_UNAVAILABLE_ERROR",
     "GENERIC_ERROR",
     "GUILD_ONLY_ERROR",
     "MAX_TIMEOUT_SECONDS",
@@ -59,7 +56,6 @@ __all__ = [
     "CommandDoc",
     "build_command_usage_embed",
     "clear_user_bot_cache",
-    "command_requires_db",
     "contains_url_or_invite",
     "emoji_comparison_key",
     "escape_discord_text",
@@ -82,7 +78,6 @@ __all__ = [
     "normalize_optional_emoji",
     "normalize_single_line",
     "parse_timeout_duration",
-    "requires_db",
     "resolve_guild_member",
     "resolve_reaction_author_id",
     "resolve_user_id",

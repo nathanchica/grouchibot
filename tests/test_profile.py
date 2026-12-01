@@ -23,7 +23,6 @@ from db.models import ServerConfig
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
     CONFIG_LOAD_ERROR,
-    DB_UNAVAILABLE_ERROR,
     GUILD_ONLY_ERROR,
 )
 
@@ -178,18 +177,6 @@ async def test_set_avatar_rejects_outside_guild(profile_cog: ProfileCog):
     await profile_cog.set_avatar.callback(profile_cog, context)
 
     _assert_safe_reply(context, GUILD_ONLY_ERROR)
-
-
-async def test_set_avatar_fails_closed_when_db_missing():
-    bot = MagicMock(spec=commands.Bot)
-    bot.db = None
-    cog = ProfileCog(bot)
-    context = _make_context()
-
-    await cog.set_avatar.callback(cog, context)
-
-    _assert_safe_reply(context, DB_UNAVAILABLE_ERROR)
-    context.guild.me.edit.assert_not_called()
 
 
 async def test_set_avatar_fails_closed_on_config_error(profile_cog: ProfileCog):
