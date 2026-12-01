@@ -26,14 +26,15 @@ class _ConfirmResetButton(discord.ui.Button["ConfigResetConfirmView"]):
         view = self.view
         if view is None:
             return
-        auth = await authorize_component_interaction(
-            interaction=interaction,
-            author_id=view.author_id,
-            db=view.db,
-        )
-        if auth is None:
+        if (
+            await authorize_component_interaction(
+                interaction=interaction,
+                author_id=view.author_id,
+                db=view.db,
+            )
+            is None
+        ):
             return
-        resolved_db, _ = auth
 
         if would_lock_out_admin(user=interaction.user, proposed_role_ids=[]):
             await interaction.response.send_message(SELF_LOCKOUT_ERROR, ephemeral=True)
@@ -41,7 +42,7 @@ class _ConfirmResetButton(discord.ui.Button["ConfigResetConfirmView"]):
 
         try:
             updated_config = await upsert_server_config(
-                db=resolved_db,
+                db=view.db,
                 server_id=str(interaction.guild.id),
             )
         except Exception as err:

@@ -1,4 +1,11 @@
-from db.client import close_mongo_client, get_database, get_mongo_client, ping_database
+from db.client import (
+    MONGO_URI_PLACEHOLDERS,
+    close_mongo_client,
+    get_database,
+    get_mongo_client,
+    is_configured_mongo_uri,
+    ping_database,
+)
 from db.constants import (
     COLLECTION_FAME_TRANSACTIONS,
     COLLECTION_SERVER_CONFIGS,
@@ -70,6 +77,7 @@ __all__ = [
     "EMBED_COLOR_VALUES",
     "FAME_TRANSACTIONS_INDEXES",
     "FAME_TRANSACTIONS_VALIDATOR",
+    "MONGO_URI_PLACEHOLDERS",
     "SERVER_CONFIGS_INDEXES",
     "SERVER_CONFIGS_VALIDATOR",
     "SERVER_CONFIG_CACHE_MAXSIZE",
@@ -106,6 +114,7 @@ __all__ = [
     "init_db",
     "invalidate_server_config_cache",
     "invalidate_server_timeouts_cache",
+    "is_configured_mongo_uri",
     "is_database_error",
     "list_active_timeouts",
     "modify_user_fame",

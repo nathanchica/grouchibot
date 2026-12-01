@@ -7,6 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
+from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db import (
     TimeoutLookupError,
@@ -14,6 +15,7 @@ from db import (
     fetch_active_timeout,
     get_database,
     init_db,
+    is_configured_mongo_uri,
     is_database_error,
     ping_database,
 )
@@ -63,12 +65,6 @@ class DatabaseUnavailableCommandError(commands.CheckFailure):
 
 class DatabaseUnavailableAppError(app_commands.CheckFailure):
     """Raised when an application command cannot run because the database is unavailable or unreachable."""
-
-
-def _has_configured_mongo_uri() -> bool:
-    """Returns True when MONGODB_URI is set to a non-placeholder value."""
-    mongo_uri = (os.getenv("MONGODB_URI") or "").strip()
-    return bool(mongo_uri and mongo_uri != "your_mongodb_uri_here")
 
 
 class GrouchiCommandTree(app_commands.CommandTree):
@@ -155,7 +151,7 @@ class GrouchiBot(commands.Bot):
             case_insensitive=True,
             tree_cls=GrouchiCommandTree,
         )
-        self.db = None
+        self.db: AsyncIOMotorDatabase | None = None
         self.connect_db = connect_db
         self.add_check(self._check_user_not_timed_out)
 
@@ -180,17 +176,19 @@ class GrouchiBot(commands.Bot):
     async def setup_hook(self):
         # Require a live MongoDB connection on bot startup (sync.py passes connect_db=False).
         if self.connect_db:
-            if not _has_configured_mongo_uri():
+            if not is_configured_mongo_uri():
                 raise ValueError(
                     "MONGODB_URI is missing or not set in .env! "
                     "Please add your MongoDB connection string to .env before starting the bot."
                 )
             try:
-                self.db = get_database()
-                await ping_database(self.db)
-                await init_db(self.db)
+                db = get_database()
+                await ping_database(db)
+                await init_db(db)
+                self.db = db
                 logger.info("MongoDB Atlas connected and initialized: %s", self.db.name)
             except Exception as e:
+                self.db = None
                 logger.error("Failed to connect/initialize MongoDB: %s", e, exc_info=True)
                 raise
 
@@ -210,6 +208,7 @@ class GrouchiBot(commands.Bot):
     async def close(self):
         if self.connect_db:
             await close_mongo_client()
+        self.db = None
         await super().close()
 
     async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
@@ -325,7 +324,7 @@ def main():
         )
         sys.exit(1)
 
-    if not _has_configured_mongo_uri():
+    if not is_configured_mongo_uri():
         logger.error(
             "MONGODB_URI is missing or not set in .env! "
             "Please create a .env file based on .env.example and add your MongoDB connection string."

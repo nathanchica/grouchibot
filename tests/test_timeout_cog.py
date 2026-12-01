@@ -74,12 +74,11 @@ def _make_context(
     *,
     guild: MagicMock | object | None = _DEFAULT,
     author: MagicMock | None = None,
-    bot_db: object = _DEFAULT,
     members: list[MagicMock] | None = None,
     intents: discord.Intents | None = None,
 ) -> tuple[TimeoutCog, MagicMock]:
     bot = MagicMock(spec=commands.Bot)
-    bot.db = MagicMock() if bot_db is _DEFAULT else bot_db
+    bot.db = MagicMock()
     bot.intents = intents if intents is not None else discord.Intents.default()
     bot.user = MagicMock(display_name="grouchibot")
     bot.get_user = MagicMock(return_value=None)
@@ -112,20 +111,19 @@ async def test_setup_registers_timeout_cog():
 
 
 @pytest.mark.parametrize(
-    ("guild", "bot_db", "roles", "expected_error"),
+    ("guild", "roles", "expected_error"),
     [
-        (None, MagicMock(), [999], GUILD_ONLY_ERROR),
-        (_DEFAULT, MagicMock(), [111], ADMIN_PERMISSION_ERROR),
+        (None, [999], GUILD_ONLY_ERROR),
+        (_DEFAULT, [111], ADMIN_PERMISSION_ERROR),
     ],
 )
 async def test_timeout_commands_reject_dm_and_non_admins(
     guild: MagicMock | object | None,
-    bot_db: object,
     roles: list[int],
     expected_error: str,
 ):
     author = _make_member(user_id=ADMIN_ID, roles=roles)
-    cog, ctx = _make_context(guild=guild, bot_db=bot_db, author=author)
+    cog, ctx = _make_context(guild=guild, author=author)
     config = ServerConfig(server_id="111000000000000001", admin_role_ids=["999"])
 
     with (

@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import os
 import sys
 from typing import Any
 
@@ -8,7 +7,7 @@ from dotenv import load_dotenv
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo.errors import OperationFailure
 
-from db.client import close_mongo_client, get_database, ping_database
+from db.client import close_mongo_client, get_database, is_configured_mongo_uri, ping_database
 from db.constants import (
     COLLECTION_FAME_TRANSACTIONS,
     COLLECTION_SERVER_CONFIGS,
@@ -95,8 +94,7 @@ async def cli_main() -> None:
     )
     load_dotenv()
 
-    mongo_uri = os.getenv("MONGODB_URI")
-    if not mongo_uri or mongo_uri == "your_mongodb_uri_here":
+    if not is_configured_mongo_uri():
         print("\n❌ Error: MONGODB_URI is not set in your .env file.")
         print("Please add your MongoDB Atlas connection string to .env, for example:")
         print("MONGODB_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/?retryWrites=true&w=majority")

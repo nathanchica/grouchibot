@@ -11,6 +11,19 @@ logger = logging.getLogger("grouchibot.db")
 _client: AsyncIOMotorClient | None = None
 
 DEFAULT_TIMEOUT_MS: Final[int] = 5000
+MONGO_URI_PLACEHOLDERS: Final[frozenset[str]] = frozenset(
+    {
+        "your_mongodb_uri_here",
+        "mongodb+srv://<username>:<password>@<cluster>.mongodb.net/?retryWrites=true&w=majority",
+    }
+)
+
+
+def is_configured_mongo_uri(uri: str | None = None) -> bool:
+    """Returns True when `uri` (or `MONGODB_URI`) is set to a non-placeholder value."""
+    raw = uri if uri is not None else os.getenv("MONGODB_URI")
+    mongo_uri = (raw or "").strip()
+    return bool(mongo_uri and mongo_uri not in MONGO_URI_PLACEHOLDERS)
 
 
 def get_mongo_client(uri: str | None = None) -> AsyncIOMotorClient:
@@ -23,8 +36,9 @@ def get_mongo_client(uri: str | None = None) -> AsyncIOMotorClient:
     if _client is not None:
         return _client
 
-    mongo_uri = uri or os.getenv("MONGODB_URI")
-    if not mongo_uri:
+    raw_uri = uri if uri is not None else os.getenv("MONGODB_URI")
+    mongo_uri = (raw_uri or "").strip()
+    if not is_configured_mongo_uri(mongo_uri):
         raise ValueError("MONGODB_URI is not set. Please provide a MongoDB connection string in .env.")
 
     logger.info("Initializing MongoDB client...")

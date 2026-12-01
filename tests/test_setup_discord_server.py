@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import setup_discord_server
-from db import EmbedColor, ServerConfig
+from db import MONGO_URI_PLACEHOLDERS, EmbedColor, ServerConfig
 
 
 def _make_inputs(responses: list[str]):
@@ -121,8 +121,9 @@ def test_prompt_defame_emoji_id_rejects_variation_selector_duplicate_and_accepts
     assert "cannot be the same as fame emoji" in captured.out
 
 
-async def test_cli_main_exits_when_mongodb_uri_missing(monkeypatch, capsys):
-    monkeypatch.setenv("MONGODB_URI", "")
+@pytest.mark.parametrize("bad_uri", ["", "   ", *sorted(MONGO_URI_PLACEHOLDERS)])
+async def test_cli_main_exits_when_mongodb_uri_missing(monkeypatch, capsys, bad_uri: str):
+    monkeypatch.setenv("MONGODB_URI", bad_uri)
 
     with (
         patch("setup_discord_server.load_dotenv"),

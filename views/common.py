@@ -59,7 +59,7 @@ async def _authorize_admin_component(
     interaction: discord.Interaction,
     author_id: int,
     db: AsyncIOMotorDatabase,
-) -> tuple[AsyncIOMotorDatabase, ServerConfig]:
+) -> ServerConfig:
     await _validate_caller_and_timeout(
         interaction=interaction,
         author_id=author_id,
@@ -75,7 +75,7 @@ async def _authorize_admin_component(
     if not is_server_admin(user=interaction.user, admin_role_ids=latest_config.admin_role_ids):
         raise _ComponentAuthError(ADMIN_PERMISSION_ERROR)
 
-    return db, latest_config
+    return latest_config
 
 
 async def authorize_caller_interaction(
@@ -102,7 +102,7 @@ async def authorize_component_interaction(
     interaction: discord.Interaction,
     author_id: int,
     db: AsyncIOMotorDatabase,
-) -> tuple[AsyncIOMotorDatabase, ServerConfig] | None:
+) -> ServerConfig | None:
     """Verifies guild, caller identity, timeout status, and current admin permission."""
     try:
         return await _authorize_admin_component(

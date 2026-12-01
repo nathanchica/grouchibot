@@ -122,7 +122,7 @@ class GiveFameButton(
         target_id = int(match.group("target_id"))
         actor_id = int(match.group("actor_id"))
         disabled = bool(getattr(item, "disabled", False))
-        db = interaction.client.db
+        db = getattr(interaction.client, "db", None)
         return cls(
             db=db,
             target_id=target_id,

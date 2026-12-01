@@ -655,6 +655,17 @@ async def test_global_fail_closed_timeout_lookup_and_runtime_db_errors():
     comp_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
 
     comp_interaction.response.send_message.reset_mock()
+    expected_cfg = ServerConfig(server_id="111", admin_role_ids=["999"])
+    with (
+        patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("views.common.get_server_config", new=AsyncMock(return_value=expected_cfg)),
+    ):
+        assert (
+            await authorize_component_interaction(interaction=comp_interaction, author_id=222, db=MagicMock())
+            == expected_cfg
+        )
+    comp_interaction.response.send_message.assert_not_awaited()
+
     with (
         patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
         patch("views.common.get_server_config", new=AsyncMock(side_effect=ServerSelectionTimeoutError("down"))),
