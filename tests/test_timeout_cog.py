@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
@@ -17,6 +17,7 @@ from cogs.timeout import (
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from db.models import ServerConfig, UserTimeout
 from utils.constants import ADMIN_PERMISSION_ERROR, DB_UNAVAILABLE_ERROR, GUILD_ONLY_ERROR
+from utils.timeouts import get_expires_at
 from views.common import CALLER_ONLY_CONTROL_ERROR
 from views.timeout import TIMEOUT_LIST_PAGE_SIZE, TimeoutListView, build_timeout_list_embed
 
@@ -195,6 +196,7 @@ async def test_timeout_user_success_and_allows_targeting_other_admins():
     assert save_kwargs["server_id"] == "111000000000000001"
     assert save_kwargs["user_id"] == str(TARGET_ID)
     assert save_kwargs["moderator_id"] == str(ADMIN_ID)
+    assert save_kwargs["expires_at"].microsecond == 0
     delta = save_kwargs["expires_at"] - datetime.now(UTC)
     assert timedelta(days=3) - timedelta(seconds=5) <= delta <= timedelta(days=3) + timedelta(seconds=5)
 
@@ -573,3 +575,14 @@ async def test_grouchibot_mention_dispatch_routes_timeout_subcommands_and_fallba
         await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> timeout lsit"))
         assert "Unknown timeout subcommand or member `lsit`" in mock_reply.await_args.args[0]
         guild.query_members.assert_not_awaited()
+
+
+def test_get_expires_at_zeroes_microseconds_and_normalizes_utc():
+    naive_now = datetime(2026, 11, 30, 12, 0, 5, 987654)
+    assert get_expires_at(duration=timedelta(minutes=1), now=naive_now) == datetime(
+        2026, 11, 30, 12, 1, 5, 0, tzinfo=UTC
+    )
+
+    offset_tz = timezone(timedelta(hours=-8))
+    aware_now = datetime(2026, 11, 30, 12, 0, 5, 500000, tzinfo=offset_tz)
+    assert get_expires_at(duration=timedelta(hours=1), now=aware_now) == datetime(2026, 11, 30, 21, 0, 5, 0, tzinfo=UTC)

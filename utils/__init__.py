@@ -28,7 +28,7 @@ from utils.text import (
     sanitize_user_message,
     strip_unsafe_chars,
 )
-from utils.timeouts import format_discord_timestamp, format_timeout_notice
+from utils.timeouts import format_discord_timestamp, format_timeout_notice, get_expires_at
 from utils.user import (
     USER_BOT_CACHE_MAXSIZE,
     USER_BOT_CACHE_TTL_SECONDS,
@@ -63,6 +63,7 @@ __all__ = [
     "format_discord_timestamp",
     "format_timeout_notice",
     "get_bot_mention_label",
+    "get_expires_at",
     "has_any_role",
     "has_moderate_members_permission",
     "is_bot_or_system_user",

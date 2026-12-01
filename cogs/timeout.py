@@ -1,5 +1,4 @@
 import logging
-from datetime import UTC, datetime
 from typing import Final
 
 from discord.ext import commands
@@ -16,7 +15,7 @@ from db import (
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
 from utils.duration import parse_timeout_duration
 from utils.text import escape_discord_text
-from utils.timeouts import format_discord_timestamp
+from utils.timeouts import format_discord_timestamp, get_expires_at
 from utils.user import is_bot_or_system_user, resolve_guild_member, resolve_user_id
 from views.timeout import TIMEOUT_LIST_PAGE_SIZE, TimeoutListView, build_timeout_list_embed
 
@@ -130,7 +129,7 @@ class TimeoutCog(AdminMentionCog):
             await self._reply(context=context, message=str(err))
             return
 
-        expires_at = datetime.now(UTC) + duration
+        expires_at = get_expires_at(duration=duration)
         try:
             saved = await set_user_timeout(
                 db=self.bot.db,
