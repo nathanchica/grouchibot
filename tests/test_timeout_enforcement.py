@@ -174,6 +174,23 @@ async def test_slash_command_tree_blocks_timed_out_users_with_ephemeral_notice()
         assert await bot.tree.interaction_check(interaction) is False
     interaction.response.autocomplete.assert_awaited_once_with([])
 
+    # Uncached guild falls back to interaction.guild_id; DM (both None) passes guild_id=None
+    interaction.type = discord.InteractionType.application_command
+    interaction.guild = None
+    interaction.guild_id = 111
+    with patch("bot.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)) as mock_fetch:
+        try:
+            await bot.tree.interaction_check(interaction)
+            raise AssertionError("Expected UserTimedOutAppError")
+        except UserTimedOutAppError:
+            pass
+    mock_fetch.assert_awaited_once_with(db=bot.db, guild_id=111, user_id=222)
+
+    interaction.guild_id = None
+    with patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)) as mock_fetch:
+        assert await bot.tree.interaction_check(interaction) is True
+    mock_fetch.assert_awaited_once_with(db=bot.db, guild_id=None, user_id=222)
+
     # Non-timeout AppCommandError delegates to super().on_error
     with patch.object(app_commands.CommandTree, "on_error", new=AsyncMock()) as mock_super_on_error:
         other_app_err = app_commands.CheckFailure("other")

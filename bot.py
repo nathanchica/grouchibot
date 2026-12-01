@@ -50,10 +50,21 @@ class UserTimedOutAppError(app_commands.CheckFailure):
 class GrouchiCommandTree(app_commands.CommandTree):
     """Application command tree enforcing per-server user timeouts globally."""
 
+    @staticmethod
+    def _resolve_guild_id(interaction: discord.Interaction) -> int | None:
+        guild = getattr(interaction, "guild", None)
+        guild_id = getattr(guild, "id", None)
+        if guild_id is not None:
+            return guild_id
+        raw_guild_id = getattr(interaction, "guild_id", None)
+        if isinstance(raw_guild_id, int) and not isinstance(raw_guild_id, bool):
+            return raw_guild_id
+        return None
+
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
         timeout = await fetch_active_timeout(
             db=getattr(interaction.client, "db", None),
-            guild_id=getattr(interaction.guild, "id", None),
+            guild_id=self._resolve_guild_id(interaction),
             user_id=interaction.user.id,
         )
         if timeout is None:
@@ -82,7 +93,7 @@ class GrouchiCommandTree(app_commands.CommandTree):
             except discord.HTTPException:
                 logger.warning(
                     "Failed to send ephemeral timeout notice in server %s",
-                    getattr(interaction.guild, "id", None),
+                    self._resolve_guild_id(interaction),
                     exc_info=True,
                 )
             return
