@@ -128,7 +128,7 @@ async def list_active_timeouts(
     active: list[UserTimeout] = []
     async for doc in cursor:
         timeout = UserTimeout.from_dict(doc)
-        if timeout.expires_at > datetime.now(UTC):
+        if timeout.expires_at > now:
             active.append(timeout)
     return active
 
