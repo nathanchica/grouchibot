@@ -25,7 +25,8 @@ from db.errors import TimeoutLookupError
 from db.models import ServerConfig, UserTimeout
 from utils.constants import GENERIC_ERROR
 from utils.timeouts import format_timeout_notice
-from views.common import authorize_caller_interaction, authorize_component_interaction
+from views.common import authorize_caller_interaction, authorize_component_interaction, sanitize_db_error_message
+from views.config.common import CONFIG_SAVE_ERROR
 from views.config.editor import ConfigEditView
 from views.config.reset import ConfigResetConfirmView
 from views.fame import GiveFameButton
@@ -723,3 +724,130 @@ async def test_global_db_checking_and_fail_closed_timeout_lookup_errors():
     mock_save_emojis.assert_not_awaited()
     assert editor_view.is_picking_emoji is False
     editor_view.message.edit.assert_awaited_once()
+
+
+async def test_config_mutation_errors_route_through_db_classification_and_safe_reply():
+    guild = _make_guild()
+    admin = _make_member(user_id=222, roles=[999])
+    admin.guild_permissions = discord.Permissions(moderate_members=True)
+    config = ServerConfig(server_id="111", admin_role_ids=["999"], fame_emoji_id="⭐")
+    db_exc = ServerSelectionTimeoutError("unreachable")
+    non_db_exc = ValueError("unexpected state")
+
+    assert sanitize_db_error_message(err=db_exc, fallback=CONFIG_SAVE_ERROR) == GENERIC_ERROR
+    assert sanitize_db_error_message(err=non_db_exc, fallback=CONFIG_SAVE_ERROR) == CONFIG_SAVE_ERROR
+
+    def make_interaction(*, send_exc: Exception | None = None) -> MagicMock:
+        interaction = MagicMock(spec=discord.Interaction)
+        interaction.guild = guild
+        interaction.user = admin
+        interaction.client = MagicMock(db=MagicMock())
+        interaction.response = MagicMock()
+        interaction.response.is_done = MagicMock(return_value=False)
+        interaction.response.send_message = AsyncMock(side_effect=send_exc) if send_exc is not None else AsyncMock()
+        interaction.response.edit_message = AsyncMock()
+        interaction.followup = MagicMock()
+        interaction.followup.send = AsyncMock()
+        return interaction
+
+    mock_bot = MagicMock(spec=discord.Client)
+    view = ConfigEditView(db=MagicMock(), author_id=222, config=config, guild=guild, bot=mock_bot)
+
+    with (
+        patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("views.common.get_server_config", new=AsyncMock(return_value=config)),
+    ):
+        # EmbedColorSelect DB error -> GENERIC_ERROR; non-DB error -> CONFIG_SAVE_ERROR; HTTPException -> caught
+        view.color_select._values = ["blue"]
+        color_db_interaction = make_interaction()
+        with patch("views.config.controls.set_embed_color", new=AsyncMock(side_effect=db_exc)):
+            await view.color_select.callback(color_db_interaction)
+        color_db_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+        color_db_interaction.response.edit_message.assert_not_awaited()
+
+        color_non_db_interaction = make_interaction()
+        with patch("views.config.controls.set_embed_color", new=AsyncMock(side_effect=non_db_exc)):
+            await view.color_select.callback(color_non_db_interaction)
+        color_non_db_interaction.response.send_message.assert_awaited_once_with(CONFIG_SAVE_ERROR, ephemeral=True)
+
+        http_exc = discord.HTTPException(MagicMock(status=400), "expired")
+        color_http_fail = make_interaction(send_exc=http_exc)
+        with patch("views.config.controls.set_embed_color", new=AsyncMock(side_effect=db_exc)):
+            await view.color_select.callback(color_http_fail)
+
+        # AdminRolesSelect DB error -> GENERIC_ERROR
+        role = MagicMock(spec=discord.Role, id=999)
+        role.is_default = MagicMock(return_value=False)
+        view.roles_select._values = [role]
+        roles_interaction = make_interaction()
+        with patch("views.config.controls.set_admin_roles", new=AsyncMock(side_effect=db_exc)):
+            await view.roles_select.callback(roles_interaction)
+        roles_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+        roles_interaction.response.edit_message.assert_not_awaited()
+
+        # ClearPendingEmojiButton DB error -> GENERIC_ERROR
+        view.pending_emoji_field = "fame"
+        view.render_picker_layout(field="fame", guild=guild)
+        clear_interaction = make_interaction()
+        with patch("views.config.controls.set_fame_emojis", new=AsyncMock(side_effect=db_exc)):
+            await view.clear_emoji_button.callback(clear_interaction)
+        clear_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+        clear_interaction.response.edit_message.assert_not_awaited()
+
+        # ConfigResetConfirmView confirm button DB error -> GENERIC_ERROR; non-DB error -> CONFIG_SAVE_ERROR
+        on_confirmed = AsyncMock()
+        reset_view = ConfigResetConfirmView(
+            db=MagicMock(),
+            author_id=222,
+            config=config,
+            guild=guild,
+            on_confirmed=on_confirmed,
+        )
+        reset_db_interaction = make_interaction()
+        with patch("views.config.reset.upsert_server_config", new=AsyncMock(side_effect=db_exc)):
+            await reset_view.confirm_button.callback(reset_db_interaction)
+        reset_db_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+        reset_db_interaction.response.edit_message.assert_not_awaited()
+        on_confirmed.assert_not_awaited()
+
+        reset_non_db_interaction = make_interaction()
+        with patch("views.config.reset.upsert_server_config", new=AsyncMock(side_effect=non_db_exc)):
+            await reset_view.confirm_button.callback(reset_non_db_interaction)
+        reset_non_db_interaction.response.send_message.assert_awaited_once_with(CONFIG_SAVE_ERROR, ephemeral=True)
+
+    # ConfigEditView emoji reaction save classifies DB vs non-DB errors consistently
+    for save_exc, expected_note in ((db_exc, GENERIC_ERROR), (non_db_exc, CONFIG_SAVE_ERROR)):
+        picker_view = ConfigEditView(
+            db=MagicMock(),
+            author_id=222,
+            config=config,
+            guild=guild,
+            bot=mock_bot,
+            reaction_timeout=0.5,
+        )
+        picker_view.message = MagicMock(spec=discord.Message, id=888)
+        picker_view.message.edit = AsyncMock()
+        picker_view.message.remove_reaction = AsyncMock()
+        picker_view.pending_emoji_field = "fame"
+        emoji_mock = MagicMock(id=None)
+        emoji_mock.name = "🔥"
+        reaction_payload = MagicMock(
+            spec=discord.RawReactionActionEvent,
+            message_id=888,
+            user_id=222,
+            emoji=emoji_mock,
+            member=admin,
+        )
+        mock_bot.wait_for = AsyncMock(return_value=reaction_payload)
+        with (
+            patch("views.config.editor.fetch_active_timeout", new=AsyncMock(return_value=None)),
+            patch("views.config.editor.get_server_config", new=AsyncMock(return_value=config)),
+            patch("views.config.editor.set_fame_emojis", new=AsyncMock(side_effect=save_exc)),
+        ):
+            await picker_view._wait_for_emoji_reaction(bot=mock_bot, field="fame", session_id=0)
+        assert picker_view.is_picking_emoji is False
+        edited_view = picker_view.message.edit.await_args.kwargs["view"]
+        rendered_texts = [
+            child.content for child in edited_view.container.children if isinstance(child, discord.ui.TextDisplay)
+        ]
+        assert any(expected_note in text for text in rendered_texts)

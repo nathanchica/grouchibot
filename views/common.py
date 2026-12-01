@@ -57,6 +57,11 @@ async def _validate_caller_and_timeout(
     return resolved_db
 
 
+def sanitize_db_error_message(*, err: BaseException, fallback: str) -> str:
+    """Returns GENERIC_ERROR for database/connectivity errors, or `fallback` otherwise."""
+    return GENERIC_ERROR if is_database_error(exc=err) else fallback
+
+
 async def _authorize_admin_component(
     *,
     interaction: discord.Interaction,
@@ -76,8 +81,7 @@ async def _authorize_admin_component(
         latest_config = await get_server_config(db=resolved_db, server_id=str(interaction.guild.id))
     except Exception as err:
         logger.exception("Failed to load server config for server %s", interaction.guild.id)
-        error_message = GENERIC_ERROR if is_database_error(exc=err) else CONFIG_LOAD_ERROR
-        raise _ComponentAuthError(error_message) from err
+        raise _ComponentAuthError(sanitize_db_error_message(err=err, fallback=CONFIG_LOAD_ERROR)) from err
 
     if not is_server_admin(user=interaction.user, admin_role_ids=latest_config.admin_role_ids):
         raise _ComponentAuthError(ADMIN_PERMISSION_ERROR)

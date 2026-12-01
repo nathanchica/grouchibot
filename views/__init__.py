@@ -2,6 +2,7 @@ from views.common import (
     CALLER_ONLY_CONTROL_ERROR,
     authorize_caller_interaction,
     authorize_component_interaction,
+    sanitize_db_error_message,
 )
 from views.config import (
     CONFIG_EDIT_TIMEOUT_SECONDS,
@@ -66,6 +67,7 @@ __all__ = [
     "format_action_message",
     "format_admin_roles_display",
     "format_emoji_display",
+    "sanitize_db_error_message",
     "validate_emoji_input",
     "would_lock_out_admin",
 ]

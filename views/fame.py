@@ -200,7 +200,7 @@ class GiveFameButton(
 
         if db is None:
             logger.error("Database unavailable when handling %s button click", self.custom_id)
-            await interaction.response.send_message(GENERIC_FAME_ERROR, ephemeral=True)
+            await send_ephemeral_notice(interaction=interaction, message=GENERIC_FAME_ERROR)
             return
 
         await interaction.response.defer(ephemeral=True, thinking=True)
