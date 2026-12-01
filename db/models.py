@@ -21,6 +21,11 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def ensure_utc_datetime(value: datetime) -> datetime:
+    """Normalizes a datetime to timezone-aware UTC (treating naive datetimes as UTC)."""
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
 def _coerce_id_str(value: object) -> str:
     if value is None or isinstance(value, bool):
         raise ValueError("ID must be a non-empty string")
@@ -220,3 +225,23 @@ class ServerConfig(_MongoModel):
         if normalized.get("admin_role_ids") is None:
             normalized["admin_role_ids"] = []
         return cls.model_validate(normalized)
+
+
+class UserTimeout(_MongoModel):
+    """Per-server active bot command timeout stored in the user_timeouts collection."""
+
+    server_id: Annotated[str, BeforeValidator(lambda v: normalize_discord_id(v, field_name="server_id"))]
+    user_id: Annotated[str, BeforeValidator(lambda v: normalize_discord_id(v, field_name="user_id"))]
+    moderator_id: Annotated[str, BeforeValidator(lambda v: normalize_discord_id(v, field_name="moderator_id"))]
+    created_at: datetime = Field(default_factory=_utc_now)
+    expires_at: datetime
+
+    @field_validator("created_at", mode="before")
+    @classmethod
+    def _default_created_at(cls, value: object) -> object:
+        return _utc_now() if value is None else value
+
+    @field_validator("created_at", "expires_at", mode="after")
+    @classmethod
+    def _normalize_utc_datetimes(cls, value: datetime) -> datetime:
+        return ensure_utc_datetime(value)

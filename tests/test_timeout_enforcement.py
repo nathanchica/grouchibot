@@ -1,0 +1,303 @@
+import asyncio
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from bot import GrouchiBot, GrouchiCommandTree, UserTimedOutAppError, UserTimedOutCommandError
+from cogs.config import ConfigCog
+from cogs.fame import FameCog
+from cogs.timeout import TimeoutCog
+from db.models import ServerConfig, UserTimeout
+from utils.timeouts import format_timeout_notice
+from views.config.common import authorize_component_interaction
+from views.config.editor import ConfigEditView
+from views.fame import GiveFameButton
+
+
+def _make_member(*, user_id: int = 222, roles: list[int] | None = None) -> MagicMock:
+    member = MagicMock(spec=discord.Member)
+    member.id = user_id
+    member.bot = False
+    member.system = False
+    member.display_name = f"user_{user_id}"
+    member.roles = [MagicMock(id=rid) for rid in (roles or [999])]
+    member.guild_permissions = discord.Permissions.none()
+    return member
+
+
+def _make_guild(*, guild_id: int = 111) -> MagicMock:
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = guild_id
+    guild.me = MagicMock(spec=discord.Member)
+    guild.me.display_name = "grouchibot"
+    return guild
+
+
+async def test_mention_commands_block_timed_out_user_and_timed_out_admin_including_self_cancel():
+    bot = GrouchiBot(connect_db=False)
+    bot.db = MagicMock()
+    bot.loop = asyncio.get_running_loop()
+    await bot.add_cog(ConfigCog(bot))
+    await bot.add_cog(TimeoutCog(bot))
+
+    fake_bot_user = MagicMock(id=777777777777777777)
+    bot._connection.user = fake_bot_user
+
+    guild = _make_guild()
+    timed_out_admin = _make_member(user_id=222, roles=[999])
+    expires_at = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    active_timeout = UserTimeout(
+        server_id="111",
+        user_id="222",
+        moderator_id="333",
+        expires_at=expires_at,
+    )
+
+    def make_msg(content: str) -> MagicMock:
+        msg = MagicMock(spec=discord.Message)
+        msg.content = content
+        msg.author = timed_out_admin
+        msg.guild = guild
+        msg.channel = MagicMock(spec=discord.TextChannel)
+        msg.attachments = []
+        msg.created_at = datetime.now(UTC)
+        msg._state = bot._connection
+        return msg
+
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)),
+        patch("cogs.config.get_server_config", new=AsyncMock()) as mock_cfg,
+        patch("cogs.timeout.cancel_user_timeout", new=AsyncMock()) as mock_cancel,
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        # Known mention commands (including timeout cancel @self and message edits) are blocked
+        for content in (
+            f"<@{fake_bot_user.id}> config show",
+            f"<@{fake_bot_user.id}> timeout cancel <@222>",
+            f"<@{fake_bot_user.id}> unknowncmd",
+        ):
+            mock_reply.reset_mock()
+            await bot.process_commands(make_msg(content))
+            await asyncio.sleep(0)
+            mock_reply.assert_awaited_once()
+            assert mock_reply.await_args.args[0] == format_timeout_notice(expires_at=expires_at)
+            assert mock_reply.await_args.kwargs["mention_author"] is False
+            assert mock_reply.await_args.kwargs["delete_after"] == 10.0
+
+        # Edited message also blocked
+        mock_reply.reset_mock()
+        await bot.on_message_edit(
+            make_msg(f"<@{fake_bot_user.id}> config"),
+            make_msg(f"<@{fake_bot_user.id}> config show"),
+        )
+        await asyncio.sleep(0)
+        assert mock_reply.await_args.args[0] == format_timeout_notice(expires_at=expires_at)
+
+    mock_cfg.assert_not_awaited()
+    mock_cancel.assert_not_awaited()
+
+
+async def test_bot_on_command_error_routes_non_timeout_check_failure_to_super():
+    bot = GrouchiBot(connect_db=False)
+    ctx = MagicMock(spec=commands.Context)
+    ctx.reply = AsyncMock()
+
+    timeout_err = UserTimedOutCommandError(expires_at=datetime.now(UTC) + timedelta(minutes=5))
+    with patch("discord.ext.commands.Bot.on_command_error", new=AsyncMock()) as mock_super:
+        await bot.on_command_error(ctx, timeout_err)
+        ctx.reply.assert_awaited_once()
+        mock_super.assert_not_called()
+
+        other_err = commands.CheckFailure("other")
+        await bot.on_command_error(ctx, other_err)
+        mock_super.assert_awaited_once_with(ctx, other_err)
+
+
+async def test_slash_command_tree_blocks_timed_out_users_with_ephemeral_notice():
+    bot = GrouchiBot(connect_db=False)
+    bot.db = MagicMock()
+    assert isinstance(bot.tree, GrouchiCommandTree)
+
+    expires_at = datetime(2026, 12, 1, 15, 30, 0, tzinfo=UTC)
+    active_timeout = UserTimeout(
+        server_id="111",
+        user_id="222",
+        moderator_id="333",
+        expires_at=expires_at,
+    )
+
+    interaction = MagicMock(spec=discord.Interaction)
+    interaction.client = bot
+    interaction.guild = _make_guild()
+    interaction.user = _make_member(user_id=222)
+    interaction.type = discord.InteractionType.application_command
+    interaction.response = MagicMock()
+    interaction.response.is_done = MagicMock(return_value=False)
+    interaction.response.send_message = AsyncMock()
+    interaction.response.autocomplete = AsyncMock()
+    interaction.followup = MagicMock()
+    interaction.followup.send = AsyncMock()
+
+    # Allowed when not timed out
+    with patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)):
+        assert await bot.tree.interaction_check(interaction) is True
+
+    # Blocked when timed out -> raises UserTimedOutAppError and on_error sends ephemeral response
+    with patch("bot.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
+        try:
+            await bot.tree.interaction_check(interaction)
+            raise AssertionError("Expected UserTimedOutAppError")
+        except UserTimedOutAppError as err:
+            await bot.tree.on_error(interaction, err)
+
+    interaction.response.send_message.assert_awaited_once_with(
+        format_timeout_notice(expires_at=expires_at),
+        ephemeral=True,
+    )
+
+    # Followup path if response was already done
+    interaction.response.is_done.return_value = True
+    await bot.tree.on_error(interaction, UserTimedOutAppError(expires_at=expires_at))
+    interaction.followup.send.assert_awaited_once_with(
+        format_timeout_notice(expires_at=expires_at),
+        ephemeral=True,
+    )
+
+    # Autocomplete returns empty choices cleanly without raising
+    interaction.type = discord.InteractionType.autocomplete
+    with patch("bot.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
+        assert await bot.tree.interaction_check(interaction) is False
+    interaction.response.autocomplete.assert_awaited_once_with([])
+
+    # Non-timeout AppCommandError delegates to super().on_error
+    with patch.object(app_commands.CommandTree, "on_error", new=AsyncMock()) as mock_super_on_error:
+        other_app_err = app_commands.CheckFailure("other")
+        await bot.tree.on_error(interaction, other_app_err)
+        mock_super_on_error.assert_awaited_once_with(interaction, other_app_err)
+
+
+async def test_give_fame_button_blocks_timed_out_user_ephemerally():
+    mock_db = MagicMock()
+    button = GiveFameButton(db=mock_db, target_id=333, actor_id=444)
+
+    expires_at = datetime(2026, 12, 2, 10, 0, 0, tzinfo=UTC)
+    active_timeout = UserTimeout(
+        server_id="111",
+        user_id="222",
+        moderator_id="999",
+        expires_at=expires_at,
+    )
+
+    interaction = MagicMock(spec=discord.Interaction)
+    interaction.guild = _make_guild()
+    interaction.user = _make_member(user_id=222)
+    interaction.message = MagicMock(id=555, created_at=datetime.now(UTC))
+    interaction.response = MagicMock()
+    interaction.response.send_message = AsyncMock()
+
+    with (
+        patch("views.fame.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)),
+        patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+    ):
+        await button.callback(interaction)
+
+    interaction.response.send_message.assert_awaited_once_with(
+        format_timeout_notice(expires_at=expires_at),
+        ephemeral=True,
+    )
+    mock_modify.assert_not_awaited()
+
+
+async def test_reaction_fame_ignores_timed_out_reactor_silently():
+    bot = MagicMock(spec=commands.Bot)
+    bot.db = MagicMock()
+    bot.user = MagicMock(id=999999)
+    cog = FameCog(bot)
+
+    payload = MagicMock(spec=discord.RawReactionActionEvent)
+    payload.guild_id = 111
+    payload.user_id = 222
+    payload.message_author_id = 333
+    payload.message_id = discord.utils.time_snowflake(datetime.now(UTC))
+    payload.member = _make_member(user_id=222)
+    payload.emoji = MagicMock()
+    payload.emoji.id = None
+    payload.emoji.name = "⭐"
+
+    config = ServerConfig(server_id="111", fame_emoji_id="⭐")
+    active_timeout = UserTimeout(
+        server_id="111",
+        user_id="222",
+        moderator_id="999",
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+    )
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("cogs.fame.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)),
+        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+    ):
+        await cog.on_raw_reaction_add(payload)
+
+    mock_modify.assert_not_awaited()
+
+
+async def test_config_panel_controls_and_reaction_picker_block_timed_out_admin():
+    guild = _make_guild()
+    admin = _make_member(user_id=222, roles=[999])
+    expires_at = datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC)
+    active_timeout = UserTimeout(
+        server_id="111",
+        user_id="222",
+        moderator_id="333",
+        expires_at=expires_at,
+    )
+
+    interaction = MagicMock(spec=discord.Interaction)
+    interaction.guild = guild
+    interaction.user = admin
+    interaction.response = MagicMock()
+    interaction.response.send_message = AsyncMock()
+
+    with patch("views.config.common.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
+        result = await authorize_component_interaction(
+            interaction=interaction,
+            author_id=222,
+            db=MagicMock(),
+        )
+    assert result is None
+    interaction.response.send_message.assert_awaited_once_with(
+        format_timeout_notice(expires_at=expires_at),
+        ephemeral=True,
+    )
+
+    # Also verify reaction picker exits if admin gets timed out mid-pick
+    config = ServerConfig(server_id="111", admin_role_ids=["999"])
+    mock_bot = MagicMock(spec=discord.Client)
+    view = ConfigEditView(db=MagicMock(), author_id=222, config=config, guild=guild, bot=mock_bot)
+    view.message = MagicMock(spec=discord.Message)
+    view.message.id = 888
+    view.message.edit = AsyncMock()
+    view.message.remove_reaction = AsyncMock()
+    view.pending_emoji_field = "fame"
+
+    payload = MagicMock(spec=discord.RawReactionActionEvent)
+    payload.message_id = 888
+    payload.user_id = 222
+    payload.emoji = MagicMock(id=None, name="⭐")
+    payload.member = admin
+
+    mock_bot.wait_for = AsyncMock(return_value=payload)
+
+    with (
+        patch("views.config.editor.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)),
+        patch("views.config.editor.set_fame_emojis", new=AsyncMock()) as mock_save_emojis,
+    ):
+        await view._wait_for_emoji_reaction(bot=mock_bot, field="fame", session_id=0)
+
+    mock_save_emojis.assert_not_awaited()
+    assert view.is_picking_emoji is False
+    view.message.edit.assert_awaited_once()

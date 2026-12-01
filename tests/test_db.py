@@ -11,13 +11,14 @@ from db.constants import (
     COLLECTION_FAME_TRANSACTIONS,
     COLLECTION_SERVER_CONFIGS,
     COLLECTION_USER_FAME_TOTALS,
+    COLLECTION_USER_TIMEOUTS,
     DEFAULT_DATABASE_NAME,
     DEFAULT_EMBED_COLOR,
     EMBED_COLOR_VALUES,
     EmbedColor,
     FameSource,
 )
-from db.models import FameTransaction, ServerConfig, UserFameTotal
+from db.models import FameTransaction, ServerConfig, UserFameTotal, UserTimeout
 from db.schemas import (
     FAME_TRANSACTIONS_INDEXES,
     FAME_TRANSACTIONS_VALIDATOR,
@@ -25,6 +26,8 @@ from db.schemas import (
     SERVER_CONFIGS_VALIDATOR,
     USER_FAME_TOTALS_INDEXES,
     USER_FAME_TOTALS_VALIDATOR,
+    USER_TIMEOUTS_INDEXES,
+    USER_TIMEOUTS_VALIDATOR,
 )
 from db.setup import init_db
 
@@ -501,6 +504,7 @@ async def test_init_db_initializes_all_collections_including_server_configs():
         (COLLECTION_USER_FAME_TOTALS, "uniq_server_user"),
         (COLLECTION_FAME_TRANSACTIONS, "uniq_server_source_source_id_giver"),
         (COLLECTION_SERVER_CONFIGS, "uniq_server_id"),
+        (COLLECTION_USER_TIMEOUTS, "uniq_server_user"),
     ]:
         col = MagicMock()
         col.create_indexes = AsyncMock(return_value=[idx_name])
@@ -514,8 +518,99 @@ async def test_init_db_initializes_all_collections_including_server_configs():
         COLLECTION_USER_FAME_TOTALS,
         COLLECTION_FAME_TRANSACTIONS,
         COLLECTION_SERVER_CONFIGS,
+        COLLECTION_USER_TIMEOUTS,
     }
     assert results[COLLECTION_SERVER_CONFIGS] == ["uniq_server_id"]
+    assert results[COLLECTION_USER_TIMEOUTS] == ["uniq_server_user"]
 
     mock_db.create_collection.assert_any_call(COLLECTION_SERVER_CONFIGS, validator=SERVER_CONFIGS_VALIDATOR)
     collections[COLLECTION_SERVER_CONFIGS].create_indexes.assert_awaited_once_with(SERVER_CONFIGS_INDEXES)
+    mock_db.create_collection.assert_any_call(COLLECTION_USER_TIMEOUTS, validator=USER_TIMEOUTS_VALIDATOR)
+    collections[COLLECTION_USER_TIMEOUTS].create_indexes.assert_awaited_once_with(USER_TIMEOUTS_INDEXES)
+
+
+def test_user_timeouts_schema_validator():
+    schema = USER_TIMEOUTS_VALIDATOR["$jsonSchema"]
+    assert schema["bsonType"] == "object"
+    assert set(schema["required"]) == {"server_id", "user_id", "moderator_id", "created_at", "expires_at"}
+
+    props = schema["properties"]
+    assert props["server_id"]["bsonType"] == "string"
+    assert props["user_id"]["bsonType"] == "string"
+    assert props["moderator_id"]["bsonType"] == "string"
+    assert props["created_at"]["bsonType"] == "date"
+    assert props["expires_at"]["bsonType"] == "date"
+
+
+def test_user_timeouts_indexes():
+    unique_idx = next(
+        (idx for idx in USER_TIMEOUTS_INDEXES if idx.document.get("unique") is True),
+        None,
+    )
+    assert unique_idx is not None
+    assert list(unique_idx.document["key"].items()) == [
+        ("server_id", pymongo.ASCENDING),
+        ("user_id", pymongo.ASCENDING),
+    ]
+    assert unique_idx.document["name"] == "uniq_server_user"
+
+    expires_idx = next(
+        (idx for idx in USER_TIMEOUTS_INDEXES if idx.document.get("name") == "idx_server_expires"),
+        None,
+    )
+    assert expires_idx is not None
+    assert list(expires_idx.document["key"].items()) == [
+        ("server_id", pymongo.ASCENDING),
+        ("expires_at", pymongo.ASCENDING),
+    ]
+
+    ttl_idx = next(
+        (idx for idx in USER_TIMEOUTS_INDEXES if idx.document.get("name") == "ttl_expires_at"),
+        None,
+    )
+    assert ttl_idx is not None
+    assert list(ttl_idx.document["key"].items()) == [("expires_at", pymongo.ASCENDING)]
+    assert ttl_idx.document.get("expireAfterSeconds") == 0
+
+
+def test_user_timeout_model_normalizes_ids_and_naive_utc_datetimes():
+    naive_created = datetime(2026, 11, 30, 12, 0, 0)
+    naive_expires = datetime(2026, 11, 30, 12, 15, 0)
+
+    timeout = UserTimeout.from_dict(
+        {
+            "server_id": " 111 ",
+            "user_id": " 222 ",
+            "moderator_id": " 333 ",
+            "created_at": naive_created,
+            "expires_at": naive_expires,
+        }
+    )
+    assert timeout.server_id == "111"
+    assert timeout.user_id == "222"
+    assert timeout.moderator_id == "333"
+    assert timeout.created_at == datetime(2026, 11, 30, 12, 0, 0, tzinfo=UTC)
+    assert timeout.expires_at == datetime(2026, 11, 30, 12, 15, 0, tzinfo=UTC)
+
+    d = timeout.to_dict()
+    assert d["server_id"] == "111"
+    assert d["user_id"] == "222"
+    assert d["moderator_id"] == "333"
+    assert "_id" not in d
+
+    oid = ObjectId()
+    d["_id"] = oid
+    reconstructed = UserTimeout.from_dict(d)
+    assert reconstructed._id == oid
+
+    with pytest.raises(ValidationError, match="frozen"):
+        timeout.user_id = "999"  # type: ignore[misc]
+
+    for bad_id in ("", "   ", True):
+        with pytest.raises(ValidationError, match="user_id"):
+            UserTimeout(
+                server_id="111",
+                user_id=bad_id,  # type: ignore[arg-type]
+                moderator_id="333",
+                expires_at=naive_expires,
+            )

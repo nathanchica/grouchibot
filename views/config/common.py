@@ -5,7 +5,7 @@ from typing import Final
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import ServerConfig, get_server_config
+from db import ServerConfig, fetch_active_timeout, get_server_config
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
     CONFIG_LOAD_ERROR,
@@ -14,6 +14,7 @@ from utils.constants import (
 )
 from utils.emoji import normalize_emoji
 from utils.perms import is_server_admin
+from utils.timeouts import format_timeout_notice
 
 logger = logging.getLogger(__name__)
 
@@ -172,6 +173,18 @@ async def authorize_component_interaction(
     resolved_db = db if db is not None else getattr(interaction.client, "db", None)
     if resolved_db is None:
         await interaction.response.send_message(DB_UNAVAILABLE_ERROR, ephemeral=True)
+        return None
+
+    timeout = await fetch_active_timeout(
+        db=resolved_db,
+        guild_id=interaction.guild.id,
+        user_id=interaction.user.id,
+    )
+    if timeout is not None:
+        await interaction.response.send_message(
+            format_timeout_notice(expires_at=timeout.expires_at),
+            ephemeral=True,
+        )
         return None
 
     try:

@@ -4,11 +4,13 @@ import sys
 from datetime import UTC, datetime, timedelta
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
-from db import close_mongo_client, get_database, init_db, ping_database
+from db import close_mongo_client, fetch_active_timeout, get_database, init_db, ping_database
 from utils.text import escape_discord_text
+from utils.timeouts import format_timeout_notice
 
 # Load environment variables from .env file
 load_dotenv()
@@ -26,6 +28,65 @@ logger = logging.getLogger("grouchibot")
 
 MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH = 64
 COMMAND_EDIT_MAX_AGE = timedelta(minutes=15)
+TIMED_OUT_REPLY_DELETE_AFTER_SECONDS = 10.0
+
+
+class UserTimedOutCommandError(commands.CheckFailure):
+    """Raised when a timed-out user attempts to invoke a mention command."""
+
+    def __init__(self, *, expires_at: datetime):
+        self.expires_at = expires_at
+        super().__init__(f"User is timed out until {expires_at.isoformat()}")
+
+
+class UserTimedOutAppError(app_commands.CheckFailure):
+    """Raised when a timed-out user attempts to invoke an application command."""
+
+    def __init__(self, *, expires_at: datetime):
+        self.expires_at = expires_at
+        super().__init__(f"User is timed out until {expires_at.isoformat()}")
+
+
+class GrouchiCommandTree(app_commands.CommandTree):
+    """Application command tree enforcing per-server user timeouts globally."""
+
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        timeout = await fetch_active_timeout(
+            db=getattr(interaction.client, "db", None),
+            guild_id=getattr(interaction.guild, "id", None),
+            user_id=interaction.user.id,
+        )
+        if timeout is None:
+            return True
+        if interaction.type is discord.InteractionType.autocomplete:
+            try:
+                await interaction.response.autocomplete([])
+            except discord.HTTPException:
+                logger.debug("Failed to respond to timed-out autocomplete interaction", exc_info=True)
+            return False
+        raise UserTimedOutAppError(expires_at=timeout.expires_at)
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: app_commands.AppCommandError,
+        /,
+    ) -> None:
+        if isinstance(error, UserTimedOutAppError):
+            notice = format_timeout_notice(expires_at=error.expires_at)
+            try:
+                if interaction.response.is_done():
+                    await interaction.followup.send(notice, ephemeral=True)
+                else:
+                    await interaction.response.send_message(notice, ephemeral=True)
+            except discord.HTTPException:
+                logger.warning(
+                    "Failed to send ephemeral timeout notice in server %s",
+                    getattr(interaction.guild, "id", None),
+                    exc_info=True,
+                )
+            return
+        await super().on_error(interaction, error)
 
 
 class GrouchiBot(commands.Bot):
@@ -37,9 +98,26 @@ class GrouchiBot(commands.Bot):
             intents=intents,
             strip_after_prefix=True,
             case_insensitive=True,
+            tree_cls=GrouchiCommandTree,
         )
         self.db = None
         self.connect_db = connect_db
+        self.add_check(self._check_user_not_timed_out)
+
+    async def _check_user_not_timed_out(self, context: commands.Context) -> bool:
+        """Global mention command check blocking users with an active server timeout."""
+        guild = getattr(context, "guild", None)
+        author = getattr(context, "author", None)
+        if guild is None or author is None:
+            return True
+        timeout = await fetch_active_timeout(
+            db=self.db,
+            guild_id=guild.id,
+            user_id=author.id,
+        )
+        if timeout is not None:
+            raise UserTimedOutCommandError(expires_at=timeout.expires_at)
+        return True
 
     async def setup_hook(self):
         # Initialize MongoDB connection if connect_db is True and MONGODB_URI is provided
@@ -93,12 +171,43 @@ class GrouchiBot(commands.Bot):
 
         await self.process_commands(after)
 
+    async def _send_timeout_reply(self, *, context: commands.Context, expires_at: datetime) -> None:
+        """Sends a non-pinging auto-deleting timeout notice in response to a mention command."""
+        try:
+            await context.reply(
+                format_timeout_notice(expires_at=expires_at),
+                mention_author=False,
+                allowed_mentions=discord.AllowedMentions.none(),
+                delete_after=TIMED_OUT_REPLY_DELETE_AFTER_SECONDS,
+            )
+        except discord.HTTPException:
+            logger.warning(
+                "Failed to send timeout reply in channel %s",
+                getattr(context.channel, "id", None),
+                exc_info=True,
+            )
+
     async def on_command_error(self, context: commands.Context, exception: commands.CommandError, /) -> None:
+        if isinstance(exception, UserTimedOutCommandError):
+            await self._send_timeout_reply(context=context, expires_at=exception.expires_at)
+            return
+
         # Reply cleanly on unknown @bot commands instead of silently ignoring or logging CommandNotFound tracebacks.
         if isinstance(exception, commands.CommandNotFound):
             raw_command = context.invoked_with.strip() if isinstance(context.invoked_with, str) else ""
             if not raw_command:
                 return
+            guild = getattr(context, "guild", None)
+            author = getattr(context, "author", None)
+            if guild is not None and author is not None:
+                timeout = await fetch_active_timeout(
+                    db=self.db,
+                    guild_id=guild.id,
+                    user_id=author.id,
+                )
+                if timeout is not None:
+                    await self._send_timeout_reply(context=context, expires_at=timeout.expires_at)
+                    return
             truncated_command = (
                 f"{raw_command[:MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH]}..."
                 if len(raw_command) > MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH
