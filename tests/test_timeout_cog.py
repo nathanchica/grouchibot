@@ -17,6 +17,8 @@ from cogs.timeout import (
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from db.models import ServerConfig, UserTimeout
 from utils.constants import ADMIN_PERMISSION_ERROR, DB_UNAVAILABLE_ERROR, GUILD_ONLY_ERROR
+from views.config.common import CALLER_ONLY_CONTROL_ERROR
+from views.timeout import TIMEOUT_LIST_PAGE_SIZE, TimeoutListView, build_timeout_list_embed
 
 _DEFAULT = object()
 
@@ -316,7 +318,7 @@ async def test_list_timeouts_empty_populated_and_truncation():
         await cog.list_timeouts.callback(cog, ctx)
 
     empty_embed = ctx.reply.await_args.kwargs["embed"]
-    assert empty_embed.title == "Active Bot Timeouts"
+    assert empty_embed.title == "Active Timeouts"
     assert empty_embed.description == "No users are currently timed out."
     assert empty_embed.color.value == EmbedColor.GOLD.hex_value
 
@@ -340,10 +342,32 @@ async def test_list_timeouts_empty_populated_and_truncation():
         await cog.list_timeouts.callback(cog, ctx)
 
     list_embed = ctx.reply.await_args.kwargs["embed"]
+    assert "view" not in ctx.reply.await_args.kwargs
     assert list_embed.color.value == EmbedColor.GOLD.hex_value
     assert f"<@{TARGET_ID}> — until <t:{int(t1.expires_at.timestamp())}:F>" in list_embed.description
     assert f"<@{BOT_TARGET_ID}> — until <t:{int(t2.expires_at.timestamp())}:F>" in list_embed.description
     assert list_embed.footer.text == "2 active timeouts"
+
+    # Exactly 10 active timeouts still renders without pagination controls
+    ten_timeouts = [
+        UserTimeout(
+            server_id="111000000000000001",
+            user_id=str(100000000000000000 + idx),
+            moderator_id=str(ADMIN_ID),
+            expires_at=datetime(2026, 12, 1, 10, 0, 0, tzinfo=UTC) + timedelta(minutes=idx),
+        )
+        for idx in range(TIMEOUT_LIST_PAGE_SIZE)
+    ]
+    with (
+        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
+        patch("cogs.timeout.list_active_timeouts", new=AsyncMock(return_value=ten_timeouts)),
+    ):
+        ctx.reply.reset_mock()
+        await cog.list_timeouts.callback(cog, ctx)
+
+    ten_embed = ctx.reply.await_args.kwargs["embed"]
+    assert "view" not in ctx.reply.await_args.kwargs
+    assert ten_embed.footer.text == "10 active timeouts"
 
     # Reject stray extra arguments
     with patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)):
@@ -351,7 +375,7 @@ async def test_list_timeouts_empty_populated_and_truncation():
         await cog.list_timeouts.callback(cog, ctx, extra="unexpected")
         assert ctx.reply.await_args.args[0] == "Usage: `timeout list`"
 
-    # Many timeouts truncate gracefully below Discord's 4096-character limit
+    # More than 10 timeouts attaches caller-only TimeoutListView pagination controls
     many_timeouts = [
         UserTimeout(
             server_id="111000000000000001",
@@ -359,19 +383,30 @@ async def test_list_timeouts_empty_populated_and_truncation():
             moderator_id=str(ADMIN_ID),
             expires_at=datetime(2026, 12, 1, 10, 0, 0, tzinfo=UTC) + timedelta(minutes=idx),
         )
-        for idx in range(120)
+        for idx in range(25)
     ]
+    sent_message = MagicMock(spec=discord.Message)
+    ctx.reply = AsyncMock(return_value=sent_message)
     with (
         patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
         patch("cogs.timeout.list_active_timeouts", new=AsyncMock(return_value=many_timeouts)),
     ):
-        ctx.reply.reset_mock()
         await cog.list_timeouts.callback(cog, ctx)
 
-    overflow_embed = ctx.reply.await_args.kwargs["embed"]
-    assert len(overflow_embed.description) <= 4096
-    assert "more active timeout(s)" in overflow_embed.description
-    assert overflow_embed.footer.text == "120 active timeouts"
+    page1_embed = ctx.reply.await_args.kwargs["embed"]
+    page_view = ctx.reply.await_args.kwargs["view"]
+    assert isinstance(page_view, TimeoutListView)
+    assert page_view.message is sent_message
+    assert page_view.author_id == ADMIN_ID
+    assert page_view.page == 0
+    assert page_view.total_pages == 3
+    assert page_view.prev_button.disabled is True
+    assert page_view.next_button.disabled is False
+    assert len(page1_embed.description.splitlines()) == 10
+    assert "**1.** <@100000000000000000>" in page1_embed.description
+    assert "**10.** <@100000000000000009>" in page1_embed.description
+    assert "**11.**" not in page1_embed.description
+    assert page1_embed.footer.text == "Page 1 of 3 • 25 active timeouts"
 
     with (
         patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
@@ -380,6 +415,94 @@ async def test_list_timeouts_empty_populated_and_truncation():
         ctx.reply.reset_mock()
         await cog.list_timeouts.callback(cog, ctx)
         assert ctx.reply.await_args.args[0] == TIMEOUT_LIST_ERROR
+
+
+async def test_timeout_list_view_pagination_caller_only_and_timeout():
+    timeouts = [
+        UserTimeout(
+            server_id="111000000000000001",
+            user_id=str(100000000000000000 + idx),
+            moderator_id=str(ADMIN_ID),
+            expires_at=datetime(2026, 12, 1, 10, 0, 0, tzinfo=UTC) + timedelta(minutes=idx),
+        )
+        for idx in range(25)
+    ]
+    guild = _make_guild()
+    caller = _make_member(user_id=ADMIN_ID, roles=[999])
+    other_admin = _make_member(user_id=TARGET_ID, roles=[999])
+    config = ServerConfig(server_id="111000000000000001", embed_color=EmbedColor.BLURPLE, admin_role_ids=["999"])
+
+    view = TimeoutListView(
+        db=MagicMock(),
+        author_id=caller.id,
+        timeouts=timeouts,
+        embed_color=config.embed_color.hex_value,
+    )
+    msg = MagicMock(spec=discord.Message)
+    msg.edit = AsyncMock()
+    view.message = msg
+
+    def make_interaction(user: MagicMock) -> MagicMock:
+        interaction = MagicMock(spec=discord.Interaction)
+        interaction.guild = guild
+        interaction.user = user
+        interaction.response = MagicMock()
+        interaction.response.send_message = AsyncMock()
+        interaction.response.edit_message = AsyncMock()
+        interaction.response.defer = AsyncMock()
+        return interaction
+
+    # Non-caller admin is rejected ephemerally and page does not change
+    other_interaction = make_interaction(other_admin)
+    await view.next_button.callback(other_interaction)
+    other_interaction.response.send_message.assert_awaited_once_with(CALLER_ONLY_CONTROL_ERROR, ephemeral=True)
+    assert view.page == 0
+
+    with (
+        patch("views.config.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("views.config.common.get_server_config", new=AsyncMock(return_value=config)),
+    ):
+        # Caller flips to page 2
+        next_1 = make_interaction(caller)
+        await view.next_button.callback(next_1)
+        assert view.page == 1
+        assert view.prev_button.disabled is False
+        assert view.next_button.disabled is False
+        edit_embed_2 = next_1.response.edit_message.await_args.kwargs["embed"]
+        assert "**11.** <@100000000000000010>" in edit_embed_2.description
+        assert "**20.** <@100000000000000019>" in edit_embed_2.description
+        assert edit_embed_2.footer.text == "Page 2 of 3 • 25 active timeouts"
+
+        # Caller flips to page 3 (last page) -> Next disabled
+        next_2 = make_interaction(caller)
+        await view.next_button.callback(next_2)
+        assert view.page == 2
+        assert view.prev_button.disabled is False
+        assert view.next_button.disabled is True
+        edit_embed_3 = next_2.response.edit_message.await_args.kwargs["embed"]
+        assert len(edit_embed_3.description.splitlines()) == 5
+        assert "**21.** <@100000000000000020>" in edit_embed_3.description
+        assert "**25.** <@100000000000000024>" in edit_embed_3.description
+        assert edit_embed_3.footer.text == "Page 3 of 3 • 25 active timeouts"
+
+        # Caller flips back to page 2
+        prev_1 = make_interaction(caller)
+        await view.prev_button.callback(prev_1)
+        assert view.page == 1
+        assert view.prev_button.disabled is False
+        assert view.next_button.disabled is False
+
+    # View timeout disables both buttons and edits message
+    await view.on_timeout()
+    assert view.prev_button.disabled is True
+    assert view.next_button.disabled is True
+    msg.edit.assert_awaited_once_with(view=view)
+
+    # Validation helper checks
+    with pytest.raises(ValueError, match="page_size must be positive"):
+        build_timeout_list_embed(timeouts=timeouts, embed_color=0x00FFFF, page_size=0)
+    with pytest.raises(ValueError, match="page_size must be positive"):
+        TimeoutListView(db=MagicMock(), author_id=caller.id, timeouts=timeouts, embed_color=0x00FFFF, page_size=0)
 
 
 async def test_grouchibot_mention_dispatch_routes_timeout_subcommands_and_fallback():
@@ -433,7 +556,7 @@ async def test_grouchibot_mention_dispatch_routes_timeout_subcommands_and_fallba
         mock_reply.reset_mock()
         await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> timeout list"))
         mock_list.assert_awaited_once()
-        assert mock_reply.await_args.kwargs["embed"].title == "Active Bot Timeouts"
+        assert mock_reply.await_args.kwargs["embed"].title == "Active Timeouts"
 
         mock_reply.reset_mock()
         await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> timeout cancel <@{TARGET_ID}>"))

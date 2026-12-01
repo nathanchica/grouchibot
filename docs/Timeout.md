@@ -66,7 +66,9 @@ Displays an embed listing every currently timed-out user vertically, ordered fro
 
 - Shows each user's `@mention` (without pinging them) alongside the localized timestamp when their timeout ends, plus the total active count at the bottom.
 - If nobody is timed out, displays `No users are currently timed out.`
-- Very large lists are truncated cleanly within Discord's embed size limit, noting how many additional active timeouts remain.
+- Shows up to **10 timeouts per page**:
+  - **10 or fewer** active timeouts display cleanly with no pagination buttons.
+  - **More than 10** active timeouts include **◀ Previous** and **Next ▶** buttons (showing `Page X of Y • N active timeouts` in the footer). Only the admin who ran `@grouchibot timeout list` can use those pagination controls, and the buttons disable automatically after **5 minutes** of inactivity.
 
 ---
 
@@ -102,6 +104,7 @@ While a user's timeout is active, **grouchibot** blocks them across every bot fe
 | :--- | :--- |
 | `This command can only be used within a server.` | Run timeout commands in a server text channel instead of Direct Messages. |
 | `You do not have permission to use this command.` | You need a configured Admin Role, or (if none are set) Discord's `Moderate Members` or `Administrator` permission. |
+| `Only the admin who ran this command can use these controls.` | You clicked someone else's `timeout list` pagination buttons. Run `@grouchibot timeout list` yourself. |
 | `You are timed out from using bot commands until ...` | You currently have an active bot timeout. Wait until the shown timestamp or ask a server admin to cancel it. |
 | `You cannot time out a bot.` | Bot accounts cannot be targeted by `@grouchibot timeout`. |
 | `You cannot time out yourself.` | Target another server member instead of yourself. |

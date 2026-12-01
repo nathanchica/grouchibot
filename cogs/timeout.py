@@ -10,7 +10,6 @@ from discord.ext.commands.view import StringView
 from cogs._admin import AdminMentionCog
 from db import (
     ServerConfig,
-    UserTimeout,
     cancel_user_timeout,
     get_server_config,
     list_active_timeouts,
@@ -21,11 +20,11 @@ from utils.duration import parse_timeout_duration
 from utils.text import escape_discord_text
 from utils.timeouts import format_discord_timestamp
 from utils.user import is_bot_or_system_user
+from views.timeout import TIMEOUT_LIST_PAGE_SIZE, TimeoutListView, build_timeout_list_embed
 
 logger = logging.getLogger(__name__)
 
 _SNOWFLAKE_OR_MENTION_RE: Final[re.Pattern[str]] = re.compile(r"^(?:<@!?)?([0-9]{15,22})>?$")
-_MAX_EMBED_DESCRIPTION_CHARS: Final[int] = 3900
 _MAX_TOKEN_PREVIEW_LENGTH: Final[int] = 48
 
 TIMEOUT_SAVE_ERROR: Final[str] = "Failed to save timeout due to a database error. Please try again later."
@@ -70,41 +69,6 @@ def _split_first_token(*, raw_text: str) -> tuple[str, str]:
     view.skip_ws()
     remainder = view.read_rest().strip()
     return first_token, remainder
-
-
-def _build_timeout_list_embed(*, timeouts: list[UserTimeout], embed_color: int) -> discord.Embed:
-    """Builds a vertical Embed listing currently active server timeouts."""
-    if not timeouts:
-        return discord.Embed(
-            title="Active Bot Timeouts",
-            description="No users are currently timed out.",
-            color=embed_color,
-        )
-
-    lines: list[str] = []
-    current_length = 0
-    truncated_count = 0
-
-    for index, timeout in enumerate(timeouts, start=1):
-        line = f"> **{index}.** <@{timeout.user_id}> — until {format_discord_timestamp(timestamp=timeout.expires_at)}"
-        added_length = len(line) + (1 if lines else 0)
-        if current_length + added_length > _MAX_EMBED_DESCRIPTION_CHARS:
-            truncated_count = len(timeouts) - (index - 1)
-            break
-        lines.append(line)
-        current_length += added_length
-
-    if truncated_count > 0:
-        lines.append(f"\n*...and {truncated_count} more active timeout(s).*")
-
-    embed = discord.Embed(
-        title="Active Bot Timeouts",
-        description="\n".join(lines),
-        color=embed_color,
-    )
-    noun = "timeout" if len(timeouts) == 1 else "timeouts"
-    embed.set_footer(text=f"{len(timeouts)} active {noun}")
-    return embed
 
 
 class TimeoutCog(AdminMentionCog):
@@ -277,11 +241,26 @@ class TimeoutCog(AdminMentionCog):
             await self._reply(context=context, message=TIMEOUT_LIST_ERROR)
             return
 
-        embed = _build_timeout_list_embed(
+        embed_color = config.embed_color.hex_value
+        if len(timeouts) <= TIMEOUT_LIST_PAGE_SIZE:
+            embed = build_timeout_list_embed(
+                timeouts=timeouts,
+                embed_color=embed_color,
+            )
+            await self._reply(context=context, embed=embed)
+            return
+
+        view = TimeoutListView(
+            db=self.bot.db,
+            author_id=context.author.id,
             timeouts=timeouts,
-            embed_color=config.embed_color.hex_value,
+            embed_color=embed_color,
         )
-        await self._reply(context=context, embed=embed)
+        view.message = await self._reply(
+            context=context,
+            embed=view.build_current_embed(),
+            view=view,
+        )
 
 
 async def setup(bot: commands.Bot) -> None:

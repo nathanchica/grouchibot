@@ -15,6 +15,7 @@ from utils.timeouts import format_timeout_notice
 from views.config.common import authorize_component_interaction
 from views.config.editor import ConfigEditView
 from views.fame import GiveFameButton
+from views.timeout import TimeoutListView
 
 
 def _make_member(*, user_id: int = 222, roles: list[int] | None = None) -> MagicMock:
@@ -301,3 +302,47 @@ async def test_config_panel_controls_and_reaction_picker_block_timed_out_admin()
     mock_save_emojis.assert_not_awaited()
     assert view.is_picking_emoji is False
     view.message.edit.assert_awaited_once()
+
+
+async def test_timeout_list_pagination_blocks_timed_out_caller():
+    guild = _make_guild()
+    admin = _make_member(user_id=222, roles=[999])
+    expires_at = datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC)
+    active_timeout = UserTimeout(
+        server_id="111",
+        user_id="222",
+        moderator_id="333",
+        expires_at=expires_at,
+    )
+    timeouts = [
+        UserTimeout(
+            server_id="111",
+            user_id=str(100000000000000000 + idx),
+            moderator_id="333",
+            expires_at=expires_at + timedelta(minutes=idx),
+        )
+        for idx in range(12)
+    ]
+
+    view = TimeoutListView(
+        db=MagicMock(),
+        author_id=admin.id,
+        timeouts=timeouts,
+        embed_color=0x00FFFF,
+    )
+    interaction = MagicMock(spec=discord.Interaction)
+    interaction.guild = guild
+    interaction.user = admin
+    interaction.response = MagicMock()
+    interaction.response.send_message = AsyncMock()
+    interaction.response.edit_message = AsyncMock()
+
+    with patch("views.config.common.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
+        await view.next_button.callback(interaction)
+
+    interaction.response.send_message.assert_awaited_once_with(
+        format_timeout_notice(expires_at=expires_at),
+        ephemeral=True,
+    )
+    interaction.response.edit_message.assert_not_awaited()
+    assert view.page == 0
