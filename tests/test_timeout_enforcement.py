@@ -340,7 +340,7 @@ async def test_config_panel_controls_and_reaction_picker_block_timed_out_admin()
         btn_interaction = MagicMock(spec=discord.Interaction)
         btn_interaction.guild = guild
         btn_interaction.user = admin
-        btn_interaction.client = MagicMock(db=None)
+        btn_interaction.client = MagicMock(db=MagicMock())
         btn_interaction.response = MagicMock()
         btn_interaction.response.send_message = AsyncMock()
         btn_interaction.response.edit_message = AsyncMock()
@@ -382,9 +382,10 @@ async def test_config_panel_controls_and_reaction_picker_block_timed_out_admin()
             ephemeral=True,
         )
 
-    # Non-saving Cancel/Done controls still succeed when DB is None and user is not timed out
-    no_db_interaction = make_button_interaction()
-    assert await authorize_caller_interaction(interaction=no_db_interaction, author_id=222, db=None) is True
+    # Non-saving Cancel/Done controls succeed when user is not timed out
+    ok_interaction = make_button_interaction()
+    with patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=None)):
+        assert await authorize_caller_interaction(interaction=ok_interaction, author_id=222, db=MagicMock()) is True
 
 
 async def test_timeout_list_pagination_blocks_timed_out_caller():
@@ -513,8 +514,9 @@ async def test_profile_cog_and_error_fallbacks_handle_timeouts_and_http_errors()
     await bot.tree.on_error(interaction, UserTimedOutAppError(expires_at=expires_at))
 
 
-async def test_global_db_checking_and_fail_closed_timeout_lookup_errors():
+async def test_global_fail_closed_timeout_lookup_and_runtime_db_errors():
     bot = GrouchiBot(connect_db=False)
+    bot.db = MagicMock()
     bot.loop = asyncio.get_running_loop()
     await bot.add_cog(TimeCog(bot))
     await bot.add_cog(FameCog(bot))
@@ -525,8 +527,6 @@ async def test_global_db_checking_and_fail_closed_timeout_lookup_errors():
     guild = _make_guild()
     member = _make_member(user_id=222, roles=[999])
 
-    # Verify @requires_db allows non-DB slash commands (/time, /fame board) when bot.db is None,
-    # while blocking DB-backed slash commands (/fame raise, drop, set, check) globally.
     fame_group = bot.tree.get_command("fame")
     time_cmd = bot.tree.get_command("time")
     assert fame_group is not None and time_cmd is not None
@@ -548,23 +548,7 @@ async def test_global_db_checking_and_fail_closed_timeout_lookup_errors():
         interaction.followup.send = AsyncMock()
         return interaction
 
-    assert await bot.tree.interaction_check(make_app_interaction(time_cmd)) is True
-    assert await bot.tree.interaction_check(make_app_interaction(fame_group.get_command("board"))) is True
-
-    for db_cmd_name in ("raise", "drop", "set", "check"):
-        db_interaction = make_app_interaction(fame_group.get_command(db_cmd_name))
-        with pytest.raises(DatabaseUnavailableAppError):
-            await bot.tree.interaction_check(db_interaction)
-        await bot.tree.on_error(db_interaction, DatabaseUnavailableAppError("no db"))
-        db_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
-
-    # DB-required autocomplete fails closed with empty choices when bot.db is None
-    ac_no_db = make_app_interaction(fame_group.get_command("check"), is_autocomplete=True)
-    assert await bot.tree.interaction_check(ac_no_db) is False
-    ac_no_db.response.autocomplete.assert_awaited_once_with([])
-
-    # When bot.db is configured and fetch_active_timeout fails, slash commands and autocomplete fail closed
-    bot.db = MagicMock()
+    # When fetch_active_timeout fails at runtime, slash commands and autocomplete fail closed
     lookup_err = TimeoutLookupError("db unreachable")
     with patch("bot.fetch_active_timeout", new=AsyncMock(side_effect=lookup_err)):
         err_interaction = make_app_interaction(time_cmd)
@@ -615,16 +599,6 @@ async def test_global_db_checking_and_fail_closed_timeout_lookup_errors():
             assert mock_reply.await_args.kwargs["mention_author"] is False
     mock_cfg.assert_not_awaited()
 
-    # Global bot.db is None check rejects AdminMentionCog commands with GENERIC_ERROR
-    bot.db = None
-    with (
-        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
-        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
-    ):
-        await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> config show"))
-        await asyncio.sleep(0)
-        assert mock_reply.await_args.args[0] == GENERIC_ERROR
-
     # Direct DatabaseUnavailableCommandError check
     direct_ctx = MagicMock(spec=commands.Context)
     direct_ctx.channel = MagicMock(id=555)
@@ -668,19 +642,14 @@ async def test_global_db_checking_and_fail_closed_timeout_lookup_errors():
         await fame_cog.on_raw_reaction_add(payload)
     mock_reaction_modify.assert_not_awaited()
 
-    # views/common.py rejects TimeoutLookupError, missing DB, and PyMongoError with GENERIC_ERROR
+    # views/common.py rejects TimeoutLookupError and PyMongoError with GENERIC_ERROR
     comp_interaction = MagicMock(spec=discord.Interaction)
     comp_interaction.guild = guild
     comp_interaction.user = member
-    comp_interaction.client = MagicMock(db=None)
     comp_interaction.response = MagicMock()
     comp_interaction.response.is_done = MagicMock(return_value=False)
     comp_interaction.response.send_message = AsyncMock()
 
-    assert await authorize_component_interaction(interaction=comp_interaction, author_id=222, db=None) is None
-    comp_interaction.response.send_message.assert_awaited_with(GENERIC_ERROR, ephemeral=True)
-
-    comp_interaction.response.send_message.reset_mock()
     with patch("views.common.fetch_active_timeout", new=AsyncMock(side_effect=lookup_err)):
         assert await authorize_caller_interaction(interaction=comp_interaction, author_id=222, db=MagicMock()) is False
     comp_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)

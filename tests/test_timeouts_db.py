@@ -230,9 +230,11 @@ async def test_list_active_timeouts_sorts_and_filters_expired():
     cursor.sort.assert_called_once_with("expires_at", pymongo.ASCENDING)
 
 
-async def test_fetch_active_timeout_returns_none_when_unconfigured_and_fails_closed_on_error():
-    assert await fetch_active_timeout(db=None, guild_id=111, user_id=222) is None
+async def test_fetch_active_timeout_returns_none_outside_guild_and_fails_closed_on_error():
     assert await fetch_active_timeout(db=MagicMock(), guild_id=None, user_id=222) is None
+
+    with pytest.raises(TimeoutLookupError, match="Failed to verify active timeout status"):
+        await fetch_active_timeout(db=None, guild_id=111, user_id=222)  # type: ignore[arg-type]
 
     with pytest.raises(ValueError, match="timeout_seconds must be positive"):
         await fetch_active_timeout(db=MagicMock(), guild_id=111, user_id=222, timeout_seconds=0)

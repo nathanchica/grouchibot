@@ -87,19 +87,19 @@ async def get_active_user_timeout(
 
 async def fetch_active_timeout(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int | str | None,
     user_id: int | str,
     timeout_seconds: float | None = DEFAULT_TIMEOUT_LOOKUP_SECONDS,
 ) -> UserTimeout | None:
     """Fetches an active timeout for a guild member.
 
-    Returns None outside a guild or when `db` is unconfigured (`None`).
+    Returns None outside a guild.
     Raises TimeoutLookupError if the lookup fails or exceeds `timeout_seconds`.
     """
     if timeout_seconds is not None and timeout_seconds <= 0:
         raise ValueError("timeout_seconds must be positive")
-    if db is None or guild_id is None:
+    if guild_id is None:
         return None
     try:
         lookup = get_active_user_timeout(

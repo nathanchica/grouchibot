@@ -28,24 +28,18 @@ async def _validate_caller_and_timeout(
     *,
     interaction: discord.Interaction,
     author_id: int,
-    db: AsyncIOMotorDatabase | None,
-    require_db: bool,
-) -> AsyncIOMotorDatabase | None:
-    """Verifies guild, caller identity, optional DB availability, and active timeout status."""
+    db: AsyncIOMotorDatabase,
+) -> None:
+    """Verifies guild, caller identity, and active timeout status."""
     if interaction.guild is None:
         raise _ComponentAuthError(GUILD_ONLY_ERROR)
 
     if interaction.user.id != author_id:
         raise _ComponentAuthError(CALLER_ONLY_CONTROL_ERROR)
 
-    resolved_db = db if db is not None else getattr(interaction.client, "db", None)
-    if require_db and resolved_db is None:
-        logger.error("Component interaction rejected in server %s: db is None", interaction.guild.id)
-        raise _ComponentAuthError(GENERIC_ERROR)
-
     try:
         timeout = await fetch_active_timeout(
-            db=resolved_db,
+            db=db,
             guild_id=interaction.guild.id,
             user_id=interaction.user.id,
         )
@@ -53,8 +47,6 @@ async def _validate_caller_and_timeout(
         raise _ComponentAuthError(GENERIC_ERROR) from err
     if timeout is not None:
         raise _ComponentAuthError(format_timeout_notice(expires_at=timeout.expires_at))
-
-    return resolved_db
 
 
 def sanitize_db_error_message(*, err: BaseException, fallback: str) -> str:
@@ -66,19 +58,16 @@ async def _authorize_admin_component(
     *,
     interaction: discord.Interaction,
     author_id: int,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
 ) -> tuple[AsyncIOMotorDatabase, ServerConfig]:
-    resolved_db = await _validate_caller_and_timeout(
+    await _validate_caller_and_timeout(
         interaction=interaction,
         author_id=author_id,
         db=db,
-        require_db=True,
     )
-    if resolved_db is None:
-        raise _ComponentAuthError(GENERIC_ERROR)
 
     try:
-        latest_config = await get_server_config(db=resolved_db, server_id=str(interaction.guild.id))
+        latest_config = await get_server_config(db=db, server_id=str(interaction.guild.id))
     except Exception as err:
         logger.exception("Failed to load server config for server %s", interaction.guild.id)
         raise _ComponentAuthError(sanitize_db_error_message(err=err, fallback=CONFIG_LOAD_ERROR)) from err
@@ -86,14 +75,14 @@ async def _authorize_admin_component(
     if not is_server_admin(user=interaction.user, admin_role_ids=latest_config.admin_role_ids):
         raise _ComponentAuthError(ADMIN_PERMISSION_ERROR)
 
-    return resolved_db, latest_config
+    return db, latest_config
 
 
 async def authorize_caller_interaction(
     *,
     interaction: discord.Interaction,
     author_id: int,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
 ) -> bool:
     """Verifies guild, caller identity, and active timeout status for non-saving UI controls."""
     try:
@@ -101,7 +90,6 @@ async def authorize_caller_interaction(
             interaction=interaction,
             author_id=author_id,
             db=db,
-            require_db=False,
         )
     except _ComponentAuthError as err:
         await send_ephemeral_notice(interaction=interaction, message=str(err))
@@ -113,9 +101,9 @@ async def authorize_component_interaction(
     *,
     interaction: discord.Interaction,
     author_id: int,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
 ) -> tuple[AsyncIOMotorDatabase, ServerConfig] | None:
-    """Verifies guild, caller identity, DB availability, timeout status, and current admin permission."""
+    """Verifies guild, caller identity, timeout status, and current admin permission."""
     try:
         return await _authorize_admin_component(
             interaction=interaction,

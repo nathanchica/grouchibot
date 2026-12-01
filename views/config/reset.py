@@ -96,7 +96,7 @@ class ConfigResetConfirmView(discord.ui.View):
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase | None,
+        db: AsyncIOMotorDatabase,
         author_id: int,
         config: ServerConfig,
         guild: discord.Guild | None = None,

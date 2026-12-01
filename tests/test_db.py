@@ -224,6 +224,59 @@ async def test_grouchibot_connect_db_false_skips_mongo():
         assert bot.db is None
 
 
+@pytest.mark.parametrize("bad_uri", ["", "   ", "your_mongodb_uri_here"])
+async def test_grouchibot_setup_hook_fails_fast_when_mongo_uri_missing(monkeypatch, bad_uri: str):
+    from bot import GrouchiBot
+
+    monkeypatch.setenv("MONGODB_URI", bad_uri)
+    bot = GrouchiBot(connect_db=True)
+    with (
+        patch("bot.get_database") as mock_get_db,
+        patch.object(bot, "load_extension", new=AsyncMock()) as mock_load_ext,
+        pytest.raises(ValueError, match="MONGODB_URI is missing or not set"),
+    ):
+        await bot.setup_hook()
+
+    mock_get_db.assert_not_called()
+    mock_load_ext.assert_not_awaited()
+    assert bot.db is None
+
+
+async def test_grouchibot_setup_hook_fails_fast_when_ping_fails(monkeypatch):
+    from bot import GrouchiBot
+
+    monkeypatch.setenv("MONGODB_URI", "mongodb+srv://user:pass@cluster.mongodb.net/")
+    bot = GrouchiBot(connect_db=True)
+    fake_db = MagicMock()
+    with (
+        patch("bot.get_database", return_value=fake_db),
+        patch("bot.ping_database", new=AsyncMock(side_effect=RuntimeError("ping failed"))),
+        patch("bot.init_db", new=AsyncMock()) as mock_init_db,
+        patch.object(bot, "load_extension", new=AsyncMock()) as mock_load_ext,
+        pytest.raises(RuntimeError, match="ping failed"),
+    ):
+        await bot.setup_hook()
+
+    mock_init_db.assert_not_awaited()
+    mock_load_ext.assert_not_awaited()
+
+
+@pytest.mark.parametrize("bad_uri", ["", "   ", "your_mongodb_uri_here"])
+def test_bot_main_exits_when_mongo_uri_missing(monkeypatch, bad_uri: str):
+    import bot as bot_module
+
+    monkeypatch.setattr(bot_module, "TOKEN", "valid_discord_token")
+    monkeypatch.setenv("MONGODB_URI", bad_uri)
+    with (
+        patch.object(bot_module.bot, "run") as mock_run,
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        bot_module.main()
+
+    assert exc_info.value.code == 1
+    mock_run.assert_not_called()
+
+
 def test_embed_color_enum_and_hex_values():
     assert DEFAULT_EMBED_COLOR == EmbedColor.AQUA
     assert DEFAULT_EMBED_COLOR == "aqua"

@@ -13,7 +13,6 @@ from db.models import ServerConfig
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
     CONFIG_LOAD_ERROR,
-    DB_UNAVAILABLE_ERROR,
     GUILD_ONLY_ERROR,
 )
 from views.config import (
@@ -251,12 +250,6 @@ async def test_config_authorization_guards(config_cog: ConfigCog):
     await config_cog.show_config.callback(config_cog, dm_context)
     _assert_safe_reply(dm_context, GUILD_ONLY_ERROR)
 
-    config_cog.bot.db = None
-    no_db_context = _make_context()
-    await config_cog.show_config.callback(config_cog, no_db_context)
-    _assert_safe_reply(no_db_context, DB_UNAVAILABLE_ERROR)
-
-    config_cog.bot.db = MagicMock()
     db_err_context = _make_context()
     with patch("cogs.config.get_server_config", new=AsyncMock(side_effect=RuntimeError("db down"))):
         await config_cog.show_config.callback(config_cog, db_err_context)

@@ -4,15 +4,13 @@ import discord
 from discord.ext import commands
 
 from db import DEFAULT_EMBED_COLOR, ServerConfig, get_server_config, is_database_error
-from utils.checks import requires_db
-from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, DB_UNAVAILABLE_ERROR, GUILD_ONLY_ERROR
+from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GUILD_ONLY_ERROR
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
 from utils.perms import is_server_admin
 
 logger = logging.getLogger(__name__)
 
 
-@requires_db
 class AdminMentionCog(commands.Cog):
     """Shared helper base for admin-only mention command cogs."""
 
@@ -45,14 +43,9 @@ class AdminMentionCog(commands.Cog):
         return await context.reply(**kwargs)
 
     async def _authorize_guild_admin_config(self, *, context: commands.Context) -> ServerConfig | None:
-        """Validates guild context, DB availability, and admin access, returning the ServerConfig or None."""
+        """Validates guild context and admin access, returning the ServerConfig or None."""
         if context.guild is None:
             await self._reply(context=context, message=GUILD_ONLY_ERROR)
-            return None
-
-        if self.bot.db is None:
-            logger.error("%s command rejected in server %s: bot.db is None", self.__class__.__name__, context.guild.id)
-            await self._reply(context=context, message=DB_UNAVAILABLE_ERROR)
             return None
 
         try:
@@ -71,12 +64,12 @@ class AdminMentionCog(commands.Cog):
         return config
 
     async def _authorize_guild_admin(self, *, context: commands.Context) -> bool:
-        """Validates guild context, DB availability, and server admin authorization."""
+        """Validates guild context and server admin authorization."""
         return await self._authorize_guild_admin_config(context=context) is not None
 
     async def _get_embed_color(self, *, context: commands.Context) -> int:
         """Returns the configured embed hex color for the context's server, or the default color."""
-        if context.guild is None or self.bot.db is None:
+        if context.guild is None:
             return DEFAULT_EMBED_COLOR.hex_value
         try:
             config = await self._fetch_server_config(server_id=str(context.guild.id))

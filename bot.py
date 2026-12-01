@@ -17,7 +17,6 @@ from db import (
     is_database_error,
     ping_database,
 )
-from utils.checks import command_requires_db
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from utils.text import escape_discord_text
@@ -66,8 +65,14 @@ class DatabaseUnavailableAppError(app_commands.CheckFailure):
     """Raised when an application command cannot run because the database is unavailable or unreachable."""
 
 
+def _has_configured_mongo_uri() -> bool:
+    """Returns True when MONGODB_URI is set to a non-placeholder value."""
+    mongo_uri = (os.getenv("MONGODB_URI") or "").strip()
+    return bool(mongo_uri and mongo_uri != "your_mongodb_uri_here")
+
+
 class GrouchiCommandTree(app_commands.CommandTree):
-    """Application command tree enforcing per-server user timeouts and DB availability globally."""
+    """Application command tree enforcing per-server user timeouts and global DB error handling."""
 
     @staticmethod
     def _resolve_guild_id(interaction: discord.Interaction) -> int | None:
@@ -89,7 +94,6 @@ class GrouchiCommandTree(app_commands.CommandTree):
 
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
         db = getattr(interaction.client, "db", None)
-        command = getattr(interaction, "command", None)
         is_autocomplete = interaction.type is discord.InteractionType.autocomplete
 
         try:
@@ -109,16 +113,6 @@ class GrouchiCommandTree(app_commands.CommandTree):
                 await self._send_empty_autocomplete(interaction=interaction)
                 return False
             raise UserTimedOutAppError(expires_at=timeout.expires_at)
-
-        if db is None and command_requires_db(command=command):
-            if is_autocomplete:
-                await self._send_empty_autocomplete(interaction=interaction)
-                return False
-            logger.error(
-                "App command %r rejected: bot.db is None",
-                getattr(command, "qualified_name", None),
-            )
-            raise DatabaseUnavailableAppError("Database is not configured.")
 
         return True
 
@@ -164,7 +158,6 @@ class GrouchiBot(commands.Bot):
         self.db = None
         self.connect_db = connect_db
         self.add_check(self._check_user_not_timed_out)
-        self.add_check(self._check_db_available)
 
     async def _check_user_not_timed_out(self, context: commands.Context) -> bool:
         """Global mention command check blocking users with an active server timeout."""
@@ -184,35 +177,22 @@ class GrouchiBot(commands.Bot):
             raise UserTimedOutCommandError(expires_at=timeout.expires_at)
         return True
 
-    async def _check_db_available(self, context: commands.Context) -> bool:
-        """Global mention command check requiring an initialized DB for DB-backed commands."""
-        command = getattr(context, "command", None)
-        if self.db is None and command_requires_db(command=command):
-            logger.error(
-                "Mention command %r rejected in server %s: bot.db is None",
-                getattr(command, "qualified_name", None),
-                getattr(getattr(context, "guild", None), "id", None),
-            )
-            raise DatabaseUnavailableCommandError("Database is not configured.")
-        return True
-
     async def setup_hook(self):
-        # Initialize MongoDB connection if connect_db is True and MONGODB_URI is provided
+        # Require a live MongoDB connection on bot startup (sync.py passes connect_db=False).
         if self.connect_db:
-            mongo_uri = os.getenv("MONGODB_URI")
-            if mongo_uri and mongo_uri != "your_mongodb_uri_here":
-                try:
-                    self.db = get_database()
-                    await ping_database(self.db)
-                    await init_db(self.db)
-                    logger.info("MongoDB Atlas connected and initialized: %s", self.db.name)
-                except Exception as e:
-                    logger.error("Failed to connect/initialize MongoDB: %s", e, exc_info=True)
-                    raise
-            else:
-                logger.warning(
-                    "MONGODB_URI is not set in .env. MongoDB features will remain uninitialized until configured."
+            if not _has_configured_mongo_uri():
+                raise ValueError(
+                    "MONGODB_URI is missing or not set in .env! "
+                    "Please add your MongoDB connection string to .env before starting the bot."
                 )
+            try:
+                self.db = get_database()
+                await ping_database(self.db)
+                await init_db(self.db)
+                logger.info("MongoDB Atlas connected and initialized: %s", self.db.name)
+            except Exception as e:
+                logger.error("Failed to connect/initialize MongoDB: %s", e, exc_info=True)
+                raise
 
         # Dynamically load all cogs from the cogs/ directory
         cogs_dir = os.path.join(os.path.dirname(__file__), "cogs")
@@ -342,6 +322,13 @@ def main():
         logger.error(
             "DISCORD_TOKEN is missing or not set in .env! "
             "Please create a .env file based on .env.example and add your bot token."
+        )
+        sys.exit(1)
+
+    if not _has_configured_mongo_uri():
+        logger.error(
+            "MONGODB_URI is missing or not set in .env! "
+            "Please create a .env file based on .env.example and add your MongoDB connection string."
         )
         sys.exit(1)
 
