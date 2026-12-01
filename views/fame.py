@@ -6,8 +6,9 @@ from typing import Self, override
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import DEFAULT_EMBED_COLOR, FameSource, modify_user_fame
+from db import DEFAULT_EMBED_COLOR, FameSource, fetch_active_timeout, modify_user_fame
 from utils.text import escape_discord_text, normalize_single_line
+from utils.timeouts import format_timeout_notice
 
 logger = logging.getLogger(__name__)
 
@@ -159,6 +160,19 @@ class GiveFameButton(
             await interaction.response.send_message(GENERIC_FAME_ERROR, ephemeral=True)
             return
 
+        db = self.db if self.db is not None else getattr(interaction.client, "db", None)
+        timeout = await fetch_active_timeout(
+            db=db,
+            guild_id=interaction.guild.id,
+            user_id=interaction.user.id,
+        )
+        if timeout is not None:
+            await interaction.response.send_message(
+                format_timeout_notice(expires_at=timeout.expires_at),
+                ephemeral=True,
+            )
+            return
+
         created_at = _get_message_created_at(interaction.message)
         if created_at is not None and datetime.now(UTC) - created_at >= self.ttl:
             await self._handle_expired_click(interaction)
@@ -178,7 +192,6 @@ class GiveFameButton(
             )
             return
 
-        db = self.db if self.db is not None else getattr(interaction.client, "db", None)
         if db is None:
             logger.error("Database unavailable when handling %s button click", self.custom_id)
             await interaction.response.send_message(GENERIC_FAME_ERROR, ephemeral=True)

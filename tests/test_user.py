@@ -3,13 +3,20 @@ from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
+from discord.ext import commands
 
+from utils import extract_user_id as pkg_extract_user_id
+from utils import resolve_guild_member as pkg_resolve_guild_member
+from utils import resolve_user_id as pkg_resolve_user_id
 from utils.user import (
     USER_BOT_CACHE_TTL_SECONDS,
     clear_user_bot_cache,
+    extract_user_id,
     is_bot_or_system_user,
     is_bot_or_unresolvable,
+    resolve_guild_member,
     resolve_reaction_author_id,
+    resolve_user_id,
 )
 
 
@@ -463,3 +470,173 @@ async def test_resolve_reaction_author_id_rejects_system_message_author():
         )
         is None
     )
+
+
+def test_user_resolution_helpers_reexported_from_utils():
+    assert pkg_extract_user_id is extract_user_id
+    assert pkg_resolve_guild_member is resolve_guild_member
+    assert pkg_resolve_user_id is resolve_user_id
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [
+        ("123456789012345678", 123456789012345678),
+        ("  123456789012345678  ", 123456789012345678),
+        ("<@123456789012345678>", 123456789012345678),
+        ("<@!123456789012345678>", 123456789012345678),
+        ("  <@!123456789012345678>  ", 123456789012345678),
+        ("", None),
+        ("   ", None),
+        ("12345", None),
+        ("<@123456789012345678", None),
+        ("123456789012345678>", None),
+        ("<@&123456789012345678>", None),
+        ("<#123456789012345678>", None),
+        ("Jake Smith", None),
+    ],
+)
+def test_extract_user_id(token: str, expected: int | None):
+    assert extract_user_id(token=token) == expected
+
+
+def _make_member_context(
+    *,
+    guild: MagicMock | None,
+    intents: discord.Intents | None = None,
+) -> MagicMock:
+    bot = MagicMock(spec=commands.Bot)
+    bot.intents = intents if intents is not None else discord.Intents.default()
+    ctx = MagicMock(spec=commands.Context)
+    ctx.bot = bot
+    ctx.guild = guild
+    ctx.message = MagicMock(spec=discord.Message)
+    ctx.message.mentions = []
+    ctx._state = MagicMock()
+    ctx._state._users = {}
+    return ctx
+
+
+def _make_member_guild(*, members: list[MagicMock] | None = None) -> MagicMock:
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 111000000000000001
+    guild._state = MagicMock()
+    guild._state.member_cache_flags = discord.MemberCacheFlags.none()
+    member_map = {member.id: member for member in (members or [])}
+    guild.get_member = MagicMock(side_effect=lambda mid: member_map.get(mid))
+    guild.get_member_named = MagicMock(
+        side_effect=lambda name: next((m for m in member_map.values() if m.display_name == name), None)
+    )
+    guild.query_members = AsyncMock(side_effect=TimeoutError("gateway chunk timeout"))
+    guild.fetch_member = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "Not found"))
+    return guild
+
+
+async def test_resolve_guild_member_without_members_intent():
+    target_id = 333000000000000002
+    departed_id = 999888777666555444
+
+    # No guild or blank token exits early
+    assert await resolve_guild_member(context=_make_member_context(guild=None), token=str(target_id)) is None
+    guild = _make_member_guild()
+    assert await resolve_guild_member(context=_make_member_context(guild=guild), token="   ") is None
+
+    # Cached member via get_member resolves immediately
+    cached_member = MagicMock(spec=discord.Member, id=target_id, display_name="Jake")
+    cached_guild = _make_member_guild(members=[cached_member])
+    assert (
+        await resolve_guild_member(
+            context=_make_member_context(guild=cached_guild),
+            token=f"<@{target_id}>",
+        )
+        is cached_member
+    )
+    cached_guild.fetch_member.assert_not_awaited()
+    cached_guild.query_members.assert_not_awaited()
+
+    # Cached member via get_member_named resolves immediately
+    assert await resolve_guild_member(context=_make_member_context(guild=cached_guild), token="Jake") is cached_member
+    cached_guild.query_members.assert_not_awaited()
+
+    # Uncached member in message.mentions resolves locally without REST or gateway calls
+    ctx = _make_member_context(guild=guild)
+    mentioned_member = MagicMock(spec=discord.Member, id=target_id)
+    ctx.message.mentions = [mentioned_member]
+    assert await resolve_guild_member(context=ctx, token=f"<@{target_id}>") is mentioned_member
+    guild.fetch_member.assert_not_awaited()
+    guild.query_members.assert_not_awaited()
+
+    # Non-Member (discord.User) in message.mentions falls back to REST guild.fetch_member
+    ctx.message.mentions = [MagicMock(spec=discord.User, id=target_id)]
+    fetched_member = MagicMock(spec=discord.Member, id=target_id)
+    guild.fetch_member = AsyncMock(return_value=fetched_member)
+    assert await resolve_guild_member(context=ctx, token=str(target_id)) is fetched_member
+    guild.fetch_member.assert_awaited_once_with(target_id)
+    guild.query_members.assert_not_awaited()
+
+    # REST fetch_member handles NotFound and HTTPException cleanly
+    ctx.message.mentions = []
+    guild.fetch_member = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "Not found"))
+    assert await resolve_guild_member(context=ctx, token=str(departed_id)) is None
+
+    guild.fetch_member = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "Server error"))
+    assert await resolve_guild_member(context=ctx, token=str(departed_id)) is None
+
+    # Uncached name lookup returns None immediately without calling query_members
+    assert await resolve_guild_member(context=ctx, token="Uncached User") is None
+    guild.query_members.assert_not_awaited()
+
+
+async def test_resolve_guild_member_with_members_intent_uses_converter_and_catches_timeout():
+    intents = discord.Intents.default()
+    intents.members = True
+    guild = _make_member_guild()
+    ctx = _make_member_context(guild=guild, intents=intents)
+
+    uncached = MagicMock(spec=discord.Member, id=333000000000000002)
+    uncached.name = "jakesmith"
+    uncached.global_name = "Jake Smith"
+    uncached.nick = "Jake Smith"
+    guild.query_members = AsyncMock(return_value=[uncached])
+
+    assert await resolve_guild_member(context=ctx, token="Jake Smith") is uncached
+    guild.query_members.assert_awaited_once()
+
+    guild.query_members = AsyncMock(side_effect=TimeoutError("gateway chunk timeout"))
+    assert await resolve_guild_member(context=ctx, token="Missing User") is None
+
+
+async def test_resolve_user_id_paths():
+    departed_id = 999888777666555444
+    member_id = 333000000000000002
+    cached_user_id = 444000000000000003
+
+    cached_member = MagicMock(spec=discord.Member, id=member_id, display_name="Jake")
+    guild = _make_member_guild(members=[cached_member])
+    ctx = _make_member_context(guild=guild)
+
+    # Blank token exits early
+    assert await resolve_user_id(context=ctx, token="   ") is None
+
+    # Mention or raw ID resolves immediately even when not in guild
+    assert await resolve_user_id(context=ctx, token=str(departed_id)) == departed_id
+    assert await resolve_user_id(context=ctx, token=f"<@!{departed_id}>") == departed_id
+    guild.fetch_member.assert_not_awaited()
+
+    # Guild member name resolves via guild member lookup without gateway hang
+    assert await resolve_user_id(context=ctx, token="Jake") == member_id
+    guild.query_members.assert_not_awaited()
+
+    # Uncached guild name falls back to UserConverter local user cache
+    cached_user = MagicMock(spec=discord.User, id=cached_user_id, name="departed_user", global_name="Departed User")
+    cached_user.discriminator = "0"
+    ctx._state._users = {cached_user_id: cached_user}
+    assert await resolve_user_id(context=ctx, token="Departed User") == cached_user_id
+
+    # Also works without a guild context (e.g. DM or detached context)
+    dm_ctx = _make_member_context(guild=None)
+    dm_ctx._state._users = {cached_user_id: cached_user}
+    assert await resolve_user_id(context=dm_ctx, token="Departed User") == cached_user_id
+
+    # Unknown name returns None cleanly
+    assert await resolve_user_id(context=ctx, token="unknown_user") is None

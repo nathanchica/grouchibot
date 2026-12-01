@@ -1,0 +1,243 @@
+import logging
+from typing import Final
+
+from discord.ext import commands
+from discord.ext.commands.view import StringView
+
+from cogs._admin import AdminMentionCog
+from db import (
+    ServerConfig,
+    cancel_user_timeout,
+    get_server_config,
+    list_active_timeouts,
+    set_user_timeout,
+)
+from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
+from utils.duration import parse_timeout_duration
+from utils.text import format_code_preview
+from utils.timeouts import format_discord_timestamp, get_expires_at
+from utils.user import is_bot_or_system_user, resolve_guild_member, resolve_user_id
+from views.timeout import TIMEOUT_LIST_PAGE_SIZE, TimeoutListView, build_timeout_list_embed
+
+logger = logging.getLogger(__name__)
+
+TIMEOUT_SAVE_ERROR: Final[str] = "Failed to save timeout due to a database error. Please try again later."
+TIMEOUT_CANCEL_ERROR: Final[str] = "Failed to cancel timeout due to a database error. Please try again later."
+TIMEOUT_LIST_ERROR: Final[str] = "Failed to load active timeouts due to a database error. Please try again later."
+
+TIMEOUT_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
+    name="timeout",
+    summary="Time out users from using bot commands, cancel active timeouts, or list timed-out users.",
+    children=(
+        CommandDoc(
+            name="@user <time>",
+            summary="Time out a member from bot commands (e.g. `15mins`, `3 days`; min 1 minute, max 5 years).",
+        ),
+        CommandDoc(
+            name="cancel",
+            args="@user",
+            summary="End a user's active timeout early.",
+        ),
+        CommandDoc(
+            name="list",
+            summary="List all currently timed-out users and when their timeouts end.",
+        ),
+    ),
+)
+
+
+def _split_first_token(*, raw_text: str) -> tuple[str, str]:
+    """Splits the first shell/mention-quoted token from the remainder of `raw_text`.
+
+    Examples:
+        `'<@12345> 15mins'` -> `('<@12345>', '15mins')`
+        `'"Jake Smith" 1h 30m'` -> `('Jake Smith', '1h 30m')`
+    """
+    view = StringView(raw_text.strip())
+    try:
+        first_token = view.get_quoted_word()
+    except commands.ArgumentParsingError as err:
+        raise ValueError("Invalid quote formatting in command arguments.") from err
+    if not first_token:
+        return "", ""
+    view.skip_ws()
+    remainder = view.read_rest().strip()
+    return first_token, remainder
+
+
+class TimeoutCog(AdminMentionCog):
+    """Mention commands for timing users out from using bot commands."""
+
+    async def _fetch_server_config(self, *, server_id: str) -> ServerConfig:
+        return await get_server_config(db=self.bot.db, server_id=server_id)
+
+    @commands.group(name="timeout", invoke_without_command=True, case_insensitive=True)
+    async def timeout_group(self, context: commands.Context, *, args: str | None = None) -> None:
+        """Times out a member for a duration, or displays usage when called without arguments."""
+        config = await self._authorize_guild_admin_config(context=context)
+        if config is None:
+            return
+
+        if args is None or not args.strip():
+            embed = build_command_usage_embed(
+                doc=TIMEOUT_COMMAND_DOCS,
+                bot_label=get_bot_mention_label(bot=self.bot, guild=context.guild),
+                command_path="timeout",
+                color=config.embed_color.hex_value,
+            )
+            await self._reply(context=context, embed=embed)
+            return
+
+        try:
+            target_token, duration_str = _split_first_token(raw_text=args)
+        except ValueError as err:
+            await self._reply(context=context, message=str(err))
+            return
+
+        moderator_id = context.author.id
+
+        target_member = await resolve_guild_member(context=context, token=target_token)
+        if target_member is None:
+            safe_token = format_code_preview(text=target_token)
+            if not duration_str:
+                await self._reply(
+                    context=context,
+                    message=f"Unknown timeout subcommand or member `{safe_token}`. Run `timeout` for usage.",
+                )
+            else:
+                await self._reply(context=context, message=f"Could not find server member `{safe_token}`.")
+            return
+
+        if is_bot_or_system_user(target_member):
+            await self._reply(context=context, message="You cannot time out a bot.")
+            return
+
+        if target_member.id == moderator_id:
+            await self._reply(context=context, message="You cannot time out yourself.")
+            return
+
+        try:
+            duration = parse_timeout_duration(raw_duration=duration_str)
+        except ValueError as err:
+            await self._reply(context=context, message=str(err))
+            return
+
+        expires_at = get_expires_at(duration=duration)
+        try:
+            saved = await set_user_timeout(
+                db=self.bot.db,
+                server_id=str(context.guild.id),
+                user_id=str(target_member.id),
+                moderator_id=str(moderator_id),
+                expires_at=expires_at,
+            )
+        except Exception:
+            logger.exception("Failed to save timeout for user %s in server %s", target_member.id, context.guild.id)
+            await self._reply(context=context, message=TIMEOUT_SAVE_ERROR)
+            return
+
+        formatted_end = format_discord_timestamp(timestamp=saved.expires_at)
+        await self._reply(
+            context=context,
+            message=f"<@{target_member.id}> has been timed out until {formatted_end}.",
+        )
+
+    @timeout_group.command(name="cancel")
+    async def cancel_timeout(self, context: commands.Context, *, target: str | None = None) -> None:
+        """Ends a user's active timeout early."""
+        if not await self._authorize_guild_admin(context=context):
+            return
+
+        if target is None or not target.strip():
+            await self._reply(
+                context=context,
+                message="Please specify the user whose timeout you want to cancel (e.g. `@user` or user ID).",
+            )
+            return
+
+        try:
+            target_token, remainder = _split_first_token(raw_text=target)
+        except ValueError as err:
+            await self._reply(context=context, message=str(err))
+            return
+
+        if remainder:
+            await self._reply(context=context, message="Usage: `timeout cancel @user`")
+            return
+
+        resolved_user_id = await resolve_user_id(context=context, token=target_token)
+        if resolved_user_id is None:
+            await self._reply(
+                context=context,
+                message="Could not find that user. Mention the user or provide their user ID.",
+            )
+            return
+
+        if resolved_user_id == context.author.id:
+            await self._reply(context=context, message="You cannot cancel your own timeout.")
+            return
+
+        target_id = str(resolved_user_id)
+
+        try:
+            removed = await cancel_user_timeout(
+                db=self.bot.db,
+                server_id=str(context.guild.id),
+                user_id=target_id,
+            )
+        except Exception:
+            logger.exception("Failed to cancel timeout for user %s in server %s", target_id, context.guild.id)
+            await self._reply(context=context, message=TIMEOUT_CANCEL_ERROR)
+            return
+
+        if removed is None:
+            await self._reply(context=context, message=f"<@{target_id}> is not currently timed out.")
+            return
+
+        await self._reply(context=context, message=f"<@{target_id}>'s timeout has been canceled.")
+
+    @timeout_group.command(name="list")
+    async def list_timeouts(self, context: commands.Context, *, extra: str | None = None) -> None:
+        """Lists all currently timed-out users and when their timeouts expire."""
+        config = await self._authorize_guild_admin_config(context=context)
+        if config is None:
+            return
+
+        if extra is not None and extra.strip():
+            await self._reply(context=context, message="Usage: `timeout list`")
+            return
+
+        try:
+            timeouts = await list_active_timeouts(
+                db=self.bot.db,
+                server_id=str(context.guild.id),
+            )
+        except Exception:
+            logger.exception("Failed to list active timeouts in server %s", context.guild.id)
+            await self._reply(context=context, message=TIMEOUT_LIST_ERROR)
+            return
+
+        embed_color = config.embed_color.hex_value
+        if len(timeouts) <= TIMEOUT_LIST_PAGE_SIZE:
+            embed = build_timeout_list_embed(
+                timeouts=timeouts,
+                embed_color=embed_color,
+            )
+            await self._reply(context=context, embed=embed)
+            return
+
+        view = TimeoutListView(
+            db=self.bot.db,
+            author_id=context.author.id,
+            timeouts=timeouts,
+            embed_color=embed_color,
+        )
+        view.message = await self._reply(
+            context=context,
+            embed=view.build_current_embed(),
+            view=view,
+        )
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(TimeoutCog(bot))

@@ -1,8 +1,11 @@
 import pytest
 
+from utils import format_code_preview as pkg_format_code_preview
 from utils.text import (
+    DEFAULT_CODE_PREVIEW_LENGTH,
     contains_url_or_invite,
     escape_discord_text,
+    format_code_preview,
     normalize_multiline,
     normalize_single_line,
     sanitize_user_message,
@@ -120,3 +123,18 @@ def test_escape_discord_text_escapes_markdown_and_mentions_while_preserving_cust
     assert "\\*bold\\*" in escaped
     assert "\\[click](x)" in escaped
     assert "<:happy_pepe:123456789012345678>" in escaped
+
+
+def test_format_code_preview_sanitizes_backticks_mentions_and_truncates():
+    assert pkg_format_code_preview is format_code_preview
+    assert DEFAULT_CODE_PREVIEW_LENGTH == 48
+
+    assert format_code_preview(text="missing_user") == "missing_user"
+    assert format_code_preview(text="bad`token") == "bad'token"
+    assert format_code_preview(text="`") == "'"
+    assert format_code_preview(text="  @everyone\n\u202e@here  ") == "@\u200beveryone @\u200bhere"
+    assert format_code_preview(text="a" * 60) == ("a" * 48) + "..."
+    assert format_code_preview(text="abcdef", max_length=3) == "abc..."
+
+    with pytest.raises(ValueError, match="max_length must be positive"):
+        format_code_preview(text="abc", max_length=0)

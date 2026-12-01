@@ -1,5 +1,5 @@
+from views.common import CALLER_ONLY_CONTROL_ERROR
 from views.config.common import (
-    CALLER_ONLY_CONTROL_ERROR,
     CONFIG_EDIT_TIMEOUT_SECONDS,
     CONFIG_RESET_TIMEOUT_SECONDS,
     CONFIG_SAVE_ERROR,

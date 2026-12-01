@@ -1,21 +1,11 @@
-import logging
 from collections.abc import Iterable, Sequence
 from typing import Final
 
 import discord
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import ServerConfig, get_server_config
-from utils.constants import (
-    ADMIN_PERMISSION_ERROR,
-    CONFIG_LOAD_ERROR,
-    DB_UNAVAILABLE_ERROR,
-    GUILD_ONLY_ERROR,
-)
+from db import ServerConfig
 from utils.emoji import normalize_emoji
 from utils.perms import is_server_admin
-
-logger = logging.getLogger(__name__)
 
 CONFIG_EDIT_TIMEOUT_SECONDS: Final[int] = 300
 CONFIG_RESET_TIMEOUT_SECONDS: Final[int] = 60
@@ -26,7 +16,6 @@ SELF_LOCKOUT_ERROR: Final[str] = (
     "Cannot apply this change because it would remove your own admin access "
     "(you would no longer hold a configured admin role or have Moderate Members / Administrator permission)."
 )
-CALLER_ONLY_CONTROL_ERROR: Final[str] = "Only the admin who ran this command can use these controls."
 CONFIG_SAVE_ERROR: Final[str] = "Failed to save server configuration. Please try again later."
 
 
@@ -152,37 +141,3 @@ def build_reset_prompt_embed(
         ),
         color=config.embed_color.hex_value,
     )
-
-
-async def authorize_component_interaction(
-    *,
-    interaction: discord.Interaction,
-    author_id: int,
-    db: AsyncIOMotorDatabase | None,
-) -> tuple[AsyncIOMotorDatabase, ServerConfig] | None:
-    """Verifies guild, caller identity, DB availability, and current admin permission for UI interactions."""
-    if interaction.guild is None:
-        await interaction.response.send_message(GUILD_ONLY_ERROR, ephemeral=True)
-        return None
-
-    if interaction.user.id != author_id:
-        await interaction.response.send_message(CALLER_ONLY_CONTROL_ERROR, ephemeral=True)
-        return None
-
-    resolved_db = db if db is not None else getattr(interaction.client, "db", None)
-    if resolved_db is None:
-        await interaction.response.send_message(DB_UNAVAILABLE_ERROR, ephemeral=True)
-        return None
-
-    try:
-        latest_config = await get_server_config(db=resolved_db, server_id=str(interaction.guild.id))
-    except Exception:
-        logger.exception("Failed to load server config for server %s", interaction.guild.id)
-        await interaction.response.send_message(CONFIG_LOAD_ERROR, ephemeral=True)
-        return None
-
-    if not is_server_admin(user=interaction.user, admin_role_ids=latest_config.admin_role_ids):
-        await interaction.response.send_message(ADMIN_PERMISSION_ERROR, ephemeral=True)
-        return None
-
-    return resolved_db, latest_config

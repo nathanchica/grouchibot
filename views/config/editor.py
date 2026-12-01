@@ -5,11 +5,12 @@ from typing import Literal
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import ServerConfig, get_server_config, set_fame_emojis
+from db import ServerConfig, fetch_active_timeout, get_server_config, set_fame_emojis
 from db.models import validate_fame_emoji_ids
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, DB_UNAVAILABLE_ERROR
 from utils.emoji import extract_reaction_emoji
 from utils.perms import is_server_admin
+from utils.timeouts import format_timeout_notice
 from views.config.common import (
     CONFIG_EDIT_TIMEOUT_SECONDS,
     CONFIG_SAVE_ERROR,
@@ -285,6 +286,19 @@ class ConfigEditView(discord.ui.LayoutView):
                 resolved_db = self.db if self.db is not None else getattr(bot, "db", None)
                 if resolved_db is None:
                     self.exit_emoji_picker(guild=guild, note=DB_UNAVAILABLE_ERROR)
+                    await self._safe_edit_view()
+                    return
+
+                timeout = await fetch_active_timeout(
+                    db=resolved_db,
+                    guild_id=guild.id,
+                    user_id=payload.user_id,
+                )
+                if timeout is not None:
+                    self.exit_emoji_picker(
+                        guild=guild,
+                        note=format_timeout_notice(expires_at=timeout.expires_at),
+                    )
                     await self._safe_edit_view()
                     return
 

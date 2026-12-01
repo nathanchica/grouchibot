@@ -168,3 +168,52 @@ SERVER_CONFIGS_INDEXES: list[IndexModel] = [
         name="uniq_server_id",
     ),
 ]
+
+USER_TIMEOUTS_VALIDATOR: dict[str, Any] = {
+    "$jsonSchema": {
+        "bsonType": "object",
+        "required": ["server_id", "user_id", "moderator_id", "created_at", "expires_at"],
+        "properties": {
+            "server_id": {
+                "bsonType": "string",
+                "description": "Discord guild/server ID (string)",
+            },
+            "user_id": {
+                "bsonType": "string",
+                "description": "Timed-out Discord user ID (string)",
+            },
+            "moderator_id": {
+                "bsonType": "string",
+                "description": "Discord admin/moderator user ID who issued the timeout (string)",
+            },
+            "created_at": {
+                "bsonType": "date",
+                "description": "Timestamp when the timeout was created or overwritten (ISODate)",
+            },
+            "expires_at": {
+                "bsonType": "date",
+                "description": "Timestamp when the timeout ends (ISODate)",
+            },
+        },
+    }
+}
+
+USER_TIMEOUTS_INDEXES: list[IndexModel] = [
+    # Unique compound index: at most one active timeout document per user per server
+    IndexModel(
+        [("server_id", pymongo.ASCENDING), ("user_id", pymongo.ASCENDING)],
+        unique=True,
+        name="uniq_server_user",
+    ),
+    # Query optimization for listing active server timeouts sorted by soonest expiration
+    IndexModel(
+        [("server_id", pymongo.ASCENDING), ("expires_at", pymongo.ASCENDING)],
+        name="idx_server_expires",
+    ),
+    # Background TTL cleanup once expires_at passes (runtime checks still filter expires_at > now)
+    IndexModel(
+        [("expires_at", pymongo.ASCENDING)],
+        expireAfterSeconds=0,
+        name="ttl_expires_at",
+    ),
+]

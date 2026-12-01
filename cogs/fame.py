@@ -12,6 +12,7 @@ from db import (
     FameResult,
     FameSource,
     ServerConfig,
+    fetch_active_timeout,
     get_server_config,
     get_user_fame_profile,
     modify_user_fame,
@@ -464,6 +465,16 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
 
         delta = self._get_reaction_fame_delta(config=config, reaction_emoji=reaction_emoji)
         if delta is None:
+            return
+
+        if (
+            await fetch_active_timeout(
+                db=self.bot.db,
+                guild_id=server_id,
+                user_id=str(payload.user_id),
+            )
+            is not None
+        ):
             return
 
         guild = self.bot.get_guild(payload.guild_id)

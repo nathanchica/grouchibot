@@ -380,7 +380,7 @@ async def test_config_reset_prompts_with_confirmation_view_and_handles_buttons(c
     )
     confirm_interaction = _make_interaction(guild=ctx.guild, user=ctx.author)
     with (
-        patch("views.config.common.get_server_config", new=AsyncMock(return_value=config)),
+        patch("views.common.get_server_config", new=AsyncMock(return_value=config)),
         patch("views.config.reset.upsert_server_config", new=AsyncMock(return_value=default_config)) as mock_upsert,
     ):
         await fresh_view.confirm_button.callback(confirm_interaction)
@@ -478,7 +478,7 @@ async def test_config_edit_view_interactions_clear_reset_and_done(config_cog: Co
     color_interaction = _make_interaction(guild=ctx.guild, user=ctx.author)
     edit_view.color_select._values = ["pink"]
     with (
-        patch("views.config.common.get_server_config", new=AsyncMock(return_value=initial)),
+        patch("views.common.get_server_config", new=AsyncMock(return_value=initial)),
         patch("views.config.controls.set_embed_color", new=AsyncMock(return_value=color_updated)) as mock_set_color,
     ):
         await edit_view.color_select.callback(color_interaction)
@@ -496,7 +496,7 @@ async def test_config_edit_view_interactions_clear_reset_and_done(config_cog: Co
     )
     edit_view.roles_select._values = [_make_role(888, "Server Admin")]
     with (
-        patch("views.config.common.get_server_config", new=AsyncMock(return_value=color_updated)),
+        patch("views.common.get_server_config", new=AsyncMock(return_value=color_updated)),
         patch("views.config.controls.set_admin_roles", new=AsyncMock()) as mock_set_roles,
     ):
         await edit_view.roles_select.callback(role_lockout_interaction)
@@ -513,7 +513,7 @@ async def test_config_edit_view_interactions_clear_reset_and_done(config_cog: Co
     roles_ok_interaction = _make_interaction(guild=ctx.guild, user=ctx.author)
     edit_view.roles_select._values = [_make_role(999, "Mods"), _make_role(888, "Server Admin")]
     with (
-        patch("views.config.common.get_server_config", new=AsyncMock(return_value=color_updated)),
+        patch("views.common.get_server_config", new=AsyncMock(return_value=color_updated)),
         patch("views.config.controls.set_admin_roles", new=AsyncMock(return_value=roles_updated)) as mock_set_roles,
     ):
         await edit_view.roles_select.callback(roles_ok_interaction)
@@ -522,7 +522,7 @@ async def test_config_edit_view_interactions_clear_reset_and_done(config_cog: Co
 
     # Clicking Edit Fame Emoji enters reaction picker (hiding other fields) with Clear Emoji & Cancel buttons
     picker_open_interaction = _make_interaction(guild=ctx.guild, user=ctx.author, message=edit_view.message)
-    with patch("views.config.common.get_server_config", new=AsyncMock(return_value=roles_updated)):
+    with patch("views.common.get_server_config", new=AsyncMock(return_value=roles_updated)):
         await edit_view.fame_emoji_button.callback(picker_open_interaction)
     assert edit_view.is_picking_emoji is True
     assert edit_view.pending_emoji_field == "fame"
@@ -545,7 +545,7 @@ async def test_config_edit_view_interactions_clear_reset_and_done(config_cog: Co
     )
     clear_emoji_interaction = _make_interaction(guild=ctx.guild, user=ctx.author, message=edit_view.message)
     with (
-        patch("views.config.common.get_server_config", new=AsyncMock(return_value=roles_updated)),
+        patch("views.common.get_server_config", new=AsyncMock(return_value=roles_updated)),
         patch("views.config.controls.set_fame_emojis", new=AsyncMock(return_value=emojis_updated)) as mock_set_emojis,
     ):
         await edit_view.clear_emoji_button.callback(clear_emoji_interaction)
@@ -562,7 +562,7 @@ async def test_config_edit_view_interactions_clear_reset_and_done(config_cog: Co
 
     # Reset All button opens ephemeral confirmation that captures original_response and refreshes parent on confirm
     reset_btn_interaction = _make_interaction(guild=ctx.guild, user=ctx.author)
-    with patch("views.config.common.get_server_config", new=AsyncMock(return_value=emojis_updated)):
+    with patch("views.common.get_server_config", new=AsyncMock(return_value=emojis_updated)):
         await edit_view.reset_button.callback(reset_btn_interaction)
     ephemeral_confirm_view = reset_btn_interaction.response.send_message.await_args.kwargs["view"]
     assert reset_btn_interaction.response.send_message.await_args.kwargs["ephemeral"] is True
@@ -581,7 +581,7 @@ async def test_config_edit_view_interactions_clear_reset_and_done(config_cog: Co
     http_err_interaction.original_response = AsyncMock(
         side_effect=discord.HTTPException(MagicMock(status=500, reason="Error"), "Transient error")
     )
-    with patch("views.config.common.get_server_config", new=AsyncMock(return_value=emojis_updated)):
+    with patch("views.common.get_server_config", new=AsyncMock(return_value=emojis_updated)):
         await edit_view.reset_button.callback(http_err_interaction)
     ephemeral_confirm_view = http_err_interaction.response.send_message.await_args.kwargs["view"]
     assert ephemeral_confirm_view.message is None
@@ -589,7 +589,7 @@ async def test_config_edit_view_interactions_clear_reset_and_done(config_cog: Co
     default_config = ServerConfig(server_id="111")
     ephemeral_confirm_interaction = _make_interaction(guild=ctx.guild, user=ctx.author)
     with (
-        patch("views.config.common.get_server_config", new=AsyncMock(return_value=emojis_updated)),
+        patch("views.common.get_server_config", new=AsyncMock(return_value=emojis_updated)),
         patch("views.config.reset.upsert_server_config", new=AsyncMock(return_value=default_config)),
     ):
         await ephemeral_confirm_view.confirm_button.callback(ephemeral_confirm_interaction)
@@ -645,7 +645,7 @@ async def test_config_edit_view_reaction_picker_captures_valid_emoji_and_handles
     interaction = _make_interaction(guild=guild, user=author, message=msg)
 
     with (
-        patch("views.config.common.get_server_config", new=AsyncMock(return_value=initial)),
+        patch("views.common.get_server_config", new=AsyncMock(return_value=initial)),
         patch("views.config.editor.get_server_config", new=AsyncMock(return_value=initial)),
         patch("views.config.editor.set_fame_emojis", new=AsyncMock(return_value=saved_fame)) as mock_set_emojis,
     ):
@@ -693,7 +693,7 @@ async def test_config_edit_view_reaction_picker_retries_on_invalid_or_colliding_
 
     interaction = _make_interaction(guild=guild, user=author, message=msg)
     with (
-        patch("views.config.common.get_server_config", new=AsyncMock(return_value=initial)),
+        patch("views.common.get_server_config", new=AsyncMock(return_value=initial)),
         patch("views.config.editor.get_server_config", new=AsyncMock(return_value=initial)),
         patch("views.config.editor.set_fame_emojis", new=AsyncMock(return_value=saved_defame)) as mock_set_emojis,
     ):
@@ -735,7 +735,7 @@ async def test_config_edit_view_reaction_picker_clear_cancel_and_timeout():
     # Timeout restores normal controls with timeout note
     bot.wait_for = AsyncMock(side_effect=TimeoutError)
     open_interaction = _make_interaction(guild=guild, user=author, message=msg)
-    with patch("views.config.common.get_server_config", new=AsyncMock(return_value=initial)):
+    with patch("views.common.get_server_config", new=AsyncMock(return_value=initial)):
         await view.fame_emoji_button.callback(open_interaction)
         reaction_task = view._reaction_task
         assert reaction_task is not None
@@ -750,7 +750,7 @@ async def test_config_edit_view_reaction_picker_clear_cancel_and_timeout():
         await pending_future.wait()
 
     bot.wait_for = AsyncMock(side_effect=blocking_wait)
-    with patch("views.config.common.get_server_config", new=AsyncMock(return_value=initial)):
+    with patch("views.common.get_server_config", new=AsyncMock(return_value=initial)):
         await view.fame_emoji_button.callback(_make_interaction(guild=guild, user=author, message=msg))
     assert view.clear_emoji_button.disabled is False
     cancel_interaction = _make_interaction(guild=guild, user=author, message=msg)
@@ -760,11 +760,11 @@ async def test_config_edit_view_reaction_picker_clear_cancel_and_timeout():
     assert "Cancelled emoji selection." in _container_text(view)
 
     # Clear Emoji clears the pending field and disables Clear when field is already unset
-    with patch("views.config.common.get_server_config", new=AsyncMock(return_value=initial)):
+    with patch("views.common.get_server_config", new=AsyncMock(return_value=initial)):
         await view.fame_emoji_button.callback(_make_interaction(guild=guild, user=author, message=msg))
     clear_interaction = _make_interaction(guild=guild, user=author, message=msg)
     with (
-        patch("views.config.common.get_server_config", new=AsyncMock(return_value=initial)),
+        patch("views.common.get_server_config", new=AsyncMock(return_value=initial)),
         patch("views.config.controls.set_fame_emojis", new=AsyncMock(return_value=cleared_fame)) as mock_clear,
     ):
         await view.clear_emoji_button.callback(clear_interaction)
@@ -772,7 +772,7 @@ async def test_config_edit_view_reaction_picker_clear_cancel_and_timeout():
     assert view.is_picking_emoji is False
 
     # Re-entering Fame Emoji picker when fame_emoji_id is None disables Clear Emoji button
-    with patch("views.config.common.get_server_config", new=AsyncMock(return_value=cleared_fame)):
+    with patch("views.common.get_server_config", new=AsyncMock(return_value=cleared_fame)):
         await view.fame_emoji_button.callback(_make_interaction(guild=guild, user=author, message=msg))
     assert view.clear_emoji_button.disabled is True
     view.exit_emoji_picker()

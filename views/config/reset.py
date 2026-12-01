@@ -5,13 +5,11 @@ import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db import ServerConfig, upsert_server_config
-from utils.constants import GUILD_ONLY_ERROR
+from views.common import authorize_caller_interaction, authorize_component_interaction
 from views.config.common import (
-    CALLER_ONLY_CONTROL_ERROR,
     CONFIG_RESET_TIMEOUT_SECONDS,
     CONFIG_SAVE_ERROR,
     SELF_LOCKOUT_ERROR,
-    authorize_component_interaction,
     build_config_embed,
     would_lock_out_admin,
 )
@@ -71,11 +69,11 @@ class _CancelResetButton(discord.ui.Button["ConfigResetConfirmView"]):
         view = self.view
         if view is None:
             return
-        if interaction.guild is None:
-            await interaction.response.send_message(GUILD_ONLY_ERROR, ephemeral=True)
-            return
-        if interaction.user.id != view.author_id:
-            await interaction.response.send_message(CALLER_ONLY_CONTROL_ERROR, ephemeral=True)
+        if not await authorize_caller_interaction(
+            interaction=interaction,
+            author_id=view.author_id,
+            db=view.db,
+        ):
             return
 
         view.disable_all()

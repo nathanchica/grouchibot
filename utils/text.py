@@ -3,6 +3,8 @@ import unicodedata
 
 import discord
 
+DEFAULT_CODE_PREVIEW_LENGTH = 48
+
 _CUSTOM_EMOJI_RE = re.compile(r"(<a?:[a-zA-Z0-9_]{2,32}:[0-9]{17,20}>)")
 _URL_OR_INVITE_RE = re.compile(
     r"(?:\b[a-z][a-z0-9+.-]*://\S+|\bwww\.\S+|\b(?:discord\.gg|discord(?:app)?\.com/invite)/\S+)",
@@ -94,3 +96,19 @@ def escape_discord_text(*, text: str) -> str:
             escaped_md = discord.utils.escape_markdown(part, ignore_links=False)
             escaped_parts.append(discord.utils.escape_mentions(escaped_md))
     return "".join(escaped_parts)
+
+
+def format_code_preview(*, text: str, max_length: int = DEFAULT_CODE_PREVIEW_LENGTH) -> str:
+    """Normalizes, truncates, and sanitizes text for safe display inside Discord inline code spans.
+
+    Examples:
+        `'@everyone   foo'` -> `'@\\u200beveryone foo'`
+        `"bad`input"` -> `"bad'input"`
+        `'missing_user'` -> `'missing_user'`
+        `'a' * 60` -> `f"{'a' * 48}..."`
+    """
+    if max_length <= 0:
+        raise ValueError("max_length must be positive")
+    cleaned = " ".join(strip_unsafe_chars(text=text).split()).replace("`", "'")
+    truncated = f"{cleaned[:max_length]}..." if len(cleaned) > max_length else cleaned
+    return discord.utils.escape_mentions(truncated)

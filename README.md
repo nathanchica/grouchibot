@@ -18,6 +18,9 @@ A simple Python Discord bot with various features
   - `@grouchibot profile set nick <nickname>` *(Admin only; requires `Change Nickname` permission)*: Sets the bot's per-server nickname (up to 32 characters).
   - `@grouchibot profile set bio <text>` *(Admin only; alias: `description`)*: Sets the bot's per-server bio (up to 190 characters).
   - `@grouchibot profile reset <avatar | banner | nick | bio | all>` *(Admin only; `description` alias supported for `bio`; `nick` / `all` require `Change Nickname` permission)*: Resets the specified per-server profile field (or all profile fields) to its global default.
+  - `@grouchibot timeout @user <time>` *(Admin only)*: Times out a user from using all bot commands, buttons, and reaction fame for the given duration (e.g. `15mins`, `3 days`; min 1 minute, max 5 years).
+  - `@grouchibot timeout cancel @user` *(Admin only)*: Ends a user's active bot timeout early (admins cannot cancel their own timeout).
+  - `@grouchibot timeout list` *(Admin only)*: Lists all currently timed-out users and when their timeouts expire. See the [Timeout Guide](docs/Timeout.md) for details.
 - **Reaction-Based Fame**:
   - Reacting to a message sent within the last 24 hours using a server's configured fame or defame emoji (standard Unicode emoji like `⭐` or custom server emoji) silently raises (+1) or drops (-1) the author's fame once per user per message, ignoring self-reactions, bots, system accounts, and webhooks.
 
