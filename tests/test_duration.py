@@ -47,6 +47,15 @@ def test_parse_timeout_duration_valid_inputs(raw_duration: str, expected: timede
         ("inf", "Could not understand duration"),
         ("nan", "Could not understand duration"),
         ("1e50y", "Could not understand duration"),
+        ("15", "include a time unit"),
+        ("90", "include a time unit"),
+        ("+90", "include a time unit"),
+        ("-90", "include a time unit"),
+        ("- 90", "include a time unit"),
+        ("90.5", "include a time unit"),
+        ("1e3", "include a time unit"),
+        ("1_000", "include a time unit"),
+        ("0", "include a time unit"),
     ],
 )
 def test_parse_timeout_duration_rejects_invalid_and_out_of_bounds_inputs(

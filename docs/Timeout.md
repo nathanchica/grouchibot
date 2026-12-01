@@ -110,6 +110,7 @@ While a user's timeout is active, **grouchibot** blocks them across every bot fe
 | `You cannot time out yourself.` | Target another server member instead of yourself. |
 | `You cannot cancel your own timeout.` | Ask another server admin to run `@grouchibot timeout cancel @you`, or wait until it expires. |
 | `Please specify a timeout duration (e.g. 15mins or 3 days).` | Include a duration after `@user`, such as `@grouchibot timeout @Jake 15mins`. |
+| `Please include a time unit with ...` | Include a unit such as `m`, `mins`, `hours`, or `days` (for example, `15mins` instead of `15`). |
 | `Timeout duration must be at least 1 minute.` / `Timeout duration cannot exceed 5 years.` | Choose a duration between `1 minute` and `5 years`. |
 | `Could not understand duration ...` | Use a duration string like `15mins`, `3 days`, or `1h 30m` (calendar dates like `tomorrow` are not supported). |
 | `Could not find server member ...` / `Unknown timeout subcommand or member ...` | Check the `@mention` or subcommand (`cancel`, `list`), or run `@grouchibot timeout` to view usage. |
