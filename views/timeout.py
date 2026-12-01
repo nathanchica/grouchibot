@@ -8,7 +8,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db import UserTimeout
 from utils.timeouts import format_discord_timestamp
-from views.common import authorize_component_interaction
+from views.common import authorize_admin_interaction
 
 logger = logging.getLogger(__name__)
 
@@ -68,13 +68,10 @@ class _PaginationButton(discord.ui.Button["TimeoutListView"]):
         if view is None:
             return
 
-        if (
-            await authorize_component_interaction(
-                interaction=interaction,
-                author_id=view.author_id,
-                db=view.db,
-            )
-            is None
+        if not await authorize_admin_interaction(
+            interaction=interaction,
+            author_id=view.author_id,
+            db=view.db,
         ):
             return
 

@@ -8,7 +8,12 @@ import discord
 
 from db import EmbedColor, set_admin_roles, set_embed_color, set_fame_emojis
 from utils.interactions import send_ephemeral_notice
-from views.common import authorize_caller_interaction, authorize_component_interaction, sanitize_db_error_message
+from views.common import (
+    authorize_admin_config,
+    authorize_admin_interaction,
+    authorize_caller_interaction,
+    sanitize_db_error_message,
+)
 from views.config.common import (
     CONFIG_SAVE_ERROR,
     MAX_ROLE_SELECT_VALUES,
@@ -70,13 +75,10 @@ class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
         view: ConfigEditView | None = self.view
         if view is None:
             return
-        if (
-            await authorize_component_interaction(
-                interaction=interaction,
-                author_id=view.author_id,
-                db=view.db,
-            )
-            is None
+        if not await authorize_admin_interaction(
+            interaction=interaction,
+            author_id=view.author_id,
+            db=view.db,
         ):
             return
 
@@ -121,13 +123,10 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
         view: ConfigEditView | None = self.view
         if view is None:
             return
-        if (
-            await authorize_component_interaction(
-                interaction=interaction,
-                author_id=view.author_id,
-                db=view.db,
-            )
-            is None
+        if not await authorize_admin_interaction(
+            interaction=interaction,
+            author_id=view.author_id,
+            db=view.db,
         ):
             return
 
@@ -172,7 +171,7 @@ class PickEmojiButton(discord.ui.Button["ConfigEditView"]):
         view: ConfigEditView | None = self.view
         if view is None:
             return
-        latest_config = await authorize_component_interaction(
+        latest_config = await authorize_admin_config(
             interaction=interaction,
             author_id=view.author_id,
             db=view.db,
@@ -198,7 +197,7 @@ class ClearPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
         field = view.pending_emoji_field
         if field is None:
             return
-        latest_config = await authorize_component_interaction(
+        latest_config = await authorize_admin_config(
             interaction=interaction,
             author_id=view.author_id,
             db=view.db,
@@ -263,7 +262,7 @@ class ResetAllButton(discord.ui.Button["ConfigEditView"]):
         view: ConfigEditView | None = self.view
         if view is None:
             return
-        latest_config = await authorize_component_interaction(
+        latest_config = await authorize_admin_config(
             interaction=interaction,
             author_id=view.author_id,
             db=view.db,

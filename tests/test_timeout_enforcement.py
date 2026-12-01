@@ -25,7 +25,12 @@ from db.errors import TimeoutLookupError
 from db.models import ServerConfig, UserTimeout
 from utils.constants import GENERIC_ERROR
 from utils.timeouts import format_timeout_notice
-from views.common import authorize_caller_interaction, authorize_component_interaction, sanitize_db_error_message
+from views.common import (
+    authorize_admin_config,
+    authorize_admin_interaction,
+    authorize_caller_interaction,
+    sanitize_db_error_message,
+)
 from views.config.common import CONFIG_SAVE_ERROR
 from views.config.editor import ConfigEditView
 from views.config.reset import ConfigResetConfirmView
@@ -296,12 +301,27 @@ async def test_config_panel_controls_and_reaction_picker_block_timed_out_admin()
     interaction.response.send_message = AsyncMock()
 
     with patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
-        result = await authorize_component_interaction(
+        result = await authorize_admin_config(
             interaction=interaction,
             author_id=222,
             db=MagicMock(),
         )
     assert result is None
+    interaction.response.send_message.assert_awaited_once_with(
+        format_timeout_notice(expires_at=expires_at),
+        ephemeral=True,
+    )
+
+    interaction.response.send_message.reset_mock()
+    with patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
+        assert (
+            await authorize_admin_interaction(
+                interaction=interaction,
+                author_id=222,
+                db=MagicMock(),
+            )
+            is False
+        )
     interaction.response.send_message.assert_awaited_once_with(
         format_timeout_notice(expires_at=expires_at),
         ephemeral=True,
@@ -660,19 +680,23 @@ async def test_global_fail_closed_timeout_lookup_and_runtime_db_errors():
         patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
         patch("views.common.get_server_config", new=AsyncMock(return_value=expected_cfg)),
     ):
-        assert (
-            await authorize_component_interaction(interaction=comp_interaction, author_id=222, db=MagicMock())
-            == expected_cfg
-        )
+        assert await authorize_admin_config(interaction=comp_interaction, author_id=222, db=MagicMock()) == expected_cfg
+        assert await authorize_admin_interaction(interaction=comp_interaction, author_id=222, db=MagicMock()) is True
     comp_interaction.response.send_message.assert_not_awaited()
 
     with (
         patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
         patch("views.common.get_server_config", new=AsyncMock(side_effect=ServerSelectionTimeoutError("down"))),
     ):
-        assert (
-            await authorize_component_interaction(interaction=comp_interaction, author_id=222, db=MagicMock()) is None
-        )
+        assert await authorize_admin_config(interaction=comp_interaction, author_id=222, db=MagicMock()) is None
+    comp_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+
+    comp_interaction.response.send_message.reset_mock()
+    with (
+        patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("views.common.get_server_config", new=AsyncMock(side_effect=ServerSelectionTimeoutError("down"))),
+    ):
+        assert await authorize_admin_interaction(interaction=comp_interaction, author_id=222, db=MagicMock()) is False
     comp_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
 
     # ConfigEditView emoji reaction picker exits with GENERIC_ERROR on TimeoutLookupError

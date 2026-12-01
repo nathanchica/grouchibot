@@ -1,7 +1,8 @@
 from views.common import (
     CALLER_ONLY_CONTROL_ERROR,
+    authorize_admin_config,
+    authorize_admin_interaction,
     authorize_caller_interaction,
-    authorize_component_interaction,
     sanitize_db_error_message,
 )
 from views.config import (
@@ -58,8 +59,9 @@ __all__ = [
     "FameActionView",
     "GiveFameButton",
     "TimeoutListView",
+    "authorize_admin_config",
+    "authorize_admin_interaction",
     "authorize_caller_interaction",
-    "authorize_component_interaction",
     "build_config_embed",
     "build_reset_prompt_embed",
     "build_timeout_list_embed",
