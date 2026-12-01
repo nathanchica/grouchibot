@@ -7,12 +7,11 @@ from typing import TYPE_CHECKING, Literal
 import discord
 
 from db import EmbedColor, set_admin_roles, set_embed_color, set_fame_emojis
-from utils.constants import GUILD_ONLY_ERROR
 from views.config.common import (
-    CALLER_ONLY_CONTROL_ERROR,
     CONFIG_SAVE_ERROR,
     MAX_ROLE_SELECT_VALUES,
     SELF_LOCKOUT_ERROR,
+    authorize_caller_interaction,
     authorize_component_interaction,
     build_reset_prompt_embed,
     would_lock_out_admin,
@@ -234,11 +233,11 @@ class CancelPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
         view: ConfigEditView | None = self.view
         if view is None:
             return
-        if interaction.guild is None:
-            await interaction.response.send_message(GUILD_ONLY_ERROR, ephemeral=True)
-            return
-        if interaction.user.id != view.author_id:
-            await interaction.response.send_message(CALLER_ONLY_CONTROL_ERROR, ephemeral=True)
+        if not await authorize_caller_interaction(
+            interaction=interaction,
+            author_id=view.author_id,
+            db=view.db,
+        ):
             return
 
         view.exit_emoji_picker(guild=interaction.guild, note="Cancelled emoji selection.")
@@ -296,11 +295,11 @@ class DoneEditingButton(discord.ui.Button["ConfigEditView"]):
         view: ConfigEditView | None = self.view
         if view is None:
             return
-        if interaction.guild is None:
-            await interaction.response.send_message(GUILD_ONLY_ERROR, ephemeral=True)
-            return
-        if interaction.user.id != view.author_id:
-            await interaction.response.send_message(CALLER_ONLY_CONTROL_ERROR, ephemeral=True)
+        if not await authorize_caller_interaction(
+            interaction=interaction,
+            author_id=view.author_id,
+            db=view.db,
+        ):
             return
 
         if view.is_picking_emoji:

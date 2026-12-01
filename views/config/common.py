@@ -155,25 +155,27 @@ def build_reset_prompt_embed(
     )
 
 
-async def authorize_component_interaction(
+class _ComponentAuthError(Exception):
+    """Raised when a UI component interaction fails authorization and needs an ephemeral notice."""
+
+
+async def _validate_caller_and_timeout(
     *,
     interaction: discord.Interaction,
     author_id: int,
     db: AsyncIOMotorDatabase | None,
-) -> tuple[AsyncIOMotorDatabase, ServerConfig] | None:
-    """Verifies guild, caller identity, DB availability, and current admin permission for UI interactions."""
+    require_db: bool,
+) -> AsyncIOMotorDatabase | None:
+    """Verifies guild, caller identity, optional DB availability, and active timeout status."""
     if interaction.guild is None:
-        await interaction.response.send_message(GUILD_ONLY_ERROR, ephemeral=True)
-        return None
+        raise _ComponentAuthError(GUILD_ONLY_ERROR)
 
     if interaction.user.id != author_id:
-        await interaction.response.send_message(CALLER_ONLY_CONTROL_ERROR, ephemeral=True)
-        return None
+        raise _ComponentAuthError(CALLER_ONLY_CONTROL_ERROR)
 
     resolved_db = db if db is not None else getattr(interaction.client, "db", None)
-    if resolved_db is None:
-        await interaction.response.send_message(DB_UNAVAILABLE_ERROR, ephemeral=True)
-        return None
+    if require_db and resolved_db is None:
+        raise _ComponentAuthError(DB_UNAVAILABLE_ERROR)
 
     timeout = await fetch_active_timeout(
         db=resolved_db,
@@ -181,21 +183,71 @@ async def authorize_component_interaction(
         user_id=interaction.user.id,
     )
     if timeout is not None:
-        await interaction.response.send_message(
-            format_timeout_notice(expires_at=timeout.expires_at),
-            ephemeral=True,
-        )
-        return None
+        raise _ComponentAuthError(format_timeout_notice(expires_at=timeout.expires_at))
+
+    return resolved_db
+
+
+async def _authorize_admin_component(
+    *,
+    interaction: discord.Interaction,
+    author_id: int,
+    db: AsyncIOMotorDatabase | None,
+) -> tuple[AsyncIOMotorDatabase, ServerConfig]:
+    resolved_db = await _validate_caller_and_timeout(
+        interaction=interaction,
+        author_id=author_id,
+        db=db,
+        require_db=True,
+    )
+    if resolved_db is None:
+        raise _ComponentAuthError(DB_UNAVAILABLE_ERROR)
 
     try:
         latest_config = await get_server_config(db=resolved_db, server_id=str(interaction.guild.id))
-    except Exception:
+    except Exception as err:
         logger.exception("Failed to load server config for server %s", interaction.guild.id)
-        await interaction.response.send_message(CONFIG_LOAD_ERROR, ephemeral=True)
-        return None
+        raise _ComponentAuthError(CONFIG_LOAD_ERROR) from err
 
     if not is_server_admin(user=interaction.user, admin_role_ids=latest_config.admin_role_ids):
-        await interaction.response.send_message(ADMIN_PERMISSION_ERROR, ephemeral=True)
-        return None
+        raise _ComponentAuthError(ADMIN_PERMISSION_ERROR)
 
     return resolved_db, latest_config
+
+
+async def authorize_caller_interaction(
+    *,
+    interaction: discord.Interaction,
+    author_id: int,
+    db: AsyncIOMotorDatabase | None,
+) -> bool:
+    """Verifies guild, caller identity, and active timeout status for non-saving UI controls."""
+    try:
+        await _validate_caller_and_timeout(
+            interaction=interaction,
+            author_id=author_id,
+            db=db,
+            require_db=False,
+        )
+    except _ComponentAuthError as err:
+        await interaction.response.send_message(str(err), ephemeral=True)
+        return False
+    return True
+
+
+async def authorize_component_interaction(
+    *,
+    interaction: discord.Interaction,
+    author_id: int,
+    db: AsyncIOMotorDatabase | None,
+) -> tuple[AsyncIOMotorDatabase, ServerConfig] | None:
+    """Verifies guild, caller identity, DB availability, timeout status, and current admin permission."""
+    try:
+        return await _authorize_admin_component(
+            interaction=interaction,
+            author_id=author_id,
+            db=db,
+        )
+    except _ComponentAuthError as err:
+        await interaction.response.send_message(str(err), ephemeral=True)
+        return None

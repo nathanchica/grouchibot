@@ -12,8 +12,9 @@ from cogs.fame import FameCog
 from cogs.timeout import TimeoutCog
 from db.models import ServerConfig, UserTimeout
 from utils.timeouts import format_timeout_notice
-from views.config.common import authorize_component_interaction
+from views.config.common import authorize_caller_interaction, authorize_component_interaction
 from views.config.editor import ConfigEditView
+from views.config.reset import ConfigResetConfirmView
 from views.fame import GiveFameButton
 from views.timeout import TimeoutListView
 
@@ -302,6 +303,57 @@ async def test_config_panel_controls_and_reaction_picker_block_timed_out_admin()
     mock_save_emojis.assert_not_awaited()
     assert view.is_picking_emoji is False
     view.message.edit.assert_awaited_once()
+
+    # Cancel (emoji picker), Done, and Reset Cancel also block timed-out admin without mutating views
+    def make_button_interaction() -> MagicMock:
+        btn_interaction = MagicMock(spec=discord.Interaction)
+        btn_interaction.guild = guild
+        btn_interaction.user = admin
+        btn_interaction.client = MagicMock(db=None)
+        btn_interaction.response = MagicMock()
+        btn_interaction.response.send_message = AsyncMock()
+        btn_interaction.response.edit_message = AsyncMock()
+        return btn_interaction
+
+    picker_view = ConfigEditView(db=MagicMock(), author_id=222, config=config, guild=guild, bot=mock_bot)
+    picker_view.pending_emoji_field = "fame"
+    picker_view.render_picker_layout(field="fame", guild=guild)
+    editor_view = ConfigEditView(db=MagicMock(), author_id=222, config=config, guild=guild, bot=mock_bot)
+    reset_view = ConfigResetConfirmView(db=MagicMock(), author_id=222, config=config, guild=guild)
+
+    with patch("views.config.common.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
+        cancel_pick_interaction = make_button_interaction()
+        await picker_view.cancel_emoji_button.callback(cancel_pick_interaction)
+        assert picker_view.pending_emoji_field == "fame"
+        cancel_pick_interaction.response.edit_message.assert_not_awaited()
+        cancel_pick_interaction.response.send_message.assert_awaited_once_with(
+            format_timeout_notice(expires_at=expires_at),
+            ephemeral=True,
+        )
+
+        done_interaction = make_button_interaction()
+        await editor_view.done_button.callback(done_interaction)
+        assert editor_view.done_button.disabled is False
+        assert editor_view.is_finished() is False
+        done_interaction.response.edit_message.assert_not_awaited()
+        done_interaction.response.send_message.assert_awaited_once_with(
+            format_timeout_notice(expires_at=expires_at),
+            ephemeral=True,
+        )
+
+        cancel_reset_interaction = make_button_interaction()
+        await reset_view.cancel_button.callback(cancel_reset_interaction)
+        assert reset_view.cancel_button.disabled is False
+        assert reset_view.is_finished() is False
+        cancel_reset_interaction.response.edit_message.assert_not_awaited()
+        cancel_reset_interaction.response.send_message.assert_awaited_once_with(
+            format_timeout_notice(expires_at=expires_at),
+            ephemeral=True,
+        )
+
+    # Non-saving Cancel/Done controls still succeed when DB is None and user is not timed out
+    no_db_interaction = make_button_interaction()
+    assert await authorize_caller_interaction(interaction=no_db_interaction, author_id=222, db=None) is True
 
 
 async def test_timeout_list_pagination_blocks_timed_out_caller():
