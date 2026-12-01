@@ -1,11 +1,14 @@
+from datetime import timedelta
 from enum import StrEnum
 from typing import Final, Literal
 
 COLLECTION_USER_FAME_TOTALS: Final[str] = "user_fame_totals"
 COLLECTION_FAME_TRANSACTIONS: Final[str] = "fame_transactions"
+COLLECTION_FAME_CARDS: Final[str] = "fame_cards"
 COLLECTION_SERVER_CONFIGS: Final[str] = "server_configs"
 COLLECTION_USER_TIMEOUTS: Final[str] = "user_timeouts"
 DEFAULT_DATABASE_NAME: Final[str] = "grouchibot"
+DEFAULT_FAME_CARD_TTL: Final[timedelta] = timedelta(hours=24)
 
 
 class EmbedColor(StrEnum):
@@ -52,6 +55,7 @@ EMBED_COLOR_VALUES: Final[dict[EmbedColor, int]] = {
 DEFAULT_EMBED_COLOR: Final[EmbedColor] = EmbedColor.AQUA
 
 TransactionType = Literal["standard", "admin_override"]
+FameCardAction = Literal["raise"]
 
 
 class FameSource(StrEnum):
@@ -59,6 +63,8 @@ class FameSource(StrEnum):
 
     FAME_RAISE_COMMAND = "fame_raise_command"
     FAME_DROP_COMMAND = "fame_drop_command"
+    FAME_MENTION_COMMAND = "fame_mention_command"
+    DEFAME_MENTION_COMMAND = "defame_mention_command"
     FAME_SET_COMMAND = "fame_set_command"
     GIVE_FAME_BUTTON = "give_fame_button"
     FAME_REACTION = "fame_reaction"

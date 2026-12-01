@@ -129,17 +129,18 @@ USER_FAME_TOTALS_INDEXES: list[IndexModel] = [
 ]
 
 FAME_TRANSACTIONS_INDEXES: list[IndexModel] = [
-    # Unique compound index per source instance (e.g. 1 button click or reaction per user per message)
+    # Unique compound index per source instance and receiver (e.g. 1 button click, reaction, or mention per receiver)
     IndexModel(
         [
             ("server_id", pymongo.ASCENDING),
             ("source", pymongo.ASCENDING),
             ("source_id", pymongo.ASCENDING),
             ("giver_id", pymongo.ASCENDING),
+            ("receiver_id", pymongo.ASCENDING),
         ],
         unique=True,
         partialFilterExpression={"source_id": {"$type": "string"}},
-        name="uniq_server_source_source_id_giver",
+        name="uniq_server_source_source_id_giver_receiver",
     ),
     # Query optimizations for time-windowed fame board stats and user activity
     IndexModel(
@@ -209,6 +210,72 @@ USER_TIMEOUTS_INDEXES: list[IndexModel] = [
     IndexModel(
         [("server_id", pymongo.ASCENDING), ("expires_at", pymongo.ASCENDING)],
         name="idx_server_expires",
+    ),
+    # Background TTL cleanup once expires_at passes (runtime checks still filter expires_at > now)
+    IndexModel(
+        [("expires_at", pymongo.ASCENDING)],
+        expireAfterSeconds=0,
+        name="ttl_expires_at",
+    ),
+]
+
+FAME_CARDS_VALIDATOR: dict[str, Any] = {
+    "$jsonSchema": {
+        "bsonType": "object",
+        "required": [
+            "card_id",
+            "server_id",
+            "actor_id",
+            "target_ids",
+            "action",
+            "created_at",
+            "expires_at",
+        ],
+        "properties": {
+            "card_id": {
+                "bsonType": "string",
+                "description": "Opaque 32-character UUID hex identifier for the fame card",
+            },
+            "server_id": {
+                "bsonType": "string",
+                "description": "Discord guild/server ID (string)",
+            },
+            "actor_id": {
+                "bsonType": "string",
+                "description": "Discord user ID who triggered the card (string)",
+            },
+            "target_ids": {
+                "bsonType": "array",
+                "minItems": 1,
+                "uniqueItems": True,
+                "items": {
+                    "bsonType": "string",
+                },
+                "description": "Deduplicated list of eligible target Discord user IDs on the card",
+            },
+            "action": {
+                "bsonType": "string",
+                "enum": ["raise"],
+                "description": "Fame button action type ('raise')",
+            },
+            "created_at": {
+                "bsonType": "date",
+                "description": "Timestamp when the card was created (ISODate)",
+            },
+            "expires_at": {
+                "bsonType": "date",
+                "description": "Timestamp when the card button expires (ISODate)",
+            },
+        },
+    }
+}
+
+FAME_CARDS_INDEXES: list[IndexModel] = [
+    # Unique index: lookup persisted card metadata by UUID card_id
+    IndexModel(
+        [("card_id", pymongo.ASCENDING)],
+        unique=True,
+        name="uniq_card_id",
     ),
     # Background TTL cleanup once expires_at passes (runtime checks still filter expires_at > now)
     IndexModel(

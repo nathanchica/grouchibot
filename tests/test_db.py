@@ -1,5 +1,6 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID
 
 import pymongo
 import pytest
@@ -14,6 +15,7 @@ from db.client import (
     ping_database,
 )
 from db.constants import (
+    COLLECTION_FAME_CARDS,
     COLLECTION_FAME_TRANSACTIONS,
     COLLECTION_SERVER_CONFIGS,
     COLLECTION_USER_FAME_TOTALS,
@@ -24,8 +26,10 @@ from db.constants import (
     EmbedColor,
     FameSource,
 )
-from db.models import FameTransaction, ServerConfig, UserFameTotal, UserTimeout
+from db.models import FameCard, FameTransaction, ServerConfig, UserFameTotal, UserTimeout
 from db.schemas import (
+    FAME_CARDS_INDEXES,
+    FAME_CARDS_VALIDATOR,
     FAME_TRANSACTIONS_INDEXES,
     FAME_TRANSACTIONS_VALIDATOR,
     SERVER_CONFIGS_INDEXES,
@@ -101,10 +105,11 @@ def test_fame_transactions_indexes():
         ("source", pymongo.ASCENDING),
         ("source_id", pymongo.ASCENDING),
         ("giver_id", pymongo.ASCENDING),
+        ("receiver_id", pymongo.ASCENDING),
     ]
     assert list(doc["key"].items()) == expected_keys
     assert doc.get("partialFilterExpression") == {"source_id": {"$type": "string"}}
-    assert doc["name"] == "uniq_server_source_source_id_giver"
+    assert doc["name"] == "uniq_server_source_source_id_giver_receiver"
 
     type_ts_idx = next(
         (idx for idx in FAME_TRANSACTIONS_INDEXES if idx.document.get("name") == "idx_server_type_timestamp"),
@@ -622,7 +627,8 @@ async def test_init_db_initializes_all_collections_including_server_configs():
     collections = {}
     for name, idx_name in [
         (COLLECTION_USER_FAME_TOTALS, "uniq_server_user"),
-        (COLLECTION_FAME_TRANSACTIONS, "uniq_server_source_source_id_giver"),
+        (COLLECTION_FAME_TRANSACTIONS, "uniq_server_source_source_id_giver_receiver"),
+        (COLLECTION_FAME_CARDS, "uniq_card_id"),
         (COLLECTION_SERVER_CONFIGS, "uniq_server_id"),
         (COLLECTION_USER_TIMEOUTS, "uniq_server_user"),
     ]:
@@ -637,12 +643,16 @@ async def test_init_db_initializes_all_collections_including_server_configs():
     assert set(results.keys()) == {
         COLLECTION_USER_FAME_TOTALS,
         COLLECTION_FAME_TRANSACTIONS,
+        COLLECTION_FAME_CARDS,
         COLLECTION_SERVER_CONFIGS,
         COLLECTION_USER_TIMEOUTS,
     }
+    assert results[COLLECTION_FAME_CARDS] == ["uniq_card_id"]
     assert results[COLLECTION_SERVER_CONFIGS] == ["uniq_server_id"]
     assert results[COLLECTION_USER_TIMEOUTS] == ["uniq_server_user"]
 
+    mock_db.create_collection.assert_any_call(COLLECTION_FAME_CARDS, validator=FAME_CARDS_VALIDATOR)
+    collections[COLLECTION_FAME_CARDS].create_indexes.assert_awaited_once_with(FAME_CARDS_INDEXES)
     mock_db.create_collection.assert_any_call(COLLECTION_SERVER_CONFIGS, validator=SERVER_CONFIGS_VALIDATOR)
     collections[COLLECTION_SERVER_CONFIGS].create_indexes.assert_awaited_once_with(SERVER_CONFIGS_INDEXES)
     mock_db.create_collection.assert_any_call(COLLECTION_USER_TIMEOUTS, validator=USER_TIMEOUTS_VALIDATOR)
@@ -732,5 +742,136 @@ def test_user_timeout_model_normalizes_ids_and_naive_utc_datetimes():
                 server_id="111",
                 user_id=bad_id,  # type: ignore[arg-type]
                 moderator_id="333",
+                expires_at=naive_expires,
+            )
+
+
+def test_fame_cards_schema_validator():
+    schema = FAME_CARDS_VALIDATOR["$jsonSchema"]
+    assert schema["bsonType"] == "object"
+    assert set(schema["required"]) == {
+        "card_id",
+        "server_id",
+        "actor_id",
+        "target_ids",
+        "action",
+        "created_at",
+        "expires_at",
+    }
+
+    props = schema["properties"]
+    assert props["card_id"]["bsonType"] == "string"
+    assert props["server_id"]["bsonType"] == "string"
+    assert props["actor_id"]["bsonType"] == "string"
+    assert props["target_ids"]["bsonType"] == "array"
+    assert props["target_ids"]["minItems"] == 1
+    assert props["target_ids"]["uniqueItems"] is True
+    assert props["target_ids"]["items"]["bsonType"] == "string"
+    assert props["action"]["bsonType"] == "string"
+    assert props["action"]["enum"] == ["raise"]
+    assert props["created_at"]["bsonType"] == "date"
+    assert props["expires_at"]["bsonType"] == "date"
+
+
+def test_fame_cards_indexes():
+    unique_idx = next(
+        (idx for idx in FAME_CARDS_INDEXES if idx.document.get("unique") is True),
+        None,
+    )
+    assert unique_idx is not None
+    assert list(unique_idx.document["key"].items()) == [("card_id", pymongo.ASCENDING)]
+    assert unique_idx.document["name"] == "uniq_card_id"
+
+    ttl_idx = next(
+        (idx for idx in FAME_CARDS_INDEXES if idx.document.get("name") == "ttl_expires_at"),
+        None,
+    )
+    assert ttl_idx is not None
+    assert list(ttl_idx.document["key"].items()) == [("expires_at", pymongo.ASCENDING)]
+    assert ttl_idx.document.get("expireAfterSeconds") == 0
+
+
+def test_fame_card_model_normalizes_and_validates():
+    naive_created = datetime(2026, 12, 1, 12, 0, 0)
+    naive_expires = naive_created + timedelta(hours=24)
+    raw_uuid = "12345678-1234-5678-1234-567812345678"
+
+    default_card = FameCard(
+        server_id="111",
+        actor_id="222",
+        target_ids=["333"],
+        expires_at=naive_expires,
+    )
+    assert len(default_card.card_id) == 32
+    assert UUID(hex=default_card.card_id).hex == default_card.card_id
+
+    card = FameCard.from_dict(
+        {
+            "card_id": f"  {raw_uuid.upper()} ",
+            "server_id": " 111 ",
+            "actor_id": " 222 ",
+            "target_ids": [" 444 ", "333", "444"],
+            "action": " RAISE ",
+            "created_at": naive_created,
+            "expires_at": naive_expires,
+        }
+    )
+    assert card.card_id == "12345678123456781234567812345678"
+    assert card.server_id == "111"
+    assert card.actor_id == "222"
+    assert card.target_ids == ["444", "333"]
+    assert card.action == "raise"
+    assert card.created_at == datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    assert card.expires_at == datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC)
+
+    d = card.to_dict(include_id=False)
+    assert d["card_id"] == "12345678123456781234567812345678"
+    assert d["target_ids"] == ["444", "333"]
+    assert d["action"] == "raise"
+    assert "_id" not in d
+
+    oid = ObjectId()
+    d["_id"] = oid
+    reconstructed = FameCard.from_dict(d)
+    assert reconstructed._id == oid
+
+    with pytest.raises(ValidationError, match="frozen"):
+        card.actor_id = "999"  # type: ignore[misc]
+
+    for bad_card_id in ("", "not-a-uuid", 123, True):
+        with pytest.raises(ValidationError, match="card_id"):
+            FameCard(
+                card_id=bad_card_id,  # type: ignore[arg-type]
+                server_id="111",
+                actor_id="222",
+                target_ids=["333"],
+                expires_at=naive_expires,
+            )
+
+    for bad_action in ("drop", "set", "", 123):
+        with pytest.raises(ValidationError, match="Unsupported fame card action"):
+            FameCard(
+                server_id="111",
+                actor_id="222",
+                target_ids=["333"],
+                action=bad_action,  # type: ignore[arg-type]
+                expires_at=naive_expires,
+            )
+
+    for bad_targets in ([], [" "], [True]):
+        with pytest.raises(ValidationError):
+            FameCard(
+                server_id="111",
+                actor_id="222",
+                target_ids=bad_targets,  # type: ignore[arg-type]
+                expires_at=naive_expires,
+            )
+
+    for raw_targets in ("333", b"333", None):
+        with pytest.raises(TypeError, match="target_ids"):
+            FameCard(
+                server_id="111",
+                actor_id="222",
+                target_ids=raw_targets,  # type: ignore[arg-type]
                 expires_at=naive_expires,
             )

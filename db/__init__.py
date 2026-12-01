@@ -7,14 +7,17 @@ from db.client import (
     ping_database,
 )
 from db.constants import (
+    COLLECTION_FAME_CARDS,
     COLLECTION_FAME_TRANSACTIONS,
     COLLECTION_SERVER_CONFIGS,
     COLLECTION_USER_FAME_TOTALS,
     COLLECTION_USER_TIMEOUTS,
     DEFAULT_DATABASE_NAME,
     DEFAULT_EMBED_COLOR,
+    DEFAULT_FAME_CARD_TTL,
     EMBED_COLOR_VALUES,
     EmbedColor,
+    FameCardAction,
     FameSource,
     TransactionType,
 )
@@ -22,14 +25,19 @@ from db.errors import DatabaseUnavailableError, TimeoutLookupError, is_database_
 from db.fame import (
     FameResult,
     UserFameProfile,
+    create_fame_card,
     drop_user_fame,
+    get_fame_card,
     get_user_fame_profile,
     modify_user_fame,
+    modify_users_fame,
     raise_user_fame,
     set_user_fame_as_admin,
 )
-from db.models import FameTransaction, ServerConfig, UserFameTotal, UserTimeout
+from db.models import FameCard, FameTransaction, ServerConfig, UserFameTotal, UserTimeout
 from db.schemas import (
+    FAME_CARDS_INDEXES,
+    FAME_CARDS_VALIDATOR,
     FAME_TRANSACTIONS_INDEXES,
     FAME_TRANSACTIONS_VALIDATOR,
     SERVER_CONFIGS_INDEXES,
@@ -67,14 +75,18 @@ from db.timeouts import (
 )
 
 __all__ = [
+    "COLLECTION_FAME_CARDS",
     "COLLECTION_FAME_TRANSACTIONS",
     "COLLECTION_SERVER_CONFIGS",
     "COLLECTION_USER_FAME_TOTALS",
     "COLLECTION_USER_TIMEOUTS",
     "DEFAULT_DATABASE_NAME",
     "DEFAULT_EMBED_COLOR",
+    "DEFAULT_FAME_CARD_TTL",
     "DEFAULT_TIMEOUT_LOOKUP_SECONDS",
     "EMBED_COLOR_VALUES",
+    "FAME_CARDS_INDEXES",
+    "FAME_CARDS_VALIDATOR",
     "FAME_TRANSACTIONS_INDEXES",
     "FAME_TRANSACTIONS_VALIDATOR",
     "MONGO_URI_PLACEHOLDERS",
@@ -90,6 +102,8 @@ __all__ = [
     "USER_TIMEOUTS_VALIDATOR",
     "DatabaseUnavailableError",
     "EmbedColor",
+    "FameCard",
+    "FameCardAction",
     "FameResult",
     "FameSource",
     "FameTransaction",
@@ -104,10 +118,12 @@ __all__ = [
     "clear_server_config_cache",
     "clear_timeouts_cache",
     "close_mongo_client",
+    "create_fame_card",
     "drop_user_fame",
     "fetch_active_timeout",
     "get_active_user_timeout",
     "get_database",
+    "get_fame_card",
     "get_mongo_client",
     "get_server_config",
     "get_user_fame_profile",
@@ -118,6 +134,7 @@ __all__ = [
     "is_database_error",
     "list_active_timeouts",
     "modify_user_fame",
+    "modify_users_fame",
     "ping_database",
     "raise_user_fame",
     "remove_admin_role",

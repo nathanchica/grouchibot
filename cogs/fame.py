@@ -168,7 +168,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
                 actor=interaction.user,
                 target=target,
                 action_past=action_past,
-                new_total=result.new_total,
+                new_total=result.new_totals[str(target.id)],
                 embed_color=resolved_color,
             )
             await interaction.followup.send(embed=embed)
@@ -211,7 +211,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             if require_admin:
                 auth_error, embed_color = await self._authorize_admin(interaction=interaction)
                 if auth_error is not None:
-                    result = FameResult(success=False, new_total=0, message=auth_error)
+                    result = FameResult(success=False, message=auth_error)
                 else:
                     result = await operation()
             else:

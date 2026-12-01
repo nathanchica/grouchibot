@@ -1,27 +1,34 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID
 
 import discord
 import pytest
+from pymongo import UpdateOne
 from pymongo.errors import DuplicateKeyError
 
 from cogs.fame import ADMIN_PERMISSION_ERROR, FameCog
 from db.constants import (
+    COLLECTION_FAME_CARDS,
     COLLECTION_FAME_TRANSACTIONS,
     COLLECTION_USER_FAME_TOTALS,
     DEFAULT_EMBED_COLOR,
+    DEFAULT_FAME_CARD_TTL,
     EmbedColor,
     FameSource,
 )
 from db.fame import (
     FameResult,
+    create_fame_card,
     drop_user_fame,
+    get_fame_card,
     get_user_fame_profile,
     modify_user_fame,
+    modify_users_fame,
     raise_user_fame,
     set_user_fame_as_admin,
 )
-from db.models import ServerConfig
+from db.models import FameCard, ServerConfig
 from utils.user import clear_user_bot_cache
 from views.fame import (
     FAME_ACTION_BUTTON_TTL,
@@ -30,6 +37,21 @@ from views.fame import (
     FameActionView,
     GiveFameButton,
 )
+
+
+class _AsyncDocCursor:
+    def __init__(self, docs: list[dict]):
+        self._docs = docs
+
+    def __aiter__(self):
+        self._iter = iter(self._docs)
+        return self
+
+    async def __anext__(self):
+        try:
+            return next(self._iter)
+        except StopIteration as err:
+            raise StopAsyncIteration from err
 
 
 def setup_mock_session(mock_db: MagicMock):
@@ -44,6 +66,25 @@ def setup_mock_session(mock_db: MagicMock):
     mock_session.with_transaction = AsyncMock(side_effect=fake_with_transaction)
     mock_db.client.start_session = AsyncMock(return_value=mock_session)
     return mock_session
+
+
+def _mock_fame_collections(
+    mock_db: MagicMock,
+    *,
+    mock_tx: MagicMock | None = None,
+    mock_totals: MagicMock | None = None,
+    mock_cards: MagicMock | None = None,
+) -> None:
+    def get_collection(name: str):
+        if name == COLLECTION_FAME_TRANSACTIONS and mock_tx is not None:
+            return mock_tx
+        if name == COLLECTION_USER_FAME_TOTALS and mock_totals is not None:
+            return mock_totals
+        if name == COLLECTION_FAME_CARDS and mock_cards is not None:
+            return mock_cards
+        return MagicMock()
+
+    mock_db.__getitem__.side_effect = get_collection
 
 
 @pytest.fixture(autouse=True)
@@ -100,37 +141,28 @@ async def test_get_user_fame_profile_with_existing_data():
 
 async def test_raise_user_fame_self_fame_rejected():
     mock_db = MagicMock()
+    mock_db.client.start_session = AsyncMock()
     res = await raise_user_fame(db=mock_db, server_id="123", giver_id="user_1", receiver_id="user_1")
 
     assert not res.success
+    assert res.new_totals == {}
     assert res.message == "You cannot raise your own fame!"
     assert not res.duplicate_source
+    mock_db.client.start_session.assert_not_called()
 
 
 async def test_raise_user_fame_new_user_initialized_and_incremented():
     mock_db = MagicMock()
     mock_session = setup_mock_session(mock_db)
     mock_tx = MagicMock()
-    mock_tx.insert_one = AsyncMock(return_value=MagicMock())
+    mock_tx.insert_many = AsyncMock(return_value=MagicMock())
 
     mock_totals = MagicMock()
-    # First time user: find_one_and_update returns the newly upserted doc with total_fame = 1
-    mock_totals.find_one_and_update = AsyncMock(
-        return_value={
-            "server_id": "guild_1",
-            "user_id": "receiver_1",
-            "total_fame": 1,
-        }
+    mock_totals.bulk_write = AsyncMock(return_value=MagicMock())
+    mock_totals.find = MagicMock(
+        return_value=_AsyncDocCursor([{"server_id": "guild_1", "user_id": "receiver_1", "total_fame": 1}])
     )
-
-    def get_collection(name):
-        if name == COLLECTION_FAME_TRANSACTIONS:
-            return mock_tx
-        if name == COLLECTION_USER_FAME_TOTALS:
-            return mock_totals
-        return MagicMock()
-
-    mock_db.__getitem__.side_effect = get_collection
+    _mock_fame_collections(mock_db, mock_tx=mock_tx, mock_totals=mock_totals)
 
     res = await raise_user_fame(
         db=mock_db,
@@ -140,13 +172,16 @@ async def test_raise_user_fame_new_user_initialized_and_incremented():
     )
 
     assert res.success
-    assert res.new_total == 1
-    assert "Successfully raised" in res.message
+    assert res.new_totals == {"receiver_1": 1}
+    assert res.message == "Successfully raised <@receiver_1>'s fame to 1!"
 
     # Ensure transaction was recorded with session
-    mock_tx.insert_one.assert_called_once()
-    assert mock_tx.insert_one.call_args[1]["session"] == mock_session
-    tx_doc = mock_tx.insert_one.call_args[0][0]
+    mock_tx.insert_many.assert_called_once()
+    assert mock_tx.insert_many.call_args[1]["ordered"] is True
+    assert mock_tx.insert_many.call_args[1]["session"] == mock_session
+    tx_docs = mock_tx.insert_many.call_args[0][0]
+    assert len(tx_docs) == 1
+    tx_doc = tx_docs[0]
     assert tx_doc["server_id"] == "guild_1"
     assert tx_doc["giver_id"] == "giver_1"
     assert tx_doc["receiver_id"] == "receiver_1"
@@ -157,42 +192,43 @@ async def test_raise_user_fame_new_user_initialized_and_incremented():
     assert "date" not in tx_doc
 
     # Ensure upsert on totals was invoked with $inc: 1 and session
-    mock_totals.find_one_and_update.assert_called_once()
-    assert mock_totals.find_one_and_update.call_args[1]["session"] == mock_session
-    filter_arg, update_arg = (
-        mock_totals.find_one_and_update.call_args[0][0],
-        mock_totals.find_one_and_update.call_args[0][1],
-    )
-    assert filter_arg == {"server_id": "guild_1", "user_id": "receiver_1"}
-    assert update_arg["$inc"] == {"total_fame": 1}
-    assert update_arg["$setOnInsert"] == {"server_id": "guild_1", "user_id": "receiver_1"}
+    mock_totals.bulk_write.assert_called_once()
+    assert mock_totals.bulk_write.call_args[1]["ordered"] is True
+    assert mock_totals.bulk_write.call_args[1]["session"] == mock_session
+    ops = mock_totals.bulk_write.call_args[0][0]
+    assert len(ops) == 1
+    assert isinstance(ops[0], UpdateOne)
+    assert ops[0]._filter == {"server_id": "guild_1", "user_id": "receiver_1"}
+    assert ops[0]._doc["$inc"] == {"total_fame": 1}
+    assert ops[0]._doc["$setOnInsert"] == {"server_id": "guild_1", "user_id": "receiver_1"}
+    assert ops[0]._upsert is True
 
 
 async def test_raise_and_drop_user_fame_allow_repeated_actions_from_same_giver():
     mock_db = MagicMock()
     setup_mock_session(mock_db)
     mock_tx = MagicMock()
-    mock_tx.insert_one = AsyncMock(return_value=MagicMock())
+    mock_tx.insert_many = AsyncMock(return_value=MagicMock())
 
     mock_totals = MagicMock()
-    mock_totals.find_one_and_update = AsyncMock(
+    mock_totals.bulk_write = AsyncMock(return_value=MagicMock())
+    mock_totals.find = MagicMock(
         side_effect=[
-            {"server_id": "guild_1", "user_id": "receiver_1", "total_fame": 1},
-            {"server_id": "guild_1", "user_id": "receiver_1", "total_fame": 2},
-            {"server_id": "guild_1", "user_id": "receiver_1", "total_fame": 1},
+            _AsyncDocCursor([{"user_id": "receiver_1", "total_fame": 1}]),
+            _AsyncDocCursor([{"user_id": "receiver_1", "total_fame": 2}]),
+            _AsyncDocCursor([{"user_id": "receiver_1", "total_fame": 1}]),
         ]
     )
-
-    mock_db.__getitem__.side_effect = lambda name: mock_tx if name == COLLECTION_FAME_TRANSACTIONS else mock_totals
+    _mock_fame_collections(mock_db, mock_tx=mock_tx, mock_totals=mock_totals)
 
     res1 = await raise_user_fame(db=mock_db, server_id="guild_1", giver_id="giver_1", receiver_id="receiver_1")
     res2 = await raise_user_fame(db=mock_db, server_id="guild_1", giver_id="giver_1", receiver_id="receiver_1")
     res3 = await drop_user_fame(db=mock_db, server_id="guild_1", giver_id="giver_1", receiver_id="receiver_1")
 
-    assert res1.success and res1.new_total == 1
-    assert res2.success and res2.new_total == 2
-    assert res3.success and res3.new_total == 1
-    assert mock_tx.insert_one.call_count == 3
+    assert res1.success and res1.new_totals == {"receiver_1": 1}
+    assert res2.success and res2.new_totals == {"receiver_1": 2}
+    assert res3.success and res3.new_totals == {"receiver_1": 1}
+    assert mock_tx.insert_many.call_count == 3
 
 
 @pytest.mark.parametrize(
@@ -206,13 +242,13 @@ async def test_modify_user_fame_duplicate_source_id_rejected(source: FameSource,
     mock_db = MagicMock()
     setup_mock_session(mock_db)
     mock_tx = MagicMock()
-    # Simulate duplicate key error from unique partial index on (server_id, source, source_id, giver_id)
-    mock_tx.insert_one = AsyncMock(side_effect=DuplicateKeyError("E11000 duplicate key error"))
+    # Simulate duplicate key error from unique partial index on (server_id, source, source_id, giver_id, receiver_id)
+    mock_tx.insert_many = AsyncMock(side_effect=DuplicateKeyError("E11000 duplicate key error"))
 
     mock_totals = MagicMock()
-    mock_totals.find_one_and_update = AsyncMock()
-
-    mock_db.__getitem__.side_effect = lambda name: mock_tx if name == COLLECTION_FAME_TRANSACTIONS else mock_totals
+    mock_totals.bulk_write = AsyncMock()
+    mock_totals.find = MagicMock()
+    _mock_fame_collections(mock_db, mock_tx=mock_tx, mock_totals=mock_totals)
 
     res = await modify_user_fame(
         db=mock_db,
@@ -226,9 +262,11 @@ async def test_modify_user_fame_duplicate_source_id_rejected(source: FameSource,
 
     assert not res.success
     assert res.duplicate_source
+    assert res.new_totals == {}
     assert expected_fragment in res.message
     # user_fame_totals should NOT be updated if transaction was duplicate
-    mock_totals.find_one_and_update.assert_not_called()
+    mock_totals.bulk_write.assert_not_called()
+    mock_totals.find.assert_not_called()
 
 
 @pytest.mark.parametrize("bad_source_id", ["", "   ", True])
@@ -254,23 +292,19 @@ async def test_modify_user_fame_direct_call():
     mock_db = MagicMock()
     setup_mock_session(mock_db)
     mock_tx = MagicMock()
-    mock_tx.insert_one = AsyncMock(return_value=MagicMock())
+    mock_tx.insert_many = AsyncMock(return_value=MagicMock())
 
     mock_totals = MagicMock()
-    mock_totals.find_one_and_update = AsyncMock(
-        return_value={
-            "server_id": "guild_1",
-            "user_id": "user_2",
-            "total_fame": 5,
-        }
+    mock_totals.bulk_write = AsyncMock(return_value=MagicMock())
+    mock_totals.find = MagicMock(
+        return_value=_AsyncDocCursor([{"server_id": "guild_1", "user_id": "user_2", "total_fame": 5}])
     )
-
-    mock_db.__getitem__.side_effect = lambda name: mock_tx if name == COLLECTION_FAME_TRANSACTIONS else mock_totals
+    _mock_fame_collections(mock_db, mock_tx=mock_tx, mock_totals=mock_totals)
 
     res = await modify_user_fame(db=mock_db, server_id="guild_1", giver_id="user_1", receiver_id="user_2", amount=1)
     assert res.success
-    assert res.new_total == 5
-    assert "Successfully raised" in res.message
+    assert res.new_totals == {"user_2": 5}
+    assert res.message == "Successfully raised <@user_2>'s fame to 5!"
 
 
 async def test_drop_user_fame_self_fame_rejected():
@@ -278,6 +312,7 @@ async def test_drop_user_fame_self_fame_rejected():
     res = await drop_user_fame(db=mock_db, server_id="123", giver_id="user_1", receiver_id="user_1")
 
     assert not res.success
+    assert res.new_totals == {}
     assert res.message == "You cannot drop your own fame!"
     assert not res.duplicate_source
 
@@ -286,25 +321,14 @@ async def test_drop_user_fame_new_user_initialized_and_decremented():
     mock_db = MagicMock()
     mock_session = setup_mock_session(mock_db)
     mock_tx = MagicMock()
-    mock_tx.insert_one = AsyncMock(return_value=MagicMock())
+    mock_tx.insert_many = AsyncMock(return_value=MagicMock())
 
     mock_totals = MagicMock()
-    mock_totals.find_one_and_update = AsyncMock(
-        return_value={
-            "server_id": "guild_1",
-            "user_id": "receiver_1",
-            "total_fame": -1,
-        }
+    mock_totals.bulk_write = AsyncMock(return_value=MagicMock())
+    mock_totals.find = MagicMock(
+        return_value=_AsyncDocCursor([{"server_id": "guild_1", "user_id": "receiver_1", "total_fame": -1}])
     )
-
-    def get_collection(name):
-        if name == COLLECTION_FAME_TRANSACTIONS:
-            return mock_tx
-        if name == COLLECTION_USER_FAME_TOTALS:
-            return mock_totals
-        return MagicMock()
-
-    mock_db.__getitem__.side_effect = get_collection
+    _mock_fame_collections(mock_db, mock_tx=mock_tx, mock_totals=mock_totals)
 
     res = await drop_user_fame(
         db=mock_db,
@@ -314,13 +338,13 @@ async def test_drop_user_fame_new_user_initialized_and_decremented():
     )
 
     assert res.success
-    assert res.new_total == -1
-    assert "Successfully dropped" in res.message
+    assert res.new_totals == {"receiver_1": -1}
+    assert res.message == "Successfully dropped <@receiver_1>'s fame to -1!"
 
     # Ensure transaction was recorded with session
-    mock_tx.insert_one.assert_called_once()
-    assert mock_tx.insert_one.call_args[1]["session"] == mock_session
-    tx_doc = mock_tx.insert_one.call_args[0][0]
+    mock_tx.insert_many.assert_called_once()
+    assert mock_tx.insert_many.call_args[1]["session"] == mock_session
+    tx_doc = mock_tx.insert_many.call_args[0][0][0]
     assert tx_doc["server_id"] == "guild_1"
     assert tx_doc["giver_id"] == "giver_1"
     assert tx_doc["receiver_id"] == "receiver_1"
@@ -331,15 +355,12 @@ async def test_drop_user_fame_new_user_initialized_and_decremented():
     assert "date" not in tx_doc
 
     # Ensure upsert on totals was invoked with $inc: -1 and session
-    mock_totals.find_one_and_update.assert_called_once()
-    assert mock_totals.find_one_and_update.call_args[1]["session"] == mock_session
-    filter_arg, update_arg = (
-        mock_totals.find_one_and_update.call_args[0][0],
-        mock_totals.find_one_and_update.call_args[0][1],
-    )
-    assert filter_arg == {"server_id": "guild_1", "user_id": "receiver_1"}
-    assert update_arg["$inc"] == {"total_fame": -1}
-    assert update_arg["$setOnInsert"] == {"server_id": "guild_1", "user_id": "receiver_1"}
+    mock_totals.bulk_write.assert_called_once()
+    assert mock_totals.bulk_write.call_args[1]["session"] == mock_session
+    op = mock_totals.bulk_write.call_args[0][0][0]
+    assert op._filter == {"server_id": "guild_1", "user_id": "receiver_1"}
+    assert op._doc["$inc"] == {"total_fame": -1}
+    assert op._doc["$setOnInsert"] == {"server_id": "guild_1", "user_id": "receiver_1"}
 
 
 async def test_set_user_fame_as_admin_existing_user_calculates_delta_and_updates():
@@ -376,7 +397,7 @@ async def test_set_user_fame_as_admin_existing_user_calculates_delta_and_updates
     )
 
     assert res.success
-    assert res.new_total == 25
+    assert res.new_totals == {"target_1": 25}
     assert "Successfully set" in res.message
 
     # Ensure admin_override transaction recorded with delta = 25 - 10 = 15 and session
@@ -430,7 +451,7 @@ async def test_set_user_fame_as_admin_new_user_sets_value():
     )
 
     assert res.success
-    assert res.new_total == 7
+    assert res.new_totals == {"target_new": 7}
     # Delta from 0 to 7 is 7
     mock_tx.insert_one.assert_called_once()
     assert mock_tx.insert_one.call_args[1]["session"] == mock_session
@@ -475,7 +496,7 @@ async def test_set_user_fame_as_admin_negative_delta():
     )
 
     assert res.success
-    assert res.new_total == -5
+    assert res.new_totals == {"target_1": -5}
     # Delta: -5 - 10 = -15
     mock_tx.insert_one.assert_called_once()
     assert mock_tx.insert_one.call_args[1]["session"] == mock_session
@@ -487,12 +508,11 @@ async def test_modify_user_fame_aborts_transaction_on_unexpected_error():
     mock_db = MagicMock()
     setup_mock_session(mock_db)
     mock_tx = MagicMock()
-    mock_tx.insert_one = AsyncMock(return_value=MagicMock())
+    mock_tx.insert_many = AsyncMock(return_value=MagicMock())
 
     mock_totals = MagicMock()
-    mock_totals.find_one_and_update = AsyncMock(side_effect=RuntimeError("Connection lost"))
-
-    mock_db.__getitem__.side_effect = lambda name: mock_tx if name == COLLECTION_FAME_TRANSACTIONS else mock_totals
+    mock_totals.bulk_write = AsyncMock(side_effect=RuntimeError("Connection lost"))
+    _mock_fame_collections(mock_db, mock_tx=mock_tx, mock_totals=mock_totals)
 
     with pytest.raises(RuntimeError, match="Connection lost"):
         await modify_user_fame(
@@ -502,6 +522,292 @@ async def test_modify_user_fame_aborts_transaction_on_unexpected_error():
             receiver_id="receiver_1",
             amount=1,
         )
+
+
+async def test_modify_users_fame_multi_target_dedups_preserves_order_and_returns_totals():
+    mock_db = MagicMock()
+    mock_session = setup_mock_session(mock_db)
+    mock_tx = MagicMock()
+    mock_tx.insert_many = AsyncMock(return_value=MagicMock())
+
+    mock_totals = MagicMock()
+    mock_totals.bulk_write = AsyncMock(return_value=MagicMock())
+    mock_totals.find = MagicMock(
+        return_value=_AsyncDocCursor(
+            [
+                {"user_id": "200", "total_fame": 12},
+                {"user_id": "300", "total_fame": 5},
+                {"user_id": "100", "total_fame": 1},
+            ]
+        )
+    )
+    _mock_fame_collections(mock_db, mock_tx=mock_tx, mock_totals=mock_totals)
+
+    res = await modify_users_fame(
+        db=mock_db,
+        server_id=" 111 ",
+        giver_id=" 999 ",
+        receiver_ids=["300", "100", "300", " 200 "],
+        amount=1,
+        source=FameSource.FAME_MENTION_COMMAND,
+        source_id=" msg_555 ",
+    )
+
+    assert res.success is True
+    assert res.duplicate_source is False
+    assert list(res.new_totals.items()) == [("300", 5), ("100", 1), ("200", 12)]
+    assert res.message == "Successfully raised fame for <@300> (5), <@100> (1), <@200> (12)!"
+
+    mock_tx.insert_many.assert_awaited_once()
+    assert mock_tx.insert_many.call_args[1]["ordered"] is True
+    assert mock_tx.insert_many.call_args[1]["session"] == mock_session
+    tx_docs = mock_tx.insert_many.call_args[0][0]
+    assert [doc["receiver_id"] for doc in tx_docs] == ["300", "100", "200"]
+    assert all(
+        doc["server_id"] == "111"
+        and doc["giver_id"] == "999"
+        and doc["amount"] == 1
+        and doc["source"] == FameSource.FAME_MENTION_COMMAND.value
+        and doc["source_id"] == "msg_555"
+        for doc in tx_docs
+    )
+
+    mock_totals.bulk_write.assert_awaited_once()
+    assert mock_totals.bulk_write.call_args[1]["ordered"] is True
+    assert mock_totals.bulk_write.call_args[1]["session"] == mock_session
+    ops = mock_totals.bulk_write.call_args[0][0]
+    assert [op._filter["user_id"] for op in ops] == ["300", "100", "200"]
+    assert all(op._doc["$inc"] == {"total_fame": 1} and op._upsert is True for op in ops)
+
+    mock_totals.find.assert_called_once_with(
+        {"server_id": "111", "user_id": {"$in": ["300", "100", "200"]}},
+        projection={"user_id": 1, "total_fame": 1},
+        session=mock_session,
+    )
+
+
+async def test_modify_users_fame_supports_50_targets_and_defame():
+    mock_db = MagicMock()
+    setup_mock_session(mock_db)
+    mock_tx = MagicMock()
+    mock_tx.insert_many = AsyncMock(return_value=MagicMock())
+
+    receiver_ids = [f"{100000000000000000 + idx}" for idx in range(50)]
+    mock_totals = MagicMock()
+    mock_totals.bulk_write = AsyncMock(return_value=MagicMock())
+    mock_totals.find = MagicMock(
+        return_value=_AsyncDocCursor([{"user_id": uid, "total_fame": -1} for uid in receiver_ids])
+    )
+    _mock_fame_collections(mock_db, mock_tx=mock_tx, mock_totals=mock_totals)
+
+    res = await modify_users_fame(
+        db=mock_db,
+        server_id="111",
+        giver_id="999",
+        receiver_ids=receiver_ids,
+        amount=-1,
+        source=FameSource.DEFAME_MENTION_COMMAND,
+        source_id="msg_50",
+    )
+
+    assert res.success is True
+    assert len(res.new_totals) == 50
+    assert all(total == -1 for total in res.new_totals.values())
+    assert res.message.startswith("Successfully dropped fame for ")
+    assert len(res.message) < 2000
+    assert len(mock_tx.insert_many.call_args[0][0]) == 50
+    assert len(mock_totals.bulk_write.call_args[0][0]) == 50
+
+
+async def test_modify_users_fame_rejects_invalid_inputs_and_self_before_session():
+    mock_db = MagicMock()
+    mock_db.client.start_session = AsyncMock()
+
+    with pytest.raises(ValueError, match="at least one"):
+        await modify_users_fame(db=mock_db, server_id="111", giver_id="222", receiver_ids=[])
+
+    for raw_targets in ("333", b"333"):
+        with pytest.raises(TypeError, match="receiver_ids"):
+            await modify_users_fame(
+                db=mock_db,
+                server_id="111",
+                giver_id="222",
+                receiver_ids=raw_targets,  # type: ignore[arg-type]
+            )
+
+    with pytest.raises(ValueError, match="receiver_id"):
+        await modify_users_fame(db=mock_db, server_id="111", giver_id="222", receiver_ids=["333", "   "])
+
+    with pytest.raises(ValueError, match="source_id"):
+        await modify_users_fame(
+            db=mock_db,
+            server_id="111",
+            giver_id="222",
+            receiver_ids=["333"],
+            source=FameSource.FAME_MENTION_COMMAND,
+            source_id=" ",
+        )
+
+    with pytest.raises(ValueError, match="amount"):
+        await modify_users_fame(
+            db=mock_db,
+            server_id="111",
+            giver_id="222",
+            receiver_ids=["333"],
+            amount=True,  # type: ignore[arg-type]
+        )
+
+    for amount, expected_word in ((1, "raise"), (-1, "drop")):
+        res = await modify_users_fame(
+            db=mock_db,
+            server_id="111",
+            giver_id="222",
+            receiver_ids=["100", "222", "300"],
+            amount=amount,
+        )
+        assert res.success is False
+        assert res.new_totals == {}
+        assert res.message == f"You cannot {expected_word} your own fame!"
+
+    mock_db.client.start_session.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_message"),
+    [
+        (FameSource.GIVE_FAME_BUTTON, "You have already used this button to give fame!"),
+        (FameSource.FAME_MENTION_COMMAND, "You have already performed this fame action!"),
+    ],
+)
+async def test_modify_users_fame_multi_target_duplicate_key_error_rolls_back(
+    source: FameSource,
+    expected_message: str,
+):
+    mock_db = MagicMock()
+    setup_mock_session(mock_db)
+    mock_tx = MagicMock()
+    mock_tx.insert_many = AsyncMock(side_effect=DuplicateKeyError("E11000 duplicate key error"))
+    mock_totals = MagicMock()
+    mock_totals.bulk_write = AsyncMock()
+    mock_totals.find = MagicMock()
+    _mock_fame_collections(mock_db, mock_tx=mock_tx, mock_totals=mock_totals)
+
+    res = await modify_users_fame(
+        db=mock_db,
+        server_id="111",
+        giver_id="222",
+        receiver_ids=["333", "444"],
+        amount=1,
+        source=source,
+        source_id="msg_1",
+    )
+
+    assert res.success is False
+    assert res.duplicate_source is True
+    assert res.new_totals == {}
+    assert res.message == expected_message
+    mock_totals.bulk_write.assert_not_called()
+    mock_totals.find.assert_not_called()
+
+
+async def test_create_fame_card_persists_normalized_document():
+    mock_db = MagicMock()
+    mock_cards = MagicMock()
+    mock_cards.insert_one = AsyncMock(return_value=MagicMock())
+    _mock_fame_collections(mock_db, mock_cards=mock_cards)
+
+    card = await create_fame_card(
+        db=mock_db,
+        server_id=" 111 ",
+        actor_id=" 222 ",
+        target_ids=[" 333 ", "444", "333"],
+        ttl=timedelta(hours=12),
+    )
+
+    assert isinstance(card, FameCard)
+    assert len(card.card_id) == 32
+    assert UUID(hex=card.card_id).hex == card.card_id
+    assert card.server_id == "111"
+    assert card.actor_id == "222"
+    assert card.target_ids == ["333", "444"]
+    assert card.action == "raise"
+    assert card.expires_at - card.created_at == timedelta(hours=12)
+
+    mock_cards.insert_one.assert_awaited_once()
+    inserted_doc = mock_cards.insert_one.call_args[0][0]
+    assert inserted_doc["card_id"] == card.card_id
+    assert inserted_doc["target_ids"] == ["333", "444"]
+    assert inserted_doc["expires_at"] == card.expires_at
+    assert "_id" not in inserted_doc
+
+
+async def test_create_fame_card_validates_ttl_and_targets_before_insert():
+    mock_db = MagicMock()
+    mock_cards = MagicMock()
+    mock_cards.insert_one = AsyncMock()
+    _mock_fame_collections(mock_db, mock_cards=mock_cards)
+
+    with pytest.raises(ValueError, match="ttl must be positive"):
+        await create_fame_card(
+            db=mock_db,
+            server_id="111",
+            actor_id="222",
+            target_ids=["333"],
+            ttl=timedelta(0),
+        )
+
+    with pytest.raises(ValueError, match="at least one"):
+        await create_fame_card(
+            db=mock_db,
+            server_id="111",
+            actor_id="222",
+            target_ids=[],
+        )
+
+    mock_cards.insert_one.assert_not_awaited()
+
+
+async def test_get_fame_card_filters_expired_and_returns_active():
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    card_uuid = "abcdef01-2345-6789-abcd-ef0123456789"
+    expected_hex = "abcdef0123456789abcdef0123456789"
+    active_doc = {
+        "card_id": expected_hex,
+        "server_id": "111",
+        "actor_id": "222",
+        "target_ids": ["333", "444"],
+        "action": "raise",
+        "created_at": now - timedelta(hours=1),
+        "expires_at": now + DEFAULT_FAME_CARD_TTL,
+    }
+    expired_doc = {
+        **active_doc,
+        "expires_at": now - timedelta(seconds=1),
+    }
+
+    mock_db = MagicMock()
+    mock_cards = MagicMock()
+    mock_cards.find_one = AsyncMock(side_effect=[active_doc, None, expired_doc])
+    _mock_fame_collections(mock_db, mock_cards=mock_cards)
+
+    mock_datetime = MagicMock(wraps=datetime)
+    mock_datetime.now.return_value = now
+
+    with patch("db.fame.datetime", mock_datetime):
+        found = await get_fame_card(db=mock_db, card_id=card_uuid)
+        missing = await get_fame_card(db=mock_db, card_id=expected_hex)
+        expired = await get_fame_card(db=mock_db, card_id=expected_hex)
+
+    assert found is not None
+    assert found.card_id == expected_hex
+    assert found.target_ids == ["333", "444"]
+    assert missing is None
+    assert expired is None
+
+    mock_cards.find_one.assert_any_await({"card_id": expected_hex, "expires_at": {"$gt": now}})
+
+    with pytest.raises(ValueError, match="card_id"):
+        await get_fame_card(db=mock_db, card_id="invalid-card-id")
 
 
 async def test_set_user_fame_as_admin_aborts_transaction_on_unexpected_error():
@@ -593,7 +899,9 @@ async def test_fame_cog_adjust_command_defers_and_sends_layout_card(
         patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
         patch("cogs.fame.get_server_config", new=AsyncMock(return_value=default_config)) as mock_get_config,
     ):
-        mock_modify.side_effect = lambda **kwargs: events.append("db") or MagicMock(success=True, new_total=10)
+        mock_modify.side_effect = lambda **kwargs: (
+            events.append("db") or MagicMock(success=True, new_totals={"333": 10})
+        )
         await command.callback(fame_cog, mock_interaction, mock_target)
 
     mock_modify.assert_called_once_with(
@@ -683,7 +991,7 @@ async def test_fame_cog_adjust_command_with_message_displays_message_without_sto
 
     with (
         patch(
-            "cogs.fame.modify_user_fame", new=AsyncMock(return_value=MagicMock(success=True, new_total=10))
+            "cogs.fame.modify_user_fame", new=AsyncMock(return_value=MagicMock(success=True, new_totals={"333": 10}))
         ) as mock_modify,
         patch("cogs.fame.get_server_config", new=AsyncMock(return_value=default_config)),
     ):
@@ -739,7 +1047,10 @@ async def test_fame_cog_adjust_command_ignores_whitespace_only_message(
     default_config = ServerConfig(server_id="111")
 
     with (
-        patch("cogs.fame.modify_user_fame", new=AsyncMock(return_value=MagicMock(success=True, new_total=10))),
+        patch(
+            "cogs.fame.modify_user_fame",
+            new=AsyncMock(return_value=MagicMock(success=True, new_totals={"333": 10})),
+        ),
         patch("cogs.fame.get_server_config", new=AsyncMock(return_value=default_config)),
     ):
         await command.callback(fame_cog, mock_interaction, mock_target, message="   \t  ")
@@ -763,7 +1074,10 @@ async def test_fame_cog_adjust_command_accepts_max_length_message(
     max_msg = "a" * MAX_FAME_MESSAGE_LENGTH
 
     with (
-        patch("cogs.fame.modify_user_fame", new=AsyncMock(return_value=MagicMock(success=True, new_total=10))),
+        patch(
+            "cogs.fame.modify_user_fame",
+            new=AsyncMock(return_value=MagicMock(success=True, new_totals={"333": 10})),
+        ),
         patch("cogs.fame.get_server_config", new=AsyncMock(return_value=default_config)),
     ):
         await command.callback(fame_cog, mock_interaction, mock_target, message=f"  {max_msg}  ")
@@ -830,7 +1144,10 @@ async def test_fame_cog_adjust_command_uses_configured_embed_color(
     config = ServerConfig(server_id="111", embed_color=EmbedColor.BLURPLE)
 
     with (
-        patch("cogs.fame.modify_user_fame", new=AsyncMock(return_value=MagicMock(success=True, new_total=10))),
+        patch(
+            "cogs.fame.modify_user_fame",
+            new=AsyncMock(return_value=MagicMock(success=True, new_totals={"333": 10})),
+        ),
         patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
     ):
         await command.callback(fame_cog, mock_interaction, mock_target)
@@ -845,7 +1162,10 @@ async def test_fame_cog_adjust_command_falls_back_to_default_color_on_config_err
     mock_target: MagicMock,
 ):
     with (
-        patch("cogs.fame.modify_user_fame", new=AsyncMock(return_value=MagicMock(success=True, new_total=10))),
+        patch(
+            "cogs.fame.modify_user_fame",
+            new=AsyncMock(return_value=MagicMock(success=True, new_totals={"333": 10})),
+        ),
         patch("cogs.fame.get_server_config", new=AsyncMock(side_effect=RuntimeError("Config lookup failed"))),
     ):
         await fame_cog.raise_fame.callback(fame_cog, mock_interaction, mock_target)
@@ -869,7 +1189,7 @@ async def test_fame_cog_set_fame_defers_and_sends_public_embed(
         patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set,
     ):
         mock_get_config.side_effect = lambda **kwargs: events.append("config_db") or config
-        mock_set.side_effect = lambda **kwargs: events.append("db") or MagicMock(success=True, new_total=42)
+        mock_set.side_effect = lambda **kwargs: events.append("db") or MagicMock(success=True, new_totals={"333": 42})
         await fame_cog.set_fame.callback(fame_cog, mock_interaction, user=mock_target, value=42)
 
     mock_get_config.assert_awaited_once_with(db=fame_cog.bot.db, server_id="111")
@@ -905,7 +1225,7 @@ async def test_fame_cog_set_fame_on_self_is_permitted(
         patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
         patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set,
     ):
-        mock_set.return_value = MagicMock(success=True, new_total=100)
+        mock_set.return_value = MagicMock(success=True, new_totals={"222": 100})
         await fame_cog.set_fame.callback(fame_cog, mock_interaction, user=mock_target, value=100)
 
     mock_set.assert_awaited_once()
@@ -963,7 +1283,7 @@ async def test_fame_cog_set_fame_falls_back_to_moderate_members_when_no_admin_ro
         patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
         patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set,
     ):
-        mock_set.return_value = MagicMock(success=True, new_total=15)
+        mock_set.return_value = MagicMock(success=True, new_totals={"333": 15})
         await fame_cog.set_fame.callback(fame_cog, mock_interaction, user=mock_target, value=15)
 
     mock_set.assert_awaited_once_with(
@@ -1351,7 +1671,7 @@ async def test_fame_action_view_button_success_sends_ephemeral_confirmation(
             events.append("db")
             or FameResult(
                 success=True,
-                new_total=11,
+                new_totals={"333": 11},
                 message=expected_msg,
             )
         )
@@ -1394,7 +1714,6 @@ async def test_fame_action_view_button_duplicate_click_sends_ephemeral_error(
     with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
         mock_modify.return_value = FameResult(
             success=False,
-            new_total=0,
             message=dup_msg,
             duplicate_source=True,
         )
@@ -1486,7 +1805,7 @@ async def test_give_fame_button_allows_click_just_before_24h_expiry(
     mock_interaction.user.id = 555
 
     with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
-        mock_modify.return_value = FameResult(success=True, new_total=5, message="ok")
+        mock_modify.return_value = FameResult(success=True, new_totals={"333": 5}, message="ok")
         await view.action_button.callback(mock_interaction)
 
     mock_modify.assert_awaited_once()
@@ -1574,7 +1893,7 @@ async def test_give_fame_button_from_custom_id_restores_across_restarts(
     assert button.disabled is False
 
     with patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
-        mock_modify.return_value = FameResult(success=True, new_total=12, message="ok")
+        mock_modify.return_value = FameResult(success=True, new_totals={"333": 12}, message="ok")
         await button.callback(mock_interaction)
 
     mock_modify.assert_awaited_once_with(
@@ -1729,7 +2048,7 @@ async def test_reaction_add_fame_and_defame_adjust_author_silently(
         patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
         patch(
             "cogs.fame.modify_user_fame",
-            new=AsyncMock(return_value=FameResult(success=True, new_total=1, message="ok")),
+            new=AsyncMock(return_value=FameResult(success=True, new_totals={"333": 1}, message="ok")),
         ) as mock_modify,
     ):
         await fame_cog.on_raw_reaction_add(payload)
@@ -1761,7 +2080,6 @@ async def test_reaction_add_duplicate_reaction_gives_no_feedback(fame_cog: FameC
             new=AsyncMock(
                 return_value=FameResult(
                     success=False,
-                    new_total=0,
                     message="You have already performed this fame action for <@333>!",
                     duplicate_source=True,
                 )
@@ -1806,7 +2124,7 @@ async def test_reaction_add_accepts_message_within_24_hours_across_utc_midnight(
         patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
         patch(
             "cogs.fame.modify_user_fame",
-            new=AsyncMock(return_value=FameResult(success=True, new_total=1, message="ok")),
+            new=AsyncMock(return_value=FameResult(success=True, new_totals={"333": 1}, message="ok")),
         ) as mock_modify,
     ):
         mock_datetime.now.return_value = now_after_midnight
@@ -1966,7 +2284,7 @@ async def test_reaction_add_falls_back_to_fetch_message_when_author_id_missing(f
         patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
         patch(
             "cogs.fame.modify_user_fame",
-            new=AsyncMock(return_value=FameResult(success=True, new_total=1, message="ok")),
+            new=AsyncMock(return_value=FameResult(success=True, new_totals={"333": 1}, message="ok")),
         ) as mock_modify,
     ):
         await fame_cog.on_raw_reaction_add(payload)
@@ -2070,7 +2388,7 @@ async def test_reaction_add_with_real_discord_partial_emoji_standard_star(fame_c
         patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
         patch(
             "cogs.fame.modify_user_fame",
-            new=AsyncMock(return_value=FameResult(success=True, new_total=1, message="ok")),
+            new=AsyncMock(return_value=FameResult(success=True, new_totals={"333": 1}, message="ok")),
         ) as mock_modify,
     ):
         await fame_cog.on_raw_reaction_add(payload)

@@ -1,6 +1,7 @@
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Annotated, Any, Self
+from uuid import UUID, uuid4
 
 from bson import ObjectId
 from pydantic import (
@@ -13,7 +14,7 @@ from pydantic import (
     model_validator,
 )
 
-from db.constants import DEFAULT_EMBED_COLOR, EmbedColor, FameSource, TransactionType
+from db.constants import DEFAULT_EMBED_COLOR, EmbedColor, FameCardAction, FameSource, TransactionType
 from utils.emoji import emoji_comparison_key, normalize_optional_emoji
 
 
@@ -75,11 +76,43 @@ def normalize_optional_discord_id(value: object, *, field_name: str = "id") -> s
     return normalize_discord_id(value, field_name=field_name)
 
 
+def normalize_discord_ids(
+    user_ids: Iterable[str],
+    *,
+    field_name: str = "id",
+    param_name: str = "ids",
+) -> list[str]:
+    """Validates and deduplicates an iterable of Discord snowflake ID strings, preserving order."""
+    if isinstance(user_ids, str | bytes):
+        raise TypeError(f"{param_name} must be an iterable of ID strings, not a single string or bytes")
+    return list(dict.fromkeys(normalize_discord_id(item_id, field_name=field_name) for item_id in user_ids))
+
+
 def normalize_role_ids(role_ids: Iterable[str]) -> list[str]:
     """Validates and deduplicates an iterable of Discord role ID strings."""
-    if isinstance(role_ids, str | bytes):
-        raise TypeError("role_ids must be an iterable of role ID strings, not a single string or bytes")
-    return list(dict.fromkeys(normalize_discord_id(role_id, field_name="role_id") for role_id in role_ids))
+    return normalize_discord_ids(role_ids, field_name="role_id", param_name="role_ids")
+
+
+def validate_fame_card_id(value: object) -> str:
+    """Validates and normalizes a fame card identifier to a 32-character lowercase UUID hex string."""
+    if isinstance(value, UUID):
+        return value.hex
+    if not isinstance(value, str):
+        raise ValueError("card_id must be a valid UUID string")
+    normalized = value.strip()
+    try:
+        return UUID(normalized).hex
+    except ValueError as err:
+        raise ValueError(f"card_id must be a valid UUID string, got {value!r}") from err
+
+
+def validate_fame_card_action(value: object) -> FameCardAction:
+    """Validates and normalizes a fame card action name."""
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized == "raise":
+            return "raise"
+    raise ValueError(f"Unsupported fame card action {value!r}. Must be 'raise'")
 
 
 def validate_fame_emoji_ids(
@@ -235,6 +268,38 @@ class UserTimeout(_MongoModel):
     moderator_id: Annotated[str, BeforeValidator(lambda v: normalize_discord_id(v, field_name="moderator_id"))]
     created_at: datetime = Field(default_factory=_utc_now)
     expires_at: datetime
+
+    @field_validator("created_at", mode="before")
+    @classmethod
+    def _default_created_at(cls, value: object) -> object:
+        return _utc_now() if value is None else value
+
+    @field_validator("created_at", "expires_at", mode="after")
+    @classmethod
+    def _normalize_utc_datetimes(cls, value: datetime) -> datetime:
+        return ensure_utc_datetime(value)
+
+
+class FameCard(_MongoModel):
+    """Persisted interactive fame card metadata stored in the fame_cards collection."""
+
+    card_id: Annotated[str, BeforeValidator(validate_fame_card_id)] = Field(default_factory=lambda: uuid4().hex)
+    server_id: Annotated[str, BeforeValidator(lambda v: normalize_discord_id(v, field_name="server_id"))]
+    actor_id: Annotated[str, BeforeValidator(lambda v: normalize_discord_id(v, field_name="actor_id"))]
+    target_ids: list[str]
+    action: Annotated[FameCardAction, BeforeValidator(validate_fame_card_action)] = "raise"
+    created_at: datetime = Field(default_factory=_utc_now)
+    expires_at: datetime
+
+    @field_validator("target_ids", mode="before")
+    @classmethod
+    def _normalize_target_ids(cls, value: object) -> list[str]:
+        if value is None or isinstance(value, str | bytes) or not isinstance(value, Iterable):
+            raise TypeError("target_ids must be a non-empty iterable of user ID strings")
+        normalized = normalize_discord_ids(value, field_name="target_id", param_name="target_ids")
+        if not normalized:
+            raise ValueError("target_ids must contain at least one target ID")
+        return normalized
 
     @field_validator("created_at", mode="before")
     @classmethod
