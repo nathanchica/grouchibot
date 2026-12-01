@@ -6,7 +6,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db import ServerConfig, upsert_server_config
 from utils.interactions import send_ephemeral_notice
-from views.common import authorize_caller_interaction, authorize_component_interaction, sanitize_db_error_message
+from views.common import authorize_admin_interaction, authorize_caller_interaction, sanitize_db_error_message
 from views.config.common import (
     CONFIG_RESET_TIMEOUT_SECONDS,
     CONFIG_SAVE_ERROR,
@@ -26,13 +26,10 @@ class _ConfirmResetButton(discord.ui.Button["ConfigResetConfirmView"]):
         view = self.view
         if view is None:
             return
-        if (
-            await authorize_component_interaction(
-                interaction=interaction,
-                author_id=view.author_id,
-                db=view.db,
-            )
-            is None
+        if not await authorize_admin_interaction(
+            interaction=interaction,
+            author_id=view.author_id,
+            db=view.db,
         ):
             return
 
