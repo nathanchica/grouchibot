@@ -1,9 +1,7 @@
 import logging
-import re
 from datetime import UTC, datetime
 from typing import Final
 
-import discord
 from discord.ext import commands
 from discord.ext.commands.view import StringView
 
@@ -19,12 +17,11 @@ from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_m
 from utils.duration import parse_timeout_duration
 from utils.text import escape_discord_text
 from utils.timeouts import format_discord_timestamp
-from utils.user import is_bot_or_system_user
+from utils.user import is_bot_or_system_user, resolve_guild_member, resolve_user_id
 from views.timeout import TIMEOUT_LIST_PAGE_SIZE, TimeoutListView, build_timeout_list_embed
 
 logger = logging.getLogger(__name__)
 
-_SNOWFLAKE_OR_MENTION_RE: Final[re.Pattern[str]] = re.compile(r"^(?:<@!?)?([0-9]{15,22})>?$")
 _MAX_TOKEN_PREVIEW_LENGTH: Final[int] = 48
 
 TIMEOUT_SAVE_ERROR: Final[str] = "Failed to save timeout due to a database error. Please try again later."
@@ -58,7 +55,12 @@ def _preview_token(*, token: str) -> str:
 
 
 def _split_first_token(*, raw_text: str) -> tuple[str, str]:
-    """Splits the first shell/mention-quoted token from the remainder of `raw_text`."""
+    """Splits the first shell/mention-quoted token from the remainder of `raw_text`.
+
+    Examples:
+        `'<@12345> 15mins'` -> `('<@12345>', '15mins')`
+        `'"Jake Smith" 1h 30m'` -> `('Jake Smith', '1h 30m')`
+    """
     view = StringView(raw_text.strip())
     try:
         first_token = view.get_quoted_word()
@@ -76,28 +78,6 @@ class TimeoutCog(AdminMentionCog):
 
     async def _fetch_server_config(self, *, server_id: str) -> ServerConfig:
         return await get_server_config(db=self.bot.db, server_id=server_id)
-
-    async def _resolve_member(self, *, context: commands.Context, token: str) -> discord.Member | None:
-        try:
-            return await commands.MemberConverter().convert(context, token)
-        except commands.BadArgument:
-            return None
-
-    async def _resolve_cancel_target_id(self, *, context: commands.Context, token: str) -> str | None:
-        """Resolves a target user ID for `timeout cancel`, supporting mentions, raw IDs, members, or users."""
-        match = _SNOWFLAKE_OR_MENTION_RE.fullmatch(token.strip())
-        if match is not None:
-            return match.group(1)
-
-        member = await self._resolve_member(context=context, token=token)
-        if member is not None:
-            return str(member.id)
-
-        try:
-            user = await commands.UserConverter().convert(context, token)
-            return str(user.id)
-        except commands.BadArgument:
-            return None
 
     @commands.group(name="timeout", invoke_without_command=True, case_insensitive=True)
     async def timeout_group(self, context: commands.Context, *, args: str | None = None) -> None:
@@ -122,8 +102,10 @@ class TimeoutCog(AdminMentionCog):
             await self._reply(context=context, message=str(err))
             return
 
-        target = await self._resolve_member(context=context, token=target_token)
-        if target is None:
+        moderator_id = context.author.id
+
+        target_member = await resolve_guild_member(context=context, token=target_token)
+        if target_member is None:
             safe_token = _preview_token(token=target_token)
             if not duration_str:
                 await self._reply(
@@ -134,11 +116,11 @@ class TimeoutCog(AdminMentionCog):
                 await self._reply(context=context, message=f"Could not find server member `{safe_token}`.")
             return
 
-        if is_bot_or_system_user(target):
+        if is_bot_or_system_user(target_member):
             await self._reply(context=context, message="You cannot time out a bot.")
             return
 
-        if target.id == context.author.id:
+        if target_member.id == moderator_id:
             await self._reply(context=context, message="You cannot time out yourself.")
             return
 
@@ -153,19 +135,19 @@ class TimeoutCog(AdminMentionCog):
             saved = await set_user_timeout(
                 db=self.bot.db,
                 server_id=str(context.guild.id),
-                user_id=str(target.id),
-                moderator_id=str(context.author.id),
+                user_id=str(target_member.id),
+                moderator_id=str(moderator_id),
                 expires_at=expires_at,
             )
         except Exception:
-            logger.exception("Failed to save timeout for user %s in server %s", target.id, context.guild.id)
+            logger.exception("Failed to save timeout for user %s in server %s", target_member.id, context.guild.id)
             await self._reply(context=context, message=TIMEOUT_SAVE_ERROR)
             return
 
         formatted_end = format_discord_timestamp(timestamp=saved.expires_at)
         await self._reply(
             context=context,
-            message=f"<@{target.id}> has been timed out until {formatted_end}.",
+            message=f"<@{target_member.id}> has been timed out until {formatted_end}.",
         )
 
     @timeout_group.command(name="cancel")
@@ -191,17 +173,19 @@ class TimeoutCog(AdminMentionCog):
             await self._reply(context=context, message="Usage: `timeout cancel @user`")
             return
 
-        target_id = await self._resolve_cancel_target_id(context=context, token=target_token)
-        if target_id is None:
+        resolved_user_id = await resolve_user_id(context=context, token=target_token)
+        if resolved_user_id is None:
             await self._reply(
                 context=context,
                 message="Could not find that user. Mention the user or provide their user ID.",
             )
             return
 
-        if target_id == str(context.author.id):
+        if resolved_user_id == context.author.id:
             await self._reply(context=context, message="You cannot cancel your own timeout.")
             return
+
+        target_id = str(resolved_user_id)
 
         try:
             removed = await cancel_user_timeout(

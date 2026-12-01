@@ -1,14 +1,104 @@
 import logging
+import re
 from collections.abc import Sequence
 from typing import Final
 
 import discord
 from async_lru import alru_cache
+from discord.ext import commands
 
 logger = logging.getLogger(__name__)
 
 USER_BOT_CACHE_MAXSIZE: Final[int] = 4096
 USER_BOT_CACHE_TTL_SECONDS: Final[int] = 3600
+_USER_MENTION_OR_ID_RE: Final[re.Pattern[str]] = re.compile(r"^(?:<@!?([0-9]{15,22})>|([0-9]{15,22}))$")
+
+
+def extract_user_id(*, token: str) -> int | None:
+    """Extracts a numeric Discord user ID from a raw snowflake ID or `<@id>` / `<@!id>` mention token."""
+    match = _USER_MENTION_OR_ID_RE.fullmatch(token.strip())
+    if match is None:
+        return None
+    raw_id = match.group(1) or match.group(2)
+    return int(raw_id)
+
+
+async def _resolve_member_by_id(
+    *,
+    context: commands.Context,
+    guild: discord.Guild,
+    user_id: int,
+) -> discord.Member | None:
+    member = guild.get_member(user_id)
+    if isinstance(member, discord.Member):
+        return member
+
+    mentions = getattr(getattr(context, "message", None), "mentions", ()) or ()
+    mentioned = discord.utils.get(mentions, id=user_id)
+    if isinstance(mentioned, discord.Member):
+        return mentioned
+
+    try:
+        return await guild.fetch_member(user_id)
+    except discord.NotFound:
+        return None
+    except discord.HTTPException:
+        logger.warning("Failed to fetch member %s in server %s", user_id, guild.id, exc_info=True)
+        return None
+
+
+async def _resolve_member_by_name(
+    *,
+    context: commands.Context,
+    guild: discord.Guild,
+    name: str,
+) -> discord.Member | None:
+    named_member = guild.get_member_named(name)
+    if isinstance(named_member, discord.Member):
+        return named_member
+
+    bot = getattr(context, "bot", None)
+    if getattr(getattr(bot, "intents", None), "members", False) is not True:
+        return None
+
+    try:
+        return await commands.MemberConverter().convert(context, name)
+    except (commands.BadArgument, TimeoutError):
+        return None
+
+
+async def resolve_guild_member(*, context: commands.Context, token: str) -> discord.Member | None:
+    """Resolves a guild member from a command token without hanging on gateway queries when `intents.members` is off."""
+    guild = getattr(context, "guild", None)
+    if guild is None or not token.strip():
+        return None
+
+    user_id = extract_user_id(token=token)
+    if user_id is not None:
+        return await _resolve_member_by_id(context=context, guild=guild, user_id=user_id)
+    return await _resolve_member_by_name(context=context, guild=guild, name=token)
+
+
+async def resolve_user_id(*, context: commands.Context, token: str) -> int | None:
+    """Resolves a Discord user ID from a mention, raw ID, guild member name, or cached user name."""
+    if not token.strip():
+        return None
+
+    user_id = extract_user_id(token=token)
+    if user_id is not None:
+        return user_id
+
+    guild = getattr(context, "guild", None)
+    if guild is not None:
+        member = await _resolve_member_by_name(context=context, guild=guild, name=token)
+        if member is not None:
+            return member.id
+
+    try:
+        user = await commands.UserConverter().convert(context, token)
+        return user.id
+    except commands.BadArgument:
+        return None
 
 
 def is_bot_or_system_user(user: object) -> bool:

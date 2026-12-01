@@ -68,7 +68,7 @@ def _make_guild(*, guild_id: int = 111000000000000001, members: list[MagicMock] 
     guild.get_member_named = MagicMock(
         side_effect=lambda name: next((m for m in member_map.values() if m.display_name == name), None)
     )
-    guild.query_members = AsyncMock(return_value=[])
+    guild.query_members = AsyncMock(side_effect=TimeoutError("gateway chunk timeout"))
     guild.fetch_member = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "Not found"))
     return guild
 
@@ -79,9 +79,11 @@ def _make_context(
     author: MagicMock | None = None,
     bot_db: object = _DEFAULT,
     members: list[MagicMock] | None = None,
+    intents: discord.Intents | None = None,
 ) -> tuple[TimeoutCog, MagicMock]:
     bot = MagicMock(spec=commands.Bot)
     bot.db = MagicMock() if bot_db is _DEFAULT else bot_db
+    bot.intents = intents if intents is not None else discord.Intents.default()
     bot.user = MagicMock(display_name="grouchibot")
     bot.get_user = MagicMock(return_value=None)
     bot.fetch_user = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "Not found"))
@@ -223,6 +225,8 @@ async def test_timeout_user_validation_guards():
             (f"<@{TARGET_ID}> nonsense", "Could not understand duration"),
             ("lsit", "Unknown timeout subcommand or member"),
             ("missing_user 15mins", "Could not find server member"),
+            (f"<@{TARGET_ID} 15mins", "Could not find server member"),
+            (f"{TARGET_ID}> 15mins", "Could not find server member"),
             ('"unclosed quote 15mins', "Invalid quote formatting"),
         ]:
             ctx.reply.reset_mock()
@@ -286,6 +290,8 @@ async def test_cancel_timeout_success_not_timed_out_self_cancel_and_departed_use
         for bad_target, expected in [
             (None, "specify the user"),
             (f"<@{TARGET_ID}> 15m", "Usage: `timeout cancel @user`"),
+            (f"<@{TARGET_ID}", "Could not find that user"),
+            (f"{TARGET_ID}>", "Could not find that user"),
             ("unknown_user", "Could not find that user"),
         ]:
             ctx.reply.reset_mock()
@@ -562,3 +568,8 @@ async def test_grouchibot_mention_dispatch_routes_timeout_subcommands_and_fallba
         await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> timeout cancel <@{TARGET_ID}>"))
         mock_cancel.assert_awaited_once()
         assert mock_reply.await_args.args[0] == f"<@{TARGET_ID}>'s timeout has been canceled."
+
+        mock_reply.reset_mock()
+        await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> timeout lsit"))
+        assert "Unknown timeout subcommand or member `lsit`" in mock_reply.await_args.args[0]
+        guild.query_members.assert_not_awaited()
