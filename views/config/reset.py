@@ -5,7 +5,8 @@ import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db import ServerConfig, upsert_server_config
-from views.common import authorize_caller_interaction, authorize_component_interaction
+from utils.interactions import send_ephemeral_notice
+from views.common import authorize_caller_interaction, authorize_component_interaction, sanitize_db_error_message
 from views.config.common import (
     CONFIG_RESET_TIMEOUT_SECONDS,
     CONFIG_SAVE_ERROR,
@@ -43,9 +44,12 @@ class _ConfirmResetButton(discord.ui.Button["ConfigResetConfirmView"]):
                 db=resolved_db,
                 server_id=str(interaction.guild.id),
             )
-        except Exception:
+        except Exception as err:
             logger.exception("Failed to reset server config for server %s", interaction.guild.id)
-            await interaction.response.send_message(CONFIG_SAVE_ERROR, ephemeral=True)
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+            )
             return
 
         view.disable_all()

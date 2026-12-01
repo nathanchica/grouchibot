@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING, Literal
 import discord
 
 from db import EmbedColor, set_admin_roles, set_embed_color, set_fame_emojis
-from views.common import authorize_caller_interaction, authorize_component_interaction
+from utils.interactions import send_ephemeral_notice
+from views.common import authorize_caller_interaction, authorize_component_interaction, sanitize_db_error_message
 from views.config.common import (
     CONFIG_SAVE_ERROR,
     MAX_ROLE_SELECT_VALUES,
@@ -85,9 +86,12 @@ class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
                 server_id=str(interaction.guild.id),
                 embed_color=selected_value,
             )
-        except Exception:
+        except Exception as err:
             logger.exception("Failed to save embed color for server %s", interaction.guild.id)
-            await interaction.response.send_message(CONFIG_SAVE_ERROR, ephemeral=True)
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+            )
             return
 
         view.sync_from_config(
@@ -138,9 +142,12 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
                 server_id=str(interaction.guild.id),
                 role_ids=proposed_role_ids,
             )
-        except Exception:
+        except Exception as err:
             logger.exception("Failed to save admin roles for server %s", interaction.guild.id)
-            await interaction.response.send_message(CONFIG_SAVE_ERROR, ephemeral=True)
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+            )
             return
 
         view.sync_from_config(
@@ -208,9 +215,12 @@ class ClearPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
                 fame_emoji_id=new_fame,
                 defame_emoji_id=new_defame,
             )
-        except Exception:
+        except Exception as err:
             logger.exception("Failed to clear %s emoji for server %s", field, interaction.guild.id)
-            await interaction.response.send_message(CONFIG_SAVE_ERROR, ephemeral=True)
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+            )
             return
 
         view.exit_emoji_picker(guild=interaction.guild, rebuild=False)

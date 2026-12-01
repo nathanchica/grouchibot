@@ -5,12 +5,19 @@ from typing import Literal
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import ServerConfig, fetch_active_timeout, get_server_config, set_fame_emojis
+from db import (
+    ServerConfig,
+    TimeoutLookupError,
+    fetch_active_timeout,
+    get_server_config,
+    set_fame_emojis,
+)
 from db.models import validate_fame_emoji_ids
-from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, DB_UNAVAILABLE_ERROR
+from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
 from utils.emoji import extract_reaction_emoji
 from utils.perms import is_server_admin
 from utils.timeouts import format_timeout_notice
+from views.common import sanitize_db_error_message
 from views.config.common import (
     CONFIG_EDIT_TIMEOUT_SECONDS,
     CONFIG_SAVE_ERROR,
@@ -285,15 +292,20 @@ class ConfigEditView(discord.ui.LayoutView):
 
                 resolved_db = self.db if self.db is not None else getattr(bot, "db", None)
                 if resolved_db is None:
-                    self.exit_emoji_picker(guild=guild, note=DB_UNAVAILABLE_ERROR)
+                    self.exit_emoji_picker(guild=guild, note=GENERIC_ERROR)
                     await self._safe_edit_view()
                     return
 
-                timeout = await fetch_active_timeout(
-                    db=resolved_db,
-                    guild_id=guild.id,
-                    user_id=payload.user_id,
-                )
+                try:
+                    timeout = await fetch_active_timeout(
+                        db=resolved_db,
+                        guild_id=guild.id,
+                        user_id=payload.user_id,
+                    )
+                except TimeoutLookupError:
+                    self.exit_emoji_picker(guild=guild, note=GENERIC_ERROR)
+                    await self._safe_edit_view()
+                    return
                 if timeout is not None:
                     self.exit_emoji_picker(
                         guild=guild,
@@ -304,9 +316,12 @@ class ConfigEditView(discord.ui.LayoutView):
 
                 try:
                     latest_config = await get_server_config(db=resolved_db, server_id=str(guild.id))
-                except Exception:
+                except Exception as err:
                     logger.exception("Failed to reload config during emoji reaction in server %s", guild.id)
-                    self.exit_emoji_picker(guild=guild, note=CONFIG_LOAD_ERROR)
+                    self.exit_emoji_picker(
+                        guild=guild,
+                        note=sanitize_db_error_message(err=err, fallback=CONFIG_LOAD_ERROR),
+                    )
                     await self._safe_edit_view()
                     return
 
@@ -342,9 +357,12 @@ class ConfigEditView(discord.ui.LayoutView):
                         fame_emoji_id=new_fame,
                         defame_emoji_id=new_defame,
                     )
-                except Exception:
+                except Exception as err:
                     logger.exception("Failed to save %s emoji from reaction in server %s", field, guild.id)
-                    self.exit_emoji_picker(guild=guild, note=CONFIG_SAVE_ERROR)
+                    self.exit_emoji_picker(
+                        guild=guild,
+                        note=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+                    )
                     await self._safe_edit_view()
                     return
 

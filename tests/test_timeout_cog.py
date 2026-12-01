@@ -1,22 +1,17 @@
+import asyncio
 from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
 from discord.ext import commands
+from pymongo.errors import ServerSelectionTimeoutError
 
 from bot import GrouchiBot
-from cogs.timeout import (
-    TIMEOUT_CANCEL_ERROR,
-    TIMEOUT_COMMAND_DOCS,
-    TIMEOUT_LIST_ERROR,
-    TIMEOUT_SAVE_ERROR,
-    TimeoutCog,
-    setup,
-)
+from cogs.timeout import TIMEOUT_COMMAND_DOCS, TimeoutCog, setup
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from db.models import ServerConfig, UserTimeout
-from utils.constants import ADMIN_PERMISSION_ERROR, DB_UNAVAILABLE_ERROR, GUILD_ONLY_ERROR
+from utils.constants import ADMIN_PERMISSION_ERROR, DB_UNAVAILABLE_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
 from utils.timeouts import get_expires_at
 from views.common import CALLER_ONLY_CONTROL_ERROR
 from views.timeout import TIMEOUT_LIST_PAGE_SIZE, TimeoutListView, build_timeout_list_embed
@@ -242,19 +237,62 @@ async def test_timeout_user_validation_guards():
     mock_set.assert_not_awaited()
 
 
-async def test_timeout_user_db_failure_replies_cleanly():
+async def test_timeout_commands_handle_db_failures_and_missing_db_globally():
+    bot = GrouchiBot(connect_db=False)
+    bot.db = MagicMock()
+    bot.loop = asyncio.get_running_loop()
+    await bot.add_cog(TimeoutCog(bot))
+
+    fake_bot_user = MagicMock(id=777777777777777777)
+    bot._connection.user = fake_bot_user
+
     caller = _make_member(user_id=ADMIN_ID, roles=[999])
     target = _make_member(user_id=TARGET_ID, roles=[100])
-    cog, ctx = _make_context(author=caller, members=[caller, target])
+    guild = _make_guild(members=[caller, target])
     config = ServerConfig(server_id="111000000000000001", admin_role_ids=["999"])
 
-    with (
-        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.timeout.set_user_timeout", new=AsyncMock(side_effect=RuntimeError("db down"))),
-    ):
-        await cog.timeout_group.callback(cog, ctx, args=f"<@{TARGET_ID}> 15mins")
+    def make_msg(content: str) -> MagicMock:
+        msg = MagicMock(spec=discord.Message)
+        msg.content = content
+        msg.author = caller
+        msg.guild = guild
+        msg.channel = MagicMock(spec=discord.TextChannel)
+        msg.attachments = []
+        msg.mentions = []
+        msg.created_at = datetime.now(UTC)
+        msg._state = bot._connection
+        return msg
 
-    assert ctx.reply.await_args.args[0] == TIMEOUT_SAVE_ERROR
+    db_exc = ServerSelectionTimeoutError("db unreachable")
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
+        patch("cogs.timeout.set_user_timeout", new=AsyncMock(side_effect=db_exc)),
+        patch("cogs.timeout.cancel_user_timeout", new=AsyncMock(side_effect=db_exc)),
+        patch("cogs.timeout.list_active_timeouts", new=AsyncMock(side_effect=db_exc)),
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        for content in (
+            f"<@{fake_bot_user.id}> timeout <@{TARGET_ID}> 15mins",
+            f"<@{fake_bot_user.id}> timeout cancel <@{TARGET_ID}>",
+            f"<@{fake_bot_user.id}> timeout list",
+        ):
+            mock_reply.reset_mock()
+            await bot.process_commands(make_msg(content))
+            await asyncio.sleep(0)
+            assert mock_reply.await_args.args[0] == GENERIC_ERROR
+            assert mock_reply.await_args.kwargs["mention_author"] is False
+            assert isinstance(mock_reply.await_args.kwargs["allowed_mentions"], discord.AllowedMentions)
+
+    # Also verify global bot.db is None check replies GENERIC_ERROR before cog auth runs
+    bot.db = None
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> timeout list"))
+        await asyncio.sleep(0)
+        assert mock_reply.await_args.args[0] == GENERIC_ERROR
 
 
 async def test_cancel_timeout_success_not_timed_out_self_cancel_and_departed_user_id():
@@ -309,14 +347,6 @@ async def test_cancel_timeout_success_not_timed_out_self_cancel_and_departed_use
         mock_cancel.return_value = None
         await cog.cancel_timeout.callback(cog, ctx, target=f"<@{TARGET_ID}>")
         assert ctx.reply.await_args.args[0] == f"<@{TARGET_ID}> is not currently timed out."
-
-    with (
-        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.timeout.cancel_user_timeout", new=AsyncMock(side_effect=RuntimeError("db down"))),
-    ):
-        ctx.reply.reset_mock()
-        await cog.cancel_timeout.callback(cog, ctx, target=f"<@{TARGET_ID}>")
-        assert ctx.reply.await_args.args[0] == TIMEOUT_CANCEL_ERROR
 
 
 async def test_list_timeouts_empty_populated_and_truncation():
@@ -419,14 +449,6 @@ async def test_list_timeouts_empty_populated_and_truncation():
     assert "**10.** <@100000000000000009>" in page1_embed.description
     assert "**11.**" not in page1_embed.description
     assert page1_embed.footer.text == "Page 1 of 3 • 25 active timeouts"
-
-    with (
-        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.timeout.list_active_timeouts", new=AsyncMock(side_effect=RuntimeError("db down"))),
-    ):
-        ctx.reply.reset_mock()
-        await cog.list_timeouts.callback(cog, ctx)
-        assert ctx.reply.await_args.args[0] == TIMEOUT_LIST_ERROR
 
 
 async def test_timeout_list_view_pagination_caller_only_and_timeout():

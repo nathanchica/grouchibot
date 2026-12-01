@@ -11,6 +11,7 @@ from db.constants import (
     FameSource,
     TransactionType,
 )
+from db.errors import DatabaseUnavailableError, TimeoutLookupError, is_database_error
 from db.fame import (
     FameResult,
     UserFameProfile,
@@ -46,6 +47,7 @@ from db.server_config import (
 )
 from db.setup import init_db
 from db.timeouts import (
+    DEFAULT_TIMEOUT_LOOKUP_SECONDS,
     TIMEOUT_CACHE_MAXSIZE,
     TIMEOUT_CACHE_TTL_SECONDS,
     cancel_user_timeout,
@@ -64,6 +66,7 @@ __all__ = [
     "COLLECTION_USER_TIMEOUTS",
     "DEFAULT_DATABASE_NAME",
     "DEFAULT_EMBED_COLOR",
+    "DEFAULT_TIMEOUT_LOOKUP_SECONDS",
     "EMBED_COLOR_VALUES",
     "FAME_TRANSACTIONS_INDEXES",
     "FAME_TRANSACTIONS_VALIDATOR",
@@ -77,11 +80,13 @@ __all__ = [
     "USER_FAME_TOTALS_VALIDATOR",
     "USER_TIMEOUTS_INDEXES",
     "USER_TIMEOUTS_VALIDATOR",
+    "DatabaseUnavailableError",
     "EmbedColor",
     "FameResult",
     "FameSource",
     "FameTransaction",
     "ServerConfig",
+    "TimeoutLookupError",
     "TransactionType",
     "UserFameProfile",
     "UserFameTotal",
@@ -101,6 +106,7 @@ __all__ = [
     "init_db",
     "invalidate_server_config_cache",
     "invalidate_server_timeouts_cache",
+    "is_database_error",
     "list_active_timeouts",
     "modify_user_fame",
     "ping_database",

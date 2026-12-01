@@ -3,17 +3,30 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
+import pytest
 from discord import app_commands
 from discord.ext import commands
+from pymongo.errors import ServerSelectionTimeoutError
 
-from bot import GrouchiBot, GrouchiCommandTree, UserTimedOutAppError, UserTimedOutCommandError
+from bot import (
+    DatabaseUnavailableAppError,
+    DatabaseUnavailableCommandError,
+    GrouchiBot,
+    GrouchiCommandTree,
+    UserTimedOutAppError,
+    UserTimedOutCommandError,
+)
 from cogs.config import ConfigCog
 from cogs.fame import FameCog
 from cogs.profile import ProfileCog
+from cogs.time import TimeCog
 from cogs.timeout import TimeoutCog
+from db.errors import TimeoutLookupError
 from db.models import ServerConfig, UserTimeout
+from utils.constants import GENERIC_ERROR
 from utils.timeouts import format_timeout_notice
-from views.common import authorize_caller_interaction, authorize_component_interaction
+from views.common import authorize_caller_interaction, authorize_component_interaction, sanitize_db_error_message
+from views.config.common import CONFIG_SAVE_ERROR
 from views.config.editor import ConfigEditView
 from views.config.reset import ConfigResetConfirmView
 from views.fame import GiveFameButton
@@ -498,3 +511,343 @@ async def test_profile_cog_and_error_fallbacks_handle_timeouts_and_http_errors()
     with patch("bot.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
         assert await bot.tree.interaction_check(interaction) is False
     await bot.tree.on_error(interaction, UserTimedOutAppError(expires_at=expires_at))
+
+
+async def test_global_db_checking_and_fail_closed_timeout_lookup_errors():
+    bot = GrouchiBot(connect_db=False)
+    bot.loop = asyncio.get_running_loop()
+    await bot.add_cog(TimeCog(bot))
+    await bot.add_cog(FameCog(bot))
+    await bot.add_cog(ConfigCog(bot))
+
+    fake_bot_user = MagicMock(id=777777777777777777)
+    bot._connection.user = fake_bot_user
+    guild = _make_guild()
+    member = _make_member(user_id=222, roles=[999])
+
+    # Verify @requires_db allows non-DB slash commands (/time, /fame board) when bot.db is None,
+    # while blocking DB-backed slash commands (/fame raise, drop, set, check) globally.
+    fame_group = bot.tree.get_command("fame")
+    time_cmd = bot.tree.get_command("time")
+    assert fame_group is not None and time_cmd is not None
+
+    def make_app_interaction(cmd: app_commands.Command, *, is_autocomplete: bool = False) -> MagicMock:
+        interaction = MagicMock(spec=discord.Interaction)
+        interaction.client = bot
+        interaction.guild = guild
+        interaction.user = member
+        interaction.command = cmd
+        interaction.type = (
+            discord.InteractionType.autocomplete if is_autocomplete else discord.InteractionType.application_command
+        )
+        interaction.response = MagicMock()
+        interaction.response.is_done = MagicMock(return_value=False)
+        interaction.response.send_message = AsyncMock()
+        interaction.response.autocomplete = AsyncMock()
+        interaction.followup = MagicMock()
+        interaction.followup.send = AsyncMock()
+        return interaction
+
+    assert await bot.tree.interaction_check(make_app_interaction(time_cmd)) is True
+    assert await bot.tree.interaction_check(make_app_interaction(fame_group.get_command("board"))) is True
+
+    for db_cmd_name in ("raise", "drop", "set", "check"):
+        db_interaction = make_app_interaction(fame_group.get_command(db_cmd_name))
+        with pytest.raises(DatabaseUnavailableAppError):
+            await bot.tree.interaction_check(db_interaction)
+        await bot.tree.on_error(db_interaction, DatabaseUnavailableAppError("no db"))
+        db_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+
+    # DB-required autocomplete fails closed with empty choices when bot.db is None
+    ac_no_db = make_app_interaction(fame_group.get_command("check"), is_autocomplete=True)
+    assert await bot.tree.interaction_check(ac_no_db) is False
+    ac_no_db.response.autocomplete.assert_awaited_once_with([])
+
+    # When bot.db is configured and fetch_active_timeout fails, slash commands and autocomplete fail closed
+    bot.db = MagicMock()
+    lookup_err = TimeoutLookupError("db unreachable")
+    with patch("bot.fetch_active_timeout", new=AsyncMock(side_effect=lookup_err)):
+        err_interaction = make_app_interaction(time_cmd)
+        with pytest.raises(DatabaseUnavailableAppError):
+            await bot.tree.interaction_check(err_interaction)
+        await bot.tree.on_error(err_interaction, DatabaseUnavailableAppError("lookup failed"))
+        err_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+
+        ac_err = make_app_interaction(time_cmd, is_autocomplete=True)
+        assert await bot.tree.interaction_check(ac_err) is False
+        ac_err.response.autocomplete.assert_awaited_once_with([])
+
+    # Unhandled PyMongoError inside a slash command is caught globally in GrouchiCommandTree.on_error
+    invoke_err_interaction = make_app_interaction(fame_group.get_command("check"))
+    invoke_err_interaction.response.is_done.return_value = True
+    cmd_invoke_err = app_commands.CommandInvokeError(
+        fame_group.get_command("check"),
+        ServerSelectionTimeoutError("unreachable"),
+    )
+    await bot.tree.on_error(invoke_err_interaction, cmd_invoke_err)
+    invoke_err_interaction.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+
+    # Mention commands & CommandNotFound fail closed with GENERIC_ERROR on TimeoutLookupError
+    def make_msg(content: str) -> MagicMock:
+        msg = MagicMock(spec=discord.Message)
+        msg.content = content
+        msg.author = member
+        msg.guild = guild
+        msg.channel = MagicMock(spec=discord.TextChannel)
+        msg.attachments = []
+        msg.created_at = datetime.now(UTC)
+        msg._state = bot._connection
+        return msg
+
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(side_effect=lookup_err)),
+        patch("cogs.config.get_server_config", new=AsyncMock()) as mock_cfg,
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        for content in (
+            f"<@{fake_bot_user.id}> config show",
+            f"<@{fake_bot_user.id}> unknowncmd",
+        ):
+            mock_reply.reset_mock()
+            await bot.process_commands(make_msg(content))
+            await asyncio.sleep(0)
+            assert mock_reply.await_args.args[0] == GENERIC_ERROR
+            assert mock_reply.await_args.kwargs["mention_author"] is False
+    mock_cfg.assert_not_awaited()
+
+    # Global bot.db is None check rejects AdminMentionCog commands with GENERIC_ERROR
+    bot.db = None
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> config show"))
+        await asyncio.sleep(0)
+        assert mock_reply.await_args.args[0] == GENERIC_ERROR
+
+    # Direct DatabaseUnavailableCommandError check
+    direct_ctx = MagicMock(spec=commands.Context)
+    direct_ctx.channel = MagicMock(id=555)
+    direct_ctx.reply = AsyncMock()
+    await bot.on_command_error(direct_ctx, DatabaseUnavailableCommandError("down"))
+    assert direct_ctx.reply.await_args.args[0] == GENERIC_ERROR
+
+    # GiveFameButton fails closed with GENERIC_ERROR on TimeoutLookupError
+    button = GiveFameButton(db=MagicMock(), target_id=333, actor_id=444)
+    btn_interaction = MagicMock(spec=discord.Interaction)
+    btn_interaction.guild = guild
+    btn_interaction.user = member
+    btn_interaction.message = MagicMock(id=555, created_at=datetime.now(UTC))
+    btn_interaction.response = MagicMock()
+    btn_interaction.response.is_done = MagicMock(return_value=False)
+    btn_interaction.response.send_message = AsyncMock()
+    with (
+        patch("views.fame.fetch_active_timeout", new=AsyncMock(side_effect=lookup_err)),
+        patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+    ):
+        await button.callback(btn_interaction)
+    btn_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+    mock_modify.assert_not_awaited()
+
+    # Reaction fame fails closed silently on TimeoutLookupError
+    fame_cog = FameCog(MagicMock(spec=commands.Bot, db=MagicMock(), user=MagicMock(id=999999)))
+    payload = MagicMock(spec=discord.RawReactionActionEvent)
+    payload.guild_id = 111
+    payload.user_id = 222
+    payload.message_author_id = 333
+    payload.message_id = discord.utils.time_snowflake(datetime.now(UTC))
+    payload.member = member
+    payload.emoji = MagicMock(id=None, name="⭐")
+    with (
+        patch(
+            "cogs.fame.get_server_config", new=AsyncMock(return_value=ServerConfig(server_id="111", fame_emoji_id="⭐"))
+        ),
+        patch("cogs.fame.fetch_active_timeout", new=AsyncMock(side_effect=lookup_err)),
+        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_reaction_modify,
+    ):
+        await fame_cog.on_raw_reaction_add(payload)
+    mock_reaction_modify.assert_not_awaited()
+
+    # views/common.py rejects TimeoutLookupError, missing DB, and PyMongoError with GENERIC_ERROR
+    comp_interaction = MagicMock(spec=discord.Interaction)
+    comp_interaction.guild = guild
+    comp_interaction.user = member
+    comp_interaction.client = MagicMock(db=None)
+    comp_interaction.response = MagicMock()
+    comp_interaction.response.is_done = MagicMock(return_value=False)
+    comp_interaction.response.send_message = AsyncMock()
+
+    assert await authorize_component_interaction(interaction=comp_interaction, author_id=222, db=None) is None
+    comp_interaction.response.send_message.assert_awaited_with(GENERIC_ERROR, ephemeral=True)
+
+    comp_interaction.response.send_message.reset_mock()
+    with patch("views.common.fetch_active_timeout", new=AsyncMock(side_effect=lookup_err)):
+        assert await authorize_caller_interaction(interaction=comp_interaction, author_id=222, db=MagicMock()) is False
+    comp_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+
+    comp_interaction.response.send_message.reset_mock()
+    with (
+        patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("views.common.get_server_config", new=AsyncMock(side_effect=ServerSelectionTimeoutError("down"))),
+    ):
+        assert (
+            await authorize_component_interaction(interaction=comp_interaction, author_id=222, db=MagicMock()) is None
+        )
+    comp_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+
+    # ConfigEditView emoji reaction picker exits with GENERIC_ERROR on TimeoutLookupError
+    mock_bot = MagicMock(spec=discord.Client)
+    editor_view = ConfigEditView(
+        db=MagicMock(),
+        author_id=222,
+        config=ServerConfig(server_id="111", admin_role_ids=["999"]),
+        guild=guild,
+        bot=mock_bot,
+    )
+    editor_view.message = MagicMock(spec=discord.Message, id=888)
+    editor_view.message.edit = AsyncMock()
+    editor_view.message.remove_reaction = AsyncMock()
+    editor_view.pending_emoji_field = "fame"
+    reaction_payload = MagicMock(
+        spec=discord.RawReactionActionEvent,
+        message_id=888,
+        user_id=222,
+        emoji=MagicMock(id=None, name="⭐"),
+        member=member,
+    )
+    mock_bot.wait_for = AsyncMock(return_value=reaction_payload)
+    with (
+        patch("views.config.editor.fetch_active_timeout", new=AsyncMock(side_effect=lookup_err)),
+        patch("views.config.editor.set_fame_emojis", new=AsyncMock()) as mock_save_emojis,
+    ):
+        await editor_view._wait_for_emoji_reaction(bot=mock_bot, field="fame", session_id=0)
+    mock_save_emojis.assert_not_awaited()
+    assert editor_view.is_picking_emoji is False
+    editor_view.message.edit.assert_awaited_once()
+
+
+async def test_config_mutation_errors_route_through_db_classification_and_safe_reply():
+    guild = _make_guild()
+    admin = _make_member(user_id=222, roles=[999])
+    admin.guild_permissions = discord.Permissions(moderate_members=True)
+    config = ServerConfig(server_id="111", admin_role_ids=["999"], fame_emoji_id="⭐")
+    db_exc = ServerSelectionTimeoutError("unreachable")
+    non_db_exc = ValueError("unexpected state")
+
+    assert sanitize_db_error_message(err=db_exc, fallback=CONFIG_SAVE_ERROR) == GENERIC_ERROR
+    assert sanitize_db_error_message(err=non_db_exc, fallback=CONFIG_SAVE_ERROR) == CONFIG_SAVE_ERROR
+
+    def make_interaction(*, send_exc: Exception | None = None) -> MagicMock:
+        interaction = MagicMock(spec=discord.Interaction)
+        interaction.guild = guild
+        interaction.user = admin
+        interaction.client = MagicMock(db=MagicMock())
+        interaction.response = MagicMock()
+        interaction.response.is_done = MagicMock(return_value=False)
+        interaction.response.send_message = AsyncMock(side_effect=send_exc) if send_exc is not None else AsyncMock()
+        interaction.response.edit_message = AsyncMock()
+        interaction.followup = MagicMock()
+        interaction.followup.send = AsyncMock()
+        return interaction
+
+    mock_bot = MagicMock(spec=discord.Client)
+    view = ConfigEditView(db=MagicMock(), author_id=222, config=config, guild=guild, bot=mock_bot)
+
+    with (
+        patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("views.common.get_server_config", new=AsyncMock(return_value=config)),
+    ):
+        # EmbedColorSelect DB error -> GENERIC_ERROR; non-DB error -> CONFIG_SAVE_ERROR; HTTPException -> caught
+        view.color_select._values = ["blue"]
+        color_db_interaction = make_interaction()
+        with patch("views.config.controls.set_embed_color", new=AsyncMock(side_effect=db_exc)):
+            await view.color_select.callback(color_db_interaction)
+        color_db_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+        color_db_interaction.response.edit_message.assert_not_awaited()
+
+        color_non_db_interaction = make_interaction()
+        with patch("views.config.controls.set_embed_color", new=AsyncMock(side_effect=non_db_exc)):
+            await view.color_select.callback(color_non_db_interaction)
+        color_non_db_interaction.response.send_message.assert_awaited_once_with(CONFIG_SAVE_ERROR, ephemeral=True)
+
+        http_exc = discord.HTTPException(MagicMock(status=400), "expired")
+        color_http_fail = make_interaction(send_exc=http_exc)
+        with patch("views.config.controls.set_embed_color", new=AsyncMock(side_effect=db_exc)):
+            await view.color_select.callback(color_http_fail)
+
+        # AdminRolesSelect DB error -> GENERIC_ERROR
+        role = MagicMock(spec=discord.Role, id=999)
+        role.is_default = MagicMock(return_value=False)
+        view.roles_select._values = [role]
+        roles_interaction = make_interaction()
+        with patch("views.config.controls.set_admin_roles", new=AsyncMock(side_effect=db_exc)):
+            await view.roles_select.callback(roles_interaction)
+        roles_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+        roles_interaction.response.edit_message.assert_not_awaited()
+
+        # ClearPendingEmojiButton DB error -> GENERIC_ERROR
+        view.pending_emoji_field = "fame"
+        view.render_picker_layout(field="fame", guild=guild)
+        clear_interaction = make_interaction()
+        with patch("views.config.controls.set_fame_emojis", new=AsyncMock(side_effect=db_exc)):
+            await view.clear_emoji_button.callback(clear_interaction)
+        clear_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+        clear_interaction.response.edit_message.assert_not_awaited()
+
+        # ConfigResetConfirmView confirm button DB error -> GENERIC_ERROR; non-DB error -> CONFIG_SAVE_ERROR
+        on_confirmed = AsyncMock()
+        reset_view = ConfigResetConfirmView(
+            db=MagicMock(),
+            author_id=222,
+            config=config,
+            guild=guild,
+            on_confirmed=on_confirmed,
+        )
+        reset_db_interaction = make_interaction()
+        with patch("views.config.reset.upsert_server_config", new=AsyncMock(side_effect=db_exc)):
+            await reset_view.confirm_button.callback(reset_db_interaction)
+        reset_db_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+        reset_db_interaction.response.edit_message.assert_not_awaited()
+        on_confirmed.assert_not_awaited()
+
+        reset_non_db_interaction = make_interaction()
+        with patch("views.config.reset.upsert_server_config", new=AsyncMock(side_effect=non_db_exc)):
+            await reset_view.confirm_button.callback(reset_non_db_interaction)
+        reset_non_db_interaction.response.send_message.assert_awaited_once_with(CONFIG_SAVE_ERROR, ephemeral=True)
+
+    # ConfigEditView emoji reaction save classifies DB vs non-DB errors consistently
+    for save_exc, expected_note in ((db_exc, GENERIC_ERROR), (non_db_exc, CONFIG_SAVE_ERROR)):
+        picker_view = ConfigEditView(
+            db=MagicMock(),
+            author_id=222,
+            config=config,
+            guild=guild,
+            bot=mock_bot,
+            reaction_timeout=0.5,
+        )
+        picker_view.message = MagicMock(spec=discord.Message, id=888)
+        picker_view.message.edit = AsyncMock()
+        picker_view.message.remove_reaction = AsyncMock()
+        picker_view.pending_emoji_field = "fame"
+        emoji_mock = MagicMock(id=None)
+        emoji_mock.name = "🔥"
+        reaction_payload = MagicMock(
+            spec=discord.RawReactionActionEvent,
+            message_id=888,
+            user_id=222,
+            emoji=emoji_mock,
+            member=admin,
+        )
+        mock_bot.wait_for = AsyncMock(return_value=reaction_payload)
+        with (
+            patch("views.config.editor.fetch_active_timeout", new=AsyncMock(return_value=None)),
+            patch("views.config.editor.get_server_config", new=AsyncMock(return_value=config)),
+            patch("views.config.editor.set_fame_emojis", new=AsyncMock(side_effect=save_exc)),
+        ):
+            await picker_view._wait_for_emoji_reaction(bot=mock_bot, field="fame", session_id=0)
+        assert picker_view.is_picking_emoji is False
+        edited_view = picker_view.message.edit.await_args.kwargs["view"]
+        rendered_texts = [
+            child.content for child in edited_view.container.children if isinstance(child, discord.ui.TextDisplay)
+        ]
+        assert any(expected_note in text for text in rendered_texts)

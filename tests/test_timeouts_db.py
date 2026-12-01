@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -6,6 +7,7 @@ import pytest
 from pymongo import ReturnDocument
 
 from db.constants import COLLECTION_USER_TIMEOUTS
+from db.errors import TimeoutLookupError, is_database_error
 from db.timeouts import (
     cancel_user_timeout,
     clear_timeouts_cache,
@@ -228,14 +230,30 @@ async def test_list_active_timeouts_sorts_and_filters_expired():
     cursor.sort.assert_called_once_with("expires_at", pymongo.ASCENDING)
 
 
-async def test_fetch_active_timeout_fails_open_when_unconfigured_or_errored():
+async def test_fetch_active_timeout_returns_none_when_unconfigured_and_fails_closed_on_error():
     assert await fetch_active_timeout(db=None, guild_id=111, user_id=222) is None
     assert await fetch_active_timeout(db=MagicMock(), guild_id=None, user_id=222) is None
+
+    with pytest.raises(ValueError, match="timeout_seconds must be positive"):
+        await fetch_active_timeout(db=MagicMock(), guild_id=111, user_id=222, timeout_seconds=0)
 
     broken_col = MagicMock()
     broken_col.find.side_effect = RuntimeError("db outage")
     broken_db = _mock_timeouts_db(broken_col)
-    assert await fetch_active_timeout(db=broken_db, guild_id=111, user_id=222) is None
+    with pytest.raises(TimeoutLookupError, match="Failed to verify active timeout status"):
+        await fetch_active_timeout(db=broken_db, guild_id=111, user_id=222)
+
+    async def slow_lookup(*, db, server_id, user_id):
+        await asyncio.sleep(0.2)
+        return None
+
+    with (
+        patch("db.timeouts.get_active_user_timeout", side_effect=slow_lookup),
+        pytest.raises(TimeoutLookupError, match="Failed to verify active timeout status"),
+    ):
+        await fetch_active_timeout(db=MagicMock(), guild_id=111, user_id=222, timeout_seconds=0.01)
+
+    assert is_database_error(exc=TimeoutLookupError("fail")) is True
 
 
 async def test_set_user_timeout_overwrites_existing_and_invalidate_missing_returns_false():
