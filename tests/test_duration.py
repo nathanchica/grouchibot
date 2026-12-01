@@ -16,7 +16,9 @@ from utils.duration import MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS, parse_timeo
         ("1h 30m", timedelta(hours=1, minutes=30)),
         ("2d4h", timedelta(days=2, hours=4)),
         ("1.5 hours", timedelta(hours=1, minutes=30)),
+        ("1 hour, 30 minutes", timedelta(hours=1, minutes=30)),
         ("1:30", timedelta(minutes=1, seconds=30)),
+        ("2 weeks", timedelta(weeks=2)),
         ("5 years", timedelta(days=5 * 365)),
     ],
 )
@@ -42,6 +44,7 @@ def test_parse_timeout_duration_valid_inputs(raw_duration: str, expected: timede
         ("5 years 1 second", "cannot exceed 5 years"),
         ("6 years", "cannot exceed 5 years"),
         ("1826 days", "cannot exceed 5 years"),
+        ("100000 years", "cannot exceed 5 years"),
         ("not a duration", "Could not understand duration"),
         ("tomorrow", "Could not understand duration"),
         ("inf", "Could not understand duration"),

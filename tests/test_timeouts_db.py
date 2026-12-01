@@ -1,5 +1,5 @@
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pymongo
 import pytest
@@ -91,19 +91,32 @@ async def test_get_active_user_timeout_uses_cache_and_filters_expired():
 
 
 async def test_get_active_user_timeout_returns_none_once_cached_expiry_passes():
-    now = datetime.now(UTC)
-    just_about_to_expire = {
+    base_now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    current_now = base_now
+    active_doc = {
         "server_id": "111",
         "user_id": "222",
         "moderator_id": "333",
-        "created_at": now - timedelta(minutes=5),
-        "expires_at": now - timedelta(milliseconds=1),
+        "created_at": base_now - timedelta(minutes=5),
+        "expires_at": base_now + timedelta(seconds=5),
     }
     col = MagicMock()
-    col.find = MagicMock(return_value=_AsyncDocCursor([just_about_to_expire]))
+    col.find = MagicMock(return_value=_AsyncDocCursor([active_doc]))
     mock_db = _mock_timeouts_db(col)
 
-    assert await get_active_user_timeout(db=mock_db, server_id="111", user_id="222") is None
+    mock_datetime = MagicMock(wraps=datetime)
+    mock_datetime.now.side_effect = lambda _tz=None: current_now
+
+    with patch("db.timeouts.datetime", mock_datetime):
+        cached = await get_active_user_timeout(db=mock_db, server_id="111", user_id="222")
+        assert cached is not None
+        assert cached.user_id == "222"
+
+        # Advance time past expires_at; cached map entry is now expired without re-querying MongoDB
+        current_now = base_now + timedelta(seconds=5)
+        assert await get_active_user_timeout(db=mock_db, server_id="111", user_id="222") is None
+
+    col.find.assert_called_once()
 
 
 async def test_set_and_cancel_user_timeout_upsert_and_invalidate_cache():
@@ -223,3 +236,71 @@ async def test_fetch_active_timeout_fails_open_when_unconfigured_or_errored():
     broken_col.find.side_effect = RuntimeError("db outage")
     broken_db = _mock_timeouts_db(broken_col)
     assert await fetch_active_timeout(db=broken_db, guild_id=111, user_id=222) is None
+
+
+async def test_set_user_timeout_overwrites_existing_and_invalidate_missing_returns_false():
+    now = datetime.now(UTC)
+    first_expiry = now + timedelta(minutes=15)
+    second_expiry = now + timedelta(hours=2)
+
+    col = MagicMock()
+    col.find = MagicMock(return_value=_AsyncDocCursor([]))
+    col.find_one_and_update = AsyncMock(
+        side_effect=[
+            {
+                "server_id": "111",
+                "user_id": "222",
+                "moderator_id": "333",
+                "created_at": now,
+                "expires_at": first_expiry,
+            },
+            {
+                "server_id": "111",
+                "user_id": "222",
+                "moderator_id": "444",
+                "created_at": now,
+                "expires_at": second_expiry,
+            },
+        ]
+    )
+    mock_db = _mock_timeouts_db(col)
+
+    assert invalidate_server_timeouts_cache(db=mock_db, server_id="111") is False
+
+    first = await set_user_timeout(
+        db=mock_db,
+        server_id="111",
+        user_id="222",
+        moderator_id="333",
+        expires_at=first_expiry,
+    )
+    col.find.return_value = _AsyncDocCursor([first.to_dict()])
+    assert (await get_active_user_timeout(db=mock_db, server_id="111", user_id="222")).expires_at == first_expiry
+
+    updated = await set_user_timeout(
+        db=mock_db,
+        server_id="111",
+        user_id="222",
+        moderator_id="444",
+        expires_at=second_expiry,
+    )
+    assert updated.moderator_id == "444"
+    assert updated.expires_at == second_expiry
+
+    col.find.return_value = _AsyncDocCursor([updated.to_dict()])
+    cached = await get_active_user_timeout(db=mock_db, server_id="111", user_id="222")
+    assert cached is not None
+    assert cached.moderator_id == "444"
+    assert cached.expires_at == second_expiry
+
+
+async def test_cancel_user_timeout_filters_only_unexpired_documents():
+    col = MagicMock()
+    col.find_one_and_delete = AsyncMock(return_value=None)
+    mock_db = _mock_timeouts_db(col)
+
+    assert await cancel_user_timeout(db=mock_db, server_id=" 111 ", user_id=" 222 ") is None
+    query = col.find_one_and_delete.await_args.args[0]
+    assert query["server_id"] == "111"
+    assert query["user_id"] == "222"
+    assert isinstance(query["expires_at"]["$gt"], datetime)

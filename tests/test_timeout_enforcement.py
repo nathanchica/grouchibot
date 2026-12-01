@@ -9,6 +9,7 @@ from discord.ext import commands
 from bot import GrouchiBot, GrouchiCommandTree, UserTimedOutAppError, UserTimedOutCommandError
 from cogs.config import ConfigCog
 from cogs.fame import FameCog
+from cogs.profile import ProfileCog
 from cogs.timeout import TimeoutCog
 from db.models import ServerConfig, UserTimeout
 from utils.timeouts import format_timeout_notice
@@ -415,3 +416,85 @@ async def test_timeout_list_pagination_blocks_timed_out_caller():
     )
     interaction.response.edit_message.assert_not_awaited()
     assert view.page == 0
+
+
+async def test_profile_cog_and_error_fallbacks_handle_timeouts_and_http_errors():
+    bot = GrouchiBot(connect_db=False)
+    bot.db = MagicMock()
+    bot.loop = asyncio.get_running_loop()
+    await bot.add_cog(ProfileCog(bot))
+
+    fake_bot_user = MagicMock(id=777777777777777777)
+    bot._connection.user = fake_bot_user
+
+    guild = _make_guild()
+    timed_out_admin = _make_member(user_id=222, roles=[999])
+    expires_at = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    active_timeout = UserTimeout(
+        server_id="111",
+        user_id="222",
+        moderator_id="333",
+        expires_at=expires_at,
+    )
+
+    def make_msg(content: str) -> MagicMock:
+        msg = MagicMock(spec=discord.Message)
+        msg.content = content
+        msg.author = timed_out_admin
+        msg.guild = guild
+        msg.channel = MagicMock(spec=discord.TextChannel)
+        msg.attachments = []
+        msg.created_at = datetime.now(UTC)
+        msg._state = bot._connection
+        return msg
+
+    # Profile mention commands are blocked by global timeout check before loading config
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)),
+        patch("cogs.profile.get_server_config", new=AsyncMock()) as mock_profile_cfg,
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> profile set nick NewNick"))
+        await asyncio.sleep(0)
+        assert mock_reply.await_args.args[0] == format_timeout_notice(expires_at=expires_at)
+
+    mock_profile_cfg.assert_not_awaited()
+
+    # HTTPException during _send_timeout_reply is caught cleanly
+    ctx = MagicMock(spec=commands.Context)
+    ctx.channel = MagicMock(id=555)
+    ctx.reply = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "send failed"))
+    await bot.on_command_error(ctx, UserTimedOutCommandError(expires_at=expires_at))
+
+    # CommandNotFound falls back to unknown-command reply when user is not timed out
+    not_found_ctx = MagicMock(spec=commands.Context)
+    not_found_ctx.invoked_with = "unknowncmd"
+    not_found_ctx.guild = guild
+    not_found_ctx.author = timed_out_admin
+    not_found_ctx.channel = MagicMock(id=555)
+    not_found_ctx.reply = AsyncMock()
+    with patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)):
+        await bot.on_command_error(not_found_ctx, commands.CommandNotFound("not found"))
+    assert not_found_ctx.reply.await_args.args[0] == 'No command called "unknowncmd" found.'
+
+    # Blank invoked_with in CommandNotFound returns silently without replying
+    blank_ctx = MagicMock(spec=commands.Context)
+    blank_ctx.invoked_with = "   "
+    blank_ctx.reply = AsyncMock()
+    await bot.on_command_error(blank_ctx, commands.CommandNotFound("blank"))
+    blank_ctx.reply.assert_not_awaited()
+
+    # GrouchiCommandTree swallows HTTPException cleanly on autocomplete and ephemeral error responses
+    interaction = MagicMock(spec=discord.Interaction)
+    interaction.client = bot
+    interaction.guild = guild
+    interaction.user = timed_out_admin
+    interaction.type = discord.InteractionType.autocomplete
+    interaction.response = MagicMock()
+    interaction.response.is_done = MagicMock(return_value=False)
+    interaction.response.autocomplete = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=400), "expired"))
+    interaction.response.send_message = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=400), "expired"))
+
+    with patch("bot.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
+        assert await bot.tree.interaction_check(interaction) is False
+    await bot.tree.on_error(interaction, UserTimedOutAppError(expires_at=expires_at))

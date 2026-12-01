@@ -26,6 +26,7 @@ _DEFAULT = object()
 ADMIN_ID = 222000000000000001
 TARGET_ID = 333000000000000002
 BOT_TARGET_ID = 444000000000000003
+SYSTEM_TARGET_ID = 555000000000000004
 DEPARTED_ID = 999888777666555444
 
 
@@ -210,8 +211,9 @@ async def test_timeout_user_success_and_allows_targeting_other_admins():
 async def test_timeout_user_validation_guards():
     caller = _make_member(user_id=ADMIN_ID, roles=[999])
     bot_member = _make_member(user_id=BOT_TARGET_ID, bot=True)
+    system_member = _make_member(user_id=SYSTEM_TARGET_ID, system=True)
     regular_member = _make_member(user_id=TARGET_ID, roles=[100])
-    cog, ctx = _make_context(author=caller, members=[caller, bot_member, regular_member])
+    cog, ctx = _make_context(author=caller, members=[caller, bot_member, system_member, regular_member])
     config = ServerConfig(server_id="111000000000000001", admin_role_ids=["999"])
 
     with (
@@ -220,6 +222,7 @@ async def test_timeout_user_validation_guards():
     ):
         for args, expected in [
             (f"<@{BOT_TARGET_ID}> 15mins", "cannot time out a bot"),
+            (f"<@{SYSTEM_TARGET_ID}> 15mins", "cannot time out a bot"),
             (f"<@{ADMIN_ID}> 15mins", "cannot time out yourself"),
             (f"<@{TARGET_ID}>", "specify a timeout duration"),
             (f"<@{TARGET_ID}> 30s", "at least 1 minute"),
@@ -587,3 +590,149 @@ def test_get_expires_at_zeroes_microseconds_and_normalizes_utc():
     offset_tz = timezone(timedelta(hours=-8))
     aware_now = datetime(2026, 11, 30, 12, 0, 5, 500000, tzinfo=offset_tz)
     assert get_expires_at(duration=timedelta(hours=1), now=aware_now) == datetime(2026, 11, 30, 21, 0, 5, 0, tzinfo=UTC)
+
+
+async def test_timeout_user_supports_quoted_display_name_uncached_id_and_overwrite():
+    caller = _make_member(user_id=ADMIN_ID, roles=[999])
+    spaced_member = _make_member(user_id=TARGET_ID, roles=[100], display_name="Jake Smith")
+    fetched_member = _make_member(user_id=DEPARTED_ID, roles=[100], display_name="Uncached Member")
+    cog, ctx = _make_context(author=caller, members=[caller, spaced_member])
+    ctx.guild.fetch_member = AsyncMock(return_value=fetched_member)
+    config = ServerConfig(server_id="111000000000000001", admin_role_ids=["999"])
+
+    async def fake_set_user_timeout(*, db, server_id, user_id, moderator_id, expires_at):
+        return UserTimeout(
+            server_id=server_id,
+            user_id=user_id,
+            moderator_id=moderator_id,
+            expires_at=expires_at,
+        )
+
+    with (
+        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
+        patch("cogs.timeout.set_user_timeout", new=AsyncMock(side_effect=fake_set_user_timeout)) as mock_set,
+    ):
+        await cog.timeout_group.callback(cog, ctx, args='"Jake Smith" 1h 30m')
+        first_kwargs = mock_set.await_args.kwargs
+        assert first_kwargs["user_id"] == str(TARGET_ID)
+        first_delta = first_kwargs["expires_at"] - datetime.now(UTC)
+        assert timedelta(minutes=89) <= first_delta <= timedelta(minutes=91)
+
+        # Overwrite active timeout with a longer duration
+        ctx.reply.reset_mock()
+        await cog.timeout_group.callback(cog, ctx, args='"Jake Smith" 2 hours')
+        second_kwargs = mock_set.await_args.kwargs
+        assert second_kwargs["user_id"] == str(TARGET_ID)
+        second_delta = second_kwargs["expires_at"] - datetime.now(UTC)
+        assert timedelta(hours=2) - timedelta(seconds=5) <= second_delta <= timedelta(hours=2) + timedelta(seconds=5)
+        expected_epoch = int(second_kwargs["expires_at"].timestamp())
+        assert ctx.reply.await_args.args[0] == f"<@{TARGET_ID}> has been timed out until <t:{expected_epoch}:F>."
+
+        # Uncached raw ID resolves via REST guild.fetch_member
+        ctx.reply.reset_mock()
+        await cog.timeout_group.callback(cog, ctx, args=f"{DEPARTED_ID} 15mins")
+        ctx.guild.fetch_member.assert_awaited_once_with(DEPARTED_ID)
+        assert mock_set.await_args.kwargs["user_id"] == str(DEPARTED_ID)
+        assert f"<@{DEPARTED_ID}> has been timed out until" in ctx.reply.await_args.args[0]
+
+
+async def test_cancel_timeout_supports_quoted_display_name_and_rejects_unclosed_quote():
+    caller = _make_member(user_id=ADMIN_ID, roles=[999])
+    spaced_member = _make_member(user_id=TARGET_ID, roles=[100], display_name="Jake Smith")
+    cog, ctx = _make_context(author=caller, members=[caller, spaced_member])
+    config = ServerConfig(server_id="111000000000000001", admin_role_ids=["999"])
+    removed_timeout = UserTimeout(
+        server_id="111000000000000001",
+        user_id=str(TARGET_ID),
+        moderator_id=str(ADMIN_ID),
+        expires_at=datetime.now(UTC) + timedelta(minutes=10),
+    )
+
+    with (
+        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
+        patch("cogs.timeout.cancel_user_timeout", new=AsyncMock(return_value=removed_timeout)) as mock_cancel,
+    ):
+        await cog.cancel_timeout.callback(cog, ctx, target='"Jake Smith"')
+        mock_cancel.assert_awaited_once_with(
+            db=ctx.bot.db,
+            server_id="111000000000000001",
+            user_id=str(TARGET_ID),
+        )
+        assert ctx.reply.await_args.args[0] == f"<@{TARGET_ID}>'s timeout has been canceled."
+
+        ctx.reply.reset_mock()
+        mock_cancel.reset_mock()
+        await cog.cancel_timeout.callback(cog, ctx, target='"unclosed quote')
+        assert "Invalid quote formatting" in ctx.reply.await_args.args[0]
+        mock_cancel.assert_not_awaited()
+
+
+async def test_timeout_list_embed_and_view_edge_cases():
+    single_timeout = [
+        UserTimeout(
+            server_id="111000000000000001",
+            user_id=str(TARGET_ID),
+            moderator_id=str(ADMIN_ID),
+            expires_at=datetime(2026, 12, 1, 10, 0, 0, tzinfo=UTC),
+        )
+    ]
+    single_embed = build_timeout_list_embed(timeouts=single_timeout, embed_color=0x00FFFF)
+    assert single_embed.footer.text == "1 active timeout"
+
+    many_timeouts = [
+        UserTimeout(
+            server_id="111000000000000001",
+            user_id=str(100000000000000000 + idx),
+            moderator_id=str(ADMIN_ID),
+            expires_at=datetime(2026, 12, 1, 10, 0, 0, tzinfo=UTC) + timedelta(minutes=idx),
+        )
+        for idx in range(25)
+    ]
+    assert "Page 1 of 3" in build_timeout_list_embed(timeouts=many_timeouts, embed_color=0x00FFFF, page=-5).footer.text
+    assert "Page 3 of 3" in build_timeout_list_embed(timeouts=many_timeouts, embed_color=0x00FFFF, page=99).footer.text
+
+    guild = _make_guild()
+    caller = _make_member(user_id=ADMIN_ID, roles=[999])
+    demoted_caller = _make_member(user_id=ADMIN_ID, roles=[100])
+    config = ServerConfig(server_id="111000000000000001", admin_role_ids=["999"])
+    view = TimeoutListView(db=MagicMock(), author_id=caller.id, timeouts=many_timeouts, embed_color=0x00FFFF)
+
+    def make_interaction(user: MagicMock) -> MagicMock:
+        interaction = MagicMock(spec=discord.Interaction)
+        interaction.guild = guild
+        interaction.user = user
+        interaction.response = MagicMock()
+        interaction.response.send_message = AsyncMock()
+        interaction.response.edit_message = AsyncMock()
+        interaction.response.defer = AsyncMock()
+        return interaction
+
+    # Caller who lost admin role mid-session is rejected ephemerally
+    demoted_interaction = make_interaction(demoted_caller)
+    with (
+        patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("views.common.get_server_config", new=AsyncMock(return_value=config)),
+    ):
+        await view.next_button.callback(demoted_interaction)
+    demoted_interaction.response.send_message.assert_awaited_once_with(ADMIN_PERMISSION_ERROR, ephemeral=True)
+    assert view.page == 0
+
+    # Boundary no-op click defers cleanly without editing
+    boundary_interaction = make_interaction(caller)
+    with (
+        patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("views.common.get_server_config", new=AsyncMock(return_value=config)),
+    ):
+        await view.prev_button.callback(boundary_interaction)
+    boundary_interaction.response.defer.assert_awaited_once()
+    boundary_interaction.response.edit_message.assert_not_awaited()
+
+    # on_timeout handles missing message and Discord edit errors without raising
+    view.message = None
+    await view.on_timeout()
+
+    view.message = MagicMock(spec=discord.Message)
+    view.message.id = 123
+    view.message.edit = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "Unknown Message"))
+    await view.on_timeout()
+    view.message.edit.assert_awaited_once_with(view=view)
