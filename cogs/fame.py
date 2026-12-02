@@ -13,6 +13,7 @@ from db import (
     FameSource,
     ServerConfig,
     TimeoutLookupError,
+    create_fame_card,
     fetch_active_timeout,
     get_server_config,
     get_user_fame_profile,
@@ -118,7 +119,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         embed_color: int = FAME_EMBED_COLOR,
     ) -> discord.Embed:
         """Constructs an embed notification for admin fame updates."""
-        headline = format_action_headline(actor=actor, target=target, action_past=action_past)
+        headline = format_action_headline(actor=actor, targets=[target], action_past=action_past)
         embed = discord.Embed(
             description=f"{headline}\n\n**{target.display_name}**'s fame level is now `{new_total}`.",
             color=embed_color,
@@ -172,13 +173,32 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             await interaction.followup.send(embed=embed)
             return
 
+        card_id: str | None = None
+        if action == "raise":
+            try:
+                card = await create_fame_card(
+                    db=self.bot.db,
+                    server_id=str(interaction.guild.id),
+                    actor_id=str(interaction.user.id),
+                    target_ids=[str(target.id)],
+                    action="raise",
+                )
+                card_id = card.card_id
+            except Exception:
+                logger.exception(
+                    "Failed to create fame card for target %s in server %s; posting without Give fame button",
+                    target.id,
+                    interaction.guild.id,
+                )
+
         view = FameActionView(
             db=self.bot.db,
             actor=interaction.user,
-            target=target,
+            targets=[target],
             action=action,
             action_past=action_past,
             delta=delta,
+            card_id=card_id,
             message=message,
             embed_color=resolved_color,
         )
