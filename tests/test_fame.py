@@ -8,7 +8,7 @@ import discord
 import pytest
 from discord.ext import commands
 from pymongo import UpdateOne
-from pymongo.errors import DuplicateKeyError, ServerSelectionTimeoutError
+from pymongo.errors import BulkWriteError, DuplicateKeyError, ServerSelectionTimeoutError
 
 from bot import GrouchiBot
 from cogs.fame import ADMIN_PERMISSION_ERROR, DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS, FameCog
@@ -97,6 +97,27 @@ def setup_mock_session(mock_db: MagicMock):
     mock_session.with_transaction = AsyncMock(side_effect=fake_with_transaction)
     mock_db.client.start_session = AsyncMock(return_value=mock_session)
     return mock_session
+
+
+def _make_duplicate_bulk_write_error(*, index: int = 0, code: int = 11000) -> BulkWriteError:
+    return BulkWriteError(
+        {
+            "writeErrors": [
+                {
+                    "index": index,
+                    "code": code,
+                    "errmsg": f"E{code} duplicate key error collection: grouchibot.fame_transactions",
+                }
+            ],
+            "writeConcernErrors": [],
+            "nInserted": index,
+            "nUpserted": 0,
+            "nMatched": 0,
+            "nModified": 0,
+            "nRemoved": 0,
+            "upserted": [],
+        }
+    )
 
 
 def _mock_fame_collections(
@@ -267,12 +288,23 @@ async def test_raise_and_drop_user_fame_allow_repeated_actions_from_same_giver()
         (FameSource.FAME_REACTION, "already performed this fame action"),
     ],
 )
-async def test_modify_user_fame_duplicate_source_id_rejected(source: FameSource, expected_fragment: str):
+@pytest.mark.parametrize(
+    "insert_error",
+    [
+        DuplicateKeyError("E11000 duplicate key error"),
+        _make_duplicate_bulk_write_error(),
+    ],
+)
+async def test_modify_user_fame_duplicate_source_id_rejected(
+    source: FameSource,
+    expected_fragment: str,
+    insert_error: Exception,
+):
     mock_db = MagicMock()
     setup_mock_session(mock_db)
     mock_tx = MagicMock()
     # Simulate duplicate key error from unique partial index on (server_id, source, source_id, giver_id, receiver_id)
-    mock_tx.insert_many = AsyncMock(side_effect=DuplicateKeyError("E11000 duplicate key error"))
+    mock_tx.insert_many = AsyncMock(side_effect=insert_error)
 
     mock_totals = MagicMock()
     mock_totals.bulk_write = AsyncMock()
@@ -637,11 +669,18 @@ async def test_modify_users_fame_supports_50_targets_and_defame():
     assert len(mock_totals.bulk_write.call_args[0][0]) == 50
 
 
-async def test_modify_users_fame_mention_sources_share_action_independent_idempotency_key():
+@pytest.mark.parametrize(
+    "insert_error",
+    [
+        DuplicateKeyError("E11000 duplicate key error"),
+        _make_duplicate_bulk_write_error(),
+    ],
+)
+async def test_modify_users_fame_mention_sources_share_action_independent_idempotency_key(insert_error: Exception):
     mock_db = MagicMock()
     setup_mock_session(mock_db)
     mock_tx = MagicMock()
-    mock_tx.insert_many = AsyncMock(side_effect=[MagicMock(), DuplicateKeyError("E11000 duplicate key error")])
+    mock_tx.insert_many = AsyncMock(side_effect=[MagicMock(), insert_error])
     mock_totals = MagicMock()
     mock_totals.bulk_write = AsyncMock(return_value=MagicMock())
     mock_totals.find = MagicMock(return_value=_AsyncDocCursor([{"user_id": "333", "total_fame": 1}]))
@@ -749,14 +788,23 @@ async def test_modify_users_fame_rejects_invalid_inputs_and_self_before_session(
         (FameSource.FAME_MENTION_COMMAND, "You have already performed this fame action!"),
     ],
 )
+@pytest.mark.parametrize(
+    "insert_error",
+    [
+        DuplicateKeyError("E11000 duplicate key error"),
+        _make_duplicate_bulk_write_error(index=0),
+        _make_duplicate_bulk_write_error(index=1),
+    ],
+)
 async def test_modify_users_fame_multi_target_duplicate_key_error_rolls_back(
     source: FameSource,
     expected_message: str,
+    insert_error: Exception,
 ):
     mock_db = MagicMock()
     setup_mock_session(mock_db)
     mock_tx = MagicMock()
-    mock_tx.insert_many = AsyncMock(side_effect=DuplicateKeyError("E11000 duplicate key error"))
+    mock_tx.insert_many = AsyncMock(side_effect=insert_error)
     mock_totals = MagicMock()
     mock_totals.bulk_write = AsyncMock()
     mock_totals.find = MagicMock()
@@ -778,6 +826,68 @@ async def test_modify_users_fame_multi_target_duplicate_key_error_rolls_back(
     assert format_fame_error_message(error=exc_info.value) == expected_message
     mock_totals.bulk_write.assert_not_called()
     mock_totals.find.assert_not_called()
+
+
+async def test_modify_users_fame_preserves_non_duplicate_and_totals_bulk_write_errors():
+    mock_db = MagicMock()
+    setup_mock_session(mock_db)
+    mock_tx = MagicMock()
+    mock_totals = MagicMock()
+    _mock_fame_collections(mock_db, mock_tx=mock_tx, mock_totals=mock_totals)
+
+    non_dup_error = BulkWriteError(
+        {
+            "writeErrors": [{"index": 0, "code": 121, "errmsg": "Document failed validation"}],
+            "writeConcernErrors": [],
+            "nInserted": 0,
+        }
+    )
+    write_concern_error = BulkWriteError(
+        {
+            "writeErrors": [{"index": 0, "code": 11000, "errmsg": "E11000 duplicate key error"}],
+            "writeConcernErrors": [{"code": 64, "errmsg": "waiting for replication timed out"}],
+            "nInserted": 0,
+        }
+    )
+    transient_error = BulkWriteError(
+        {
+            "writeErrors": [{"index": 0, "code": 11000, "errmsg": "E11000 duplicate key error"}],
+            "writeConcernErrors": [],
+            "errorLabels": ["TransientTransactionError"],
+        }
+    )
+
+    for tx_error in (non_dup_error, write_concern_error, transient_error):
+        mock_tx.insert_many = AsyncMock(side_effect=tx_error)
+        mock_totals.bulk_write = AsyncMock()
+        with pytest.raises(BulkWriteError) as exc_info:
+            await modify_users_fame(
+                db=mock_db,
+                server_id="111",
+                giver_id="222",
+                receiver_ids=["333"],
+                amount=1,
+                source=FameSource.GIVE_FAME_BUTTON,
+                source_id="msg_1",
+            )
+        assert exc_info.value is tx_error
+        mock_totals.bulk_write.assert_not_called()
+
+    # Duplicate-key BulkWriteError from user_fame_totals.bulk_write must NOT be misclassified
+    mock_tx.insert_many = AsyncMock(return_value=MagicMock())
+    totals_error = _make_duplicate_bulk_write_error()
+    mock_totals.bulk_write = AsyncMock(side_effect=totals_error)
+    with pytest.raises(BulkWriteError) as exc_info:
+        await modify_users_fame(
+            db=mock_db,
+            server_id="111",
+            giver_id="222",
+            receiver_ids=["333"],
+            amount=1,
+            source=FameSource.GIVE_FAME_BUTTON,
+            source_id="msg_1",
+        )
+    assert exc_info.value is totals_error
 
 
 def test_format_fame_error_message_rejects_unknown_fame_error():
@@ -2011,6 +2121,42 @@ async def test_fame_action_view_button_duplicate_click_sends_ephemeral_error(
         "You have already used this button to give fame!",
         ephemeral=True,
     )
+
+
+async def test_give_fame_button_second_click_handles_bulk_write_duplicate_error(
+    mock_interaction: MagicMock,
+    mock_target: MagicMock,
+):
+    mock_db = MagicMock()
+    setup_mock_session(mock_db)
+    mock_tx = MagicMock()
+    mock_tx.insert_many = AsyncMock(side_effect=[MagicMock(), _make_duplicate_bulk_write_error()])
+    mock_totals = MagicMock()
+    mock_totals.bulk_write = AsyncMock(return_value=MagicMock())
+    mock_totals.find = MagicMock(return_value=_AsyncDocCursor([{"user_id": "444", "total_fame": 1}]))
+    _mock_fame_collections(mock_db, mock_tx=mock_tx, mock_totals=mock_totals)
+
+    second = _make_member_stub(444)
+    view = _make_action_view(mock_target, targets=[mock_target, second], db=mock_db)
+    card = _make_fame_card(actor_id="222", target_ids=["333", "444"])
+    mock_interaction.user.id = 333
+
+    with patch("views.fame.get_fame_card", new=AsyncMock(return_value=card)):
+        await view.action_button.callback(mock_interaction)
+        mock_interaction.followup.send.assert_called_once_with(
+            "You have raised <@444>'s level of fame.",
+            ephemeral=True,
+        )
+
+        mock_interaction.followup.send.reset_mock()
+        await view.action_button.callback(mock_interaction)
+        mock_interaction.followup.send.assert_called_once_with(
+            "You have already used this button to give fame to <@444>!",
+            ephemeral=True,
+        )
+
+    assert mock_tx.insert_many.await_count == 2
+    assert mock_totals.bulk_write.await_count == 1
 
 
 async def test_fame_action_view_button_rejects_self_target_before_defer(

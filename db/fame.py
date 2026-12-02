@@ -5,7 +5,7 @@ from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument, UpdateOne
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import BulkWriteError, DuplicateKeyError
 
 from db.constants import (
     COLLECTION_FAME_CARDS,
@@ -16,7 +16,7 @@ from db.constants import (
     FameCardAction,
     FameSource,
 )
-from db.errors import DuplicateFameActionError, SelfFameError
+from db.errors import DuplicateFameActionError, SelfFameError, is_duplicate_key_error
 from db.models import (
     FameCard,
     FameTransaction,
@@ -175,7 +175,16 @@ async def modify_users_fame(
 
     # Execute transaction records, total adjustments, and post-update read inside one ACID transaction
     async def _execute_modification(session) -> dict[str, int]:
-        await db[COLLECTION_FAME_TRANSACTIONS].insert_many(tx_docs, ordered=True, session=session)
+        try:
+            await db[COLLECTION_FAME_TRANSACTIONS].insert_many(tx_docs, ordered=True, session=session)
+        except (DuplicateKeyError, BulkWriteError) as err:
+            # Propagate DuplicateFameActionError out of callback so with_transaction aborts cleanly
+            if is_duplicate_key_error(exc=err):
+                raise DuplicateFameActionError(
+                    source=resolved_source,
+                    target_ids=deduped_receivers,
+                ) from err
+            raise
         await db[COLLECTION_USER_FAME_TOTALS].bulk_write(bulk_ops, ordered=True, session=session)
         cursor = db[COLLECTION_USER_FAME_TOTALS].find(
             {
@@ -190,14 +199,8 @@ async def modify_users_fame(
             totals_by_user[str(doc["user_id"])] = int(doc.get("total_fame", 0))
         return totals_by_user
 
-    try:
-        async with await db.client.start_session() as session:
-            totals_by_user = await session.with_transaction(_execute_modification)
-    except DuplicateKeyError as err:
-        raise DuplicateFameActionError(
-            source=resolved_source,
-            target_ids=deduped_receivers,
-        ) from err
+    async with await db.client.start_session() as session:
+        totals_by_user = await session.with_transaction(_execute_modification)
 
     return {uid: totals_by_user.get(uid, amount) for uid in deduped_receivers}
 

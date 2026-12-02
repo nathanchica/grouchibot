@@ -29,6 +29,7 @@ from db.errors import (
     SelfFameError,
     TimeoutLookupError,
     is_database_error,
+    is_duplicate_key_error,
 )
 from db.fame import (
     UserFameProfile,
@@ -146,6 +147,7 @@ __all__ = [
     "invalidate_server_timeouts_cache",
     "is_configured_mongo_uri",
     "is_database_error",
+    "is_duplicate_key_error",
     "list_active_timeouts",
     "modify_user_fame",
     "modify_users_fame",
