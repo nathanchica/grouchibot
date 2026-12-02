@@ -1,13 +1,17 @@
+import asyncio
+import io
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import discord
 import pytest
+from discord.ext import commands
 from pymongo import UpdateOne
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, ServerSelectionTimeoutError
 
-from cogs.fame import ADMIN_PERMISSION_ERROR, FameCog
+from bot import GrouchiBot
+from cogs.fame import ADMIN_PERMISSION_ERROR, DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS, FameCog
 from db.constants import (
     COLLECTION_FAME_CARDS,
     COLLECTION_FAME_TRANSACTIONS,
@@ -28,8 +32,9 @@ from db.fame import (
     raise_user_fame,
     set_user_fame_as_admin,
 )
-from db.models import FameCard, ServerConfig
-from utils.constants import GENERIC_ERROR, MAX_FAME_MESSAGE_LENGTH
+from db.models import FameCard, ServerConfig, UserTimeout
+from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
+from utils.timeouts import format_timeout_notice
 from utils.user import clear_user_bot_cache
 from views.fame import (
     FAME_ACTION_BUTTON_TTL,
@@ -2794,3 +2799,793 @@ async def test_reaction_add_with_real_discord_partial_emoji_standard_star(fame_c
         source=FameSource.FAME_REACTION,
         source_id=str(payload.message_id),
     )
+
+
+MENTION_ACTOR_ID = 222000000000000001
+MENTION_TARGET_1_ID = 333000000000000001
+MENTION_TARGET_2_ID = 444000000000000002
+MENTION_TARGET_3_ID = 555000000000000003
+MENTION_BOT_TARGET_ID = 666000000000000004
+MENTION_MSG_ID = 888000000000000001
+
+
+def _make_mention_member(
+    user_id: int,
+    *,
+    display_name: str | None = None,
+    bot: bool = False,
+    system: bool = False,
+) -> MagicMock:
+    member = MagicMock(spec=discord.Member)
+    member.id = user_id
+    member.bot = bot
+    member.system = system
+    member.display_name = display_name or f"User{user_id}"
+    member.mention = f"<@{user_id}>"
+    member.display_avatar = MagicMock()
+    member.display_avatar.url = f"https://example.com/avatar_{user_id}.png"
+    member.roles = []
+    member.guild_permissions = discord.Permissions.none()
+    return member
+
+
+def _make_mention_guild(*, guild_id: int = 111, members: list[MagicMock] | None = None) -> MagicMock:
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = guild_id
+    guild.me = MagicMock(spec=discord.Member)
+    guild.me.display_name = "grouchibot"
+    member_map = {member.id: member for member in (members or [])}
+    guild.get_member = MagicMock(side_effect=lambda mid: member_map.get(mid))
+    guild.get_role = MagicMock(return_value=None)
+    guild.get_channel_or_thread = MagicMock(return_value=None)
+    guild.fetch_member = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "Unknown Member"))
+    return guild
+
+
+def _make_mention_context(
+    *,
+    actor: MagicMock | None = None,
+    members: list[MagicMock] | None = None,
+    message_mentions: list[MagicMock] | None = None,
+    message_id: int = MENTION_MSG_ID,
+    in_dm: bool = False,
+) -> tuple[FameCog, MagicMock]:
+    bot = MagicMock(spec=commands.Bot)
+    bot.db = MagicMock()
+    bot.intents = discord.Intents.default()
+    bot.user = MagicMock(display_name="grouchibot")
+    bot.get_user = MagicMock(return_value=None)
+
+    cog = FameCog(bot)
+    resolved_actor = actor if actor is not None else _make_mention_member(MENTION_ACTOR_ID, display_name="Alice")
+    guild = None if in_dm else _make_mention_guild(members=members or [resolved_actor])
+
+    reply_msg = MagicMock(spec=discord.Message)
+    reply_msg.id = 999000000000000001
+    reply_msg.edit = AsyncMock()
+
+    ctx = MagicMock(spec=commands.Context)
+    ctx.bot = bot
+    ctx.guild = guild
+    ctx.author = resolved_actor
+    ctx.channel = MagicMock(spec=discord.TextChannel, id=444)
+    ctx.message = MagicMock(spec=discord.Message)
+    ctx.message.id = message_id
+    ctx.message.mentions = message_mentions or []
+    ctx.message.role_mentions = []
+    ctx.message.channel_mentions = []
+    ctx.reply = AsyncMock(return_value=reply_msg)
+    return cog, ctx
+
+
+@pytest.mark.parametrize(
+    ("command_attr", "expected_title", "expected_doc"),
+    [
+        ("fame_group", "fame", FAME_COMMAND_DOCS),
+        ("defame_group", "defame", DEFAME_COMMAND_DOCS),
+    ],
+)
+@pytest.mark.parametrize("raw_args", [None, "   \n\t "])
+async def test_fame_and_defame_bare_commands_reply_with_usage_embed(
+    command_attr: str,
+    expected_title: str,
+    expected_doc,
+    raw_args: str | None,
+):
+    cog, ctx = _make_mention_context()
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD)
+    command = getattr(cog, command_attr)
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("cogs.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+    ):
+        await command.callback(cog, ctx, args=raw_args)
+
+    mock_modify.assert_not_awaited()
+    ctx.reply.assert_awaited_once()
+    reply_kwargs = ctx.reply.await_args.kwargs
+    assert reply_kwargs["mention_author"] is False
+    assert reply_kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
+    embed = reply_kwargs["embed"]
+    assert embed.title == expected_title
+    assert embed.description == expected_doc.summary
+    assert embed.color.value == EmbedColor.GOLD.hex_value
+    assert embed.fields[0].name == f"@grouchibot {expected_title}"
+    assert embed.fields[1].name == f"@grouchibot {expected_title} @user... [message]"
+
+
+async def test_fame_and_defame_mention_commands_reject_dm():
+    cog, ctx = _make_mention_context(in_dm=True)
+
+    with patch("cogs.fame.modify_users_fame", new=AsyncMock()) as mock_modify:
+        for command, args in (
+            (cog.fame_group, None),
+            (cog.fame_group, f"<@{MENTION_TARGET_1_ID}>"),
+            (cog.defame_group, None),
+            (cog.defame_group, f"<@{MENTION_TARGET_1_ID}>"),
+        ):
+            ctx.reply.reset_mock()
+            await command.callback(cog, ctx, args=args)
+            assert ctx.reply.await_args.args[0] == GUILD_ONLY_ERROR
+            assert ctx.reply.await_args.kwargs["mention_author"] is False
+            assert ctx.reply.await_args.kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
+
+    mock_modify.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("command_attr", "expected_amount", "expected_verb", "expected_source", "is_raise"),
+    [
+        ("fame_group", 1, "raised", FameSource.FAME_MENTION_COMMAND, True),
+        ("defame_group", -1, "dropped", FameSource.DEFAME_MENTION_COMMAND, False),
+    ],
+)
+async def test_fame_and_defame_mention_single_user_with_message(
+    command_attr: str,
+    expected_amount: int,
+    expected_verb: str,
+    expected_source: FameSource,
+    is_raise: bool,
+):
+    actor = _make_mention_member(MENTION_ACTOR_ID, display_name="Alice")
+    bob = _make_mention_member(MENTION_TARGET_1_ID, display_name="Bob")
+    cog, ctx = _make_mention_context(actor=actor, message_mentions=[bob])
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.BLURPLE)
+    fake_card = _make_fame_card(
+        server_id="111",
+        actor_id=str(MENTION_ACTOR_ID),
+        target_ids=[str(MENTION_TARGET_1_ID)],
+    )
+    command = getattr(cog, command_attr)
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch(
+            "cogs.fame.modify_users_fame",
+            new=AsyncMock(
+                return_value=FameResult(success=True, new_totals={str(MENTION_TARGET_1_ID): 5}, message="ok")
+            ),
+        ) as mock_modify,
+        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=fake_card)) as mock_create_card,
+        patch("cogs.fame.build_group_avatar_file", new=AsyncMock()) as mock_build_avatars,
+    ):
+        await command.callback(cog, ctx, args=f"<@{MENTION_TARGET_1_ID}> great carry!")
+
+    mock_modify.assert_awaited_once_with(
+        db=cog.bot.db,
+        server_id="111",
+        giver_id=str(MENTION_ACTOR_ID),
+        receiver_ids=[str(MENTION_TARGET_1_ID)],
+        amount=expected_amount,
+        source=expected_source,
+        source_id=str(MENTION_MSG_ID),
+    )
+    mock_build_avatars.assert_not_awaited()
+
+    reply_kwargs = ctx.reply.await_args.kwargs
+    assert reply_kwargs["mention_author"] is False
+    assert reply_kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
+    assert "file" not in reply_kwargs
+
+    view = reply_kwargs["view"]
+    assert isinstance(view, FameActionView)
+    assert view.container.accent_colour == EmbedColor.BLURPLE.hex_value
+    assert (
+        view.text_display.content
+        == f"<@{MENTION_ACTOR_ID}> has {expected_verb} <@{MENTION_TARGET_1_ID}>'s level of fame!"
+    )
+    assert view.message_display is not None
+    assert view.message_display.content == '### "great carry!"'
+    assert view.header_section is not None
+    assert view.thumbnail is not None
+    assert view.thumbnail.media.url == bob.display_avatar.url
+    assert view.media_gallery is None
+
+    if is_raise:
+        mock_create_card.assert_awaited_once_with(
+            db=cog.bot.db,
+            server_id="111",
+            actor_id=str(MENTION_ACTOR_ID),
+            target_ids=[str(MENTION_TARGET_1_ID)],
+            action="raise",
+        )
+        assert isinstance(view.action_button, GiveFameButton)
+        assert view.action_button.custom_id == f"fame:{TEST_CARD_ID}"
+        assert view.prompt_display is not None
+        assert view.prompt_display.content == "-# Join in:"
+    else:
+        mock_create_card.assert_not_awaited()
+        assert view.action_button is None
+        assert view.prompt_display is None
+
+
+async def test_fame_and_defame_mention_multi_user_with_group_avatars_and_50_targets():
+    actor = _make_mention_member(MENTION_ACTOR_ID, display_name="Alice")
+    bob = _make_mention_member(MENTION_TARGET_1_ID, display_name="Bob")
+    carol = _make_mention_member(MENTION_TARGET_2_ID, display_name="Carol")
+    dave = _make_mention_member(MENTION_TARGET_3_ID, display_name="Dave")
+    cog, ctx = _make_mention_context(actor=actor, message_mentions=[bob, carol, dave])
+
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.GREEN)
+    fake_card = _make_fame_card(
+        server_id="111",
+        actor_id=str(MENTION_ACTOR_ID),
+        target_ids=[str(MENTION_TARGET_1_ID), str(MENTION_TARGET_2_ID), str(MENTION_TARGET_3_ID)],
+    )
+    avatar_file = discord.File(io.BytesIO(b"png"), filename="fame_avatars.png")
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch(
+            "cogs.fame.modify_users_fame",
+            new=AsyncMock(return_value=FameResult(success=True, new_totals={}, message="ok")),
+        ) as mock_modify,
+        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=fake_card)) as mock_create_card,
+        patch("cogs.fame.build_group_avatar_file", new=AsyncMock(return_value=avatar_file)) as mock_build_avatars,
+    ):
+        await cog.fame_group.callback(
+            cog,
+            ctx,
+            args=(
+                f"<@{MENTION_TARGET_1_ID}>, <@{MENTION_TARGET_2_ID}>, "
+                f"<@{MENTION_TARGET_1_ID}>, <@{MENTION_TARGET_3_ID}> helping learn a boss"
+            ),
+        )
+
+    mock_modify.assert_awaited_once_with(
+        db=cog.bot.db,
+        server_id="111",
+        giver_id=str(MENTION_ACTOR_ID),
+        receiver_ids=[str(MENTION_TARGET_1_ID), str(MENTION_TARGET_2_ID), str(MENTION_TARGET_3_ID)],
+        amount=1,
+        source=FameSource.FAME_MENTION_COMMAND,
+        source_id=str(MENTION_MSG_ID),
+    )
+    mock_create_card.assert_awaited_once_with(
+        db=cog.bot.db,
+        server_id="111",
+        actor_id=str(MENTION_ACTOR_ID),
+        target_ids=[str(MENTION_TARGET_1_ID), str(MENTION_TARGET_2_ID), str(MENTION_TARGET_3_ID)],
+        action="raise",
+    )
+    mock_build_avatars.assert_awaited_once_with(members=(bob, carol, dave))
+
+    reply_kwargs = ctx.reply.await_args.kwargs
+    assert reply_kwargs["file"] is avatar_file
+    assert reply_kwargs["mention_author"] is False
+    assert reply_kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
+
+    view = reply_kwargs["view"]
+    assert isinstance(view, FameActionView)
+    assert view.header_section is None
+    assert view.thumbnail is None
+    assert isinstance(view.media_gallery, discord.ui.MediaGallery)
+    assert view.media_gallery.items[0].media.url == "attachment://fame_avatars.png"
+    assert view.text_display.content == (
+        f"<@{MENTION_ACTOR_ID}> has raised "
+        f"<@{MENTION_TARGET_1_ID}>, <@{MENTION_TARGET_2_ID}>, and <@{MENTION_TARGET_3_ID}>'s level of fame!"
+    )
+    assert view.message_display is not None
+    assert view.message_display.content == '### "helping learn a boss"'
+    assert isinstance(view.action_button, GiveFameButton)
+
+    # Multi-user defame attaches group avatars without creating a FameCard or Give fame button
+    ctx.reply.reset_mock()
+    defame_avatar_file = discord.File(io.BytesIO(b"png2"), filename="fame_avatars.png")
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch(
+            "cogs.fame.modify_users_fame",
+            new=AsyncMock(return_value=FameResult(success=True, new_totals={}, message="ok")),
+        ) as mock_defame_modify,
+        patch("cogs.fame.create_fame_card", new=AsyncMock()) as mock_defame_card,
+        patch(
+            "cogs.fame.build_group_avatar_file", new=AsyncMock(return_value=defame_avatar_file)
+        ) as mock_defame_avatars,
+    ):
+        await cog.defame_group.callback(
+            cog,
+            ctx,
+            args=f"<@{MENTION_TARGET_1_ID}> <@{MENTION_TARGET_2_ID}> ninja loot",
+        )
+
+    mock_defame_modify.assert_awaited_once_with(
+        db=cog.bot.db,
+        server_id="111",
+        giver_id=str(MENTION_ACTOR_ID),
+        receiver_ids=[str(MENTION_TARGET_1_ID), str(MENTION_TARGET_2_ID)],
+        amount=-1,
+        source=FameSource.DEFAME_MENTION_COMMAND,
+        source_id=str(MENTION_MSG_ID),
+    )
+    mock_defame_card.assert_not_awaited()
+    mock_defame_avatars.assert_awaited_once_with(members=(bob, carol))
+    defame_view = ctx.reply.await_args.kwargs["view"]
+    assert defame_view.action_button is None
+    assert defame_view.prompt_display is None
+    assert defame_view.media_gallery is not None
+
+    # 50 targets end-to-end
+    base_id = 700000000000000000
+    raid_50 = [_make_mention_member(base_id + idx, display_name=f"Raider{idx}") for idx in range(50)]
+    cog_50, ctx_50 = _make_mention_context(actor=actor, message_mentions=raid_50)
+    raid_mentions = " ".join(f"<@{m.id}>" for m in raid_50)
+    raid_avatar_file = discord.File(io.BytesIO(b"png50"), filename="fame_avatars.png")
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch(
+            "cogs.fame.modify_users_fame",
+            new=AsyncMock(return_value=FameResult(success=True, new_totals={}, message="ok")),
+        ) as mock_modify_50,
+        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=fake_card)) as mock_card_50,
+        patch("cogs.fame.build_group_avatar_file", new=AsyncMock(return_value=raid_avatar_file)),
+    ):
+        await cog_50.fame_group.callback(cog_50, ctx_50, args=f"{raid_mentions} full alliance!")
+
+    assert len(mock_modify_50.await_args.kwargs["receiver_ids"]) == 50
+    assert len(mock_card_50.await_args.kwargs["target_ids"]) == 50
+
+
+async def test_fame_mention_party_self_inclusion_duo_and_trio_end_to_end():
+    alice = _make_mention_member(MENTION_ACTOR_ID, display_name="Alice")
+    bob = _make_mention_member(MENTION_TARGET_1_ID, display_name="Bob")
+    carol = _make_mention_member(MENTION_TARGET_2_ID, display_name="Carol")
+    cog, ctx = _make_mention_context(actor=alice, message_mentions=[alice, bob, carol])
+    config = ServerConfig(server_id="111")
+
+    # 2-person duo: @Alice runs `@bot fame @Alice @Bob`
+    duo_card = _make_fame_card(
+        server_id="111",
+        actor_id=str(MENTION_ACTOR_ID),
+        target_ids=[str(MENTION_ACTOR_ID), str(MENTION_TARGET_1_ID)],
+    )
+    duo_avatar_file = discord.File(io.BytesIO(b"duo"), filename="fame_avatars.png")
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch(
+            "cogs.fame.modify_users_fame",
+            new=AsyncMock(
+                return_value=FameResult(success=True, new_totals={str(MENTION_TARGET_1_ID): 2}, message="ok")
+            ),
+        ) as mock_modify,
+        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=duo_card)) as mock_create_card,
+        patch("cogs.fame.build_group_avatar_file", new=AsyncMock(return_value=duo_avatar_file)) as mock_build_avatars,
+    ):
+        await cog.fame_group.callback(cog, ctx, args=f"<@{MENTION_ACTOR_ID}> <@{MENTION_TARGET_1_ID}> duo clear")
+
+    mock_modify.assert_awaited_once_with(
+        db=cog.bot.db,
+        server_id="111",
+        giver_id=str(MENTION_ACTOR_ID),
+        receiver_ids=[str(MENTION_TARGET_1_ID)],
+        amount=1,
+        source=FameSource.FAME_MENTION_COMMAND,
+        source_id=str(MENTION_MSG_ID),
+    )
+    mock_create_card.assert_awaited_once_with(
+        db=cog.bot.db,
+        server_id="111",
+        actor_id=str(MENTION_ACTOR_ID),
+        target_ids=[str(MENTION_ACTOR_ID), str(MENTION_TARGET_1_ID)],
+        action="raise",
+    )
+    mock_build_avatars.assert_awaited_once_with(members=(alice, bob))
+
+    duo_view = ctx.reply.await_args.kwargs["view"]
+    assert duo_view.include_actor is True
+    assert duo_view.header_section is None
+    assert duo_view.thumbnail is None
+    assert duo_view.media_gallery is not None
+    assert (
+        duo_view.text_display.content == f"<@{MENTION_ACTOR_ID}> has raised <@{MENTION_TARGET_1_ID}>'s level of fame!"
+    )
+    assert duo_view.prompt_display is not None
+    assert duo_view.prompt_display.content == f"-# Join in (includes <@{MENTION_ACTOR_ID}>):"
+
+    # Bob clicks Give fame on the duo card -> skips Bob, fames Alice!
+    now = datetime.now(UTC)
+    btn_interaction = MagicMock(spec=discord.Interaction)
+    btn_interaction.guild = ctx.guild
+    btn_interaction.user = bob
+    btn_interaction.message = MagicMock(id=discord.utils.time_snowflake(now), created_at=now)
+    btn_interaction.response = MagicMock()
+    btn_interaction.response.defer = AsyncMock()
+    btn_interaction.response.send_message = AsyncMock()
+    btn_interaction.followup = MagicMock()
+    btn_interaction.followup.send = AsyncMock()
+
+    with (
+        patch("views.fame.get_fame_card", new=AsyncMock(return_value=duo_card)),
+        patch(
+            "views.fame.modify_users_fame",
+            new=AsyncMock(
+                return_value=FameResult(success=True, new_totals={str(MENTION_ACTOR_ID): 3}, message="ok-alice")
+            ),
+        ) as mock_btn_modify,
+    ):
+        await duo_view.action_button.callback(btn_interaction)
+
+    mock_btn_modify.assert_awaited_once_with(
+        db=cog.bot.db,
+        server_id="111",
+        giver_id=str(MENTION_TARGET_1_ID),
+        receiver_ids=[str(MENTION_ACTOR_ID)],
+        amount=1,
+        source=FameSource.GIVE_FAME_BUTTON,
+        source_id=str(btn_interaction.message.id),
+    )
+    btn_interaction.followup.send.assert_awaited_once_with("ok-alice", ephemeral=True)
+
+    # Alice (original actor) clicks Give fame -> rejected cleanly
+    btn_interaction.user = alice
+    with (
+        patch("views.fame.get_fame_card", new=AsyncMock(return_value=duo_card)),
+        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_actor_modify,
+    ):
+        await duo_view.action_button.callback(btn_interaction)
+    mock_actor_modify.assert_not_awaited()
+    btn_interaction.response.send_message.assert_awaited_once_with(
+        "You already gave fame when running this command!",
+        ephemeral=True,
+    )
+
+    # 3-person party: @Alice runs `@bot fame @Bob @Alice @Carol`
+    ctx.reply.reset_mock()
+    trio_card = _make_fame_card(
+        server_id="111",
+        actor_id=str(MENTION_ACTOR_ID),
+        target_ids=[str(MENTION_TARGET_1_ID), str(MENTION_ACTOR_ID), str(MENTION_TARGET_2_ID)],
+    )
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch(
+            "cogs.fame.modify_users_fame",
+            new=AsyncMock(return_value=FameResult(success=True, new_totals={}, message="ok")),
+        ) as mock_trio_modify,
+        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=trio_card)) as mock_trio_card,
+        patch("cogs.fame.build_group_avatar_file", new=AsyncMock(return_value=duo_avatar_file)) as mock_trio_avatars,
+    ):
+        await cog.fame_group.callback(
+            cog,
+            ctx,
+            args=f"<@{MENTION_TARGET_1_ID}> <@{MENTION_ACTOR_ID}> <@{MENTION_TARGET_2_ID}> trio!",
+        )
+
+    mock_trio_modify.assert_awaited_once_with(
+        db=cog.bot.db,
+        server_id="111",
+        giver_id=str(MENTION_ACTOR_ID),
+        receiver_ids=[str(MENTION_TARGET_1_ID), str(MENTION_TARGET_2_ID)],
+        amount=1,
+        source=FameSource.FAME_MENTION_COMMAND,
+        source_id=str(MENTION_MSG_ID),
+    )
+    mock_trio_card.assert_awaited_once_with(
+        db=cog.bot.db,
+        server_id="111",
+        actor_id=str(MENTION_ACTOR_ID),
+        target_ids=[str(MENTION_TARGET_1_ID), str(MENTION_ACTOR_ID), str(MENTION_TARGET_2_ID)],
+        action="raise",
+    )
+    mock_trio_avatars.assert_awaited_once_with(members=(bob, alice, carol))
+
+
+@pytest.mark.parametrize(
+    "avatar_patch",
+    [
+        AsyncMock(return_value=None),
+        AsyncMock(side_effect=RuntimeError("CDN failure")),
+    ],
+)
+async def test_fame_mention_graceful_fallback_on_avatar_and_card_failures(avatar_patch: AsyncMock):
+    actor = _make_mention_member(MENTION_ACTOR_ID, display_name="Alice")
+    bob = _make_mention_member(MENTION_TARGET_1_ID, display_name="Bob")
+    carol = _make_mention_member(MENTION_TARGET_2_ID, display_name="Carol")
+    cog, ctx = _make_mention_context(actor=actor, message_mentions=[bob, carol])
+
+    with (
+        patch("cogs.fame.get_server_config", new=AsyncMock(side_effect=RuntimeError("config down"))),
+        patch(
+            "cogs.fame.modify_users_fame",
+            new=AsyncMock(return_value=FameResult(success=True, new_totals={}, message="ok")),
+        ),
+        patch("cogs.fame.create_fame_card", new=AsyncMock(side_effect=RuntimeError("card insert failed"))),
+        patch("cogs.fame.build_group_avatar_file", new=avatar_patch),
+    ):
+        await cog.fame_group.callback(cog, ctx, args=f"<@{MENTION_TARGET_1_ID}> <@{MENTION_TARGET_2_ID}> gg")
+
+    reply_kwargs = ctx.reply.await_args.kwargs
+    assert "file" not in reply_kwargs
+    view = reply_kwargs["view"]
+    assert isinstance(view, FameActionView)
+    assert view.container.accent_colour == DEFAULT_EMBED_COLOR.hex_value
+    assert view.media_gallery is None
+    assert view.action_button is None
+    assert view.prompt_display is None
+    assert view.text_display.content == (
+        f"<@{MENTION_ACTOR_ID}> has raised <@{MENTION_TARGET_1_ID}> and <@{MENTION_TARGET_2_ID}>'s level of fame!"
+    )
+
+
+async def test_fame_mention_validation_and_non_duplicate_failure_replies():
+    actor = _make_mention_member(MENTION_ACTOR_ID, display_name="Alice")
+    bot_member = _make_mention_member(MENTION_BOT_TARGET_ID, display_name="OtherBot", bot=True)
+    cog, ctx = _make_mention_context(actor=actor, message_mentions=[bot_member])
+
+    with (
+        patch("cogs.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("cogs.fame.create_fame_card", new=AsyncMock()) as mock_card,
+        patch("cogs.fame.build_group_avatar_file", new=AsyncMock()) as mock_avatars,
+    ):
+        for command, bad_args, expected_fragment in (
+            (cog.fame_group, "Bob", "Please mention at least one user"),
+            (cog.fame_group, f"<@{MENTION_ACTOR_ID}>", "You cannot raise your own fame!"),
+            (cog.defame_group, f"<@{MENTION_ACTOR_ID}> <@{MENTION_BOT_TARGET_ID}>", "You cannot drop your own fame!"),
+            (cog.fame_group, f"<@{MENTION_BOT_TARGET_ID}>", "You cannot raise fame for a bot!"),
+            (cog.fame_group, "@everyone", "`@everyone` or `@here`"),
+        ):
+            ctx.reply.reset_mock()
+            await command.callback(cog, ctx, args=bad_args)
+            assert expected_fragment in ctx.reply.await_args.args[0]
+            assert ctx.reply.await_args.kwargs["mention_author"] is False
+            assert ctx.reply.await_args.kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
+
+    mock_modify.assert_not_awaited()
+    mock_card.assert_not_awaited()
+    mock_avatars.assert_not_awaited()
+
+    # Non-duplicate FameResult(success=False) replies cleanly without creating card
+    bob = _make_mention_member(MENTION_TARGET_1_ID, display_name="Bob")
+    cog2, ctx2 = _make_mention_context(actor=actor, message_mentions=[bob])
+    with (
+        patch(
+            "cogs.fame.modify_users_fame",
+            new=AsyncMock(return_value=FameResult(success=False, message="Action rejected")),
+        ),
+        patch("cogs.fame.create_fame_card", new=AsyncMock()) as mock_card2,
+    ):
+        await cog2.fame_group.callback(cog2, ctx2, args=f"<@{MENTION_TARGET_1_ID}>")
+    assert ctx2.reply.await_args.args[0] == "Action rejected"
+    mock_card2.assert_not_awaited()
+
+    # Unexpected non-DB runtime error replies GENERIC_ERROR cleanly
+    ctx2.reply.reset_mock()
+    with patch("cogs.fame.modify_users_fame", new=AsyncMock(side_effect=RuntimeError("unexpected"))):
+        await cog2.fame_group.callback(cog2, ctx2, args=f"<@{MENTION_TARGET_1_ID}>")
+    assert ctx2.reply.await_args.args[0] == GENERIC_ERROR
+
+
+async def test_fame_mention_grouchibot_edit_idempotency_failed_retry_timeout_and_db_error():
+    bot = GrouchiBot(connect_db=False)
+    bot.db = MagicMock()
+    bot.loop = asyncio.get_running_loop()
+    await bot.add_cog(FameCog(bot))
+
+    fake_bot_user = MagicMock(id=777777777777777777, display_name="grouchibot")
+    bot._connection.user = fake_bot_user
+
+    alice = _make_mention_member(MENTION_ACTOR_ID, display_name="Alice")
+    bob = _make_mention_member(MENTION_TARGET_1_ID, display_name="Bob")
+    guild = _make_mention_guild(members=[alice, bob])
+    config = ServerConfig(server_id="111")
+    fake_card = _make_fame_card(
+        server_id="111",
+        actor_id=str(MENTION_ACTOR_ID),
+        target_ids=[str(MENTION_TARGET_1_ID)],
+    )
+
+    def make_msg(
+        content: str, *, message_id: int = MENTION_MSG_ID, mentions: list[MagicMock] | None = None
+    ) -> MagicMock:
+        msg = MagicMock(spec=discord.Message)
+        msg.id = message_id
+        msg.content = content
+        msg.author = alice
+        msg.guild = guild
+        msg.channel = MagicMock(spec=discord.TextChannel, id=444)
+        msg.attachments = []
+        msg.mentions = mentions or []
+        msg.role_mentions = []
+        msg.channel_mentions = []
+        msg.created_at = datetime.now(UTC)
+        msg._state = bot._connection
+        return msg
+
+    # 1. Successful command followed by message edit (duplicate_source=True) ignores duplicate silently
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch(
+            "cogs.fame.modify_users_fame",
+            new=AsyncMock(
+                side_effect=[
+                    FameResult(success=True, new_totals={str(MENTION_TARGET_1_ID): 1}, message="ok"),
+                    FameResult(success=False, duplicate_source=True, message="duplicate"),
+                ]
+            ),
+        ) as mock_modify,
+        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=fake_card)) as mock_card,
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        initial_msg = make_msg(f"<@{fake_bot_user.id}> fame <@{MENTION_TARGET_1_ID}> great carry", mentions=[bob])
+        await bot.process_commands(initial_msg)
+        await asyncio.sleep(0)
+        mock_reply.assert_awaited_once()
+        mock_card.assert_awaited_once()
+
+        edited_msg = make_msg(f"<@{fake_bot_user.id}> fame <@{MENTION_TARGET_1_ID}> great carry!", mentions=[bob])
+        await bot.on_message_edit(initial_msg, edited_msg)
+        await asyncio.sleep(0)
+        assert mock_modify.await_count == 2
+        assert mock_reply.await_count == 1
+        assert mock_card.await_count == 1
+
+    # 2. Failed initial validation (no DB write) followed by valid edit succeeds on retry
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch(
+            "cogs.fame.modify_users_fame",
+            new=AsyncMock(
+                return_value=FameResult(success=True, new_totals={str(MENTION_TARGET_1_ID): 2}, message="ok")
+            ),
+        ) as mock_retry_modify,
+        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=fake_card)) as mock_retry_card,
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        bad_msg = make_msg(f"<@{fake_bot_user.id}> fame Bob", message_id=MENTION_MSG_ID + 1)
+        await bot.process_commands(bad_msg)
+        await asyncio.sleep(0)
+        mock_retry_modify.assert_not_awaited()
+        assert "Please mention at least one user" in mock_reply.await_args.args[0]
+
+        fixed_msg = make_msg(
+            f"<@{fake_bot_user.id}> fame <@{MENTION_TARGET_1_ID}>",
+            message_id=MENTION_MSG_ID + 1,
+            mentions=[bob],
+        )
+        await bot.on_message_edit(bad_msg, fixed_msg)
+        await asyncio.sleep(0)
+        mock_retry_modify.assert_awaited_once()
+        mock_retry_card.assert_awaited_once()
+        assert mock_reply.await_count == 2
+        assert isinstance(mock_reply.await_args.kwargs["view"], FameActionView)
+
+    # 3. Timed-out user is blocked by GrouchiBot global timeout check
+    expires_at = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
+    active_timeout = UserTimeout(
+        server_id="111",
+        user_id=str(MENTION_ACTOR_ID),
+        moderator_id="999",
+        expires_at=expires_at,
+    )
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)),
+        patch("cogs.fame.modify_users_fame", new=AsyncMock()) as mock_timeout_modify,
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        for content in (
+            f"<@{fake_bot_user.id}> fame",
+            f"<@{fake_bot_user.id}> fame <@{MENTION_TARGET_1_ID}>",
+            f"<@{fake_bot_user.id}> defame <@{MENTION_TARGET_1_ID}>",
+        ):
+            mock_reply.reset_mock()
+            await bot.process_commands(make_msg(content, message_id=MENTION_MSG_ID + 2, mentions=[bob]))
+            await asyncio.sleep(0)
+            assert mock_reply.await_args.args[0] == format_timeout_notice(expires_at=expires_at)
+            assert mock_reply.await_args.kwargs["delete_after"] == 10.0
+    mock_timeout_modify.assert_not_awaited()
+
+    # 4. Database error propagates to GrouchiBot.on_command_error and replies GENERIC_ERROR
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch(
+            "cogs.fame.modify_users_fame",
+            new=AsyncMock(side_effect=ServerSelectionTimeoutError("db down")),
+        ),
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        await bot.process_commands(
+            make_msg(
+                f"<@{fake_bot_user.id}> fame <@{MENTION_TARGET_1_ID}>",
+                message_id=MENTION_MSG_ID + 3,
+                mentions=[bob],
+            )
+        )
+        await asyncio.sleep(0)
+        assert mock_reply.await_args.args[0] == GENERIC_ERROR
+        assert mock_reply.await_args.kwargs["mention_author"] is False
+
+
+async def test_fame_cog_group_cog_registers_both_slash_and_mention_subcommands():
+    bot = GrouchiBot(connect_db=False)
+    bot.db = MagicMock()
+    bot.loop = asyncio.get_running_loop()
+    cog = FameCog(bot)
+    await bot.add_cog(cog)
+    bot._connection.user = MagicMock(id=777777777777777777, display_name="grouchibot")
+
+    # Existing slash command group and all 5 subcommands coexist cleanly with prefix groups
+    slash_fame = bot.tree.get_command("fame")
+    assert slash_fame is not None
+    assert {cmd.name for cmd in slash_fame.commands} == {"raise", "drop", "set", "check", "board"}
+
+    prefix_fame = bot.get_command("fame")
+    prefix_defame = bot.get_command("defame")
+    assert isinstance(prefix_fame, commands.Group)
+    assert isinstance(prefix_defame, commands.Group)
+
+    # Attaching future `fame set` and `fame check` subcommands routes cleanly without breaking `fame @user`
+    subcommand_calls: list[str] = []
+
+    @prefix_fame.command(name="set")
+    async def _future_set(context: commands.Context, *, args: str | None = None) -> None:
+        subcommand_calls.append(f"set:{args}")
+
+    @prefix_fame.command(name="check")
+    async def _future_check(context: commands.Context, *, args: str | None = None) -> None:
+        subcommand_calls.append(f"check:{args}")
+
+    alice = _make_mention_member(MENTION_ACTOR_ID, display_name="Alice")
+    bob = _make_mention_member(MENTION_TARGET_1_ID, display_name="Bob")
+    guild = _make_mention_guild(members=[alice, bob])
+
+    def make_msg(content: str) -> MagicMock:
+        msg = MagicMock(spec=discord.Message)
+        msg.id = MENTION_MSG_ID + 10
+        msg.content = content
+        msg.author = alice
+        msg.guild = guild
+        msg.channel = MagicMock(spec=discord.TextChannel, id=444)
+        msg.attachments = []
+        msg.mentions = [bob]
+        msg.role_mentions = []
+        msg.channel_mentions = []
+        msg.created_at = datetime.now(UTC)
+        msg._state = bot._connection
+        return msg
+
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=ServerConfig(server_id="111"))),
+        patch(
+            "cogs.fame.modify_users_fame",
+            new=AsyncMock(
+                return_value=FameResult(success=True, new_totals={str(MENTION_TARGET_1_ID): 1}, message="ok")
+            ),
+        ) as mock_modify,
+        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=_make_fame_card())),
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        await bot.process_commands(make_msg(f"<@{bot._connection.user.id}> fame set <@{MENTION_TARGET_1_ID}> 10"))
+        await bot.process_commands(make_msg(f"<@{bot._connection.user.id}> fame check <@{MENTION_TARGET_1_ID}>"))
+        await bot.process_commands(make_msg(f"<@{bot._connection.user.id}> fame <@{MENTION_TARGET_1_ID}> gg"))
+        await asyncio.sleep(0)
+
+    assert subcommand_calls == [
+        f"set:<@{MENTION_TARGET_1_ID}> 10",
+        f"check:<@{MENTION_TARGET_1_ID}>",
+    ]
+    mock_modify.assert_awaited_once()
+    assert isinstance(mock_reply.await_args.kwargs["view"], FameActionView)

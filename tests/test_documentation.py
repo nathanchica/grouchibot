@@ -3,6 +3,7 @@ from unittest.mock import MagicMock
 import discord
 import pytest
 
+from cogs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS
 from utils import (
     CommandDoc,
     build_command_usage_embed,
@@ -123,3 +124,27 @@ def test_build_command_usage_embed_formats_aliases_tree_and_children():
         ("@groucho timezone set [s] <zone>", "Set your timezone."),
         ("@groucho timezone reset [clear/r]", "Clear your saved timezone."),
     ]
+
+
+def test_fame_and_defame_command_docs_build_usage_embeds():
+    fame_embed = build_command_usage_embed(
+        doc=FAME_COMMAND_DOCS,
+        bot_label="@grouchibot",
+        command_path="fame",
+        color=0x00FFFF,
+    )
+    assert fame_embed.title == "fame"
+    assert fame_embed.fields[0].name == "@grouchibot fame"
+    assert fame_embed.fields[0].value == "```\nfame\n└─ @user... [message]\n```"
+    assert fame_embed.fields[1].name == "@grouchibot fame @user... [message]"
+
+    defame_embed = build_command_usage_embed(
+        doc=DEFAME_COMMAND_DOCS,
+        bot_label="@grouchibot",
+        command_path="defame",
+        color=0x00FFFF,
+    )
+    assert defame_embed.title == "defame"
+    assert defame_embed.fields[0].name == "@grouchibot defame"
+    assert defame_embed.fields[0].value == "```\ndefame\n└─ @user... [message]\n```"
+    assert defame_embed.fields[1].name == "@grouchibot defame @user... [message]"
