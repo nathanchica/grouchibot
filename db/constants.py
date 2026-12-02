@@ -69,3 +69,11 @@ class FameSource(StrEnum):
     GIVE_FAME_BUTTON = "give_fame_button"
     FAME_REACTION = "fame_reaction"
     DEFAME_REACTION = "defame_reaction"
+
+
+MENTION_COMMAND_FAME_SOURCES: Final[frozenset[FameSource]] = frozenset(
+    {
+        FameSource.FAME_MENTION_COMMAND,
+        FameSource.DEFAME_MENTION_COMMAND,
+    }
+)

@@ -63,7 +63,7 @@ Any text after the leading `@user` mentions is treated as an optional quote mess
 ### Message Edits
 
 - **Failed command edited to valid syntax:** Editing within **15 minutes** re-runs the command, updates fame, and posts the card.
-- **Already-succeeded command edited:** Editing within **15 minutes** (for example, fixing a typo in your quote) is safely ignored so targets are never famed or defamed twice from the same message.
+- **Already-succeeded command edited:** Editing within **15 minutes** (for example, fixing a typo in your quote, changing targets, or switching between `fame` and `defame`) is safely ignored so targets are never famed or defamed twice from the same message.
 
 ---
 

@@ -90,14 +90,19 @@ def test_fame_transactions_schema_validator():
     assert props["source"]["bsonType"] == "string"
     assert set(props["source"]["enum"]) == {source.value for source in FameSource}
     assert props["source_id"]["bsonType"] == ["string", "null"]
+    assert props["idempotency_key"]["bsonType"] == ["string", "null"]
 
 
 def test_fame_transactions_indexes():
     unique_source_idx = next(
-        (idx for idx in FAME_TRANSACTIONS_INDEXES if idx.document.get("unique") is True),
+        (
+            idx
+            for idx in FAME_TRANSACTIONS_INDEXES
+            if idx.document.get("name") == "uniq_server_source_source_id_giver_receiver"
+        ),
         None,
     )
-    assert unique_source_idx is not None, "Missing unique index on fame_transactions"
+    assert unique_source_idx is not None, "Missing unique source index on fame_transactions"
 
     doc = unique_source_idx.document
     expected_keys = [
@@ -108,8 +113,27 @@ def test_fame_transactions_indexes():
         ("receiver_id", pymongo.ASCENDING),
     ]
     assert list(doc["key"].items()) == expected_keys
+    assert doc.get("unique") is True
     assert doc.get("partialFilterExpression") == {"source_id": {"$type": "string"}}
-    assert doc["name"] == "uniq_server_source_source_id_giver_receiver"
+
+    idempotency_idx = next(
+        (
+            idx
+            for idx in FAME_TRANSACTIONS_INDEXES
+            if idx.document.get("name") == "uniq_server_idempotency_key_giver_receiver"
+        ),
+        None,
+    )
+    assert idempotency_idx is not None, "Missing unique idempotency_key index on fame_transactions"
+    idempotency_doc = idempotency_idx.document
+    assert idempotency_doc.get("unique") is True
+    assert list(idempotency_doc["key"].items()) == [
+        ("server_id", pymongo.ASCENDING),
+        ("idempotency_key", pymongo.ASCENDING),
+        ("giver_id", pymongo.ASCENDING),
+        ("receiver_id", pymongo.ASCENDING),
+    ]
+    assert idempotency_doc.get("partialFilterExpression") == {"idempotency_key": {"$type": "string"}}
 
     type_ts_idx = next(
         (idx for idx in FAME_TRANSACTIONS_INDEXES if idx.document.get("name") == "idx_server_type_timestamp"),
@@ -602,6 +626,18 @@ def test_fame_transaction_and_total_validation_and_frozen():
                 amount=1,
                 source=FameSource.FAME_RAISE_COMMAND,
                 source_id=bad_source_id,  # type: ignore[arg-type]
+            )
+
+    for bad_idempotency_key in ("", "   ", True):
+        with pytest.raises(ValidationError, match="idempotency_key"):
+            FameTransaction(
+                server_id="111",
+                giver_id="222",
+                receiver_id="333",
+                amount=1,
+                source=FameSource.FAME_MENTION_COMMAND,
+                source_id="999",
+                idempotency_key=bad_idempotency_key,  # type: ignore[arg-type]
             )
 
     with pytest.raises(ValidationError, match="frozen"):

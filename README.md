@@ -29,7 +29,7 @@ A simple Python Discord bot with various features
 ### Technical Features
 
 - **Modular Cog & View Architecture**: Slash and mention commands are organized in `cogs/`, persistent Discord Components V2 (`LayoutView` + `DynamicItem`) cards in `views/`, and database persistence in `db/`.
-- **Atomic MongoDB Persistence & Pydantic Models**: Uses Motor async multi-document transactions, frozen Pydantic v2 models (`db/models.py`), JSON Schema validation, TTL-indexed `fame_cards` and `user_timeouts` collections, and partial unique indexing on `(server_id, source, source_id, giver_id, receiver_id)` in `db/` to prevent duplicate button/reaction/mention actions per target while keeping full transaction history.
+- **Atomic MongoDB Persistence & Pydantic Models**: Uses Motor async multi-document transactions, frozen Pydantic v2 models (`db/models.py`), JSON Schema validation, TTL-indexed `fame_cards` and `user_timeouts` collections, and partial unique indexing in `db/` (on `(server_id, source, source_id, giver_id, receiver_id)` and action-independent `idempotency_key`) to prevent duplicate button/reaction/mention actions per target while keeping full transaction history.
 - **Pillow Group Avatar Compositing**: Concurrently downloads, caches, and composites circular RGBA avatar grids in worker threads (`utils/avatars.py`) for multi-user fame cards.
 - **In-Memory Caching**: Uses `async-lru` TTL caching in `db/` for server configurations (minimizing MongoDB reads) and in `utils/` for Discord user/webhook bot checks (alongside `bot.cached_messages` lookups to minimize REST calls).
 - **On-Demand Slash Command Sync**: Fast bot startup with rate-limit protection using `sync.py`.

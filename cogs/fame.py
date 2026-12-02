@@ -19,6 +19,7 @@ from db import (
     fetch_active_timeout,
     get_server_config,
     get_user_fame_profile,
+    has_mention_command_executed,
     is_database_error,
     modify_user_fame,
     modify_users_fame,
@@ -30,6 +31,7 @@ from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_m
 from utils.emoji import emoji_comparison_key, extract_reaction_emoji
 from utils.fame_parser import MAX_FAME_TARGETS, FameAction, parse_fame_mention_args
 from utils.interactions import send_non_pinging_reply
+from utils.lock import KeyedAsyncLock
 from utils.perms import is_server_admin
 from utils.text import sanitize_user_message
 from utils.user import is_bot_or_system_user, is_bot_or_unresolvable, resolve_reaction_author_id
@@ -79,6 +81,7 @@ DEFAME_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
 class FameCog(commands.GroupCog, group_name="fame", group_description="Fame related commands"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        self._mention_locks: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
 
     async def cog_load(self) -> None:
         """Registers persistent fame UI components when the cog loads."""
@@ -554,68 +557,78 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             await send_non_pinging_reply(context=context, message=GUILD_ONLY_ERROR)
             return
 
-        if args is None or not args.strip():
-            await self._reply_mention_usage(context=context, doc=doc, command_path=command_path)
-            return
-
-        parsed = await parse_fame_mention_args(context=context, args=args, action=action)
-        if not parsed.success:
-            await send_non_pinging_reply(context=context, message=parsed.error)
-            return
-
         server_id = str(context.guild.id)
-        actor_id = str(context.author.id)
-        receiver_ids = [str(member.id) for member in parsed.targets]
+        source_message_id = str(context.message.id)
 
-        try:
-            await modify_users_fame(
+        async with self._mention_locks.acquire((server_id, source_message_id)):
+            if await has_mention_command_executed(
                 db=self.bot.db,
                 server_id=server_id,
-                giver_id=actor_id,
-                receiver_ids=receiver_ids,
-                amount=delta,
-                source=source,
-                source_id=str(context.message.id),
-            )
-        except DuplicateFameActionError:
-            return
-        except FameError as err:
-            await send_non_pinging_reply(
-                context=context,
-                message=format_fame_error_message(error=err),
-            )
-            return
-        except Exception as err:
-            if is_database_error(exc=err):
-                raise
-            logger.exception("Failed to %s fame for targets %s via mention command", action, receiver_ids)
-            await send_non_pinging_reply(context=context, message=GENERIC_ERROR)
-            return
+                message_id=source_message_id,
+            ):
+                return
 
-        embed_color, card_id, avatar_file = await self._prepare_mention_reply_assets(
-            guild=context.guild,
-            action=action,
-            actor_id=actor_id,
-            all_targets=parsed.all_targets,
-        )
-        view = FameActionView(
-            db=self.bot.db,
-            actor=context.author,
-            targets=parsed.targets,
-            action=action,
-            action_past=action_past,
-            delta=delta,
-            include_actor=parsed.include_actor,
-            card_id=card_id,
-            avatar_filename=avatar_file.filename if avatar_file is not None else None,
-            message=parsed.message,
-            embed_color=embed_color,
-        )
-        view.message = await send_non_pinging_reply(
-            context=context,
-            view=view,
-            file=avatar_file,
-        )
+            if args is None or not args.strip():
+                await self._reply_mention_usage(context=context, doc=doc, command_path=command_path)
+                return
+
+            parsed = await parse_fame_mention_args(context=context, args=args, action=action)
+            if not parsed.success:
+                await send_non_pinging_reply(context=context, message=parsed.error)
+                return
+
+            actor_id = str(context.author.id)
+            receiver_ids = [str(member.id) for member in parsed.targets]
+
+            try:
+                await modify_users_fame(
+                    db=self.bot.db,
+                    server_id=server_id,
+                    giver_id=actor_id,
+                    receiver_ids=receiver_ids,
+                    amount=delta,
+                    source=source,
+                    source_id=source_message_id,
+                )
+            except DuplicateFameActionError:
+                return
+            except FameError as err:
+                await send_non_pinging_reply(
+                    context=context,
+                    message=format_fame_error_message(error=err),
+                )
+                return
+            except Exception as err:
+                if is_database_error(exc=err):
+                    raise
+                logger.exception("Failed to %s fame for targets %s via mention command", action, receiver_ids)
+                await send_non_pinging_reply(context=context, message=GENERIC_ERROR)
+                return
+
+            embed_color, card_id, avatar_file = await self._prepare_mention_reply_assets(
+                guild=context.guild,
+                action=action,
+                actor_id=actor_id,
+                all_targets=parsed.all_targets,
+            )
+            view = FameActionView(
+                db=self.bot.db,
+                actor=context.author,
+                targets=parsed.targets,
+                action=action,
+                action_past=action_past,
+                delta=delta,
+                include_actor=parsed.include_actor,
+                card_id=card_id,
+                avatar_filename=avatar_file.filename if avatar_file is not None else None,
+                message=parsed.message,
+                embed_color=embed_color,
+            )
+            view.message = await send_non_pinging_reply(
+                context=context,
+                view=view,
+                file=avatar_file,
+            )
 
     @commands.group(name="fame", invoke_without_command=True, case_insensitive=True)
     async def fame_group(self, context: commands.Context, *, args: str | None = None) -> None:

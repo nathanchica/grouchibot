@@ -42,6 +42,7 @@ from utils.fame_parser import (
     resolve_message_mentions,
 )
 from utils.interactions import send_ephemeral_notice, send_non_pinging_reply
+from utils.lock import KeyedAsyncLock
 from utils.perms import has_any_role, has_moderate_members_permission, is_server_admin
 from utils.text import (
     contains_url_or_invite,
@@ -90,6 +91,7 @@ __all__ = [
     "FameAction",
     "FameMentionParseResult",
     "FameParseError",
+    "KeyedAsyncLock",
     "build_command_usage_embed",
     "build_group_avatar_file",
     "clear_avatar_cache",

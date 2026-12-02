@@ -14,7 +14,13 @@ from pydantic import (
     model_validator,
 )
 
-from db.constants import DEFAULT_EMBED_COLOR, EmbedColor, FameCardAction, FameSource, TransactionType
+from db.constants import (
+    DEFAULT_EMBED_COLOR,
+    EmbedColor,
+    FameCardAction,
+    FameSource,
+    TransactionType,
+)
 from utils.emoji import emoji_comparison_key, normalize_optional_emoji
 
 
@@ -33,14 +39,14 @@ def _coerce_id_str(value: object) -> str:
     return str(value)
 
 
-def _coerce_optional_id_str(value: object) -> str | None:
+def _coerce_optional_id_str(value: object, *, field_name: str = "source_id") -> str | None:
     if value is None:
         return None
     if isinstance(value, bool):
-        raise ValueError("source_id must be a non-empty string")
+        raise ValueError(f"{field_name} must be a non-empty string")
     normalized = str(value).strip()
     if not normalized:
-        raise ValueError("source_id must be a non-empty string")
+        raise ValueError(f"{field_name} must be a non-empty string")
     return normalized
 
 
@@ -195,6 +201,10 @@ class FameTransaction(_MongoModel):
     transaction_type: TransactionType = "standard"
     source: Annotated[FameSource, BeforeValidator(validate_fame_source)]
     source_id: Annotated[str | None, BeforeValidator(_coerce_optional_id_str)] = None
+    idempotency_key: Annotated[
+        str | None,
+        BeforeValidator(lambda v: _coerce_optional_id_str(v, field_name="idempotency_key")),
+    ] = None
     timestamp: datetime = Field(default_factory=_utc_now)
 
     @field_validator("transaction_type", mode="before")

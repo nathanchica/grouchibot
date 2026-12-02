@@ -12,6 +12,7 @@ from db.constants import (
     COLLECTION_FAME_TRANSACTIONS,
     COLLECTION_USER_FAME_TOTALS,
     DEFAULT_FAME_CARD_TTL,
+    MENTION_COMMAND_FAME_SOURCES,
     FameCardAction,
     FameSource,
 )
@@ -62,6 +63,31 @@ async def get_user_fame_profile(
     )
 
 
+def build_mention_idempotency_key(*, message_id: str) -> str:
+    """Returns the action-independent idempotency key shared by mention commands for a message."""
+    normalized_message_id = normalize_discord_id(message_id, field_name="message_id")
+    return f"mention_command:{normalized_message_id}"
+
+
+async def has_mention_command_executed(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+    message_id: str,
+) -> bool:
+    """Returns True when any mention fame/defame transaction already succeeded for `(server_id, message_id)`."""
+    server_id_str = normalize_discord_id(server_id, field_name="server_id")
+    idempotency_key = build_mention_idempotency_key(message_id=message_id)
+    doc = await db[COLLECTION_FAME_TRANSACTIONS].find_one(
+        {
+            "server_id": server_id_str,
+            "idempotency_key": idempotency_key,
+        },
+        projection={"_id": 1},
+    )
+    return doc is not None
+
+
 async def modify_users_fame(
     *,
     db: AsyncIOMotorDatabase,
@@ -71,6 +97,7 @@ async def modify_users_fame(
     amount: int = 1,
     source: FameSource | str | None = None,
     source_id: str | None = None,
+    idempotency_key: str | None = None,
 ) -> dict[str, int]:
     """Atomically adjusts fame by `amount` (+1 or -1) for one or more unique target users.
 
@@ -80,7 +107,10 @@ async def modify_users_fame(
     2. Raises `SelfFameError` when `giver_id` is included in `receiver_ids`.
     3. When `source_id` is provided, the unique partial index on
        `(server_id, source, source_id, giver_id, receiver_id)` prevents duplicate actions
-       for that source instance and raises `DuplicateFameActionError` on collision.
+       for that source instance, and mention commands also share an action-independent
+       `idempotency_key` (`mention_command:<source_id>`) indexed on
+       `(server_id, idempotency_key, giver_id, receiver_id)` so raise/defame edits collide
+       and raise `DuplicateFameActionError`.
     4. Targets without prior fame records are initialized from 0 and adjusted by `amount`.
     """
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
@@ -97,6 +127,13 @@ async def modify_users_fame(
         else (FameSource.FAME_RAISE_COMMAND if amount >= 0 else FameSource.FAME_DROP_COMMAND)
     )
     source_id_str = _coerce_optional_id_str(source_id)
+    resolved_idempotency_key = _coerce_optional_id_str(idempotency_key, field_name="idempotency_key")
+    if (
+        resolved_idempotency_key is None
+        and source_id_str is not None
+        and resolved_source in MENTION_COMMAND_FAME_SOURCES
+    ):
+        resolved_idempotency_key = build_mention_idempotency_key(message_id=source_id_str)
 
     action_word = "raise" if amount >= 0 else "drop"
     if giver_id_str in deduped_receivers:
@@ -112,6 +149,7 @@ async def modify_users_fame(
             transaction_type="standard",
             source=resolved_source,
             source_id=source_id_str,
+            idempotency_key=resolved_idempotency_key,
             timestamp=now,
         ).to_dict(include_id=False)
         for receiver_id_str in deduped_receivers
