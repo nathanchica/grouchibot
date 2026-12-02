@@ -10,7 +10,8 @@ from discord.ext import commands
 
 from db import (
     DEFAULT_EMBED_COLOR,
-    FameResult,
+    DuplicateFameActionError,
+    FameError,
     FameSource,
     ServerConfig,
     TimeoutLookupError,
@@ -37,6 +38,7 @@ from views.fame import (
     FameActionView,
     GiveFameButton,
     format_action_headline,
+    format_fame_error_message,
 )
 
 logger = logging.getLogger(__name__)
@@ -207,18 +209,14 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         *,
         interaction: discord.Interaction,
         target: discord.Member,
-        result: FameResult,
+        new_totals: dict[str, int],
         action_past: str,
         action: str | None = None,
         delta: int | None = None,
         message: str | None = None,
         embed_color: int | None = None,
     ):
-        """Sends a public followup on success, or deletes the thinking state and sends an ephemeral failure."""
-        if not result.success:
-            await self._send_ephemeral_followup_error(interaction, result.message)
-            return
-
+        """Sends a public followup on success."""
         resolved_color = (
             embed_color if embed_color is not None else await self._get_embed_color(guild=interaction.guild)
         )
@@ -228,7 +226,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
                 actor=interaction.user,
                 target=target,
                 action_past=action_past,
-                new_total=result.new_totals[str(target.id)],
+                new_total=new_totals[str(target.id)],
                 embed_color=resolved_color,
             )
             await interaction.followup.send(embed=embed)
@@ -268,13 +266,13 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         interaction: discord.Interaction,
         target: discord.Member,
         action_past: str,
-        operation: Callable[[], Awaitable[FameResult]],
+        operation: Callable[[], Awaitable[dict[str, int]]],
         action: str | None = None,
         delta: int | None = None,
         message: str | None = None,
         require_admin: bool = False,
     ):
-        """Defers publicly, runs a fame DB operation, and handles unexpected errors cleanly."""
+        """Defers publicly, runs a fame DB operation, and handles errors cleanly."""
         await interaction.response.defer()
 
         embed_color: int | None = None
@@ -282,11 +280,12 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             if require_admin:
                 auth_error, embed_color = await self._authorize_admin(interaction=interaction)
                 if auth_error is not None:
-                    result = FameResult(success=False, message=auth_error)
-                else:
-                    result = await operation()
-            else:
-                result = await operation()
+                    await self._send_ephemeral_followup_error(interaction, auth_error)
+                    return
+            new_totals = await operation()
+        except FameError as err:
+            await self._send_ephemeral_followup_error(interaction, format_fame_error_message(error=err))
+            return
         except Exception:
             logger.exception("Failed to %s fame for user %s", action_past, target.id)
             await self._send_ephemeral_followup_error(
@@ -298,7 +297,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         await self._send_action_result(
             interaction=interaction,
             target=target,
-            result=result,
+            new_totals=new_totals,
             action_past=action_past,
             action=action,
             delta=delta,
@@ -569,7 +568,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         receiver_ids = [str(member.id) for member in parsed.targets]
 
         try:
-            result = await modify_users_fame(
+            await modify_users_fame(
                 db=self.bot.db,
                 server_id=server_id,
                 giver_id=actor_id,
@@ -578,17 +577,19 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
                 source=source,
                 source_id=str(context.message.id),
             )
+        except DuplicateFameActionError:
+            return
+        except FameError as err:
+            await send_non_pinging_reply(
+                context=context,
+                message=format_fame_error_message(error=err),
+            )
+            return
         except Exception as err:
             if is_database_error(exc=err):
                 raise
             logger.exception("Failed to %s fame for targets %s via mention command", action, receiver_ids)
             await send_non_pinging_reply(context=context, message=GENERIC_ERROR)
-            return
-
-        if result.duplicate_source:
-            return
-        if not result.success:
-            await send_non_pinging_reply(context=context, message=result.message)
             return
 
         embed_color, card_id, avatar_file = await self._prepare_mention_reply_assets(
@@ -735,6 +736,8 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
                 source=source,
                 source_id=str(payload.message_id),
             )
+        except FameError:
+            return
         except Exception:
             logger.exception(
                 "Failed to apply reaction fame (delta=%s) from user %s to %s in server %s",

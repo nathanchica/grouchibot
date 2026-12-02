@@ -9,7 +9,10 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db import (
     DEFAULT_EMBED_COLOR,
+    DuplicateFameActionError,
+    FameError,
     FameSource,
+    SelfFameError,
     TimeoutLookupError,
     fetch_active_timeout,
     get_fame_card,
@@ -18,7 +21,7 @@ from db import (
 from db.models import validate_fame_card_id
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
-from utils.text import escape_discord_text, normalize_single_line
+from utils.text import escape_discord_text, format_english_list, normalize_single_line
 from utils.timeouts import format_timeout_notice
 
 logger = logging.getLogger(__name__)
@@ -46,14 +49,9 @@ def _get_message_created_at(message: object) -> datetime | None:
 
 def format_target_mentions(*, targets: Sequence[discord.Member | discord.User]) -> str:
     """Formats one or more target user mentions as a natural English list."""
-    mentions = [target.mention for target in targets]
-    if not mentions:
+    if not targets:
         raise ValueError("targets must contain at least one target")
-    if len(mentions) == 1:
-        return mentions[0]
-    if len(mentions) == 2:
-        return f"{mentions[0]} and {mentions[1]}"
-    return f"{', '.join(mentions[:-1])}, and {mentions[-1]}"
+    return format_english_list(items=[target.mention for target in targets])
 
 
 def format_action_headline(
@@ -85,6 +83,34 @@ def format_action_message(message: str) -> str:
         return ""
     escaped = escape_discord_text(text=normalized)
     return f'### "{escaped}"'
+
+
+def format_give_fame_success_message(
+    *,
+    target_ids: Sequence[str | int],
+    action_past: str = "raised",
+) -> str:
+    """Formats the confirmation message shown after giving fame via a fame card button."""
+    unique_target_ids = list(dict.fromkeys(str(target_id) for target_id in target_ids))
+    if not unique_target_ids:
+        raise ValueError("target_ids must contain at least one target user ID")
+    targets_text = format_english_list(items=[f"<@{target_id}>" for target_id in unique_target_ids])
+    return f"You have {action_past} {targets_text}'s level of fame."
+
+
+def format_fame_error_message(*, error: FameError) -> str:
+    """Formats a user-facing error message for expected fame domain rule rejections."""
+    if isinstance(error, SelfFameError):
+        return f"You cannot {error.action} your own fame!"
+    if isinstance(error, DuplicateFameActionError):
+        if error.source == FameSource.GIVE_FAME_BUTTON:
+            if len(error.target_ids) == 1:
+                return f"You have already used this button to give fame to <@{error.target_ids[0]}>!"
+            return "You have already used this button to give fame!"
+        if len(error.target_ids) == 1:
+            return f"You have already performed this fame action for <@{error.target_ids[0]}>!"
+        return "You have already performed this fame action!"
+    raise TypeError(f"Unsupported fame error type: {type(error).__name__}")
 
 
 class GiveFameButton(
@@ -286,7 +312,7 @@ class GiveFameButton(
         await interaction.response.defer(ephemeral=True, thinking=True)
 
         try:
-            result = await modify_users_fame(
+            await modify_users_fame(
                 db=self.db,
                 server_id=str(interaction.guild.id),
                 giver_id=str(interaction.user.id),
@@ -295,12 +321,22 @@ class GiveFameButton(
                 source=source,
                 source_id=str(interaction.message.id),
             )
+        except FameError as err:
+            await interaction.followup.send(format_fame_error_message(error=err), ephemeral=True)
+            return
         except Exception:
             logger.exception("Failed to %s fame for targets %s via button", action, eligible_target_ids)
             await interaction.followup.send(GENERIC_ERROR, ephemeral=True)
             return
 
-        await interaction.followup.send(result.message, ephemeral=True)
+        action_past = "raised" if delta >= 0 else "dropped"
+        await interaction.followup.send(
+            format_give_fame_success_message(
+                target_ids=eligible_target_ids,
+                action_past=action_past,
+            ),
+            ephemeral=True,
+        )
 
 
 class FameActionView(discord.ui.LayoutView):

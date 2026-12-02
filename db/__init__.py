@@ -21,9 +21,15 @@ from db.constants import (
     FameSource,
     TransactionType,
 )
-from db.errors import DatabaseUnavailableError, TimeoutLookupError, is_database_error
+from db.errors import (
+    DatabaseUnavailableError,
+    DuplicateFameActionError,
+    FameError,
+    SelfFameError,
+    TimeoutLookupError,
+    is_database_error,
+)
 from db.fame import (
-    FameResult,
     UserFameProfile,
     create_fame_card,
     drop_user_fame,
@@ -101,12 +107,14 @@ __all__ = [
     "USER_TIMEOUTS_INDEXES",
     "USER_TIMEOUTS_VALIDATOR",
     "DatabaseUnavailableError",
+    "DuplicateFameActionError",
     "EmbedColor",
     "FameCard",
     "FameCardAction",
-    "FameResult",
+    "FameError",
     "FameSource",
     "FameTransaction",
+    "SelfFameError",
     "ServerConfig",
     "TimeoutLookupError",
     "TransactionType",

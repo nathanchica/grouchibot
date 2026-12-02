@@ -1,11 +1,13 @@
 import pytest
 
 from utils import format_code_preview as pkg_format_code_preview
+from utils import format_english_list as pkg_format_english_list
 from utils.text import (
     DEFAULT_CODE_PREVIEW_LENGTH,
     contains_url_or_invite,
     escape_discord_text,
     format_code_preview,
+    format_english_list,
     normalize_multiline,
     normalize_single_line,
     sanitize_user_message,
@@ -138,3 +140,13 @@ def test_format_code_preview_sanitizes_backticks_mentions_and_truncates():
 
     with pytest.raises(ValueError, match="max_length must be positive"):
         format_code_preview(text="abc", max_length=0)
+
+
+def test_format_english_list():
+    assert pkg_format_english_list is format_english_list
+    assert format_english_list(items=["Alice"]) == "Alice"
+    assert format_english_list(items=["Alice", "Bob"]) == "Alice and Bob"
+    assert format_english_list(items=["Alice", "Bob", "Carol"]) == "Alice, Bob, and Carol"
+
+    with pytest.raises(ValueError, match="at least one item"):
+        format_english_list(items=[])
