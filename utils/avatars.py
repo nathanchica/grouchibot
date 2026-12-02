@@ -18,6 +18,7 @@ AVATAR_FETCH_ASSET_SIZE: Final[int] = 128
 AVATAR_CACHE_MAXSIZE: Final[int] = 512
 AVATAR_CACHE_TTL_SECONDS: Final[int] = 3600
 AVATAR_MAX_BYTES: Final[int] = 2 * 1024 * 1024
+AVATAR_DOWNLOAD_CHUNK_SIZE: Final[int] = 64 * 1024
 AVATAR_MAX_SOURCE_DIMENSION: Final[int] = 4096
 
 GROUP_AVATAR_FILENAME: Final[str] = "fame_avatars.png"
@@ -77,9 +78,15 @@ async def _download_avatar_url(*, url: str, timeout_seconds: float) -> bytes:
             raise ValueError(f"Unexpected avatar HTTP status {response.status}")
         if response.content_length is not None and response.content_length > AVATAR_MAX_BYTES:
             raise ValueError(f"Avatar Content-Length {response.content_length} exceeds limit")
-        data = await response.content.read(AVATAR_MAX_BYTES + 1)
-        if len(data) > AVATAR_MAX_BYTES:
-            raise ValueError(f"Avatar payload exceeded {AVATAR_MAX_BYTES} bytes")
+        # aiohttp's StreamReader.read(n) returns only currently buffered bytes rather than reading until EOF.
+        chunks: list[bytes] = []
+        total_bytes = 0
+        async for chunk in response.content.iter_chunked(AVATAR_DOWNLOAD_CHUNK_SIZE):
+            total_bytes += len(chunk)
+            if total_bytes > AVATAR_MAX_BYTES:
+                raise ValueError(f"Avatar payload exceeded {AVATAR_MAX_BYTES} bytes")
+            chunks.append(chunk)
+        data = b"".join(chunks)
         if not data:
             raise ValueError("Avatar response was empty")
         return data
