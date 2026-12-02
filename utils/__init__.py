@@ -42,11 +42,13 @@ from utils.fame_parser import (
     resolve_message_mentions,
 )
 from utils.interactions import send_ephemeral_notice, send_non_pinging_reply
+from utils.lock import KeyedAsyncLock
 from utils.perms import has_any_role, has_moderate_members_permission, is_server_admin
 from utils.text import (
     contains_url_or_invite,
     escape_discord_text,
     format_code_preview,
+    format_english_list,
     normalize_multiline,
     normalize_single_line,
     sanitize_user_message,
@@ -89,6 +91,7 @@ __all__ = [
     "FameAction",
     "FameMentionParseResult",
     "FameParseError",
+    "KeyedAsyncLock",
     "build_command_usage_embed",
     "build_group_avatar_file",
     "clear_avatar_cache",
@@ -102,6 +105,7 @@ __all__ = [
     "format_code_preview",
     "format_command_tree",
     "format_discord_timestamp",
+    "format_english_list",
     "format_timeout_notice",
     "get_bot_mention_label",
     "get_expires_at",

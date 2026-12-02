@@ -76,6 +76,12 @@ FAME_TRANSACTIONS_VALIDATOR: dict[str, Any] = {
                 "bsonType": ["string", "null"],
                 "description": "Optional identifier for the source instance (e.g. Discord message ID)",
             },
+            "idempotency_key": {
+                "bsonType": ["string", "null"],
+                "description": (
+                    "Optional action-independent idempotency key (e.g. shared across fame/defame mention edits)"
+                ),
+            },
         },
     }
 }
@@ -129,7 +135,7 @@ USER_FAME_TOTALS_INDEXES: list[IndexModel] = [
 ]
 
 FAME_TRANSACTIONS_INDEXES: list[IndexModel] = [
-    # Unique compound index per source instance and receiver (e.g. 1 button click, reaction, or mention per receiver)
+    # Unique compound index per source instance and receiver (e.g. 1 button click or reaction per receiver)
     IndexModel(
         [
             ("server_id", pymongo.ASCENDING),
@@ -141,6 +147,18 @@ FAME_TRANSACTIONS_INDEXES: list[IndexModel] = [
         unique=True,
         partialFilterExpression={"source_id": {"$type": "string"}},
         name="uniq_server_source_source_id_giver_receiver",
+    ),
+    # Action-independent unique index per idempotency_key (e.g. prevents fame -> defame edit on same mention message)
+    IndexModel(
+        [
+            ("server_id", pymongo.ASCENDING),
+            ("idempotency_key", pymongo.ASCENDING),
+            ("giver_id", pymongo.ASCENDING),
+            ("receiver_id", pymongo.ASCENDING),
+        ],
+        unique=True,
+        partialFilterExpression={"idempotency_key": {"$type": "string"}},
+        name="uniq_server_idempotency_key_giver_receiver",
     ),
     # Query optimizations for time-windowed fame board stats and user activity
     IndexModel(

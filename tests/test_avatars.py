@@ -1,7 +1,10 @@
 import asyncio
 import io
+import random
+from collections.abc import Sequence
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import discord
 import pytest
 from PIL import Image
@@ -347,26 +350,60 @@ async def test_build_group_avatar_file_skips_decompression_bomb_and_renders_vali
         assert rendered.getpixel(c0)[3] == 255
 
 
-async def test_download_avatar_url_enforces_status_empty_and_size_limits():
-    def _make_session_cm(*, status: int = 200, content_length: int | None = None, body: bytes = b"ok"):
+def _make_aiohttp_session_cm(
+    *,
+    status: int = 200,
+    content_length: int | None = None,
+    chunks: Sequence[bytes] = (b"ok",),
+    chunks_by_url: dict[str, Sequence[bytes]] | None = None,
+    tasks_to_await: list[asyncio.Task[None]] | None = None,
+) -> MagicMock:
+    """Builds a mocked aiohttp.ClientSession backed by real chunked StreamReader instances."""
+    loop = asyncio.get_running_loop()
+
+    def _build_get_cm(url: str) -> MagicMock:
+        url_chunks = chunks_by_url[url] if chunks_by_url is not None else chunks
+        reader = aiohttp.StreamReader(MagicMock(), 2**16, loop=loop)
+
+        async def _feed() -> None:
+            for chunk in url_chunks:
+                if chunk:
+                    reader.feed_data(chunk)
+                    await asyncio.sleep(0)
+            reader.feed_eof()
+
+        feed_task = loop.create_task(_feed())
+        if tasks_to_await is not None:
+            tasks_to_await.append(feed_task)
+
         response = MagicMock()
         response.status = status
-        response.content_length = content_length
-        response.content = MagicMock()
-        response.content.read = AsyncMock(return_value=body)
+        response.content_length = (
+            sum(len(chunk) for chunk in url_chunks) if chunks_by_url is not None else content_length
+        )
+        response.content = reader
+
         get_cm = MagicMock()
         get_cm.__aenter__ = AsyncMock(return_value=response)
         get_cm.__aexit__ = AsyncMock(return_value=False)
+        return get_cm
 
-        session = MagicMock()
-        session.get = MagicMock(return_value=get_cm)
-        session_cm = MagicMock()
-        session_cm.__aenter__ = AsyncMock(return_value=session)
-        session_cm.__aexit__ = AsyncMock(return_value=False)
-        return session_cm
+    session = MagicMock()
+    session.get = MagicMock(side_effect=_build_get_cm)
+    session_cm = MagicMock()
+    session_cm.__aenter__ = AsyncMock(return_value=session)
+    session_cm.__aexit__ = AsyncMock(return_value=False)
+    return session_cm
+
+
+async def test_download_avatar_url_enforces_status_empty_and_size_limits():
+    feed_tasks: list[asyncio.Task[None]] = []
 
     with (
-        patch("utils.avatars.aiohttp.ClientSession", return_value=_make_session_cm(status=404)),
+        patch(
+            "utils.avatars.aiohttp.ClientSession",
+            return_value=_make_aiohttp_session_cm(status=404, chunks=(), tasks_to_await=feed_tasks),
+        ),
         pytest.raises(ValueError, match="HTTP status 404"),
     ):
         await _download_avatar_url(url="https://example.com/a.png", timeout_seconds=1.0)
@@ -374,26 +411,114 @@ async def test_download_avatar_url_enforces_status_empty_and_size_limits():
     with (
         patch(
             "utils.avatars.aiohttp.ClientSession",
-            return_value=_make_session_cm(content_length=AVATAR_MAX_BYTES + 1),
+            return_value=_make_aiohttp_session_cm(
+                content_length=AVATAR_MAX_BYTES + 1,
+                chunks=(),
+                tasks_to_await=feed_tasks,
+            ),
         ),
         pytest.raises(ValueError, match="Content-Length"),
     ):
         await _download_avatar_url(url="https://example.com/a.png", timeout_seconds=1.0)
 
+    half = AVATAR_MAX_BYTES // 2
     with (
         patch(
             "utils.avatars.aiohttp.ClientSession",
-            return_value=_make_session_cm(body=b"x" * (AVATAR_MAX_BYTES + 1)),
+            return_value=_make_aiohttp_session_cm(
+                chunks=(b"x" * half, b"x" * (AVATAR_MAX_BYTES - half + 1)),
+                tasks_to_await=feed_tasks,
+            ),
         ),
         pytest.raises(ValueError, match="exceeded"),
     ):
         await _download_avatar_url(url="https://example.com/a.png", timeout_seconds=1.0)
 
+    with patch(
+        "utils.avatars.aiohttp.ClientSession",
+        return_value=_make_aiohttp_session_cm(
+            chunks=(b"x" * half, b"x" * (AVATAR_MAX_BYTES - half)),
+            tasks_to_await=feed_tasks,
+        ),
+    ):
+        downloaded = await _download_avatar_url(url="https://example.com/a.png", timeout_seconds=1.0)
+        assert len(downloaded) == AVATAR_MAX_BYTES
+
     with (
-        patch("utils.avatars.aiohttp.ClientSession", return_value=_make_session_cm(body=b"")),
+        patch(
+            "utils.avatars.aiohttp.ClientSession",
+            return_value=_make_aiohttp_session_cm(chunks=(), tasks_to_await=feed_tasks),
+        ),
         pytest.raises(ValueError, match="empty"),
     ):
         await _download_avatar_url(url="https://example.com/a.png", timeout_seconds=1.0)
 
-    with patch("utils.avatars.aiohttp.ClientSession", return_value=_make_session_cm(body=b"pngdata")):
+    with patch(
+        "utils.avatars.aiohttp.ClientSession",
+        return_value=_make_aiohttp_session_cm(chunks=(b"png", b"data"), tasks_to_await=feed_tasks),
+    ):
         assert await _download_avatar_url(url="https://example.com/a.png", timeout_seconds=1.0) == b"pngdata"
+
+    await asyncio.gather(*feed_tasks)
+
+
+async def test_build_group_avatar_file_reads_multi_chunk_png_without_truncation_fallback():
+    # Build a multi-chunk 128x128 PNG whose center region is distinct blue/teal (not the red default avatar).
+    rng = random.Random(42)
+    img = Image.new("RGBA", (128, 128))
+    pixels = img.load()
+    assert pixels is not None
+    for y in range(128):
+        for x in range(128):
+            if 48 <= x < 80 and 48 <= y < 80:
+                pixels[x, y] = (20, 160, 230, 255)
+            else:
+                pixels[x, y] = (rng.randrange(256), rng.randrange(256), rng.randrange(256), 255)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    multi_chunk_png = buf.getvalue()
+    assert len(multi_chunk_png) > 20_000
+
+    default_png = _make_png_bytes(color=(220, 30, 30, 255))
+    partner_png = _make_png_bytes(color=(40, 200, 90, 255))
+
+    m1 = _make_member(
+        url="https://cdn.discordapp.com/avatars/1/custom.png?size=128",
+        default_url="https://cdn.discordapp.com/embed/avatars/0.png?size=128",
+    )
+    m2 = _make_member(
+        url="https://cdn.discordapp.com/avatars/2/partner.png?size=128",
+        default_url="https://cdn.discordapp.com/embed/avatars/1.png?size=128",
+    )
+
+    chunk_size = len(multi_chunk_png) // 4
+    split_chunks = [multi_chunk_png[i : i + chunk_size] for i in range(0, len(multi_chunk_png), chunk_size)]
+    assert len(split_chunks) >= 4
+
+    feed_tasks: list[asyncio.Task[None]] = []
+    payload_chunks_by_url = {
+        "https://cdn.discordapp.com/avatars/1/custom.png?size=128": split_chunks,
+        "https://cdn.discordapp.com/embed/avatars/0.png?size=128": [default_png],
+        "https://cdn.discordapp.com/avatars/2/partner.png?size=128": [partner_png],
+    }
+
+    with patch(
+        "utils.avatars.aiohttp.ClientSession",
+        side_effect=lambda *args, **kwargs: _make_aiohttp_session_cm(
+            chunks_by_url=payload_chunks_by_url,
+            tasks_to_await=feed_tasks,
+        ),
+    ):
+        avatar_file = await build_group_avatar_file(members=[m1, m2])
+
+    await asyncio.gather(*feed_tasks)
+
+    assert avatar_file is not None
+    with Image.open(avatar_file.fp) as rendered:
+        c0 = (AVATAR_CANVAS_PADDING + AVATAR_CIRCLE_SIZE // 2, AVATAR_CANVAS_PADDING + AVATAR_CIRCLE_SIZE // 2)
+        c1 = (
+            AVATAR_CANVAS_PADDING + (AVATAR_CIRCLE_SIZE + AVATAR_GRID_GAP) + AVATAR_CIRCLE_SIZE // 2,
+            AVATAR_CANVAS_PADDING + AVATAR_CIRCLE_SIZE // 2,
+        )
+        assert rendered.getpixel(c0)[:3] == (20, 160, 230)
+        assert rendered.getpixel(c1)[:3] == (40, 200, 90)

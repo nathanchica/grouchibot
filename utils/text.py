@@ -1,5 +1,6 @@
 import re
 import unicodedata
+from collections.abc import Sequence
 
 import discord
 
@@ -112,3 +113,14 @@ def format_code_preview(*, text: str, max_length: int = DEFAULT_CODE_PREVIEW_LEN
     cleaned = " ".join(strip_unsafe_chars(text=text).split()).replace("`", "'")
     truncated = f"{cleaned[:max_length]}..." if len(cleaned) > max_length else cleaned
     return discord.utils.escape_mentions(truncated)
+
+
+def format_english_list(*, items: Sequence[str]) -> str:
+    """Formats one or more items into a natural English list."""
+    if not items:
+        raise ValueError("items must contain at least one item")
+    if len(items) == 1:
+        return items[0]
+    if len(items) == 2:
+        return f"{items[0]} and {items[1]}"
+    return f"{', '.join(items[:-1])}, and {items[-1]}"

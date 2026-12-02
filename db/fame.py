@@ -1,5 +1,5 @@
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -12,9 +12,11 @@ from db.constants import (
     COLLECTION_FAME_TRANSACTIONS,
     COLLECTION_USER_FAME_TOTALS,
     DEFAULT_FAME_CARD_TTL,
+    MENTION_COMMAND_FAME_SOURCES,
     FameCardAction,
     FameSource,
 )
+from db.errors import DuplicateFameActionError, SelfFameError
 from db.models import (
     FameCard,
     FameTransaction,
@@ -24,14 +26,6 @@ from db.models import (
     validate_fame_card_id,
     validate_fame_source,
 )
-
-
-@dataclass
-class FameResult:
-    success: bool
-    message: str
-    new_totals: dict[str, int] = field(default_factory=dict)
-    duplicate_source: bool = False
 
 
 @dataclass
@@ -69,6 +63,31 @@ async def get_user_fame_profile(
     )
 
 
+def build_mention_idempotency_key(*, message_id: str) -> str:
+    """Returns the action-independent idempotency key shared by mention commands for a message."""
+    normalized_message_id = normalize_discord_id(message_id, field_name="message_id")
+    return f"mention_command:{normalized_message_id}"
+
+
+async def has_mention_command_executed(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+    message_id: str,
+) -> bool:
+    """Returns True when any mention fame/defame transaction already succeeded for `(server_id, message_id)`."""
+    server_id_str = normalize_discord_id(server_id, field_name="server_id")
+    idempotency_key = build_mention_idempotency_key(message_id=message_id)
+    doc = await db[COLLECTION_FAME_TRANSACTIONS].find_one(
+        {
+            "server_id": server_id_str,
+            "idempotency_key": idempotency_key,
+        },
+        projection={"_id": 1},
+    )
+    return doc is not None
+
+
 async def modify_users_fame(
     *,
     db: AsyncIOMotorDatabase,
@@ -78,15 +97,20 @@ async def modify_users_fame(
     amount: int = 1,
     source: FameSource | str | None = None,
     source_id: str | None = None,
-) -> FameResult:
+    idempotency_key: str | None = None,
+) -> dict[str, int]:
     """Atomically adjusts fame by `amount` (+1 or -1) for one or more unique target users.
 
+    Returns an ordered mapping of `{receiver_id: new_total_fame}`.
     Enforces the following rules:
     1. `receiver_ids` must be non-empty; duplicates are collapsed while preserving order.
-    2. Users cannot give fame to or drop fame for themselves.
+    2. Raises `SelfFameError` when `giver_id` is included in `receiver_ids`.
     3. When `source_id` is provided, the unique partial index on
        `(server_id, source, source_id, giver_id, receiver_id)` prevents duplicate actions
-       for that source instance and aborts the entire transaction on collision.
+       for that source instance, and mention commands also share an action-independent
+       `idempotency_key` (`mention_command:<source_id>`) indexed on
+       `(server_id, idempotency_key, giver_id, receiver_id)` so raise/defame edits collide
+       and raise `DuplicateFameActionError`.
     4. Targets without prior fame records are initialized from 0 and adjusted by `amount`.
     """
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
@@ -103,15 +127,17 @@ async def modify_users_fame(
         else (FameSource.FAME_RAISE_COMMAND if amount >= 0 else FameSource.FAME_DROP_COMMAND)
     )
     source_id_str = _coerce_optional_id_str(source_id)
+    resolved_idempotency_key = _coerce_optional_id_str(idempotency_key, field_name="idempotency_key")
+    if (
+        resolved_idempotency_key is None
+        and source_id_str is not None
+        and resolved_source in MENTION_COMMAND_FAME_SOURCES
+    ):
+        resolved_idempotency_key = build_mention_idempotency_key(message_id=source_id_str)
 
     action_word = "raise" if amount >= 0 else "drop"
-    action_past = "raised" if amount >= 0 else "dropped"
-
     if giver_id_str in deduped_receivers:
-        return FameResult(
-            success=False,
-            message=f"You cannot {action_word} your own fame!",
-        )
+        raise SelfFameError(action=action_word)
 
     now = datetime.now(UTC)
     tx_docs = [
@@ -123,6 +149,7 @@ async def modify_users_fame(
             transaction_type="standard",
             source=resolved_source,
             source_id=source_id_str,
+            idempotency_key=resolved_idempotency_key,
             timestamp=now,
         ).to_dict(include_id=False)
         for receiver_id_str in deduped_receivers
@@ -166,39 +193,13 @@ async def modify_users_fame(
     try:
         async with await db.client.start_session() as session:
             totals_by_user = await session.with_transaction(_execute_modification)
-    except DuplicateKeyError:
-        if len(deduped_receivers) == 1:
-            target_id = deduped_receivers[0]
-            duplicate_msg = (
-                f"You have already used this button to give fame to <@{target_id}>!"
-                if resolved_source == FameSource.GIVE_FAME_BUTTON
-                else f"You have already performed this fame action for <@{target_id}>!"
-            )
-        else:
-            duplicate_msg = (
-                "You have already used this button to give fame!"
-                if resolved_source == FameSource.GIVE_FAME_BUTTON
-                else "You have already performed this fame action!"
-            )
-        return FameResult(
-            success=False,
-            message=duplicate_msg,
-            duplicate_source=True,
-        )
+    except DuplicateKeyError as err:
+        raise DuplicateFameActionError(
+            source=resolved_source,
+            target_ids=deduped_receivers,
+        ) from err
 
-    new_totals = {uid: totals_by_user.get(uid, amount) for uid in deduped_receivers}
-    if len(deduped_receivers) == 1:
-        target_id = deduped_receivers[0]
-        message = f"Successfully {action_past} <@{target_id}>'s fame to {new_totals[target_id]}!"
-    else:
-        targets_summary = ", ".join(f"<@{uid}> ({new_totals[uid]})" for uid in deduped_receivers)
-        message = f"Successfully {action_past} fame for {targets_summary}!"
-
-    return FameResult(
-        success=True,
-        new_totals=new_totals,
-        message=message,
-    )
+    return {uid: totals_by_user.get(uid, amount) for uid in deduped_receivers}
 
 
 async def modify_user_fame(
@@ -210,7 +211,7 @@ async def modify_user_fame(
     amount: int = 1,
     source: FameSource | str | None = None,
     source_id: str | None = None,
-) -> FameResult:
+) -> dict[str, int]:
     """Adjusts a single target user's fame level by amount (+1 or -1)."""
     receiver_id_str = normalize_discord_id(receiver_id, field_name="receiver_id")
     return await modify_users_fame(
@@ -232,7 +233,7 @@ async def raise_user_fame(
     receiver_id: str,
     source: FameSource | str | None = None,
     source_id: str | None = None,
-) -> FameResult:
+) -> dict[str, int]:
     """Raises a target user's fame level by 1."""
     return await modify_user_fame(
         db=db,
@@ -253,7 +254,7 @@ async def drop_user_fame(
     receiver_id: str,
     source: FameSource | str | None = None,
     source_id: str | None = None,
-) -> FameResult:
+) -> dict[str, int]:
     """Decreases a target user's fame level by 1."""
     return await modify_user_fame(
         db=db,
@@ -273,7 +274,7 @@ async def set_user_fame_as_admin(
     setter_id: str,
     target_id: str,
     new_fame: int,
-) -> FameResult:
+) -> dict[str, int]:
     """Overwrites a target user's fame level to a specified value (admin override)."""
     server_id_str = str(server_id)
     setter_id_str = str(setter_id)
@@ -323,11 +324,7 @@ async def set_user_fame_as_admin(
     async with await db.client.start_session() as session:
         await session.with_transaction(_execute_admin_set)
 
-    return FameResult(
-        success=True,
-        new_totals={target_id_str: new_fame_val},
-        message=f"Successfully set <@{target_id_str}>'s fame to {new_fame_val}!",
-    )
+    return {target_id_str: new_fame_val}
 
 
 async def create_fame_card(
