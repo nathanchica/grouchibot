@@ -251,13 +251,13 @@ async def test_config_authorization_guards(config_cog: ConfigCog):
     _assert_safe_reply(dm_context, GUILD_ONLY_ERROR)
 
     db_err_context = _make_context()
-    with patch("cogs.config.get_server_config", new=AsyncMock(side_effect=RuntimeError("db down"))):
+    with patch("services.common.get_server_config", new=AsyncMock(side_effect=RuntimeError("db down"))):
         await config_cog.show_config.callback(config_cog, db_err_context)
     _assert_safe_reply(db_err_context, CONFIG_LOAD_ERROR)
 
     non_admin_context = _make_context(roles=[123])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
-    with patch("cogs.config.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await config_cog.show_config.callback(config_cog, non_admin_context)
     _assert_safe_reply(non_admin_context, ADMIN_PERMISSION_ERROR)
 
@@ -267,7 +267,7 @@ async def test_config_fallback_moderate_members_permission_when_admin_roles_empt
     non_mod_context = _make_context(roles=[], permissions=discord.Permissions.none())
     default_config = ServerConfig(server_id="111")
 
-    with patch("cogs.config.get_server_config", new=AsyncMock(return_value=default_config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=default_config)):
         await config_cog.show_config.callback(config_cog, mod_context)
         await config_cog.show_config.callback(config_cog, non_mod_context)
 
@@ -279,7 +279,7 @@ async def test_config_group_usage_embed_and_tree_formatting(config_cog: ConfigCo
     admin_context = _make_context(roles=[999])
     config = ServerConfig(server_id="111", embed_color=EmbedColor.BLURPLE, admin_role_ids=["999"])
 
-    with patch("cogs.config.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await config_cog.config_group.callback(config_cog, admin_context)
 
     root_embed = _assert_safe_embed_reply(
@@ -307,7 +307,7 @@ async def test_config_show_formats_fields_including_deleted_roles_and_emojis(con
         defame_emoji_id="999999",
     )
 
-    with patch("cogs.config.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await config_cog.show_config.callback(config_cog, context)
 
     embed = _assert_safe_embed_reply(
@@ -341,13 +341,13 @@ async def test_config_reset_prompts_with_confirmation_view_and_handles_buttons(c
 
     # Self-lockout prevented before prompting
     lockout_ctx = _make_context(roles=[999], permissions=discord.Permissions.none())
-    with patch("cogs.config.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await config_cog.reset_config.callback(config_cog, lockout_ctx)
     _assert_safe_reply(lockout_ctx, SELF_LOCKOUT_ERROR)
 
     # Authorized admin with Moderate Members gets confirmation view
     ctx = _make_context(roles=[999], permissions=discord.Permissions(moderate_members=True))
-    with patch("cogs.config.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await config_cog.reset_config.callback(config_cog, ctx)
 
     _assert_safe_embed_reply(
@@ -440,7 +440,7 @@ async def test_config_edit_view_interactions_clear_reset_and_done(config_cog: Co
     )
     ctx = _make_context(roles=[999], permissions=discord.Permissions(moderate_members=True))
 
-    with patch("cogs.config.get_server_config", new=AsyncMock(return_value=initial)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=initial)):
         await config_cog.edit_config.callback(config_cog, ctx)
 
     edit_view = _assert_safe_layout_reply(ctx, expected_color=EmbedColor.TEAL.hex_value)
@@ -808,7 +808,7 @@ async def test_grouchibot_mention_dispatch_and_message_edit_for_config_commands(
     initial = ServerConfig(server_id="111", embed_color=EmbedColor.AQUA, admin_role_ids=["999"])
 
     with (
-        patch("cogs.config.get_server_config", new=AsyncMock(return_value=initial)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=initial)),
         patch.object(
             commands.Context, "reply", new=AsyncMock(return_value=MagicMock(spec=discord.Message))
         ) as mock_reply,

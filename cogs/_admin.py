@@ -2,11 +2,12 @@ import logging
 
 from discord.ext import commands
 
-from db import DEFAULT_EMBED_COLOR, ServerConfig, get_server_config, is_database_error
+from db import ServerConfig, is_database_error
+from services.common import authorize_server_admin
+from services.errors import AdminPermissionError
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GUILD_ONLY_ERROR
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
 from utils.interactions import send_non_pinging_reply
-from utils.perms import is_server_admin
 
 logger = logging.getLogger(__name__)
 
@@ -17,10 +18,6 @@ class AdminMentionCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    async def _fetch_server_config(self, *, server_id: str) -> ServerConfig:
-        """Loads server configuration; subclasses may override so module-level patches apply."""
-        return await get_server_config(db=self.bot.db, server_id=server_id)
-
     async def _authorize_guild_admin_config(self, *, context: commands.Context) -> ServerConfig | None:
         """Validates guild context and admin access, returning the ServerConfig or None."""
         if context.guild is None:
@@ -28,7 +25,14 @@ class AdminMentionCog(commands.Cog):
             return None
 
         try:
-            config = await self._fetch_server_config(server_id=str(context.guild.id))
+            return await authorize_server_admin(
+                db=self.bot.db,
+                guild_id=context.guild.id,
+                user=context.author,
+            )
+        except AdminPermissionError:
+            await send_non_pinging_reply(context=context, message=ADMIN_PERMISSION_ERROR)
+            return None
         except Exception as err:
             if is_database_error(exc=err):
                 raise
@@ -36,30 +40,9 @@ class AdminMentionCog(commands.Cog):
             await send_non_pinging_reply(context=context, message=CONFIG_LOAD_ERROR)
             return None
 
-        if not is_server_admin(user=context.author, admin_role_ids=config.admin_role_ids):
-            await send_non_pinging_reply(context=context, message=ADMIN_PERMISSION_ERROR)
-            return None
-
-        return config
-
-    async def _authorize_guild_admin(self, *, context: commands.Context) -> bool:
+    async def _is_authorized_admin(self, *, context: commands.Context) -> bool:
         """Validates guild context and server admin authorization."""
         return await self._authorize_guild_admin_config(context=context) is not None
-
-    async def _get_embed_color(self, *, context: commands.Context) -> int:
-        """Returns the configured embed hex color for the context's server, or the default color."""
-        if context.guild is None:
-            return DEFAULT_EMBED_COLOR.hex_value
-        try:
-            config = await self._fetch_server_config(server_id=str(context.guild.id))
-            return config.embed_color.hex_value
-        except Exception:
-            logger.warning(
-                "Failed to load server config embed color for server %s; using default",
-                context.guild.id,
-                exc_info=True,
-            )
-            return DEFAULT_EMBED_COLOR.hex_value
 
     async def _reply_group_usage(
         self,
@@ -69,12 +52,13 @@ class AdminMentionCog(commands.Cog):
         command_path: str,
     ) -> None:
         """Authorizes admin access and replies with a tree-formatted command usage embed."""
-        if not await self._authorize_guild_admin(context=context):
+        config = await self._authorize_guild_admin_config(context=context)
+        if config is None:
             return
         embed = build_command_usage_embed(
             doc=doc,
             bot_label=get_bot_mention_label(bot=self.bot, guild=context.guild),
             command_path=command_path,
-            color=await self._get_embed_color(context=context),
+            color=config.embed_color.hex_value,
         )
         await send_non_pinging_reply(context=context, embed=embed)

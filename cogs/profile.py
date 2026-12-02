@@ -6,7 +6,6 @@ import discord
 from discord.ext import commands
 
 from cogs._admin import AdminMentionCog
-from db import ServerConfig, get_server_config
 from utils.constants import RATE_LIMITED_ERROR
 from utils.documentation import CommandDoc
 from utils.interactions import send_non_pinging_reply
@@ -106,9 +105,6 @@ def _is_supported_image_bytes(*, data: bytes) -> bool:
 
 class ProfileCog(AdminMentionCog):
     """Mention commands for customizing or resetting the bot's per-server profile."""
-
-    async def _fetch_server_config(self, *, server_id: str) -> ServerConfig:
-        return await get_server_config(db=self.bot.db, server_id=server_id)
 
     async def _get_bot_member_profile(self, *, context: commands.Context) -> discord.Member | None:
         """Returns the bot's cached Member for the guild, or None after sending an error reply."""
@@ -246,7 +242,7 @@ class ProfileCog(AdminMentionCog):
         extra: str | None,
     ) -> None:
         """Shared handler for `profile set avatar` and `profile set banner` commands."""
-        if not await self._authorize_guild_admin(context=context):
+        if not await self._is_authorized_admin(context=context):
             return
 
         bot_member_profile = await self._get_bot_member_profile(context=context)
@@ -285,7 +281,7 @@ class ProfileCog(AdminMentionCog):
         include_value_in_reply: bool = False,
     ) -> None:
         """Shared handler for `profile set nick` and `profile set bio` commands."""
-        if not await self._authorize_guild_admin(context=context):
+        if not await self._is_authorized_admin(context=context):
             return
 
         bot_member_profile = await self._get_bot_member_profile(context=context)
@@ -321,7 +317,7 @@ class ProfileCog(AdminMentionCog):
         label: str,
     ) -> None:
         """Shared handler for `profile reset <field>` and `profile reset all` commands."""
-        if not await self._authorize_guild_admin(context=context):
+        if not await self._is_authorized_admin(context=context):
             return
 
         bot_member_profile = await self._get_bot_member_profile(context=context)

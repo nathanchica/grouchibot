@@ -11,7 +11,7 @@ from pymongo import UpdateOne
 from pymongo.errors import BulkWriteError, DuplicateKeyError, ServerSelectionTimeoutError
 
 from bot import GrouchiBot
-from cogs.fame import ADMIN_PERMISSION_ERROR, DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS, FameCog
+from cogs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS, FameCog
 from db.constants import (
     COLLECTION_FAME_CARDS,
     COLLECTION_FAME_TRANSACTIONS,
@@ -21,12 +21,12 @@ from db.constants import (
     EmbedColor,
     FameSource,
 )
-from db.errors import DuplicateFameActionError, FameError, SelfFameError, is_database_error
+from db.errors import DuplicateRecordError, is_database_error
 from db.fame import (
     build_mention_idempotency_key,
-    create_fame_card,
+    create_fame_card_record,
     drop_user_fame,
-    get_fame_card,
+    get_fame_card_record,
     get_user_fame_profile,
     has_mention_command_executed,
     modify_user_fame,
@@ -35,7 +35,8 @@ from db.fame import (
     set_user_fame_as_admin,
 )
 from db.models import FameCard, ServerConfig, UserTimeout
-from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
+from services.fame.errors import DuplicateFameActionError, FameError, SelfFameError
+from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
 from utils.timeouts import format_timeout_notice
 from utils.user import clear_user_bot_cache
 from views.fame import (
@@ -144,8 +145,8 @@ def _mock_no_active_timeouts(monkeypatch: pytest.MonkeyPatch):
     async def _no_timeout(*, db, guild_id, user_id, timeout_seconds=None):
         return None
 
-    monkeypatch.setattr("views.fame.fetch_active_timeout", _no_timeout)
-    monkeypatch.setattr("cogs.fame.fetch_active_timeout", _no_timeout)
+    monkeypatch.setattr("services.fame.actions.fetch_active_timeout", _no_timeout)
+    monkeypatch.setattr("services.fame.reactions.fetch_active_timeout", _no_timeout)
 
 
 async def test_get_user_fame_profile_no_data_returns_zero_read_only():
@@ -194,12 +195,9 @@ async def test_get_user_fame_profile_with_existing_data():
 async def test_raise_user_fame_self_fame_rejected():
     mock_db = MagicMock()
     mock_db.client.start_session = AsyncMock()
-    with pytest.raises(SelfFameError) as exc_info:
+    with pytest.raises(ValueError, match="giver_id"):
         await raise_user_fame(db=mock_db, server_id="123", giver_id="user_1", receiver_id="user_1")
 
-    assert exc_info.value.action == "raise"
-    assert not is_database_error(exc=exc_info.value)
-    assert format_fame_error_message(error=exc_info.value) == "You cannot raise your own fame!"
     mock_db.client.start_session.assert_not_called()
 
 
@@ -282,10 +280,10 @@ async def test_raise_and_drop_user_fame_allow_repeated_actions_from_same_giver()
 
 
 @pytest.mark.parametrize(
-    ("source", "expected_fragment"),
+    "source",
     [
-        (FameSource.GIVE_FAME_BUTTON, "already used this button"),
-        (FameSource.FAME_REACTION, "already performed this fame action"),
+        FameSource.GIVE_FAME_BUTTON,
+        FameSource.FAME_REACTION,
     ],
 )
 @pytest.mark.parametrize(
@@ -297,7 +295,6 @@ async def test_raise_and_drop_user_fame_allow_repeated_actions_from_same_giver()
 )
 async def test_modify_user_fame_duplicate_source_id_rejected(
     source: FameSource,
-    expected_fragment: str,
     insert_error: Exception,
 ):
     mock_db = MagicMock()
@@ -311,7 +308,7 @@ async def test_modify_user_fame_duplicate_source_id_rejected(
     mock_totals.find = MagicMock()
     _mock_fame_collections(mock_db, mock_tx=mock_tx, mock_totals=mock_totals)
 
-    with pytest.raises(DuplicateFameActionError) as exc_info:
+    with pytest.raises(DuplicateRecordError) as exc_info:
         await modify_user_fame(
             db=mock_db,
             server_id="guild_1",
@@ -322,10 +319,7 @@ async def test_modify_user_fame_duplicate_source_id_rejected(
             source_id="msg_999",
         )
 
-    assert exc_info.value.source == source
-    assert exc_info.value.target_ids == ("receiver_1",)
     assert not is_database_error(exc=exc_info.value)
-    assert expected_fragment in format_fame_error_message(error=exc_info.value)
     # user_fame_totals should NOT be updated if transaction was duplicate
     mock_totals.bulk_write.assert_not_called()
     mock_totals.find.assert_not_called()
@@ -369,11 +363,8 @@ async def test_modify_user_fame_direct_call():
 
 async def test_drop_user_fame_self_fame_rejected():
     mock_db = MagicMock()
-    with pytest.raises(SelfFameError) as exc_info:
+    with pytest.raises(ValueError, match="giver_id"):
         await drop_user_fame(db=mock_db, server_id="123", giver_id="user_1", receiver_id="user_1")
-
-    assert exc_info.value.action == "drop"
-    assert format_fame_error_message(error=exc_info.value) == "You cannot drop your own fame!"
 
 
 async def test_drop_user_fame_new_user_initialized_and_decremented():
@@ -696,7 +687,7 @@ async def test_modify_users_fame_mention_sources_share_action_independent_idempo
         source_id="msg_900",
     )
 
-    with pytest.raises(DuplicateFameActionError) as exc_info:
+    with pytest.raises(DuplicateRecordError):
         await modify_users_fame(
             db=mock_db,
             server_id="111",
@@ -707,7 +698,6 @@ async def test_modify_users_fame_mention_sources_share_action_independent_idempo
             source_id="msg_900",
         )
 
-    assert exc_info.value.source == FameSource.DEFAME_MENTION_COMMAND
     first_doc = mock_tx.insert_many.call_args_list[0][0][0][0]
     second_doc = mock_tx.insert_many.call_args_list[1][0][0][0]
     assert first_doc["idempotency_key"] == "mention_command:msg_900"
@@ -766,8 +756,8 @@ async def test_modify_users_fame_rejects_invalid_inputs_and_self_before_session(
             amount=True,  # type: ignore[arg-type]
         )
 
-    for amount, expected_word in ((1, "raise"), (-1, "drop")):
-        with pytest.raises(SelfFameError) as exc_info:
+    for amount in (1, -1):
+        with pytest.raises(ValueError, match="giver_id"):
             await modify_users_fame(
                 db=mock_db,
                 server_id="111",
@@ -775,17 +765,15 @@ async def test_modify_users_fame_rejects_invalid_inputs_and_self_before_session(
                 receiver_ids=["100", "222", "300"],
                 amount=amount,
             )
-        assert exc_info.value.action == expected_word
-        assert format_fame_error_message(error=exc_info.value) == f"You cannot {expected_word} your own fame!"
 
     mock_db.client.start_session.assert_not_called()
 
 
 @pytest.mark.parametrize(
-    ("source", "expected_message"),
+    "source",
     [
-        (FameSource.GIVE_FAME_BUTTON, "You have already used this button to give fame!"),
-        (FameSource.FAME_MENTION_COMMAND, "You have already performed this fame action!"),
+        FameSource.GIVE_FAME_BUTTON,
+        FameSource.FAME_MENTION_COMMAND,
     ],
 )
 @pytest.mark.parametrize(
@@ -798,7 +786,6 @@ async def test_modify_users_fame_rejects_invalid_inputs_and_self_before_session(
 )
 async def test_modify_users_fame_multi_target_duplicate_key_error_rolls_back(
     source: FameSource,
-    expected_message: str,
     insert_error: Exception,
 ):
     mock_db = MagicMock()
@@ -810,7 +797,7 @@ async def test_modify_users_fame_multi_target_duplicate_key_error_rolls_back(
     mock_totals.find = MagicMock()
     _mock_fame_collections(mock_db, mock_tx=mock_tx, mock_totals=mock_totals)
 
-    with pytest.raises(DuplicateFameActionError) as exc_info:
+    with pytest.raises(DuplicateRecordError):
         await modify_users_fame(
             db=mock_db,
             server_id="111",
@@ -821,9 +808,6 @@ async def test_modify_users_fame_multi_target_duplicate_key_error_rolls_back(
             source_id="msg_1",
         )
 
-    assert exc_info.value.source == source
-    assert exc_info.value.target_ids == ("333", "444")
-    assert format_fame_error_message(error=exc_info.value) == expected_message
     mock_totals.bulk_write.assert_not_called()
     mock_totals.find.assert_not_called()
 
@@ -918,7 +902,7 @@ async def test_create_fame_card_persists_normalized_document():
     mock_cards.insert_one = AsyncMock(return_value=MagicMock())
     _mock_fame_collections(mock_db, mock_cards=mock_cards)
 
-    card = await create_fame_card(
+    card = await create_fame_card_record(
         db=mock_db,
         server_id=" 111 ",
         actor_id=" 222 ",
@@ -950,7 +934,7 @@ async def test_create_fame_card_validates_ttl_and_targets_before_insert():
     _mock_fame_collections(mock_db, mock_cards=mock_cards)
 
     with pytest.raises(ValueError, match="ttl must be positive"):
-        await create_fame_card(
+        await create_fame_card_record(
             db=mock_db,
             server_id="111",
             actor_id="222",
@@ -959,7 +943,7 @@ async def test_create_fame_card_validates_ttl_and_targets_before_insert():
         )
 
     with pytest.raises(ValueError, match="at least one"):
-        await create_fame_card(
+        await create_fame_card_record(
             db=mock_db,
             server_id="111",
             actor_id="222",
@@ -996,9 +980,9 @@ async def test_get_fame_card_filters_expired_and_returns_active():
     mock_datetime.now.return_value = now
 
     with patch("db.fame.datetime", mock_datetime):
-        found = await get_fame_card(db=mock_db, card_id=card_uuid)
-        missing = await get_fame_card(db=mock_db, card_id=expected_hex)
-        expired = await get_fame_card(db=mock_db, card_id=expected_hex)
+        found = await get_fame_card_record(db=mock_db, card_id=card_uuid)
+        missing = await get_fame_card_record(db=mock_db, card_id=expected_hex)
+        expired = await get_fame_card_record(db=mock_db, card_id=expected_hex)
 
     assert found is not None
     assert found.card_id == expected_hex
@@ -1009,7 +993,7 @@ async def test_get_fame_card_filters_expired_and_returns_active():
     mock_cards.find_one.assert_any_await({"card_id": expected_hex, "expires_at": {"$gt": now}})
 
     with pytest.raises(ValueError, match="card_id"):
-        await get_fame_card(db=mock_db, card_id="invalid-card-id")
+        await get_fame_card_record(db=mock_db, card_id="invalid-card-id")
 
 
 async def test_has_mention_command_executed_queries_by_idempotency_key():
@@ -1117,9 +1101,12 @@ async def test_fame_cog_adjust_command_defers_and_sends_layout_card(
     fake_card = _make_fame_card()
 
     with (
-        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=default_config)) as mock_get_config,
-        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=fake_card)) as mock_create_card,
+        patch("services.fame.actions.modify_user_fame", new=AsyncMock()) as mock_modify,
+        patch("services.common.get_server_config", new=AsyncMock(return_value=default_config)) as mock_get_config,
+        patch(
+            "services.fame.common.create_fame_card_record",
+            new=AsyncMock(return_value=fake_card),
+        ) as mock_create_card,
     ):
         mock_modify.side_effect = lambda **kwargs: events.append("db") or {"333": 10}
         await command.callback(fame_cog, mock_interaction, mock_target)
@@ -1187,11 +1174,14 @@ async def test_fame_cog_raise_command_posts_card_without_button_when_create_fame
 
     with (
         patch(
-            "cogs.fame.modify_user_fame",
+            "services.fame.actions.modify_user_fame",
             new=AsyncMock(return_value={"333": 10}),
         ),
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=default_config)),
-        patch("cogs.fame.create_fame_card", new=AsyncMock(side_effect=RuntimeError("Mongo insert failed"))),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=default_config)),
+        patch(
+            "services.fame.common.create_fame_card_record",
+            new=AsyncMock(side_effect=RuntimeError("Mongo insert failed")),
+        ),
     ):
         await fame_cog.raise_fame.callback(fame_cog, mock_interaction, mock_target)
 
@@ -1244,9 +1234,9 @@ async def test_fame_cog_adjust_command_with_message_displays_message_without_sto
     default_config = ServerConfig(server_id="111")
 
     with (
-        patch("cogs.fame.modify_user_fame", new=AsyncMock(return_value={"333": 10})) as mock_modify,
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=default_config)),
-        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=_make_fame_card())),
+        patch("services.fame.actions.modify_user_fame", new=AsyncMock(return_value={"333": 10})) as mock_modify,
+        patch("services.common.get_server_config", new=AsyncMock(return_value=default_config)),
+        patch("services.fame.common.create_fame_card_record", new=AsyncMock(return_value=_make_fame_card())),
     ):
         await command.callback(fame_cog, mock_interaction, mock_target, message="  Great carry in raid!  ")
 
@@ -1301,11 +1291,11 @@ async def test_fame_cog_adjust_command_ignores_whitespace_only_message(
 
     with (
         patch(
-            "cogs.fame.modify_user_fame",
+            "services.fame.actions.modify_user_fame",
             new=AsyncMock(return_value={"333": 10}),
         ),
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=default_config)),
-        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=_make_fame_card())),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=default_config)),
+        patch("services.fame.common.create_fame_card_record", new=AsyncMock(return_value=_make_fame_card())),
     ):
         await command.callback(fame_cog, mock_interaction, mock_target, message="   \t  ")
 
@@ -1329,11 +1319,11 @@ async def test_fame_cog_adjust_command_accepts_max_length_message(
 
     with (
         patch(
-            "cogs.fame.modify_user_fame",
+            "services.fame.actions.modify_user_fame",
             new=AsyncMock(return_value={"333": 10}),
         ),
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=default_config)),
-        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=_make_fame_card())),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=default_config)),
+        patch("services.fame.common.create_fame_card_record", new=AsyncMock(return_value=_make_fame_card())),
     ):
         await command.callback(fame_cog, mock_interaction, mock_target, message=f"  {max_msg}  ")
 
@@ -1352,7 +1342,7 @@ async def test_fame_cog_adjust_command_rejects_message_over_max_length_before_de
     command = getattr(fame_cog, command_name)
     too_long = "a" * (MAX_FAME_MESSAGE_LENGTH + 1)
 
-    with patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+    with patch("services.fame.actions.modify_user_fame", new=AsyncMock()) as mock_modify:
         await command.callback(fame_cog, mock_interaction, mock_target, message=too_long)
 
     mock_modify.assert_not_called()
@@ -1372,7 +1362,7 @@ async def test_fame_cog_adjust_command_rejects_urls_and_invites_before_defer(
 ):
     command = getattr(fame_cog, command_name)
 
-    with patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+    with patch("services.fame.actions.modify_user_fame", new=AsyncMock()) as mock_modify:
         await command.callback(
             fame_cog,
             mock_interaction,
@@ -1400,11 +1390,11 @@ async def test_fame_cog_adjust_command_uses_configured_embed_color(
 
     with (
         patch(
-            "cogs.fame.modify_user_fame",
+            "services.fame.actions.modify_user_fame",
             new=AsyncMock(return_value={"333": 10}),
         ),
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=_make_fame_card())),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.common.create_fame_card_record", new=AsyncMock(return_value=_make_fame_card())),
     ):
         await command.callback(fame_cog, mock_interaction, mock_target)
 
@@ -1419,11 +1409,14 @@ async def test_fame_cog_adjust_command_falls_back_to_default_color_on_config_err
 ):
     with (
         patch(
-            "cogs.fame.modify_user_fame",
+            "services.fame.actions.modify_user_fame",
             new=AsyncMock(return_value={"333": 10}),
         ),
-        patch("cogs.fame.get_server_config", new=AsyncMock(side_effect=RuntimeError("Config lookup failed"))),
-        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=_make_fame_card())),
+        patch(
+            "services.common.get_server_config",
+            new=AsyncMock(side_effect=RuntimeError("Config lookup failed")),
+        ),
+        patch("services.fame.common.create_fame_card_record", new=AsyncMock(return_value=_make_fame_card())),
     ):
         await fame_cog.raise_fame.callback(fame_cog, mock_interaction, mock_target)
 
@@ -1442,8 +1435,8 @@ async def test_fame_cog_set_fame_defers_and_sends_public_embed(
     config = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD, admin_role_ids=["999"])
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock()) as mock_get_config,
-        patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set,
+        patch("services.common.get_server_config", new=AsyncMock()) as mock_get_config,
+        patch("services.fame.actions.execute_set_user_fame_as_admin", new=AsyncMock()) as mock_set,
     ):
         mock_get_config.side_effect = lambda **kwargs: events.append("config_db") or config
         mock_set.side_effect = lambda **kwargs: events.append("db") or {"333": 42}
@@ -1479,8 +1472,8 @@ async def test_fame_cog_set_fame_on_self_is_permitted(
     config = ServerConfig(server_id="111", admin_role_ids=["888", "999"])
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set,
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.actions.execute_set_user_fame_as_admin", new=AsyncMock()) as mock_set,
     ):
         mock_set.return_value = {"222": 100}
         await fame_cog.set_fame.callback(fame_cog, mock_interaction, user=mock_target, value=100)
@@ -1516,8 +1509,8 @@ async def test_fame_cog_set_fame_rejects_non_admin_with_ephemeral_error(
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set,
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.actions.execute_set_user_fame_as_admin", new=AsyncMock()) as mock_set,
     ):
         await fame_cog.set_fame.callback(fame_cog, mock_interaction, user=mock_target, value=42)
 
@@ -1537,8 +1530,8 @@ async def test_fame_cog_set_fame_falls_back_to_moderate_members_when_no_admin_ro
     config = ServerConfig(server_id="111", embed_color=EmbedColor.BLURPLE, admin_role_ids=[])
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set,
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.actions.execute_set_user_fame_as_admin", new=AsyncMock()) as mock_set,
     ):
         mock_set.return_value = {"333": 15}
         await fame_cog.set_fame.callback(fame_cog, mock_interaction, user=mock_target, value=15)
@@ -1579,8 +1572,8 @@ async def test_fame_cog_set_fame_rejects_without_moderate_members_when_no_admin_
     config = ServerConfig(server_id="111", admin_role_ids=[])
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set,
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.actions.execute_set_user_fame_as_admin", new=AsyncMock()) as mock_set,
     ):
         await fame_cog.set_fame.callback(fame_cog, mock_interaction, user=mock_target, value=42)
 
@@ -1598,8 +1591,8 @@ async def test_fame_cog_set_fame_fails_closed_on_server_config_error(
     mock_interaction.user.roles = [MagicMock(id=999)]
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(side_effect=RuntimeError("MongoDB timeout"))),
-        patch("cogs.fame.set_user_fame_as_admin", new=AsyncMock()) as mock_set,
+        patch("services.common.get_server_config", new=AsyncMock(side_effect=RuntimeError("MongoDB timeout"))),
+        patch("services.fame.actions.execute_set_user_fame_as_admin", new=AsyncMock()) as mock_set,
     ):
         await fame_cog.set_fame.callback(fame_cog, mock_interaction, user=mock_target, value=42)
 
@@ -1615,8 +1608,8 @@ async def test_fame_cog_failure_after_defer_deletes_thinking_and_sends_ephemeral
     mock_target: MagicMock,
 ):
     with (
-        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
-        patch("cogs.fame.get_server_config", new=AsyncMock()) as mock_get_config,
+        patch("services.fame.actions.modify_user_fame", new=AsyncMock()) as mock_modify,
+        patch("services.common.get_server_config", new=AsyncMock()) as mock_get_config,
     ):
         mock_modify.side_effect = SelfFameError(action="raise")
         await fame_cog.raise_fame.callback(fame_cog, mock_interaction, mock_target)
@@ -1731,8 +1724,8 @@ async def test_fame_cog_check_fame(
     config = ServerConfig(server_id="111", embed_color=EmbedColor.GREEN)
 
     with (
-        patch("cogs.fame.get_user_fame_profile", new=AsyncMock()) as mock_profile,
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)) as mock_get_config,
+        patch("services.fame.common.get_user_fame_profile", new=AsyncMock()) as mock_profile,
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)) as mock_get_config,
     ):
         mock_profile.return_value = MagicMock(total_fame=25)
         await fame_cog.check_fame.callback(fame_cog, mock_interaction, user=target_arg)
@@ -1755,8 +1748,8 @@ async def test_fame_cog_check_fame_falls_back_to_default_color_on_config_error(
     mock_target: MagicMock,
 ):
     with (
-        patch("cogs.fame.get_user_fame_profile", new=AsyncMock(return_value=MagicMock(total_fame=10))),
-        patch("cogs.fame.get_server_config", new=AsyncMock(side_effect=RuntimeError("Config error"))),
+        patch("services.fame.common.get_user_fame_profile", new=AsyncMock(return_value=MagicMock(total_fame=10))),
+        patch("services.common.get_server_config", new=AsyncMock(side_effect=RuntimeError("Config error"))),
     ):
         await fame_cog.check_fame.callback(fame_cog, mock_interaction, user=mock_target)
 
@@ -1770,7 +1763,7 @@ async def test_fame_cog_board_uses_configured_embed_color(
 ):
     config = ServerConfig(server_id="111", embed_color=EmbedColor.RED)
 
-    with patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)) as mock_get_config:
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)) as mock_get_config:
         await fame_cog.board.callback(fame_cog, mock_interaction)
 
     mock_get_config.assert_awaited_once_with(db=fame_cog.bot.db, server_id="111")
@@ -1785,7 +1778,7 @@ async def test_fame_cog_board_uses_default_color_without_guild(
 ):
     mock_interaction.guild = None
 
-    with patch("cogs.fame.get_server_config", new=AsyncMock()) as mock_get_config:
+    with patch("services.common.get_server_config", new=AsyncMock()) as mock_get_config:
         await fame_cog.board.callback(fame_cog, mock_interaction)
 
     mock_get_config.assert_not_called()
@@ -1813,7 +1806,7 @@ async def test_fame_cog_failure_handles_delete_errors(
     exc = getattr(discord, exc_cls)(mock_response, {"code": 0, "message": reason})
     mock_interaction.delete_original_response = AsyncMock(side_effect=exc)
 
-    with patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify:
+    with patch("services.fame.actions.modify_user_fame", new=AsyncMock()) as mock_modify:
         mock_modify.side_effect = DuplicateFameActionError(
             source=FameSource.FAME_RAISE_COMMAND,
             target_ids=["333"],
@@ -1834,9 +1827,9 @@ async def test_fame_cog_failure_handles_delete_errors(
 @pytest.mark.parametrize(
     ("command_name", "patch_target", "extra_kwargs"),
     [
-        ("raise_fame", "cogs.fame.modify_user_fame", {}),
-        ("drop_fame", "cogs.fame.modify_user_fame", {}),
-        ("set_fame", "cogs.fame.set_user_fame_as_admin", {"value": 10}),
+        ("raise_fame", "services.fame.actions.modify_user_fame", {}),
+        ("drop_fame", "services.fame.actions.modify_user_fame", {}),
+        ("set_fame", "services.fame.actions.execute_set_user_fame_as_admin", {"value": 10}),
     ],
 )
 async def test_fame_cog_cleans_up_on_unexpected_db_error(
@@ -1852,7 +1845,7 @@ async def test_fame_cog_cleans_up_on_unexpected_db_error(
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch(patch_target, new=AsyncMock(side_effect=RuntimeError("MongoDB timeout"))),
     ):
         await command.callback(fame_cog, mock_interaction, user=mock_target, **extra_kwargs)
@@ -1974,8 +1967,11 @@ async def test_fame_action_view_button_success_sends_ephemeral_confirmation(
     expected_msg = "You have raised <@333>'s level of fame."
 
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=_make_fame_card())) as mock_get_card,
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch(
+            "services.fame.actions.get_fame_card_record",
+            new=AsyncMock(return_value=_make_fame_card()),
+        ) as mock_get_card,
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         mock_modify.side_effect = lambda **kwargs: events.append("db") or {"333": 11}
         await view.action_button.callback(mock_interaction)
@@ -2094,8 +2090,8 @@ async def test_fame_action_view_button_duplicate_click_sends_ephemeral_error(
     dup_msg = "You have already used this button to give fame to <@333>!"
 
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=_make_fame_card())),
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=_make_fame_card())),
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         mock_modify.side_effect = DuplicateFameActionError(
             source=FameSource.GIVE_FAME_BUTTON,
@@ -2109,8 +2105,11 @@ async def test_fame_action_view_button_duplicate_click_sends_ephemeral_error(
     # Multi-target duplicate click sends generic button duplicate error
     mock_interaction.followup.send.reset_mock()
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=_make_fame_card(target_ids=["333", "444"]))),
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch(
+            "services.fame.actions.get_fame_card_record",
+            new=AsyncMock(return_value=_make_fame_card(target_ids=["333", "444"])),
+        ),
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         mock_modify.side_effect = DuplicateFameActionError(
             source=FameSource.GIVE_FAME_BUTTON,
@@ -2141,7 +2140,7 @@ async def test_give_fame_button_second_click_handles_bulk_write_duplicate_error(
     card = _make_fame_card(actor_id="222", target_ids=["333", "444"])
     mock_interaction.user.id = 333
 
-    with patch("views.fame.get_fame_card", new=AsyncMock(return_value=card)):
+    with patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=card)):
         await view.action_button.callback(mock_interaction)
         mock_interaction.followup.send.assert_called_once_with(
             "You have raised <@444>'s level of fame.",
@@ -2167,8 +2166,8 @@ async def test_fame_action_view_button_rejects_self_target_before_defer(
     mock_interaction.user.id = 333
 
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=_make_fame_card())),
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=_make_fame_card())),
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         await view.action_button.callback(mock_interaction)
 
@@ -2188,8 +2187,8 @@ async def test_fame_action_view_button_rejects_original_actor_before_defer(
     mock_interaction.user.id = 222
 
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=_make_fame_card())),
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=_make_fame_card())),
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         await view.action_button.callback(mock_interaction)
 
@@ -2214,8 +2213,8 @@ async def test_give_fame_button_multi_target_self_skip_and_party_duo(
     # One of the targets (333) clicks: skips 333 and fames 444
     mock_interaction.user.id = 333
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=group_card)),
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=group_card)),
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         mock_modify.return_value = {"444": 2}
         await group_view.action_button.callback(mock_interaction)
@@ -2234,8 +2233,8 @@ async def test_give_fame_button_multi_target_self_skip_and_party_duo(
     mock_interaction.user.id = 555
     mock_interaction.followup.send.reset_mock()
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=group_card)),
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=group_card)),
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         mock_modify.return_value = {"333": 2, "444": 3}
         await group_view.action_button.callback(mock_interaction)
@@ -2258,8 +2257,8 @@ async def test_give_fame_button_multi_target_self_skip_and_party_duo(
     mock_interaction.user.id = 666
     mock_interaction.followup.send.reset_mock()
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=trio_card)),
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=trio_card)),
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         mock_modify.return_value = {"333": 2, "444": 3, "555": 4}
         await group_view.action_button.callback(mock_interaction)
@@ -2276,8 +2275,8 @@ async def test_give_fame_button_multi_target_self_skip_and_party_duo(
     mock_interaction.user.id = 222
     mock_interaction.response.send_message.reset_mock()
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=duo_card)),
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=duo_card)),
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         await duo_view.action_button.callback(mock_interaction)
     mock_modify.assert_not_awaited()
@@ -2290,8 +2289,8 @@ async def test_give_fame_button_multi_target_self_skip_and_party_duo(
     mock_interaction.user.id = 333
     mock_interaction.followup.send.reset_mock()
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=duo_card)),
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=duo_card)),
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         mock_modify.return_value = {"222": 5}
         await duo_view.action_button.callback(mock_interaction)
@@ -2315,8 +2314,11 @@ async def test_fame_action_view_button_rejects_outside_guild(
     mock_interaction.guild = None
 
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=_make_fame_card())) as mock_get_card,
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch(
+            "services.fame.actions.get_fame_card_record",
+            new=AsyncMock(return_value=_make_fame_card()),
+        ) as mock_get_card,
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         await view.action_button.callback(mock_interaction)
 
@@ -2337,8 +2339,8 @@ async def test_fame_action_view_button_handles_unexpected_db_error(
     mock_interaction.user.id = 555
 
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=_make_fame_card())),
-        patch("views.fame.modify_users_fame", new=AsyncMock(side_effect=RuntimeError("MongoDB timeout"))),
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=_make_fame_card())),
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock(side_effect=RuntimeError("MongoDB timeout"))),
     ):
         await view.action_button.callback(mock_interaction)
 
@@ -2360,8 +2362,8 @@ async def test_give_fame_button_allows_click_just_before_24h_expiry(
     mock_interaction.user.id = 555
 
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=_make_fame_card())),
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=_make_fame_card())),
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         mock_modify.return_value = {"333": 5}
         await view.action_button.callback(mock_interaction)
@@ -2379,8 +2381,8 @@ async def test_in_memory_give_fame_button_validates_persisted_card_expiration_ev
     mock_interaction.user.id = 555
 
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=None)) as mock_get_card,
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=None)) as mock_get_card,
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         await view.action_button.callback(mock_interaction)
 
@@ -2408,8 +2410,11 @@ async def test_give_fame_button_rejects_expired_24h_click_and_disables_button(
     mock_interaction.user.id = 555
 
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=_make_fame_card())) as mock_get_card,
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch(
+            "services.fame.actions.get_fame_card_record",
+            new=AsyncMock(return_value=_make_fame_card()),
+        ) as mock_get_card,
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         await view.action_button.callback(mock_interaction)
 
@@ -2480,8 +2485,8 @@ async def test_give_fame_button_from_custom_id_restores_across_restarts(
 
     stored_card = _make_fame_card(actor_id="222", target_ids=["222", "333", "444"])
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=stored_card)) as mock_get_card,
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=stored_card)) as mock_get_card,
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         mock_modify.return_value = {"222": 10, "444": 12}
         await button.callback(mock_interaction)
@@ -2518,8 +2523,8 @@ async def test_give_fame_button_from_custom_id_handles_missing_mismatch_and_db_e
     missing_btn = await GiveFameButton.from_custom_id(mock_interaction, base_item, match)
     view.add_item(discord.ui.ActionRow(missing_btn))
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=None)),
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=None)),
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         await missing_btn.callback(mock_interaction)
     mock_modify.assert_not_awaited()
@@ -2532,8 +2537,8 @@ async def test_give_fame_button_from_custom_id_handles_missing_mismatch_and_db_e
     wrong_server_card = _make_fame_card(server_id="999")
     mismatch_btn = await GiveFameButton.from_custom_id(mock_interaction, base_item, match)
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=wrong_server_card)),
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=wrong_server_card)),
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         await mismatch_btn.callback(mock_interaction)
     mock_modify.assert_not_awaited()
@@ -2543,8 +2548,8 @@ async def test_give_fame_button_from_custom_id_handles_missing_mismatch_and_db_e
     mock_interaction.response.send_message.reset_mock()
     error_btn = await GiveFameButton.from_custom_id(mock_interaction, base_item, match)
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(side_effect=RuntimeError("DB down"))),
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(side_effect=RuntimeError("DB down"))),
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         await error_btn.callback(mock_interaction)
     mock_modify.assert_not_awaited()
@@ -2707,9 +2712,9 @@ async def test_reaction_add_fame_and_defame_adjust_author_silently(
     )
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
         patch(
-            "cogs.fame.modify_user_fame",
+            "services.fame.reactions.modify_user_fame",
             new=AsyncMock(return_value={"333": 1}),
         ) as mock_modify,
     ):
@@ -2736,9 +2741,9 @@ async def test_reaction_add_duplicate_reaction_gives_no_feedback(fame_cog: FameC
     config = ServerConfig(server_id="111", fame_emoji_id="777", defame_emoji_id="888")
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
         patch(
-            "cogs.fame.modify_user_fame",
+            "services.fame.reactions.modify_user_fame",
             new=AsyncMock(
                 side_effect=DuplicateFameActionError(
                     source=FameSource.FAME_REACTION,
@@ -2746,7 +2751,7 @@ async def test_reaction_add_duplicate_reaction_gives_no_feedback(fame_cog: FameC
                 )
             ),
         ) as mock_modify,
-        patch("cogs.fame.logger.exception") as mock_log_exception,
+        patch("services.fame.reactions.logger.exception") as mock_log_exception,
     ):
         await fame_cog.on_raw_reaction_add(payload)
 
@@ -2757,12 +2762,12 @@ async def test_reaction_add_duplicate_reaction_gives_no_feedback(fame_cog: FameC
 
     # Self-fame domain errors from reaction fame are also ignored silently without logging tracebacks
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
         patch(
-            "cogs.fame.modify_user_fame",
+            "services.fame.reactions.modify_user_fame",
             new=AsyncMock(side_effect=SelfFameError(action="raise")),
         ),
-        patch("cogs.fame.logger.exception") as mock_log_exception,
+        patch("services.fame.reactions.logger.exception") as mock_log_exception,
     ):
         await fame_cog.on_raw_reaction_add(payload)
 
@@ -2775,8 +2780,8 @@ async def test_reaction_add_skips_messages_older_than_24_hours(fame_cog: FameCog
     payload = _make_reaction_payload(emoji_id=777, message_id=old_message_id, message_author_id=333)
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock()) as mock_get_config,
-        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.reactions.get_server_config", new=AsyncMock()) as mock_get_config,
+        patch("services.fame.reactions.modify_user_fame", new=AsyncMock()) as mock_modify,
     ):
         await fame_cog.on_raw_reaction_add(payload)
 
@@ -2796,10 +2801,10 @@ async def test_reaction_add_accepts_message_within_24_hours_across_utc_midnight(
     config = ServerConfig(server_id="111", fame_emoji_id="777")
 
     with (
-        patch("cogs.fame.datetime") as mock_datetime,
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.reactions.datetime") as mock_datetime,
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
         patch(
-            "cogs.fame.modify_user_fame",
+            "services.fame.reactions.modify_user_fame",
             new=AsyncMock(return_value={"333": 1}),
         ) as mock_modify,
     ):
@@ -2846,8 +2851,8 @@ async def test_reaction_add_skips_when_emojis_unconfigured_or_non_matching(
     )
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.reactions.modify_user_fame", new=AsyncMock()) as mock_modify,
     ):
         await fame_cog.on_raw_reaction_add(payload)
 
@@ -2884,8 +2889,8 @@ async def test_reaction_add_early_filters_skip_db_lookups(
     )
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock()) as mock_get_config,
-        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.reactions.get_server_config", new=AsyncMock()) as mock_get_config,
+        patch("services.fame.reactions.modify_user_fame", new=AsyncMock()) as mock_modify,
     ):
         await fame_cog.on_raw_reaction_add(payload)
 
@@ -2904,8 +2909,8 @@ async def test_reaction_add_ignores_bot_or_system_member_giver_before_db(
     payload.member.system = member_system
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock()) as mock_get_config,
-        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.reactions.get_server_config", new=AsyncMock()) as mock_get_config,
+        patch("services.fame.reactions.modify_user_fame", new=AsyncMock()) as mock_modify,
     ):
         await fame_cog.on_raw_reaction_add(payload)
 
@@ -2920,8 +2925,8 @@ async def test_reaction_add_ignores_bot_giver_when_payload_member_missing(fame_c
     config = ServerConfig(server_id="111", fame_emoji_id="777")
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.reactions.modify_user_fame", new=AsyncMock()) as mock_modify,
     ):
         await fame_cog.on_raw_reaction_add(payload)
 
@@ -2934,9 +2939,9 @@ async def test_reaction_add_skips_when_resolve_reaction_author_id_returns_none(f
     config = ServerConfig(server_id="111", fame_emoji_id="777")
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.fame.resolve_reaction_author_id", new=AsyncMock(return_value=None)) as mock_resolve,
-        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.reactions.resolve_reaction_author_id", new=AsyncMock(return_value=None)) as mock_resolve,
+        patch("services.fame.reactions.modify_user_fame", new=AsyncMock()) as mock_modify,
     ):
         await fame_cog.on_raw_reaction_add(payload)
 
@@ -2957,9 +2962,9 @@ async def test_reaction_add_falls_back_to_fetch_message_when_author_id_missing(f
     config = ServerConfig(server_id="111", fame_emoji_id="777")
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
         patch(
-            "cogs.fame.modify_user_fame",
+            "services.fame.reactions.modify_user_fame",
             new=AsyncMock(return_value={"333": 1}),
         ) as mock_modify,
     ):
@@ -2984,15 +2989,15 @@ async def test_reaction_add_handles_config_and_modify_errors_silently(fame_cog: 
     config = ServerConfig(server_id="111", fame_emoji_id="777")
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(side_effect=RuntimeError("Mongo error"))),
-        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(side_effect=RuntimeError("Mongo error"))),
+        patch("services.fame.reactions.modify_user_fame", new=AsyncMock()) as mock_modify,
     ):
         await fame_cog.on_raw_reaction_add(payload)
     mock_modify.assert_not_called()
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.fame.modify_user_fame", new=AsyncMock(side_effect=RuntimeError("Write error"))),
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.reactions.modify_user_fame", new=AsyncMock(side_effect=RuntimeError("Write error"))),
     ):
         await fame_cog.on_raw_reaction_add(payload)
     payload.member.send.assert_not_called()
@@ -3010,8 +3015,8 @@ async def test_reaction_add_ignores_cached_webhook_message_without_fetch_user(fa
     config = ServerConfig(server_id="111", fame_emoji_id="777")
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.reactions.modify_user_fame", new=AsyncMock()) as mock_modify,
     ):
         await fame_cog.on_raw_reaction_add(payload)
 
@@ -3043,8 +3048,8 @@ async def test_reaction_add_caches_uncached_author_and_webhook_lookups_across_re
     )
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.reactions.modify_user_fame", new=AsyncMock()) as mock_modify,
     ):
         await fame_cog.on_raw_reaction_add(payload_one)
         await fame_cog.on_raw_reaction_add(payload_two)
@@ -3061,9 +3066,9 @@ async def test_reaction_add_with_real_discord_partial_emoji_standard_star(fame_c
     config = ServerConfig(server_id="111", fame_emoji_id="⭐")
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
         patch(
-            "cogs.fame.modify_user_fame",
+            "services.fame.reactions.modify_user_fame",
             new=AsyncMock(return_value={"333": 1}),
         ) as mock_modify,
     ):
@@ -3176,9 +3181,9 @@ async def test_fame_and_defame_bare_commands_reply_with_usage_embed(
     command = getattr(cog, command_attr)
 
     with (
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(return_value=False)),
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.mentions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         await command.callback(cog, ctx, args=raw_args)
 
@@ -3198,7 +3203,7 @@ async def test_fame_and_defame_bare_commands_reply_with_usage_embed(
 async def test_fame_and_defame_mention_commands_reject_dm():
     cog, ctx = _make_mention_context(in_dm=True)
 
-    with patch("cogs.fame.modify_users_fame", new=AsyncMock()) as mock_modify:
+    with patch("services.fame.mentions.modify_users_fame", new=AsyncMock()) as mock_modify:
         for command, args in (
             (cog.fame_group, None),
             (cog.fame_group, f"<@{MENTION_TARGET_1_ID}>"),
@@ -3240,14 +3245,17 @@ async def test_fame_and_defame_mention_single_user_with_message(
     command = getattr(cog, command_attr)
 
     with (
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(return_value=False)),
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch(
-            "cogs.fame.modify_users_fame",
+            "services.fame.mentions.modify_users_fame",
             new=AsyncMock(return_value={str(MENTION_TARGET_1_ID): 5}),
         ) as mock_modify,
-        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=fake_card)) as mock_create_card,
-        patch("cogs.fame.build_group_avatar_file", new=AsyncMock()) as mock_build_avatars,
+        patch(
+            "services.fame.common.create_fame_card_record",
+            new=AsyncMock(return_value=fake_card),
+        ) as mock_create_card,
+        patch("services.fame.mentions.build_group_avatar_file", new=AsyncMock()) as mock_build_avatars,
     ):
         await command.callback(cog, ctx, args=f"<@{MENTION_TARGET_1_ID}> great carry!")
 
@@ -3315,14 +3323,20 @@ async def test_fame_and_defame_mention_multi_user_with_group_avatars_and_50_targ
     avatar_file = discord.File(io.BytesIO(b"png"), filename="fame_avatars.png")
 
     with (
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(return_value=False)),
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch(
-            "cogs.fame.modify_users_fame",
+            "services.fame.mentions.modify_users_fame",
             new=AsyncMock(return_value={}),
         ) as mock_modify,
-        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=fake_card)) as mock_create_card,
-        patch("cogs.fame.build_group_avatar_file", new=AsyncMock(return_value=avatar_file)) as mock_build_avatars,
+        patch(
+            "services.fame.common.create_fame_card_record",
+            new=AsyncMock(return_value=fake_card),
+        ) as mock_create_card,
+        patch(
+            "services.fame.mentions.build_group_avatar_file",
+            new=AsyncMock(return_value=avatar_file),
+        ) as mock_build_avatars,
     ):
         await cog.fame_group.callback(
             cog,
@@ -3374,15 +3388,15 @@ async def test_fame_and_defame_mention_multi_user_with_group_avatars_and_50_targ
     ctx.reply.reset_mock()
     defame_avatar_file = discord.File(io.BytesIO(b"png2"), filename="fame_avatars.png")
     with (
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(return_value=False)),
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch(
-            "cogs.fame.modify_users_fame",
+            "services.fame.mentions.modify_users_fame",
             new=AsyncMock(return_value={}),
         ) as mock_defame_modify,
-        patch("cogs.fame.create_fame_card", new=AsyncMock()) as mock_defame_card,
+        patch("services.fame.common.create_fame_card_record", new=AsyncMock()) as mock_defame_card,
         patch(
-            "cogs.fame.build_group_avatar_file", new=AsyncMock(return_value=defame_avatar_file)
+            "services.fame.mentions.build_group_avatar_file", new=AsyncMock(return_value=defame_avatar_file)
         ) as mock_defame_avatars,
     ):
         await cog.defame_group.callback(
@@ -3414,14 +3428,14 @@ async def test_fame_and_defame_mention_multi_user_with_group_avatars_and_50_targ
     raid_mentions = " ".join(f"<@{m.id}>" for m in raid_50)
     raid_avatar_file = discord.File(io.BytesIO(b"png50"), filename="fame_avatars.png")
     with (
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(return_value=False)),
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch(
-            "cogs.fame.modify_users_fame",
+            "services.fame.mentions.modify_users_fame",
             new=AsyncMock(return_value={}),
         ) as mock_modify_50,
-        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=fake_card)) as mock_card_50,
-        patch("cogs.fame.build_group_avatar_file", new=AsyncMock(return_value=raid_avatar_file)),
+        patch("services.fame.common.create_fame_card_record", new=AsyncMock(return_value=fake_card)) as mock_card_50,
+        patch("services.fame.mentions.build_group_avatar_file", new=AsyncMock(return_value=raid_avatar_file)),
     ):
         await cog_50.fame_group.callback(cog_50, ctx_50, args=f"{raid_mentions} full alliance!")
 
@@ -3444,14 +3458,17 @@ async def test_fame_mention_party_self_inclusion_duo_and_trio_end_to_end():
     )
     duo_avatar_file = discord.File(io.BytesIO(b"duo"), filename="fame_avatars.png")
     with (
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(return_value=False)),
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch(
-            "cogs.fame.modify_users_fame",
+            "services.fame.mentions.modify_users_fame",
             new=AsyncMock(return_value={str(MENTION_TARGET_1_ID): 2}),
         ) as mock_modify,
-        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=duo_card)) as mock_create_card,
-        patch("cogs.fame.build_group_avatar_file", new=AsyncMock(return_value=duo_avatar_file)) as mock_build_avatars,
+        patch("services.fame.common.create_fame_card_record", new=AsyncMock(return_value=duo_card)) as mock_create_card,
+        patch(
+            "services.fame.mentions.build_group_avatar_file",
+            new=AsyncMock(return_value=duo_avatar_file),
+        ) as mock_build_avatars,
     ):
         await cog.fame_group.callback(cog, ctx, args=f"<@{MENTION_ACTOR_ID}> <@{MENTION_TARGET_1_ID}> duo clear")
 
@@ -3497,9 +3514,9 @@ async def test_fame_mention_party_self_inclusion_duo_and_trio_end_to_end():
     btn_interaction.followup.send = AsyncMock()
 
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=duo_card)),
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=duo_card)),
         patch(
-            "views.fame.modify_users_fame",
+            "services.fame.actions.modify_users_fame",
             new=AsyncMock(return_value={str(MENTION_ACTOR_ID): 3}),
         ) as mock_btn_modify,
     ):
@@ -3522,8 +3539,8 @@ async def test_fame_mention_party_self_inclusion_duo_and_trio_end_to_end():
     # Alice (original actor) clicks Give fame -> rejected cleanly
     btn_interaction.user = alice
     with (
-        patch("views.fame.get_fame_card", new=AsyncMock(return_value=duo_card)),
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_actor_modify,
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=duo_card)),
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_actor_modify,
     ):
         await duo_view.action_button.callback(btn_interaction)
     mock_actor_modify.assert_not_awaited()
@@ -3540,14 +3557,17 @@ async def test_fame_mention_party_self_inclusion_duo_and_trio_end_to_end():
         target_ids=[str(MENTION_TARGET_1_ID), str(MENTION_ACTOR_ID), str(MENTION_TARGET_2_ID)],
     )
     with (
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(return_value=False)),
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch(
-            "cogs.fame.modify_users_fame",
+            "services.fame.mentions.modify_users_fame",
             new=AsyncMock(return_value={}),
         ) as mock_trio_modify,
-        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=trio_card)) as mock_trio_card,
-        patch("cogs.fame.build_group_avatar_file", new=AsyncMock(return_value=duo_avatar_file)) as mock_trio_avatars,
+        patch("services.fame.common.create_fame_card_record", new=AsyncMock(return_value=trio_card)) as mock_trio_card,
+        patch(
+            "services.fame.mentions.build_group_avatar_file",
+            new=AsyncMock(return_value=duo_avatar_file),
+        ) as mock_trio_avatars,
     ):
         await cog.fame_group.callback(
             cog,
@@ -3588,14 +3608,17 @@ async def test_fame_mention_graceful_fallback_on_avatar_and_card_failures(avatar
     cog, ctx = _make_mention_context(actor=actor, message_mentions=[bob, carol])
 
     with (
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(return_value=False)),
-        patch("cogs.fame.get_server_config", new=AsyncMock(side_effect=RuntimeError("config down"))),
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.common.get_server_config", new=AsyncMock(side_effect=RuntimeError("config down"))),
         patch(
-            "cogs.fame.modify_users_fame",
+            "services.fame.mentions.modify_users_fame",
             new=AsyncMock(return_value={}),
         ),
-        patch("cogs.fame.create_fame_card", new=AsyncMock(side_effect=RuntimeError("card insert failed"))),
-        patch("cogs.fame.build_group_avatar_file", new=avatar_patch),
+        patch(
+            "services.fame.common.create_fame_card_record",
+            new=AsyncMock(side_effect=RuntimeError("card insert failed")),
+        ),
+        patch("services.fame.mentions.build_group_avatar_file", new=avatar_patch),
     ):
         await cog.fame_group.callback(cog, ctx, args=f"<@{MENTION_TARGET_1_ID}> <@{MENTION_TARGET_2_ID}> gg")
 
@@ -3618,10 +3641,10 @@ async def test_fame_mention_validation_and_non_duplicate_failure_replies():
     cog, ctx = _make_mention_context(actor=actor, message_mentions=[bot_member])
 
     with (
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(return_value=False)),
-        patch("cogs.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
-        patch("cogs.fame.create_fame_card", new=AsyncMock()) as mock_card,
-        patch("cogs.fame.build_group_avatar_file", new=AsyncMock()) as mock_avatars,
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.fame.mentions.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.common.create_fame_card_record", new=AsyncMock()) as mock_card,
+        patch("services.fame.mentions.build_group_avatar_file", new=AsyncMock()) as mock_avatars,
     ):
         for command, bad_args, expected_fragment in (
             (cog.fame_group, "Bob", "Please mention at least one user"),
@@ -3644,12 +3667,12 @@ async def test_fame_mention_validation_and_non_duplicate_failure_replies():
     bob = _make_mention_member(MENTION_TARGET_1_ID, display_name="Bob")
     cog2, ctx2 = _make_mention_context(actor=actor, message_mentions=[bob])
     with (
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
         patch(
-            "cogs.fame.modify_users_fame",
+            "services.fame.mentions.modify_users_fame",
             new=AsyncMock(side_effect=SelfFameError(action="raise")),
         ),
-        patch("cogs.fame.create_fame_card", new=AsyncMock()) as mock_card2,
+        patch("services.fame.common.create_fame_card_record", new=AsyncMock()) as mock_card2,
     ):
         await cog2.fame_group.callback(cog2, ctx2, args=f"<@{MENTION_TARGET_1_ID}>")
     assert ctx2.reply.await_args.args[0] == "You cannot raise your own fame!"
@@ -3658,8 +3681,8 @@ async def test_fame_mention_validation_and_non_duplicate_failure_replies():
     # Unexpected non-DB runtime error replies GENERIC_ERROR cleanly
     ctx2.reply.reset_mock()
     with (
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(return_value=False)),
-        patch("cogs.fame.modify_users_fame", new=AsyncMock(side_effect=RuntimeError("unexpected"))),
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.fame.mentions.modify_users_fame", new=AsyncMock(side_effect=RuntimeError("unexpected"))),
     ):
         await cog2.fame_group.callback(cog2, ctx2, args=f"<@{MENTION_TARGET_1_ID}>")
     assert ctx2.reply.await_args.args[0] == GENERIC_ERROR
@@ -3714,10 +3737,13 @@ async def test_fame_mention_grouchibot_edit_idempotency_failed_retry_timeout_and
 
     with (
         patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(side_effect=fake_has_executed)),
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.fame.modify_users_fame", new=AsyncMock(side_effect=fake_modify_success)) as mock_modify,
-        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=fake_card)) as mock_card,
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(side_effect=fake_has_executed)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
+        patch(
+            "services.fame.mentions.modify_users_fame",
+            new=AsyncMock(side_effect=fake_modify_success),
+        ) as mock_modify,
+        patch("services.fame.common.create_fame_card_record", new=AsyncMock(return_value=fake_card)) as mock_card,
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
         initial_msg = make_msg(f"<@{fake_bot_user.id}> fame <@{MENTION_TARGET_1_ID}> great carry", mentions=[bob])
@@ -3748,9 +3774,9 @@ async def test_fame_mention_grouchibot_edit_idempotency_failed_retry_timeout_and
     # 1b. DuplicateFameActionError (e.g. defame after fame when lookup misses) is also silently ignored
     with (
         patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
         patch(
-            "cogs.fame.modify_users_fame",
+            "services.fame.mentions.modify_users_fame",
             new=AsyncMock(
                 side_effect=DuplicateFameActionError(
                     source=FameSource.DEFAME_MENTION_COMMAND,
@@ -3758,7 +3784,7 @@ async def test_fame_mention_grouchibot_edit_idempotency_failed_retry_timeout_and
                 )
             ),
         ) as mock_dup_modify,
-        patch("cogs.fame.create_fame_card", new=AsyncMock()) as mock_dup_card,
+        patch("services.fame.common.create_fame_card_record", new=AsyncMock()) as mock_dup_card,
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_dup_reply,
     ):
         dup_msg = make_msg(
@@ -3805,10 +3831,13 @@ async def test_fame_mention_grouchibot_edit_idempotency_failed_retry_timeout_and
     )
     with (
         patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(side_effect=fake_race_has_executed)),
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.fame.modify_users_fame", new=AsyncMock(side_effect=slow_race_modify)) as mock_race_modify,
-        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=fake_card)) as mock_race_card,
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(side_effect=fake_race_has_executed)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
+        patch(
+            "services.fame.mentions.modify_users_fame",
+            new=AsyncMock(side_effect=slow_race_modify),
+        ) as mock_race_modify,
+        patch("services.fame.common.create_fame_card_record", new=AsyncMock(return_value=fake_card)) as mock_race_card,
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_race_reply,
     ):
         task_init = asyncio.create_task(bot.process_commands(race_init_msg))
@@ -3826,13 +3855,13 @@ async def test_fame_mention_grouchibot_edit_idempotency_failed_retry_timeout_and
     # 2. Failed initial validation (no DB write) followed by valid edit succeeds on retry
     with (
         patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(return_value=False)),
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch(
-            "cogs.fame.modify_users_fame",
+            "services.fame.mentions.modify_users_fame",
             new=AsyncMock(return_value={str(MENTION_TARGET_1_ID): 2}),
         ) as mock_retry_modify,
-        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=fake_card)) as mock_retry_card,
+        patch("services.fame.common.create_fame_card_record", new=AsyncMock(return_value=fake_card)) as mock_retry_card,
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
         bad_msg = make_msg(f"<@{fake_bot_user.id}> fame Bob", message_id=MENTION_MSG_ID + 1)
@@ -3863,8 +3892,8 @@ async def test_fame_mention_grouchibot_edit_idempotency_failed_retry_timeout_and
     )
     with (
         patch("bot.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)),
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(return_value=False)),
-        patch("cogs.fame.modify_users_fame", new=AsyncMock()) as mock_timeout_modify,
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.fame.mentions.modify_users_fame", new=AsyncMock()) as mock_timeout_modify,
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
         for content in (
@@ -3882,9 +3911,9 @@ async def test_fame_mention_grouchibot_edit_idempotency_failed_retry_timeout_and
     # 4. Database error propagates to GrouchiBot.on_command_error and replies GENERIC_ERROR
     with (
         patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
         patch(
-            "cogs.fame.modify_users_fame",
+            "services.fame.mentions.modify_users_fame",
             new=AsyncMock(side_effect=ServerSelectionTimeoutError("db down")),
         ),
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
@@ -3951,13 +3980,13 @@ async def test_fame_cog_group_cog_registers_both_slash_and_mention_subcommands()
 
     with (
         patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
-        patch("cogs.fame.has_mention_command_executed", new=AsyncMock(return_value=False)),
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=ServerConfig(server_id="111"))),
+        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=ServerConfig(server_id="111"))),
         patch(
-            "cogs.fame.modify_users_fame",
+            "services.fame.mentions.modify_users_fame",
             new=AsyncMock(return_value={str(MENTION_TARGET_1_ID): 1}),
         ) as mock_modify,
-        patch("cogs.fame.create_fame_card", new=AsyncMock(return_value=_make_fame_card())),
+        patch("services.fame.common.create_fame_card_record", new=AsyncMock(return_value=_make_fame_card())),
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
         await bot.process_commands(make_msg(f"<@{bot._connection.user.id}> fame set <@{MENTION_TARGET_1_ID}> 10"))

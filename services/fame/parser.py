@@ -5,6 +5,7 @@ from typing import Final, Literal
 import discord
 from discord.ext import commands
 
+from services.fame.errors import FameParseError
 from utils.constants import GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
 from utils.text import sanitize_user_message
 from utils.user import is_bot_or_system_user, resolve_guild_member
@@ -18,10 +19,6 @@ _LEADING_MENTION_SEPARATOR_RE: Final[re.Pattern[str]] = re.compile(r"[\s,]*")
 _LEADING_ROLE_MENTION_RE: Final[re.Pattern[str]] = re.compile(r"<@&[0-9]{15,22}>")
 _LEADING_MASS_MENTION_RE: Final[re.Pattern[str]] = re.compile(r"@(?:everyone|here)\b", re.IGNORECASE)
 _MESSAGE_MENTION_RE: Final[re.Pattern[str]] = re.compile(r"<(@[!&]?|#)([0-9]{15,22})>")
-
-
-class FameParseError(Exception):
-    """Raised when fame or defame mention arguments cannot be parsed into valid targets."""
 
 
 @dataclass(frozen=True, slots=True)
