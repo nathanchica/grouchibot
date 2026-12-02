@@ -6,7 +6,9 @@ import pymongo
 import pytest
 from bson import ObjectId
 from pydantic import ValidationError
+from pymongo.errors import BulkWriteError, DuplicateKeyError
 
+from db import is_duplicate_key_error
 from db.client import (
     MONGO_URI_PLACEHOLDERS,
     get_database,
@@ -911,3 +913,70 @@ def test_fame_card_model_normalizes_and_validates():
                 target_ids=raw_targets,  # type: ignore[arg-type]
                 expires_at=naive_expires,
             )
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected"),
+    [
+        (DuplicateKeyError("E11000 duplicate key error"), True),
+        (
+            BulkWriteError(
+                {
+                    "writeErrors": [{"index": 0, "code": 11000, "errmsg": "E11000 duplicate key error"}],
+                    "writeConcernErrors": [],
+                }
+            ),
+            True,
+        ),
+        (
+            BulkWriteError(
+                {
+                    "writeErrors": [{"index": 1, "code": 11001}, {"index": 2, "code": 12582}],
+                    "writeConcernErrors": [],
+                }
+            ),
+            True,
+        ),
+        (
+            DuplicateKeyError(
+                "E11000 duplicate key error",
+                11000,
+                {"code": 11000, "errorLabels": ["TransientTransactionError"]},
+            ),
+            False,
+        ),
+        (
+            BulkWriteError(
+                {
+                    "writeErrors": [{"index": 0, "code": 11000}],
+                    "writeConcernErrors": [],
+                    "errorLabels": ["TransientTransactionError"],
+                }
+            ),
+            False,
+        ),
+        (
+            BulkWriteError(
+                {
+                    "writeErrors": [{"index": 0, "code": 11000}],
+                    "writeConcernErrors": [{"code": 64, "errmsg": "wtimeout"}],
+                }
+            ),
+            False,
+        ),
+        (
+            BulkWriteError(
+                {
+                    "writeErrors": [{"index": 0, "code": 11000}, {"index": 1, "code": 121}],
+                    "writeConcernErrors": [],
+                }
+            ),
+            False,
+        ),
+        (BulkWriteError({"writeErrors": [], "writeConcernErrors": []}), False),
+        (BulkWriteError({}), False),
+        (RuntimeError("boom"), False),
+    ],
+)
+def test_is_duplicate_key_error(exc: BaseException, expected: bool):
+    assert is_duplicate_key_error(exc=exc) is expected
