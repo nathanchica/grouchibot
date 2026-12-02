@@ -5,9 +5,7 @@ from discord.ext.commands.view import StringView
 
 from cogs._admin import AdminMentionCog
 from db import (
-    ServerConfig,
     cancel_user_timeout,
-    get_server_config,
     list_active_timeouts,
     set_user_timeout,
 )
@@ -61,9 +59,6 @@ def _split_first_token(*, raw_text: str) -> tuple[str, str]:
 
 class TimeoutCog(AdminMentionCog):
     """Mention commands for timing users out from using bot commands."""
-
-    async def _fetch_server_config(self, *, server_id: str) -> ServerConfig:
-        return await get_server_config(db=self.bot.db, server_id=server_id)
 
     @commands.group(name="timeout", invoke_without_command=True, case_insensitive=True)
     async def timeout_group(self, context: commands.Context, *, args: str | None = None) -> None:
@@ -134,7 +129,7 @@ class TimeoutCog(AdminMentionCog):
     @timeout_group.command(name="cancel")
     async def cancel_timeout(self, context: commands.Context, *, target: str | None = None) -> None:
         """Ends a user's active timeout early."""
-        if not await self._authorize_guild_admin(context=context):
+        if not await self._is_authorized_admin(context=context):
             return
 
         if target is None or not target.strip():

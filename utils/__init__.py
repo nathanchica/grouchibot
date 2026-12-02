@@ -32,15 +32,6 @@ from utils.emoji import (
     normalize_emoji,
     normalize_optional_emoji,
 )
-from utils.fame_parser import (
-    MAX_FAME_TARGETS,
-    FameAction,
-    FameMentionParseResult,
-    FameParseError,
-    extract_leading_fame_targets,
-    parse_fame_mention_args,
-    resolve_message_mentions,
-)
 from utils.interactions import send_ephemeral_notice, send_non_pinging_reply
 from utils.lock import KeyedAsyncLock
 from utils.perms import has_any_role, has_moderate_members_permission, is_server_admin
@@ -81,16 +72,12 @@ __all__ = [
     "GROUP_AVATAR_FILENAME",
     "GUILD_ONLY_ERROR",
     "MAX_FAME_MESSAGE_LENGTH",
-    "MAX_FAME_TARGETS",
     "MAX_TIMEOUT_SECONDS",
     "MIN_TIMEOUT_SECONDS",
     "RATE_LIMITED_ERROR",
     "USER_BOT_CACHE_MAXSIZE",
     "USER_BOT_CACHE_TTL_SECONDS",
     "CommandDoc",
-    "FameAction",
-    "FameMentionParseResult",
-    "FameParseError",
     "KeyedAsyncLock",
     "build_command_usage_embed",
     "build_group_avatar_file",
@@ -99,7 +86,6 @@ __all__ = [
     "contains_url_or_invite",
     "emoji_comparison_key",
     "escape_discord_text",
-    "extract_leading_fame_targets",
     "extract_reaction_emoji",
     "extract_user_id",
     "format_code_preview",
@@ -119,10 +105,8 @@ __all__ = [
     "normalize_multiline",
     "normalize_optional_emoji",
     "normalize_single_line",
-    "parse_fame_mention_args",
     "parse_timeout_duration",
     "resolve_guild_member",
-    "resolve_message_mentions",
     "resolve_reaction_author_id",
     "resolve_user_id",
     "sanitize_user_message",

@@ -3,8 +3,6 @@ from typing import Final
 
 from pymongo.errors import BulkWriteError, DuplicateKeyError, PyMongoError
 
-from db.constants import FameSource
-
 DUPLICATE_KEY_ERROR_CODES: Final[frozenset[int]] = frozenset({11000, 11001, 12582})
 
 
@@ -16,25 +14,8 @@ class TimeoutLookupError(DatabaseUnavailableError):
     """Raised when active timeout verification fails or times out."""
 
 
-class FameError(Exception):
-    """Base exception for expected fame domain rule rejections."""
-
-
-class SelfFameError(FameError):
-    """Raised when a user attempts to adjust their own fame."""
-
-    def __init__(self, *, action: str) -> None:
-        self.action = action
-        super().__init__(f"Cannot {action} own fame")
-
-
-class DuplicateFameActionError(FameError):
-    """Raised when a user repeats a fame action for an already-recorded source."""
-
-    def __init__(self, *, source: FameSource, target_ids: Sequence[str]) -> None:
-        self.source = source
-        self.target_ids = tuple(target_ids)
-        super().__init__(f"Duplicate fame action for source {source.value}")
+class DuplicateRecordError(Exception):
+    """Raised when a database write violates a unique key or idempotency constraint."""
 
 
 def is_database_error(*, exc: BaseException) -> bool:

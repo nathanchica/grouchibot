@@ -3,7 +3,6 @@ from typing import Final
 from discord.ext import commands
 
 from cogs._admin import AdminMentionCog
-from db import ServerConfig, get_server_config
 from utils.documentation import CommandDoc
 from utils.interactions import send_non_pinging_reply
 from views.config import (
@@ -40,9 +39,6 @@ CONFIG_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
 
 class ConfigCog(AdminMentionCog):
     """Mention commands for viewing, editing, and resetting per-server configuration."""
-
-    async def _fetch_server_config(self, *, server_id: str) -> ServerConfig:
-        return await get_server_config(db=self.bot.db, server_id=server_id)
 
     @commands.group(name="config", aliases=["settings"], invoke_without_command=True, case_insensitive=True)
     async def config_group(self, context: commands.Context) -> None:

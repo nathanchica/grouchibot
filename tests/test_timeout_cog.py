@@ -127,7 +127,7 @@ async def test_timeout_commands_reject_dm_and_non_admins(
     config = ServerConfig(server_id="111000000000000001", admin_role_ids=["999"])
 
     with (
-        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch("cogs.timeout.set_user_timeout", new=AsyncMock()) as mock_set,
         patch("cogs.timeout.cancel_user_timeout", new=AsyncMock()) as mock_cancel,
         patch("cogs.timeout.list_active_timeouts", new=AsyncMock()) as mock_list,
@@ -152,7 +152,7 @@ async def test_timeout_group_bare_displays_usage_embed():
     cog, ctx = _make_context()
     config = ServerConfig(server_id="111000000000000001", embed_color=EmbedColor.BLURPLE, admin_role_ids=["999"])
 
-    with patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await cog.timeout_group.callback(cog, ctx, args=None)
 
     embed = ctx.reply.await_args.kwargs["embed"]
@@ -179,7 +179,7 @@ async def test_timeout_user_success_and_allows_targeting_other_admins():
         )
 
     with (
-        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch("cogs.timeout.set_user_timeout", new=AsyncMock(side_effect=fake_set_user_timeout)) as mock_set,
     ):
         await cog.timeout_group.callback(cog, ctx, args=f"<@{TARGET_ID}> 3 days")
@@ -209,7 +209,7 @@ async def test_timeout_user_validation_guards():
     config = ServerConfig(server_id="111000000000000001", admin_role_ids=["999"])
 
     with (
-        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch("cogs.timeout.set_user_timeout", new=AsyncMock()) as mock_set,
     ):
         for args, expected in [
@@ -263,7 +263,7 @@ async def test_timeout_commands_handle_db_failures_globally():
     db_exc = ServerSelectionTimeoutError("db unreachable")
     with (
         patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
-        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch("cogs.timeout.set_user_timeout", new=AsyncMock(side_effect=db_exc)),
         patch("cogs.timeout.cancel_user_timeout", new=AsyncMock(side_effect=db_exc)),
         patch("cogs.timeout.list_active_timeouts", new=AsyncMock(side_effect=db_exc)),
@@ -296,7 +296,7 @@ async def test_cancel_timeout_success_not_timed_out_self_cancel_and_departed_use
     )
 
     with (
-        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch("cogs.timeout.cancel_user_timeout", new=AsyncMock(return_value=removed_timeout)) as mock_cancel,
     ):
         await cog.cancel_timeout.callback(cog, ctx, target=f"<@{TARGET_ID}>")
@@ -341,7 +341,7 @@ async def test_list_timeouts_empty_populated_and_truncation():
     config = ServerConfig(server_id="111000000000000001", embed_color=EmbedColor.GOLD, admin_role_ids=["999"])
 
     with (
-        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch("cogs.timeout.list_active_timeouts", new=AsyncMock(return_value=[])),
     ):
         await cog.list_timeouts.callback(cog, ctx)
@@ -364,7 +364,7 @@ async def test_list_timeouts_empty_populated_and_truncation():
         expires_at=datetime(2026, 12, 3, 10, 0, 0, tzinfo=UTC),
     )
     with (
-        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch("cogs.timeout.list_active_timeouts", new=AsyncMock(return_value=[t1, t2])),
     ):
         ctx.reply.reset_mock()
@@ -388,7 +388,7 @@ async def test_list_timeouts_empty_populated_and_truncation():
         for idx in range(TIMEOUT_LIST_PAGE_SIZE)
     ]
     with (
-        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch("cogs.timeout.list_active_timeouts", new=AsyncMock(return_value=ten_timeouts)),
     ):
         ctx.reply.reset_mock()
@@ -399,7 +399,7 @@ async def test_list_timeouts_empty_populated_and_truncation():
     assert ten_embed.footer.text == "10 active timeouts"
 
     # Reject stray extra arguments
-    with patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         ctx.reply.reset_mock()
         await cog.list_timeouts.callback(cog, ctx, extra="unexpected")
         assert ctx.reply.await_args.args[0] == "Usage: `timeout list`"
@@ -417,7 +417,7 @@ async def test_list_timeouts_empty_populated_and_truncation():
     sent_message = MagicMock(spec=discord.Message)
     ctx.reply = AsyncMock(return_value=sent_message)
     with (
-        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch("cogs.timeout.list_active_timeouts", new=AsyncMock(return_value=many_timeouts)),
     ):
         await cog.list_timeouts.callback(cog, ctx)
@@ -562,7 +562,7 @@ async def test_grouchibot_mention_dispatch_routes_timeout_subcommands_and_fallba
 
     with (
         patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
-        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch("cogs.timeout.set_user_timeout", new=AsyncMock(return_value=saved)) as mock_set,
         patch("cogs.timeout.cancel_user_timeout", new=AsyncMock(return_value=saved)) as mock_cancel,
         patch("cogs.timeout.list_active_timeouts", new=AsyncMock(return_value=[saved])) as mock_list,
@@ -618,7 +618,7 @@ async def test_timeout_user_supports_quoted_display_name_uncached_id_and_overwri
         )
 
     with (
-        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch("cogs.timeout.set_user_timeout", new=AsyncMock(side_effect=fake_set_user_timeout)) as mock_set,
     ):
         await cog.timeout_group.callback(cog, ctx, args='"Jake Smith" 1h 30m')
@@ -658,7 +658,7 @@ async def test_cancel_timeout_supports_quoted_display_name_and_rejects_unclosed_
     )
 
     with (
-        patch("cogs.timeout.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch("cogs.timeout.cancel_user_timeout", new=AsyncMock(return_value=removed_timeout)) as mock_cancel,
     ):
         await cog.cancel_timeout.callback(cog, ctx, target='"Jake Smith"')

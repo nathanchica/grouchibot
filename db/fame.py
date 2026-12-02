@@ -16,7 +16,7 @@ from db.constants import (
     FameCardAction,
     FameSource,
 )
-from db.errors import DuplicateFameActionError, SelfFameError, is_duplicate_key_error
+from db.errors import DuplicateRecordError, is_duplicate_key_error
 from db.models import (
     FameCard,
     FameTransaction,
@@ -104,13 +104,13 @@ async def modify_users_fame(
     Returns an ordered mapping of `{receiver_id: new_total_fame}`.
     Enforces the following rules:
     1. `receiver_ids` must be non-empty; duplicates are collapsed while preserving order.
-    2. Raises `SelfFameError` when `giver_id` is included in `receiver_ids`.
+    2. Raises `ValueError` when `giver_id` is included in `receiver_ids`.
     3. When `source_id` is provided, the unique partial index on
        `(server_id, source, source_id, giver_id, receiver_id)` prevents duplicate actions
        for that source instance, and mention commands also share an action-independent
        `idempotency_key` (`mention_command:<source_id>`) indexed on
        `(server_id, idempotency_key, giver_id, receiver_id)` so raise/defame edits collide
-       and raise `DuplicateFameActionError`.
+       and raise `DuplicateRecordError`.
     4. Targets without prior fame records are initialized from 0 and adjusted by `amount`.
     """
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
@@ -135,9 +135,8 @@ async def modify_users_fame(
     ):
         resolved_idempotency_key = build_mention_idempotency_key(message_id=source_id_str)
 
-    action_word = "raise" if amount >= 0 else "drop"
     if giver_id_str in deduped_receivers:
-        raise SelfFameError(action=action_word)
+        raise ValueError("giver_id cannot be included in receiver_ids")
 
     now = datetime.now(UTC)
     tx_docs = [
@@ -178,12 +177,9 @@ async def modify_users_fame(
         try:
             await db[COLLECTION_FAME_TRANSACTIONS].insert_many(tx_docs, ordered=True, session=session)
         except (DuplicateKeyError, BulkWriteError) as err:
-            # Propagate DuplicateFameActionError out of callback so with_transaction aborts cleanly
+            # Propagate DuplicateRecordError out of callback so with_transaction aborts cleanly
             if is_duplicate_key_error(exc=err):
-                raise DuplicateFameActionError(
-                    source=resolved_source,
-                    target_ids=deduped_receivers,
-                ) from err
+                raise DuplicateRecordError("Duplicate fame transaction record") from err
             raise
         await db[COLLECTION_USER_FAME_TOTALS].bulk_write(bulk_ops, ordered=True, session=session)
         cursor = db[COLLECTION_USER_FAME_TOTALS].find(
@@ -330,7 +326,7 @@ async def set_user_fame_as_admin(
     return {target_id_str: new_fame_val}
 
 
-async def create_fame_card(
+async def create_fame_card_record(
     *,
     db: AsyncIOMotorDatabase,
     server_id: str,
@@ -359,7 +355,7 @@ async def create_fame_card(
     return card
 
 
-async def get_fame_card(
+async def get_fame_card_record(
     *,
     db: AsyncIOMotorDatabase,
     card_id: str,

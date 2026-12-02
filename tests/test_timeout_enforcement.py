@@ -90,7 +90,7 @@ async def test_mention_commands_block_timed_out_user_and_timed_out_admin_includi
 
     with (
         patch("bot.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)),
-        patch("cogs.config.get_server_config", new=AsyncMock()) as mock_cfg,
+        patch("services.common.get_server_config", new=AsyncMock()) as mock_cfg,
         patch("cogs.timeout.cancel_user_timeout", new=AsyncMock()) as mock_cancel,
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
@@ -242,8 +242,8 @@ async def test_give_fame_button_blocks_timed_out_user_ephemerally():
     interaction.response.send_message = AsyncMock()
 
     with (
-        patch("views.fame.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)),
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.actions.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)),
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         await button.callback(interaction)
 
@@ -279,9 +279,9 @@ async def test_reaction_fame_ignores_timed_out_reactor_silently():
     )
 
     with (
-        patch("cogs.fame.get_server_config", new=AsyncMock(return_value=config)),
-        patch("cogs.fame.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)),
-        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.reactions.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)),
+        patch("services.fame.reactions.modify_user_fame", new=AsyncMock()) as mock_modify,
     ):
         await cog.on_raw_reaction_add(payload)
 
@@ -490,7 +490,7 @@ async def test_profile_cog_and_error_fallbacks_handle_timeouts_and_http_errors()
     # Profile mention commands are blocked by global timeout check before loading config
     with (
         patch("bot.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)),
-        patch("cogs.profile.get_server_config", new=AsyncMock()) as mock_profile_cfg,
+        patch("services.common.get_server_config", new=AsyncMock()) as mock_profile_cfg,
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
         await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> profile set nick NewNick"))
@@ -610,7 +610,7 @@ async def test_global_fail_closed_timeout_lookup_and_runtime_db_errors():
 
     with (
         patch("bot.fetch_active_timeout", new=AsyncMock(side_effect=lookup_err)),
-        patch("cogs.config.get_server_config", new=AsyncMock()) as mock_cfg,
+        patch("services.common.get_server_config", new=AsyncMock()) as mock_cfg,
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
         for content in (
@@ -646,8 +646,8 @@ async def test_global_fail_closed_timeout_lookup_and_runtime_db_errors():
     btn_interaction.response.is_done = MagicMock(return_value=False)
     btn_interaction.response.send_message = AsyncMock()
     with (
-        patch("views.fame.fetch_active_timeout", new=AsyncMock(side_effect=lookup_err)),
-        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.actions.fetch_active_timeout", new=AsyncMock(side_effect=lookup_err)),
+        patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         await button.callback(btn_interaction)
     btn_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
@@ -664,10 +664,11 @@ async def test_global_fail_closed_timeout_lookup_and_runtime_db_errors():
     payload.emoji = MagicMock(id=None, name="⭐")
     with (
         patch(
-            "cogs.fame.get_server_config", new=AsyncMock(return_value=ServerConfig(server_id="111", fame_emoji_id="⭐"))
+            "services.fame.reactions.get_server_config",
+            new=AsyncMock(return_value=ServerConfig(server_id="111", fame_emoji_id="⭐")),
         ),
-        patch("cogs.fame.fetch_active_timeout", new=AsyncMock(side_effect=lookup_err)),
-        patch("cogs.fame.modify_user_fame", new=AsyncMock()) as mock_reaction_modify,
+        patch("services.fame.reactions.fetch_active_timeout", new=AsyncMock(side_effect=lookup_err)),
+        patch("services.fame.reactions.modify_user_fame", new=AsyncMock()) as mock_reaction_modify,
     ):
         await fame_cog.on_raw_reaction_add(payload)
     mock_reaction_modify.assert_not_awaited()

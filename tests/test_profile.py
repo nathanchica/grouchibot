@@ -18,7 +18,7 @@ from cogs.profile import (
     _ProfileInputError,
     setup,
 )
-from db.constants import DEFAULT_EMBED_COLOR, EmbedColor
+from db.constants import EmbedColor
 from db.models import ServerConfig
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
@@ -182,7 +182,7 @@ async def test_set_avatar_rejects_outside_guild(profile_cog: ProfileCog):
 async def test_set_avatar_fails_closed_on_config_error(profile_cog: ProfileCog):
     context = _make_context()
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(side_effect=RuntimeError("db down"))):
+    with patch("services.common.get_server_config", new=AsyncMock(side_effect=RuntimeError("db down"))):
         await profile_cog.set_avatar.callback(profile_cog, context)
 
     _assert_safe_reply(context, CONFIG_LOAD_ERROR)
@@ -193,7 +193,7 @@ async def test_set_avatar_rejects_non_admin_even_with_moderate_members(profile_c
     context = _make_context(roles=[555], permissions=discord.Permissions(moderate_members=True))
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_avatar.callback(profile_cog, context)
 
     _assert_safe_reply(context, ADMIN_PERMISSION_ERROR)
@@ -209,7 +209,7 @@ async def test_set_avatar_falls_back_to_moderate_members_when_admin_roles_empty(
     )
     config = ServerConfig(server_id="111", admin_role_ids=[])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_avatar.callback(profile_cog, context)
 
     context.guild.me.edit.assert_awaited_once_with(
@@ -223,7 +223,7 @@ async def test_set_avatar_rejects_when_bot_member_missing_from_cache(profile_cog
     context = _make_context(bot_member_profile=None)
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_avatar.callback(profile_cog, context)
 
     _assert_safe_reply(context, MISSING_MEMBER_ERROR)
@@ -233,7 +233,7 @@ async def test_set_nick_rejects_when_bot_member_missing_from_cache(profile_cog: 
     context = _make_context(bot_member_profile=None)
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_nick.callback(profile_cog, context, nickname="NewBot")
 
     _assert_safe_reply(context, MISSING_MEMBER_ERROR)
@@ -243,7 +243,7 @@ async def test_set_avatar_prompts_when_no_attachment(profile_cog: ProfileCog):
     context = _make_context(attachments=[])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_avatar.callback(profile_cog, context)
 
     _assert_safe_reply(context, "Please attach an image")
@@ -255,7 +255,7 @@ async def test_set_avatar_rejects_links_and_extra_text(profile_cog: ProfileCog, 
     context = _make_context(attachments=[])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_avatar.callback(profile_cog, context, extra=bad_extra)
 
     _assert_safe_reply(context, "links and extra text are not supported")
@@ -267,7 +267,7 @@ async def test_set_image_default_directs_user_to_profile_reset_command(profile_c
     context = _make_context(attachments=[])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_avatar.callback(profile_cog, context, extra=default_arg)
 
     context.guild.me.edit.assert_not_called()
@@ -278,7 +278,7 @@ async def test_set_avatar_rejects_multiple_attachments(profile_cog: ProfileCog):
     context = _make_context(attachments=[_make_attachment(), _make_attachment()])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_avatar.callback(profile_cog, context)
 
     context.guild.me.edit.assert_not_called()
@@ -290,7 +290,7 @@ async def test_set_avatar_rejects_unsupported_content_type_without_downloading(p
     context = _make_context(attachments=[attachment])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_avatar.callback(profile_cog, context)
 
     attachment.read.assert_not_called()
@@ -303,7 +303,7 @@ async def test_set_avatar_rejects_oversized_attachment_before_download(profile_c
     context = _make_context(attachments=[attachment])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_avatar.callback(profile_cog, context)
 
     attachment.read.assert_not_called()
@@ -320,7 +320,7 @@ async def test_set_avatar_rejects_oversized_downloaded_bytes(profile_cog: Profil
     context = _make_context(attachments=[attachment])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_avatar.callback(profile_cog, context)
 
     attachment.read.assert_awaited_once()
@@ -363,7 +363,7 @@ async def test_set_avatar_handles_attachment_download_failure(profile_cog: Profi
     context = _make_context(attachments=[attachment])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_avatar.callback(profile_cog, context)
 
     context.guild.me.edit.assert_not_called()
@@ -375,7 +375,7 @@ async def test_set_avatar_rejects_spoofed_image_bytes(profile_cog: ProfileCog):
     context = _make_context(attachments=[attachment])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_avatar.callback(profile_cog, context)
 
     context.guild.me.edit.assert_not_called()
@@ -401,7 +401,7 @@ async def test_set_avatar_accepts_valid_image_formats(
     context = _make_context(attachments=[attachment])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_avatar.callback(profile_cog, context)
 
     context.guild.me.edit.assert_awaited_once_with(
@@ -416,7 +416,7 @@ async def test_set_banner_updates_banner(profile_cog: ProfileCog):
     context = _make_context(attachments=[attachment])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_banner.callback(profile_cog, context)
 
     context.guild.me.edit.assert_awaited_once_with(
@@ -430,7 +430,7 @@ async def test_set_banner_prompts_when_missing_attachment(profile_cog: ProfileCo
     context = _make_context(attachments=[])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_banner.callback(profile_cog, context)
 
     context.guild.me.edit.assert_not_called()
@@ -442,7 +442,7 @@ async def test_set_nick_rejects_missing_or_invisible_nick(profile_cog: ProfileCo
     context = _make_context()
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_nick.callback(profile_cog, context, nickname=bad_nick)
 
     context.guild.me.edit.assert_not_called()
@@ -453,7 +453,7 @@ async def test_set_nick_rejects_too_long_nickname(profile_cog: ProfileCog):
     context = _make_context()
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_nick.callback(profile_cog, context, nickname="a" * (MAX_NICKNAME_LENGTH + 1))
 
     context.guild.me.edit.assert_not_called()
@@ -464,7 +464,7 @@ async def test_set_nick_sets_and_escapes_nickname(profile_cog: ProfileCog):
     context = _make_context()
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_nick.callback(profile_cog, context, nickname="  Cool   *Bot*  ")
 
     context.guild.me.edit.assert_awaited_once_with(
@@ -478,7 +478,7 @@ async def test_set_nick_allows_literal_default_name(profile_cog: ProfileCog):
     context = _make_context()
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_nick.callback(profile_cog, context, nickname="default")
 
     context.guild.me.edit.assert_awaited_once_with(
@@ -493,7 +493,7 @@ async def test_set_bio_rejects_missing_or_invisible_bio(profile_cog: ProfileCog,
     context = _make_context()
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_bio.callback(profile_cog, context, bio=bad_bio)
 
     context.guild.me.edit.assert_not_called()
@@ -504,7 +504,7 @@ async def test_set_bio_rejects_too_long_bio(profile_cog: ProfileCog):
     context = _make_context()
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_bio.callback(profile_cog, context, bio="a" * (MAX_BIO_LENGTH + 1))
 
     context.guild.me.edit.assert_not_called()
@@ -516,7 +516,7 @@ async def test_set_bio_preserves_multiline_and_allows_literal_default(profile_co
     literal_default_context = _make_context()
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_bio.callback(profile_cog, context, bio="  Line 1\r\nLine 2\x00  ")
         await profile_cog.set_bio.callback(profile_cog, literal_default_context, bio="default")
 
@@ -541,7 +541,7 @@ async def test_reset_commands_clear_individual_and_all_fields(profile_cog: Profi
     all_context = _make_context()
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.reset_avatar.callback(profile_cog, avatar_context)
         await profile_cog.reset_banner.callback(profile_cog, banner_context)
         await profile_cog.reset_nick.callback(profile_cog, nick_context)
@@ -587,7 +587,7 @@ async def test_reset_rejects_non_admin_and_outside_guild(profile_cog: ProfileCog
     user_context = _make_context(roles=[123])
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.reset_all.callback(profile_cog, dm_context)
         await profile_cog.reset_avatar.callback(profile_cog, user_context)
 
@@ -604,7 +604,7 @@ async def test_reset_handles_forbidden_errors(profile_cog: ProfileCog):
     all_context.guild.me.edit = AsyncMock(side_effect=discord.Forbidden(response, "Missing Permissions"))
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.reset_nick.callback(profile_cog, nick_context)
         await profile_cog.reset_all.callback(profile_cog, all_context)
 
@@ -618,7 +618,7 @@ async def test_set_nick_handles_forbidden_error(profile_cog: ProfileCog):
     context.guild.me.edit = AsyncMock(side_effect=discord.Forbidden(response, "Missing Permissions"))
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_nick.callback(profile_cog, context, nickname="NewBot")
 
     _assert_safe_reply(context, NICK_FORBIDDEN_ERROR)
@@ -641,7 +641,7 @@ async def test_set_avatar_handles_http_errors(
     context.guild.me.edit = AsyncMock(side_effect=discord.HTTPException(response, "error"))
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.set_avatar.callback(profile_cog, context)
 
     _assert_safe_reply(context, expected_fragment)
@@ -658,7 +658,7 @@ async def test_profile_set_and_reset_groups_show_usage_embed_to_admin_and_reject
     user_reset_context = _make_context(roles=[123])
     config = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD, admin_role_ids=["999"])
 
-    with patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)):
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
         await profile_cog.profile_group.callback(profile_cog, admin_profile_context)
         await profile_cog.set_group.callback(profile_cog, admin_set_context)
         await profile_cog.reset_group.callback(profile_cog, admin_reset_context)
@@ -731,20 +731,21 @@ async def test_profile_set_and_reset_groups_show_usage_embed_to_admin_and_reject
     _assert_safe_reply(user_reset_context, ADMIN_PERMISSION_ERROR)
 
 
-async def test_profile_group_usage_falls_back_to_default_embed_color_on_error(profile_cog: ProfileCog):
+async def test_profile_group_usage_reuses_authorized_config_for_embed_color(profile_cog: ProfileCog):
     admin_context = _make_context(roles=[999])
     config = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD, admin_role_ids=["999"])
 
     with patch(
-        "cogs.profile.get_server_config",
-        new=AsyncMock(side_effect=[config, RuntimeError("cache error")]),
-    ):
+        "services.common.get_server_config",
+        new=AsyncMock(return_value=config),
+    ) as mock_get_config:
         await profile_cog.set_group.callback(profile_cog, admin_context)
 
+    mock_get_config.assert_awaited_once()
     _assert_safe_embed_reply(
         admin_context,
         expected_title="profile set",
-        expected_color=DEFAULT_EMBED_COLOR.hex_value,
+        expected_color=EmbedColor.GOLD.hex_value,
     )
 
 
@@ -788,7 +789,7 @@ async def test_grouchibot_mention_dispatch_for_profile_commands_and_command_not_
 
     config = ServerConfig(server_id="111", admin_role_ids=["999"])
     with (
-        patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
         nick_context = await bot.get_context(make_msg(f"<@{fake_bot_user.id}>   Profile Set Nick   Cool   Name"))
@@ -953,7 +954,7 @@ async def test_grouchibot_on_message_edit_reprocesses_recent_command_edits():
 
     config = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD, admin_role_ids=["999"])
     with (
-        patch("cogs.profile.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
         initial_msg = make_msg(f"<@{fake_bot_user.id}> profile")

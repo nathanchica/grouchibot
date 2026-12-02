@@ -4,15 +4,13 @@ import discord
 import pytest
 from discord.ext import commands
 
-from utils import MAX_FAME_MESSAGE_LENGTH as PKG_MAX_FAME_MESSAGE_LENGTH
-from utils import MAX_FAME_TARGETS as PKG_MAX_FAME_TARGETS
-from utils import FameMentionParseResult as PKG_RESULT_CLS
-from utils import FameParseError as PKG_PARSE_ERROR
-from utils import extract_leading_fame_targets as pkg_extract
-from utils import parse_fame_mention_args as pkg_parse
-from utils import resolve_message_mentions as pkg_resolve_mentions
-from utils.constants import GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
-from utils.fame_parser import (
+from services import MAX_FAME_TARGETS as PKG_MAX_FAME_TARGETS
+from services import FameMentionParseResult as PKG_RESULT_CLS
+from services import FameParseError as PKG_PARSE_ERROR
+from services import extract_leading_fame_targets as pkg_extract
+from services import parse_fame_mention_args as pkg_parse
+from services import resolve_message_mentions as pkg_resolve_mentions
+from services.fame.parser import (
     MAX_FAME_TARGETS,
     FameAction,
     FameMentionParseResult,
@@ -21,6 +19,8 @@ from utils.fame_parser import (
     parse_fame_mention_args,
     resolve_message_mentions,
 )
+from utils import MAX_FAME_MESSAGE_LENGTH as PKG_MAX_FAME_MESSAGE_LENGTH
+from utils.constants import GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
 
 ACTOR_ID = 100000000000000001
 TARGET_1_ID = 200000000000000001
