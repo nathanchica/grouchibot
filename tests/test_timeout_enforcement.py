@@ -219,7 +219,12 @@ async def test_slash_command_tree_blocks_timed_out_users_with_ephemeral_notice()
 
 async def test_give_fame_button_blocks_timed_out_user_ephemerally():
     mock_db = MagicMock()
-    button = GiveFameButton(db=mock_db, target_id=333, actor_id=444)
+    button = GiveFameButton(
+        db=mock_db,
+        card_id="0123456789abcdef0123456789abcdef",
+        actor_id=444,
+        target_ids=[333],
+    )
 
     expires_at = datetime(2026, 12, 2, 10, 0, 0, tzinfo=UTC)
     active_timeout = UserTimeout(
@@ -238,7 +243,7 @@ async def test_give_fame_button_blocks_timed_out_user_ephemerally():
 
     with (
         patch("views.fame.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)),
-        patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         await button.callback(interaction)
 
@@ -627,7 +632,12 @@ async def test_global_fail_closed_timeout_lookup_and_runtime_db_errors():
     assert direct_ctx.reply.await_args.args[0] == GENERIC_ERROR
 
     # GiveFameButton fails closed with GENERIC_ERROR on TimeoutLookupError
-    button = GiveFameButton(db=MagicMock(), target_id=333, actor_id=444)
+    button = GiveFameButton(
+        db=MagicMock(),
+        card_id="0123456789abcdef0123456789abcdef",
+        actor_id=444,
+        target_ids=[333],
+    )
     btn_interaction = MagicMock(spec=discord.Interaction)
     btn_interaction.guild = guild
     btn_interaction.user = member
@@ -637,7 +647,7 @@ async def test_global_fail_closed_timeout_lookup_and_runtime_db_errors():
     btn_interaction.response.send_message = AsyncMock()
     with (
         patch("views.fame.fetch_active_timeout", new=AsyncMock(side_effect=lookup_err)),
-        patch("views.fame.modify_user_fame", new=AsyncMock()) as mock_modify,
+        patch("views.fame.modify_users_fame", new=AsyncMock()) as mock_modify,
     ):
         await button.callback(btn_interaction)
     btn_interaction.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)

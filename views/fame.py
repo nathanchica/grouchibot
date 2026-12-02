@@ -1,12 +1,21 @@
 import logging
 import re
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Self, override
 
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import DEFAULT_EMBED_COLOR, FameSource, TimeoutLookupError, fetch_active_timeout, modify_user_fame
+from db import (
+    DEFAULT_EMBED_COLOR,
+    FameSource,
+    TimeoutLookupError,
+    fetch_active_timeout,
+    get_fame_card,
+    modify_users_fame,
+)
+from db.models import validate_fame_card_id
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from utils.text import escape_discord_text, normalize_single_line
@@ -35,14 +44,38 @@ def _get_message_created_at(message: object) -> datetime | None:
     return None
 
 
+def format_target_mentions(*, targets: Sequence[discord.Member | discord.User]) -> str:
+    """Formats one or more target user mentions as a natural English list."""
+    mentions = [target.mention for target in targets]
+    if not mentions:
+        raise ValueError("targets must contain at least one target")
+    if len(mentions) == 1:
+        return mentions[0]
+    if len(mentions) == 2:
+        return f"{mentions[0]} and {mentions[1]}"
+    return f"{', '.join(mentions[:-1])}, and {mentions[-1]}"
+
+
 def format_action_headline(
     *,
     actor: discord.User | discord.Member,
-    target: discord.Member,
+    targets: Sequence[discord.Member | discord.User],
     action_past: str,
 ) -> str:
     """Formats the shared fame action headline used in embeds and layout cards."""
-    return f"{actor.mention} has {action_past} {target.mention}'s level of fame!"
+    targets_text = format_target_mentions(targets=targets)
+    return f"{actor.mention} has {action_past} {targets_text}'s level of fame!"
+
+
+def format_action_prompt(
+    *,
+    actor: discord.User | discord.Member,
+    include_actor: bool = False,
+) -> str:
+    """Formats the join-in prompt displayed above the Give fame button."""
+    if include_actor:
+        return f"-# Join in (includes {actor.mention}):"
+    return FAME_ACTION_PROMPT
 
 
 def format_action_message(message: str) -> str:
@@ -56,16 +89,17 @@ def format_action_message(message: str) -> str:
 
 class GiveFameButton(
     discord.ui.DynamicItem[discord.ui.Button],
-    template=r"fame:(?P<action>raise):(?P<target_id>[0-9]+):(?P<actor_id>[0-9]+)",
+    template=r"fame:(?P<card_id>[0-9a-f]{32})",
 ):
-    """Persistent button allowing other users to join in on a fame raise card once within 24 hours."""
+    """Persistent UUID-backed button allowing others to join in on a fame card within 24 hours."""
 
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase,
-        target_id: int,
-        actor_id: int,
+        db: AsyncIOMotorDatabase | None,
+        card_id: str,
+        actor_id: int | None = None,
+        target_ids: Sequence[int] | None = None,
         action: str = "raise",
         disabled: bool = False,
         ttl: timedelta = FAME_ACTION_BUTTON_TTL,
@@ -74,18 +108,27 @@ class GiveFameButton(
         if button_spec is None:
             raise ValueError(f"Unsupported fame button action: {action!r}")
 
+        normalized_card_id = validate_fame_card_id(card_id)
+        normalized_targets: tuple[int, ...] | None = None
+        if target_ids is not None:
+            normalized_targets = tuple(dict.fromkeys(int(target_id) for target_id in target_ids))
+            if not normalized_targets:
+                raise ValueError("target_ids must contain at least one target ID")
+
         label, style, delta, source = button_spec
         super().__init__(
             discord.ui.Button(
                 label=label,
                 style=style,
-                custom_id=f"fame:{action}:{target_id}:{actor_id}",
+                custom_id=f"fame:{normalized_card_id}",
                 disabled=disabled,
             )
         )
         self.db = db
-        self.target_id = target_id
-        self.actor_id = actor_id
+        self.card_id = normalized_card_id
+        # Metadata for inspection on freshly built views; clicks always validate against get_fame_card().
+        self.actor_id = int(actor_id) if actor_id is not None else None
+        self.target_ids = normalized_targets
         self.action = action
         self.delta = delta
         self.source = source
@@ -116,16 +159,12 @@ class GiveFameButton(
         match: re.Match[str],
     ) -> Self:
         """Reconstructs a GiveFameButton instance from a persisted Discord component interaction."""
-        action = match.group("action")
-        target_id = int(match.group("target_id"))
-        actor_id = int(match.group("actor_id"))
+        card_id = match.group("card_id")
         disabled = bool(getattr(item, "disabled", False))
         db = getattr(interaction.client, "db", None)
         return cls(
             db=db,
-            target_id=target_id,
-            actor_id=actor_id,
-            action=action,
+            card_id=card_id,
             disabled=disabled,
         )
 
@@ -146,6 +185,45 @@ class GiveFameButton(
                 )
             except discord.HTTPException as err:
                 logger.warning("Failed to disable expired fame button (status=%s)", err.status)
+
+    async def _resolve_card_context(
+        self,
+        *,
+        interaction: discord.Interaction,
+        guild_id: int,
+    ) -> tuple[int, tuple[int, ...], str] | None:
+        """Loads and validates `(actor_id, target_ids, action)` from the persisted FameCard."""
+        if self.db is None:
+            await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
+            return None
+
+        try:
+            card = await get_fame_card(db=self.db, card_id=self.card_id)
+        except Exception:
+            logger.exception("Failed to load fame card %s", self.card_id)
+            await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
+            return None
+
+        if card is None:
+            await self._handle_expired_click(interaction)
+            return None
+
+        if card.server_id != str(guild_id):
+            logger.warning(
+                "Fame card %s server mismatch (expected=%s, got=%s)",
+                self.card_id,
+                card.server_id,
+                guild_id,
+            )
+            await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
+            return None
+
+        if card.action not in _BUTTON_CONFIG:
+            logger.warning("Unsupported action %r on fame card %s", card.action, self.card_id)
+            await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
+            return None
+
+        return int(card.actor_id), tuple(int(target_id) for target_id in card.target_ids), card.action
 
     async def callback(self, interaction: discord.Interaction) -> None:
         """Handles a user clicking the button to give fame once within the 24-hour window."""
@@ -181,34 +259,44 @@ class GiveFameButton(
             await self._handle_expired_click(interaction)
             return
 
-        if interaction.user.id == self.target_id:
-            await interaction.response.send_message(
-                f"You cannot {self.action} your own fame!",
-                ephemeral=True,
-            )
+        card_context = await self._resolve_card_context(
+            interaction=interaction,
+            guild_id=interaction.guild.id,
+        )
+        if card_context is None:
             return
+        actor_id, target_ids, action = card_context
 
-        if interaction.user.id == self.actor_id:
+        if interaction.user.id == actor_id:
             await interaction.response.send_message(
                 "You already gave fame when running this command!",
                 ephemeral=True,
             )
             return
 
+        eligible_target_ids = [str(target_id) for target_id in target_ids if target_id != interaction.user.id]
+        if not eligible_target_ids:
+            await interaction.response.send_message(
+                f"You cannot {action} your own fame!",
+                ephemeral=True,
+            )
+            return
+
+        _, _, delta, source = _BUTTON_CONFIG[action]
         await interaction.response.defer(ephemeral=True, thinking=True)
 
         try:
-            result = await modify_user_fame(
+            result = await modify_users_fame(
                 db=self.db,
                 server_id=str(interaction.guild.id),
                 giver_id=str(interaction.user.id),
-                receiver_id=str(self.target_id),
-                amount=self.delta,
-                source=self.source,
+                receiver_ids=eligible_target_ids,
+                amount=delta,
+                source=source,
                 source_id=str(interaction.message.id),
             )
         except Exception:
-            logger.exception("Failed to %s fame for user %s via button", self.action, self.target_id)
+            logger.exception("Failed to %s fame for targets %s via button", action, eligible_target_ids)
             await interaction.followup.send(GENERIC_ERROR, ephemeral=True)
             return
 
@@ -223,10 +311,13 @@ class FameActionView(discord.ui.LayoutView):
         *,
         db: AsyncIOMotorDatabase,
         actor: discord.User | discord.Member,
-        target: discord.Member,
+        targets: Sequence[discord.Member],
         action: str,
         action_past: str,
         delta: int,
+        include_actor: bool = False,
+        card_id: str | None = None,
+        avatar_filename: str | None = None,
         message: str | None = None,
         embed_color: int = FAME_EMBED_COLOR,
         button_ttl: timedelta = FAME_ACTION_BUTTON_TTL,
@@ -234,45 +325,77 @@ class FameActionView(discord.ui.LayoutView):
         if action not in _SUPPORTED_ACTIONS:
             raise ValueError(f"Unsupported fame button action: {action!r}")
 
+        unique_targets_by_id: dict[int, discord.Member] = {}
+        for target in targets:
+            unique_targets_by_id.setdefault(target.id, target)
+        unique_targets = tuple(unique_targets_by_id.values())
+        if not unique_targets:
+            raise ValueError("targets must contain at least one target")
+
+        normalized_card_id = validate_fame_card_id(card_id) if card_id is not None else None
+        normalized_avatar_filename = (
+            avatar_filename.strip() if isinstance(avatar_filename, str) and avatar_filename.strip() else None
+        )
+
         button_spec = _BUTTON_CONFIG.get(action)
         super().__init__(timeout=None)
         self.db = db
-        self.target_id = target.id
         self.actor_id = actor.id
+        self.target_ids = tuple(target.id for target in unique_targets)
+        self.include_actor = include_actor
+        self.card_id = normalized_card_id
         self.action = action
         self.delta = delta
         self.message: discord.Message | discord.WebhookMessage | None = None
 
         self.action_button: GiveFameButton | None = None
         self.prompt_display: discord.ui.TextDisplay | None = None
-        if button_spec is not None:
+        if button_spec is not None and normalized_card_id is not None:
+            button_target_ids = tuple(
+                dict.fromkeys(([actor.id] if include_actor else []) + [target.id for target in unique_targets])
+            )
             self.action_button = GiveFameButton(
                 db=db,
-                target_id=target.id,
+                card_id=normalized_card_id,
                 actor_id=actor.id,
+                target_ids=button_target_ids,
                 action=action,
                 ttl=button_ttl,
             )
-            self.prompt_display = discord.ui.TextDisplay(FAME_ACTION_PROMPT)
+            self.prompt_display = discord.ui.TextDisplay(format_action_prompt(actor=actor, include_actor=include_actor))
 
         self.text_display = discord.ui.TextDisplay(
-            format_action_headline(actor=actor, target=target, action_past=action_past)
+            format_action_headline(actor=actor, targets=unique_targets, action_past=action_past)
         )
         normalized_message = normalize_single_line(text=message) if message is not None else None
         self.message_display: discord.ui.TextDisplay | None = (
             discord.ui.TextDisplay(format_action_message(normalized_message)) if normalized_message else None
         )
-        section_items: list[discord.ui.TextDisplay] = [self.text_display]
+        text_items: list[discord.ui.TextDisplay] = [self.text_display]
         if self.message_display is not None:
-            section_items.append(self.message_display)
+            text_items.append(self.message_display)
 
-        self.thumbnail = discord.ui.Thumbnail(target.display_avatar.url)
-        self.header_section = discord.ui.Section(
-            *section_items,
-            accessory=self.thumbnail,
-        )
+        is_single_user_card = len(unique_targets) == 1 and not include_actor
+        self.thumbnail: discord.ui.Thumbnail | None = None
+        self.header_section: discord.ui.Section | None = None
+        self.media_gallery: discord.ui.MediaGallery | None = None
+        container_items: list[discord.ui.Item] = []
 
-        container_items: list[discord.ui.Item] = [self.header_section]
+        if is_single_user_card:
+            self.thumbnail = discord.ui.Thumbnail(unique_targets[0].display_avatar.url)
+            self.header_section = discord.ui.Section(
+                *text_items,
+                accessory=self.thumbnail,
+            )
+            container_items.append(self.header_section)
+        else:
+            container_items.extend(text_items)
+            if normalized_avatar_filename is not None:
+                self.media_gallery = discord.ui.MediaGallery(
+                    discord.MediaGalleryItem(media=f"attachment://{normalized_avatar_filename}")
+                )
+                container_items.append(self.media_gallery)
+
         if self.prompt_display is not None and self.action_button is not None:
             container_items.extend(
                 [

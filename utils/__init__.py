@@ -1,3 +1,15 @@
+from utils.avatars import (
+    AVATAR_CACHE_MAXSIZE,
+    AVATAR_CACHE_TTL_SECONDS,
+    AVATAR_CIRCLE_SIZE,
+    AVATAR_FETCH_CONCURRENCY,
+    AVATAR_FETCH_TIMEOUT_SECONDS,
+    AVATARS_PER_ROW,
+    GROUP_AVATAR_CANVAS_WIDTH,
+    GROUP_AVATAR_FILENAME,
+    build_group_avatar_file,
+    clear_avatar_cache,
+)
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
     CONFIG_LOAD_ERROR,
@@ -55,8 +67,16 @@ from utils.user import (
 
 __all__ = [
     "ADMIN_PERMISSION_ERROR",
+    "AVATARS_PER_ROW",
+    "AVATAR_CACHE_MAXSIZE",
+    "AVATAR_CACHE_TTL_SECONDS",
+    "AVATAR_CIRCLE_SIZE",
+    "AVATAR_FETCH_CONCURRENCY",
+    "AVATAR_FETCH_TIMEOUT_SECONDS",
     "CONFIG_LOAD_ERROR",
     "GENERIC_ERROR",
+    "GROUP_AVATAR_CANVAS_WIDTH",
+    "GROUP_AVATAR_FILENAME",
     "GUILD_ONLY_ERROR",
     "MAX_FAME_MESSAGE_LENGTH",
     "MAX_FAME_TARGETS",
@@ -70,6 +90,8 @@ __all__ = [
     "FameMentionParseResult",
     "FameParseError",
     "build_command_usage_embed",
+    "build_group_avatar_file",
+    "clear_avatar_cache",
     "clear_user_bot_cache",
     "contains_url_or_invite",
     "emoji_comparison_key",

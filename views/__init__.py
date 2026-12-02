@@ -29,6 +29,8 @@ from views.fame import (
     GiveFameButton,
     format_action_headline,
     format_action_message,
+    format_action_prompt,
+    format_target_mentions,
 )
 from views.timeout import (
     TIMEOUT_LIST_PAGE_SIZE,
@@ -63,8 +65,10 @@ __all__ = [
     "build_timeout_list_embed",
     "format_action_headline",
     "format_action_message",
+    "format_action_prompt",
     "format_admin_roles_display",
     "format_emoji_display",
+    "format_target_mentions",
     "sanitize_db_error_message",
     "validate_emoji_input",
     "would_lock_out_admin",
