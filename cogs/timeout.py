@@ -13,6 +13,7 @@ from db import (
 )
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
 from utils.duration import parse_timeout_duration
+from utils.interactions import send_non_pinging_reply
 from utils.text import format_code_preview
 from utils.timeouts import format_discord_timestamp, get_expires_at
 from utils.user import is_bot_or_system_user, resolve_guild_member, resolve_user_id
@@ -78,13 +79,13 @@ class TimeoutCog(AdminMentionCog):
                 command_path="timeout",
                 color=config.embed_color.hex_value,
             )
-            await self._reply(context=context, embed=embed)
+            await send_non_pinging_reply(context=context, embed=embed)
             return
 
         try:
             target_token, duration_str = _split_first_token(raw_text=args)
         except ValueError as err:
-            await self._reply(context=context, message=str(err))
+            await send_non_pinging_reply(context=context, message=str(err))
             return
 
         moderator_id = context.author.id
@@ -93,26 +94,26 @@ class TimeoutCog(AdminMentionCog):
         if target_member is None:
             safe_token = format_code_preview(text=target_token)
             if not duration_str:
-                await self._reply(
+                await send_non_pinging_reply(
                     context=context,
                     message=f"Unknown timeout subcommand or member `{safe_token}`. Run `timeout` for usage.",
                 )
             else:
-                await self._reply(context=context, message=f"Could not find server member `{safe_token}`.")
+                await send_non_pinging_reply(context=context, message=f"Could not find server member `{safe_token}`.")
             return
 
         if is_bot_or_system_user(target_member):
-            await self._reply(context=context, message="You cannot time out a bot.")
+            await send_non_pinging_reply(context=context, message="You cannot time out a bot.")
             return
 
         if target_member.id == moderator_id:
-            await self._reply(context=context, message="You cannot time out yourself.")
+            await send_non_pinging_reply(context=context, message="You cannot time out yourself.")
             return
 
         try:
             duration = parse_timeout_duration(raw_duration=duration_str)
         except ValueError as err:
-            await self._reply(context=context, message=str(err))
+            await send_non_pinging_reply(context=context, message=str(err))
             return
 
         expires_at = get_expires_at(duration=duration)
@@ -125,7 +126,7 @@ class TimeoutCog(AdminMentionCog):
         )
 
         formatted_end = format_discord_timestamp(timestamp=saved.expires_at)
-        await self._reply(
+        await send_non_pinging_reply(
             context=context,
             message=f"<@{target_member.id}> has been timed out until {formatted_end}.",
         )
@@ -137,7 +138,7 @@ class TimeoutCog(AdminMentionCog):
             return
 
         if target is None or not target.strip():
-            await self._reply(
+            await send_non_pinging_reply(
                 context=context,
                 message="Please specify the user whose timeout you want to cancel (e.g. `@user` or user ID).",
             )
@@ -146,23 +147,23 @@ class TimeoutCog(AdminMentionCog):
         try:
             target_token, remainder = _split_first_token(raw_text=target)
         except ValueError as err:
-            await self._reply(context=context, message=str(err))
+            await send_non_pinging_reply(context=context, message=str(err))
             return
 
         if remainder:
-            await self._reply(context=context, message="Usage: `timeout cancel @user`")
+            await send_non_pinging_reply(context=context, message="Usage: `timeout cancel @user`")
             return
 
         resolved_user_id = await resolve_user_id(context=context, token=target_token)
         if resolved_user_id is None:
-            await self._reply(
+            await send_non_pinging_reply(
                 context=context,
                 message="Could not find that user. Mention the user or provide their user ID.",
             )
             return
 
         if resolved_user_id == context.author.id:
-            await self._reply(context=context, message="You cannot cancel your own timeout.")
+            await send_non_pinging_reply(context=context, message="You cannot cancel your own timeout.")
             return
 
         target_id = str(resolved_user_id)
@@ -174,10 +175,10 @@ class TimeoutCog(AdminMentionCog):
         )
 
         if removed is None:
-            await self._reply(context=context, message=f"<@{target_id}> is not currently timed out.")
+            await send_non_pinging_reply(context=context, message=f"<@{target_id}> is not currently timed out.")
             return
 
-        await self._reply(context=context, message=f"<@{target_id}>'s timeout has been canceled.")
+        await send_non_pinging_reply(context=context, message=f"<@{target_id}>'s timeout has been canceled.")
 
     @timeout_group.command(name="list")
     async def list_timeouts(self, context: commands.Context, *, extra: str | None = None) -> None:
@@ -187,7 +188,7 @@ class TimeoutCog(AdminMentionCog):
             return
 
         if extra is not None and extra.strip():
-            await self._reply(context=context, message="Usage: `timeout list`")
+            await send_non_pinging_reply(context=context, message="Usage: `timeout list`")
             return
 
         timeouts = await list_active_timeouts(
@@ -201,7 +202,7 @@ class TimeoutCog(AdminMentionCog):
                 timeouts=timeouts,
                 embed_color=embed_color,
             )
-            await self._reply(context=context, embed=embed)
+            await send_non_pinging_reply(context=context, embed=embed)
             return
 
         view = TimeoutListView(
@@ -210,7 +211,7 @@ class TimeoutCog(AdminMentionCog):
             timeouts=timeouts,
             embed_color=embed_color,
         )
-        view.message = await self._reply(
+        view.message = await send_non_pinging_reply(
             context=context,
             embed=view.build_current_embed(),
             view=view,

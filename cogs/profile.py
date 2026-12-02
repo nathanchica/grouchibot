@@ -9,6 +9,7 @@ from cogs._admin import AdminMentionCog
 from db import ServerConfig, get_server_config
 from utils.constants import RATE_LIMITED_ERROR
 from utils.documentation import CommandDoc
+from utils.interactions import send_non_pinging_reply
 from utils.text import escape_discord_text, normalize_multiline, normalize_single_line
 
 logger = logging.getLogger(__name__)
@@ -114,7 +115,7 @@ class ProfileCog(AdminMentionCog):
         bot_member_profile = context.guild.me
         if bot_member_profile is None:
             logger.warning("Bot member missing from guild cache for server %s", context.guild.id)
-            await self._reply(context=context, message=MISSING_MEMBER_ERROR)
+            await send_non_pinging_reply(context=context, message=MISSING_MEMBER_ERROR)
             return None
         return bot_member_profile
 
@@ -221,21 +222,21 @@ class ProfileCog(AdminMentionCog):
         try:
             await bot_member_profile.edit(**edit_fields, reason=reason)
         except discord.Forbidden:
-            await self._reply(context=context, message=forbidden_message)
+            await send_non_pinging_reply(context=context, message=forbidden_message)
             return
         except discord.HTTPException as err:
             if err.status == 429:
                 logger.warning("Rate-limited while updating bot profile in server %s", context.guild.id)
-                await self._reply(context=context, message=RATE_LIMITED_ERROR)
+                await send_non_pinging_reply(context=context, message=RATE_LIMITED_ERROR)
                 return
             logger.exception("Discord HTTPException updating bot profile in server %s", context.guild.id)
-            await self._reply(
+            await send_non_pinging_reply(
                 context=context,
                 message="Failed to update my server profile due to a Discord API error. Please try again.",
             )
             return
 
-        await self._reply(context=context, message=success_message)
+        await send_non_pinging_reply(context=context, message=success_message)
 
     async def _set_image_field(
         self,
@@ -260,7 +261,7 @@ class ProfileCog(AdminMentionCog):
                 field_name=field_name,
             )
         except _ProfileInputError as err:
-            await self._reply(context=context, message=str(err))
+            await send_non_pinging_reply(context=context, message=str(err))
             return
 
         edit_kwargs: dict[str, bytes] = {field_name: image_bytes}
@@ -294,7 +295,7 @@ class ProfileCog(AdminMentionCog):
         try:
             resolved_value = resolved_fn()
         except _ProfileInputError as err:
-            await self._reply(context=context, message=str(err))
+            await send_non_pinging_reply(context=context, message=str(err))
             return
 
         success_message = (

@@ -17,8 +17,6 @@ logger = logging.getLogger(__name__)
 FAME_EMBED_COLOR = DEFAULT_EMBED_COLOR.hex_value
 FAME_ACTION_BUTTON_TTL = timedelta(hours=24)
 FAME_ACTION_PROMPT = "-# Join in:"
-GENERIC_FAME_ERROR = GENERIC_ERROR
-MAX_FAME_MESSAGE_LENGTH = 140
 
 _SUPPORTED_ACTIONS = {"raise", "drop"}
 _BUTTON_CONFIG: dict[str, tuple[str, discord.ButtonStyle, int, FameSource]] = {
@@ -159,7 +157,7 @@ class GiveFameButton(
             return
 
         if interaction.message is None:
-            await send_ephemeral_notice(interaction=interaction, message=GENERIC_FAME_ERROR)
+            await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
             return
 
         try:
@@ -169,7 +167,7 @@ class GiveFameButton(
                 user_id=interaction.user.id,
             )
         except TimeoutLookupError:
-            await send_ephemeral_notice(interaction=interaction, message=GENERIC_FAME_ERROR)
+            await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
             return
         if timeout is not None:
             await send_ephemeral_notice(
@@ -211,7 +209,7 @@ class GiveFameButton(
             )
         except Exception:
             logger.exception("Failed to %s fame for user %s via button", self.action, self.target_id)
-            await interaction.followup.send(GENERIC_FAME_ERROR, ephemeral=True)
+            await interaction.followup.send(GENERIC_ERROR, ephemeral=True)
             return
 
         await interaction.followup.send(result.message, ephemeral=True)

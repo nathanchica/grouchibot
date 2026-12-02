@@ -5,6 +5,7 @@ from discord.ext import commands
 from cogs._admin import AdminMentionCog
 from db import ServerConfig, get_server_config
 from utils.documentation import CommandDoc
+from utils.interactions import send_non_pinging_reply
 from views.config import (
     SELF_LOCKOUT_ERROR,
     ConfigEditView,
@@ -59,7 +60,7 @@ class ConfigCog(AdminMentionCog):
         if config is None:
             return
         embed = build_config_embed(config=config, guild=context.guild)
-        await self._reply(context=context, embed=embed)
+        await send_non_pinging_reply(context=context, embed=embed)
 
     @config_group.command(name="edit", aliases=["ui"])
     async def edit_config(self, context: commands.Context) -> None:
@@ -74,7 +75,7 @@ class ConfigCog(AdminMentionCog):
             guild=context.guild,
             bot=self.bot,
         )
-        view.message = await self._reply(
+        view.message = await send_non_pinging_reply(
             context=context,
             view=view,
         )
@@ -87,7 +88,7 @@ class ConfigCog(AdminMentionCog):
             return
 
         if would_lock_out_admin(user=context.author, proposed_role_ids=[]):
-            await self._reply(context=context, message=SELF_LOCKOUT_ERROR)
+            await send_non_pinging_reply(context=context, message=SELF_LOCKOUT_ERROR)
             return
 
         view = ConfigResetConfirmView(
@@ -96,7 +97,7 @@ class ConfigCog(AdminMentionCog):
             config=config,
             guild=context.guild,
         )
-        view.message = await self._reply(
+        view.message = await send_non_pinging_reply(
             context=context,
             embed=build_reset_prompt_embed(config=config, guild=context.guild),
             view=view,

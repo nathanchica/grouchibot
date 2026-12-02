@@ -20,7 +20,7 @@ from db import (
     ping_database,
 )
 from utils.constants import GENERIC_ERROR
-from utils.interactions import send_ephemeral_notice
+from utils.interactions import send_ephemeral_notice, send_non_pinging_reply
 from utils.text import escape_discord_text
 from utils.timeouts import format_timeout_notice
 
@@ -227,32 +227,9 @@ class GrouchiBot(commands.Bot):
 
         await self.process_commands(after)
 
-    async def _send_safe_reply(
-        self,
-        *,
-        context: commands.Context,
-        message: str,
-        delete_after: float | None = None,
-    ) -> None:
-        """Sends a non-pinging reply and ignores Discord HTTP errors."""
-        reply_kwargs: dict[str, object] = {
-            "mention_author": False,
-            "allowed_mentions": discord.AllowedMentions.none(),
-        }
-        if delete_after is not None:
-            reply_kwargs["delete_after"] = delete_after
-        try:
-            await context.reply(message, **reply_kwargs)
-        except discord.HTTPException:
-            logger.warning(
-                "Failed to send reply in channel %s",
-                getattr(context.channel, "id", None),
-                exc_info=True,
-            )
-
     async def _send_timeout_reply(self, *, context: commands.Context, expires_at: datetime) -> None:
         """Sends a non-pinging auto-deleting timeout notice in response to a mention command."""
-        await self._send_safe_reply(
+        await send_non_pinging_reply(
             context=context,
             message=format_timeout_notice(expires_at=expires_at),
             delete_after=TIMED_OUT_REPLY_DELETE_AFTER_SECONDS,
@@ -272,7 +249,7 @@ class GrouchiBot(commands.Bot):
                     getattr(getattr(context, "guild", None), "id", None),
                     exc_info=original,
                 )
-            await self._send_safe_reply(context=context, message=GENERIC_ERROR)
+            await send_non_pinging_reply(context=context, message=GENERIC_ERROR)
             return
 
         # Reply cleanly on unknown @bot commands instead of silently ignoring or logging CommandNotFound tracebacks.
@@ -290,7 +267,7 @@ class GrouchiBot(commands.Bot):
                         user_id=author.id,
                     )
                 except TimeoutLookupError:
-                    await self._send_safe_reply(context=context, message=GENERIC_ERROR)
+                    await send_non_pinging_reply(context=context, message=GENERIC_ERROR)
                     return
                 if timeout is not None:
                     await self._send_timeout_reply(context=context, expires_at=timeout.expires_at)
@@ -301,7 +278,7 @@ class GrouchiBot(commands.Bot):
                 else raw_command
             )
             safe_command = escape_discord_text(text=truncated_command)
-            await self._send_safe_reply(
+            await send_non_pinging_reply(
                 context=context,
                 message=f'No command called "{safe_command}" found.',
             )

@@ -19,15 +19,13 @@ from db import (
     modify_user_fame,
     set_user_fame_as_admin,
 )
-from utils.constants import ADMIN_PERMISSION_ERROR, GUILD_ONLY_ERROR
+from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
 from utils.emoji import emoji_comparison_key, extract_reaction_emoji
 from utils.perms import is_server_admin
 from utils.text import sanitize_user_message
 from utils.user import is_bot_or_system_user, is_bot_or_unresolvable, resolve_reaction_author_id
 from views.fame import (
     FAME_EMBED_COLOR,
-    GENERIC_FAME_ERROR,
-    MAX_FAME_MESSAGE_LENGTH,
     FameActionView,
     GiveFameButton,
     format_action_headline,
@@ -220,7 +218,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             logger.exception("Failed to %s fame for user %s", action_past, target.id)
             await self._send_ephemeral_followup_error(
                 interaction,
-                GENERIC_FAME_ERROR,
+                GENERIC_ERROR,
             )
             return
 

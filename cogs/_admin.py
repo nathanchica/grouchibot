@@ -1,11 +1,11 @@
 import logging
 
-import discord
 from discord.ext import commands
 
 from db import DEFAULT_EMBED_COLOR, ServerConfig, get_server_config, is_database_error
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GUILD_ONLY_ERROR
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
+from utils.interactions import send_non_pinging_reply
 from utils.perms import is_server_admin
 
 logger = logging.getLogger(__name__)
@@ -21,31 +21,10 @@ class AdminMentionCog(commands.Cog):
         """Loads server configuration; subclasses may override so module-level patches apply."""
         return await get_server_config(db=self.bot.db, server_id=server_id)
 
-    @staticmethod
-    async def _reply(
-        *,
-        context: commands.Context,
-        message: str | None = None,
-        embed: discord.Embed | None = None,
-        view: discord.ui.View | discord.ui.LayoutView | None = None,
-    ) -> discord.Message:
-        """Replies safely without pinging the caller or expanding user-supplied mentions."""
-        kwargs: dict[str, object] = {
-            "mention_author": False,
-            "allowed_mentions": discord.AllowedMentions.none(),
-        }
-        if embed is not None:
-            kwargs["embed"] = embed
-        if view is not None:
-            kwargs["view"] = view
-        if message is not None:
-            return await context.reply(message, **kwargs)
-        return await context.reply(**kwargs)
-
     async def _authorize_guild_admin_config(self, *, context: commands.Context) -> ServerConfig | None:
         """Validates guild context and admin access, returning the ServerConfig or None."""
         if context.guild is None:
-            await self._reply(context=context, message=GUILD_ONLY_ERROR)
+            await send_non_pinging_reply(context=context, message=GUILD_ONLY_ERROR)
             return None
 
         try:
@@ -54,11 +33,11 @@ class AdminMentionCog(commands.Cog):
             if is_database_error(exc=err):
                 raise
             logger.exception("Failed to load server config for server %s", context.guild.id)
-            await self._reply(context=context, message=CONFIG_LOAD_ERROR)
+            await send_non_pinging_reply(context=context, message=CONFIG_LOAD_ERROR)
             return None
 
         if not is_server_admin(user=context.author, admin_role_ids=config.admin_role_ids):
-            await self._reply(context=context, message=ADMIN_PERMISSION_ERROR)
+            await send_non_pinging_reply(context=context, message=ADMIN_PERMISSION_ERROR)
             return None
 
         return config
@@ -98,4 +77,4 @@ class AdminMentionCog(commands.Cog):
             command_path=command_path,
             color=await self._get_embed_color(context=context),
         )
-        await self._reply(context=context, embed=embed)
+        await send_non_pinging_reply(context=context, embed=embed)
