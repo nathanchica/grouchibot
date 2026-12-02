@@ -29,11 +29,10 @@ from db.fame import (
     set_user_fame_as_admin,
 )
 from db.models import FameCard, ServerConfig
+from utils.constants import GENERIC_ERROR, MAX_FAME_MESSAGE_LENGTH
 from utils.user import clear_user_bot_cache
 from views.fame import (
     FAME_ACTION_BUTTON_TTL,
-    GENERIC_FAME_ERROR,
-    MAX_FAME_MESSAGE_LENGTH,
     FameActionView,
     GiveFameButton,
 )
@@ -1349,7 +1348,7 @@ async def test_fame_cog_set_fame_fails_closed_on_server_config_error(
     mock_set.assert_not_called()
     mock_interaction.response.defer.assert_called_once_with()
     mock_interaction.delete_original_response.assert_called_once()
-    mock_interaction.followup.send.assert_called_once_with(GENERIC_FAME_ERROR, ephemeral=True)
+    mock_interaction.followup.send.assert_called_once_with(GENERIC_ERROR, ephemeral=True)
 
 
 async def test_fame_cog_failure_after_defer_deletes_thinking_and_sends_ephemeral(
@@ -1788,7 +1787,7 @@ async def test_fame_action_view_button_handles_unexpected_db_error(
         await view.action_button.callback(mock_interaction)
 
     mock_interaction.response.defer.assert_called_once_with(ephemeral=True, thinking=True)
-    mock_interaction.followup.send.assert_called_once_with(GENERIC_FAME_ERROR, ephemeral=True)
+    mock_interaction.followup.send.assert_called_once_with(GENERIC_ERROR, ephemeral=True)
 
 
 async def test_give_fame_button_allows_click_just_before_24h_expiry(
@@ -1916,7 +1915,7 @@ async def test_give_fame_button_rejects_missing_message(
     mock_interaction.user.id = 555
     mock_interaction.message = None
     await view.action_button.callback(mock_interaction)
-    mock_interaction.response.send_message.assert_called_once_with(GENERIC_FAME_ERROR, ephemeral=True)
+    mock_interaction.response.send_message.assert_called_once_with(GENERIC_ERROR, ephemeral=True)
 
 
 def test_fame_action_view_rejects_invalid_action(mock_target: MagicMock):

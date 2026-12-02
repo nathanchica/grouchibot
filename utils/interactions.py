@@ -1,8 +1,52 @@
 import logging
+from collections.abc import Sequence
 
 import discord
+from discord.ext import commands
 
 logger = logging.getLogger(__name__)
+
+
+async def send_non_pinging_reply(
+    *,
+    context: commands.Context,
+    message: str | None = None,
+    embed: discord.Embed | None = None,
+    view: discord.ui.View | discord.ui.LayoutView | None = None,
+    file: discord.File | None = None,
+    files: Sequence[discord.File] | None = None,
+    delete_after: float | None = None,
+) -> discord.Message | None:
+    """Replies without pinging the caller or expanding user-supplied mentions, ignoring HTTP errors."""
+    if file is not None and files is not None:
+        raise ValueError("Cannot pass both file and files to send_non_pinging_reply.")
+
+    kwargs: dict[str, object] = {
+        "mention_author": False,
+        "allowed_mentions": discord.AllowedMentions.none(),
+    }
+    if embed is not None:
+        kwargs["embed"] = embed
+    if view is not None:
+        kwargs["view"] = view
+    if file is not None:
+        kwargs["file"] = file
+    if files is not None:
+        kwargs["files"] = files
+    if delete_after is not None:
+        kwargs["delete_after"] = delete_after
+
+    try:
+        if message is not None:
+            return await context.reply(message, **kwargs)
+        return await context.reply(**kwargs)
+    except discord.HTTPException:
+        logger.warning(
+            "Failed to send reply in channel %s",
+            getattr(context.channel, "id", None),
+            exc_info=True,
+        )
+        return None
 
 
 async def send_ephemeral_notice(*, interaction: discord.Interaction, message: str) -> None:
