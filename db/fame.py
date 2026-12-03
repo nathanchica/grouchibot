@@ -1,8 +1,10 @@
-from collections.abc import Iterable
+import math
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Final
 
+import pymongo
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument, UpdateOne
 from pymongo.errors import BulkWriteError, DuplicateKeyError
@@ -21,11 +23,14 @@ from db.models import (
     FameCard,
     FameTransaction,
     _coerce_optional_id_str,
+    ensure_utc_datetime,
     normalize_discord_id,
     normalize_discord_ids,
     validate_fame_card_id,
     validate_fame_source,
 )
+
+DEFAULT_FAME_BOARD_LOOKBACK: Final[timedelta] = timedelta(days=7)
 
 
 @dataclass
@@ -34,6 +39,165 @@ class UserFameProfile:
     user_id: str
     total_fame: int
     last_famed_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FameBoardEntry:
+    user_id: str
+    total_fame: int
+    delta_7d: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class FameBoardPage:
+    entries: tuple[FameBoardEntry, ...]
+    page: int
+    page_size: int
+    total_count: int
+    total_pages: int
+
+
+async def get_server_fame_total_count(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+) -> int:
+    """Returns the number of users with tracked fame records in `server_id`."""
+    server_id_str = normalize_discord_id(server_id, field_name="server_id")
+    return int(await db[COLLECTION_USER_FAME_TOTALS].count_documents({"server_id": server_id_str}))
+
+
+async def _load_fame_page_totals(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+    skip: int,
+    limit: int,
+) -> list[tuple[str, int]]:
+    """Loads one descending page of `(user_id, total_fame)` rows from `user_fame_totals`."""
+    totals_cursor = (
+        db[COLLECTION_USER_FAME_TOTALS]
+        .find(
+            {"server_id": server_id},
+            projection={"user_id": 1, "total_fame": 1},
+        )
+        .sort([("total_fame", pymongo.DESCENDING), ("user_id", pymongo.ASCENDING)])
+        .skip(skip)
+        .limit(limit)
+    )
+    totals_rows: list[tuple[str, int]] = []
+    async for doc in totals_cursor:
+        user_id = doc.get("user_id")
+        if user_id is None:
+            continue
+        totals_rows.append((str(user_id), int(doc.get("total_fame", 0))))
+    return totals_rows
+
+
+async def _load_fame_deltas_for_users(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+    user_ids: Sequence[str],
+    cutoff: datetime,
+) -> dict[str, int]:
+    """Aggregates net fame transaction deltas since `cutoff` for `user_ids`."""
+    pipeline = [
+        {
+            "$match": {
+                "server_id": server_id,
+                "receiver_id": {"$in": list(user_ids)},
+                "timestamp": {"$gte": cutoff},
+            }
+        },
+        {
+            "$group": {
+                "_id": "$receiver_id",
+                "delta": {"$sum": "$amount"},
+            }
+        },
+    ]
+    deltas_cursor = db[COLLECTION_FAME_TRANSACTIONS].aggregate(pipeline)
+    deltas_by_user: dict[str, int] = {}
+    async for doc in deltas_cursor:
+        receiver_id = doc.get("_id")
+        if receiver_id is None:
+            continue
+        deltas_by_user[str(receiver_id)] = int(doc.get("delta", 0))
+    return deltas_by_user
+
+
+async def get_server_fame_board_page(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+    page: int = 0,
+    page_size: int = 25,
+    lookback: timedelta = DEFAULT_FAME_BOARD_LOOKBACK,
+    now: datetime | None = None,
+) -> FameBoardPage:
+    """Loads one page of server fame rankings descending and aggregates 7-day deltas for that page."""
+    if page_size <= 0:
+        raise ValueError("page_size must be positive")
+    if lookback <= timedelta(0):
+        raise ValueError("lookback must be positive")
+    server_id_str = normalize_discord_id(server_id, field_name="server_id")
+    resolved_now = datetime.now(UTC) if now is None else ensure_utc_datetime(now)
+    cutoff = resolved_now - lookback
+
+    total_count = await get_server_fame_total_count(db=db, server_id=server_id_str)
+    if total_count <= 0:
+        return FameBoardPage(
+            entries=(),
+            page=0,
+            page_size=page_size,
+            total_count=0,
+            total_pages=1,
+        )
+
+    total_pages = math.ceil(total_count / page_size)
+    clamped_page = max(0, min(page, total_pages - 1))
+    totals_rows = await _load_fame_page_totals(
+        db=db,
+        server_id=server_id_str,
+        skip=clamped_page * page_size,
+        limit=page_size,
+    )
+    if not totals_rows:
+        return FameBoardPage(
+            entries=(),
+            page=clamped_page,
+            page_size=page_size,
+            total_count=total_count,
+            total_pages=total_pages,
+        )
+
+    deltas_by_user = await _load_fame_deltas_for_users(
+        db=db,
+        server_id=server_id_str,
+        user_ids=[user_id for user_id, _ in totals_rows],
+        cutoff=cutoff,
+    )
+    entries = tuple(
+        sorted(
+            (
+                FameBoardEntry(
+                    user_id=user_id,
+                    total_fame=total_fame,
+                    delta_7d=deltas_by_user.get(user_id, 0),
+                )
+                for user_id, total_fame in totals_rows
+            ),
+            key=lambda entry: (-entry.total_fame, entry.user_id),
+        )
+    )
+    return FameBoardPage(
+        entries=entries,
+        page=clamped_page,
+        page_size=page_size,
+        total_count=total_count,
+        total_pages=total_pages,
+    )
 
 
 async def get_user_fame_profile(

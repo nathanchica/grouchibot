@@ -9,10 +9,21 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import FameSource
 from db.errors import DuplicateRecordError, is_database_error
-from db.fame import has_mention_command_executed, modify_users_fame
+from db.fame import (
+    FameBoardPage,
+    get_server_fame_board_page,
+    has_mention_command_executed,
+    modify_users_fame,
+)
 from services.common import get_embed_color
 from services.fame.common import FameProfileSummary, create_fame_card_safely, get_user_fame_summary
-from services.fame.errors import DuplicateFameActionError, FameError, SelfFameError
+from services.fame.errors import (
+    DuplicateFameActionError,
+    FameError,
+    FameGuildOnlyError,
+    FameParseError,
+    SelfFameError,
+)
 from services.fame.parser import (
     FameAction,
     FameMentionParseResult,
@@ -21,6 +32,7 @@ from services.fame.parser import (
 )
 from utils.avatars import build_group_avatar_file
 from utils.lock import KeyedAsyncLock
+from utils.user import resolve_display_names
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +57,17 @@ class MentionFameCheckResult:
     error: FameError | None = None
     target: discord.Member | None = None
     summary: FameProfileSummary | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MentionFameBoardResult:
+    """Outcome of processing a `@bot fame board` mention command."""
+
+    status: Literal["rejected", "error", "success"]
+    error: FameError | None = None
+    page: FameBoardPage | None = None
+    display_names: dict[str, str] | None = None
+    embed_color: int | None = None
 
 
 async def prepare_mention_reply_assets(
@@ -186,4 +209,54 @@ async def execute_mention_fame_check(
         status="success",
         target=parsed.target,
         summary=summary,
+    )
+
+
+async def execute_mention_fame_board(
+    *,
+    db: AsyncIOMotorDatabase | None,
+    context: commands.Context,
+    extra: str | None = None,
+    page_size: int = 25,
+) -> MentionFameBoardResult:
+    """Validates arguments, loads server fame board entries, and resolves page 1 display names."""
+    if page_size <= 0:
+        raise ValueError("page_size must be positive")
+
+    guild = getattr(context, "guild", None)
+    if guild is None:
+        return MentionFameBoardResult(status="rejected", error=FameGuildOnlyError())
+
+    if extra is not None and extra.strip():
+        return MentionFameBoardResult(
+            status="rejected",
+            error=FameParseError(reason="invalid_board_usage", action="board"),
+        )
+
+    if db is None:
+        logger.error("Database handle is unavailable for fame board in server %s", guild.id)
+        return MentionFameBoardResult(status="error")
+
+    try:
+        board_page, embed_color = await asyncio.gather(
+            get_server_fame_board_page(db=db, server_id=str(guild.id), page=0, page_size=page_size),
+            get_embed_color(db=db, guild_id=guild.id),
+        )
+    except Exception as err:
+        if is_database_error(exc=err):
+            raise
+        logger.exception("Failed to load fame board in server %s", guild.id)
+        return MentionFameBoardResult(status="error")
+
+    first_page_ids = [entry.user_id for entry in board_page.entries]
+    display_names = await resolve_display_names(
+        guild=guild,
+        bot=getattr(context, "bot", None),
+        user_ids=first_page_ids,
+    )
+    return MentionFameBoardResult(
+        status="success",
+        page=board_page,
+        display_names=display_names,
+        embed_color=embed_color,
     )

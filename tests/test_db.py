@@ -137,6 +137,16 @@ def test_fame_transactions_indexes():
     ]
     assert idempotency_doc.get("partialFilterExpression") == {"idempotency_key": {"$type": "string"}}
 
+    ts_idx = next(
+        (idx for idx in FAME_TRANSACTIONS_INDEXES if idx.document.get("name") == "idx_server_timestamp"),
+        None,
+    )
+    assert ts_idx is not None
+    assert list(ts_idx.document["key"].items()) == [
+        ("server_id", pymongo.ASCENDING),
+        ("timestamp", pymongo.DESCENDING),
+    ]
+
     type_ts_idx = next(
         (idx for idx in FAME_TRANSACTIONS_INDEXES if idx.document.get("name") == "idx_server_type_timestamp"),
         None,

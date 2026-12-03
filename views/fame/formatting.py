@@ -1,9 +1,11 @@
-from collections.abc import Sequence
+import math
+from collections.abc import Mapping, Sequence
 from typing import Final
 
 import discord
 
 from db.constants import DEFAULT_EMBED_COLOR, FameSource
+from db.fame import FameBoardEntry
 from services.fame.errors import (
     AlreadyGaveFameButtonError,
     BotTargetError,
@@ -16,10 +18,21 @@ from services.fame.errors import (
     SelfFameError,
 )
 from utils.constants import GUILD_ONLY_ERROR
-from utils.text import escape_discord_text, format_english_list, normalize_single_line
+from utils.text import (
+    escape_discord_text,
+    format_english_list,
+    normalize_single_line,
+)
 
 FAME_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
 FAME_ACTION_PROMPT: Final[str] = "-# Join in:"
+FAME_BOARD_PAGE_SIZE: Final[int] = 25
+MAX_FAME_BOARD_NAME_LENGTH: Final[int] = 16
+MAX_EMBED_FIELD_VALUE_LENGTH: Final[int] = 1024
+# Trailing em-spaces terminated by ZWSP keep Discord from shrinking inline columns to fit short text.
+_BOARD_NAME_HEADER: Final[str] = f"Name{'\u2003' * 8}\u200b"
+_BOARD_FAME_HEADER: Final[str] = f"Fame{'\u2003' * 8}\u200b"
+_BOARD_DELTA_HEADER: Final[str] = f"Past 7 Days{'\u2003' * 5}\u200b"
 
 _PLACEHOLDER_BOARD_DESCRIPTION: Final[str] = """
 ### 📈 Top henehoes
@@ -121,6 +134,8 @@ def _format_fame_parse_error(*, error: FameParseError) -> str:
         return "Please mention only one user to check (Usage: `fame check @user`)."
     if error.reason == "invalid_check_usage":
         return "Usage: `fame check @user`"
+    if error.reason == "invalid_board_usage":
+        return "Usage: `fame board`"
     raise ValueError(f"Unsupported fame parse error reason: {error.reason!r}")
 
 
@@ -199,4 +214,134 @@ def build_fame_board_embed(*, embed_color: int = FAME_EMBED_COLOR) -> discord.Em
         color=embed_color,
     )
     embed.set_image(url=_PLACEHOLDER_BOARD_IMAGE_URL)
+    return embed
+
+
+def format_fame_delta(*, delta: int) -> str:
+    """Formats a 7-day fame delta with an explicit `+` sign when positive."""
+    if delta > 0:
+        return f"+{delta}"
+    return str(delta)
+
+
+def format_fame_profile_link(
+    *,
+    user_id: str | int,
+    display_name: str | None = None,
+    max_length: int = MAX_FAME_BOARD_NAME_LENGTH,
+) -> str:
+    """Formats a clickable markdown profile link `[display_name](https://discord.com/users/{id})`."""
+    if max_length <= 0:
+        raise ValueError("max_length must be positive")
+    normalized = normalize_single_line(text=display_name) if display_name is not None else None
+    label = normalized if normalized is not None else f"User {user_id}"
+    if len(label) > max_length:
+        label = f"{label[: max_length - 1]}…" if max_length > 1 else "…"
+    escaped_label = escape_discord_text(text=label, escape_brackets=True)
+    return f"[{escaped_label}](https://discord.com/users/{user_id})"
+
+
+def _apply_board_guild_author(*, embed: discord.Embed, guild: discord.Guild | None) -> None:
+    """Sets the fame board author header with the server name and icon when available."""
+    raw_name = getattr(guild, "name", None) if guild is not None else None
+    guild_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
+    if guild_name is None:
+        embed.set_author(name="Fame Board")
+        return
+
+    icon = getattr(guild, "icon", None)
+    raw_icon_url = getattr(icon, "url", None) if icon is not None else None
+    icon_url = raw_icon_url.strip() if isinstance(raw_icon_url, str) and raw_icon_url.strip() else None
+    embed.set_author(name=f"Fame Board for {guild_name}", icon_url=icon_url)
+
+
+def build_fame_board_table_embed(
+    *,
+    entries: Sequence[FameBoardEntry],
+    display_names: Mapping[str, str] | None = None,
+    embed_color: int = FAME_EMBED_COLOR,
+    guild: discord.Guild | None = None,
+    page: int = 0,
+    page_size: int = FAME_BOARD_PAGE_SIZE,
+    total_count: int | None = None,
+) -> discord.Embed:
+    """Builds an Embed displaying a 3-column paginated table of fame levels and 7-day deltas."""
+    if page_size <= 0:
+        raise ValueError("page_size must be positive")
+    if total_count is not None and total_count < 0:
+        raise ValueError("total_count must be non-negative")
+
+    resolved_total_count = len(entries) if total_count is None else total_count
+    if resolved_total_count == 0 or not entries:
+        embed = discord.Embed(
+            description="No fame has been recorded in this server yet.",
+            color=embed_color,
+        )
+        _apply_board_guild_author(embed=embed, guild=guild)
+        return embed
+
+    total_pages = max(1, math.ceil(resolved_total_count / page_size))
+    clamped_page = max(0, min(page, total_pages - 1))
+    if total_count is None:
+        start = clamped_page * page_size
+        end = start + page_size
+        page_entries = entries[start:end]
+    else:
+        page_entries = entries[:page_size]
+
+    name_lookup = display_names or {}
+    chunks: list[tuple[list[str], list[str], list[str]]] = []
+    col_names: list[str] = []
+    col_fames: list[str] = []
+    col_deltas: list[str] = []
+    names_len = 0
+    fames_len = 0
+    deltas_len = 0
+
+    for entry in page_entries:
+        name_cell = format_fame_profile_link(
+            user_id=entry.user_id,
+            display_name=name_lookup.get(entry.user_id),
+        )
+        fame_cell = str(entry.total_fame)
+        delta_cell = format_fame_delta(delta=entry.delta_7d)
+
+        sep = 1 if col_names else 0
+        if col_names and (
+            names_len + sep + len(name_cell) > MAX_EMBED_FIELD_VALUE_LENGTH
+            or fames_len + sep + len(fame_cell) > MAX_EMBED_FIELD_VALUE_LENGTH
+            or deltas_len + sep + len(delta_cell) > MAX_EMBED_FIELD_VALUE_LENGTH
+        ):
+            chunks.append((col_names, col_fames, col_deltas))
+            col_names, col_fames, col_deltas = [], [], []
+            names_len = fames_len = deltas_len = 0
+            sep = 0
+
+        col_names.append(name_cell)
+        col_fames.append(fame_cell)
+        col_deltas.append(delta_cell)
+        names_len += sep + len(name_cell)
+        fames_len += sep + len(fame_cell)
+        deltas_len += sep + len(delta_cell)
+
+    if col_names:
+        chunks.append((col_names, col_fames, col_deltas))
+
+    embed = discord.Embed(color=embed_color)
+    _apply_board_guild_author(embed=embed, guild=guild)
+    for chunk_index, (chunk_names, chunk_fames, chunk_deltas) in enumerate(chunks):
+        headers = (
+            (_BOARD_NAME_HEADER, _BOARD_FAME_HEADER, _BOARD_DELTA_HEADER)
+            if chunk_index == 0
+            else ("\u200b", "\u200b", "\u200b")
+        )
+        embed.add_field(name=headers[0], value="\n".join(chunk_names), inline=True)
+        embed.add_field(name=headers[1], value="\n".join(chunk_fames), inline=True)
+        embed.add_field(name=headers[2], value="\n".join(chunk_deltas), inline=True)
+
+    noun = "user" if resolved_total_count == 1 else "users"
+    if total_pages > 1:
+        embed.set_footer(text=f"Page {clamped_page + 1} of {total_pages} • {resolved_total_count} {noun}")
+    else:
+        embed.set_footer(text=f"{resolved_total_count} {noun}")
     return embed

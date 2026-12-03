@@ -22,6 +22,7 @@ from utils.text import format_discord_timestamp
 logger = logging.getLogger(__name__)
 
 CALLER_ONLY_CONTROL_ERROR: Final[str] = "Only the admin who ran this command can use these controls."
+CALLER_ONLY_USER_CONTROL_ERROR: Final[str] = "Only the user who ran this command can use these controls."
 
 
 def format_timeout_notice(*, expires_at: datetime) -> str:
@@ -39,6 +40,7 @@ async def authorize_caller_interaction(
     interaction: discord.Interaction,
     author_id: int,
     db: AsyncIOMotorDatabase,
+    caller_error: str = CALLER_ONLY_CONTROL_ERROR,
 ) -> bool:
     """Verifies guild, caller identity, and active timeout status without checking admin permissions."""
     if interaction.guild is None:
@@ -46,7 +48,7 @@ async def authorize_caller_interaction(
         return False
 
     if interaction.user.id != author_id:
-        await send_ephemeral_notice(interaction=interaction, message=CALLER_ONLY_CONTROL_ERROR)
+        await send_ephemeral_notice(interaction=interaction, message=caller_error)
         return False
 
     try:

@@ -13,6 +13,7 @@ FameParseReason = Literal[
     "missing_check_target",
     "multiple_check_targets",
     "invalid_check_usage",
+    "invalid_board_usage",
 ]
 
 

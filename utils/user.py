@@ -1,6 +1,7 @@
+import asyncio
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Final
 
 import discord
@@ -11,6 +12,9 @@ logger = logging.getLogger(__name__)
 
 USER_BOT_CACHE_MAXSIZE: Final[int] = 4096
 USER_BOT_CACHE_TTL_SECONDS: Final[int] = 3600
+DISPLAY_NAME_CACHE_MAXSIZE: Final[int] = 4096
+DISPLAY_NAME_CACHE_TTL_SECONDS: Final[int] = 600
+DISPLAY_NAME_FETCH_CONCURRENCY: Final[int] = 5
 _USER_MENTION_OR_ID_RE: Final[re.Pattern[str]] = re.compile(r"^(?:<@!?([0-9]{15,22})>|([0-9]{15,22}))$")
 
 
@@ -122,6 +126,161 @@ async def _fetch_is_bot_or_not_found(*, bot: discord.Client, user_id: int) -> bo
 def clear_user_bot_cache() -> None:
     """Clears all cached Discord user bot-check entries."""
     _fetch_is_bot_or_not_found.cache_clear()
+
+
+def _extract_nonempty_display_name(user: object) -> str | None:
+    """Returns a stripped non-empty display name from a Discord member/user object, or None."""
+    raw = getattr(user, "display_name", None)
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped:
+            return stripped
+    return None
+
+
+def _lookup_local_display_name(
+    *,
+    guild: discord.Guild | None,
+    bot: discord.Client | None,
+    user_id: int,
+) -> str | None:
+    """Checks guild member cache and bot user cache for a display name without REST calls."""
+    if guild is not None:
+        member_name = _extract_nonempty_display_name(guild.get_member(user_id))
+        if member_name is not None:
+            return member_name
+    if bot is not None:
+        user_name = _extract_nonempty_display_name(bot.get_user(user_id))
+        if user_name is not None:
+            return user_name
+    return None
+
+
+@alru_cache(maxsize=DISPLAY_NAME_CACHE_MAXSIZE, ttl=DISPLAY_NAME_CACHE_TTL_SECONDS)
+async def _fetch_cached_display_name(
+    *,
+    guild: discord.Guild | None,
+    bot: discord.Client | None,
+    user_id: int,
+) -> str | None:
+    """Fetches and caches a user's display name via guild.fetch_member then bot.fetch_user.
+
+    Transient HTTPException errors are left uncached so subsequent requests can retry.
+    """
+    if guild is not None:
+        try:
+            member = await guild.fetch_member(user_id)
+            member_name = _extract_nonempty_display_name(member)
+            if member_name is not None:
+                return member_name
+        except discord.NotFound:
+            pass
+
+    if bot is not None:
+        try:
+            user = await bot.fetch_user(user_id)
+            return _extract_nonempty_display_name(user)
+        except discord.NotFound:
+            return None
+
+    return None
+
+
+def clear_display_name_cache() -> None:
+    """Clears all cached Discord display name fetch entries."""
+    _fetch_cached_display_name.cache_clear()
+
+
+def resolve_cached_display_names(
+    *,
+    guild: discord.Guild | None,
+    bot: discord.Client | None,
+    user_ids: Sequence[str],
+    existing: Mapping[str, str] | None = None,
+) -> tuple[dict[str, str], list[str]]:
+    """Resolves display names available locally and returns `(resolved_map, uncached_user_ids)`."""
+    resolved: dict[str, str] = {}
+    uncached: list[str] = []
+    seen: set[str] = set()
+
+    for raw_id in user_ids:
+        user_id_str = str(raw_id)
+        if user_id_str in seen:
+            continue
+        seen.add(user_id_str)
+
+        if existing is not None and user_id_str in existing:
+            resolved[user_id_str] = existing[user_id_str]
+            continue
+
+        if not user_id_str.isdigit():
+            resolved[user_id_str] = f"User {user_id_str}"
+            continue
+
+        local_name = _lookup_local_display_name(guild=guild, bot=bot, user_id=int(user_id_str))
+        if local_name is not None:
+            resolved[user_id_str] = local_name
+        else:
+            uncached.append(user_id_str)
+
+    return resolved, uncached
+
+
+async def resolve_display_names(
+    *,
+    guild: discord.Guild | None,
+    bot: discord.Client | None,
+    user_ids: Sequence[str],
+    existing: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Resolves display names for `user_ids` from caches first, fetching uncached IDs concurrently."""
+    resolved, uncached = resolve_cached_display_names(
+        guild=guild,
+        bot=bot,
+        user_ids=user_ids,
+        existing=existing,
+    )
+    if not uncached:
+        return resolved
+
+    if guild is None and bot is None:
+        for user_id_str in uncached:
+            resolved[user_id_str] = f"User {user_id_str}"
+        return resolved
+
+    semaphore = asyncio.Semaphore(DISPLAY_NAME_FETCH_CONCURRENCY)
+    rate_limited = False
+
+    async def _resolve_one(user_id_str: str) -> tuple[str, str]:
+        nonlocal rate_limited
+        if rate_limited:
+            return user_id_str, f"User {user_id_str}"
+        try:
+            async with semaphore:
+                if rate_limited:
+                    return user_id_str, f"User {user_id_str}"
+                name = await _fetch_cached_display_name(
+                    guild=guild,
+                    bot=bot,
+                    user_id=int(user_id_str),
+                )
+        except discord.HTTPException as err:
+            if err.status == 429:
+                rate_limited = True
+            logger.warning(
+                "Failed to fetch display name for user %s in server %s (status=%s)",
+                user_id_str,
+                getattr(guild, "id", None),
+                err.status,
+            )
+            return user_id_str, f"User {user_id_str}"
+
+        return user_id_str, name if name is not None else f"User {user_id_str}"
+
+    fetched = await asyncio.gather(*(_resolve_one(user_id_str) for user_id_str in uncached))
+    for user_id_str, display_name in fetched:
+        resolved[user_id_str] = display_name
+    return resolved
 
 
 def _get_cached_message(*, bot: discord.Client, message_id: int) -> discord.Message | None:

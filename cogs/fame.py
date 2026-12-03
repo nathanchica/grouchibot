@@ -11,17 +11,24 @@ from services.errors import AdminPermissionError
 from services.fame.actions import adjust_user_fame, set_user_fame_as_admin
 from services.fame.common import get_user_fame_summary, validate_fame_message, validate_fame_target
 from services.fame.errors import FameError
-from services.fame.mentions import execute_mention_fame, execute_mention_fame_check
+from services.fame.mentions import (
+    execute_mention_fame,
+    execute_mention_fame_board,
+    execute_mention_fame_check,
+)
 from services.fame.parser import MAX_FAME_TARGETS, FameAction
 from services.fame.reactions import process_reaction_fame
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
 from utils.interactions import send_non_pinging_reply
 from utils.lock import KeyedAsyncLock
+from views.fame.board_view import FameBoardView
 from views.fame.card import FameActionView, GiveFameButton
 from views.fame.formatting import (
+    FAME_BOARD_PAGE_SIZE,
     build_fame_action_embed,
     build_fame_board_embed,
+    build_fame_board_table_embed,
     build_fame_check_embed,
     format_fame_error_message,
 )
@@ -30,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 FAME_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     name="fame",
-    summary="Give +1 fame to mentioned users or check a user's fame level.",
+    summary="Give +1 fame to mentioned users, check a user's fame level, or view the fame board.",
     children=(
         CommandDoc(
             name="@user... [message]",
@@ -44,6 +51,10 @@ FAME_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
             name="check",
             args="@user",
             summary="Check a mentioned user's fame level.",
+        ),
+        CommandDoc(
+            name="board",
+            summary="View the server's fame board and 7-day changes.",
         ),
     ),
 )
@@ -427,6 +438,57 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             embed_color=outcome.summary.embed_color,
         )
         await send_non_pinging_reply(context=context, embed=embed)
+
+    @fame_group.command(name="board")
+    async def board_fame_mention(self, context: commands.Context, *, extra: str | None = None) -> None:
+        """Displays the server's fame board ordered by fame descending with 7-day deltas."""
+        if context.guild is None:
+            await send_non_pinging_reply(context=context, message=GUILD_ONLY_ERROR)
+            return
+
+        outcome = await execute_mention_fame_board(
+            db=self.bot.db,
+            context=context,
+            extra=extra,
+            page_size=FAME_BOARD_PAGE_SIZE,
+        )
+        if outcome.status == "rejected" and outcome.error is not None:
+            await send_non_pinging_reply(
+                context=context,
+                message=format_fame_error_message(error=outcome.error),
+            )
+            return
+        if outcome.status != "success" or outcome.page is None or outcome.embed_color is None:
+            await send_non_pinging_reply(context=context, message=GENERIC_ERROR)
+            return
+
+        if outcome.page.total_pages <= 1:
+            embed = build_fame_board_table_embed(
+                entries=outcome.page.entries,
+                display_names=outcome.display_names,
+                embed_color=outcome.embed_color,
+                guild=context.guild,
+                page=outcome.page.page,
+                page_size=outcome.page.page_size,
+                total_count=outcome.page.total_count,
+            )
+            await send_non_pinging_reply(context=context, embed=embed)
+            return
+
+        view = FameBoardView(
+            db=self.bot.db,
+            author_id=context.author.id,
+            board_page=outcome.page,
+            display_names=outcome.display_names,
+            embed_color=outcome.embed_color,
+            guild=context.guild,
+            bot=self.bot,
+        )
+        view.message = await send_non_pinging_reply(
+            context=context,
+            embed=view.build_current_embed(),
+            view=view,
+        )
 
     @commands.group(name="defame", invoke_without_command=True, case_insensitive=True)
     async def defame_group(self, context: commands.Context, *, args: str | None = None) -> None:
