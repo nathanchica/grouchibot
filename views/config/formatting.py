@@ -1,11 +1,17 @@
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from typing import Final
 
 import discord
 
 from db import ServerConfig
-from utils.emoji import normalize_emoji
-from utils.perms import is_server_admin
+from services.config.errors import (
+    ConfigError,
+    ConfigSaveError,
+    InvalidEmojiInputError,
+    SameFameEmojiError,
+    SelfLockoutError,
+)
+from utils.constants import GENERIC_ERROR
 
 CONFIG_EDIT_TIMEOUT_SECONDS: Final[int] = 300
 CONFIG_RESET_TIMEOUT_SECONDS: Final[int] = 60
@@ -17,15 +23,6 @@ SELF_LOCKOUT_ERROR: Final[str] = (
     "(you would no longer hold a configured admin role or have Moderate Members / Administrator permission)."
 )
 CONFIG_SAVE_ERROR: Final[str] = "Failed to save server configuration. Please try again later."
-
-
-def would_lock_out_admin(
-    *,
-    user: discord.User | discord.Member,
-    proposed_role_ids: Iterable[str],
-) -> bool:
-    """Returns True if applying `proposed_role_ids` would revoke the caller's own admin access."""
-    return not is_server_admin(user=user, admin_role_ids=proposed_role_ids)
 
 
 def format_emoji_display(*, emoji_value: str | None, guild: discord.Guild | None) -> str:
@@ -53,35 +50,33 @@ def format_admin_roles_display(*, role_ids: Sequence[str], guild: discord.Guild 
     return ", ".join(formatted)
 
 
-def validate_emoji_input(
-    *,
-    raw: str | None,
-    guild: discord.Guild | None,
-    field_name: str,
-) -> str | None:
-    """Validates an optional emoji input and ensures custom emojis belong to `guild`."""
-    if raw is None or not raw.strip():
-        return None
-    stripped = raw.strip()
-    try:
-        parsed = normalize_emoji(stripped, field_name=field_name)
-    except ValueError as err:
-        hint = (
-            " Shortcodes like `:star:` are not supported — use the emoji picker or paste the emoji itself."
-            if stripped.startswith(":") and stripped.endswith(":") and len(stripped) > 2
-            else ""
-        )
-        raise ValueError(
-            f"Invalid emoji `{stripped}`. Enter a standard Unicode emoji (e.g. ⭐), "
-            f"a custom server emoji, or its numeric ID.{hint}"
-        ) from err
-
-    if parsed.isdigit() and guild is not None and guild.get_emoji(int(parsed)) is None:
-        raise ValueError(
-            f"Custom emoji `{parsed}` is not from this server. "
-            "Please use a standard Unicode emoji or a custom emoji from this server."
-        )
-    return parsed
+def format_config_error_message(*, error: ConfigError) -> str:
+    """Formats a user-facing error message for expected server configuration rejections and failures."""
+    if isinstance(error, SelfLockoutError):
+        return SELF_LOCKOUT_ERROR
+    if isinstance(error, InvalidEmojiInputError):
+        if error.reason == "unreadable":
+            return "Could not read that reaction emoji. Please try another."
+        if error.reason == "invalid_format":
+            hint = (
+                " Shortcodes like `:star:` are not supported — use the emoji picker or paste the emoji itself."
+                if error.is_shortcode
+                else ""
+            )
+            return (
+                f"Invalid emoji `{error.raw_value}`. Enter a standard Unicode emoji (e.g. ⭐), "
+                f"a custom server emoji, or its numeric ID.{hint}"
+            )
+        if error.reason == "external_emoji":
+            return (
+                f"Custom emoji `{error.raw_value}` is not from this server. "
+                "Please use a standard Unicode emoji or a custom emoji from this server."
+            )
+    if isinstance(error, SameFameEmojiError):
+        return "fame_emoji_id and defame_emoji_id must be different"
+    if isinstance(error, ConfigSaveError):
+        return GENERIC_ERROR if error.is_db_error else CONFIG_SAVE_ERROR
+    raise TypeError(f"Unsupported config error type: {type(error).__name__}")
 
 
 def build_config_embed(

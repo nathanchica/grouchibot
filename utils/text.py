@@ -1,6 +1,7 @@
 import re
 import unicodedata
 from collections.abc import Sequence
+from datetime import UTC, datetime
 
 import discord
 
@@ -124,3 +125,9 @@ def format_english_list(*, items: Sequence[str]) -> str:
     if len(items) == 2:
         return f"{items[0]} and {items[1]}"
     return f"{', '.join(items[:-1])}, and {items[-1]}"
+
+
+def format_discord_timestamp(*, timestamp: datetime, style: str = "F") -> str:
+    """Formats a datetime as a Discord localized timestamp tag (default `<t:epoch:F>`)."""
+    utc_dt = timestamp.replace(tzinfo=UTC) if timestamp.tzinfo is None else timestamp.astimezone(UTC)
+    return f"<t:{int(utc_dt.timestamp())}:{style}>"

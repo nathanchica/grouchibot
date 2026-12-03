@@ -3,15 +3,15 @@ from typing import Final
 from discord.ext import commands
 
 from cogs._admin import AdminMentionCog
+from services.config import ConfigError, ensure_not_self_lockout
 from utils.documentation import CommandDoc
 from utils.interactions import send_non_pinging_reply
 from views.config import (
-    SELF_LOCKOUT_ERROR,
     ConfigEditView,
     ConfigResetConfirmView,
     build_config_embed,
     build_reset_prompt_embed,
-    would_lock_out_admin,
+    format_config_error_message,
 )
 
 CONFIG_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
@@ -83,8 +83,13 @@ class ConfigCog(AdminMentionCog):
         if config is None:
             return
 
-        if would_lock_out_admin(user=context.author, proposed_role_ids=[]):
-            await send_non_pinging_reply(context=context, message=SELF_LOCKOUT_ERROR)
+        try:
+            ensure_not_self_lockout(user=context.author, proposed_role_ids=[])
+        except ConfigError as err:
+            await send_non_pinging_reply(
+                context=context,
+                message=format_config_error_message(error=err),
+            )
             return
 
         view = ConfigResetConfirmView(

@@ -5,27 +5,11 @@ from typing import Literal
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import (
-    ServerConfig,
-    TimeoutLookupError,
-    fetch_active_timeout,
-    get_server_config,
-    set_fame_emojis,
-)
-from db.models import validate_fame_emoji_ids
+from db import ServerConfig
+from services.config import process_emoji_picker_reaction
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
 from utils.emoji import extract_reaction_emoji
-from utils.perms import is_server_admin
-from utils.timeouts import format_timeout_notice
-from views.common import sanitize_db_error_message
-from views.config.common import (
-    CONFIG_EDIT_TIMEOUT_SECONDS,
-    CONFIG_SAVE_ERROR,
-    EMOJI_REACTION_TIMEOUT_SECONDS,
-    format_admin_roles_display,
-    format_emoji_display,
-    validate_emoji_input,
-)
+from views.common import format_timeout_notice
 from views.config.controls import (
     AdminRolesSelect,
     CancelPendingEmojiButton,
@@ -34,6 +18,14 @@ from views.config.controls import (
     EmbedColorSelect,
     PickEmojiButton,
     ResetAllButton,
+)
+from views.config.formatting import (
+    CONFIG_EDIT_TIMEOUT_SECONDS,
+    CONFIG_SAVE_ERROR,
+    EMOJI_REACTION_TIMEOUT_SECONDS,
+    format_admin_roles_display,
+    format_config_error_message,
+    format_emoji_display,
 )
 
 logger = logging.getLogger(__name__)
@@ -290,79 +282,57 @@ class ConfigEditView(discord.ui.LayoutView):
                 if guild is None:
                     return
 
-                try:
-                    timeout = await fetch_active_timeout(
-                        db=self.db,
-                        guild_id=guild.id,
-                        user_id=payload.user_id,
-                    )
-                except TimeoutLookupError:
-                    self.exit_emoji_picker(guild=guild, note=GENERIC_ERROR)
-                    await self._safe_edit_view()
-                    return
-                if timeout is not None:
-                    self.exit_emoji_picker(
-                        guild=guild,
-                        note=format_timeout_notice(expires_at=timeout.expires_at),
-                    )
-                    await self._safe_edit_view()
-                    return
-
-                try:
-                    latest_config = await get_server_config(db=self.db, server_id=str(guild.id))
-                except Exception as err:
-                    logger.exception("Failed to reload config during emoji reaction in server %s", guild.id)
-                    self.exit_emoji_picker(
-                        guild=guild,
-                        note=sanitize_db_error_message(err=err, fallback=CONFIG_LOAD_ERROR),
-                    )
-                    await self._safe_edit_view()
-                    return
-
                 actor = await self._resolve_reaction_member(guild=guild, payload=payload)
-                if actor is None or not is_server_admin(user=actor, admin_role_ids=latest_config.admin_role_ids):
+                outcome = await process_emoji_picker_reaction(
+                    db=self.db,
+                    guild=guild,
+                    user_id=payload.user_id,
+                    actor=actor,
+                    field=field,
+                    raw_emoji=extract_reaction_emoji(payload=payload),
+                )
+                if outcome.status == "load_error":
+                    self.exit_emoji_picker(
+                        guild=guild,
+                        note=GENERIC_ERROR if outcome.is_db_error else CONFIG_LOAD_ERROR,
+                    )
+                    await self._safe_edit_view()
+                    return
+                if outcome.status == "timeout" and outcome.expires_at is not None:
+                    self.exit_emoji_picker(
+                        guild=guild,
+                        note=format_timeout_notice(expires_at=outcome.expires_at),
+                    )
+                    await self._safe_edit_view()
+                    return
+                if outcome.status == "unauthorized":
                     self.exit_emoji_picker(guild=guild, note=ADMIN_PERMISSION_ERROR)
                     await self._safe_edit_view()
                     return
-
-                raw_emoji = extract_reaction_emoji(payload=payload)
-                field_name = "fame_emoji_id" if field == "fame" else "defame_emoji_id"
-                try:
-                    parsed_emoji = validate_emoji_input(
-                        raw=raw_emoji,
+                if outcome.status == "retry" and outcome.config is not None and outcome.error is not None:
+                    self.sync_from_config(config=outcome.config, guild=guild, rebuild=False)
+                    self.render_picker_layout(
+                        field=field,
                         guild=guild,
-                        field_name=field_name,
+                        error_note=format_config_error_message(error=outcome.error),
                     )
-                    if parsed_emoji is None:
-                        raise ValueError("Could not read that reaction emoji. Please try another.")
-                    new_fame = parsed_emoji if field == "fame" else latest_config.fame_emoji_id
-                    new_defame = parsed_emoji if field == "defame" else latest_config.defame_emoji_id
-                    validate_fame_emoji_ids(fame_emoji_id=new_fame, defame_emoji_id=new_defame)
-                except ValueError as err:
-                    self.sync_from_config(config=latest_config, guild=guild, rebuild=False)
-                    self.render_picker_layout(field=field, guild=guild, error_note=str(err))
                     await self._safe_edit_view()
                     continue
-
-                try:
-                    updated_config = await set_fame_emojis(
-                        db=self.db,
-                        server_id=str(guild.id),
-                        fame_emoji_id=new_fame,
-                        defame_emoji_id=new_defame,
-                    )
-                except Exception as err:
-                    logger.exception("Failed to save %s emoji from reaction in server %s", field, guild.id)
+                if outcome.status == "save_error":
                     self.exit_emoji_picker(
                         guild=guild,
-                        note=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+                        note=GENERIC_ERROR if outcome.is_db_error else CONFIG_SAVE_ERROR,
                     )
+                    await self._safe_edit_view()
+                    return
+                if outcome.status != "saved" or outcome.config is None:
+                    self.exit_emoji_picker(guild=guild, note=GENERIC_ERROR)
                     await self._safe_edit_view()
                     return
 
                 self.exit_emoji_picker(guild=guild, rebuild=False)
                 self.sync_from_config(
-                    config=updated_config,
+                    config=outcome.config,
                     guild=guild,
                     note=f"Updated the **{field}** reaction emoji.",
                 )

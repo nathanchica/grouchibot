@@ -6,20 +6,25 @@ from typing import TYPE_CHECKING, Literal
 
 import discord
 
-from db import EmbedColor, set_admin_roles, set_embed_color, set_fame_emojis
+from db import EmbedColor
+from services.config import (
+    ConfigError,
+    clear_fame_emoji,
+    ensure_not_self_lockout,
+    extract_custom_admin_role_ids,
+    update_admin_roles,
+    update_embed_color,
+)
 from utils.interactions import send_ephemeral_notice
 from views.common import (
     authorize_admin_config,
     authorize_admin_interaction,
     authorize_caller_interaction,
-    sanitize_db_error_message,
 )
-from views.config.common import (
-    CONFIG_SAVE_ERROR,
+from views.config.formatting import (
     MAX_ROLE_SELECT_VALUES,
-    SELF_LOCKOUT_ERROR,
     build_reset_prompt_embed,
-    would_lock_out_admin,
+    format_config_error_message,
 )
 from views.config.reset import ConfigResetConfirmView
 
@@ -84,16 +89,15 @@ class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
 
         selected_value = self.values[0]
         try:
-            updated_config = await set_embed_color(
+            updated_config = await update_embed_color(
                 db=view.db,
-                server_id=str(interaction.guild.id),
+                guild_id=interaction.guild.id,
                 embed_color=selected_value,
             )
-        except Exception as err:
-            logger.exception("Failed to save embed color for server %s", interaction.guild.id)
+        except ConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+                message=format_config_error_message(error=err),
             )
             return
 
@@ -130,24 +134,21 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
         ):
             return
 
-        proposed_role_ids = [
-            str(role.id) for role in self.values if not role.is_default() and str(role.id) != str(interaction.guild.id)
-        ]
-        if would_lock_out_admin(user=interaction.user, proposed_role_ids=proposed_role_ids):
-            await interaction.response.send_message(SELF_LOCKOUT_ERROR, ephemeral=True)
-            return
-
+        proposed_role_ids = extract_custom_admin_role_ids(
+            roles=self.values,
+            guild_id=interaction.guild.id,
+        )
         try:
-            updated_config = await set_admin_roles(
+            updated_config = await update_admin_roles(
                 db=view.db,
-                server_id=str(interaction.guild.id),
-                role_ids=proposed_role_ids,
+                guild_id=interaction.guild.id,
+                actor=interaction.user,
+                proposed_role_ids=proposed_role_ids,
             )
-        except Exception as err:
-            logger.exception("Failed to save admin roles for server %s", interaction.guild.id)
+        except ConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+                message=format_config_error_message(error=err),
             )
             return
 
@@ -205,20 +206,17 @@ class ClearPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
         if latest_config is None:
             return
 
-        new_fame = None if field == "fame" else latest_config.fame_emoji_id
-        new_defame = None if field == "defame" else latest_config.defame_emoji_id
         try:
-            updated_config = await set_fame_emojis(
+            updated_config = await clear_fame_emoji(
                 db=view.db,
-                server_id=str(interaction.guild.id),
-                fame_emoji_id=new_fame,
-                defame_emoji_id=new_defame,
+                guild_id=interaction.guild.id,
+                config=latest_config,
+                field=field,
             )
-        except Exception as err:
-            logger.exception("Failed to clear %s emoji for server %s", field, interaction.guild.id)
+        except ConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+                message=format_config_error_message(error=err),
             )
             return
 
@@ -270,8 +268,13 @@ class ResetAllButton(discord.ui.Button["ConfigEditView"]):
         if latest_config is None:
             return
 
-        if would_lock_out_admin(user=interaction.user, proposed_role_ids=[]):
-            await interaction.response.send_message(SELF_LOCKOUT_ERROR, ephemeral=True)
+        try:
+            ensure_not_self_lockout(user=interaction.user, proposed_role_ids=[])
+        except ConfigError as err:
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=format_config_error_message(error=err),
+            )
             return
 
         confirm_view = ConfigResetConfirmView(
