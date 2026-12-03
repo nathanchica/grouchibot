@@ -7,7 +7,8 @@ import pytest
 from discord.ext import commands
 
 from bot import GrouchiBot
-from cogs.config import CONFIG_COMMAND_DOCS, ConfigCog, setup
+from cogs.config import ConfigCog, setup
+from command_docs.config import CONFIG_COMMAND_DOCS
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from db.models import ServerConfig
 from utils.constants import (
