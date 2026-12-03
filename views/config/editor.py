@@ -5,8 +5,8 @@ from typing import Literal
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import ServerConfig
-from services.config import process_emoji_picker_reaction
+from db.models import ServerConfig
+from services.config.actions import process_emoji_picker_reaction
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
 from utils.emoji import extract_reaction_emoji
 from views.common import format_timeout_notice

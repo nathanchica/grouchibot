@@ -4,8 +4,9 @@ from collections.abc import Awaitable, Callable
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import ServerConfig
-from services.config import ConfigError, reset_server_config
+from db.models import ServerConfig
+from services.config.actions import reset_server_config
+from services.config.errors import ConfigError
 from utils.interactions import send_ephemeral_notice
 from views.common import authorize_admin_interaction, authorize_caller_interaction
 from views.config.formatting import (

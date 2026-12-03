@@ -3,7 +3,9 @@ import logging
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import DEFAULT_EMBED_COLOR, ServerConfig, get_server_config
+from db.constants import DEFAULT_EMBED_COLOR
+from db.models import ServerConfig
+from db.server_config import get_server_config
 from services.errors import AdminPermissionError
 from utils.perms import is_server_admin
 

@@ -4,8 +4,8 @@ from datetime import UTC, datetime, timedelta
 from discord.ext import commands
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import (
-    UserTimeout,
+from db.models import UserTimeout
+from db.timeouts import (
     cancel_user_timeout,
     fetch_active_timeout,
     list_active_timeouts,

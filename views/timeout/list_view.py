@@ -6,7 +6,7 @@ from typing import Final
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import UserTimeout
+from db.models import UserTimeout
 from views.common import authorize_admin_interaction
 from views.timeout.formatting import TIMEOUT_LIST_PAGE_SIZE, build_timeout_list_embed
 

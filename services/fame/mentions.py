@@ -7,13 +7,9 @@ import discord
 from discord.ext import commands
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import (
-    DuplicateRecordError,
-    FameSource,
-    has_mention_command_executed,
-    is_database_error,
-    modify_users_fame,
-)
+from db.constants import FameSource
+from db.errors import DuplicateRecordError, is_database_error
+from db.fame import has_mention_command_executed, modify_users_fame
 from services.common import get_embed_color
 from services.fame.common import FameProfileSummary, create_fame_card_safely, get_user_fame_summary
 from services.fame.errors import DuplicateFameActionError, FameError, SelfFameError

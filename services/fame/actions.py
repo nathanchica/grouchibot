@@ -6,19 +6,17 @@ from typing import Final, Literal
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import (
-    DEFAULT_FAME_CARD_TTL,
-    DuplicateRecordError,
-    FameSource,
-    TimeoutLookupError,
-    fetch_active_timeout,
+from db.constants import DEFAULT_FAME_CARD_TTL, FameSource
+from db.errors import DuplicateRecordError, TimeoutLookupError
+from db.fame import (
     get_fame_card_record,
     modify_user_fame,
     modify_users_fame,
 )
-from db import (
+from db.fame import (
     set_user_fame_as_admin as execute_set_user_fame_as_admin,
 )
+from db.timeouts import fetch_active_timeout
 from services.common import authorize_server_admin, get_embed_color
 from services.fame.common import create_fame_card_safely
 from services.fame.errors import (

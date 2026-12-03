@@ -4,15 +4,12 @@ from datetime import UTC, datetime, timedelta
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import (
-    DuplicateRecordError,
-    FameSource,
-    ServerConfig,
-    TimeoutLookupError,
-    fetch_active_timeout,
-    get_server_config,
-    modify_user_fame,
-)
+from db.constants import FameSource
+from db.errors import DuplicateRecordError, TimeoutLookupError
+from db.fame import modify_user_fame
+from db.models import ServerConfig
+from db.server_config import get_server_config
+from db.timeouts import fetch_active_timeout
 from services.fame.errors import FameError
 from utils.emoji import emoji_comparison_key, extract_reaction_emoji
 from utils.user import is_bot_or_system_user, is_bot_or_unresolvable, resolve_reaction_author_id

@@ -7,14 +7,14 @@ from typing import Final, Self, override
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import DEFAULT_FAME_CARD_TTL
+from db.constants import DEFAULT_FAME_CARD_TTL
 from db.models import validate_fame_card_id
-from services.fame import (
+from services.fame.actions import (
     FAME_BUTTON_ACTION_SPECS,
-    FameError,
     execute_give_fame_button_click,
     prepare_give_fame_button_click,
 )
+from services.fame.errors import FameError
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from utils.text import normalize_single_line

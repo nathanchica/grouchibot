@@ -7,17 +7,16 @@ from typing import Literal
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import (
-    EmbedColor,
-    ServerConfig,
-    TimeoutLookupError,
-    is_database_error,
+from db.constants import EmbedColor
+from db.errors import TimeoutLookupError, is_database_error
+from db.models import ServerConfig, validate_fame_emoji_ids
+from db.server_config import (
     set_admin_roles,
     set_embed_color,
     set_fame_emojis,
     upsert_server_config,
 )
-from db.models import validate_fame_emoji_ids
+from db.timeouts import fetch_active_timeout
 from services.common import authorize_server_admin
 from services.config.common import (
     build_updated_fame_emojis,
@@ -31,7 +30,6 @@ from services.config.errors import (
     SameFameEmojiError,
 )
 from services.errors import AdminPermissionError
-from services.timeout import fetch_active_timeout
 
 logger = logging.getLogger(__name__)
 

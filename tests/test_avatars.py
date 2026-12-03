@@ -9,11 +9,6 @@ import discord
 import pytest
 from PIL import Image
 
-from utils import AVATAR_CIRCLE_SIZE as PKG_AVATAR_CIRCLE_SIZE
-from utils import GROUP_AVATAR_CANVAS_WIDTH as PKG_GROUP_AVATAR_CANVAS_WIDTH
-from utils import GROUP_AVATAR_FILENAME as PKG_GROUP_AVATAR_FILENAME
-from utils import build_group_avatar_file as pkg_build_group_avatar_file
-from utils import clear_avatar_cache as pkg_clear_avatar_cache
 from utils.avatars import (
     AVATAR_CANVAS_PADDING,
     AVATAR_CIRCLE_SIZE,
@@ -70,14 +65,6 @@ def _reset_avatar_cache():
     clear_avatar_cache()
     yield
     clear_avatar_cache()
-
-
-def test_avatars_package_reexports():
-    assert pkg_build_group_avatar_file is build_group_avatar_file
-    assert pkg_clear_avatar_cache is clear_avatar_cache
-    assert PKG_AVATAR_CIRCLE_SIZE == AVATAR_CIRCLE_SIZE
-    assert PKG_GROUP_AVATAR_CANVAS_WIDTH == GROUP_AVATAR_CANVAS_WIDTH
-    assert PKG_GROUP_AVATAR_FILENAME == GROUP_AVATAR_FILENAME
 
 
 def test_resolve_avatar_urls_formats_real_discord_assets_and_deduplicates():

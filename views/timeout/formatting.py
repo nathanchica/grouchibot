@@ -5,7 +5,7 @@ from typing import Final
 
 import discord
 
-from db import UserTimeout
+from db.models import UserTimeout
 from services.timeout.errors import (
     BotTimeoutTargetError,
     InvalidTimeoutDurationError,

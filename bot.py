@@ -9,20 +9,14 @@ from discord.ext import commands
 from dotenv import load_dotenv
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import (
-    TimeoutLookupError,
-    close_mongo_client,
-    get_database,
-    init_db,
-    is_configured_mongo_uri,
-    is_database_error,
-    ping_database,
-)
-from services.timeout import fetch_active_timeout
+from db.client import close_mongo_client, get_database, is_configured_mongo_uri, ping_database
+from db.errors import TimeoutLookupError, is_database_error
+from db.setup import init_db
+from db.timeouts import fetch_active_timeout
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice, send_non_pinging_reply
 from utils.text import escape_discord_text
-from views.timeout import format_timeout_notice
+from views.common import format_timeout_notice
 
 # Load environment variables from .env file
 load_dotenv()

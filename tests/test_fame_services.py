@@ -12,26 +12,29 @@ from db.errors import DuplicateRecordError, is_database_error
 from db.models import FameCard, ServerConfig
 from services.common import authorize_server_admin, get_embed_color
 from services.errors import AdminPermissionError, ServiceError
-from services.fame import (
+from services.fame.actions import (
+    GiveFameClickContext,
+    adjust_user_fame,
+    execute_give_fame_button_click,
+    prepare_give_fame_button_click,
+    set_user_fame_as_admin,
+)
+from services.fame.common import (
+    get_user_fame_summary,
+    validate_fame_message,
+    validate_fame_target,
+)
+from services.fame.errors import (
     AlreadyGaveFameButtonError,
     BotTargetError,
     DuplicateFameActionError,
     FameParseError,
-    GiveFameClickContext,
     InvalidFameMessageError,
-    MentionFameCheckResult,
     SelfFameError,
-    adjust_user_fame,
-    execute_give_fame_button_click,
-    execute_mention_fame_check,
-    get_user_fame_summary,
-    prepare_give_fame_button_click,
-    set_user_fame_as_admin,
-    validate_fame_message,
-    validate_fame_target,
 )
+from services.fame.mentions import MentionFameCheckResult, execute_mention_fame_check
 from utils.documentation import CommandDoc
-from views.fame import (
+from views.fame.formatting import (
     build_fame_action_embed,
     build_fame_board_embed,
     build_fame_check_embed,

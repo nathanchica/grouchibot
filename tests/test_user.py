@@ -5,9 +5,6 @@ import discord
 import pytest
 from discord.ext import commands
 
-from utils import extract_user_id as pkg_extract_user_id
-from utils import resolve_guild_member as pkg_resolve_guild_member
-from utils import resolve_user_id as pkg_resolve_user_id
 from utils.user import (
     USER_BOT_CACHE_TTL_SECONDS,
     clear_user_bot_cache,
@@ -470,12 +467,6 @@ async def test_resolve_reaction_author_id_rejects_system_message_author():
         )
         is None
     )
-
-
-def test_user_resolution_helpers_reexported_from_utils():
-    assert pkg_extract_user_id is extract_user_id
-    assert pkg_resolve_guild_member is resolve_guild_member
-    assert pkg_resolve_user_id is resolve_user_id
 
 
 @pytest.mark.parametrize(

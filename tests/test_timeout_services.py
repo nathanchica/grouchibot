@@ -7,8 +7,16 @@ from discord.ext import commands
 
 from db.errors import is_database_error
 from db.models import UserTimeout
-from services import ServiceError
-from services.timeout import (
+from services.errors import ServiceError
+from services.timeout.actions import (
+    apply_mention_timeout,
+    apply_user_timeout,
+    cancel_mention_timeout,
+    cancel_timeout_for_user,
+    get_expires_at,
+    list_server_timeouts,
+)
+from services.timeout.errors import (
     BotTimeoutTargetError,
     InvalidTimeoutDurationError,
     MissingCancelTargetError,
@@ -19,21 +27,15 @@ from services.timeout import (
     TimeoutServiceError,
     TimeoutUsageError,
     TimeoutUserNotFoundError,
-    apply_mention_timeout,
-    apply_user_timeout,
-    cancel_mention_timeout,
-    cancel_timeout_for_user,
-    get_expires_at,
-    list_server_timeouts,
-    split_first_token,
 )
-from views.timeout import (
+from services.timeout.parser import split_first_token
+from views.common import format_timeout_notice
+from views.timeout.formatting import (
     build_timeout_list_embed,
     format_timeout_applied_message,
     format_timeout_canceled_message,
     format_timeout_error_message,
     format_timeout_not_active_message,
-    format_timeout_notice,
 )
 
 ADMIN_ID = 222000000000000001

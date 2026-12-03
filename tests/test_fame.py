@@ -38,16 +38,14 @@ from db.models import FameCard, ServerConfig, UserTimeout
 from services.fame.errors import DuplicateFameActionError, FameError, SelfFameError
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
 from utils.user import clear_user_bot_cache
-from views.fame import (
-    FAME_ACTION_BUTTON_TTL,
-    FameActionView,
-    GiveFameButton,
+from views.common import format_timeout_notice
+from views.fame.card import FAME_ACTION_BUTTON_TTL, FameActionView, GiveFameButton
+from views.fame.formatting import (
     format_action_headline,
     format_action_prompt,
     format_fame_error_message,
     format_give_fame_success_message,
 )
-from views.timeout import format_timeout_notice
 
 TEST_CARD_ID = "0123456789abcdef0123456789abcdef"
 

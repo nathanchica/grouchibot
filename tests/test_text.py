@@ -2,14 +2,10 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
-from utils import InvalidUserMessageError as pkg_invalid_user_message_error
-from utils import UserMessageErrorCode
-from utils import format_code_preview as pkg_format_code_preview
-from utils import format_discord_timestamp as pkg_format_discord_timestamp
-from utils import format_english_list as pkg_format_english_list
 from utils.text import (
     DEFAULT_CODE_PREVIEW_LENGTH,
     InvalidUserMessageError,
+    UserMessageErrorCode,
     contains_url_or_invite,
     escape_discord_text,
     format_code_preview,
@@ -96,7 +92,6 @@ def test_normalize_user_message_treats_none_and_invisible_only_as_none():
 
 def test_normalize_user_message_rejects_over_limit_after_normalization():
     assert UserMessageErrorCode is not None
-    assert pkg_invalid_user_message_error is InvalidUserMessageError
     with pytest.raises(InvalidUserMessageError) as exc_info:
         normalize_user_message(message="a" * 141, max_length=140)
     assert isinstance(exc_info.value, ValueError)
@@ -136,7 +131,6 @@ def test_escape_discord_text_escapes_markdown_and_mentions_while_preserving_cust
 
 
 def test_format_code_preview_sanitizes_backticks_mentions_and_truncates():
-    assert pkg_format_code_preview is format_code_preview
     assert DEFAULT_CODE_PREVIEW_LENGTH == 48
 
     assert format_code_preview(text="missing_user") == "missing_user"
@@ -151,7 +145,6 @@ def test_format_code_preview_sanitizes_backticks_mentions_and_truncates():
 
 
 def test_format_english_list():
-    assert pkg_format_english_list is format_english_list
     assert format_english_list(items=["Alice"]) == "Alice"
     assert format_english_list(items=["Alice", "Bob"]) == "Alice and Bob"
     assert format_english_list(items=["Alice", "Bob", "Carol"]) == "Alice, Bob, and Carol"
@@ -161,8 +154,6 @@ def test_format_english_list():
 
 
 def test_format_discord_timestamp():
-    assert pkg_format_discord_timestamp is format_discord_timestamp
-
     utc_dt = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
     expected_epoch = int(utc_dt.timestamp())
     assert format_discord_timestamp(timestamp=utc_dt) == f"<t:{expected_epoch}:F>"

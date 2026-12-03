@@ -2,7 +2,8 @@ import logging
 
 from discord.ext import commands
 
-from db import ServerConfig, is_database_error
+from db.errors import is_database_error
+from db.models import ServerConfig
 from services.common import authorize_server_admin
 from services.errors import AdminPermissionError
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GUILD_ONLY_ERROR

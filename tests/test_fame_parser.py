@@ -4,37 +4,24 @@ import discord
 import pytest
 from discord.ext import commands
 
-from services import MAX_FAME_TARGETS as PKG_MAX_FAME_TARGETS
-from services import (
+from services.fame.errors import (
     BotTargetError,
     FameGuildOnlyError,
     FameMemberNotFoundError,
+    FameParseError,
     InvalidFameMessageError,
     SelfFameError,
 )
-from services import FameCheckParseResult as PKG_CHECK_RESULT_CLS
-from services import FameMentionParseResult as PKG_RESULT_CLS
-from services import FameParseError as PKG_PARSE_ERROR
-from services import extract_fame_check_target_id as pkg_extract_check
-from services import extract_leading_fame_targets as pkg_extract
-from services import parse_fame_check_args as pkg_parse_check
-from services import parse_fame_mention_args as pkg_parse
-from services import resolve_message_mentions as pkg_resolve_mentions
 from services.fame.parser import (
     MAX_FAME_TARGETS,
     FameAction,
-    FameCheckParseResult,
-    FameMentionParseResult,
-    FameParseError,
     extract_fame_check_target_id,
     extract_leading_fame_targets,
     parse_fame_check_args,
     parse_fame_mention_args,
-    resolve_message_mentions,
 )
-from utils import MAX_FAME_MESSAGE_LENGTH as PKG_MAX_FAME_MESSAGE_LENGTH
 from utils.constants import GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
-from views.fame import format_fame_error_message
+from views.fame.formatting import format_fame_error_message
 
 ACTOR_ID = 100000000000000001
 TARGET_1_ID = 200000000000000001
@@ -134,19 +121,11 @@ def _make_context(
     return ctx
 
 
-def test_fame_parser_exports_and_constants():
-    assert PKG_MAX_FAME_TARGETS == MAX_FAME_TARGETS == 50
-    assert PKG_MAX_FAME_MESSAGE_LENGTH == MAX_FAME_MESSAGE_LENGTH == 140
-    assert PKG_RESULT_CLS is FameMentionParseResult
-    assert PKG_CHECK_RESULT_CLS is FameCheckParseResult
-    assert PKG_PARSE_ERROR is FameParseError
+def test_fame_parser_constants_and_exceptions():
+    assert MAX_FAME_TARGETS == 50
+    assert MAX_FAME_MESSAGE_LENGTH == 140
     assert issubclass(FameParseError, Exception)
     assert not issubclass(FameParseError, ValueError)
-    assert pkg_extract is extract_leading_fame_targets
-    assert pkg_extract_check is extract_fame_check_target_id
-    assert pkg_parse is parse_fame_mention_args
-    assert pkg_parse_check is parse_fame_check_args
-    assert pkg_resolve_mentions is resolve_message_mentions
 
 
 @pytest.mark.parametrize(
