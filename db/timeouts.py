@@ -10,7 +10,8 @@ from pymongo import ReturnDocument
 
 from db.constants import COLLECTION_USER_TIMEOUTS
 from db.errors import TimeoutLookupError
-from db.models import UserTimeout, ensure_utc_datetime, normalize_discord_id
+from db.models import UserTimeout
+from db.validators import ensure_utc_datetime, normalize_discord_id
 
 logger = logging.getLogger(__name__)
 

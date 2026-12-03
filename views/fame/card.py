@@ -8,7 +8,7 @@ import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import DEFAULT_FAME_CARD_TTL
-from db.models import validate_fame_card_id
+from db.validators import validate_fame_card_id
 from services.fame.actions import (
     FAME_BUTTON_ACTION_SPECS,
     execute_give_fame_button_click,
