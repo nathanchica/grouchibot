@@ -78,22 +78,32 @@ def test_normalize_user_message_raises_for_too_long_and_urls() -> None:
     assert url_exc.value.max_length == 100
 
 
-def test_escape_discord_text_preserves_custom_emojis_and_optionally_escapes_brackets() -> None:
-    raw = "hi <:wave_1:12345678901234567> *bold* [link](url) <a:dance:123456789012345678>"
+def test_escape_discord_text_escapes_mentions_markdown_brackets_and_keeps_custom_emojis() -> None:
+    raw = (
+        "@everyone @here <@123456789012345678> <@!123456789012345678> <@&123456789012345678> "
+        "<:wave_1:12345678901234567> *bold* [link](url) <a:dance:123456789012345678>"
+    )
 
     default_escaped = escape_discord_text(text=raw)
-    assert "<:wave_1:12345678901234567>" in default_escaped
-    assert "<a:dance:123456789012345678>" in default_escaped
-    assert r"\*bold\*" in default_escaped
-    assert "[link](url)" in default_escaped
+    assert default_escaped == (
+        "@\u200beveryone @\u200bhere "
+        "<@\u200b123456789012345678> <@\u200b!123456789012345678> <@\u200b&123456789012345678> "
+        "<:wave_1:12345678901234567> \\*bold\\* \\[link](url) <a:dance:123456789012345678>"
+    )
 
     bracket_escaped = escape_discord_text(text=raw, escape_brackets=True)
-    assert "<:wave_1:12345678901234567>" in bracket_escaped
-    assert r"\[link\]" in bracket_escaped
+    assert bracket_escaped == (
+        "@\u200beveryone @\u200bhere "
+        "<@\u200b123456789012345678> <@\u200b!123456789012345678> <@\u200b&123456789012345678> "
+        "<:wave_1:12345678901234567> \\*bold\\* \\[link\\](url) <a:dance:123456789012345678>"
+    )
 
 
-def test_format_code_preview_replaces_backticks_truncates_and_validates_max_length() -> None:
-    assert format_code_preview(text="say `hi`") == "say 'hi'"
+def test_format_code_preview_replaces_backticks_escapes_mentions_truncates_and_validates_max_length() -> None:
+    assert (
+        format_code_preview(text="say `hi` @everyone <@123456789012345678>")
+        == "say 'hi' @\u200beveryone <@\u200b123456789012345678>"
+    )
 
     long_text = "x" * (DEFAULT_CODE_PREVIEW_LENGTH + 10)
     preview = format_code_preview(text=long_text)

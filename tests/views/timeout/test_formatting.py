@@ -44,9 +44,8 @@ def test_format_timeout_error_message_covers_all_supported_errors() -> None:
     missing_unit_msg = format_timeout_error_message(
         error=InvalidTimeoutDurationError(reason="missing_unit", raw_value="`15` @everyone")
     )
-    assert "time unit" in missing_unit_msg
-    assert "`" in missing_unit_msg
-    assert "@everyone" not in missing_unit_msg or "@\u200beveryone" in missing_unit_msg
+    assert missing_unit_msg == ("Please include a time unit with `'15' @\u200beveryone` (e.g. `15mins` or `3 days`).")
+    assert "@everyone" not in missing_unit_msg
 
     assert "Could not understand duration" in format_timeout_error_message(
         error=InvalidTimeoutDurationError(reason="unparseable", raw_value="forever")
