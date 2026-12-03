@@ -6,7 +6,9 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db import create_fame_card_record, get_user_fame_profile
 from services.common import get_embed_color
-from services.fame.errors import BotTargetError, SelfFameError
+from services.fame.errors import BotTargetError, InvalidFameMessageError, SelfFameError
+from utils.constants import MAX_FAME_MESSAGE_LENGTH
+from utils.text import InvalidUserMessageError, normalize_user_message
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +39,18 @@ def validate_fame_target(
             action=action,
             is_system=target_is_system and not target_is_bot,
         )
+
+
+def validate_fame_message(
+    *,
+    message: str | None,
+    max_length: int = MAX_FAME_MESSAGE_LENGTH,
+) -> str | None:
+    """Validates and normalizes an optional fame message, raising `InvalidFameMessageError` when invalid."""
+    try:
+        return normalize_user_message(message=message, max_length=max_length)
+    except InvalidUserMessageError as err:
+        raise InvalidFameMessageError(reason=err.reason, max_length=err.max_length) from err
 
 
 async def create_fame_card_safely(

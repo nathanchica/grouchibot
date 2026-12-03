@@ -13,6 +13,7 @@ A simple Python Discord bot with various features
   - `/fame check [@user]`: Checks a user's fame level (defaults to yourself).
 - **Mention Commands**:
   - `@grouchibot fame @user... [message]`: Increments 1–50 mentioned users' fame levels by 1 with an optional message (up to 140 characters), a group avatar banner for 2+ users, optional self-inclusion for party cards, and a persistent 24-hour **Give fame** button. See the [Fame Guide](docs/Fame.md) for details.
+  - `@grouchibot fame check @user`: Checks a mentioned user's fame level (returns the same fame profile embed as `/fame check @user`).
   - `@grouchibot defame @user... [message]`: Decrements 1–50 mentioned users' fame levels by 1 with an optional message (up to 140 characters) and a group avatar banner for 2+ users. See the [Fame Guide](docs/Fame.md) for details.
   - `@grouchibot config [show | edit | reset]` *(Admin only; alias: `settings`)*: View the current server configuration (`show` / `view`), open the interactive vertical editor (`edit` / `ui`), or reset all settings with confirmation (`reset`). See the [Server Configuration Guide](docs/ServerConfig.md) for details.
   - `@grouchibot profile set avatar` *(Admin only; attach a PNG, JPEG, GIF, or WEBP image, up to 10 MB)*: Sets the bot's per-server profile picture.

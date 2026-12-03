@@ -2,11 +2,14 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
+from utils import InvalidUserMessageError as pkg_invalid_user_message_error
+from utils import UserMessageErrorCode
 from utils import format_code_preview as pkg_format_code_preview
 from utils import format_discord_timestamp as pkg_format_discord_timestamp
 from utils import format_english_list as pkg_format_english_list
 from utils.text import (
     DEFAULT_CODE_PREVIEW_LENGTH,
+    InvalidUserMessageError,
     contains_url_or_invite,
     escape_discord_text,
     format_code_preview,
@@ -14,7 +17,7 @@ from utils.text import (
     format_english_list,
     normalize_multiline,
     normalize_single_line,
-    sanitize_user_message,
+    normalize_user_message,
     strip_unsafe_chars,
 )
 
@@ -82,28 +85,28 @@ def test_contains_url_or_invite(text: str, expected: bool):
     assert contains_url_or_invite(text=text) is expected
 
 
-def test_sanitize_user_message_allows_clean_message_within_limit():
-    msg, err = sanitize_user_message(message="  hello\nworld  ", max_length=140)
-    assert msg == "hello world"
-    assert err is None
+def test_normalize_user_message_allows_clean_message_within_limit():
+    assert normalize_user_message(message="  hello\nworld  ", max_length=140) == "hello world"
 
 
-def test_sanitize_user_message_treats_none_and_invisible_only_as_none():
-    assert sanitize_user_message(message=None, max_length=140) == (None, None)
-    assert sanitize_user_message(message=" \u200b\u200d\n ", max_length=140) == (None, None)
+def test_normalize_user_message_treats_none_and_invisible_only_as_none():
+    assert normalize_user_message(message=None, max_length=140) is None
+    assert normalize_user_message(message=" \u200b\u200d\n ", max_length=140) is None
 
 
-def test_sanitize_user_message_rejects_over_limit_after_normalization():
-    msg, err = sanitize_user_message(message="a" * 141, max_length=140)
-    assert msg is None
-    assert err == "Message must be 140 characters or fewer."
+def test_normalize_user_message_rejects_over_limit_after_normalization():
+    assert UserMessageErrorCode is not None
+    assert pkg_invalid_user_message_error is InvalidUserMessageError
+    with pytest.raises(InvalidUserMessageError) as exc_info:
+        normalize_user_message(message="a" * 141, max_length=140)
+    assert isinstance(exc_info.value, ValueError)
+    assert exc_info.value.reason == "too_long"
+    assert exc_info.value.max_length == 140
 
 
-def test_sanitize_user_message_allows_over_140_raw_if_extra_whitespace_collapses_under_limit():
+def test_normalize_user_message_allows_over_140_raw_if_extra_whitespace_collapses_under_limit():
     raw = ("   " * 20) + ("a" * 140)
-    msg, err = sanitize_user_message(message=raw, max_length=140)
-    assert msg == "a" * 140
-    assert err is None
+    assert normalize_user_message(message=raw, max_length=140) == "a" * 140
 
 
 @pytest.mark.parametrize(
@@ -114,10 +117,11 @@ def test_sanitize_user_message_allows_over_140_raw_if_extra_whitespace_collapses
         "visit www.phishing.example",
     ],
 )
-def test_sanitize_user_message_rejects_urls_and_invites(bad_message: str):
-    msg, err = sanitize_user_message(message=bad_message, max_length=140)
-    assert msg is None
-    assert err == "Message cannot contain links or server invites."
+def test_normalize_user_message_rejects_urls_and_invites(bad_message: str):
+    with pytest.raises(InvalidUserMessageError) as exc_info:
+        normalize_user_message(message=bad_message, max_length=140)
+    assert exc_info.value.reason == "contains_url_or_invite"
+    assert exc_info.value.max_length == 140
 
 
 def test_escape_discord_text_escapes_markdown_and_mentions_while_preserving_custom_emojis():

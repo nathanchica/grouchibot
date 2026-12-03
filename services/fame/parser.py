@@ -5,9 +5,16 @@ from typing import Final, Literal
 import discord
 from discord.ext import commands
 
-from services.fame.errors import FameParseError
-from utils.constants import GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
-from utils.text import sanitize_user_message
+from services.fame.common import validate_fame_message
+from services.fame.errors import (
+    BotTargetError,
+    FameError,
+    FameGuildOnlyError,
+    FameMemberNotFoundError,
+    FameParseError,
+    SelfFameError,
+)
+from utils.constants import MAX_FAME_MESSAGE_LENGTH
 from utils.user import is_bot_or_system_user, resolve_guild_member
 
 MAX_FAME_TARGETS: Final[int] = 50
@@ -29,7 +36,7 @@ class FameMentionParseResult:
     all_targets: tuple[discord.Member, ...] = ()
     include_actor: bool = False
     message: str | None = None
-    error: str | None = None
+    error: FameError | None = None
 
     @property
     def success(self) -> bool:
@@ -37,9 +44,35 @@ class FameMentionParseResult:
         return self.error is None and bool(self.targets)
 
 
+@dataclass(frozen=True, slots=True)
+class FameCheckParseResult:
+    """Validated target member for a `@bot fame check @user` mention command."""
+
+    target: discord.Member | None = None
+    error: FameError | None = None
+
+    @property
+    def success(self) -> bool:
+        """Returns True when parsing succeeded and a target member was resolved."""
+        return self.error is None and self.target is not None
+
+
 def _validate_action(*, action: str) -> None:
     if action not in _VALID_ACTIONS:
         raise ValueError(f"Unsupported fame action: {action!r}")
+
+
+def _raise_if_role_or_mass_mention(
+    *,
+    text: str,
+    pos: int = 0,
+    action: str,
+) -> None:
+    """Raises `FameParseError` if a role or `@everyone`/`@here` mention starts at `pos`."""
+    if _LEADING_ROLE_MENTION_RE.match(text, pos) is not None:
+        raise FameParseError(reason="role_target", action=action)
+    if _LEADING_MASS_MENTION_RE.match(text, pos) is not None:
+        raise FameParseError(reason="mass_mention_target", action=action)
 
 
 def _has_nonempty_str(obj: object, *, attr: str) -> bool:
@@ -64,7 +97,7 @@ def extract_leading_fame_targets(
 
     text = (args or "").lstrip()
     if not text:
-        raise FameParseError("Please mention at least one user (e.g. `@user`).")
+        raise FameParseError(reason="missing_targets", action=action)
 
     raw_ids: list[int] = []
     pos = 0
@@ -79,21 +112,45 @@ def extract_leading_fame_targets(
             pos = sep_match.end()
 
     if pos < len(text):
-        if _LEADING_ROLE_MENTION_RE.match(text, pos) is not None:
-            raise FameParseError(f"You cannot {action} fame for a role! Please mention individual users instead.")
-        if _LEADING_MASS_MENTION_RE.match(text, pos) is not None:
-            raise FameParseError(
-                f"You cannot {action} fame for `@everyone` or `@here`! Please mention individual users instead."
-            )
+        _raise_if_role_or_mass_mention(text=text, pos=pos, action=action)
 
     if not raw_ids:
-        raise FameParseError("Please mention at least one user (e.g. `@user`).")
+        raise FameParseError(reason="missing_targets", action=action)
 
     deduped_ids = list(dict.fromkeys(raw_ids))
     if len(deduped_ids) > MAX_FAME_TARGETS:
-        raise FameParseError(f"You can only {action} fame for up to {MAX_FAME_TARGETS} users at once.")
+        raise FameParseError(reason="too_many_targets", action=action, max_targets=MAX_FAME_TARGETS)
 
     return deduped_ids, text[pos:]
+
+
+def extract_fame_check_target_id(*, args: str | None) -> int:
+    """Extracts a single explicit `<@id>` / `<@!id>` target user ID for `@bot fame check @user`.
+
+    Raises `FameParseError` when the mention is missing/non-mention, targets a role or
+    `@everyone`/`@here`, mentions multiple users, or includes extra trailing arguments.
+    """
+    text = (args or "").strip()
+    if not text:
+        raise FameParseError(reason="missing_check_target", action="check")
+
+    _raise_if_role_or_mass_mention(text=text, pos=0, action="check")
+
+    mention_match = _LEADING_USER_MENTION_RE.match(text)
+    if mention_match is None:
+        raise FameParseError(reason="missing_check_target", action="check")
+
+    remainder = text[mention_match.end() :]
+    if remainder:
+        sep_match = _LEADING_MENTION_SEPARATOR_RE.match(remainder)
+        after_sep_pos = sep_match.end() if sep_match is not None else 0
+        if after_sep_pos < len(remainder):
+            _raise_if_role_or_mass_mention(text=remainder, pos=after_sep_pos, action="check")
+            if _LEADING_USER_MENTION_RE.match(remainder, after_sep_pos) is not None:
+                raise FameParseError(reason="multiple_check_targets", action="check")
+        raise FameParseError(reason="invalid_check_usage", action="check")
+
+    return int(mention_match.group(1))
 
 
 def resolve_message_mentions(*, message: str, context: commands.Context) -> str:
@@ -170,7 +227,7 @@ async def parse_fame_mention_args(
 
     guild = getattr(context, "guild", None)
     if guild is None:
-        return FameMentionParseResult(error=GUILD_ONLY_ERROR)
+        return FameMentionParseResult(error=FameGuildOnlyError())
 
     actor = getattr(context, "author", None)
     if actor is None:
@@ -179,40 +236,40 @@ async def parse_fame_mention_args(
     try:
         target_ids, raw_message = extract_leading_fame_targets(args=args, action=action)
     except FameParseError as err:
-        return FameMentionParseResult(error=str(err))
+        return FameMentionParseResult(error=err)
 
     actor_id = actor.id
     if action == "drop" and actor_id in target_ids:
-        return FameMentionParseResult(error="You cannot drop your own fame!")
+        return FameMentionParseResult(error=SelfFameError(action=action))
     if action == "raise" and len(target_ids) == 1 and target_ids[0] == actor_id:
-        return FameMentionParseResult(error="You cannot raise your own fame!")
+        return FameMentionParseResult(error=SelfFameError(action=action))
 
     resolved_members: list[discord.Member] = []
     for user_id in target_ids:
         member = await _resolve_target_member(context=context, actor=actor, user_id=user_id)
         if member is None:
-            return FameMentionParseResult(error=f"Could not find server member <@{user_id}>.")
+            return FameMentionParseResult(error=FameMemberNotFoundError(user_id=user_id))
         if is_bot_or_system_user(member):
-            if getattr(member, "bot", False) is True:
-                return FameMentionParseResult(error=f"You cannot {action} fame for a bot!")
-            return FameMentionParseResult(error=f"You cannot {action} fame for a system account!")
+            is_system = getattr(member, "system", False) is True and getattr(member, "bot", False) is not True
+            return FameMentionParseResult(error=BotTargetError(action=action, is_system=is_system))
         resolved_members.append(member)
 
     initial_targets = tuple(member for member in resolved_members if member.id != actor_id)
     if not initial_targets:
-        return FameMentionParseResult(error=f"You cannot {action} your own fame!")
+        return FameMentionParseResult(error=SelfFameError(action=action))
 
     include_actor = action == "raise" and any(member.id == actor_id for member in resolved_members)
 
     normalized_message: str | None = None
     if raw_message.strip():
         resolved_text = resolve_message_mentions(message=raw_message, context=context)
-        normalized_message, message_error = sanitize_user_message(
-            message=resolved_text,
-            max_length=MAX_FAME_MESSAGE_LENGTH,
-        )
-        if message_error is not None:
-            return FameMentionParseResult(error=message_error)
+        try:
+            normalized_message = validate_fame_message(
+                message=resolved_text,
+                max_length=MAX_FAME_MESSAGE_LENGTH,
+            )
+        except FameError as err:
+            return FameMentionParseResult(error=err)
 
     return FameMentionParseResult(
         targets=initial_targets,
@@ -220,3 +277,26 @@ async def parse_fame_mention_args(
         include_actor=include_actor,
         message=normalized_message,
     )
+
+
+async def parse_fame_check_args(
+    *,
+    context: commands.Context,
+    args: str | None,
+) -> FameCheckParseResult:
+    """Parses and resolves a single `@user` target for `@bot fame check @user`."""
+    guild = getattr(context, "guild", None)
+    if guild is None:
+        return FameCheckParseResult(error=FameGuildOnlyError())
+
+    try:
+        target_id = extract_fame_check_target_id(args=args)
+    except FameParseError as err:
+        return FameCheckParseResult(error=err)
+
+    actor = getattr(context, "author", None)
+    member = await _resolve_target_member(context=context, actor=actor, user_id=target_id)
+    if member is None:
+        return FameCheckParseResult(error=FameMemberNotFoundError(user_id=target_id))
+
+    return FameCheckParseResult(target=member)

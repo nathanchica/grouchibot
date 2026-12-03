@@ -2,6 +2,15 @@ from typing import Literal
 
 from services.errors import ServiceError
 
+TimeoutDurationReason = Literal[
+    "missing",
+    "missing_unit",
+    "unparseable",
+    "non_positive",
+    "too_short",
+    "too_long",
+]
+
 
 class TimeoutServiceError(ServiceError):
     """Base exception for expected timeout domain and validation rule rejections."""
@@ -11,11 +20,21 @@ class TimeoutQuoteError(TimeoutServiceError, ValueError):
     """Raised when quote formatting in timeout command arguments is invalid."""
 
     def __init__(self) -> None:
-        super().__init__("Invalid quote formatting in command arguments.")
+        super().__init__("Invalid quote formatting in command arguments")
 
 
 class InvalidTimeoutDurationError(TimeoutServiceError, ValueError):
     """Raised when a timeout duration string is missing, malformed, or out of bounds."""
+
+    def __init__(
+        self,
+        *,
+        reason: TimeoutDurationReason,
+        raw_value: str | None = None,
+    ) -> None:
+        self.reason = reason
+        self.raw_value = raw_value
+        super().__init__(f"Invalid timeout duration ({reason})")
 
 
 class TimeoutMemberNotFoundError(TimeoutServiceError):

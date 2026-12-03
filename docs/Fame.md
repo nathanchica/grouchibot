@@ -16,6 +16,7 @@ Mention the bot followed by `fame` or `defame`. Commands are case-insensitive.
 | :--- | :--- |
 | `@grouchibot fame` | Shows the usage embed for `@grouchibot fame`. |
 | `@grouchibot fame @user... [message]` | Raises fame by `+1` for 1–50 mentioned users (with an optional message and a 24-hour **Give fame** button). |
+| `@grouchibot fame check @user` | Displays `@user`'s current fame profile embed (requires one explicit `@user` mention; bots/system accounts can also be checked, matching `/fame check`). |
 | `@grouchibot defame` | Shows the usage embed for `@grouchibot defame`. |
 | `@grouchibot defame @user... [message]` | Drops fame by `-1` for 1–50 mentioned users (with an optional message). |
 
@@ -105,6 +106,7 @@ Servers can optionally configure a **Fame Emoji (`+1`)** and/or **Defame Emoji (
 | :--- | :--- |
 | `This command can only be used within a server.` | Run fame commands inside a server channel instead of Direct Messages. |
 | `Please mention at least one user (e.g. @user).` | Put one or more `@user` mentions right after `@grouchibot fame` or `@grouchibot defame`. |
+| `Please mention a user to check (Usage: fame check @user).` / `Please mention only one user to check (Usage: fame check @user).` | Include one explicit `@user` mention after `@grouchibot fame check`. |
 | `You can only raise fame for up to 50 users at once.` / `You can only drop fame for up to 50 users at once.` | Reduce the number of unique `@user` mentions to 50 or fewer. |
 | `You cannot raise your own fame!` / `You cannot drop your own fame!` | You cannot fame yourself alone, defame yourself (even in a group), or click **Give fame** when you are the only target. |
 | `You already gave fame when running this command!` | You ran the original command that created this card, so you cannot also click its **Give fame** button. |

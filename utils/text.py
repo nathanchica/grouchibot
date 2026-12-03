@@ -2,10 +2,22 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import Literal
 
 import discord
 
 DEFAULT_CODE_PREVIEW_LENGTH = 48
+UserMessageErrorCode = Literal["too_long", "contains_url_or_invite"]
+
+
+class InvalidUserMessageError(ValueError):
+    """Raised when a user-supplied message exceeds length limits or contains blocked links."""
+
+    def __init__(self, *, reason: UserMessageErrorCode, max_length: int) -> None:
+        self.reason = reason
+        self.max_length = max_length
+        super().__init__(f"Invalid user message ({reason})")
+
 
 _CUSTOM_EMOJI_RE = re.compile(r"(<a?:[a-zA-Z0-9_]{2,32}:[0-9]{17,20}>)")
 _URL_OR_INVITE_RE = re.compile(
@@ -61,30 +73,31 @@ def contains_url_or_invite(*, text: str) -> bool:
     return bool(_URL_OR_INVITE_RE.search(text))
 
 
-def sanitize_user_message(
+def normalize_user_message(
     *,
     message: str | None,
     max_length: int,
-) -> tuple[str | None, str | None]:
+) -> str | None:
     """Validates and normalizes an optional user-supplied message.
 
-    Returns `(normalized_message, error_message)`. When `error_message` is not None,
-    validation failed and `normalized_message` is None.
+    Returns the normalized single-line string, or None when `message` is None or
+    contains no visible characters. Raises `InvalidUserMessageError` when the
+    normalized message exceeds `max_length` or contains a URL/invite.
     """
     if message is None:
-        return None, None
+        return None
 
     normalized = normalize_single_line(text=message)
     if normalized is None:
-        return None, None
+        return None
 
     if len(normalized) > max_length:
-        return None, f"Message must be {max_length} characters or fewer."
+        raise InvalidUserMessageError(reason="too_long", max_length=max_length)
 
     if contains_url_or_invite(text=normalized):
-        return None, "Message cannot contain links or server invites."
+        raise InvalidUserMessageError(reason="contains_url_or_invite", max_length=max_length)
 
-    return normalized, None
+    return normalized
 
 
 def escape_discord_text(*, text: str) -> str:

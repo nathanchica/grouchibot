@@ -14,16 +14,17 @@ from services.fame import (
     FameError,
     adjust_user_fame,
     execute_mention_fame,
+    execute_mention_fame_check,
     get_user_fame_summary,
     process_reaction_fame,
     set_user_fame_as_admin,
+    validate_fame_message,
     validate_fame_target,
 )
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
 from utils.interactions import send_non_pinging_reply
 from utils.lock import KeyedAsyncLock
-from utils.text import sanitize_user_message
 from views.fame import (
     FameActionView,
     GiveFameButton,
@@ -37,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 FAME_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     name="fame",
-    summary="Give +1 fame to one or more mentioned users, with an optional message.",
+    summary="Give +1 fame to mentioned users or check a user's fame level.",
     children=(
         CommandDoc(
             name="@user... [message]",
@@ -46,6 +47,11 @@ FAME_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
                 f"(optional message up to {MAX_FAME_MESSAGE_LENGTH} chars). "
                 "Mention yourself alongside others to include yourself in the 24-hour Give fame button."
             ),
+        ),
+        CommandDoc(
+            name="check",
+            args="@user",
+            summary="Check a mentioned user's fame level.",
         ),
     ),
 )
@@ -143,12 +149,16 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         if not await self._validate_target(interaction=interaction, user=user, allow_self=False, action=action):
             return
 
-        normalized_message, error_message = sanitize_user_message(
-            message=message,
-            max_length=MAX_FAME_MESSAGE_LENGTH,
-        )
-        if error_message is not None:
-            await interaction.response.send_message(error_message, ephemeral=True)
+        try:
+            normalized_message = validate_fame_message(
+                message=message,
+                max_length=MAX_FAME_MESSAGE_LENGTH,
+            )
+        except FameError as err:
+            await interaction.response.send_message(
+                format_fame_error_message(error=err),
+                ephemeral=True,
+            )
             return
 
         await interaction.response.defer()
@@ -354,13 +364,10 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         if outcome.status == "show_usage":
             await self._reply_mention_usage(context=context, doc=doc, command_path=command_path)
             return
-        if outcome.status == "validation_error":
-            await send_non_pinging_reply(context=context, message=outcome.error_message)
-            return
-        if outcome.status == "fame_error" and outcome.fame_error is not None:
+        if outcome.status == "rejected" and outcome.error is not None:
             await send_non_pinging_reply(
                 context=context,
-                message=format_fame_error_message(error=outcome.fame_error),
+                message=format_fame_error_message(error=outcome.error),
             )
             return
         if outcome.status != "success" or outcome.parsed is None or outcome.embed_color is None:
@@ -399,6 +406,35 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             doc=FAME_COMMAND_DOCS,
             command_path="fame",
         )
+
+    @fame_group.command(name="check")
+    async def check_fame_mention(self, context: commands.Context, *, args: str | None = None) -> None:
+        """Displays the fame profile of a mentioned server member."""
+        if context.guild is None:
+            await send_non_pinging_reply(context=context, message=GUILD_ONLY_ERROR)
+            return
+
+        outcome = await execute_mention_fame_check(
+            db=self.bot.db,
+            context=context,
+            args=args,
+        )
+        if outcome.status == "rejected" and outcome.error is not None:
+            await send_non_pinging_reply(
+                context=context,
+                message=format_fame_error_message(error=outcome.error),
+            )
+            return
+        if outcome.status != "success" or outcome.target is None or outcome.summary is None:
+            await send_non_pinging_reply(context=context, message=GENERIC_ERROR)
+            return
+
+        embed = build_fame_check_embed(
+            target=outcome.target,
+            total_fame=outcome.summary.total_fame,
+            embed_color=outcome.summary.embed_color,
+        )
+        await send_non_pinging_reply(context=context, embed=embed)
 
     @commands.group(name="defame", invoke_without_command=True, case_insensitive=True)
     async def defame_group(self, context: commands.Context, *, args: str | None = None) -> None:

@@ -35,6 +35,8 @@ from utils.interactions import send_ephemeral_notice, send_non_pinging_reply
 from utils.lock import KeyedAsyncLock
 from utils.perms import has_any_role, has_moderate_members_permission, is_server_admin
 from utils.text import (
+    InvalidUserMessageError,
+    UserMessageErrorCode,
     contains_url_or_invite,
     escape_discord_text,
     format_code_preview,
@@ -42,7 +44,7 @@ from utils.text import (
     format_english_list,
     normalize_multiline,
     normalize_single_line,
-    sanitize_user_message,
+    normalize_user_message,
     strip_unsafe_chars,
 )
 from utils.user import (
@@ -75,7 +77,9 @@ __all__ = [
     "USER_BOT_CACHE_MAXSIZE",
     "USER_BOT_CACHE_TTL_SECONDS",
     "CommandDoc",
+    "InvalidUserMessageError",
     "KeyedAsyncLock",
+    "UserMessageErrorCode",
     "build_command_usage_embed",
     "build_group_avatar_file",
     "clear_avatar_cache",
@@ -100,10 +104,10 @@ __all__ = [
     "normalize_multiline",
     "normalize_optional_emoji",
     "normalize_single_line",
+    "normalize_user_message",
     "resolve_guild_member",
     "resolve_reaction_author_id",
     "resolve_user_id",
-    "sanitize_user_message",
     "send_ephemeral_notice",
     "send_non_pinging_reply",
     "strip_unsafe_chars",

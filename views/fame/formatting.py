@@ -9,8 +9,13 @@ from services.fame.errors import (
     BotTargetError,
     DuplicateFameActionError,
     FameError,
+    FameGuildOnlyError,
+    FameMemberNotFoundError,
+    FameParseError,
+    InvalidFameMessageError,
     SelfFameError,
 )
+from utils.constants import GUILD_ONLY_ERROR
 from utils.text import escape_discord_text, format_english_list, normalize_single_line
 
 FAME_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
@@ -96,8 +101,43 @@ def format_give_fame_success_message(
     return f"You have {action_past} {targets_text}'s level of fame."
 
 
+def _format_fame_parse_error(*, error: FameParseError) -> str:
+    """Formats a user-facing validation error for fame mention parsing failures."""
+    if error.reason == "missing_targets":
+        return "Please mention at least one user (e.g. `@user`)."
+    if error.reason == "too_many_targets":
+        if error.max_targets is None:
+            raise ValueError("max_targets is required for too_many_targets errors")
+        return f"You can only {error.action} fame for up to {error.max_targets} users at once."
+    if error.reason == "role_target":
+        target_phrase = "a user" if error.action == "check" else "individual users"
+        return f"You cannot {error.action} fame for a role! Please mention {target_phrase} instead."
+    if error.reason == "mass_mention_target":
+        target_phrase = "a user" if error.action == "check" else "individual users"
+        return f"You cannot {error.action} fame for `@everyone` or `@here`! Please mention {target_phrase} instead."
+    if error.reason == "missing_check_target":
+        return "Please mention a user to check (Usage: `fame check @user`)."
+    if error.reason == "multiple_check_targets":
+        return "Please mention only one user to check (Usage: `fame check @user`)."
+    if error.reason == "invalid_check_usage":
+        return "Usage: `fame check @user`"
+    raise ValueError(f"Unsupported fame parse error reason: {error.reason!r}")
+
+
 def format_fame_error_message(*, error: FameError) -> str:
     """Formats a user-facing error message for expected fame domain rule rejections."""
+    if isinstance(error, FameGuildOnlyError):
+        return GUILD_ONLY_ERROR
+    if isinstance(error, FameParseError):
+        return _format_fame_parse_error(error=error)
+    if isinstance(error, FameMemberNotFoundError):
+        return f"Could not find server member <@{error.user_id}>."
+    if isinstance(error, InvalidFameMessageError):
+        if error.reason == "too_long":
+            return f"Message must be {error.max_length} characters or fewer."
+        if error.reason == "contains_url_or_invite":
+            return "Message cannot contain links or server invites."
+        raise ValueError(f"Unsupported fame message error reason: {error.reason!r}")
     if isinstance(error, SelfFameError):
         return f"You cannot {error.action} your own fame!"
     if isinstance(error, BotTargetError):
