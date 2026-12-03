@@ -3,7 +3,8 @@ from typing import Literal
 
 import discord
 
-from db.models import ServerConfig, validate_fame_emoji_ids
+from db.models import ServerConfig
+from db.validators import validate_fame_emoji_ids
 from services.config.errors import InvalidEmojiInputError, SameFameEmojiError, SelfLockoutError
 from utils.emoji import normalize_emoji
 from utils.perms import is_server_admin

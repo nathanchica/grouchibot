@@ -6,8 +6,8 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument
 
 from db.constants import COLLECTION_SERVER_CONFIGS, DEFAULT_EMBED_COLOR, EmbedColor
-from db.models import (
-    ServerConfig,
+from db.models import ServerConfig
+from db.validators import (
     normalize_discord_id,
     normalize_role_ids,
     validate_embed_color,

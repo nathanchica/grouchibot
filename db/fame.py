@@ -19,13 +19,12 @@ from db.constants import (
     FameSource,
 )
 from db.errors import DuplicateRecordError, is_duplicate_key_error
-from db.models import (
-    FameCard,
-    FameTransaction,
-    _coerce_optional_id_str,
+from db.models import FameCard, FameTransaction
+from db.validators import (
     ensure_utc_datetime,
     normalize_discord_id,
     normalize_discord_ids,
+    normalize_optional_discord_id,
     validate_fame_card_id,
     validate_fame_source,
 )
@@ -290,8 +289,8 @@ async def modify_users_fame(
         if source is not None
         else (FameSource.FAME_RAISE_COMMAND if amount >= 0 else FameSource.FAME_DROP_COMMAND)
     )
-    source_id_str = _coerce_optional_id_str(source_id)
-    resolved_idempotency_key = _coerce_optional_id_str(idempotency_key, field_name="idempotency_key")
+    source_id_str = normalize_optional_discord_id(source_id, field_name="source_id")
+    resolved_idempotency_key = normalize_optional_discord_id(idempotency_key, field_name="idempotency_key")
     if (
         resolved_idempotency_key is None
         and source_id_str is not None
