@@ -1,0 +1,69 @@
+# Architecture Guide
+
+This guide outlines how **grouchibot** is structured, how commands and events flow through the codebase, and where new code belongs.
+
+---
+
+## Entrypoints & Lifecycle
+
+- **`bot.py`**: Connects and initializes MongoDB (`init_db`), loads all extensions in `cogs/` (excluding files starting with `_`), enforces server-scoped user timeouts globally (`interaction_check` and `_check_user_not_timed_out`), re-runs edited mention commands within 15 minutes (`on_message_edit`), and handles top-level timeout, database, and unknown-command errors.
+- **`sync.py`**: Boots `GrouchiBot(connect_db=False)` to sync or clear slash commands (`--guild`, `--global`, `--clear`) on demand.
+- **`dev.py`**: Runs `bot.py` under `watchfiles` for local hot reloading.
+- **`setup_db.py`**: Runs `db.setup.cli_main` to verify MongoDB connectivity and create collections and indexes.
+
+---
+
+## Layer Responsibilities
+
+| Layer | Responsibility |
+| :--- | :--- |
+| **`cogs/`** | Thin Discord entrypoints (`@app_commands.command`, `@commands.group`, `@commands.Cog.listener()`), argument descriptors, `cog_load` registration, and cog-scoped state; delegates immediately to `handlers/`. |
+| **`command_docs/`** | Immutable `CommandDoc` metadata trees used for mention usage embeds. |
+| **`handlers/`** | Discord orchestration (`handle_*`): guild/context checks, admin mention authorization, `defer()`, calling `services/`, mapping errors/outcomes to embeds or `views/`, and sending replies. |
+| **`services/`** | Argument parsing, input validation, domain invariants and permissions (`ServiceError` subclasses), and database orchestration returning typed dataclasses. Never imports `cogs/`, `handlers/`, or `views/`, and never sends Discord messages. |
+| **`views/`** | Embed builders, formatters, and `discord.ui` views/components whose interactive callbacks verify callers via `views/common.py` and delegate mutations to `services/`. |
+| **`db/`** | Motor async persistence, Pydantic models, JSON schemas, indexes, atomic transactions, and TTL-cached server config/timeout lookups. |
+| **`utils/`** | Shared reply helpers (`utils/interactions.py`), formatting, text/emoji utilities, locks, avatar compositing, and Discord user/name resolution. |
+
+---
+
+## Request & Event Flows
+
+### Commands (`cogs/` -> `handlers/` -> `services/` + `views/`)
+
+```text
+Cog method (decorator + parameters)
+  └─▶ handle_* in handlers/
+        1. Check Discord context (guild presence / admin auth)
+        2. Optional pre-defer validation via services/ (fail fast ephemerally)
+        3. Defer interaction (slash commands doing DB/REST work)
+        4. Call service function (parses args, enforces domain rules, persists to DB)
+        5. Map ServiceError or outcome status -> reply via views/*/formatting.py + utils/interactions.py
+        6. Pick embed or interactive View from views/ and send reply
+```
+
+Trivial commands with a single static embed and no service logic or branching (such as `TimeCog.time_command` in `cogs/time.py`) remain inline in their cog.
+
+### Reactions (`on_raw_reaction_add` -> `handle_fame_reaction`)
+
+Reaction fame interleaves cheap gateway checks with service calls to avoid unnecessary MongoDB reads and Discord REST lookups:
+
+1. **Payload fast-path (`handlers/fame/reactions.py`)**: Reject DMs, messages older than 24 hours, invalid emojis, bot/system reactors in `payload.member`, and obvious self/bot reactions.
+2. **Service authorization (`services/fame/reactions.py`)**: Load cached `ServerConfig`, match configured fame/defame emoji, and verify the reactor is not timed out (`resolve_reaction_fame_delta`).
+3. **Discord author lookup (`handlers/fame/reactions.py`)**: Resolve uncached reactor/author info via cache or REST and reject bots, webhooks, or self-reactions.
+4. **Service persistence (`services/fame/reactions.py`)**: Record the fame transaction (`record_reaction_fame`), silently ignoring expected duplicates or domain rejections.
+
+### Interactive Views (`views/`)
+
+Component interactions (`GiveFameButton`, `FameBoardView`, `ConfigEditView`, `TimeoutListView`) run directly inside `views/` callbacks: verify caller/admin/timeout status via `views/common.py`, call `services/` for validation and persistence (except `FameBoardView` pagination, which calls `db.fame.get_server_fame_board_page`), and update the message or reply ephemerally.
+
+---
+
+## Adding New Features
+
+1. Add persistence models and queries under `db/`.
+2. Add `ServiceError` subclasses, parsers, domain validation, and DB orchestration under `services/<feature>/`.
+3. Add embeds, formatters, and interactive views under `views/<feature>/`.
+4. Add `CommandDoc` definitions in `command_docs/<feature>.py` and `handle_*` orchestrators in `handlers/<feature>.py` (or `handlers/<feature>/`).
+5. Expose decorators and single-call delegations in `cogs/<feature>.py`.
+6. Follow `pyproject.toml` conventions: keyword-only parameters (`*`) when a function takes more than 2 arguments (`PLR0917`), top-level packages listed in `known-first-party`, and verify with `.venv/bin/pytest`, `.venv/bin/ruff check .`, and `.venv/bin/ruff format --check .`.

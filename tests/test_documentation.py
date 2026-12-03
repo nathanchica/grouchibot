@@ -3,7 +3,7 @@ from unittest.mock import MagicMock
 import discord
 import pytest
 
-from cogs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS
+from command_docs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS
 from utils.documentation import (
     CommandDoc,
     build_command_usage_embed,

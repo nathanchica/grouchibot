@@ -8,7 +8,8 @@ from discord.ext import commands
 from pymongo.errors import ServerSelectionTimeoutError
 
 from bot import GrouchiBot
-from cogs.timeout import TIMEOUT_COMMAND_DOCS, TimeoutCog, setup
+from cogs.timeout import TimeoutCog, setup
+from command_docs.timeout import TIMEOUT_COMMAND_DOCS
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from db.models import ServerConfig, UserTimeout
 from services.timeout.actions import get_expires_at

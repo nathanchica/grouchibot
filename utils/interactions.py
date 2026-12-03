@@ -64,3 +64,18 @@ async def send_ephemeral_notice(*, interaction: discord.Interaction, message: st
             guild_id,
             exc_info=True,
         )
+
+
+async def send_ephemeral_followup_error(*, interaction: discord.Interaction, message: str) -> None:
+    """Deletes the deferred public thinking placeholder and sends an ephemeral error followup."""
+    try:
+        await interaction.delete_original_response()
+    except discord.NotFound:
+        pass
+    except discord.HTTPException as err:
+        logger.warning(
+            "Failed to delete deferred response (status=%s); skipping followup to keep error private",
+            err.status,
+        )
+        return
+    await interaction.followup.send(message, ephemeral=True)

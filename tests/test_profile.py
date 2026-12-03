@@ -6,20 +6,18 @@ import pytest
 from discord.ext import commands
 
 from bot import COMMAND_EDIT_MAX_AGE, GrouchiBot
-from cogs.profile import (
+from cogs.profile import ProfileCog, setup
+from db.constants import EmbedColor
+from db.models import ServerConfig
+from handlers.profile import MISSING_MEMBER_ERROR, NICK_FORBIDDEN_ERROR, RESET_ALL_FORBIDDEN_ERROR
+from services.profile.errors import ProfileInputError
+from services.profile.validation import (
     MAX_BIO_LENGTH,
     MAX_IMAGE_BYTES,
     MAX_NICKNAME_LENGTH,
-    MISSING_MEMBER_ERROR,
-    NICK_FORBIDDEN_ERROR,
-    RESET_ALL_FORBIDDEN_ERROR,
-    ProfileCog,
-    _is_supported_image_bytes,
-    _ProfileInputError,
-    setup,
+    is_supported_image_bytes,
+    resolve_image_update,
 )
-from db.constants import EmbedColor
-from db.models import ServerConfig
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
     CONFIG_LOAD_ERROR,
@@ -157,7 +155,7 @@ def _assert_safe_embed_reply(
     ],
 )
 def test_is_supported_image_bytes(data: bytes, expected: bool):
-    assert _is_supported_image_bytes(data=data) is expected
+    assert is_supported_image_bytes(data=data) is expected
 
 
 async def test_setup_registers_profile_cog():
@@ -331,7 +329,7 @@ async def test_set_avatar_rejects_oversized_downloaded_bytes(profile_cog: Profil
 async def test_resolve_image_update_returns_bytes_and_raises_on_invalid():
     valid_attachment = _make_attachment(content_type="image/png", data=VALID_PNG)
     assert (
-        await ProfileCog._resolve_image_update(
+        await resolve_image_update(
             attachments=[valid_attachment],
             extra=None,
             guild_id=111,
@@ -340,16 +338,16 @@ async def test_resolve_image_update_returns_bytes_and_raises_on_invalid():
         == VALID_PNG
     )
 
-    with pytest.raises(_ProfileInputError, match="Use `profile reset banner`"):
-        await ProfileCog._resolve_image_update(
+    with pytest.raises(ProfileInputError, match="Use `profile reset banner`"):
+        await resolve_image_update(
             attachments=[],
             extra="default",
             guild_id=111,
             field_name="banner",
         )
 
-    with pytest.raises(_ProfileInputError, match="for my banner"):
-        await ProfileCog._resolve_image_update(
+    with pytest.raises(ProfileInputError, match="for my banner"):
+        await resolve_image_update(
             attachments=[],
             extra=None,
             guild_id=111,

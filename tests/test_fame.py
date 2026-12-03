@@ -11,7 +11,8 @@ from pymongo import ASCENDING, DESCENDING, UpdateOne
 from pymongo.errors import BulkWriteError, DuplicateKeyError, ServerSelectionTimeoutError
 
 from bot import GrouchiBot
-from cogs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS, FameCog
+from cogs.fame import FameCog
+from command_docs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS
 from db.constants import (
     COLLECTION_FAME_CARDS,
     COLLECTION_FAME_TRANSACTIONS,
@@ -2805,7 +2806,7 @@ async def test_reaction_add_accepts_message_within_24_hours_across_utc_midnight(
     config = ServerConfig(server_id="111", fame_emoji_id="777")
 
     with (
-        patch("services.fame.reactions.datetime") as mock_datetime,
+        patch("handlers.fame.reactions.datetime") as mock_datetime,
         patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
         patch(
             "services.fame.reactions.modify_user_fame",
@@ -2944,7 +2945,7 @@ async def test_reaction_add_skips_when_resolve_reaction_author_id_returns_none(f
 
     with (
         patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
-        patch("services.fame.reactions.resolve_reaction_author_id", new=AsyncMock(return_value=None)) as mock_resolve,
+        patch("handlers.fame.reactions.resolve_reaction_author_id", new=AsyncMock(return_value=None)) as mock_resolve,
         patch("services.fame.reactions.modify_user_fame", new=AsyncMock()) as mock_modify,
     ):
         await fame_cog.on_raw_reaction_add(payload)

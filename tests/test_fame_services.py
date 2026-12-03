@@ -6,11 +6,11 @@ import pytest
 from discord.ext import commands
 from pymongo.errors import ServerSelectionTimeoutError
 
-from cogs._admin import AdminMentionCog
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor, FameSource
 from db.errors import DuplicateRecordError, is_database_error
 from db.fame import FameBoardEntry, FameBoardPage
 from db.models import FameCard, ServerConfig
+from handlers.common import reply_admin_group_usage
 from services.common import authorize_server_admin, get_embed_color
 from services.errors import AdminPermissionError, ServiceError
 from services.fame.actions import (
@@ -101,18 +101,17 @@ async def test_get_embed_color_and_summary():
     with patch("services.common.get_server_config", new=AsyncMock(side_effect=RuntimeError("boom"))):
         assert await get_embed_color(db=mock_db, guild_id=111) == DEFAULT_EMBED_COLOR.hex_value
 
-    # AdminMentionCog._reply_group_usage fetches server config once and uses its embed color
+    # reply_admin_group_usage fetches server config once and uses its embed color
     bot = MagicMock(spec=commands.Bot)
     bot.db = mock_db
     bot.user = MagicMock(display_name="grouchibot")
-    admin_cog = AdminMentionCog(bot)
     ctx = MagicMock(spec=commands.Context)
     ctx.guild = MagicMock(spec=discord.Guild, id=111, me=None)
     ctx.author = _make_member(user_id=222, display_name="Admin", roles=[999])
     ctx.reply = AsyncMock()
     doc = CommandDoc(name="cfg", summary="Configure")
     with patch("services.common.get_server_config", new=AsyncMock(return_value=config)) as mock_get_cfg:
-        await admin_cog._reply_group_usage(context=ctx, doc=doc, command_path="cfg")
+        await reply_admin_group_usage(bot=bot, context=ctx, doc=doc, command_path="cfg")
     mock_get_cfg.assert_awaited_once_with(db=mock_db, server_id="111")
     assert ctx.reply.await_args.kwargs["embed"].color.value == EmbedColor.GOLD.hex_value
 
