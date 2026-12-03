@@ -7,55 +7,12 @@ import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db import UserTimeout
-from utils.timeouts import format_discord_timestamp
 from views.common import authorize_admin_interaction
+from views.timeout.formatting import TIMEOUT_LIST_PAGE_SIZE, build_timeout_list_embed
 
 logger = logging.getLogger(__name__)
 
-TIMEOUT_LIST_PAGE_SIZE: Final[int] = 10
 TIMEOUT_LIST_TIMEOUT_SECONDS: Final[int] = 300
-
-
-def build_timeout_list_embed(
-    *,
-    timeouts: Sequence[UserTimeout],
-    embed_color: int,
-    page: int = 0,
-    page_size: int = TIMEOUT_LIST_PAGE_SIZE,
-) -> discord.Embed:
-    """Builds a vertical Embed displaying a single page of active server timeouts."""
-    if page_size <= 0:
-        raise ValueError("page_size must be positive")
-
-    if not timeouts:
-        return discord.Embed(
-            title="Active Timeouts",
-            description="No users are currently timed out.",
-            color=embed_color,
-        )
-
-    total_count = len(timeouts)
-    total_pages = math.ceil(total_count / page_size)
-    clamped_page = max(0, min(page, total_pages - 1))
-    start = clamped_page * page_size
-    end = start + page_size
-
-    lines = [
-        f"> **{index}.** <@{timeout.user_id}> — until {format_discord_timestamp(timestamp=timeout.expires_at)}"
-        for index, timeout in enumerate(timeouts[start:end], start=start + 1)
-    ]
-
-    embed = discord.Embed(
-        title="Active Timeouts",
-        description="\n".join(lines),
-        color=embed_color,
-    )
-    noun = "timeout" if total_count == 1 else "timeouts"
-    if total_pages > 1:
-        embed.set_footer(text=f"Page {clamped_page + 1} of {total_pages} • {total_count} active {noun}")
-    else:
-        embed.set_footer(text=f"{total_count} active {noun}")
-    return embed
 
 
 class _PaginationButton(discord.ui.Button["TimeoutListView"]):

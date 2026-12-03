@@ -1,21 +1,25 @@
 from typing import Final
 
 from discord.ext import commands
-from discord.ext.commands.view import StringView
 
 from cogs._admin import AdminMentionCog
-from db import (
-    cancel_user_timeout,
-    list_active_timeouts,
-    set_user_timeout,
+from services.timeout import (
+    TimeoutServiceError,
+    apply_mention_timeout,
+    cancel_mention_timeout,
+    list_server_timeouts,
 )
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
-from utils.duration import parse_timeout_duration
 from utils.interactions import send_non_pinging_reply
-from utils.text import format_code_preview
-from utils.timeouts import format_discord_timestamp, get_expires_at
-from utils.user import is_bot_or_system_user, resolve_guild_member, resolve_user_id
-from views.timeout import TIMEOUT_LIST_PAGE_SIZE, TimeoutListView, build_timeout_list_embed
+from views.timeout import (
+    TIMEOUT_LIST_PAGE_SIZE,
+    TimeoutListView,
+    build_timeout_list_embed,
+    format_timeout_applied_message,
+    format_timeout_canceled_message,
+    format_timeout_error_message,
+    format_timeout_not_active_message,
+)
 
 TIMEOUT_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     name="timeout",
@@ -36,25 +40,6 @@ TIMEOUT_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
         ),
     ),
 )
-
-
-def _split_first_token(*, raw_text: str) -> tuple[str, str]:
-    """Splits the first shell/mention-quoted token from the remainder of `raw_text`.
-
-    Examples:
-        `'<@12345> 15mins'` -> `('<@12345>', '15mins')`
-        `'"Jake Smith" 1h 30m'` -> `('Jake Smith', '1h 30m')`
-    """
-    view = StringView(raw_text.strip())
-    try:
-        first_token = view.get_quoted_word()
-    except commands.ArgumentParsingError as err:
-        raise ValueError("Invalid quote formatting in command arguments.") from err
-    if not first_token:
-        return "", ""
-    view.skip_ws()
-    remainder = view.read_rest().strip()
-    return first_token, remainder
 
 
 class TimeoutCog(AdminMentionCog):
@@ -78,52 +63,24 @@ class TimeoutCog(AdminMentionCog):
             return
 
         try:
-            target_token, duration_str = _split_first_token(raw_text=args)
-        except ValueError as err:
-            await send_non_pinging_reply(context=context, message=str(err))
+            result = await apply_mention_timeout(
+                db=self.bot.db,
+                context=context,
+                args=args,
+            )
+        except TimeoutServiceError as err:
+            await send_non_pinging_reply(
+                context=context,
+                message=format_timeout_error_message(error=err),
+            )
             return
 
-        moderator_id = context.author.id
-
-        target_member = await resolve_guild_member(context=context, token=target_token)
-        if target_member is None:
-            safe_token = format_code_preview(text=target_token)
-            if not duration_str:
-                await send_non_pinging_reply(
-                    context=context,
-                    message=f"Unknown timeout subcommand or member `{safe_token}`. Run `timeout` for usage.",
-                )
-            else:
-                await send_non_pinging_reply(context=context, message=f"Could not find server member `{safe_token}`.")
-            return
-
-        if is_bot_or_system_user(target_member):
-            await send_non_pinging_reply(context=context, message="You cannot time out a bot.")
-            return
-
-        if target_member.id == moderator_id:
-            await send_non_pinging_reply(context=context, message="You cannot time out yourself.")
-            return
-
-        try:
-            duration = parse_timeout_duration(raw_duration=duration_str)
-        except ValueError as err:
-            await send_non_pinging_reply(context=context, message=str(err))
-            return
-
-        expires_at = get_expires_at(duration=duration)
-        saved = await set_user_timeout(
-            db=self.bot.db,
-            server_id=str(context.guild.id),
-            user_id=str(target_member.id),
-            moderator_id=str(moderator_id),
-            expires_at=expires_at,
-        )
-
-        formatted_end = format_discord_timestamp(timestamp=saved.expires_at)
         await send_non_pinging_reply(
             context=context,
-            message=f"<@{target_member.id}> has been timed out until {formatted_end}.",
+            message=format_timeout_applied_message(
+                user_id=result.timeout.user_id,
+                expires_at=result.timeout.expires_at,
+            ),
         )
 
     @timeout_group.command(name="cancel")
@@ -132,48 +89,25 @@ class TimeoutCog(AdminMentionCog):
         if not await self._is_authorized_admin(context=context):
             return
 
-        if target is None or not target.strip():
-            await send_non_pinging_reply(
-                context=context,
-                message="Please specify the user whose timeout you want to cancel (e.g. `@user` or user ID).",
-            )
-            return
-
         try:
-            target_token, remainder = _split_first_token(raw_text=target)
-        except ValueError as err:
-            await send_non_pinging_reply(context=context, message=str(err))
-            return
-
-        if remainder:
-            await send_non_pinging_reply(context=context, message="Usage: `timeout cancel @user`")
-            return
-
-        resolved_user_id = await resolve_user_id(context=context, token=target_token)
-        if resolved_user_id is None:
+            result = await cancel_mention_timeout(
+                db=self.bot.db,
+                context=context,
+                target=target,
+            )
+        except TimeoutServiceError as err:
             await send_non_pinging_reply(
                 context=context,
-                message="Could not find that user. Mention the user or provide their user ID.",
+                message=format_timeout_error_message(error=err),
             )
             return
 
-        if resolved_user_id == context.author.id:
-            await send_non_pinging_reply(context=context, message="You cannot cancel your own timeout.")
-            return
-
-        target_id = str(resolved_user_id)
-
-        removed = await cancel_user_timeout(
-            db=self.bot.db,
-            server_id=str(context.guild.id),
-            user_id=target_id,
+        message = (
+            format_timeout_canceled_message(user_id=result.user_id)
+            if result.canceled
+            else format_timeout_not_active_message(user_id=result.user_id)
         )
-
-        if removed is None:
-            await send_non_pinging_reply(context=context, message=f"<@{target_id}> is not currently timed out.")
-            return
-
-        await send_non_pinging_reply(context=context, message=f"<@{target_id}>'s timeout has been canceled.")
+        await send_non_pinging_reply(context=context, message=message)
 
     @timeout_group.command(name="list")
     async def list_timeouts(self, context: commands.Context, *, extra: str | None = None) -> None:
@@ -182,14 +116,18 @@ class TimeoutCog(AdminMentionCog):
         if config is None:
             return
 
-        if extra is not None and extra.strip():
-            await send_non_pinging_reply(context=context, message="Usage: `timeout list`")
+        try:
+            timeouts = await list_server_timeouts(
+                db=self.bot.db,
+                guild_id=context.guild.id,
+                extra=extra,
+            )
+        except TimeoutServiceError as err:
+            await send_non_pinging_reply(
+                context=context,
+                message=format_timeout_error_message(error=err),
+            )
             return
-
-        timeouts = await list_active_timeouts(
-            db=self.bot.db,
-            server_id=str(context.guild.id),
-        )
 
         embed_color = config.embed_color.hex_value
         if len(timeouts) <= TIMEOUT_LIST_PAGE_SIZE:

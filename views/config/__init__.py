@@ -1,5 +1,6 @@
 from views.common import CALLER_ONLY_CONTROL_ERROR
-from views.config.common import (
+from views.config.editor import ConfigEditView
+from views.config.formatting import (
     CONFIG_EDIT_TIMEOUT_SECONDS,
     CONFIG_RESET_TIMEOUT_SECONDS,
     CONFIG_SAVE_ERROR,
@@ -9,11 +10,9 @@ from views.config.common import (
     build_config_embed,
     build_reset_prompt_embed,
     format_admin_roles_display,
+    format_config_error_message,
     format_emoji_display,
-    validate_emoji_input,
-    would_lock_out_admin,
 )
-from views.config.editor import ConfigEditView
 from views.config.reset import ConfigResetConfirmView
 
 __all__ = [
@@ -29,7 +28,6 @@ __all__ = [
     "build_config_embed",
     "build_reset_prompt_embed",
     "format_admin_roles_display",
+    "format_config_error_message",
     "format_emoji_display",
-    "validate_emoji_input",
-    "would_lock_out_admin",
 ]

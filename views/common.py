@@ -1,10 +1,14 @@
 import logging
+from datetime import datetime
 from typing import Final
 
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import ServerConfig, TimeoutLookupError, fetch_active_timeout, get_server_config, is_database_error
+from db import ServerConfig, TimeoutLookupError, is_database_error
+from services.common import authorize_server_admin
+from services.errors import AdminPermissionError
+from services.timeout import fetch_active_timeout
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
     CONFIG_LOAD_ERROR,
@@ -12,12 +16,16 @@ from utils.constants import (
     GUILD_ONLY_ERROR,
 )
 from utils.interactions import send_ephemeral_notice
-from utils.perms import is_server_admin
-from utils.timeouts import format_timeout_notice
+from utils.text import format_discord_timestamp
 
 logger = logging.getLogger(__name__)
 
 CALLER_ONLY_CONTROL_ERROR: Final[str] = "Only the admin who ran this command can use these controls."
+
+
+def format_timeout_notice(*, expires_at: datetime) -> str:
+    """Formats the user-facing message shown when a timed-out user attempts an action."""
+    return f"You are timed out from using bot commands until {format_discord_timestamp(timestamp=expires_at)}."
 
 
 def sanitize_db_error_message(*, err: BaseException, fallback: str) -> str:
@@ -74,7 +82,14 @@ async def authorize_admin_config(
         return None
 
     try:
-        latest_config = await get_server_config(db=db, server_id=str(interaction.guild.id))
+        return await authorize_server_admin(
+            db=db,
+            guild_id=interaction.guild.id,
+            user=interaction.user,
+        )
+    except AdminPermissionError:
+        await send_ephemeral_notice(interaction=interaction, message=ADMIN_PERMISSION_ERROR)
+        return None
     except Exception as err:
         logger.exception("Failed to load server config for server %s", interaction.guild.id)
         await send_ephemeral_notice(
@@ -82,12 +97,6 @@ async def authorize_admin_config(
             message=sanitize_db_error_message(err=err, fallback=CONFIG_LOAD_ERROR),
         )
         return None
-
-    if not is_server_admin(user=interaction.user, admin_role_ids=latest_config.admin_role_ids):
-        await send_ephemeral_notice(interaction=interaction, message=ADMIN_PERMISSION_ERROR)
-        return None
-
-    return latest_config
 
 
 async def authorize_admin_interaction(

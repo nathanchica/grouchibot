@@ -2,7 +2,14 @@ from datetime import timedelta
 
 import pytest
 
-from utils.duration import MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS, parse_timeout_duration
+from services.errors import ServiceError
+from services.timeout import (
+    MAX_TIMEOUT_SECONDS,
+    MIN_TIMEOUT_SECONDS,
+    InvalidTimeoutDurationError,
+    TimeoutServiceError,
+    parse_timeout_duration,
+)
 
 
 @pytest.mark.parametrize(
@@ -65,8 +72,11 @@ def test_parse_timeout_duration_rejects_invalid_and_out_of_bounds_inputs(
     raw_duration: str | None,
     expected_message: str,
 ):
-    with pytest.raises(ValueError, match=expected_message):
+    with pytest.raises(ValueError, match=expected_message) as exc_info:
         parse_timeout_duration(raw_duration=raw_duration)
+    assert isinstance(exc_info.value, InvalidTimeoutDurationError)
+    assert isinstance(exc_info.value, TimeoutServiceError)
+    assert isinstance(exc_info.value, ServiceError)
 
 
 def test_parse_timeout_duration_escapes_mentions_and_backticks_in_error_preview():

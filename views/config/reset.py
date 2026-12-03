@@ -4,15 +4,14 @@ from collections.abc import Awaitable, Callable
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import ServerConfig, upsert_server_config
+from db import ServerConfig
+from services.config import ConfigError, reset_server_config
 from utils.interactions import send_ephemeral_notice
-from views.common import authorize_admin_interaction, authorize_caller_interaction, sanitize_db_error_message
-from views.config.common import (
+from views.common import authorize_admin_interaction, authorize_caller_interaction
+from views.config.formatting import (
     CONFIG_RESET_TIMEOUT_SECONDS,
-    CONFIG_SAVE_ERROR,
-    SELF_LOCKOUT_ERROR,
     build_config_embed,
-    would_lock_out_admin,
+    format_config_error_message,
 )
 
 logger = logging.getLogger(__name__)
@@ -33,20 +32,16 @@ class _ConfirmResetButton(discord.ui.Button["ConfigResetConfirmView"]):
         ):
             return
 
-        if would_lock_out_admin(user=interaction.user, proposed_role_ids=[]):
-            await interaction.response.send_message(SELF_LOCKOUT_ERROR, ephemeral=True)
-            return
-
         try:
-            updated_config = await upsert_server_config(
+            updated_config = await reset_server_config(
                 db=view.db,
-                server_id=str(interaction.guild.id),
+                guild_id=interaction.guild.id,
+                actor=interaction.user,
             )
-        except Exception as err:
-            logger.exception("Failed to reset server config for server %s", interaction.guild.id)
+        except ConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+                message=format_config_error_message(error=err),
             )
             return
 

@@ -1,12 +1,16 @@
+from datetime import UTC, datetime, timedelta, timezone
+
 import pytest
 
 from utils import format_code_preview as pkg_format_code_preview
+from utils import format_discord_timestamp as pkg_format_discord_timestamp
 from utils import format_english_list as pkg_format_english_list
 from utils.text import (
     DEFAULT_CODE_PREVIEW_LENGTH,
     contains_url_or_invite,
     escape_discord_text,
     format_code_preview,
+    format_discord_timestamp,
     format_english_list,
     normalize_multiline,
     normalize_single_line,
@@ -150,3 +154,18 @@ def test_format_english_list():
 
     with pytest.raises(ValueError, match="at least one item"):
         format_english_list(items=[])
+
+
+def test_format_discord_timestamp():
+    assert pkg_format_discord_timestamp is format_discord_timestamp
+
+    utc_dt = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+    expected_epoch = int(utc_dt.timestamp())
+    assert format_discord_timestamp(timestamp=utc_dt) == f"<t:{expected_epoch}:F>"
+    assert format_discord_timestamp(timestamp=utc_dt, style="R") == f"<t:{expected_epoch}:R>"
+
+    naive_dt = datetime(2026, 12, 1, 12, 0, 0)
+    assert format_discord_timestamp(timestamp=naive_dt) == f"<t:{expected_epoch}:F>"
+
+    offset_dt = datetime(2026, 12, 1, 4, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
+    assert format_discord_timestamp(timestamp=offset_dt) == f"<t:{expected_epoch}:F>"

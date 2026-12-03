@@ -18,7 +18,7 @@ from services.fame import (
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from utils.text import normalize_single_line
-from utils.timeouts import format_timeout_notice
+from views.common import format_timeout_notice
 from views.fame.formatting import (
     FAME_EMBED_COLOR,
     format_action_headline,
