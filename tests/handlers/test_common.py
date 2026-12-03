@@ -208,6 +208,26 @@ async def test_reply_mention_usage_in_guild_and_dm():
     assert dm_embed.fields[0].name == "@GlobalBot config"
 
 
+async def test_reply_mention_usage_top_level_omits_command_path():
+    bot = _make_bot(display_name="GlobalBot")
+    guild_context = _make_context()
+    guild_context.guild.me.display_name = "GuildBot"
+
+    with patch("handlers.common.get_embed_color", new=AsyncMock(return_value=EmbedColor.GREEN.hex_value)) as mock_color:
+        await reply_mention_usage(bot=bot, context=guild_context, doc=CONFIG_COMMAND_DOCS)
+
+    mock_color.assert_awaited_once_with(db=bot.db, guild_id=111)
+    args, kwargs = _assert_non_pinging_reply(guild_context)
+    assert args == ()
+    embed = kwargs["embed"]
+    assert isinstance(embed, discord.Embed)
+    assert embed.title == "config [settings]"
+    assert embed.color is not None and embed.color.value == EmbedColor.GREEN.hex_value
+    assert embed.fields[0].name == "@GuildBot"
+    assert embed.fields[0].value.startswith("```\n@GuildBot\n")
+    assert embed.fields[1].name == "@GuildBot show [view]"
+
+
 async def test_reply_admin_group_usage_authorizes_and_uses_config_color():
     bot = _make_bot()
     unauthorized_context = _make_context()

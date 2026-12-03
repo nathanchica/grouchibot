@@ -133,3 +133,34 @@ def test_build_command_usage_embed_formats_aliases_tree_and_children():
         ("@grouchibot fame", "```\nfame\n└─ @user...\n```"),
         ("@grouchibot fame @user...", "Give fame."),
     ]
+
+
+@pytest.mark.parametrize("command_path", [None, "", "   "])
+def test_build_command_usage_embed_top_level_without_command_path(command_path: str | None):
+    doc = CommandDoc(
+        name="help",
+        summary="Available mention commands.",
+        aliases=("commands",),
+        children=(
+            CommandDoc(name="fame", summary="Manage fame."),
+            CommandDoc(name="config", aliases=("settings",), summary="Configure server."),
+            CommandDoc(name="echo", args="<text>", summary="Repeat text."),
+        ),
+    )
+
+    embed = build_command_usage_embed(
+        doc=doc,
+        bot_label="@ServerNick",
+        command_path=command_path,
+        color=0x00FFFF,
+    )
+
+    assert embed.title == "help [commands]"
+    assert embed.description == "Available mention commands."
+    assert embed.color is not None and embed.color.value == 0x00FFFF
+    assert [(field.name, field.value) for field in embed.fields] == [
+        ("@ServerNick", "```\n@ServerNick\n├─ fame\n├─ config\n└─ echo\n```"),
+        ("@ServerNick fame", "Manage fame."),
+        ("@ServerNick config [settings]", "Configure server."),
+        ("@ServerNick echo <text>", "Repeat text."),
+    ]

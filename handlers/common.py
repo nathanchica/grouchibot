@@ -71,9 +71,9 @@ async def reply_mention_usage(
     bot: commands.Bot,
     context: commands.Context,
     doc: CommandDoc,
-    command_path: str,
+    command_path: str | None = None,
 ) -> None:
-    """Replies with the tree-formatted usage embed for a mention command group."""
+    """Replies with the tree-formatted usage embed for a mention command, group, or top-level help."""
     color = await get_embed_color(
         db=bot.db,
         guild_id=context.guild.id if context.guild is not None else None,

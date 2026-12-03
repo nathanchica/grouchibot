@@ -12,6 +12,7 @@ A simple Python Discord bot with various features
   - `/fame set @user <value>`: Overwrites a user's fame level to a specified value.
   - `/fame check [@user]`: Checks a user's fame level (defaults to yourself).
 - **Mention Commands**:
+  - `@grouchibot help`: Displays a usage overview of all available top-level mention commands.
   - `@grouchibot fame @user... [message]`: Increments 1–50 mentioned users' fame levels by 1 with an optional message (up to 140 characters), a group avatar banner for 2+ users, optional self-inclusion for party cards, and a persistent 24-hour **Give fame** button. See the [Fame Guide](docs/Fame.md) for details.
   - `@grouchibot fame check @user`: Checks a mentioned user's fame level (returns the same fame profile embed as `/fame check @user`).
   - `@grouchibot fame board`: Displays the server's fame board sorted by fame level descending, showing each user's clickable profile name, current fame level, and past 7-day delta (25 per page with caller-only pagination controls). See the [Fame Guide](docs/Fame.md) for details.

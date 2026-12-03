@@ -71,20 +71,23 @@ def build_command_usage_embed(
     *,
     doc: CommandDoc,
     bot_label: str,
-    command_path: str,
+    command_path: str | None = None,
     color: int,
 ) -> discord.Embed:
-    """Constructs a tree-formatted usage embed for a command or command group."""
-    title = _format_name_with_aliases(label=command_path, aliases=doc.aliases)
+    """Constructs a tree-formatted usage embed for a command, command group, or top-level help."""
+    normalized_path = command_path.strip() if command_path is not None else ""
+    title = _format_name_with_aliases(label=normalized_path or doc.name, aliases=doc.aliases)
     embed = discord.Embed(title=title, description=doc.summary, color=color)
+    heading = f"{bot_label} {normalized_path}" if normalized_path else bot_label
+    root_label = normalized_path or bot_label
     embed.add_field(
-        name=f"{bot_label} {command_path}",
-        value=format_command_tree(doc=doc, root_label=command_path),
+        name=heading,
+        value=format_command_tree(doc=doc, root_label=root_label),
         inline=False,
     )
     for child in doc.children:
         child_label = _format_name_with_aliases(label=child.name, aliases=child.aliases)
-        signature = f"{bot_label} {command_path} {child_label}"
+        signature = f"{heading} {child_label}"
         if child.args:
             signature = f"{signature} {child.args}"
         embed.add_field(name=signature, value=child.summary, inline=False)
