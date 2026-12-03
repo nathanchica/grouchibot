@@ -130,6 +130,14 @@ def test_escape_discord_text_escapes_markdown_and_mentions_while_preserving_cust
     assert "<:happy_pepe:123456789012345678>" in escaped
 
 
+def test_escape_discord_text_escape_brackets_escapes_brackets_and_markdown():
+    assert escape_discord_text(text="[GM] *Alice* [foo](bar)", escape_brackets=True) == (
+        r"\[GM\] \*Alice\* \[foo\](bar)"
+    )
+    assert escape_discord_text(text=r"\[Tag\] @everyone", escape_brackets=True) == "\\\\\\[Tag\\\\\\] @\u200beveryone"
+    assert escape_discord_text(text="SimpleName", escape_brackets=True) == "SimpleName"
+
+
 def test_format_code_preview_sanitizes_backticks_mentions_and_truncates():
     assert DEFAULT_CODE_PREVIEW_LENGTH == 48
 

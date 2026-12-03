@@ -7,10 +7,13 @@ from discord.ext import commands
 
 from utils.user import (
     USER_BOT_CACHE_TTL_SECONDS,
+    clear_display_name_cache,
     clear_user_bot_cache,
     extract_user_id,
     is_bot_or_system_user,
     is_bot_or_unresolvable,
+    resolve_cached_display_names,
+    resolve_display_names,
     resolve_guild_member,
     resolve_reaction_author_id,
     resolve_user_id,
@@ -631,3 +634,103 @@ async def test_resolve_user_id_paths():
 
     # Unknown name returns None cleanly
     assert await resolve_user_id(context=ctx, token="unknown_user") is None
+
+
+async def test_resolve_display_names_cache_hierarchy_fallbacks_and_rate_limit():
+    clear_display_name_cache()
+
+    member_cached = MagicMock(spec=discord.Member, id=101, display_name="GuildAlice")
+    guild = _make_member_guild(members=[member_cached])
+
+    user_cached = MagicMock(spec=discord.User, id=102, display_name="BotCacheBob")
+    fetched_member = MagicMock(spec=discord.Member, id=103, display_name="RestMemberCarol")
+    fetched_user = MagicMock(spec=discord.User, id=104, display_name="DepartedDave")
+
+    async def fake_fetch_member(uid: int):
+        if uid == 103:
+            return fetched_member
+        raise discord.NotFound(MagicMock(status=404), "Not found")
+
+    async def fake_fetch_user(uid: int):
+        if uid == 104:
+            return fetched_user
+        raise discord.NotFound(MagicMock(status=404), "Not found")
+
+    guild.fetch_member = AsyncMock(side_effect=fake_fetch_member)
+    bot = _make_bot(guild=guild)
+    bot.get_user = MagicMock(side_effect=lambda uid: user_cached if uid == 102 else None)
+    bot.fetch_user = AsyncMock(side_effect=fake_fetch_user)
+
+    # Local resolution separates cached vs uncached cleanly
+    local_map, uncached = resolve_cached_display_names(
+        guild=guild,
+        bot=bot,
+        user_ids=["100", "101", "102", "103", "104", "105", "not-a-digit", "101"],
+        existing={"100": "ExistingZero"},
+    )
+    assert local_map == {
+        "100": "ExistingZero",
+        "101": "GuildAlice",
+        "102": "BotCacheBob",
+        "not-a-digit": "User not-a-digit",
+    }
+    assert uncached == ["103", "104", "105"]
+    guild.fetch_member.assert_not_awaited()
+    bot.fetch_user.assert_not_awaited()
+
+    # Full resolution fetches uncached IDs, falls back across fetch_member -> fetch_user -> User {id}, and caches
+    resolved = await resolve_display_names(
+        guild=guild,
+        bot=bot,
+        user_ids=["100", "101", "102", "103", "104", "105"],
+        existing={"100": "ExistingZero"},
+    )
+    assert resolved == {
+        "100": "ExistingZero",
+        "101": "GuildAlice",
+        "102": "BotCacheBob",
+        "103": "RestMemberCarol",
+        "104": "DepartedDave",
+        "105": "User 105",
+    }
+    assert guild.fetch_member.await_count == 3
+    assert bot.fetch_user.await_count == 2
+
+    # Subsequent call hits TTL cache for REST-fetched IDs without calling REST again
+    await resolve_display_names(guild=guild, bot=bot, user_ids=["103", "104", "105"])
+    assert guild.fetch_member.await_count == 3
+    assert bot.fetch_user.await_count == 2
+
+    # Transient HTTPException is left uncached so a retry succeeds; 429 aborts remaining batch fetches
+    clear_display_name_cache()
+    err_guild = _make_member_guild()
+    err_bot = _make_bot(guild=err_guild)
+    err_guild.fetch_member = AsyncMock(
+        side_effect=[
+            discord.HTTPException(MagicMock(status=500, reason="Error"), {"code": 0, "message": "Err"}),
+            MagicMock(spec=discord.Member, id=201, display_name="RecoveredEve"),
+        ]
+    )
+    first_try = await resolve_display_names(guild=err_guild, bot=err_bot, user_ids=["201"])
+    second_try = await resolve_display_names(guild=err_guild, bot=err_bot, user_ids=["201"])
+    assert first_try == {"201": "User 201"}
+    assert second_try == {"201": "RecoveredEve"}
+
+    rate_guild = _make_member_guild()
+    rate_bot = _make_bot(guild=rate_guild)
+    rate_guild.fetch_member = AsyncMock(
+        side_effect=discord.HTTPException(
+            MagicMock(status=429, reason="Too Many Requests"),
+            {"code": 0, "message": "429"},
+        )
+    )
+    rate_limited = await resolve_display_names(
+        guild=rate_guild,
+        bot=rate_bot,
+        user_ids=[str(300 + idx) for idx in range(10)],
+    )
+    assert all(rate_limited[str(300 + idx)] == f"User {300 + idx}" for idx in range(10))
+    assert rate_guild.fetch_member.await_count <= 5
+
+    # Missing guild and bot falls back cleanly without raising
+    assert await resolve_display_names(guild=None, bot=None, user_ids=["999"]) == {"999": "User 999"}

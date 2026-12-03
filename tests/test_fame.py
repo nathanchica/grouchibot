@@ -7,7 +7,7 @@ from uuid import UUID
 import discord
 import pytest
 from discord.ext import commands
-from pymongo import UpdateOne
+from pymongo import ASCENDING, DESCENDING, UpdateOne
 from pymongo.errors import BulkWriteError, DuplicateKeyError, ServerSelectionTimeoutError
 
 from bot import GrouchiBot
@@ -23,10 +23,14 @@ from db.constants import (
 )
 from db.errors import DuplicateRecordError, is_database_error
 from db.fame import (
+    FameBoardEntry,
+    FameBoardPage,
     build_mention_idempotency_key,
     create_fame_card_record,
     drop_user_fame,
     get_fame_card_record,
+    get_server_fame_board_page,
+    get_server_fame_total_count,
     get_user_fame_profile,
     has_mention_command_executed,
     modify_user_fame,
@@ -37,10 +41,12 @@ from db.fame import (
 from db.models import FameCard, ServerConfig, UserTimeout
 from services.fame.errors import DuplicateFameActionError, FameError, SelfFameError
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
-from utils.user import clear_user_bot_cache
-from views.common import format_timeout_notice
+from utils.user import clear_display_name_cache, clear_user_bot_cache
+from views.common import CALLER_ONLY_USER_CONTROL_ERROR, format_timeout_notice
+from views.fame.board_view import FameBoardView
 from views.fame.card import FAME_ACTION_BUTTON_TTL, FameActionView, GiveFameButton
 from views.fame.formatting import (
+    FAME_BOARD_PAGE_SIZE,
     format_action_headline,
     format_action_prompt,
     format_fame_error_message,
@@ -3114,6 +3120,8 @@ def _make_mention_member(
 def _make_mention_guild(*, guild_id: int = 111, members: list[MagicMock] | None = None) -> MagicMock:
     guild = MagicMock(spec=discord.Guild)
     guild.id = guild_id
+    guild.name = "Test Server"
+    guild.icon = MagicMock(url=f"https://example.com/guild_{guild_id}.png")
     guild.me = MagicMock(spec=discord.Member)
     guild.me.display_name = "grouchibot"
     member_map = {member.id: member for member in (members or [])}
@@ -3137,6 +3145,7 @@ def _make_mention_context(
     bot.intents = discord.Intents.default()
     bot.user = MagicMock(display_name="grouchibot")
     bot.get_user = MagicMock(return_value=None)
+    bot.fetch_user = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "Not found"))
 
     cog = FameCog(bot)
     resolved_actor = actor if actor is not None else _make_mention_member(MENTION_ACTOR_ID, display_name="Alice")
@@ -4173,3 +4182,496 @@ async def test_fame_check_mention_end_to_end_case_insensitive_edit_timeout_and_d
         await asyncio.sleep(0)
         assert mock_reply.await_args.args[0] == GENERIC_ERROR
         assert mock_reply.await_args.kwargs["mention_author"] is False
+
+
+async def test_get_server_fame_total_count_normalizes_server_id():
+    mock_db = MagicMock()
+    mock_totals = MagicMock()
+    mock_totals.count_documents = AsyncMock(return_value=42)
+    _mock_fame_collections(mock_db, mock_totals=mock_totals)
+
+    count = await get_server_fame_total_count(db=mock_db, server_id=" 111 ")
+
+    assert count == 42
+    mock_totals.count_documents.assert_awaited_once_with({"server_id": "111"})
+    with pytest.raises(ValueError, match="server_id"):
+        await get_server_fame_total_count(db=mock_db, server_id="   ")
+
+
+async def test_get_server_fame_board_page_paginates_and_aggregates_7d_deltas():
+    fixed_now = datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC)
+    expected_cutoff = fixed_now - timedelta(days=7)
+
+    # Empty server returns page 0 with 0 total_count without running find/aggregate
+    empty_db = MagicMock()
+    empty_totals = MagicMock()
+    empty_totals.count_documents = AsyncMock(return_value=0)
+    empty_totals.find = MagicMock()
+    empty_tx = MagicMock()
+    empty_tx.aggregate = MagicMock()
+    _mock_fame_collections(empty_db, mock_tx=empty_tx, mock_totals=empty_totals)
+
+    empty_page = await get_server_fame_board_page(db=empty_db, server_id="111", page=2, page_size=25, now=fixed_now)
+    assert empty_page == FameBoardPage(entries=(), page=0, page_size=25, total_count=0, total_pages=1)
+    empty_totals.find.assert_not_called()
+    empty_tx.aggregate.assert_not_called()
+
+    # Non-empty page clamps out-of-range page, skips/limits totals, and filters transactions to page user IDs
+    mock_db = MagicMock()
+    totals_cursor = _AsyncDocCursor(
+        [
+            {"user_id": "200", "total_fame": 10},
+            {"user_id": "100", "total_fame": 10},
+            {"user_id": "300", "total_fame": 25},
+        ]
+    )
+    limit_cursor = MagicMock(return_value=totals_cursor)
+    skip_cursor = MagicMock()
+    skip_cursor.limit = MagicMock(return_value=totals_cursor)
+    sort_cursor = MagicMock()
+    sort_cursor.skip = MagicMock(return_value=skip_cursor)
+    find_cursor = MagicMock()
+    find_cursor.sort = MagicMock(return_value=sort_cursor)
+    _ = limit_cursor
+
+    mock_totals = MagicMock()
+    mock_totals.count_documents = AsyncMock(return_value=8)
+    mock_totals.find = MagicMock(return_value=find_cursor)
+
+    deltas_cursor = _AsyncDocCursor(
+        [
+            {"_id": "300", "delta": 12},
+            {"_id": "100", "delta": -3},
+        ]
+    )
+    mock_tx = MagicMock()
+    mock_tx.aggregate = MagicMock(return_value=deltas_cursor)
+    _mock_fame_collections(mock_db, mock_tx=mock_tx, mock_totals=mock_totals)
+
+    page = await get_server_fame_board_page(
+        db=mock_db,
+        server_id=" 111 ",
+        page=99,
+        page_size=3,
+        now=fixed_now,
+    )
+
+    # 8 total_count / 3 page_size = 3 pages (0, 1, 2) -> clamped to page 2 -> skip 6, limit 3
+    assert page == FameBoardPage(
+        entries=(
+            FameBoardEntry(user_id="300", total_fame=25, delta_7d=12),
+            FameBoardEntry(user_id="100", total_fame=10, delta_7d=-3),
+            FameBoardEntry(user_id="200", total_fame=10, delta_7d=0),
+        ),
+        page=2,
+        page_size=3,
+        total_count=8,
+        total_pages=3,
+    )
+    mock_totals.count_documents.assert_awaited_once_with({"server_id": "111"})
+    mock_totals.find.assert_called_once_with(
+        {"server_id": "111"},
+        projection={"user_id": 1, "total_fame": 1},
+    )
+    find_cursor.sort.assert_called_once_with([("total_fame", DESCENDING), ("user_id", ASCENDING)])
+    sort_cursor.skip.assert_called_once_with(6)
+    skip_cursor.limit.assert_called_once_with(3)
+    mock_tx.aggregate.assert_called_once_with(
+        [
+            {
+                "$match": {
+                    "server_id": "111",
+                    "receiver_id": {"$in": ["200", "100", "300"]},
+                    "timestamp": {"$gte": expected_cutoff},
+                }
+            },
+            {
+                "$group": {
+                    "_id": "$receiver_id",
+                    "delta": {"$sum": "$amount"},
+                }
+            },
+        ]
+    )
+
+    with pytest.raises(ValueError, match="page_size must be positive"):
+        await get_server_fame_board_page(db=mock_db, server_id="111", page_size=0)
+    with pytest.raises(ValueError, match="lookback must be positive"):
+        await get_server_fame_board_page(db=mock_db, server_id="111", lookback=timedelta(0))
+
+
+async def test_fame_board_mention_command_empty_single_page_paginated_and_errors():
+    cog, dm_ctx = _make_mention_context(in_dm=True)
+    with patch("services.fame.mentions.get_server_fame_board_page", new=AsyncMock()) as mock_dm_board:
+        await cog.board_fame_mention.callback(cog, dm_ctx)
+    mock_dm_board.assert_not_awaited()
+    assert dm_ctx.reply.await_args.args[0] == GUILD_ONLY_ERROR
+    assert dm_ctx.reply.await_args.kwargs["mention_author"] is False
+    assert dm_ctx.reply.await_args.kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
+
+    alice = _make_mention_member(MENTION_ACTOR_ID, display_name="Alice")
+    bob = _make_mention_member(MENTION_TARGET_1_ID, display_name="Bob")
+    cog, ctx = _make_mention_context(actor=alice, members=[alice, bob])
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD)
+
+    # Extra arguments are rejected without querying DB
+    with patch("services.fame.mentions.get_server_fame_board_page", new=AsyncMock()) as mock_bad_board:
+        await cog.board_fame_mention.callback(cog, ctx, extra="page 2")
+    mock_bad_board.assert_not_awaited()
+    assert ctx.reply.await_args.args[0] == "Usage: `fame board`"
+
+    # Empty server board sends embed with no pagination controls
+    ctx.reply.reset_mock()
+    empty_page = FameBoardPage(entries=(), page=0, page_size=25, total_count=0, total_pages=1)
+    with (
+        patch("services.fame.mentions.get_server_fame_board_page", new=AsyncMock(return_value=empty_page)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
+    ):
+        await cog.board_fame_mention.callback(cog, ctx)
+    empty_embed = ctx.reply.await_args.kwargs["embed"]
+    assert "view" not in ctx.reply.await_args.kwargs
+    assert empty_embed.title is None
+    assert empty_embed.author.name == "Fame Board for Test Server"
+    assert empty_embed.author.icon_url == "https://example.com/guild_111.png"
+    assert empty_embed.description == "No fame has been recorded in this server yet."
+    assert empty_embed.color.value == EmbedColor.GOLD.hex_value
+
+    # Exactly 25 entries renders embed cleanly without FameBoardView
+    entries_25 = tuple(
+        FameBoardEntry(
+            user_id=str(100000000000000000 + idx),
+            total_fame=50 - idx,
+            delta_7d=idx - 5,
+        )
+        for idx in range(FAME_BOARD_PAGE_SIZE)
+    )
+    page_25 = FameBoardPage(entries=entries_25, page=0, page_size=25, total_count=25, total_pages=1)
+    members_25 = [_make_mention_member(100000000000000000 + idx, display_name=f"Member{idx}") for idx in range(25)]
+    cog25, ctx25 = _make_mention_context(actor=alice, members=[alice, *members_25])
+    with (
+        patch("services.fame.mentions.get_server_fame_board_page", new=AsyncMock(return_value=page_25)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
+    ):
+        await cog25.board_fame_mention.callback(cog25, ctx25)
+    assert "view" not in ctx25.reply.await_args.kwargs
+    embed_25 = ctx25.reply.await_args.kwargs["embed"]
+    assert embed_25.footer.text == "25 users"
+    names_text_25 = "\n".join(field.value for field in embed_25.fields[0::3])
+    assert "[Member0](https://discord.com/users/100000000000000000)" in names_text_25
+    assert "[Member24](https://discord.com/users/100000000000000024)" in names_text_25
+
+    # > 25 total_count attaches FameBoardView with page 1 resolved and view.message saved
+    page_30_p1 = FameBoardPage(entries=entries_25, page=0, page_size=25, total_count=30, total_pages=2)
+    sent_message = MagicMock(spec=discord.Message)
+    ctx25.reply = AsyncMock(return_value=sent_message)
+    with (
+        patch("services.fame.mentions.get_server_fame_board_page", new=AsyncMock(return_value=page_30_p1)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
+    ):
+        await cog25.board_fame_mention.callback(cog25, ctx25)
+    board_embed = ctx25.reply.await_args.kwargs["embed"]
+    board_view = ctx25.reply.await_args.kwargs["view"]
+    assert isinstance(board_view, FameBoardView)
+    assert board_view.message is sent_message
+    assert board_view.author_id == alice.id
+    assert board_view.page == 0
+    assert board_view.total_pages == 2
+    assert board_view.prev_button.disabled is True
+    assert board_view.next_button.disabled is False
+    assert board_embed.footer.text == "Page 1 of 2 • 30 users"
+
+    # Unexpected non-DB error replies GENERIC_ERROR cleanly
+    ctx.reply.reset_mock()
+    with patch("services.fame.mentions.get_server_fame_board_page", new=AsyncMock(side_effect=RuntimeError("boom"))):
+        await cog.board_fame_mention.callback(cog, ctx)
+    assert ctx.reply.await_args.args[0] == GENERIC_ERROR
+
+
+async def test_fame_board_view_pagination_per_page_db_queries_caller_only_timeout_and_errors():
+    clear_display_name_cache()
+    entries = [
+        FameBoardEntry(
+            user_id=str(100000000000000000 + idx),
+            total_fame=100 - idx,
+            delta_7d=idx - 10,
+        )
+        for idx in range(55)
+    ]
+    page1_data = FameBoardPage(entries=tuple(entries[:25]), page=0, page_size=25, total_count=55, total_pages=3)
+    page2_data = FameBoardPage(entries=tuple(entries[25:50]), page=1, page_size=25, total_count=55, total_pages=3)
+    page3_data = FameBoardPage(entries=tuple(entries[50:55]), page=2, page_size=25, total_count=55, total_pages=3)
+
+    caller = _make_mention_member(MENTION_ACTOR_ID, display_name="Alice")
+    stranger = _make_mention_member(MENTION_TARGET_1_ID, display_name="Bob")
+
+    cached_members = [_make_mention_member(100000000000000000 + idx, display_name=f"Hero{idx}") for idx in range(50)]
+    guild = _make_mention_guild(members=[caller, stranger, *cached_members])
+    fetched_50 = _make_mention_member(100000000000000050, display_name="RestHero50")
+
+    async def fake_fetch_member(uid: int):
+        if uid == 100000000000000050:
+            return fetched_50
+        raise discord.NotFound(MagicMock(status=404), "Not found")
+
+    guild.fetch_member = AsyncMock(side_effect=fake_fetch_member)
+    bot = MagicMock(spec=commands.Bot)
+    bot.get_user = MagicMock(return_value=None)
+    bot.fetch_user = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "Not found"))
+
+    mock_db = MagicMock()
+    view = FameBoardView(
+        db=mock_db,
+        author_id=caller.id,
+        board_page=page1_data,
+        display_names={str(100000000000000000 + idx): f"Hero{idx}" for idx in range(25)},
+        embed_color=EmbedColor.BLURPLE.hex_value,
+        guild=guild,
+        bot=bot,
+    )
+    msg = MagicMock(spec=discord.Message, id=12345)
+    msg.edit = AsyncMock()
+    view.message = msg
+
+    def make_interaction(user: MagicMock) -> MagicMock:
+        is_done = False
+
+        async def _defer():
+            nonlocal is_done
+            is_done = True
+
+        interaction = MagicMock(spec=discord.Interaction)
+        interaction.guild = guild
+        interaction.user = user
+        interaction.client = bot
+        interaction.response = MagicMock()
+        interaction.response.is_done = MagicMock(side_effect=lambda: is_done)
+        interaction.response.send_message = AsyncMock()
+        interaction.response.edit_message = AsyncMock()
+        interaction.response.defer = AsyncMock(side_effect=_defer)
+        interaction.followup = MagicMock()
+        interaction.followup.send = AsyncMock()
+        interaction.edit_original_response = AsyncMock()
+        return interaction
+
+    # Non-caller is rejected ephemerally with user control error
+    other_interaction = make_interaction(stranger)
+    await view.next_button.callback(other_interaction)
+    other_interaction.response.send_message.assert_awaited_once_with(
+        CALLER_ONLY_USER_CONTROL_ERROR,
+        ephemeral=True,
+    )
+    assert view.page == 0
+
+    # Timed-out caller is blocked ephemerally
+    expires_at = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
+    active_timeout = UserTimeout(
+        server_id="111",
+        user_id=str(caller.id),
+        moderator_id="999",
+        expires_at=expires_at,
+    )
+    timed_out_interaction = make_interaction(caller)
+    with patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
+        await view.next_button.callback(timed_out_interaction)
+    timed_out_interaction.response.send_message.assert_awaited_once_with(
+        format_timeout_notice(expires_at=expires_at),
+        ephemeral=True,
+    )
+    assert view.page == 0
+
+    with patch("views.common.fetch_active_timeout", new=AsyncMock(return_value=None)):
+        # Boundary no-op click defers cleanly without querying DB
+        boundary_interaction = make_interaction(caller)
+        with patch("views.fame.board_view.get_server_fame_board_page", new=AsyncMock()) as mock_noop_db:
+            await view.prev_button.callback(boundary_interaction)
+        mock_noop_db.assert_not_awaited()
+        boundary_interaction.response.defer.assert_awaited_once()
+        boundary_interaction.edit_original_response.assert_not_awaited()
+
+        # Flipping to page 2 queries DB for page 1 and resolves cached names cleanly
+        next_1 = make_interaction(caller)
+        with patch(
+            "views.fame.board_view.get_server_fame_board_page",
+            new=AsyncMock(return_value=page2_data),
+        ) as mock_p2_db:
+            await view.next_button.callback(next_1)
+        mock_p2_db.assert_awaited_once_with(db=mock_db, server_id="111", page=1, page_size=25)
+        assert view.page == 1
+        assert view.prev_button.disabled is False
+        assert view.next_button.disabled is False
+        next_1.response.defer.assert_awaited_once()
+        edit_embed_2 = next_1.edit_original_response.await_args.kwargs["embed"]
+        assert edit_embed_2.footer.text == "Page 2 of 3 • 55 users"
+        edit2_names = "\n".join(field.value for field in edit_embed_2.fields[0::3])
+        assert "[Hero25](https://discord.com/users/100000000000000025)" in edit2_names
+        assert "[Hero49](https://discord.com/users/100000000000000049)" in edit2_names
+        guild.fetch_member.assert_not_awaited()
+
+        # Flipping to page 3 queries DB for page 2 and resolves uncached REST names
+        next_2 = make_interaction(caller)
+        with patch(
+            "views.fame.board_view.get_server_fame_board_page",
+            new=AsyncMock(return_value=page3_data),
+        ) as mock_p3_db:
+            await view.next_button.callback(next_2)
+        mock_p3_db.assert_awaited_once_with(db=mock_db, server_id="111", page=2, page_size=25)
+        assert view.page == 2
+        assert view.prev_button.disabled is False
+        assert view.next_button.disabled is True
+        edit_embed_3 = next_2.edit_original_response.await_args.kwargs["embed"]
+        assert edit_embed_3.footer.text == "Page 3 of 3 • 55 users"
+        assert "[RestHero50](https://discord.com/users/100000000000000050)" in edit_embed_3.fields[0].value
+        assert "[User 1000000000…](https://discord.com/users/100000000000000051)" in edit_embed_3.fields[0].value
+
+        # DB failure on page flip notifies caller ephemerally without changing page
+        err_interaction = make_interaction(caller)
+        with patch(
+            "views.fame.board_view.get_server_fame_board_page",
+            new=AsyncMock(side_effect=ServerSelectionTimeoutError("db down")),
+        ):
+            await view.prev_button.callback(err_interaction)
+        assert view.page == 2
+        err_interaction.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+        err_interaction.edit_original_response.assert_not_awaited()
+
+        # Flipping back to page 2 succeeds cleanly
+        prev_1 = make_interaction(caller)
+        with patch(
+            "views.fame.board_view.get_server_fame_board_page",
+            new=AsyncMock(return_value=page2_data),
+        ):
+            await view.prev_button.callback(prev_1)
+        assert view.page == 1
+        prev_1.edit_original_response.assert_awaited_once()
+
+    # View timeout disables buttons and swallows NotFound/HTTPException cleanly
+    await view.on_timeout()
+    assert view.prev_button.disabled is True
+    assert view.next_button.disabled is True
+    msg.edit.assert_awaited_once_with(view=view)
+
+    view.message = MagicMock(spec=discord.Message, id=12346)
+    view.message.edit = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "Unknown Message"))
+    await view.on_timeout()
+
+    with pytest.raises(ValueError, match="page_size must be positive"):
+        FameBoardView(
+            db=mock_db,
+            author_id=caller.id,
+            board_page=FameBoardPage(entries=(), page=0, page_size=0, total_count=0, total_pages=1),
+            embed_color=0x00FFFF,
+        )
+
+
+async def test_fame_board_mention_end_to_end_case_insensitive_edit_timeout_db_error_and_slash_untouched():
+    bot = GrouchiBot(connect_db=False)
+    bot.db = MagicMock()
+    bot.loop = asyncio.get_running_loop()
+    cog = FameCog(bot)
+    await bot.add_cog(cog)
+
+    fake_bot_user = MagicMock(id=777777777777777777, display_name="grouchibot")
+    bot._connection.user = fake_bot_user
+
+    alice = _make_mention_member(MENTION_ACTOR_ID, display_name="Alice")
+    bob = _make_mention_member(MENTION_TARGET_1_ID, display_name="Bob")
+    guild = _make_mention_guild(members=[alice, bob])
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.GREEN)
+
+    def make_msg(content: str, *, message_id: int = MENTION_MSG_ID + 30) -> MagicMock:
+        msg = MagicMock(spec=discord.Message)
+        msg.id = message_id
+        msg.content = content
+        msg.author = alice
+        msg.guild = guild
+        msg.channel = MagicMock(spec=discord.TextChannel, id=444)
+        msg.attachments = []
+        msg.mentions = []
+        msg.role_mentions = []
+        msg.channel_mentions = []
+        msg.created_at = datetime.now(UTC)
+        msg._state = bot._connection
+        return msg
+
+    board_page = FameBoardPage(
+        entries=(
+            FameBoardEntry(user_id=str(alice.id), total_fame=15, delta_7d=3),
+            FameBoardEntry(user_id=str(bob.id), total_fame=7, delta_7d=-1),
+        ),
+        page=0,
+        page_size=25,
+        total_count=2,
+        total_pages=1,
+    )
+
+    # Case-insensitive routing + edit retry after invalid extra args
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch(
+            "services.fame.mentions.get_server_fame_board_page",
+            new=AsyncMock(return_value=board_page),
+        ) as mock_board,
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        bad_msg = make_msg(f"<@{fake_bot_user.id}> fame board extra")
+        await bot.process_commands(bad_msg)
+        await asyncio.sleep(0)
+        assert mock_reply.await_args.args[0] == "Usage: `fame board`"
+        mock_board.assert_not_awaited()
+
+        fixed_msg = make_msg(f"<@{fake_bot_user.id}> FAME BOARD")
+        await bot.on_message_edit(bad_msg, fixed_msg)
+        await asyncio.sleep(0)
+        mock_board.assert_awaited_once_with(db=bot.db, server_id="111", page=0, page_size=25)
+        embed = mock_reply.await_args.kwargs["embed"]
+        assert embed.title is None
+        assert embed.author.name == "Fame Board for Test Server"
+        assert embed.author.icon_url == "https://example.com/guild_111.png"
+        assert embed.color.value == EmbedColor.GREEN.hex_value
+        assert f"[Alice](https://discord.com/users/{alice.id})" in embed.fields[0].value
+        assert f"[Bob](https://discord.com/users/{bob.id})" in embed.fields[0].value
+        assert embed.fields[1].value == "15\n7"
+        assert embed.fields[2].value == "+3\n-1"
+
+    # Timed-out user is blocked
+    expires_at = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
+    active_timeout = UserTimeout(
+        server_id="111",
+        user_id=str(MENTION_ACTOR_ID),
+        moderator_id="999",
+        expires_at=expires_at,
+    )
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)),
+        patch("services.fame.mentions.get_server_fame_board_page", new=AsyncMock()) as mock_timeout_board,
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> fame board"))
+        await asyncio.sleep(0)
+        assert mock_reply.await_args.args[0] == format_timeout_notice(expires_at=expires_at)
+        assert mock_reply.await_args.kwargs["delete_after"] == 10.0
+    mock_timeout_board.assert_not_awaited()
+
+    # Database error propagates to GrouchiBot.on_command_error
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch(
+            "services.fame.mentions.get_server_fame_board_page",
+            new=AsyncMock(side_effect=ServerSelectionTimeoutError("db down")),
+        ),
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> fame board"))
+        await asyncio.sleep(0)
+        assert mock_reply.await_args.args[0] == GENERIC_ERROR
+
+    # Existing /fame board slash command placeholder remains untouched
+    slash_interaction = MagicMock(spec=discord.Interaction)
+    slash_interaction.guild = guild
+    slash_interaction.response = MagicMock()
+    slash_interaction.response.send_message = AsyncMock()
+    with patch("services.common.get_server_config", new=AsyncMock(return_value=config)):
+        await cog.board.callback(cog, slash_interaction)
+    slash_embed = slash_interaction.response.send_message.await_args.kwargs["embed"]
+    assert "Aqua Fame Report" in slash_embed.title

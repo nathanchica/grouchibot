@@ -17,6 +17,7 @@ Mention the bot followed by `fame` or `defame`. Commands are case-insensitive.
 | `@grouchibot fame` | Shows the usage embed for `@grouchibot fame`. |
 | `@grouchibot fame @user... [message]` | Raises fame by `+1` for 1–50 mentioned users (with an optional message and a 24-hour **Give fame** button). |
 | `@grouchibot fame check @user` | Displays `@user`'s current fame profile embed (requires one explicit `@user` mention; bots/system accounts can also be checked, matching `/fame check`). |
+| `@grouchibot fame board` | Displays the server's fame board in descending order with each user's clickable profile name, current fame level, and past 7-day delta (takes no arguments). |
 | `@grouchibot defame` | Shows the usage embed for `@grouchibot defame`. |
 | `@grouchibot defame @user... [message]` | Drops fame by `-1` for 1–50 mentioned users (with an optional message). |
 
@@ -66,6 +67,17 @@ Any text after the leading `@user` mentions is treated as an optional quote mess
 - **Failed command edited to valid syntax:** Editing within **15 minutes** re-runs the command, updates fame, and posts the card.
 - **Already-succeeded command edited:** Editing within **15 minutes** (for example, fixing a typo in your quote, changing targets, or switching between `fame` and `defame`) is safely ignored so targets are never famed or defamed twice from the same message.
 
+### Fame Board (`@grouchibot fame board`)
+
+Displays an embed table of every user with tracked fame in the server, ordered from highest fame level to lowest:
+
+- **Header & Columns:** Shows `Fame Board for <Server Name>` with the server's icon at the top, followed by 3 inline columns — **Name** (clickable name linking to each user's Discord profile), **Fame** (current fame level), and **Past 7 Days** (net fame delta over the past 7 days, formatted as `+N`, `-N`, or `0`).
+- **No arguments:** Extra arguments are rejected (`Usage: fame board`).
+- **Empty state:** If no fame has been recorded in the server yet, displays `No fame has been recorded in this server yet.`
+- **Pagination (25 per page):**
+  - **25 or fewer** users display cleanly without pagination buttons.
+  - **More than 25** users include **◀ Previous** and **Next ▶** buttons (showing `Page X of Y • N users` in the footer). Only the member who ran `@grouchibot fame board` can use those pagination controls, and the buttons disable automatically after **5 minutes** of inactivity.
+
 ---
 
 ## Interactive `Give fame` Cards (24-Hour Join-In Button)
@@ -107,6 +119,8 @@ Servers can optionally configure a **Fame Emoji (`+1`)** and/or **Defame Emoji (
 | `This command can only be used within a server.` | Run fame commands inside a server channel instead of Direct Messages. |
 | `Please mention at least one user (e.g. @user).` | Put one or more `@user` mentions right after `@grouchibot fame` or `@grouchibot defame`. |
 | `Please mention a user to check (Usage: fame check @user).` / `Please mention only one user to check (Usage: fame check @user).` | Include one explicit `@user` mention after `@grouchibot fame check`. |
+| `Usage: fame board` | Run `@grouchibot fame board` without any extra arguments. |
+| `Only the user who ran this command can use these controls.` | You clicked someone else's `fame board` pagination buttons. Run `@grouchibot fame board` yourself. |
 | `You can only raise fame for up to 50 users at once.` / `You can only drop fame for up to 50 users at once.` | Reduce the number of unique `@user` mentions to 50 or fewer. |
 | `You cannot raise your own fame!` / `You cannot drop your own fame!` | You cannot fame yourself alone, defame yourself (even in a group), or click **Give fame** when you are the only target. |
 | `You already gave fame when running this command!` | You ran the original command that created this card, so you cannot also click its **Give fame** button. |

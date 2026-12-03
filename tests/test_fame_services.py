@@ -9,6 +9,7 @@ from pymongo.errors import ServerSelectionTimeoutError
 from cogs._admin import AdminMentionCog
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor, FameSource
 from db.errors import DuplicateRecordError, is_database_error
+from db.fame import FameBoardEntry, FameBoardPage
 from db.models import FameCard, ServerConfig
 from services.common import authorize_server_admin, get_embed_color
 from services.errors import AdminPermissionError, ServiceError
@@ -28,17 +29,27 @@ from services.fame.errors import (
     AlreadyGaveFameButtonError,
     BotTargetError,
     DuplicateFameActionError,
+    FameGuildOnlyError,
     FameParseError,
     InvalidFameMessageError,
     SelfFameError,
 )
-from services.fame.mentions import MentionFameCheckResult, execute_mention_fame_check
+from services.fame.mentions import (
+    MentionFameBoardResult,
+    MentionFameCheckResult,
+    execute_mention_fame_board,
+    execute_mention_fame_check,
+)
 from utils.documentation import CommandDoc
 from views.fame.formatting import (
+    FAME_BOARD_PAGE_SIZE,
     build_fame_action_embed,
     build_fame_board_embed,
+    build_fame_board_table_embed,
     build_fame_check_embed,
+    format_fame_delta,
     format_fame_error_message,
+    format_fame_profile_link,
 )
 
 TEST_CARD_ID = "0123456789abcdef0123456789abcdef"
@@ -432,3 +443,207 @@ async def test_execute_mention_fame_check_outcomes():
     assert success.summary is not None
     assert success.summary.total_fame == 17
     assert success.summary.embed_color == EmbedColor.BLURPLE.hex_value
+
+
+def test_fame_board_table_formatting_and_pagination():
+    assert FAME_BOARD_PAGE_SIZE == 25
+    assert format_fame_delta(delta=12) == "+12"
+    assert format_fame_delta(delta=-3) == "-3"
+    assert format_fame_delta(delta=0) == "0"
+
+    assert format_fame_profile_link(user_id="111", display_name="Alice") == "[Alice](https://discord.com/users/111)"
+    assert (
+        format_fame_profile_link(user_id="222", display_name="[GM] *Bob*\nLead")
+        == r"[\[GM\] \*Bob\* Lead](https://discord.com/users/222)"
+    )
+    assert format_fame_profile_link(user_id="333", display_name="\u200b\u200d") == (
+        "[User 333](https://discord.com/users/333)"
+    )
+    long_link = format_fame_profile_link(user_id="444", display_name="A" * 40, max_length=10)
+    assert long_link == "[AAAAAAAAA…](https://discord.com/users/444)"
+    assert format_fame_profile_link(user_id="555", display_name="Long", max_length=1) == (
+        "[…](https://discord.com/users/555)"
+    )
+    with pytest.raises(ValueError, match="max_length must be positive"):
+        format_fame_profile_link(user_id="111", display_name="Alice", max_length=0)
+
+    # Empty state (with and without guild author header)
+    guild_with_icon = MagicMock(spec=discord.Guild, name="Aqua Guild")
+    guild_with_icon.name = "  Aqua Guild  "
+    guild_with_icon.icon = MagicMock(url="https://cdn.discordapp.com/icons/111/abc.png")
+    empty_embed = build_fame_board_table_embed(
+        entries=[],
+        embed_color=EmbedColor.TEAL.hex_value,
+        guild=guild_with_icon,
+    )
+    assert empty_embed.title is None
+    assert empty_embed.description == "No fame has been recorded in this server yet."
+    assert empty_embed.color.value == EmbedColor.TEAL.hex_value
+    assert empty_embed.author.name == "Fame Board for Aqua Guild"
+    assert empty_embed.author.icon_url == "https://cdn.discordapp.com/icons/111/abc.png"
+    assert empty_embed.footer.text is None
+
+    # Singular user footer, 3 inline columns, and guild without icon
+    guild_no_icon = MagicMock(spec=discord.Guild)
+    guild_no_icon.name = "Plain Guild"
+    guild_no_icon.icon = None
+    one_embed = build_fame_board_table_embed(
+        entries=[FameBoardEntry(user_id="111", total_fame=5, delta_7d=2)],
+        display_names={"111": "Alice"},
+        embed_color=EmbedColor.GREEN.hex_value,
+        guild=guild_no_icon,
+    )
+    assert one_embed.title is None
+    assert one_embed.footer.text == "1 user"
+    assert one_embed.description is None
+    assert one_embed.author.name == "Fame Board for Plain Guild"
+    assert one_embed.author.icon_url is None
+    assert [(f.name.rstrip("\u2003\u200b"), f.value, f.inline) for f in one_embed.fields] == [
+        ("Name", "[Alice](https://discord.com/users/111)", True),
+        ("Fame", "5", True),
+        ("Past 7 Days", "+2", True),
+    ]
+    assert all("\u2003" in field.name and field.name.endswith("\u200b") for field in one_embed.fields)
+
+    # Multi-page rendering, 1024-char field chunking, 16-char truncation, and page clamping
+    entries = [
+        FameBoardEntry(
+            user_id=str(100000000000000000 + idx),
+            total_fame=100 - idx,
+            delta_7d=(idx % 5) - 2,
+        )
+        for idx in range(30)
+    ]
+    names = {entry.user_id: f"PlayerNameLonger{idx:02d}" for idx, entry in enumerate(entries)}
+    page1 = build_fame_board_table_embed(entries=entries, display_names=names, embed_color=0x00FFFF, page=-5)
+    assert page1.title is None
+    assert page1.author.name == "Fame Board"
+    assert page1.footer.text == "Page 1 of 2 • 30 users"
+    assert page1.description is None
+    assert len(page1.fields) % 3 == 0
+    assert len(page1.fields) >= 6
+    assert all(field.inline for field in page1.fields)
+    assert all(len(field.value) <= 1024 for field in page1.fields)
+    assert [field.name.rstrip("\u2003\u200b") for field in page1.fields[:6]] == [
+        "Name",
+        "Fame",
+        "Past 7 Days",
+        "",
+        "",
+        "",
+    ]
+    assert [field.name for field in page1.fields[3:6]] == ["\u200b", "\u200b", "\u200b"]
+    all_page1_names = "\n".join(field.value for field in page1.fields[0::3]).splitlines()
+    all_page1_fames = "\n".join(field.value for field in page1.fields[1::3]).splitlines()
+    all_page1_deltas = "\n".join(field.value for field in page1.fields[2::3]).splitlines()
+    assert len(all_page1_names) == 25
+    assert all_page1_names[0] == "[PlayerNameLonge…](https://discord.com/users/100000000000000000)"
+    assert all_page1_names[24] == "[PlayerNameLonge…](https://discord.com/users/100000000000000024)"
+    assert all_page1_fames[0] == "100"
+    assert all_page1_fames[24] == "76"
+    assert all_page1_deltas[0] == "-2"
+    assert all_page1_deltas[24] == "+2"
+
+    page2 = build_fame_board_table_embed(entries=entries, display_names=names, embed_color=0x00FFFF, page=99)
+    assert page2.footer.text == "Page 2 of 2 • 30 users"
+    assert len(page2.fields) == 3
+    page2_names = page2.fields[0].value.splitlines()
+    assert len(page2_names) == 5
+    assert page2_names[0] == "[PlayerNameLonge…](https://discord.com/users/100000000000000025)"
+    assert page2_names[4] == "[PlayerNameLonge…](https://discord.com/users/100000000000000029)"
+    assert page2.fields[1].value.splitlines() == ["75", "74", "73", "72", "71"]
+    assert page2.fields[2].value.splitlines() == ["-2", "-1", "0", "+1", "+2"]
+
+    with pytest.raises(ValueError, match="page_size must be positive"):
+        build_fame_board_table_embed(entries=entries, page_size=0)
+    with pytest.raises(ValueError, match="total_count must be non-negative"):
+        build_fame_board_table_embed(entries=entries, total_count=-1)
+
+    # Pre-sliced per-page entries + explicit total_count render the same footer and rows
+    sliced_page2 = build_fame_board_table_embed(
+        entries=entries[25:30],
+        display_names=names,
+        embed_color=0x00FFFF,
+        page=1,
+        page_size=25,
+        total_count=30,
+    )
+    assert sliced_page2.footer.text == "Page 2 of 2 • 30 users"
+    assert (
+        sliced_page2.fields[0].value.splitlines()[0]
+        == "[PlayerNameLonge…](https://discord.com/users/100000000000000025)"
+    )
+
+
+async def test_execute_mention_fame_board_outcomes():
+    alice = _make_member(user_id=222000000000000002, display_name="Alice")
+    bob = _make_member(user_id=333000000000000003, display_name="Bob")
+    guild = MagicMock(spec=discord.Guild, id=111)
+    guild.get_member = MagicMock(side_effect=lambda uid: {alice.id: alice, bob.id: bob}.get(uid))
+    guild.fetch_member = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "Not found"))
+
+    ctx = MagicMock(spec=commands.Context)
+    ctx.guild = guild
+    ctx.author = alice
+    ctx.bot = MagicMock(spec=commands.Bot)
+    ctx.bot.get_user = MagicMock(return_value=None)
+    ctx.bot.fetch_user = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "Not found"))
+
+    dm_ctx = MagicMock(spec=commands.Context)
+    dm_ctx.guild = None
+    dm_res = await execute_mention_fame_board(db=MagicMock(), context=dm_ctx)
+    assert dm_res.status == "rejected"
+    assert isinstance(dm_res.error, FameGuildOnlyError)
+
+    with pytest.raises(ValueError, match="page_size must be positive"):
+        await execute_mention_fame_board(db=MagicMock(), context=ctx, page_size=0)
+
+    extra_res = await execute_mention_fame_board(db=MagicMock(), context=ctx, extra="unexpected")
+    assert extra_res.status == "rejected"
+    assert isinstance(extra_res.error, FameParseError)
+    assert extra_res.error.reason == "invalid_board_usage"
+    assert format_fame_error_message(error=extra_res.error) == "Usage: `fame board`"
+
+    missing_db = await execute_mention_fame_board(db=None, context=ctx)
+    assert missing_db == MentionFameBoardResult(status="error")
+
+    with patch("services.fame.mentions.get_server_fame_board_page", new=AsyncMock(side_effect=RuntimeError("boom"))):
+        err_res = await execute_mention_fame_board(db=MagicMock(), context=ctx)
+    assert err_res == MentionFameBoardResult(status="error")
+
+    with (
+        patch(
+            "services.fame.mentions.get_server_fame_board_page",
+            new=AsyncMock(side_effect=ServerSelectionTimeoutError("db down")),
+        ),
+        pytest.raises(ServerSelectionTimeoutError),
+    ):
+        await execute_mention_fame_board(db=MagicMock(), context=ctx)
+
+    page1 = FameBoardPage(
+        entries=(
+            FameBoardEntry(user_id=str(alice.id), total_fame=20, delta_7d=5),
+            FameBoardEntry(user_id=str(bob.id), total_fame=10, delta_7d=-1),
+        ),
+        page=0,
+        page_size=2,
+        total_count=3,
+        total_pages=2,
+    )
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.ORANGE)
+    mock_db = MagicMock()
+    with (
+        patch("services.fame.mentions.get_server_fame_board_page", new=AsyncMock(return_value=page1)) as mock_board,
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
+    ):
+        success = await execute_mention_fame_board(db=mock_db, context=ctx, extra="   ", page_size=2)
+
+    mock_board.assert_awaited_once_with(db=mock_db, server_id="111", page=0, page_size=2)
+    assert success.status == "success"
+    assert success.page == page1
+    assert success.embed_color == EmbedColor.ORANGE.hex_value
+    assert success.display_names == {
+        str(alice.id): "Alice",
+        str(bob.id): "Bob",
+    }
+    guild.fetch_member.assert_not_awaited()

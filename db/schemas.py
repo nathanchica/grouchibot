@@ -162,6 +162,10 @@ FAME_TRANSACTIONS_INDEXES: list[IndexModel] = [
     ),
     # Query optimizations for time-windowed fame board stats and user activity
     IndexModel(
+        [("server_id", pymongo.ASCENDING), ("timestamp", pymongo.DESCENDING)],
+        name="idx_server_timestamp",
+    ),
+    IndexModel(
         [
             ("server_id", pymongo.ASCENDING),
             ("transaction_type", pymongo.ASCENDING),

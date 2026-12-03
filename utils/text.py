@@ -20,6 +20,7 @@ class InvalidUserMessageError(ValueError):
 
 
 _CUSTOM_EMOJI_RE = re.compile(r"(<a?:[a-zA-Z0-9_]{2,32}:[0-9]{17,20}>)")
+_LINK_LABEL_ESCAPE_RE = re.compile(r"([\\_*~`|[\]])")
 _URL_OR_INVITE_RE = re.compile(
     r"(?:\b[a-z][a-z0-9+.-]*://\S+|\bwww\.\S+|\b(?:discord\.gg|discord(?:app)?\.com/invite)/\S+)",
     re.IGNORECASE,
@@ -100,15 +101,23 @@ def normalize_user_message(
     return normalized
 
 
-def escape_discord_text(*, text: str) -> str:
-    """Escapes Discord markdown and mentions while preserving valid custom emojis."""
+def escape_discord_text(*, text: str, escape_brackets: bool = False) -> str:
+    """Escapes Discord markdown and mentions while preserving valid custom emojis.
+
+    When `escape_brackets` is True, also escapes standalone `[` and `]` (which
+    `discord.utils.escape_markdown` leaves unescaped) so text is safe inside `[label](url)` links.
+    """
     parts = _CUSTOM_EMOJI_RE.split(text)
     escaped_parts: list[str] = []
     for index, part in enumerate(parts):
         if index % 2 == 1:
             escaped_parts.append(part)
         else:
-            escaped_md = discord.utils.escape_markdown(part, ignore_links=False)
+            escaped_md = (
+                _LINK_LABEL_ESCAPE_RE.sub(r"\\\1", part)
+                if escape_brackets
+                else discord.utils.escape_markdown(part, ignore_links=False)
+            )
             escaped_parts.append(discord.utils.escape_mentions(escaped_md))
     return "".join(escaped_parts)
 

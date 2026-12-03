@@ -128,9 +128,10 @@ def test_fame_and_defame_command_docs_build_usage_embeds():
     )
     assert fame_embed.title == "fame"
     assert fame_embed.fields[0].name == "@grouchibot fame"
-    assert fame_embed.fields[0].value == "```\nfame\n├─ @user... [message]\n└─ check\n```"
+    assert fame_embed.fields[0].value == "```\nfame\n├─ @user... [message]\n├─ check\n└─ board\n```"
     assert fame_embed.fields[1].name == "@grouchibot fame @user... [message]"
     assert fame_embed.fields[2].name == "@grouchibot fame check @user"
+    assert fame_embed.fields[3].name == "@grouchibot fame board"
 
     defame_embed = build_command_usage_embed(
         doc=DEFAME_COMMAND_DOCS,
