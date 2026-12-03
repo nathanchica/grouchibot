@@ -1,0 +1,375 @@
+import asyncio
+from collections.abc import Iterator
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import discord
+import pytest
+from discord.ext import commands
+
+from utils.user import (
+    DISPLAY_NAME_FETCH_CONCURRENCY,
+    clear_display_name_cache,
+    clear_user_bot_cache,
+    extract_user_id,
+    is_bot_or_system_user,
+    is_bot_or_unresolvable,
+    resolve_cached_display_names,
+    resolve_display_names,
+    resolve_guild_member,
+    resolve_reaction_author_id,
+    resolve_user_id,
+)
+
+
+@pytest.fixture(autouse=True)
+def _reset_user_caches() -> Iterator[None]:
+    clear_user_bot_cache()
+    clear_display_name_cache()
+    yield
+    clear_user_bot_cache()
+    clear_display_name_cache()
+
+
+def _make_http_exception(*, status: int) -> discord.HTTPException:
+    response = SimpleNamespace(status=status, reason="err")
+    return discord.HTTPException(response=response, message=f"http {status}")  # type: ignore[arg-type]
+
+
+def _make_not_found() -> discord.NotFound:
+    response = SimpleNamespace(status=404, reason="Not Found")
+    return discord.NotFound(response=response, message="not found")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [
+        ("123456789012345", 123456789012345),
+        ("  1234567890123456789012  ", 1234567890123456789012),
+        ("<@12345678901234567>", 12345678901234567),
+        ("<@!98765432109876543>", 98765432109876543),
+        ("12345678901234", None),
+        ("12345678901234567890123", None),
+        ("<@&12345678901234567>", None),
+        ("<#12345678901234567>", None),
+        ("alice", None),
+        ("", None),
+    ],
+)
+def test_extract_user_id(token: str, expected: int | None) -> None:
+    assert extract_user_id(token=token) == expected
+
+
+async def test_resolve_guild_member_uses_cache_fetch_and_member_converter(monkeypatch: pytest.MonkeyPatch) -> None:
+    cached_member = MagicMock(spec=discord.Member)
+    cached_member.id = 12345678901234567
+    fetched_member = MagicMock(spec=discord.Member)
+    fetched_member.id = 22345678901234567
+
+    guild = MagicMock()
+    guild.get_member.side_effect = lambda uid: cached_member if uid == 12345678901234567 else None
+    guild.fetch_member = AsyncMock(
+        side_effect=lambda uid: fetched_member if uid == 22345678901234567 else (_ for _ in ()).throw(_make_not_found())
+    )
+    bot = SimpleNamespace(intents=SimpleNamespace(members=True))
+    context = SimpleNamespace(guild=guild, bot=bot, message=None)
+
+    assert await resolve_guild_member(context=context, token="<@12345678901234567>") is cached_member  # type: ignore[arg-type]
+    assert await resolve_guild_member(context=context, token="22345678901234567") is fetched_member  # type: ignore[arg-type]
+    assert await resolve_guild_member(context=context, token="32345678901234567") is None  # type: ignore[arg-type]
+
+    converted_member = SimpleNamespace(id=55555555555555555)
+    convert_mock = AsyncMock(return_value=converted_member)
+    monkeypatch.setattr(commands.MemberConverter, "convert", convert_mock)
+
+    assert await resolve_guild_member(context=context, token="alice") is converted_member  # type: ignore[arg-type]
+    convert_mock.assert_awaited_once_with(context, "alice")
+
+
+async def test_resolve_guild_member_skips_converter_without_members_intent_and_handles_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    guild = MagicMock()
+    guild.get_member.return_value = None
+    convert_mock = AsyncMock(side_effect=commands.BadArgument("missing"))
+    monkeypatch.setattr(commands.MemberConverter, "convert", convert_mock)
+
+    no_intent_ctx = SimpleNamespace(guild=guild, bot=SimpleNamespace(intents=SimpleNamespace(members=False)))
+    assert await resolve_guild_member(context=no_intent_ctx, token="alice") is None  # type: ignore[arg-type]
+    convert_mock.assert_not_awaited()
+
+    with_intent_ctx = SimpleNamespace(guild=guild, bot=SimpleNamespace(intents=SimpleNamespace(members=True)))
+    assert await resolve_guild_member(context=with_intent_ctx, token="alice") is None  # type: ignore[arg-type]
+
+    monkeypatch.setattr(commands.MemberConverter, "convert", AsyncMock(side_effect=TimeoutError()))
+    assert await resolve_guild_member(context=with_intent_ctx, token="alice") is None  # type: ignore[arg-type]
+
+    no_guild_ctx = SimpleNamespace(guild=None, bot=SimpleNamespace(intents=SimpleNamespace(members=True)))
+    assert await resolve_guild_member(context=no_guild_ctx, token="alice") is None  # type: ignore[arg-type]
+
+
+async def test_resolve_user_id_prefers_extracted_id_else_member_or_user_converter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    no_guild_ctx = SimpleNamespace(guild=None, bot=None)
+    assert await resolve_user_id(context=no_guild_ctx, token="<@!12345678901234567>") == 12345678901234567  # type: ignore[arg-type]
+
+    guild_ctx = SimpleNamespace(guild=MagicMock(), bot=SimpleNamespace(intents=SimpleNamespace(members=True)))
+    member_convert = AsyncMock(return_value=SimpleNamespace(id=77777777777777777))
+    user_convert = AsyncMock(return_value=SimpleNamespace(id=88888888888888888))
+    monkeypatch.setattr(commands.MemberConverter, "convert", member_convert)
+    monkeypatch.setattr(commands.UserConverter, "convert", user_convert)
+
+    assert await resolve_user_id(context=guild_ctx, token="alice") == 77777777777777777  # type: ignore[arg-type]
+    member_convert.assert_awaited_once_with(guild_ctx, "alice")
+    user_convert.assert_not_awaited()
+
+    monkeypatch.setattr(commands.MemberConverter, "convert", AsyncMock(side_effect=commands.BadArgument("missing")))
+    assert await resolve_user_id(context=guild_ctx, token="bob#1234") == 88888888888888888  # type: ignore[arg-type]
+    user_convert.assert_awaited_once_with(guild_ctx, "bob#1234")
+
+    monkeypatch.setattr(commands.UserConverter, "convert", AsyncMock(side_effect=commands.BadArgument("not found")))
+    assert await resolve_user_id(context=no_guild_ctx, token="unknown") is None  # type: ignore[arg-type]
+
+
+def test_is_bot_or_system_user() -> None:
+    assert is_bot_or_system_user(SimpleNamespace(bot=True, system=False)) is True
+    assert is_bot_or_system_user(SimpleNamespace(bot=False, system=True)) is True
+    assert is_bot_or_system_user(SimpleNamespace(bot=False, system=False)) is False
+    assert is_bot_or_system_user(SimpleNamespace()) is False
+
+
+def test_resolve_cached_display_names_uses_existing_guild_bot_and_returns_missing() -> None:
+    guild = MagicMock()
+    guild.id = 1
+    guild.get_member.side_effect = lambda uid: SimpleNamespace(display_name="GuildAlice") if uid == 100 else None
+    bot = MagicMock()
+    bot.get_user.side_effect = lambda uid: SimpleNamespace(display_name="GlobalBob") if uid == 200 else None
+
+    resolved, missing = resolve_cached_display_names(
+        guild=guild,
+        bot=bot,
+        user_ids=["100", "200", "300", "100", "400", "400", "bad", "-5"],
+        existing={"300": "ExistingCarol"},
+    )
+
+    assert resolved == {
+        "100": "GuildAlice",
+        "200": "GlobalBob",
+        "300": "ExistingCarol",
+        "bad": "User bad",
+        "-5": "User -5",
+    }
+    assert missing == ["400"]
+
+
+async def test_resolve_display_names_caches_fetches_and_clears_on_request() -> None:
+    guild = MagicMock()
+    guild.id = 2
+    guild.get_member.return_value = None
+    guild.fetch_member = AsyncMock(return_value=SimpleNamespace(display_name="FetchedName"))
+    bot = MagicMock()
+    bot.get_user.return_value = None
+
+    assert await resolve_display_names(guild=guild, bot=bot, user_ids=["901"]) == {"901": "FetchedName"}
+    assert await resolve_display_names(guild=guild, bot=bot, user_ids=["901"]) == {"901": "FetchedName"}
+    guild.fetch_member.assert_awaited_once_with(901)
+
+    clear_display_name_cache()
+    assert await resolve_display_names(guild=guild, bot=bot, user_ids=["901"]) == {"901": "FetchedName"}
+    assert guild.fetch_member.await_count == 2
+
+
+async def test_resolve_display_names_fetches_member_and_user_fallbacks() -> None:
+    guild = MagicMock()
+    guild.id = 10
+    guild.get_member.return_value = None
+
+    async def fetch_member(uid: int) -> SimpleNamespace:
+        if uid == 1:
+            return SimpleNamespace(display_name="MemberOne")
+        if uid == 2:
+            return SimpleNamespace(display_name="   ")
+        if uid == 3:
+            raise _make_not_found()
+        raise AssertionError(f"unexpected uid={uid}")
+
+    async def fetch_user(uid: int) -> SimpleNamespace:
+        if uid == 2:
+            return SimpleNamespace(display_name="UserTwo")
+        if uid == 3:
+            raise _make_not_found()
+        raise AssertionError(f"unexpected uid={uid}")
+
+    guild.fetch_member = AsyncMock(side_effect=fetch_member)
+    bot = MagicMock()
+    bot.get_user.return_value = None
+    bot.fetch_user = AsyncMock(side_effect=fetch_user)
+
+    result = await resolve_display_names(
+        guild=guild,
+        bot=bot,
+        user_ids=["1", "2", "3"],
+    )
+
+    assert result == {
+        "1": "MemberOne",
+        "2": "UserTwo",
+        "3": "User 3",
+    }
+
+
+async def test_resolve_display_names_stops_queued_fetches_after_rate_limit() -> None:
+    guild = MagicMock()
+    guild.id = 12
+    guild.get_member.return_value = None
+    rate_limit_triggered = asyncio.Event()
+    total_users = DISPLAY_NAME_FETCH_CONCURRENCY + 2
+
+    async def fetch_member(uid: int) -> SimpleNamespace:
+        if uid == 1:
+            rate_limit_triggered.set()
+            raise _make_http_exception(status=429)
+        if uid <= DISPLAY_NAME_FETCH_CONCURRENCY:
+            await rate_limit_triggered.wait()
+            await asyncio.sleep(0.02)
+            return SimpleNamespace(display_name=f"Member{uid}")
+        raise AssertionError(f"unexpected fetch_member({uid}) after rate limit")
+
+    guild.fetch_member = AsyncMock(side_effect=fetch_member)
+    bot = MagicMock()
+    bot.get_user.return_value = None
+
+    user_ids = [str(i) for i in range(1, total_users + 1)]
+    result = await resolve_display_names(guild=guild, bot=bot, user_ids=user_ids)
+
+    assert result["1"] == "User 1"
+    for uid in range(2, DISPLAY_NAME_FETCH_CONCURRENCY + 1):
+        assert result[str(uid)] == f"Member{uid}"
+    for uid in range(DISPLAY_NAME_FETCH_CONCURRENCY + 1, total_users + 1):
+        assert result[str(uid)] == f"User {uid}"
+
+
+async def test_resolve_display_names_caps_fetch_concurrency() -> None:
+    guild = MagicMock()
+    guild.id = 11
+    guild.get_member.return_value = None
+    active = 0
+    max_active = 0
+
+    async def fetch_member(uid: int) -> SimpleNamespace:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return SimpleNamespace(display_name=f"Name{uid}")
+
+    guild.fetch_member = AsyncMock(side_effect=fetch_member)
+    bot = MagicMock()
+    bot.get_user.return_value = None
+
+    user_ids = [str(i) for i in range(1, DISPLAY_NAME_FETCH_CONCURRENCY * 3 + 1)]
+    resolved = await resolve_display_names(guild=guild, bot=bot, user_ids=user_ids)
+
+    assert len(resolved) == len(user_ids)
+    assert max_active <= DISPLAY_NAME_FETCH_CONCURRENCY
+    assert max_active > 1
+
+
+async def test_is_bot_or_unresolvable_checks_caches_and_rest_fallbacks() -> None:
+    bot = MagicMock()
+    bot.get_user.return_value = None
+    guild = MagicMock()
+    guild.get_member.side_effect = lambda uid: SimpleNamespace(bot=True, system=False) if uid == 10 else None
+    assert await is_bot_or_unresolvable(bot=bot, user_id=10, guild=guild) is True
+
+    guild.get_member.side_effect = None
+    guild.get_member.return_value = None
+    guild.fetch_member = AsyncMock(side_effect=_make_not_found())
+    bot.fetch_user = AsyncMock(return_value=SimpleNamespace(bot=False, system=False))
+
+    assert await is_bot_or_unresolvable(bot=bot, user_id=20, guild=guild) is False
+    assert await is_bot_or_unresolvable(bot=bot, user_id=20, guild=guild) is False
+    bot.fetch_user.assert_awaited_once_with(20)
+
+    bot.fetch_user = AsyncMock(side_effect=_make_not_found())
+    assert await is_bot_or_unresolvable(bot=bot, user_id=30, guild=None) is True
+
+    bot.fetch_user = AsyncMock(side_effect=_make_http_exception(status=500))
+    assert await is_bot_or_unresolvable(bot=bot, user_id=40, guild=None) is True
+    assert await is_bot_or_unresolvable(bot=bot, user_id=0, guild=None) is True
+
+
+async def test_resolve_reaction_author_id_checks_cache_eligibility_payload_and_channel_fetch() -> None:
+    human_msg = SimpleNamespace(id=500, webhook_id=None, author=SimpleNamespace(id=99, bot=False, system=False))
+    bot_msg = SimpleNamespace(id=501, webhook_id=None, author=SimpleNamespace(id=77, bot=True, system=False))
+    webhook_msg = SimpleNamespace(id=502, webhook_id=123, author=SimpleNamespace(id=66, bot=False, system=False))
+    bot = MagicMock()
+    bot.cached_messages = [bot_msg, webhook_msg, human_msg]
+
+    assert (
+        await resolve_reaction_author_id(
+            bot=bot,
+            payload=SimpleNamespace(message_id=500, channel_id=700, user_id=50, guild_id=None, message_author_id=None),  # type: ignore[arg-type]
+        )
+        == 99
+    )
+    assert (
+        await resolve_reaction_author_id(
+            bot=bot,
+            payload=SimpleNamespace(message_id=500, channel_id=700, user_id=99, guild_id=None, message_author_id=None),  # type: ignore[arg-type]
+        )
+        is None
+    )
+    assert (
+        await resolve_reaction_author_id(
+            bot=bot,
+            payload=SimpleNamespace(message_id=501, channel_id=700, user_id=50, guild_id=None, message_author_id=None),  # type: ignore[arg-type]
+        )
+        is None
+    )
+    assert (
+        await resolve_reaction_author_id(
+            bot=bot,
+            payload=SimpleNamespace(message_id=502, channel_id=700, user_id=50, guild_id=None, message_author_id=None),  # type: ignore[arg-type]
+        )
+        is None
+    )
+
+    bot.cached_messages = MagicMock()
+    bot.get_user.return_value = None
+    bot.fetch_user = AsyncMock(return_value=SimpleNamespace(bot=False, system=False))
+    guild_from_bot = MagicMock()
+    guild_from_bot.get_member.return_value = None
+    guild_from_bot.fetch_member = AsyncMock(side_effect=_make_not_found())
+    bot.get_guild.return_value = guild_from_bot
+
+    payload_with_author = SimpleNamespace(
+        message_id=503,
+        channel_id=700,
+        user_id=50,
+        guild_id=1,
+        message_author_id=88,
+    )
+    assert await resolve_reaction_author_id(bot=bot, payload=payload_with_author) == 88  # type: ignore[arg-type]
+
+    channel = MagicMock()
+    channel.fetch_message = AsyncMock(
+        return_value=SimpleNamespace(webhook_id=None, author=SimpleNamespace(id=77, bot=False, system=False))
+    )
+    bot.get_channel.return_value = None
+    bot.get_partial_messageable.return_value = channel
+    payload_fetch = SimpleNamespace(
+        message_id=504,
+        channel_id=700,
+        user_id=50,
+        guild_id=1,
+        message_author_id=None,
+    )
+
+    assert await resolve_reaction_author_id(bot=bot, payload=payload_fetch, guild=SimpleNamespace(id=1)) == 77  # type: ignore[arg-type]
+    bot.get_partial_messageable.assert_called_once_with(700, guild_id=1)
+
+    channel.fetch_message = AsyncMock(side_effect=_make_not_found())
+    assert await resolve_reaction_author_id(bot=bot, payload=payload_fetch) is None  # type: ignore[arg-type]

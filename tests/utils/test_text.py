@@ -1,0 +1,122 @@
+from datetime import UTC, datetime
+
+import pytest
+
+from utils.text import (
+    DEFAULT_CODE_PREVIEW_LENGTH,
+    InvalidUserMessageError,
+    contains_url_or_invite,
+    escape_discord_text,
+    format_code_preview,
+    format_discord_timestamp,
+    format_english_list,
+    normalize_multiline,
+    normalize_single_line,
+    normalize_user_message,
+    strip_unsafe_chars,
+)
+
+
+def test_strip_unsafe_chars_drops_control_and_format_chars_but_keeps_zwj_and_whitespace() -> None:
+    text = "hi\u200b\u202e\x00\x07\t\nthere\u200d!"
+
+    assert strip_unsafe_chars(text=text) == "hi\t\nthere\u200d!"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("  hello   world \n\t !  ", "hello world !"),
+        ("\u200b\x00   \t\n ", None),
+        ("\u0301\u0302", None),
+        ("", None),
+    ],
+)
+def test_normalize_single_line(raw: str, expected: str | None) -> None:
+    assert normalize_single_line(text=raw) == expected
+
+
+def test_normalize_multiline_preserves_internal_newlines_and_rejects_invisible_text() -> None:
+    assert normalize_multiline(text=" \r\n line 1 \r\n\r line 2 \x00\u200b ") == "line 1 \n\n line 2"
+    assert normalize_multiline(text="\n \u200b \r\n ") is None
+    assert normalize_multiline(text="\u0301") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("visit https://example.com", True),
+        ("check HTTP://example.org/path", True),
+        ("join discord.gg/abc123", True),
+        ("invite https://discord.com/invite/xyz", True),
+        ("legacy DISCORDAPP.COM/INVITE/xyz", True),
+        ("plain message without links", False),
+        ("discord.com/channels/1/2/3 is not matched without scheme", False),
+    ],
+)
+def test_contains_url_or_invite(text: str, expected: bool) -> None:
+    assert contains_url_or_invite(text=text) is expected
+
+
+def test_normalize_user_message_accepts_valid_and_blank_inputs() -> None:
+    assert normalize_user_message(message=None, max_length=50) is None
+    assert normalize_user_message(message="   \u200b\n ", max_length=50) is None
+    assert normalize_user_message(message="  hello\u200b\nworld  ", max_length=50) == "hello world"
+
+
+def test_normalize_user_message_raises_for_too_long_and_urls() -> None:
+    with pytest.raises(InvalidUserMessageError) as long_exc:
+        normalize_user_message(message="abcdef", max_length=5)
+
+    assert long_exc.value.reason == "too_long"
+    assert long_exc.value.max_length == 5
+
+    with pytest.raises(InvalidUserMessageError) as url_exc:
+        normalize_user_message(message="join discord.gg/grouch", max_length=100)
+
+    assert url_exc.value.reason == "contains_url_or_invite"
+    assert url_exc.value.max_length == 100
+
+
+def test_escape_discord_text_preserves_custom_emojis_and_optionally_escapes_brackets() -> None:
+    raw = "hi <:wave_1:12345678901234567> *bold* [link](url) <a:dance:123456789012345678>"
+
+    default_escaped = escape_discord_text(text=raw)
+    assert "<:wave_1:12345678901234567>" in default_escaped
+    assert "<a:dance:123456789012345678>" in default_escaped
+    assert r"\*bold\*" in default_escaped
+    assert "[link](url)" in default_escaped
+
+    bracket_escaped = escape_discord_text(text=raw, escape_brackets=True)
+    assert "<:wave_1:12345678901234567>" in bracket_escaped
+    assert r"\[link\]" in bracket_escaped
+
+
+def test_format_code_preview_replaces_backticks_truncates_and_validates_max_length() -> None:
+    assert format_code_preview(text="say `hi`") == "say 'hi'"
+
+    long_text = "x" * (DEFAULT_CODE_PREVIEW_LENGTH + 10)
+    preview = format_code_preview(text=long_text)
+    assert preview == ("x" * DEFAULT_CODE_PREVIEW_LENGTH) + "..."
+
+    assert format_code_preview(text="abcdef", max_length=5) == "abcde..."
+    assert format_code_preview(text="abcdef", max_length=2) == "ab..."
+
+    with pytest.raises(ValueError, match="max_length must be positive"):
+        format_code_preview(text="abc", max_length=0)
+
+
+def test_format_english_list() -> None:
+    assert format_english_list(items=["one"]) == "one"
+    assert format_english_list(items=["one", "two"]) == "one and two"
+    assert format_english_list(items=["one", "two", "three"]) == "one, two, and three"
+
+    with pytest.raises(ValueError, match="at least one item"):
+        format_english_list(items=[])
+
+
+def test_format_discord_timestamp() -> None:
+    ts = datetime(2025, 1, 2, 3, 4, 5, tzinfo=UTC)
+
+    assert format_discord_timestamp(timestamp=ts) == f"<t:{int(ts.timestamp())}:F>"
+    assert format_discord_timestamp(timestamp=ts, style="R") == f"<t:{int(ts.timestamp())}:R>"
