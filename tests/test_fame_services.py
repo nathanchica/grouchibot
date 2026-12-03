@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 from discord.ext import commands
+from pymongo.errors import ServerSelectionTimeoutError
 
 from cogs._admin import AdminMentionCog
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor, FameSource
@@ -15,13 +16,18 @@ from services.fame import (
     AlreadyGaveFameButtonError,
     BotTargetError,
     DuplicateFameActionError,
+    FameParseError,
     GiveFameClickContext,
+    InvalidFameMessageError,
+    MentionFameCheckResult,
     SelfFameError,
     adjust_user_fame,
     execute_give_fame_button_click,
+    execute_mention_fame_check,
     get_user_fame_summary,
     prepare_give_fame_button_click,
     set_user_fame_as_admin,
+    validate_fame_message,
     validate_fame_target,
 )
 from utils.documentation import CommandDoc
@@ -352,3 +358,74 @@ def test_fame_embed_builders():
     board_embed = build_fame_board_embed(embed_color=EmbedColor.RED.hex_value)
     assert board_embed.color.value == EmbedColor.RED.hex_value
     assert "Aqua Fame Report" in board_embed.title
+
+
+async def test_execute_mention_fame_check_outcomes():
+    target_id = 333000000000000003
+    target = _make_member(user_id=target_id, display_name="Bob")
+    guild = MagicMock(spec=discord.Guild, id=111)
+    guild.get_member = MagicMock(return_value=target)
+
+    ctx = MagicMock(spec=commands.Context)
+    ctx.guild = guild
+    ctx.author = _make_member(user_id=222000000000000002, display_name="Alice")
+    ctx.message = MagicMock(spec=discord.Message, mentions=[target])
+    ctx.bot = MagicMock(spec=commands.Bot)
+
+    # Validation error (missing mention)
+    invalid = await execute_mention_fame_check(db=MagicMock(), context=ctx, args=None)
+    assert invalid.status == "rejected"
+    assert isinstance(invalid.error, FameParseError)
+    assert invalid.error.reason == "missing_check_target"
+    assert format_fame_error_message(error=invalid.error) == (
+        "Please mention a user to check (Usage: `fame check @user`)."
+    )
+
+    # validate_fame_message and error formatting edge cases
+    assert validate_fame_message(message="  nice carry  ", max_length=140) == "nice carry"
+    with pytest.raises(InvalidFameMessageError) as long_msg_exc:
+        validate_fame_message(message="x" * 10, max_length=5)
+    assert format_fame_error_message(error=long_msg_exc.value) == "Message must be 5 characters or fewer."
+
+    with pytest.raises(ValueError, match="max_targets is required"):
+        format_fame_error_message(error=FameParseError(reason="too_many_targets", action="raise"))
+
+    with pytest.raises(ValueError, match="Unsupported fame parse error reason"):
+        format_fame_error_message(error=FameParseError(reason="bad_reason"))  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="Unsupported fame message error reason"):
+        format_fame_error_message(
+            error=InvalidFameMessageError(reason="bad_reason", max_length=140),  # type: ignore[arg-type]
+        )
+
+    # Unavailable database
+    missing_db = await execute_mention_fame_check(db=None, context=ctx, args=f"<@{target_id}>")
+    assert missing_db == MentionFameCheckResult(status="error")
+
+    # Non-database exception returns error status cleanly
+    with patch("services.fame.mentions.get_user_fame_summary", new=AsyncMock(side_effect=RuntimeError("boom"))):
+        unexpected_err = await execute_mention_fame_check(db=MagicMock(), context=ctx, args=f"<@{target_id}>")
+    assert unexpected_err == MentionFameCheckResult(status="error")
+
+    # Database errors propagate for global handling
+    with (
+        patch(
+            "services.fame.mentions.get_user_fame_summary",
+            new=AsyncMock(side_effect=ServerSelectionTimeoutError("db down")),
+        ),
+        pytest.raises(ServerSelectionTimeoutError),
+    ):
+        await execute_mention_fame_check(db=MagicMock(), context=ctx, args=f"<@{target_id}>")
+
+    # Success returns target and summary
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.BLURPLE)
+    with (
+        patch("services.fame.common.get_user_fame_profile", new=AsyncMock(return_value=MagicMock(total_fame=17))),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
+    ):
+        success = await execute_mention_fame_check(db=MagicMock(), context=ctx, args=f"<@{target_id}>")
+    assert success.status == "success"
+    assert success.target is target
+    assert success.summary is not None
+    assert success.summary.total_fame == 17
+    assert success.summary.embed_color == EmbedColor.BLURPLE.hex_value

@@ -39,10 +39,31 @@ def format_timeout_not_active_message(*, user_id: str | int) -> str:
     return f"<@{user_id}> is not currently timed out."
 
 
+def _format_timeout_duration_error(*, error: InvalidTimeoutDurationError) -> str:
+    """Formats a user-facing validation error for invalid timeout durations."""
+    if error.reason == "missing":
+        return "Please specify a timeout duration (e.g. `15mins` or `3 days`)."
+    if error.reason == "missing_unit":
+        safe_preview = format_code_preview(text=error.raw_value or "")
+        return f"Please include a time unit with `{safe_preview}` (e.g. `15mins` or `3 days`)."
+    if error.reason == "unparseable":
+        safe_preview = format_code_preview(text=error.raw_value or "")
+        return f"Could not understand duration `{safe_preview}`. Try something like `15mins` or `3 days`."
+    if error.reason == "non_positive":
+        return "Timeout duration must be greater than zero."
+    if error.reason == "too_short":
+        return "Timeout duration must be at least 1 minute."
+    if error.reason == "too_long":
+        return "Timeout duration cannot exceed 5 years."
+    raise ValueError(f"Unsupported timeout duration error reason: {error.reason!r}")
+
+
 def format_timeout_error_message(*, error: TimeoutServiceError) -> str:
     """Formats a user-facing error message for expected timeout domain and validation rejections."""
-    if isinstance(error, TimeoutQuoteError | InvalidTimeoutDurationError):
-        return str(error)
+    if isinstance(error, TimeoutQuoteError):
+        return "Invalid quote formatting in command arguments."
+    if isinstance(error, InvalidTimeoutDurationError):
+        return _format_timeout_duration_error(error=error)
     if isinstance(error, TimeoutMemberNotFoundError):
         safe_token = format_code_preview(text=error.token)
         if not error.has_duration:

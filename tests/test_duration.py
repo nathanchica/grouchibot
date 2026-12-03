@@ -7,9 +7,11 @@ from services.timeout import (
     MAX_TIMEOUT_SECONDS,
     MIN_TIMEOUT_SECONDS,
     InvalidTimeoutDurationError,
+    TimeoutDurationReason,
     TimeoutServiceError,
     parse_timeout_duration,
 )
+from views.timeout import format_timeout_error_message
 
 
 @pytest.mark.parametrize(
@@ -36,54 +38,59 @@ def test_parse_timeout_duration_valid_inputs(raw_duration: str, expected: timede
 
 
 @pytest.mark.parametrize(
-    ("raw_duration", "expected_message"),
+    ("raw_duration", "expected_reason", "expected_message"),
     [
-        (None, "Please specify a timeout duration"),
-        ("", "Please specify a timeout duration"),
-        ("   ", "Please specify a timeout duration"),
-        ("59s", "at least 1 minute"),
-        ("59.6s", "at least 1 minute"),
-        ("30 seconds", "at least 1 minute"),
-        ("0.5 mins", "at least 1 minute"),
-        ("0s", "greater than zero"),
-        ("-5m", "greater than zero"),
-        ("-3 days", "greater than zero"),
-        ("5 years 1 second", "cannot exceed 5 years"),
-        ("6 years", "cannot exceed 5 years"),
-        ("1826 days", "cannot exceed 5 years"),
-        ("100000 years", "cannot exceed 5 years"),
-        ("not a duration", "Could not understand duration"),
-        ("tomorrow", "Could not understand duration"),
-        ("inf", "Could not understand duration"),
-        ("nan", "Could not understand duration"),
-        ("1e50y", "Could not understand duration"),
-        ("15", "include a time unit"),
-        ("90", "include a time unit"),
-        ("+90", "include a time unit"),
-        ("-90", "include a time unit"),
-        ("- 90", "include a time unit"),
-        ("90.5", "include a time unit"),
-        ("1e3", "include a time unit"),
-        ("1_000", "include a time unit"),
-        ("0", "include a time unit"),
+        (None, "missing", "Please specify a timeout duration"),
+        ("", "missing", "Please specify a timeout duration"),
+        ("   ", "missing", "Please specify a timeout duration"),
+        ("59s", "too_short", "at least 1 minute"),
+        ("59.6s", "too_short", "at least 1 minute"),
+        ("30 seconds", "too_short", "at least 1 minute"),
+        ("0.5 mins", "too_short", "at least 1 minute"),
+        ("0s", "non_positive", "greater than zero"),
+        ("-5m", "non_positive", "greater than zero"),
+        ("-3 days", "non_positive", "greater than zero"),
+        ("5 years 1 second", "too_long", "cannot exceed 5 years"),
+        ("6 years", "too_long", "cannot exceed 5 years"),
+        ("1826 days", "too_long", "cannot exceed 5 years"),
+        ("100000 years", "too_long", "cannot exceed 5 years"),
+        ("not a duration", "unparseable", "Could not understand duration"),
+        ("tomorrow", "unparseable", "Could not understand duration"),
+        ("inf", "unparseable", "Could not understand duration"),
+        ("nan", "unparseable", "Could not understand duration"),
+        ("1e50y", "unparseable", "Could not understand duration"),
+        ("15", "missing_unit", "include a time unit"),
+        ("90", "missing_unit", "include a time unit"),
+        ("+90", "missing_unit", "include a time unit"),
+        ("-90", "missing_unit", "include a time unit"),
+        ("- 90", "missing_unit", "include a time unit"),
+        ("90.5", "missing_unit", "include a time unit"),
+        ("1e3", "missing_unit", "include a time unit"),
+        ("1_000", "missing_unit", "include a time unit"),
+        ("0", "missing_unit", "include a time unit"),
     ],
 )
 def test_parse_timeout_duration_rejects_invalid_and_out_of_bounds_inputs(
     raw_duration: str | None,
+    expected_reason: TimeoutDurationReason,
     expected_message: str,
 ):
-    with pytest.raises(ValueError, match=expected_message) as exc_info:
+    with pytest.raises(InvalidTimeoutDurationError) as exc_info:
         parse_timeout_duration(raw_duration=raw_duration)
-    assert isinstance(exc_info.value, InvalidTimeoutDurationError)
+    assert isinstance(exc_info.value, ValueError)
     assert isinstance(exc_info.value, TimeoutServiceError)
     assert isinstance(exc_info.value, ServiceError)
+    assert exc_info.value.reason == expected_reason
+    assert expected_message in format_timeout_error_message(error=exc_info.value)
 
 
-def test_parse_timeout_duration_escapes_mentions_and_backticks_in_error_preview():
-    with pytest.raises(ValueError) as exc_info:
+def test_parse_timeout_duration_escapes_mentions_and_backticks_in_formatted_preview():
+    with pytest.raises(InvalidTimeoutDurationError) as exc_info:
         parse_timeout_duration(raw_duration="@everyone @here bad`input " + ("x" * 80))
 
-    msg = str(exc_info.value)
+    assert exc_info.value.reason == "unparseable"
+    assert exc_info.value.raw_value is not None
+    msg = format_timeout_error_message(error=exc_info.value)
     assert "@everyone" not in msg
     assert "@\u200beveryone" in msg
     assert "bad'input" in msg

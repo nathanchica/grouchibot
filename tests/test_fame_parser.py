@@ -5,22 +5,36 @@ import pytest
 from discord.ext import commands
 
 from services import MAX_FAME_TARGETS as PKG_MAX_FAME_TARGETS
+from services import (
+    BotTargetError,
+    FameGuildOnlyError,
+    FameMemberNotFoundError,
+    InvalidFameMessageError,
+    SelfFameError,
+)
+from services import FameCheckParseResult as PKG_CHECK_RESULT_CLS
 from services import FameMentionParseResult as PKG_RESULT_CLS
 from services import FameParseError as PKG_PARSE_ERROR
+from services import extract_fame_check_target_id as pkg_extract_check
 from services import extract_leading_fame_targets as pkg_extract
+from services import parse_fame_check_args as pkg_parse_check
 from services import parse_fame_mention_args as pkg_parse
 from services import resolve_message_mentions as pkg_resolve_mentions
 from services.fame.parser import (
     MAX_FAME_TARGETS,
     FameAction,
+    FameCheckParseResult,
     FameMentionParseResult,
     FameParseError,
+    extract_fame_check_target_id,
     extract_leading_fame_targets,
+    parse_fame_check_args,
     parse_fame_mention_args,
     resolve_message_mentions,
 )
 from utils import MAX_FAME_MESSAGE_LENGTH as PKG_MAX_FAME_MESSAGE_LENGTH
 from utils.constants import GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
+from views.fame import format_fame_error_message
 
 ACTOR_ID = 100000000000000001
 TARGET_1_ID = 200000000000000001
@@ -124,11 +138,14 @@ def test_fame_parser_exports_and_constants():
     assert PKG_MAX_FAME_TARGETS == MAX_FAME_TARGETS == 50
     assert PKG_MAX_FAME_MESSAGE_LENGTH == MAX_FAME_MESSAGE_LENGTH == 140
     assert PKG_RESULT_CLS is FameMentionParseResult
+    assert PKG_CHECK_RESULT_CLS is FameCheckParseResult
     assert PKG_PARSE_ERROR is FameParseError
     assert issubclass(FameParseError, Exception)
     assert not issubclass(FameParseError, ValueError)
     assert pkg_extract is extract_leading_fame_targets
+    assert pkg_extract_check is extract_fame_check_target_id
     assert pkg_parse is parse_fame_mention_args
+    assert pkg_parse_check is parse_fame_check_args
     assert pkg_resolve_mentions is resolve_message_mentions
 
 
@@ -163,36 +180,39 @@ def test_extract_leading_fame_targets_valid_formats(args: str, expected_ids: lis
 
 @pytest.mark.parametrize("action", ["raise", "drop"])
 @pytest.mark.parametrize(
-    ("args", "expected_fragment"),
+    ("args", "expected_reason", "expected_fragment"),
     [
-        (None, "Please mention at least one user"),
-        ("", "Please mention at least one user"),
-        ("   \n\t ", "Please mention at least one user"),
-        ("Jake", "Please mention at least one user"),
-        (str(TARGET_1_ID), "Please mention at least one user"),
-        (f"<#{CHANNEL_ID}>", "Please mention at least one user"),
-        (f", <@{TARGET_1_ID}>", "Please mention at least one user"),
-        ("<@12345>", "Please mention at least one user"),
-        (f"<@&{ROLE_ID}>", "for a role"),
-        (f"<@{TARGET_1_ID}> <@&{ROLE_ID}>", "for a role"),
-        (f"<@{TARGET_1_ID}>, <@&{ROLE_ID}> great carry", "for a role"),
-        ("@everyone", "`@everyone` or `@here`"),
-        ("@here", "`@everyone` or `@here`"),
-        (f"<@{TARGET_1_ID}> @everyone", "`@everyone` or `@here`"),
-        (f"<@{TARGET_1_ID}>, @here thanks", "`@everyone` or `@here`"),
-        (f"<@{TARGET_1_ID}> @Everyone", "`@everyone` or `@here`"),
+        (None, "missing_targets", "Please mention at least one user"),
+        ("", "missing_targets", "Please mention at least one user"),
+        ("   \n\t ", "missing_targets", "Please mention at least one user"),
+        ("Jake", "missing_targets", "Please mention at least one user"),
+        (str(TARGET_1_ID), "missing_targets", "Please mention at least one user"),
+        (f"<#{CHANNEL_ID}>", "missing_targets", "Please mention at least one user"),
+        (f", <@{TARGET_1_ID}>", "missing_targets", "Please mention at least one user"),
+        ("<@12345>", "missing_targets", "Please mention at least one user"),
+        (f"<@&{ROLE_ID}>", "role_target", "for a role"),
+        (f"<@{TARGET_1_ID}> <@&{ROLE_ID}>", "role_target", "for a role"),
+        (f"<@{TARGET_1_ID}>, <@&{ROLE_ID}> great carry", "role_target", "for a role"),
+        ("@everyone", "mass_mention_target", "`@everyone` or `@here`"),
+        ("@here", "mass_mention_target", "`@everyone` or `@here`"),
+        (f"<@{TARGET_1_ID}> @everyone", "mass_mention_target", "`@everyone` or `@here`"),
+        (f"<@{TARGET_1_ID}>, @here thanks", "mass_mention_target", "`@everyone` or `@here`"),
+        (f"<@{TARGET_1_ID}> @Everyone", "mass_mention_target", "`@everyone` or `@here`"),
     ],
 )
 def test_extract_leading_fame_targets_rejects_invalid_targets(
     action: FameAction,
     args: str | None,
+    expected_reason: str,
     expected_fragment: str,
 ):
     with pytest.raises(FameParseError) as exc_info:
         extract_leading_fame_targets(args=args, action=action)
-    error = str(exc_info.value)
+    assert exc_info.value.reason == expected_reason
+    assert exc_info.value.action == action
+    error = format_fame_error_message(error=exc_info.value)
     assert expected_fragment in error
-    if "for a role" in expected_fragment or "`@everyone`" in expected_fragment:
+    if expected_reason in {"role_target", "mass_mention_target"}:
         assert f"cannot {action} fame" in error
 
 
@@ -217,7 +237,8 @@ async def test_parse_fame_mention_args_rejects_unsupported_action_and_dm():
     ctx_dm = _make_context(in_dm=True)
     res_dm = await parse_fame_mention_args(context=ctx_dm, args=f"<@{TARGET_1_ID}>", action="raise")
     assert not res_dm.success
-    assert res_dm.error == GUILD_ONLY_ERROR
+    assert isinstance(res_dm.error, FameGuildOnlyError)
+    assert format_fame_error_message(error=res_dm.error) == GUILD_ONLY_ERROR
 
     with pytest.raises(ValueError, match="Unsupported fame action"):
         await parse_fame_mention_args(context=ctx_dm, args=f"<@{TARGET_1_ID}>", action="check")  # type: ignore[arg-type]
@@ -269,7 +290,9 @@ async def test_parse_fame_mention_args_50_target_cap_and_51_rejection():
     )
     assert not res_51_raise.success
     assert res_51_raise.targets == ()
-    assert res_51_raise.error == "You can only raise fame for up to 50 users at once."
+    assert isinstance(res_51_raise.error, FameParseError)
+    assert res_51_raise.error.reason == "too_many_targets"
+    assert format_fame_error_message(error=res_51_raise.error) == "You can only raise fame for up to 50 users at once."
 
     res_51_drop = await parse_fame_mention_args(
         context=ctx,
@@ -277,7 +300,9 @@ async def test_parse_fame_mention_args_50_target_cap_and_51_rejection():
         action="drop",
     )
     assert not res_51_drop.success
-    assert res_51_drop.error == "You can only drop fame for up to 50 users at once."
+    assert isinstance(res_51_drop.error, FameParseError)
+    assert res_51_drop.error.reason == "too_many_targets"
+    assert format_fame_error_message(error=res_51_drop.error) == "You can only drop fame for up to 50 users at once."
 
 
 async def test_parse_fame_mention_args_actor_self_inclusion_fame_vs_defame():
@@ -289,7 +314,8 @@ async def test_parse_fame_mention_args_actor_self_inclusion_fame_vs_defame():
     # Fame: author alone (or duplicated) is rejected without REST calls
     self_only = await parse_fame_mention_args(context=ctx, args=f"<@{ACTOR_ID}> <@!{ACTOR_ID}>", action="raise")
     assert not self_only.success
-    assert self_only.error == "You cannot raise your own fame!"
+    assert isinstance(self_only.error, SelfFameError)
+    assert format_fame_error_message(error=self_only.error) == "You cannot raise your own fame!"
     ctx.guild.fetch_member.assert_not_awaited()
 
     # Fame: 2-person duo (@Alice @Bob) excludes Alice initially but sets include_actor=True
@@ -317,7 +343,8 @@ async def test_parse_fame_mention_args_actor_self_inclusion_fame_vs_defame():
     for defame_args in (f"<@{ACTOR_ID}>", f"<@{ACTOR_ID}> <@{TARGET_1_ID}>", f"<@{TARGET_1_ID}> <@{ACTOR_ID}>"):
         res_drop = await parse_fame_mention_args(context=ctx, args=defame_args, action="drop")
         assert not res_drop.success
-        assert res_drop.error == "You cannot drop your own fame!"
+        assert isinstance(res_drop.error, SelfFameError)
+        assert format_fame_error_message(error=res_drop.error) == "You cannot drop your own fame!"
 
 
 async def test_parse_fame_mention_args_actor_plus_50_others_exceeds_50_cap():
@@ -329,7 +356,8 @@ async def test_parse_fame_mention_args_actor_plus_50_others_exceeds_50_cap():
     mentions_50 = " ".join(f"<@{m.id}>" for m in others_50)
     too_many = await parse_fame_mention_args(context=ctx, args=f"<@{ACTOR_ID}> {mentions_50}", action="raise")
     assert not too_many.success
-    assert too_many.error == "You can only raise fame for up to 50 users at once."
+    assert isinstance(too_many.error, FameParseError)
+    assert format_fame_error_message(error=too_many.error) == "You can only raise fame for up to 50 users at once."
 
     mentions_49 = " ".join(f"<@{m.id}>" for m in others_49) if (others_49 := others_50[:49]) else ""
     at_limit = await parse_fame_mention_args(context=ctx, args=f"<@{ACTOR_ID}> {mentions_49}", action="raise")
@@ -358,7 +386,8 @@ async def test_parse_fame_mention_args_rejects_bots_system_and_unresolvable_memb
         action="raise",
     )
     assert not res_bot.success
-    assert res_bot.error == "You cannot raise fame for a bot!"
+    assert isinstance(res_bot.error, BotTargetError)
+    assert format_fame_error_message(error=res_bot.error) == "You cannot raise fame for a bot!"
 
     res_bot_party = await parse_fame_mention_args(
         context=ctx,
@@ -366,11 +395,13 @@ async def test_parse_fame_mention_args_rejects_bots_system_and_unresolvable_memb
         action="raise",
     )
     assert not res_bot_party.success
-    assert res_bot_party.error == "You cannot raise fame for a bot!"
+    assert isinstance(res_bot_party.error, BotTargetError)
+    assert format_fame_error_message(error=res_bot_party.error) == "You cannot raise fame for a bot!"
 
     res_system = await parse_fame_mention_args(context=ctx, args=f"<@{SYSTEM_TARGET_ID}>", action="drop")
     assert not res_system.success
-    assert res_system.error == "You cannot drop fame for a system account!"
+    assert isinstance(res_system.error, BotTargetError)
+    assert format_fame_error_message(error=res_system.error) == "You cannot drop fame for a system account!"
 
     # Non-Member discord.User in message.mentions triggers guild.fetch_member and fails if departed
     res_missing = await parse_fame_mention_args(
@@ -379,7 +410,8 @@ async def test_parse_fame_mention_args_rejects_bots_system_and_unresolvable_memb
         action="raise",
     )
     assert not res_missing.success
-    assert res_missing.error == f"Could not find server member <@{DEPARTED_ID}>."
+    assert isinstance(res_missing.error, FameMemberNotFoundError)
+    assert format_fame_error_message(error=res_missing.error) == f"Could not find server member <@{DEPARTED_ID}>."
     ctx.guild.fetch_member.assert_awaited_once_with(DEPARTED_ID)
 
 
@@ -464,7 +496,11 @@ async def test_parse_fame_mention_args_enforces_message_length_after_mention_res
         action="raise",
     )
     assert not expanded_over.success
-    assert expanded_over.error == f"Message must be {MAX_FAME_MESSAGE_LENGTH} characters or fewer."
+    assert isinstance(expanded_over.error, InvalidFameMessageError)
+    assert expanded_over.error.reason == "too_long"
+    assert format_fame_error_message(error=expanded_over.error) == (
+        f"Message must be {MAX_FAME_MESSAGE_LENGTH} characters or fewer."
+    )
 
     # Invisible-only message collapses to None
     invisible_msg = await parse_fame_mention_args(
@@ -483,5 +519,100 @@ async def test_parse_fame_mention_args_enforces_message_length_after_mention_res
             action="raise",
         )
         assert not bad_res.success
-        assert bad_res.error == "Message cannot contain links or server invites."
+        assert isinstance(bad_res.error, InvalidFameMessageError)
+        assert bad_res.error.reason == "contains_url_or_invite"
+        assert format_fame_error_message(error=bad_res.error) == "Message cannot contain links or server invites."
         assert bad_res.targets == ()
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_id"),
+    [
+        (f"<@{TARGET_1_ID}>", TARGET_1_ID),
+        (f"  <@!{TARGET_1_ID}>\n\t ", TARGET_1_ID),
+    ],
+)
+def test_extract_fame_check_target_id_valid(args: str, expected_id: int):
+    assert extract_fame_check_target_id(args=args) == expected_id
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_reason", "expected_fragment"),
+    [
+        (None, "missing_check_target", "Please mention a user to check"),
+        ("", "missing_check_target", "Please mention a user to check"),
+        ("   \n\t ", "missing_check_target", "Please mention a user to check"),
+        ("Bob", "missing_check_target", "Please mention a user to check"),
+        (str(TARGET_1_ID), "missing_check_target", "Please mention a user to check"),
+        (f"<#{CHANNEL_ID}>", "missing_check_target", "Please mention a user to check"),
+        ("<@12345>", "missing_check_target", "Please mention a user to check"),
+        (f"<@&{ROLE_ID}>", "role_target", "You cannot check fame for a role!"),
+        ("@everyone", "mass_mention_target", "You cannot check fame for `@everyone` or `@here`!"),
+        ("@here", "mass_mention_target", "You cannot check fame for `@everyone` or `@here`!"),
+        (f"<@{TARGET_1_ID}> <@{TARGET_2_ID}>", "multiple_check_targets", "Please mention only one user to check"),
+        (f"<@{TARGET_1_ID}><@{TARGET_2_ID}>", "multiple_check_targets", "Please mention only one user to check"),
+        (f"<@{TARGET_1_ID}>, <@{TARGET_1_ID}>", "multiple_check_targets", "Please mention only one user to check"),
+        (f"<@{TARGET_1_ID}> <@&{ROLE_ID}>", "role_target", "You cannot check fame for a role!"),
+        (f"<@{TARGET_1_ID}> @everyone", "mass_mention_target", "You cannot check fame for `@everyone` or `@here`!"),
+        (f"<@{TARGET_1_ID}> extra text", "invalid_check_usage", "Usage: `fame check @user`"),
+        (f"<@{TARGET_1_ID}>,", "invalid_check_usage", "Usage: `fame check @user`"),
+    ],
+)
+def test_extract_fame_check_target_id_rejects_invalid_inputs(
+    args: str | None,
+    expected_reason: str,
+    expected_fragment: str,
+):
+    with pytest.raises(FameParseError) as exc_info:
+        extract_fame_check_target_id(args=args)
+    assert exc_info.value.reason == expected_reason
+    assert exc_info.value.action == "check"
+    assert expected_fragment in format_fame_error_message(error=exc_info.value)
+
+
+async def test_parse_fame_check_args_resolution_and_bot_allowance():
+    ctx_dm = _make_context(in_dm=True)
+    dm_res = await parse_fame_check_args(context=ctx_dm, args=f"<@{TARGET_1_ID}>")
+    assert not dm_res.success
+    assert isinstance(dm_res.error, FameGuildOnlyError)
+    assert format_fame_error_message(error=dm_res.error) == GUILD_ONLY_ERROR
+
+    actor = _make_member(user_id=ACTOR_ID, display_name="Alice")
+    bob = _make_member(user_id=TARGET_1_ID, display_name="Bob")
+    bot_member = _make_member(user_id=BOT_TARGET_ID, display_name="HelperBot", bot=True)
+    system_member = _make_member(user_id=SYSTEM_TARGET_ID, display_name="Discord", system=True)
+    fetched_carol = _make_member(user_id=TARGET_2_ID, display_name="Carol")
+
+    ctx = _make_context(
+        actor=actor,
+        guild_members=[bob],
+        message_mentions=[bot_member, system_member],
+        fetched_members={TARGET_2_ID: fetched_carol},
+    )
+
+    self_res = await parse_fame_check_args(context=ctx, args=f"<@{ACTOR_ID}>")
+    assert self_res.success is True
+    assert self_res.target is actor
+
+    cached_res = await parse_fame_check_args(context=ctx, args=f"<@{TARGET_1_ID}>")
+    assert cached_res.success is True
+    assert cached_res.target is bob
+
+    bot_res = await parse_fame_check_args(context=ctx, args=f"<@{BOT_TARGET_ID}>")
+    assert bot_res.success is True
+    assert bot_res.target is bot_member
+
+    system_res = await parse_fame_check_args(context=ctx, args=f"<@{SYSTEM_TARGET_ID}>")
+    assert system_res.success is True
+    assert system_res.target is system_member
+    ctx.guild.fetch_member.assert_not_awaited()
+
+    fetched_res = await parse_fame_check_args(context=ctx, args=f"<@{TARGET_2_ID}>")
+    assert fetched_res.success is True
+    assert fetched_res.target is fetched_carol
+    ctx.guild.fetch_member.assert_awaited_once_with(TARGET_2_ID)
+
+    missing_res = await parse_fame_check_args(context=ctx, args=f"<@{DEPARTED_ID}>")
+    assert not missing_res.success
+    assert isinstance(missing_res.error, FameMemberNotFoundError)
+    assert format_fame_error_message(error=missing_res.error) == f"Could not find server member <@{DEPARTED_ID}>."

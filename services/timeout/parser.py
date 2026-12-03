@@ -7,7 +7,6 @@ from discord.ext import commands
 from discord.ext.commands.view import StringView
 
 from services.timeout.errors import InvalidTimeoutDurationError, TimeoutQuoteError
-from utils.text import format_code_preview
 
 MIN_TIMEOUT_SECONDS: Final[int] = 60
 MAX_TIMEOUT_SECONDS: Final[int] = 5 * 365 * 24 * 60 * 60
@@ -49,27 +48,21 @@ def _is_unitless_number(*, value: str) -> bool:
 def parse_timeout_duration(*, raw_duration: str | None) -> timedelta:
     """Parses a natural-language duration string (e.g. '15mins', '3 days') into a validated timedelta."""
     if raw_duration is None or not raw_duration.strip():
-        raise InvalidTimeoutDurationError("Please specify a timeout duration (e.g. `15mins` or `3 days`).")
+        raise InvalidTimeoutDurationError(reason="missing")
 
     cleaned = " ".join(raw_duration.strip().split())
     if _is_unitless_number(value=cleaned):
-        safe_preview = format_code_preview(text=cleaned)
-        raise InvalidTimeoutDurationError(
-            f"Please include a time unit with `{safe_preview}` (e.g. `15mins` or `3 days`)."
-        )
+        raise InvalidTimeoutDurationError(reason="missing_unit", raw_value=cleaned)
 
     parsed = pytimeparse2.parse(cleaned)
     if parsed is None or isinstance(parsed, bool) or not isinstance(parsed, int | float) or not math.isfinite(parsed):
-        safe_preview = format_code_preview(text=cleaned)
-        raise InvalidTimeoutDurationError(
-            f"Could not understand duration `{safe_preview}`. Try something like `15mins` or `3 days`."
-        )
+        raise InvalidTimeoutDurationError(reason="unparseable", raw_value=cleaned)
 
     if parsed <= 0:
-        raise InvalidTimeoutDurationError("Timeout duration must be greater than zero.")
+        raise InvalidTimeoutDurationError(reason="non_positive")
     if parsed < MIN_TIMEOUT_SECONDS:
-        raise InvalidTimeoutDurationError("Timeout duration must be at least 1 minute.")
+        raise InvalidTimeoutDurationError(reason="too_short")
     if parsed > MAX_TIMEOUT_SECONDS:
-        raise InvalidTimeoutDurationError("Timeout duration cannot exceed 5 years.")
+        raise InvalidTimeoutDurationError(reason="too_long")
 
     return timedelta(seconds=round(parsed))

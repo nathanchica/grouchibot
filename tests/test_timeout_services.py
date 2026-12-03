@@ -58,6 +58,7 @@ def test_split_first_token_and_get_expires_at():
     assert isinstance(quote_exc.value, TimeoutServiceError)
     assert isinstance(quote_exc.value, ServiceError)
     assert not is_database_error(exc=quote_exc.value)
+    assert format_timeout_error_message(error=quote_exc.value) == "Invalid quote formatting in command arguments."
 
     naive_now = datetime(2026, 12, 1, 10, 0, 5, 123456)
     assert get_expires_at(duration=timedelta(minutes=5), now=naive_now) == datetime(2026, 12, 1, 10, 5, 5, tzinfo=UTC)
@@ -233,3 +234,6 @@ def test_timeout_formatting_and_error_edge_cases():
 
     with pytest.raises(TypeError, match="Unsupported timeout error type"):
         format_timeout_error_message(error=CustomTimeoutError("unexpected"))
+
+    with pytest.raises(ValueError, match="Unsupported timeout duration error reason"):
+        format_timeout_error_message(error=InvalidTimeoutDurationError(reason="bad_reason"))  # type: ignore[arg-type]

@@ -15,9 +15,14 @@ from db import (
     modify_users_fame,
 )
 from services.common import get_embed_color
-from services.fame.common import create_fame_card_safely
+from services.fame.common import FameProfileSummary, create_fame_card_safely, get_user_fame_summary
 from services.fame.errors import DuplicateFameActionError, FameError, SelfFameError
-from services.fame.parser import FameAction, FameMentionParseResult, parse_fame_mention_args
+from services.fame.parser import (
+    FameAction,
+    FameMentionParseResult,
+    parse_fame_check_args,
+    parse_fame_mention_args,
+)
 from utils.avatars import build_group_avatar_file
 from utils.lock import KeyedAsyncLock
 
@@ -28,13 +33,22 @@ logger = logging.getLogger(__name__)
 class MentionFameResult:
     """Outcome of processing a `@bot fame` or `@bot defame` mention command."""
 
-    status: Literal["already_executed", "show_usage", "validation_error", "fame_error", "error", "success"]
-    error_message: str | None = None
-    fame_error: FameError | None = None
+    status: Literal["already_executed", "show_usage", "rejected", "error", "success"]
+    error: FameError | None = None
     parsed: FameMentionParseResult | None = None
     embed_color: int | None = None
     card_id: str | None = None
     avatar_file: discord.File | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MentionFameCheckResult:
+    """Outcome of processing a `@bot fame check @user` mention command."""
+
+    status: Literal["rejected", "error", "success"]
+    error: FameError | None = None
+    target: discord.Member | None = None
+    summary: FameProfileSummary | None = None
 
 
 async def prepare_mention_reply_assets(
@@ -102,12 +116,12 @@ async def execute_mention_fame(
 
         parsed = await parse_fame_mention_args(context=context, args=args, action=action)
         if not parsed.success:
-            return MentionFameResult(status="validation_error", error_message=parsed.error)
+            return MentionFameResult(status="rejected", error=parsed.error)
 
         actor_id = str(context.author.id)
         receiver_ids = [str(member.id) for member in parsed.targets]
         if actor_id in receiver_ids:
-            return MentionFameResult(status="fame_error", fame_error=SelfFameError(action=action))
+            return MentionFameResult(status="rejected", error=SelfFameError(action=action))
 
         try:
             await modify_users_fame(
@@ -122,7 +136,7 @@ async def execute_mention_fame(
         except (DuplicateRecordError, DuplicateFameActionError):
             return MentionFameResult(status="already_executed")
         except FameError as err:
-            return MentionFameResult(status="fame_error", fame_error=err)
+            return MentionFameResult(status="rejected", error=err)
         except Exception as err:
             if is_database_error(exc=err):
                 raise
@@ -143,3 +157,37 @@ async def execute_mention_fame(
             card_id=card_id,
             avatar_file=avatar_file,
         )
+
+
+async def execute_mention_fame_check(
+    *,
+    db: AsyncIOMotorDatabase | None,
+    context: commands.Context,
+    args: str | None,
+) -> MentionFameCheckResult:
+    """Validates target mention and loads the member's fame summary for `@bot fame check`."""
+    parsed = await parse_fame_check_args(context=context, args=args)
+    if not parsed.success or parsed.target is None:
+        return MentionFameCheckResult(status="rejected", error=parsed.error)
+
+    if db is None:
+        logger.error("Database handle is unavailable for fame check in server %s", context.guild.id)
+        return MentionFameCheckResult(status="error")
+
+    try:
+        summary = await get_user_fame_summary(
+            db=db,
+            guild_id=context.guild.id,
+            user_id=parsed.target.id,
+        )
+    except Exception as err:
+        if is_database_error(exc=err):
+            raise
+        logger.exception("Failed to check fame for user %s via mention command", parsed.target.id)
+        return MentionFameCheckResult(status="error")
+
+    return MentionFameCheckResult(
+        status="success",
+        target=parsed.target,
+        summary=summary,
+    )

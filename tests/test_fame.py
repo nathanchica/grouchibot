@@ -3948,16 +3948,15 @@ async def test_fame_cog_group_cog_registers_both_slash_and_mention_subcommands()
     assert isinstance(prefix_fame, commands.Group)
     assert isinstance(prefix_defame, commands.Group)
 
-    # Attaching future `fame set` and `fame check` subcommands routes cleanly without breaking `fame @user`
+    # Attaching future `fame set` subcommand routes cleanly alongside `fame check` without breaking `fame @user`
     subcommand_calls: list[str] = []
 
     @prefix_fame.command(name="set")
     async def _future_set(context: commands.Context, *, args: str | None = None) -> None:
         subcommand_calls.append(f"set:{args}")
 
-    @prefix_fame.command(name="check")
-    async def _future_check(context: commands.Context, *, args: str | None = None) -> None:
-        subcommand_calls.append(f"check:{args}")
+    check_cmd = prefix_fame.get_command("check")
+    assert check_cmd is not None
 
     alice = _make_mention_member(MENTION_ACTOR_ID, display_name="Alice")
     bob = _make_mention_member(MENTION_TARGET_1_ID, display_name="Bob")
@@ -3981,7 +3980,14 @@ async def test_fame_cog_group_cog_registers_both_slash_and_mention_subcommands()
     with (
         patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
         patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
-        patch("services.common.get_server_config", new=AsyncMock(return_value=ServerConfig(server_id="111"))),
+        patch(
+            "services.fame.common.get_user_fame_profile",
+            new=AsyncMock(return_value=MagicMock(total_fame=12)),
+        ) as mock_get_profile,
+        patch(
+            "services.common.get_server_config",
+            new=AsyncMock(return_value=ServerConfig(server_id="111", embed_color=EmbedColor.GREEN)),
+        ),
         patch(
             "services.fame.mentions.modify_users_fame",
             new=AsyncMock(return_value={str(MENTION_TARGET_1_ID): 1}),
@@ -3991,12 +3997,181 @@ async def test_fame_cog_group_cog_registers_both_slash_and_mention_subcommands()
     ):
         await bot.process_commands(make_msg(f"<@{bot._connection.user.id}> fame set <@{MENTION_TARGET_1_ID}> 10"))
         await bot.process_commands(make_msg(f"<@{bot._connection.user.id}> fame check <@{MENTION_TARGET_1_ID}>"))
+        check_embed = mock_reply.await_args.kwargs["embed"]
         await bot.process_commands(make_msg(f"<@{bot._connection.user.id}> fame <@{MENTION_TARGET_1_ID}> gg"))
         await asyncio.sleep(0)
 
     assert subcommand_calls == [
         f"set:<@{MENTION_TARGET_1_ID}> 10",
-        f"check:<@{MENTION_TARGET_1_ID}>",
     ]
+    mock_get_profile.assert_awaited_once_with(
+        db=bot.db,
+        server_id="111",
+        user_id=str(MENTION_TARGET_1_ID),
+    )
+    assert check_embed.title == "Bob"
+    assert check_embed.fields[0].value == "`12`"
+    assert check_embed.color.value == EmbedColor.GREEN.hex_value
     mock_modify.assert_awaited_once()
     assert isinstance(mock_reply.await_args.kwargs["view"], FameActionView)
+
+
+async def test_fame_check_mention_command_validation_and_embed_matching_slash():
+    cog, dm_ctx = _make_mention_context(in_dm=True)
+    with patch("services.fame.common.get_user_fame_profile", new=AsyncMock()) as mock_dm_profile:
+        await cog.check_fame_mention.callback(cog, dm_ctx, args=f"<@{MENTION_TARGET_1_ID}>")
+    mock_dm_profile.assert_not_awaited()
+    assert dm_ctx.reply.await_args.args[0] == GUILD_ONLY_ERROR
+    assert dm_ctx.reply.await_args.kwargs["mention_author"] is False
+    assert dm_ctx.reply.await_args.kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
+
+    alice = _make_mention_member(MENTION_ACTOR_ID, display_name="Alice")
+    bob = _make_mention_member(MENTION_TARGET_1_ID, display_name="Bob")
+    bot_member = _make_mention_member(MENTION_BOT_TARGET_ID, display_name="HelperBot", bot=True)
+    cog, ctx = _make_mention_context(actor=alice, members=[alice, bob, bot_member])
+
+    # Missing/invalid arguments fail cleanly without querying DB
+    with patch("services.fame.common.get_user_fame_profile", new=AsyncMock()) as mock_bad_profile:
+        for bad_args, expected_fragment in (
+            (None, "Please mention a user to check"),
+            ("   ", "Please mention a user to check"),
+            ("Bob", "Please mention a user to check"),
+            (str(MENTION_TARGET_1_ID), "Please mention a user to check"),
+            (f"<@{MENTION_TARGET_1_ID}> <@{MENTION_TARGET_2_ID}>", "Please mention only one user to check"),
+            (f"<@{MENTION_TARGET_1_ID}> extra", "Usage: `fame check @user`"),
+            ("@everyone", "`@everyone` or `@here`"),
+            (f"<@{MENTION_BOT_TARGET_ID + 999}>", "Could not find server member"),
+        ):
+            ctx.reply.reset_mock()
+            await cog.check_fame_mention.callback(cog, ctx, args=bad_args)
+            assert expected_fragment in ctx.reply.await_args.args[0]
+            assert ctx.reply.await_args.kwargs["mention_author"] is False
+            assert ctx.reply.await_args.kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
+    mock_bad_profile.assert_not_awaited()
+
+    # Valid target (other member, self, and bot) returns the exact same embed layout as /fame check
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.PURPLE)
+    for target_member, expected_fame in ((bob, 42), (alice, 7), (bot_member, 0)):
+        ctx.reply.reset_mock()
+        with (
+            patch(
+                "services.fame.common.get_user_fame_profile",
+                new=AsyncMock(return_value=MagicMock(total_fame=expected_fame)),
+            ) as mock_profile,
+            patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
+        ):
+            await cog.check_fame_mention.callback(cog, ctx, args=f"<@{target_member.id}>")
+
+        mock_profile.assert_awaited_once_with(
+            db=cog.bot.db,
+            server_id="111",
+            user_id=str(target_member.id),
+        )
+        reply_kwargs = ctx.reply.await_args.kwargs
+        assert reply_kwargs["mention_author"] is False
+        assert reply_kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
+        embed = reply_kwargs["embed"]
+        assert embed.title == target_member.display_name
+        assert embed.url == f"https://discord.com/users/{target_member.id}"
+        assert embed.color.value == EmbedColor.PURPLE.hex_value
+        assert embed.fields[0].name == "Fame"
+        assert embed.fields[0].value == f"`{expected_fame}`"
+        assert embed.thumbnail.url == target_member.display_avatar.url
+
+    # Non-DB runtime failure replies GENERIC_ERROR cleanly
+    ctx.reply.reset_mock()
+    with patch("services.fame.mentions.get_user_fame_summary", new=AsyncMock(side_effect=RuntimeError("unexpected"))):
+        await cog.check_fame_mention.callback(cog, ctx, args=f"<@{bob.id}>")
+    assert ctx.reply.await_args.args[0] == GENERIC_ERROR
+
+
+async def test_fame_check_mention_end_to_end_case_insensitive_edit_timeout_and_db_error():
+    bot = GrouchiBot(connect_db=False)
+    bot.db = MagicMock()
+    bot.loop = asyncio.get_running_loop()
+    await bot.add_cog(FameCog(bot))
+
+    fake_bot_user = MagicMock(id=777777777777777777, display_name="grouchibot")
+    bot._connection.user = fake_bot_user
+
+    alice = _make_mention_member(MENTION_ACTOR_ID, display_name="Alice")
+    bob = _make_mention_member(MENTION_TARGET_1_ID, display_name="Bob")
+    guild = _make_mention_guild(members=[alice, bob])
+    config = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD)
+
+    def make_msg(content: str, *, message_id: int = MENTION_MSG_ID + 20) -> MagicMock:
+        msg = MagicMock(spec=discord.Message)
+        msg.id = message_id
+        msg.content = content
+        msg.author = alice
+        msg.guild = guild
+        msg.channel = MagicMock(spec=discord.TextChannel, id=444)
+        msg.attachments = []
+        msg.mentions = [bob]
+        msg.role_mentions = []
+        msg.channel_mentions = []
+        msg.created_at = datetime.now(UTC)
+        msg._state = bot._connection
+        return msg
+
+    # Case-insensitive subcommand routing + edit retry on failed input
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch(
+            "services.fame.common.get_user_fame_profile",
+            new=AsyncMock(return_value=MagicMock(total_fame=99)),
+        ) as mock_profile,
+        patch("services.common.get_server_config", new=AsyncMock(return_value=config)),
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        bad_msg = make_msg(f"<@{fake_bot_user.id}> fame check Bob")
+        await bot.process_commands(bad_msg)
+        await asyncio.sleep(0)
+        assert "Please mention a user to check" in mock_reply.await_args.args[0]
+        mock_profile.assert_not_awaited()
+
+        fixed_msg = make_msg(f"<@{fake_bot_user.id}> FAME CHECK <@{MENTION_TARGET_1_ID}>")
+        await bot.on_message_edit(bad_msg, fixed_msg)
+        await asyncio.sleep(0)
+        mock_profile.assert_awaited_once_with(
+            db=bot.db,
+            server_id="111",
+            user_id=str(MENTION_TARGET_1_ID),
+        )
+        embed = mock_reply.await_args.kwargs["embed"]
+        assert embed.title == "Bob"
+        assert embed.fields[0].value == "`99`"
+        assert embed.color.value == EmbedColor.GOLD.hex_value
+
+    # Timed-out caller is blocked
+    expires_at = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
+    active_timeout = UserTimeout(
+        server_id="111",
+        user_id=str(MENTION_ACTOR_ID),
+        moderator_id="999",
+        expires_at=expires_at,
+    )
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)),
+        patch("services.fame.common.get_user_fame_profile", new=AsyncMock()) as mock_timeout_profile,
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> fame check <@{MENTION_TARGET_1_ID}>"))
+        await asyncio.sleep(0)
+        assert mock_reply.await_args.args[0] == format_timeout_notice(expires_at=expires_at)
+        assert mock_reply.await_args.kwargs["delete_after"] == 10.0
+    mock_timeout_profile.assert_not_awaited()
+
+    # Database error propagates to GrouchiBot.on_command_error
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch(
+            "services.fame.common.get_user_fame_profile",
+            new=AsyncMock(side_effect=ServerSelectionTimeoutError("db down")),
+        ),
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> fame check <@{MENTION_TARGET_1_ID}>"))
+        await asyncio.sleep(0)
+        assert mock_reply.await_args.args[0] == GENERIC_ERROR
+        assert mock_reply.await_args.kwargs["mention_author"] is False
