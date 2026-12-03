@@ -1,0 +1,59 @@
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import discord
+import pytest
+from discord.ext import commands
+
+from cogs.config import ConfigCog, setup
+
+
+def _make_bot() -> MagicMock:
+    bot = MagicMock(spec=commands.Bot)
+    bot.db = MagicMock()
+    return bot
+
+
+async def test_setup_registers_config_cog_and_commands():
+    bot = commands.Bot(command_prefix=commands.when_mentioned, intents=discord.Intents.none(), help_command=None)
+
+    await setup(bot)
+
+    cog = bot.get_cog("ConfigCog")
+    assert isinstance(cog, ConfigCog)
+    assert cog.bot is bot
+
+    config_cmd = bot.get_command("config")
+    assert isinstance(config_cmd, commands.Group)
+    assert config_cmd.aliases == ["settings"]
+    assert config_cmd.invoke_without_command is True
+    assert config_cmd.case_insensitive is True
+    assert bot.get_command("settings") is config_cmd
+
+    show_cmd = config_cmd.get_command("show")
+    edit_cmd = config_cmd.get_command("edit")
+    reset_cmd = config_cmd.get_command("reset")
+    assert show_cmd is not None and show_cmd.aliases == ["view"]
+    assert edit_cmd is not None and edit_cmd.aliases == ["ui"]
+    assert reset_cmd is not None and reset_cmd.aliases == []
+
+
+@pytest.mark.parametrize(
+    ("method_name", "handler_attr", "uses_bot"),
+    [
+        ("config_group", "handle_config_usage", True),
+        ("show_config", "handle_show_config", False),
+        ("edit_config", "handle_edit_config", True),
+        ("reset_config", "handle_reset_config", False),
+    ],
+)
+async def test_config_commands_delegate_to_handlers(method_name: str, handler_attr: str, uses_bot: bool):
+    bot = _make_bot()
+    cog = ConfigCog(bot)
+    context = MagicMock(spec=commands.Context)
+
+    with patch(f"cogs.config.{handler_attr}", new=AsyncMock()) as mock_handler:
+        command = getattr(cog, method_name)
+        await command.callback(cog, context)
+
+    expected_kwargs = {"bot": bot, "context": context} if uses_bot else {"db": bot.db, "context": context}
+    mock_handler.assert_awaited_once_with(**expected_kwargs)
