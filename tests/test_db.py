@@ -8,7 +8,6 @@ from bson import ObjectId
 from pydantic import ValidationError
 from pymongo.errors import BulkWriteError, DuplicateKeyError
 
-from db import is_duplicate_key_error
 from db.client import (
     MONGO_URI_PLACEHOLDERS,
     get_database,
@@ -28,6 +27,7 @@ from db.constants import (
     EmbedColor,
     FameSource,
 )
+from db.errors import is_duplicate_key_error
 from db.models import FameCard, FameTransaction, ServerConfig, UserFameTotal, UserTimeout
 from db.schemas import (
     FAME_CARDS_INDEXES,

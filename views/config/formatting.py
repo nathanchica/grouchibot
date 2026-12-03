@@ -3,7 +3,7 @@ from typing import Final
 
 import discord
 
-from db import ServerConfig
+from db.models import ServerConfig
 from services.config.errors import (
     ConfigError,
     ConfigSaveError,

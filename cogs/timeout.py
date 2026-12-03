@@ -3,23 +3,23 @@ from typing import Final
 from discord.ext import commands
 
 from cogs._admin import AdminMentionCog
-from services.timeout import (
-    TimeoutServiceError,
+from services.timeout.actions import (
     apply_mention_timeout,
     cancel_mention_timeout,
     list_server_timeouts,
 )
+from services.timeout.errors import TimeoutServiceError
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
 from utils.interactions import send_non_pinging_reply
-from views.timeout import (
+from views.timeout.formatting import (
     TIMEOUT_LIST_PAGE_SIZE,
-    TimeoutListView,
     build_timeout_list_embed,
     format_timeout_applied_message,
     format_timeout_canceled_message,
     format_timeout_error_message,
     format_timeout_not_active_message,
 )
+from views.timeout.list_view import TimeoutListView
 
 TIMEOUT_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     name="timeout",

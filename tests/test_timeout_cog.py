@@ -11,10 +11,11 @@ from bot import GrouchiBot
 from cogs.timeout import TIMEOUT_COMMAND_DOCS, TimeoutCog, setup
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from db.models import ServerConfig, UserTimeout
-from services.timeout import get_expires_at
+from services.timeout.actions import get_expires_at
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
 from views.common import CALLER_ONLY_CONTROL_ERROR
-from views.timeout import TIMEOUT_LIST_PAGE_SIZE, TimeoutListView, build_timeout_list_embed
+from views.timeout.formatting import TIMEOUT_LIST_PAGE_SIZE, build_timeout_list_embed
+from views.timeout.list_view import TimeoutListView
 
 _DEFAULT = object()
 

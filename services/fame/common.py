@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import create_fame_card_record, get_user_fame_profile
+from db.fame import create_fame_card_record, get_user_fame_profile
 from services.common import get_embed_color
 from services.fame.errors import BotTargetError, InvalidFameMessageError, SelfFameError
 from utils.constants import MAX_FAME_MESSAGE_LENGTH

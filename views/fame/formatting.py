@@ -3,7 +3,7 @@ from typing import Final
 
 import discord
 
-from db import DEFAULT_EMBED_COLOR, FameSource
+from db.constants import DEFAULT_EMBED_COLOR, FameSource
 from services.fame.errors import (
     AlreadyGaveFameButtonError,
     BotTargetError,

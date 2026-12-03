@@ -4,8 +4,6 @@ import discord
 import pytest
 from discord.ext import commands
 
-from utils import send_ephemeral_notice as pkg_send_ephemeral_notice
-from utils import send_non_pinging_reply as pkg_send_non_pinging_reply
 from utils.interactions import send_ephemeral_notice, send_non_pinging_reply
 
 
@@ -25,11 +23,6 @@ def _make_interaction(*, done: bool = False) -> MagicMock:
     interaction.followup = MagicMock()
     interaction.followup.send = AsyncMock()
     return interaction
-
-
-def test_interactions_helpers_reexported_from_utils():
-    assert pkg_send_non_pinging_reply is send_non_pinging_reply
-    assert pkg_send_ephemeral_notice is send_ephemeral_notice
 
 
 def _assert_no_mentions(allowed_mentions: object) -> None:

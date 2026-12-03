@@ -28,11 +28,14 @@ from views.common import (
     authorize_admin_config,
     authorize_admin_interaction,
     authorize_caller_interaction,
+    format_timeout_notice,
     sanitize_db_error_message,
 )
-from views.config import CONFIG_SAVE_ERROR, ConfigEditView, ConfigResetConfirmView
-from views.fame import GiveFameButton
-from views.timeout import TimeoutListView, format_timeout_notice
+from views.config.editor import ConfigEditView
+from views.config.formatting import CONFIG_SAVE_ERROR
+from views.config.reset import ConfigResetConfirmView
+from views.fame.card import GiveFameButton
+from views.timeout.list_view import TimeoutListView
 
 
 def _make_member(*, user_id: int = 222, roles: list[int] | None = None) -> MagicMock:

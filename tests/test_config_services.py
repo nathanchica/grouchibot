@@ -8,27 +8,31 @@ from pymongo.errors import ServerSelectionTimeoutError
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from db.errors import TimeoutLookupError, is_database_error
 from db.models import ServerConfig, UserTimeout
-from services import ServiceError
-from services.config import (
-    ConfigError,
-    ConfigSaveError,
-    InvalidEmojiInputError,
-    SameFameEmojiError,
-    SelfLockoutError,
-    build_updated_fame_emojis,
+from services.config.actions import (
     clear_fame_emoji,
-    ensure_not_self_lockout,
-    extract_custom_admin_role_ids,
     process_emoji_picker_reaction,
     reset_server_config,
     update_admin_roles,
     update_embed_color,
     update_fame_emojis,
+)
+from services.config.common import (
+    build_updated_fame_emojis,
+    ensure_not_self_lockout,
+    extract_custom_admin_role_ids,
     validate_emoji_input,
     would_lock_out_admin,
 )
+from services.config.errors import (
+    ConfigError,
+    ConfigSaveError,
+    InvalidEmojiInputError,
+    SameFameEmojiError,
+    SelfLockoutError,
+)
+from services.errors import ServiceError
 from utils.constants import GENERIC_ERROR
-from views.config import (
+from views.config.formatting import (
     CONFIG_SAVE_ERROR,
     SELF_LOCKOUT_ERROR,
     build_config_embed,

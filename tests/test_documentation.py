@@ -4,19 +4,12 @@ import discord
 import pytest
 
 from cogs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS
-from utils import (
+from utils.documentation import (
     CommandDoc,
     build_command_usage_embed,
     format_command_tree,
     get_bot_mention_label,
 )
-
-
-def test_documentation_helpers_reexported_from_utils():
-    assert CommandDoc is not None
-    assert callable(build_command_usage_embed)
-    assert callable(format_command_tree)
-    assert callable(get_bot_mention_label)
 
 
 def test_command_doc_get_child_finds_or_raises():

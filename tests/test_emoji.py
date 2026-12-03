@@ -3,7 +3,6 @@ from unittest.mock import MagicMock
 import discord
 import pytest
 
-import utils
 from utils.emoji import (
     emoji_comparison_key,
     extract_reaction_emoji,
@@ -11,14 +10,6 @@ from utils.emoji import (
     normalize_emoji,
     normalize_optional_emoji,
 )
-
-
-def test_emoji_helpers_reexported_from_utils():
-    assert utils.emoji_comparison_key is emoji_comparison_key
-    assert utils.extract_reaction_emoji is extract_reaction_emoji
-    assert utils.is_single_unicode_emoji is is_single_unicode_emoji
-    assert utils.normalize_emoji is normalize_emoji
-    assert utils.normalize_optional_emoji is normalize_optional_emoji
 
 
 @pytest.mark.parametrize(

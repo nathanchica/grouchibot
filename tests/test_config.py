@@ -15,12 +15,10 @@ from utils.constants import (
     CONFIG_LOAD_ERROR,
     GUILD_ONLY_ERROR,
 )
-from views.config import (
-    CALLER_ONLY_CONTROL_ERROR,
-    SELF_LOCKOUT_ERROR,
-    ConfigEditView,
-    ConfigResetConfirmView,
-)
+from views.common import CALLER_ONLY_CONTROL_ERROR
+from views.config.editor import ConfigEditView
+from views.config.formatting import SELF_LOCKOUT_ERROR
+from views.config.reset import ConfigResetConfirmView
 
 _DEFAULT = object()
 

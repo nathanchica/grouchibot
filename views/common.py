@@ -5,10 +5,11 @@ from typing import Final
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db import ServerConfig, TimeoutLookupError, is_database_error
+from db.errors import TimeoutLookupError, is_database_error
+from db.models import ServerConfig
+from db.timeouts import fetch_active_timeout
 from services.common import authorize_server_admin
 from services.errors import AdminPermissionError
-from services.timeout import fetch_active_timeout
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
     CONFIG_LOAD_ERROR,

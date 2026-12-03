@@ -6,15 +6,10 @@ from typing import TYPE_CHECKING, Literal
 
 import discord
 
-from db import EmbedColor
-from services.config import (
-    ConfigError,
-    clear_fame_emoji,
-    ensure_not_self_lockout,
-    extract_custom_admin_role_ids,
-    update_admin_roles,
-    update_embed_color,
-)
+from db.constants import EmbedColor
+from services.config.actions import clear_fame_emoji, update_admin_roles, update_embed_color
+from services.config.common import ensure_not_self_lockout, extract_custom_admin_role_ids
+from services.config.errors import ConfigError
 from utils.interactions import send_ephemeral_notice
 from views.common import (
     authorize_admin_config,

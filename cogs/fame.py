@@ -5,29 +5,21 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from db import FameSource
+from db.constants import FameSource
 from services.common import get_embed_color
 from services.errors import AdminPermissionError
-from services.fame import (
-    MAX_FAME_TARGETS,
-    FameAction,
-    FameError,
-    adjust_user_fame,
-    execute_mention_fame,
-    execute_mention_fame_check,
-    get_user_fame_summary,
-    process_reaction_fame,
-    set_user_fame_as_admin,
-    validate_fame_message,
-    validate_fame_target,
-)
+from services.fame.actions import adjust_user_fame, set_user_fame_as_admin
+from services.fame.common import get_user_fame_summary, validate_fame_message, validate_fame_target
+from services.fame.errors import FameError
+from services.fame.mentions import execute_mention_fame, execute_mention_fame_check
+from services.fame.parser import MAX_FAME_TARGETS, FameAction
+from services.fame.reactions import process_reaction_fame
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
 from utils.interactions import send_non_pinging_reply
 from utils.lock import KeyedAsyncLock
-from views.fame import (
-    FameActionView,
-    GiveFameButton,
+from views.fame.card import FameActionView, GiveFameButton
+from views.fame.formatting import (
     build_fame_action_embed,
     build_fame_board_embed,
     build_fame_check_embed,

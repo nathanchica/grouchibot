@@ -2,12 +2,7 @@ import asyncio
 
 import pytest
 
-from utils import KeyedAsyncLock
-from utils.lock import KeyedAsyncLock as DirectKeyedAsyncLock
-
-
-def test_keyed_async_lock_reexported_from_utils():
-    assert KeyedAsyncLock is DirectKeyedAsyncLock
+from utils.lock import KeyedAsyncLock
 
 
 async def test_keyed_async_lock_serializes_same_key_and_cleans_up():

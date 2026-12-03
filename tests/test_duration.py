@@ -3,15 +3,17 @@ from datetime import timedelta
 import pytest
 
 from services.errors import ServiceError
-from services.timeout import (
-    MAX_TIMEOUT_SECONDS,
-    MIN_TIMEOUT_SECONDS,
+from services.timeout.errors import (
     InvalidTimeoutDurationError,
     TimeoutDurationReason,
     TimeoutServiceError,
+)
+from services.timeout.parser import (
+    MAX_TIMEOUT_SECONDS,
+    MIN_TIMEOUT_SECONDS,
     parse_timeout_duration,
 )
-from views.timeout import format_timeout_error_message
+from views.timeout.formatting import format_timeout_error_message
 
 
 @pytest.mark.parametrize(

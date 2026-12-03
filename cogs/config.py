@@ -3,16 +3,17 @@ from typing import Final
 from discord.ext import commands
 
 from cogs._admin import AdminMentionCog
-from services.config import ConfigError, ensure_not_self_lockout
+from services.config.common import ensure_not_self_lockout
+from services.config.errors import ConfigError
 from utils.documentation import CommandDoc
 from utils.interactions import send_non_pinging_reply
-from views.config import (
-    ConfigEditView,
-    ConfigResetConfirmView,
+from views.config.editor import ConfigEditView
+from views.config.formatting import (
     build_config_embed,
     build_reset_prompt_embed,
     format_config_error_message,
 )
+from views.config.reset import ConfigResetConfirmView
 
 CONFIG_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     name="config",
