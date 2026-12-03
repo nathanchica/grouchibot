@@ -1,0 +1,126 @@
+import logging
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from db.constants import EmbedColor
+from db.models import FameCard, UserFameTotal
+from services.fame.common import (
+    FameProfileSummary,
+    create_fame_card_safely,
+    get_user_fame_summary,
+    validate_fame_message,
+    validate_fame_target,
+)
+from services.fame.errors import BotTargetError, InvalidFameMessageError, SelfFameError
+
+
+def test_validate_fame_target():
+    validate_fame_target(actor_id=1, target_id=2, target_is_bot=False)
+    validate_fame_target(actor_id=1, target_id=1, target_is_bot=False, allow_self=True, action="set")
+
+    with pytest.raises(SelfFameError) as self_exc:
+        validate_fame_target(actor_id=1, target_id=1, target_is_bot=False, action="drop")
+    assert self_exc.value.action == "drop"
+
+    with pytest.raises(BotTargetError) as bot_exc:
+        validate_fame_target(
+            actor_id=1,
+            target_id=2,
+            target_is_bot=True,
+            target_is_system=True,
+            action="raise",
+        )
+    assert bot_exc.value.action == "raise"
+    assert bot_exc.value.is_system is False
+
+    with pytest.raises(BotTargetError) as sys_exc:
+        validate_fame_target(
+            actor_id=1,
+            target_id=2,
+            target_is_bot=False,
+            target_is_system=True,
+            action="set",
+        )
+    assert sys_exc.value.action == "set"
+    assert sys_exc.value.is_system is True
+
+
+def test_validate_fame_message():
+    assert validate_fame_message(message=None) is None
+    assert validate_fame_message(message="   \u200b  ") is None
+    assert validate_fame_message(message="  nice   carry!  ", max_length=140) == "nice carry!"
+
+    with pytest.raises(InvalidFameMessageError) as long_exc:
+        validate_fame_message(message="x" * 10, max_length=5)
+    assert long_exc.value.reason == "too_long"
+    assert long_exc.value.max_length == 5
+
+    with pytest.raises(InvalidFameMessageError) as url_exc:
+        validate_fame_message(message="join discord.gg/abc", max_length=140)
+    assert url_exc.value.reason == "contains_url_or_invite"
+    assert url_exc.value.max_length == 140
+
+
+async def test_create_fame_card_safely_success_and_error_fallback(caplog: pytest.LogCaptureFixture):
+    db = MagicMock()
+    now = datetime.now(UTC)
+    card = FameCard(
+        card_id="0123456789abcdef0123456789abcdef",
+        server_id="111",
+        actor_id="222",
+        target_ids=["333", "444"],
+        action="raise",
+        created_at=now,
+        expires_at=now + timedelta(hours=24),
+    )
+
+    with patch("services.fame.common.create_fame_card_record", new=AsyncMock(return_value=card)) as mock_create:
+        card_id = await create_fame_card_safely(
+            db=db,
+            server_id="111",
+            actor_id="222",
+            target_ids=["333", "444"],
+        )
+
+    assert card_id == "0123456789abcdef0123456789abcdef"
+    mock_create.assert_awaited_once_with(
+        db=db,
+        server_id="111",
+        actor_id="222",
+        target_ids=["333", "444"],
+        action="raise",
+    )
+
+    with (
+        caplog.at_level(logging.ERROR),
+        patch("services.fame.common.create_fame_card_record", new=AsyncMock(side_effect=RuntimeError("db error"))),
+    ):
+        fallback = await create_fame_card_safely(
+            db=db,
+            server_id="111",
+            actor_id="222",
+            target_ids=["333"],
+        )
+
+    assert fallback is None
+    assert "Failed to create fame card" in caplog.text
+
+
+async def test_get_user_fame_summary_loads_profile_and_embed_color():
+    db = MagicMock()
+    profile = UserFameTotal(server_id="111", user_id="333", total_fame=42)
+
+    with (
+        patch("services.fame.common.get_user_fame_profile", new=AsyncMock(return_value=profile)) as mock_profile,
+        patch(
+            "services.fame.common.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
+        ) as mock_color,
+    ):
+        summary = await get_user_fame_summary(db=db, guild_id=111, user_id=333)
+
+    assert summary == FameProfileSummary(total_fame=42, embed_color=EmbedColor.BLURPLE.hex_value)
+    mock_profile.assert_awaited_once_with(db=db, server_id="111", user_id="333")
+    mock_color.assert_awaited_once_with(db=db, guild_id=111)
