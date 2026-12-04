@@ -1,0 +1,465 @@
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import discord
+import pytest
+from bson import ObjectId
+
+from db.constants import PartyAccess, PartyCategory, PartyMembershipType
+from db.models import Party, PartyMember
+from services.party.actions import (
+    CreatePartyResult,
+    DeletePartyResult,
+    EditPartyResult,
+    JoinPartyResult,
+    PartyEditContext,
+    PartyJoinContext,
+    PartySelfInfoResult,
+    UpdatePartySelfResult,
+)
+from services.party.errors import (
+    NotPartyMemberError,
+    PartyNotFoundError,
+    PartyPermissionError,
+    PrivatePartyJoinError,
+)
+from views.party import delete_view as delete_module
+from views.party import launcher_view as launcher_module
+from views.party import self_view as self_module
+from views.party.delete_view import PartyDeleteConfirmView
+from views.party.formatting import PARTY_NO_LONGER_EXISTS_ERROR
+from views.party.info_view import PartyInfoView
+from views.party.launcher_view import PartyLauncherView
+from views.party.modals import CreatePartyModal, EditPartyModal, JoinPartyModal, PartySelfModal
+from views.party.self_view import PartySelfView
+
+
+def _collect_text(item: object) -> str:
+    if isinstance(item, discord.ui.TextDisplay):
+        return item.content
+    parts = [_collect_text(child) for child in getattr(item, "children", ())]
+    return "\n".join(part for part in parts if part)
+
+
+def _make_interaction(
+    *,
+    guild_id: int = 1,
+    user_id: int = 100,
+    message: object | None = None,
+) -> SimpleNamespace:
+    guild = SimpleNamespace(id=guild_id, get_member=MagicMock(return_value=None))
+    user = SimpleNamespace(id=user_id, display_name="Alice")
+    response = SimpleNamespace(
+        is_done=MagicMock(return_value=False),
+        send_message=AsyncMock(),
+        edit_message=AsyncMock(),
+        send_modal=AsyncMock(),
+    )
+    followup = SimpleNamespace(send=AsyncMock())
+    return SimpleNamespace(
+        guild=guild,
+        user=user,
+        client=SimpleNamespace(get_user=MagicMock(return_value=None)),
+        message=message,
+        response=response,
+        followup=followup,
+        edit_original_response=AsyncMock(),
+    )
+
+
+def _make_party(*, alias: str = "zak", is_temp: bool = False) -> Party:
+    now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+    expires = datetime(2026, 5, 1, 13, 0, tzinfo=UTC) if is_temp else None
+    mtype = PartyMembershipType.TEMPORARY if is_temp else PartyMembershipType.PERMANENT
+    member = PartyMember(user_id="100", membership_type=mtype, joined_at=now, expires_at=expires, bio="Bishop")
+    return Party(
+        _id=ObjectId(),
+        server_id="1",
+        name="Zakum Run",
+        alias=alias,
+        category=PartyCategory.BOSS,
+        access=PartyAccess.PUBLIC,
+        description="Bring potions",
+        host_id="100",
+        members=[member],
+        created_by="100",
+        created_at=now,
+        updated_at=now,
+    )
+
+
+async def test_party_create_launcher_opens_fresh_modals_and_transforms_into_info_view(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = MagicMock()
+    view = PartyLauncherView.for_create(db=db, author_id=100, embed_color=0xABCDEF)
+
+    # Non-caller blocked.
+    monkeypatch.setattr(launcher_module, "authorize_caller_interaction", AsyncMock(return_value=False))
+    denied = _make_interaction(user_id=999)
+    await view.primary_button.callback(denied)  # type: ignore[arg-type]
+    denied.response.send_modal.assert_not_awaited()
+
+    # Each click instantiates a fresh CreatePartyModal.
+    monkeypatch.setattr(launcher_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    ix1 = _make_interaction()
+    ix2 = _make_interaction()
+    await view.primary_button.callback(ix1)  # type: ignore[arg-type]
+    await view.primary_button.callback(ix2)  # type: ignore[arg-type]
+    modal1 = ix1.response.send_modal.call_args.args[0]
+    modal2 = ix2.response.send_modal.call_args.args[0]
+    assert isinstance(modal1, CreatePartyModal)
+    assert isinstance(modal2, CreatePartyModal)
+    assert modal1 is not modal2
+
+    # Submitting transforms launcher message in-place into a live PartyInfoView card.
+    party = _make_party()
+    msg = SimpleNamespace(id=555, edit=AsyncMock())
+    submit_ix = _make_interaction(message=msg)
+    await view.handle_create_submitted(submit_ix, CreatePartyResult(party=party))  # type: ignore[arg-type]
+
+    assert view.is_finished() is True
+    submit_ix.response.edit_message.assert_awaited_once()
+    transformed_view = submit_ix.response.edit_message.call_args.kwargs["view"]
+    assert isinstance(transformed_view, PartyInfoView)
+    assert transformed_view.party_id == party.id
+    assert transformed_view.message is msg
+    assert "Zakum Run (`zak`)" in _collect_text(transformed_view.container)
+
+
+async def test_party_edit_and_join_launchers_handle_permissions_missing_cancel_and_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = MagicMock()
+    party = _make_party()
+
+    with pytest.raises(ValueError, match="Unsupported party launcher mode"):
+        PartyLauncherView(db=db, author_id=100, mode="invalid")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="party with _id is required"):
+        PartyLauncherView(db=db, author_id=100, mode="edit", party=None)
+
+    monkeypatch.setattr(launcher_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+
+    # Edit launcher: permission rejection, then success + modal submit summary.
+    edit_launcher = PartyLauncherView.for_edit(db=db, author_id=100, party=party)
+    monkeypatch.setattr(
+        launcher_module,
+        "prepare_party_edit",
+        AsyncMock(side_effect=PartyPermissionError(action="edit", alias="zak")),
+    )
+    perm_ix = _make_interaction()
+    await edit_launcher.primary_button.callback(perm_ix)  # type: ignore[arg-type]
+    assert "Only the party host" in perm_ix.response.send_message.call_args.args[0]
+
+    monkeypatch.setattr(
+        launcher_module,
+        "prepare_party_edit",
+        AsyncMock(return_value=PartyEditContext(party=party)),
+    )
+    open_edit_ix = _make_interaction()
+    await edit_launcher.primary_button.callback(open_edit_ix)  # type: ignore[arg-type]
+    assert isinstance(open_edit_ix.response.send_modal.call_args.args[0], EditPartyModal)
+
+    renamed = party.model_copy(update={"alias": "zkm"})
+    edit_submit_ix = _make_interaction()
+    await edit_launcher.handle_edit_submitted(
+        edit_submit_ix,  # type: ignore[arg-type]
+        EditPartyResult(previous=party, party=renamed),
+    )
+    assert edit_launcher.is_finished() is True
+    assert "Party Updated" in _collect_text(edit_launcher.container)
+    assert "(renamed from `zak`)" in _collect_text(edit_launcher.container)
+
+    # Join launcher: private rejection, external deletion, cancel, and timeout.
+    join_launcher = PartyLauncherView.for_join(db=db, author_id=200, party=party)
+    monkeypatch.setattr(
+        launcher_module,
+        "prepare_party_join",
+        AsyncMock(side_effect=PrivatePartyJoinError(alias="zak")),
+    )
+    priv_ix = _make_interaction(user_id=200)
+    await join_launcher.primary_button.callback(priv_ix)  # type: ignore[arg-type]
+    assert "is private" in priv_ix.response.send_message.call_args.args[0]
+
+    monkeypatch.setattr(
+        launcher_module,
+        "prepare_party_join",
+        AsyncMock(return_value=PartyJoinContext(party=party)),
+    )
+    open_join_ix = _make_interaction(user_id=200)
+    await join_launcher.primary_button.callback(open_join_ix)  # type: ignore[arg-type]
+    assert isinstance(open_join_ix.response.send_modal.call_args.args[0], JoinPartyModal)
+
+    joined_member = PartyMember(user_id="200", joined_at=party.created_at)
+    await join_launcher.handle_join_submitted(
+        _make_interaction(user_id=200),  # type: ignore[arg-type]
+        JoinPartyResult(party=party, member=joined_member, became_host=False),
+    )
+    assert "Joined Party" in _collect_text(join_launcher.container)
+
+    # Cancel button & external party deletion & timeout.
+    cancel_launcher = PartyLauncherView.for_create(db=db, author_id=100)
+    cancel_ix = _make_interaction()
+    await cancel_launcher.cancel_button.callback(cancel_ix)  # type: ignore[arg-type]
+    assert cancel_launcher.is_finished() is True
+    assert "Creation Cancelled" in _collect_text(cancel_launcher.container)
+
+    missing_msg = SimpleNamespace(id=777, edit=AsyncMock())
+    missing_launcher = PartyLauncherView.for_join(db=db, author_id=200, party=party)
+    monkeypatch.setattr(
+        launcher_module,
+        "prepare_party_join",
+        AsyncMock(side_effect=PartyNotFoundError(party_id=str(party.id))),
+    )
+    missing_ix = _make_interaction(user_id=200, message=missing_msg)
+    await missing_launcher.primary_button.callback(missing_ix)  # type: ignore[arg-type]
+    missing_ix.response.send_message.assert_awaited_once_with(PARTY_NO_LONGER_EXISTS_ERROR, ephemeral=True)
+    missing_msg.edit.assert_awaited_once_with(view=missing_launcher)
+    assert missing_launcher.primary_button.disabled is True
+
+    timeout_msg = SimpleNamespace(id=888, edit=AsyncMock())
+    timeout_launcher = PartyLauncherView.for_create(db=db, author_id=100)
+    timeout_launcher.message = timeout_msg  # type: ignore[assignment]
+    await timeout_launcher.on_timeout()
+    timeout_msg.edit.assert_awaited_once_with(view=timeout_launcher)
+
+
+async def test_party_self_view_opens_modal_refreshes_and_handles_missing_and_ephemeral(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = MagicMock()
+    temp_party = _make_party(is_temp=True)
+    self_info = PartySelfInfoResult(party=temp_party, member=temp_party.members[0], is_host=True)
+
+    with pytest.raises(ValueError, match=r"party\._id is required"):
+        PartySelfView(
+            db=db,
+            author_id=100,
+            self_info=PartySelfInfoResult(
+                party=temp_party.model_copy(update={"id": None}),
+                member=temp_party.members[0],
+                is_host=True,
+            ),
+        )
+
+    view = PartySelfView(db=db, author_id=100, self_info=self_info, is_ephemeral=True)
+    monkeypatch.setattr(self_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(self_module, "get_party_self_info", AsyncMock(return_value=self_info))
+
+    click_ix = _make_interaction()
+    await view.edit_button.callback(click_ix)  # type: ignore[arg-type]
+    sent_modal = click_ix.response.send_modal.call_args.args[0]
+    assert isinstance(sent_modal, PartySelfModal)
+    assert sent_modal.is_temporary is True
+
+    upgraded_member = PartyMember(user_id="100", joined_at=temp_party.created_at, bio="Arch Mage")
+    upgraded_party = temp_party.model_copy(update={"members": [upgraded_member]})
+    submit_ix = _make_interaction()
+    await view.handle_modal_submitted(
+        submit_ix,  # type: ignore[arg-type]
+        UpdatePartySelfResult(
+            party=upgraded_party,
+            member=upgraded_member,
+            upgraded=True,
+            bio_changed=True,
+            changed=True,
+        ),
+    )
+    submit_ix.response.edit_message.assert_awaited_once_with(view=view)
+    rendered = _collect_text(view.container)
+    assert "Upgraded your membership to **Permanent** and updated your bio." in rendered
+    assert "Arch Mage" in rendered
+
+    # Ephemeral view without retained interaction skips message.edit on timeout.
+    view.message = SimpleNamespace(id=123, edit=AsyncMock())  # type: ignore[assignment]
+    await view.on_timeout()
+    view.message.edit.assert_not_awaited()
+
+    # Ephemeral view with retained interaction edits original response on timeout,
+    # missing-membership, and missing-party terminal states (ignoring Discord NotFound/HTTP errors).
+    eph_card_ix = _make_interaction()
+    eph_timeout_view = PartySelfView(
+        db=db,
+        author_id=100,
+        self_info=self_info,
+        is_ephemeral=True,
+        interaction=eph_card_ix,  # type: ignore[arg-type]
+    )
+    eph_timeout_view.message = SimpleNamespace(id=125, edit=AsyncMock())  # type: ignore[assignment]
+    await eph_timeout_view.on_timeout()
+    assert eph_timeout_view.edit_button.disabled is True
+    eph_timeout_view.message.edit.assert_not_awaited()
+    eph_card_ix.edit_original_response.assert_awaited_once_with(view=eph_timeout_view)
+
+    not_member_card_ix = _make_interaction()
+    eph_not_member_view = PartySelfView(
+        db=db,
+        author_id=100,
+        self_info=self_info,
+        is_ephemeral=True,
+        interaction=not_member_card_ix,  # type: ignore[arg-type]
+    )
+    monkeypatch.setattr(
+        self_module,
+        "get_party_self_info",
+        AsyncMock(side_effect=NotPartyMemberError(alias="zak", user_id="100")),
+    )
+    not_member_click_ix = _make_interaction()
+    await eph_not_member_view.edit_button.callback(not_member_click_ix)  # type: ignore[arg-type]
+    assert eph_not_member_view.is_finished() is True
+    assert eph_not_member_view.edit_button.disabled is True
+    assert "You are not a member of `zak`" in _collect_text(eph_not_member_view.container)
+    not_member_click_ix.response.send_message.assert_awaited_once()
+    assert not_member_click_ix.response.send_message.call_args.kwargs["ephemeral"] is True
+    not_member_card_ix.edit_original_response.assert_awaited_once_with(view=eph_not_member_view)
+
+    missing_card_ix = _make_interaction()
+    eph_missing_view = PartySelfView(
+        db=db,
+        author_id=100,
+        self_info=self_info,
+        is_ephemeral=True,
+        interaction=missing_card_ix,  # type: ignore[arg-type]
+    )
+    monkeypatch.setattr(
+        self_module,
+        "get_party_self_info",
+        AsyncMock(side_effect=PartyNotFoundError(party_id=str(temp_party.id))),
+    )
+    missing_click_ix = _make_interaction()
+    await eph_missing_view.edit_button.callback(missing_click_ix)  # type: ignore[arg-type]
+    assert eph_missing_view.is_finished() is True
+    assert eph_missing_view.edit_button.disabled is True
+    assert PARTY_NO_LONGER_EXISTS_ERROR in _collect_text(eph_missing_view.container)
+    missing_click_ix.response.send_message.assert_awaited_once_with(PARTY_NO_LONGER_EXISTS_ERROR, ephemeral=True)
+    missing_card_ix.edit_original_response.assert_awaited_once_with(view=eph_missing_view)
+
+    gone_card_ix = _make_interaction()
+    gone_card_ix.edit_original_response = AsyncMock(
+        side_effect=discord.NotFound(response=SimpleNamespace(status=404, reason="Not Found"), message="gone")  # type: ignore[arg-type]
+    )
+    eph_modal_missing_view = PartySelfView(
+        db=db,
+        author_id=100,
+        self_info=self_info,
+        is_ephemeral=True,
+        interaction=gone_card_ix,  # type: ignore[arg-type]
+    )
+    modal_missing_ix = _make_interaction()
+    await eph_modal_missing_view.handle_party_missing(modal_missing_ix)  # type: ignore[arg-type]
+    assert eph_modal_missing_view.is_finished() is True
+    assert eph_modal_missing_view.edit_button.disabled is True
+    modal_missing_ix.response.send_message.assert_awaited_once_with(PARTY_NO_LONGER_EXISTS_ERROR, ephemeral=True)
+    gone_card_ix.edit_original_response.assert_awaited_once_with(view=eph_modal_missing_view)
+
+    # Non-ephemeral view handles NotPartyMemberError and PartyNotFoundError.
+    pub_msg = SimpleNamespace(id=124, edit=AsyncMock())
+    pub_view = PartySelfView(db=db, author_id=100, self_info=self_info, is_ephemeral=False)
+    monkeypatch.setattr(
+        self_module,
+        "get_party_self_info",
+        AsyncMock(side_effect=NotPartyMemberError(alias="zak", user_id="100")),
+    )
+    not_member_ix = _make_interaction(message=pub_msg)
+    await pub_view.edit_button.callback(not_member_ix)  # type: ignore[arg-type]
+    assert pub_view.edit_button.disabled is True
+    pub_msg.edit.assert_awaited_once_with(view=pub_view)
+
+
+async def test_party_delete_confirm_view_confirms_cancels_and_handles_missing_party(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = MagicMock()
+    party = _make_party()
+
+    with pytest.raises(ValueError, match=r"party\._id is required"):
+        PartyDeleteConfirmView(db=db, author_id=100, party=party.model_copy(update={"id": None}))
+
+    monkeypatch.setattr(delete_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    on_confirmed = AsyncMock()
+    view = PartyDeleteConfirmView(
+        db=db,
+        author_id=100,
+        party=party,
+        on_confirmed=on_confirmed,
+    )
+    delete_result = DeletePartyResult(party=party)
+    monkeypatch.setattr(delete_module, "delete_server_party", AsyncMock(return_value=delete_result))
+
+    confirm_ix = _make_interaction()
+    await view.confirm_button.callback(confirm_ix)  # type: ignore[arg-type]
+    assert view.is_finished() is True
+    assert view.confirm_button.disabled is True
+    assert view.cancel_button.disabled is True
+    confirm_ix.response.edit_message.assert_awaited_once_with(view=view)
+    on_confirmed.assert_awaited_once_with(confirm_ix, delete_result)
+
+    # Cancel button flow.
+    cancel_view = PartyDeleteConfirmView(db=db, author_id=100, party=party)
+    cancel_ix = _make_interaction()
+    await cancel_view.cancel_button.callback(cancel_ix)  # type: ignore[arg-type]
+    assert cancel_view.is_finished() is True
+    assert "Deletion Cancelled" in _collect_text(cancel_view.container)
+
+    # Party already deleted externally fires on_party_missing.
+    on_missing = AsyncMock()
+    missing_view = PartyDeleteConfirmView(
+        db=db,
+        author_id=100,
+        party=party,
+        is_ephemeral=True,
+        on_party_missing=on_missing,
+    )
+    monkeypatch.setattr(
+        delete_module,
+        "delete_server_party",
+        AsyncMock(side_effect=PartyNotFoundError(party_id=str(party.id))),
+    )
+    missing_ix = _make_interaction()
+    await missing_view.confirm_button.callback(missing_ix)  # type: ignore[arg-type]
+    on_missing.assert_awaited_once_with(missing_ix)
+
+    # Ephemeral delete confirmation edits retained interaction original response on timeout.
+    prompt_ix = _make_interaction()
+    eph_timeout_view = PartyDeleteConfirmView(
+        db=db,
+        author_id=100,
+        party=party,
+        is_ephemeral=True,
+        interaction=prompt_ix,  # type: ignore[arg-type]
+    )
+    eph_timeout_view.message = SimpleNamespace(id=301, edit=AsyncMock())  # type: ignore[assignment]
+    await eph_timeout_view.on_timeout()
+    assert eph_timeout_view.confirm_button.disabled is True
+    assert eph_timeout_view.cancel_button.disabled is True
+    assert "Deletion Timed Out" in _collect_text(eph_timeout_view.container)
+    eph_timeout_view.message.edit.assert_not_awaited()
+    prompt_ix.edit_original_response.assert_awaited_once_with(view=eph_timeout_view)
+
+    # Ephemeral delete confirmation tolerates Discord NotFound/HTTP errors and missing interaction.
+    gone_prompt_ix = _make_interaction()
+    gone_prompt_ix.edit_original_response = AsyncMock(
+        side_effect=discord.NotFound(response=SimpleNamespace(status=404, reason="Not Found"), message="gone")  # type: ignore[arg-type]
+    )
+    gone_eph_view = PartyDeleteConfirmView(
+        db=db,
+        author_id=100,
+        party=party,
+        is_ephemeral=True,
+        interaction=gone_prompt_ix,  # type: ignore[arg-type]
+    )
+    await gone_eph_view.on_timeout()
+    gone_prompt_ix.edit_original_response.assert_awaited_once_with(view=gone_eph_view)
+
+    no_ix_eph_view = PartyDeleteConfirmView(db=db, author_id=100, party=party, is_ephemeral=True)
+    no_ix_eph_view.message = SimpleNamespace(id=302, edit=AsyncMock())  # type: ignore[assignment]
+    await no_ix_eph_view.on_timeout()
+    no_ix_eph_view.message.edit.assert_not_awaited()
+
+    # Non-ephemeral delete confirmation edits message on timeout.
+    pub_del_msg = SimpleNamespace(id=303, edit=AsyncMock())
+    pub_del_view = PartyDeleteConfirmView(db=db, author_id=100, party=party, is_ephemeral=False)
+    pub_del_view.message = pub_del_msg  # type: ignore[assignment]
+    await pub_del_view.on_timeout()
+    pub_del_msg.edit.assert_awaited_once_with(view=pub_del_view)

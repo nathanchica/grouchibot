@@ -14,6 +14,7 @@ from views.common import (
     authorize_admin_config,
     authorize_admin_interaction,
     authorize_caller_interaction,
+    authorize_guild_user_interaction,
     format_timeout_notice,
     sanitize_db_error_message,
 )
@@ -90,6 +91,52 @@ async def test_authorize_caller_interaction_rejects_dm_wrong_caller_lookup_error
         GUILD_ONLY_ERROR,
         CALLER_ONLY_CONTROL_ERROR,
         "Custom caller error.",
+        GENERIC_ERROR,
+        format_timeout_notice(expires_at=expires_at),
+    ]
+
+
+async def test_authorize_guild_user_interaction_allows_any_non_timed_out_guild_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = MagicMock()
+    notices: list[str] = []
+
+    async def fake_send_notice(*, interaction: object, message: str) -> None:
+        notices.append(message)
+
+    monkeypatch.setattr(common_views, "send_ephemeral_notice", fake_send_notice)
+
+    assert not await authorize_guild_user_interaction(
+        interaction=_make_interaction(guild_id=None, user_id=42),  # type: ignore[arg-type]
+        db=db,
+    )
+
+    monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(side_effect=TimeoutLookupError("db err")))
+    assert not await authorize_guild_user_interaction(
+        interaction=_make_interaction(guild_id=1, user_id=42),  # type: ignore[arg-type]
+        db=db,
+    )
+
+    expires_at = datetime(2025, 6, 1, 12, 0, tzinfo=UTC)
+    monkeypatch.setattr(
+        common_views,
+        "fetch_active_timeout",
+        AsyncMock(return_value=SimpleNamespace(expires_at=expires_at)),
+    )
+    assert not await authorize_guild_user_interaction(
+        interaction=_make_interaction(guild_id=1, user_id=42),  # type: ignore[arg-type]
+        db=db,
+    )
+
+    monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
+    assert await authorize_guild_user_interaction(
+        interaction=_make_interaction(guild_id=1, user_id=999),  # type: ignore[arg-type]
+        db=db,
+    )
+
+    assert notices == [
+        GUILD_ONLY_ERROR,
         GENERIC_ERROR,
         format_timeout_notice(expires_at=expires_at),
     ]

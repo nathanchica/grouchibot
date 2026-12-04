@@ -35,6 +35,48 @@ def sanitize_db_error_message(*, err: BaseException, fallback: str) -> str:
     return GENERIC_ERROR if is_database_error(exc=err) else fallback
 
 
+async def _authorize_not_timed_out(
+    *,
+    interaction: discord.Interaction,
+    db: AsyncIOMotorDatabase,
+    guild_id: int,
+) -> bool:
+    try:
+        timeout = await fetch_active_timeout(
+            db=db,
+            guild_id=guild_id,
+            user_id=interaction.user.id,
+        )
+    except TimeoutLookupError:
+        await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
+        return False
+    if timeout is not None:
+        await send_ephemeral_notice(
+            interaction=interaction,
+            message=format_timeout_notice(expires_at=timeout.expires_at),
+        )
+        return False
+
+    return True
+
+
+async def authorize_guild_user_interaction(
+    *,
+    interaction: discord.Interaction,
+    db: AsyncIOMotorDatabase,
+) -> bool:
+    """Verifies guild presence and active timeout status for shared interactive controls and modals."""
+    if interaction.guild is None:
+        await send_ephemeral_notice(interaction=interaction, message=GUILD_ONLY_ERROR)
+        return False
+
+    return await _authorize_not_timed_out(
+        interaction=interaction,
+        db=db,
+        guild_id=interaction.guild.id,
+    )
+
+
 async def authorize_caller_interaction(
     *,
     interaction: discord.Interaction,
@@ -51,23 +93,11 @@ async def authorize_caller_interaction(
         await send_ephemeral_notice(interaction=interaction, message=caller_error)
         return False
 
-    try:
-        timeout = await fetch_active_timeout(
-            db=db,
-            guild_id=interaction.guild.id,
-            user_id=interaction.user.id,
-        )
-    except TimeoutLookupError:
-        await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
-        return False
-    if timeout is not None:
-        await send_ephemeral_notice(
-            interaction=interaction,
-            message=format_timeout_notice(expires_at=timeout.expires_at),
-        )
-        return False
-
-    return True
+    return await _authorize_not_timed_out(
+        interaction=interaction,
+        db=db,
+        guild_id=interaction.guild.id,
+    )
 
 
 async def authorize_admin_config(
