@@ -3,7 +3,18 @@ from typing import Any
 import pymongo
 from pymongo import IndexModel
 
-from db.constants import EmbedColor, FameSource
+from db.constants import (
+    PARTY_ALIAS_MAX_LENGTH,
+    PARTY_ALIAS_PATTERN,
+    PARTY_BIO_MAX_LENGTH,
+    PARTY_DESCRIPTION_MAX_LENGTH,
+    PARTY_NAME_MAX_LENGTH,
+    EmbedColor,
+    FameSource,
+    PartyAccess,
+    PartyCategory,
+    PartyMembershipType,
+)
 
 USER_FAME_TOTALS_VALIDATOR: dict[str, Any] = {
     "$jsonSchema": {
@@ -304,5 +315,120 @@ FAME_CARDS_INDEXES: list[IndexModel] = [
         [("expires_at", pymongo.ASCENDING)],
         expireAfterSeconds=0,
         name="ttl_expires_at",
+    ),
+]
+
+PARTIES_VALIDATOR: dict[str, Any] = {
+    "$jsonSchema": {
+        "bsonType": "object",
+        "required": [
+            "server_id",
+            "name",
+            "alias",
+            "category",
+            "access",
+            "host_id",
+            "members",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ],
+        "properties": {
+            "server_id": {
+                "bsonType": "string",
+                "description": "Discord guild/server ID (string)",
+            },
+            "name": {
+                "bsonType": "string",
+                "minLength": 1,
+                "maxLength": PARTY_NAME_MAX_LENGTH,
+                "description": "Party display name (1-50 characters, single-line)",
+            },
+            "alias": {
+                "bsonType": "string",
+                "minLength": 1,
+                "maxLength": PARTY_ALIAS_MAX_LENGTH,
+                "pattern": PARTY_ALIAS_PATTERN,
+                "description": "Unique lowercase short party identifier (1-8 chars, [a-z0-9_-])",
+            },
+            "category": {
+                "bsonType": "string",
+                "enum": [category.value for category in PartyCategory],
+                "description": "Party category",
+            },
+            "access": {
+                "bsonType": "string",
+                "enum": [access.value for access in PartyAccess],
+                "description": "Party join access mode ('public' or 'private')",
+            },
+            "description": {
+                "bsonType": ["string", "null"],
+                "maxLength": PARTY_DESCRIPTION_MAX_LENGTH,
+                "description": "Optional single-line party description (max 50 characters)",
+            },
+            "host_id": {
+                "bsonType": ["string", "null"],
+                "description": "Discord user ID of current party host (null when empty)",
+            },
+            "members": {
+                "bsonType": "array",
+                "items": {
+                    "bsonType": "object",
+                    "required": ["user_id", "membership_type", "joined_at"],
+                    "properties": {
+                        "user_id": {
+                            "bsonType": "string",
+                            "description": "Discord user ID of party member (string)",
+                        },
+                        "membership_type": {
+                            "bsonType": "string",
+                            "enum": [membership_type.value for membership_type in PartyMembershipType],
+                            "description": "Member duration type ('permanent' or 'temporary')",
+                        },
+                        "bio": {
+                            "bsonType": ["string", "null"],
+                            "maxLength": PARTY_BIO_MAX_LENGTH,
+                            "description": "Optional single-line member bio/note (max 50 characters)",
+                        },
+                        "joined_at": {
+                            "bsonType": "date",
+                            "description": "Timestamp when the member joined (ISODate)",
+                        },
+                        "expires_at": {
+                            "bsonType": ["date", "null"],
+                            "description": "Expiration timestamp for temporary members (ISODate or null)",
+                        },
+                    },
+                },
+                "description": "Ordered list of party members by join order",
+            },
+            "created_by": {
+                "bsonType": "string",
+                "description": "Discord user ID of original party creator (string)",
+            },
+            "created_at": {
+                "bsonType": "date",
+                "description": "Timestamp when the party was created (ISODate)",
+            },
+            "updated_at": {
+                "bsonType": "date",
+                "description": "Timestamp when the party was last updated (ISODate)",
+            },
+        },
+    }
+}
+
+PARTIES_INDEXES: list[IndexModel] = [
+    # Unique compound index: per-server alias uniqueness, lookups, prefix autocomplete, and alphabetical pagination
+    IndexModel(
+        [("server_id", pymongo.ASCENDING), ("alias", pymongo.ASCENDING)],
+        unique=True,
+        name="uniq_server_alias",
+    ),
+    # Partial index on temporary member expiration dates for the 60s background sweep
+    IndexModel(
+        [("members.expires_at", pymongo.ASCENDING)],
+        partialFilterExpression={"members.expires_at": {"$type": "date"}},
+        name="idx_member_expires_at",
     ),
 ]
