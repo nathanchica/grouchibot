@@ -227,6 +227,9 @@ def test_parse_party_command_syntax_rejects_reserved_and_invalid_aliases():
         ("@everyone", "mass_mention_target"),
         (f"<@{TARGET_1_ID}>, @here", "mass_mention_target"),
         (f"<@{TARGET_1_ID}> extra", "invalid_target_usage"),
+        (f"<@{TARGET_1_ID}>,", "invalid_target_usage"),
+        (f"<@{TARGET_1_ID}>, <@{TARGET_2_ID}>,", "invalid_target_usage"),
+        (f"<@{TARGET_1_ID}>,, <@{TARGET_2_ID}>", "invalid_target_usage"),
     ],
 )
 def test_extract_party_add_target_ids_rejects_invalid_mentions(args: str | None, expected_reason: str):

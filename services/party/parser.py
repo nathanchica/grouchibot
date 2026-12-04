@@ -11,10 +11,17 @@ from services.party.errors import (
     PartyGuildOnlyError,
     PartyMemberNotFoundError,
     PartyParseError,
+    PartyParseReason,
     PartyServiceError,
 )
 from services.party.validation import validate_party_alias, validate_party_announcement
-from utils.user import is_bot_or_system_user, resolve_guild_member
+from utils.user import (
+    UserMentionErrorReason,
+    UserMentionParseError,
+    extract_user_mentions,
+    is_bot_or_system_user,
+    resolve_guild_member,
+)
 
 PartyMentionAction = Literal[
     "help",
@@ -33,10 +40,15 @@ PartyMentionAction = Literal[
 ]
 
 _HEAD_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"^(\S+)(?:\s+([\s\S]*))?$")
-_USER_MENTION_RE: Final[re.Pattern[str]] = re.compile(r"<@!?([0-9]{15,22})>")
-_MENTION_SEPARATOR_RE: Final[re.Pattern[str]] = re.compile(r"[\s,]*")
-_ROLE_MENTION_RE: Final[re.Pattern[str]] = re.compile(r"<@&[0-9]{15,22}>")
-_MASS_MENTION_RE: Final[re.Pattern[str]] = re.compile(r"@(?:everyone|here)\b", re.IGNORECASE)
+
+_PARTY_USER_MENTION_ERROR_REASONS: Final[dict[UserMentionErrorReason, PartyParseReason]] = {
+    "missing": "missing_targets",
+    "role": "role_target",
+    "mass_mention": "mass_mention_target",
+    "multiple": "multiple_targets",
+    "too_many": "too_many_targets",
+    "invalid_trailing": "invalid_target_usage",
+}
 
 _ALIAS_REQUIRED_PREFIX_ACTIONS: Final[frozenset[str]] = frozenset({"view", "join", "leave"})
 _ALIAS_FIRST_ACTIONS: Final[frozenset[str]] = frozenset(
@@ -87,55 +99,22 @@ def _split_head(*, text: str) -> tuple[str, str]:
     return match.group(1), match.group(2) or ""
 
 
-def _raise_if_role_or_mass_mention(
-    *,
-    text: str,
-    pos: int = 0,
-    action: str,
-    alias: str,
-) -> None:
-    if _ROLE_MENTION_RE.match(text, pos) is not None:
-        raise PartyParseError(reason="role_target", action=action, alias=alias)
-    if _MASS_MENTION_RE.match(text, pos) is not None:
-        raise PartyParseError(reason="mass_mention_target", action=action, alias=alias)
-
-
 def extract_party_add_target_ids(*, args: str | None, alias: str) -> list[int]:
     """Extracts 1+ deduplicated explicit `<@id>` / `<@!id>` target IDs for `party <alias> add`."""
-    text = (args or "").strip()
-    if not text:
-        raise PartyParseError(reason="missing_targets", action="add", alias=alias)
-
-    raw_ids: list[int] = []
-    pos = 0
-    while pos < len(text):
-        mention_match = _USER_MENTION_RE.match(text, pos)
-        if mention_match is None:
-            break
-        raw_ids.append(int(mention_match.group(1)))
-        pos = mention_match.end()
-        sep_match = _MENTION_SEPARATOR_RE.match(text, pos)
-        if sep_match is not None:
-            pos = sep_match.end()
-
-    if pos < len(text):
-        _raise_if_role_or_mass_mention(text=text, pos=pos, action="add", alias=alias)
-        if not raw_ids:
-            raise PartyParseError(reason="missing_targets", action="add", alias=alias)
-        raise PartyParseError(reason="invalid_target_usage", action="add", alias=alias)
-
-    if not raw_ids:
-        raise PartyParseError(reason="missing_targets", action="add", alias=alias)
-
-    deduped_ids = list(dict.fromkeys(raw_ids))
-    if len(deduped_ids) > PARTY_MAX_MEMBERS:
+    try:
+        extracted = extract_user_mentions(
+            text=args,
+            max_targets=PARTY_MAX_MEMBERS,
+            allow_trailing=False,
+        )
+    except UserMentionParseError as err:
         raise PartyParseError(
-            reason="too_many_targets",
+            reason=_PARTY_USER_MENTION_ERROR_REASONS[err.reason],
             action="add",
             alias=alias,
-            max_targets=PARTY_MAX_MEMBERS,
-        )
-    return deduped_ids
+            max_targets=err.max_targets,
+        ) from err
+    return list(extracted.user_ids)
 
 
 def extract_single_party_target_id(
@@ -145,27 +124,19 @@ def extract_single_party_target_id(
     alias: str,
 ) -> int:
     """Extracts exactly one explicit `<@id>` / `<@!id>` target ID for `remove`/`kick` or `host`."""
-    text = (args or "").strip()
-    if not text:
-        raise PartyParseError(reason="missing_targets", action=action, alias=alias)
-
-    _raise_if_role_or_mass_mention(text=text, pos=0, action=action, alias=alias)
-
-    mention_match = _USER_MENTION_RE.match(text)
-    if mention_match is None:
-        raise PartyParseError(reason="missing_targets", action=action, alias=alias)
-
-    remainder = text[mention_match.end() :]
-    if remainder:
-        sep_match = _MENTION_SEPARATOR_RE.match(remainder)
-        after_sep_pos = sep_match.end() if sep_match is not None else 0
-        if after_sep_pos < len(remainder):
-            _raise_if_role_or_mass_mention(text=remainder, pos=after_sep_pos, action=action, alias=alias)
-            if _USER_MENTION_RE.match(remainder, after_sep_pos) is not None:
-                raise PartyParseError(reason="multiple_targets", action=action, alias=alias)
-        raise PartyParseError(reason="invalid_target_usage", action=action, alias=alias)
-
-    return int(mention_match.group(1))
+    try:
+        extracted = extract_user_mentions(
+            text=args,
+            max_targets=1,
+            allow_trailing=False,
+        )
+    except UserMentionParseError as err:
+        raise PartyParseError(
+            reason=_PARTY_USER_MENTION_ERROR_REASONS[err.reason],
+            action=action,
+            alias=alias,
+        ) from err
+    return extracted.user_ids[0]
 
 
 def parse_party_command_syntax(*, args: str | None) -> ParsedPartySyntax:

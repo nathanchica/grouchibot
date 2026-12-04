@@ -12,20 +12,36 @@ from services.fame.errors import (
     FameGuildOnlyError,
     FameMemberNotFoundError,
     FameParseError,
+    FameParseReason,
     SelfFameError,
 )
 from utils.constants import MAX_FAME_MESSAGE_LENGTH
-from utils.user import is_bot_or_system_user, resolve_guild_member
+from utils.user import (
+    UserMentionErrorReason,
+    UserMentionParseError,
+    extract_user_mentions,
+    is_bot_or_system_user,
+    resolve_guild_member,
+)
 
 MAX_FAME_TARGETS: Final[int] = 50
 FameAction = Literal["raise", "drop"]
 
 _VALID_ACTIONS: Final[frozenset[str]] = frozenset({"raise", "drop"})
-_LEADING_USER_MENTION_RE: Final[re.Pattern[str]] = re.compile(r"<@!?([0-9]{15,22})>")
-_LEADING_MENTION_SEPARATOR_RE: Final[re.Pattern[str]] = re.compile(r"[\s,]*")
-_LEADING_ROLE_MENTION_RE: Final[re.Pattern[str]] = re.compile(r"<@&[0-9]{15,22}>")
-_LEADING_MASS_MENTION_RE: Final[re.Pattern[str]] = re.compile(r"@(?:everyone|here)\b", re.IGNORECASE)
 _MESSAGE_MENTION_RE: Final[re.Pattern[str]] = re.compile(r"<(@[!&]?|#)([0-9]{15,22})>")
+_FAME_TARGET_ERROR_REASONS: Final[dict[UserMentionErrorReason, FameParseReason]] = {
+    "missing": "missing_targets",
+    "role": "role_target",
+    "mass_mention": "mass_mention_target",
+    "too_many": "too_many_targets",
+}
+_FAME_CHECK_ERROR_REASONS: Final[dict[UserMentionErrorReason, FameParseReason]] = {
+    "missing": "missing_check_target",
+    "role": "role_target",
+    "mass_mention": "mass_mention_target",
+    "multiple": "multiple_check_targets",
+    "invalid_trailing": "invalid_check_usage",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,26 +78,6 @@ def _validate_action(*, action: str) -> None:
         raise ValueError(f"Unsupported fame action: {action!r}")
 
 
-def _raise_if_role_or_mass_mention(
-    *,
-    text: str,
-    pos: int = 0,
-    action: str,
-) -> None:
-    """Raises `FameParseError` if a role or `@everyone`/`@here` mention starts at `pos`."""
-    if _LEADING_ROLE_MENTION_RE.match(text, pos) is not None:
-        raise FameParseError(reason="role_target", action=action)
-    if _LEADING_MASS_MENTION_RE.match(text, pos) is not None:
-        raise FameParseError(reason="mass_mention_target", action=action)
-
-
-def _has_nonempty_str(obj: object, *, attr: str) -> bool:
-    if obj is None:
-        return False
-    value = getattr(obj, attr, None)
-    return isinstance(value, str) and bool(value.strip())
-
-
 def extract_leading_fame_targets(
     *,
     args: str | None,
@@ -94,34 +90,19 @@ def extract_leading_fame_targets(
     unique targets are provided.
     """
     _validate_action(action=action)
-
-    text = (args or "").lstrip()
-    if not text:
-        raise FameParseError(reason="missing_targets", action=action)
-
-    raw_ids: list[int] = []
-    pos = 0
-    while pos < len(text):
-        mention_match = _LEADING_USER_MENTION_RE.match(text, pos)
-        if mention_match is None:
-            break
-        raw_ids.append(int(mention_match.group(1)))
-        pos = mention_match.end()
-        sep_match = _LEADING_MENTION_SEPARATOR_RE.match(text, pos)
-        if sep_match is not None:
-            pos = sep_match.end()
-
-    if pos < len(text):
-        _raise_if_role_or_mass_mention(text=text, pos=pos, action=action)
-
-    if not raw_ids:
-        raise FameParseError(reason="missing_targets", action=action)
-
-    deduped_ids = list(dict.fromkeys(raw_ids))
-    if len(deduped_ids) > MAX_FAME_TARGETS:
-        raise FameParseError(reason="too_many_targets", action=action, max_targets=MAX_FAME_TARGETS)
-
-    return deduped_ids, text[pos:]
+    try:
+        extracted = extract_user_mentions(
+            text=args,
+            max_targets=MAX_FAME_TARGETS,
+            allow_trailing=True,
+        )
+    except UserMentionParseError as err:
+        raise FameParseError(
+            reason=_FAME_TARGET_ERROR_REASONS[err.reason],
+            action=action,
+            max_targets=err.max_targets,
+        ) from err
+    return list(extracted.user_ids), extracted.trailing_text
 
 
 def extract_fame_check_target_id(*, args: str | None) -> int:
@@ -130,27 +111,25 @@ def extract_fame_check_target_id(*, args: str | None) -> int:
     Raises `FameParseError` when the mention is missing/non-mention, targets a role or
     `@everyone`/`@here`, mentions multiple users, or includes extra trailing arguments.
     """
-    text = (args or "").strip()
-    if not text:
-        raise FameParseError(reason="missing_check_target", action="check")
+    try:
+        extracted = extract_user_mentions(
+            text=args,
+            max_targets=1,
+            allow_trailing=False,
+        )
+    except UserMentionParseError as err:
+        raise FameParseError(
+            reason=_FAME_CHECK_ERROR_REASONS[err.reason],
+            action="check",
+        ) from err
+    return extracted.user_ids[0]
 
-    _raise_if_role_or_mass_mention(text=text, pos=0, action="check")
 
-    mention_match = _LEADING_USER_MENTION_RE.match(text)
-    if mention_match is None:
-        raise FameParseError(reason="missing_check_target", action="check")
-
-    remainder = text[mention_match.end() :]
-    if remainder:
-        sep_match = _LEADING_MENTION_SEPARATOR_RE.match(remainder)
-        after_sep_pos = sep_match.end() if sep_match is not None else 0
-        if after_sep_pos < len(remainder):
-            _raise_if_role_or_mass_mention(text=remainder, pos=after_sep_pos, action="check")
-            if _LEADING_USER_MENTION_RE.match(remainder, after_sep_pos) is not None:
-                raise FameParseError(reason="multiple_check_targets", action="check")
-        raise FameParseError(reason="invalid_check_usage", action="check")
-
-    return int(mention_match.group(1))
+def _has_nonempty_str(obj: object, *, attr: str) -> bool:
+    if obj is None:
+        return False
+    value = getattr(obj, attr, None)
+    return isinstance(value, str) and bool(value.strip())
 
 
 def resolve_message_mentions(*, message: str, context: commands.Context) -> str:
