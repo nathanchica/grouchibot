@@ -16,9 +16,13 @@ from pydantic import (
 
 from db.constants import (
     DEFAULT_EMBED_COLOR,
+    PARTY_MAX_MEMBERS,
     EmbedColor,
     FameCardAction,
     FameSource,
+    PartyAccess,
+    PartyCategory,
+    PartyMembershipType,
     TransactionType,
 )
 from db.validators import (
@@ -33,6 +37,13 @@ from db.validators import (
     validate_fame_card_action,
     validate_fame_card_id,
     validate_fame_source,
+    validate_party_access,
+    validate_party_alias,
+    validate_party_bio,
+    validate_party_category,
+    validate_party_description,
+    validate_party_membership_type,
+    validate_party_name,
 )
 from utils.emoji import normalize_optional_emoji
 
@@ -206,3 +217,134 @@ class FameCard(_MongoModel):
     @classmethod
     def _normalize_utc_datetimes(cls, value: datetime) -> datetime:
         return ensure_utc_datetime(value)
+
+
+class PartyMember(BaseModel):
+    """Member entry embedded inside a Party document's `members` list."""
+
+    model_config = ConfigDict(
+        frozen=True,
+        populate_by_name=True,
+    )
+
+    user_id: Annotated[str, BeforeValidator(lambda v: normalize_discord_id(v, field_name="user_id"))]
+    membership_type: Annotated[PartyMembershipType, BeforeValidator(validate_party_membership_type)] = (
+        PartyMembershipType.PERMANENT
+    )
+    bio: Annotated[str | None, BeforeValidator(validate_party_bio)] = None
+    joined_at: datetime = Field(default_factory=_utc_now)
+    expires_at: datetime | None = None
+
+    @field_validator("joined_at", mode="before")
+    @classmethod
+    def _default_joined_at(cls, value: object) -> object:
+        return _utc_now() if value is None else value
+
+    @field_validator("joined_at", mode="after")
+    @classmethod
+    def _normalize_joined_at(cls, value: datetime) -> datetime:
+        return ensure_utc_datetime(value)
+
+    @field_validator("expires_at", mode="after")
+    @classmethod
+    def _normalize_expires_at(cls, value: datetime | None) -> datetime | None:
+        return None if value is None else ensure_utc_datetime(value)
+
+    @model_validator(mode="after")
+    def _validate_membership_expiration(self) -> Self:
+        if self.membership_type == PartyMembershipType.PERMANENT and self.expires_at is not None:
+            raise ValueError("Permanent party members cannot have expires_at")
+        if self.membership_type == PartyMembershipType.TEMPORARY and self.expires_at is None:
+            raise ValueError("Temporary party members must have expires_at")
+        return self
+
+    @field_serializer("membership_type")
+    def _serialize_membership_type(self, value: PartyMembershipType) -> str:
+        return value.value
+
+    def to_dict(self) -> dict[str, Any]:
+        return self.model_dump()
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        normalized = dict(data)
+        if normalized.get("membership_type") is None:
+            normalized["membership_type"] = PartyMembershipType.PERMANENT
+        return cls.model_validate(normalized)
+
+
+class Party(_MongoModel):
+    """Per-server party document stored in the `parties` collection."""
+
+    server_id: Annotated[str, BeforeValidator(lambda v: normalize_discord_id(v, field_name="server_id"))]
+    name: Annotated[str, BeforeValidator(validate_party_name)]
+    alias: Annotated[str, BeforeValidator(validate_party_alias)]
+    category: Annotated[PartyCategory, BeforeValidator(validate_party_category)]
+    access: Annotated[PartyAccess, BeforeValidator(validate_party_access)] = PartyAccess.PUBLIC
+    description: Annotated[str | None, BeforeValidator(validate_party_description)] = None
+    host_id: Annotated[
+        str | None,
+        BeforeValidator(lambda v: normalize_optional_discord_id(v, field_name="host_id")),
+    ] = None
+    members: list[PartyMember] = Field(default_factory=list)
+    created_by: Annotated[str, BeforeValidator(lambda v: normalize_discord_id(v, field_name="created_by"))]
+    created_at: datetime = Field(default_factory=_utc_now)
+    updated_at: datetime = Field(default_factory=_utc_now)
+
+    @field_validator("members", mode="before")
+    @classmethod
+    def _coerce_members_iterable(cls, value: object) -> list[Any]:
+        if value is None or isinstance(value, str | bytes) or not isinstance(value, Iterable):
+            raise TypeError("members must be an iterable of PartyMember entries")
+        return list(value)
+
+    @field_validator("members", mode="after")
+    @classmethod
+    def _validate_unique_ordered_members(cls, value: list[PartyMember]) -> list[PartyMember]:
+        if len(value) > PARTY_MAX_MEMBERS:
+            raise ValueError(f"Party cannot exceed {PARTY_MAX_MEMBERS} members")
+        seen_ids: set[str] = set()
+        for member in value:
+            if member.user_id in seen_ids:
+                raise ValueError(f"Duplicate member user_id {member.user_id!r} in party members")
+            seen_ids.add(member.user_id)
+        return sorted(value, key=lambda member: member.joined_at)
+
+    @field_validator("created_at", "updated_at", mode="before")
+    @classmethod
+    def _default_timestamps(cls, value: object) -> object:
+        return _utc_now() if value is None else value
+
+    @field_validator("created_at", "updated_at", mode="after")
+    @classmethod
+    def _normalize_utc_datetimes(cls, value: datetime) -> datetime:
+        return ensure_utc_datetime(value)
+
+    @model_validator(mode="after")
+    def _validate_host_membership(self) -> Self:
+        if not self.members:
+            if self.host_id is not None:
+                raise ValueError("host_id must be None when party has no members")
+            return self
+        if self.host_id is None:
+            raise ValueError("host_id is required when party has members")
+        if not any(member.user_id == self.host_id for member in self.members):
+            raise ValueError("host_id must match a current party member")
+        return self
+
+    @field_serializer("category")
+    def _serialize_category(self, value: PartyCategory) -> str:
+        return value.value
+
+    @field_serializer("access")
+    def _serialize_access(self, value: PartyAccess) -> str:
+        return value.value
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        normalized = dict(data)
+        if normalized.get("access") is None:
+            normalized["access"] = PartyAccess.PUBLIC
+        if normalized.get("members") is None:
+            normalized["members"] = []
+        return cls.model_validate(normalized)

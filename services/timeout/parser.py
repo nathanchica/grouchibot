@@ -1,15 +1,19 @@
-import math
 from datetime import timedelta
 from typing import Final
 
-import pytimeparse2
 from discord.ext import commands
 from discord.ext.commands.view import StringView
 
 from services.timeout.errors import InvalidTimeoutDurationError, TimeoutQuoteError
+from utils.duration import (
+    DEFAULT_MAX_DURATION_SECONDS,
+    DEFAULT_MIN_DURATION_SECONDS,
+    InvalidDurationError,
+    parse_duration,
+)
 
-MIN_TIMEOUT_SECONDS: Final[int] = 60
-MAX_TIMEOUT_SECONDS: Final[int] = 5 * 365 * 24 * 60 * 60
+MIN_TIMEOUT_SECONDS: Final[int] = DEFAULT_MIN_DURATION_SECONDS
+MAX_TIMEOUT_SECONDS: Final[int] = DEFAULT_MAX_DURATION_SECONDS
 
 
 def split_first_token(*, raw_text: str) -> tuple[str, str]:
@@ -31,38 +35,13 @@ def split_first_token(*, raw_text: str) -> tuple[str, str]:
     return first_token, remainder
 
 
-def _is_unitless_number(*, value: str) -> bool:
-    """Returns True when `value` is a bare numeric literal lacking time units or clock colons."""
-    normalized = value.strip()
-    if normalized.startswith(("+", "-")):
-        normalized = normalized[1:].lstrip()
-    if not normalized or normalized.lower() in {"inf", "infinity", "nan"}:
-        return False
-    try:
-        float(normalized)
-    except ValueError:
-        return False
-    return True
-
-
 def parse_timeout_duration(*, raw_duration: str | None) -> timedelta:
     """Parses a natural-language duration string (e.g. '15mins', '3 days') into a validated timedelta."""
-    if raw_duration is None or not raw_duration.strip():
-        raise InvalidTimeoutDurationError(reason="missing")
-
-    cleaned = " ".join(raw_duration.strip().split())
-    if _is_unitless_number(value=cleaned):
-        raise InvalidTimeoutDurationError(reason="missing_unit", raw_value=cleaned)
-
-    parsed = pytimeparse2.parse(cleaned)
-    if parsed is None or isinstance(parsed, bool) or not isinstance(parsed, int | float) or not math.isfinite(parsed):
-        raise InvalidTimeoutDurationError(reason="unparseable", raw_value=cleaned)
-
-    if parsed <= 0:
-        raise InvalidTimeoutDurationError(reason="non_positive")
-    if parsed < MIN_TIMEOUT_SECONDS:
-        raise InvalidTimeoutDurationError(reason="too_short")
-    if parsed > MAX_TIMEOUT_SECONDS:
-        raise InvalidTimeoutDurationError(reason="too_long")
-
-    return timedelta(seconds=round(parsed))
+    try:
+        return parse_duration(
+            raw_duration=raw_duration,
+            min_seconds=MIN_TIMEOUT_SECONDS,
+            max_seconds=MAX_TIMEOUT_SECONDS,
+        )
+    except InvalidDurationError as err:
+        raise InvalidTimeoutDurationError(reason=err.reason, raw_value=err.raw_value) from err

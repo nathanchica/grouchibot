@@ -4,6 +4,7 @@ from pymongo.errors import BulkWriteError, DuplicateKeyError, PyMongoError, Serv
 from db.errors import (
     DatabaseUnavailableError,
     DuplicateRecordError,
+    PartyCapacityError,
     TimeoutLookupError,
     is_database_error,
     is_duplicate_key_error,
@@ -15,6 +16,8 @@ def test_error_hierarchy():
     assert issubclass(TimeoutLookupError, DatabaseUnavailableError)
     assert issubclass(DuplicateRecordError, Exception)
     assert not issubclass(DuplicateRecordError, DatabaseUnavailableError)
+    assert issubclass(PartyCapacityError, ValueError)
+    assert not issubclass(PartyCapacityError, DatabaseUnavailableError)
 
 
 @pytest.mark.parametrize(
@@ -27,6 +30,7 @@ def test_error_hierarchy():
         (TimeoutError("timeout"), True),
         (ConnectionError("reset"), True),
         (DuplicateRecordError("dup"), False),
+        (PartyCapacityError(max_members=1000, current_count=1000, requested_count=1), False),
         (ValueError("bad input"), False),
         (RuntimeError("other"), False),
     ],

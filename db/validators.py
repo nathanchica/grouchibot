@@ -1,9 +1,26 @@
+import re
 from collections.abc import Iterable
 from datetime import UTC, datetime
+from enum import StrEnum
 from uuid import UUID
 
-from db.constants import EmbedColor, FameCardAction, FameSource
+from db.constants import (
+    PARTY_ALIAS_MAX_LENGTH,
+    PARTY_BIO_MAX_LENGTH,
+    PARTY_DESCRIPTION_MAX_LENGTH,
+    PARTY_NAME_MAX_LENGTH,
+    PARTY_RESERVED_ALIASES,
+    EmbedColor,
+    FameCardAction,
+    FameSource,
+    PartyAccess,
+    PartyCategory,
+    PartyMembershipType,
+)
 from utils.emoji import emoji_comparison_key, normalize_optional_emoji
+from utils.text import normalize_single_line
+
+_PARTY_ALIAS_RE = re.compile(rf"[a-z0-9_-]{{1,{PARTY_ALIAS_MAX_LENGTH}}}")
 
 
 def ensure_utc_datetime(value: datetime) -> datetime:
@@ -128,3 +145,91 @@ def validate_embed_color(embed_color: object) -> EmbedColor:
             raise ValueError(f"Unsupported embed_color {embed_color!r}. Must be one of: {valid}") from err
     valid = ", ".join(color.value for color in EmbedColor)
     raise ValueError(f"embed_color must be a color name string ({valid}), got {embed_color!r}")
+
+
+def _validate_str_enum[E: StrEnum](value: object, *, enum_cls: type[E], field_name: str) -> E:
+    """Validates and normalizes a string or StrEnum value against `enum_cls`."""
+    if isinstance(value, enum_cls):
+        return value
+    valid = ", ".join(member.value for member in enum_cls)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        try:
+            return enum_cls(normalized)
+        except ValueError as err:
+            raise ValueError(f"Unsupported {field_name} {value!r}. Must be one of: {valid}") from err
+    raise ValueError(f"{field_name} must be a string ({valid}), got {value!r}")
+
+
+def validate_party_category(value: object) -> PartyCategory:
+    """Validates and normalizes a party category to a PartyCategory enum member."""
+    return _validate_str_enum(value, enum_cls=PartyCategory, field_name="category")
+
+
+def validate_party_access(value: object) -> PartyAccess:
+    """Validates and normalizes a party access mode to a PartyAccess enum member."""
+    return _validate_str_enum(value, enum_cls=PartyAccess, field_name="access")
+
+
+def validate_party_membership_type(value: object) -> PartyMembershipType:
+    """Validates and normalizes a party membership type to a PartyMembershipType enum member."""
+    return _validate_str_enum(value, enum_cls=PartyMembershipType, field_name="membership_type")
+
+
+def validate_party_name(value: object) -> str:
+    """Validates and single-line normalizes a required party display name (1-50 chars)."""
+    if not isinstance(value, str):
+        raise ValueError("name must be a string")
+    normalized = normalize_single_line(text=value)
+    if normalized is None:
+        raise ValueError(f"name must be between 1 and {PARTY_NAME_MAX_LENGTH} characters")
+    if len(normalized) > PARTY_NAME_MAX_LENGTH:
+        raise ValueError(f"name must be at most {PARTY_NAME_MAX_LENGTH} characters")
+    return normalized
+
+
+def validate_party_alias(value: object, *, allow_reserved: bool = False) -> str:
+    """Validates and lowercases a party alias (`^[a-z0-9_-]{1,8}$`), optionally rejecting reserved keywords."""
+    if not isinstance(value, str):
+        raise ValueError("alias must be a string")
+    normalized = value.strip().lower()
+    if not _PARTY_ALIAS_RE.fullmatch(normalized):
+        raise ValueError(
+            f"alias must be 1 to {PARTY_ALIAS_MAX_LENGTH} characters "
+            "using only letters, numbers, hyphens, and underscores"
+        )
+    if not allow_reserved and normalized in PARTY_RESERVED_ALIASES:
+        raise ValueError(f"alias {normalized!r} is reserved and cannot be used")
+    return normalized
+
+
+def _normalize_optional_party_text(value: object, *, field_name: str, max_length: int) -> str | None:
+    """Validates and single-line normalizes an optional bounded party text field."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string or None")
+    normalized = normalize_single_line(text=value)
+    if normalized is None:
+        return None
+    if len(normalized) > max_length:
+        raise ValueError(f"{field_name} must be at most {max_length} characters")
+    return normalized
+
+
+def validate_party_description(value: object) -> str | None:
+    """Validates and single-line normalizes an optional party description (max 50 chars)."""
+    return _normalize_optional_party_text(
+        value,
+        field_name="description",
+        max_length=PARTY_DESCRIPTION_MAX_LENGTH,
+    )
+
+
+def validate_party_bio(value: object) -> str | None:
+    """Validates and single-line normalizes an optional party member bio (max 50 chars)."""
+    return _normalize_optional_party_text(
+        value,
+        field_name="bio",
+        max_length=PARTY_BIO_MAX_LENGTH,
+    )

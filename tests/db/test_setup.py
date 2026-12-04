@@ -6,15 +6,19 @@ from pymongo.errors import OperationFailure
 from db.constants import (
     COLLECTION_FAME_CARDS,
     COLLECTION_FAME_TRANSACTIONS,
+    COLLECTION_PARTIES,
     COLLECTION_SERVER_CONFIGS,
     COLLECTION_USER_FAME_TOTALS,
     COLLECTION_USER_TIMEOUTS,
+    PARTY_MAX_MEMBERS,
 )
 from db.schemas import (
     FAME_CARDS_INDEXES,
     FAME_CARDS_VALIDATOR,
     FAME_TRANSACTIONS_INDEXES,
     FAME_TRANSACTIONS_VALIDATOR,
+    PARTIES_INDEXES,
+    PARTIES_VALIDATOR,
     SERVER_CONFIGS_INDEXES,
     SERVER_CONFIGS_VALIDATOR,
     USER_FAME_TOTALS_INDEXES,
@@ -98,7 +102,19 @@ async def test_init_db_initializes_all_collections_schemas_and_indexes():
         (COLLECTION_FAME_CARDS, FAME_CARDS_VALIDATOR, FAME_CARDS_INDEXES, ["uniq_card_id"]),
         (COLLECTION_SERVER_CONFIGS, SERVER_CONFIGS_VALIDATOR, SERVER_CONFIGS_INDEXES, ["uniq_server_id"]),
         (COLLECTION_USER_TIMEOUTS, USER_TIMEOUTS_VALIDATOR, USER_TIMEOUTS_INDEXES, ["uniq_server_user"]),
+        (
+            COLLECTION_PARTIES,
+            PARTIES_VALIDATOR,
+            PARTIES_INDEXES,
+            ["uniq_server_alias", "idx_member_expires_at"],
+        ),
     ]
+
+    index_map = {idx.document["name"]: idx.document for idx in PARTIES_INDEXES}
+    assert index_map["uniq_server_alias"]["unique"] is True
+    assert index_map["idx_member_expires_at"]["partialFilterExpression"] == {"members.expires_at": {"$type": "date"}}
+    assert "quest" in PARTIES_VALIDATOR["$jsonSchema"]["properties"]["category"]["enum"]
+    assert PARTIES_VALIDATOR["$jsonSchema"]["properties"]["members"]["maxItems"] == PARTY_MAX_MEMBERS == 1000
 
     collections = {}
     for name, _validator, _indexes, idx_names in expected_specs:

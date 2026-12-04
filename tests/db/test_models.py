@@ -5,8 +5,16 @@ import pytest
 from bson import ObjectId
 from pydantic import ValidationError
 
-from db.constants import DEFAULT_EMBED_COLOR, EmbedColor, FameSource
-from db.models import FameCard, FameTransaction, ServerConfig, UserFameTotal, UserTimeout
+from db.constants import (
+    DEFAULT_EMBED_COLOR,
+    PARTY_MAX_MEMBERS,
+    EmbedColor,
+    FameSource,
+    PartyAccess,
+    PartyCategory,
+    PartyMembershipType,
+)
+from db.models import FameCard, FameTransaction, Party, PartyMember, ServerConfig, UserFameTotal, UserTimeout
 
 
 def test_user_fame_total_defaults_roundtrip_and_frozen():
@@ -294,3 +302,181 @@ def test_fame_card_model_defaults_validation_and_roundtrip():
                 target_ids=raw_targets,  # type: ignore[arg-type]
                 expires_at=naive_expires,
             )
+
+
+def test_party_member_model_validation_serialization_and_roundtrip():
+    naive_joined = datetime(2026, 12, 1, 10, 0, 0)
+    pst = timezone(timedelta(hours=-8))
+    aware_expires = datetime(2026, 12, 1, 2, 30, 0, tzinfo=pst)
+
+    perm = PartyMember.from_dict(
+        {
+            "user_id": " 222 ",
+            "membership_type": None,
+            "bio": "  Bishop\nLv 265  ",
+            "joined_at": None,
+        }
+    )
+    assert perm.user_id == "222"
+    assert perm.membership_type == PartyMembershipType.PERMANENT
+    assert perm.bio == "Bishop Lv 265"
+    assert perm.joined_at.tzinfo == UTC
+    assert perm.expires_at is None
+    dumped_perm = perm.to_dict()
+    assert dumped_perm["membership_type"] == "permanent"
+    assert PartyMember.from_dict(dumped_perm) == perm
+
+    temp = PartyMember(
+        user_id="333",
+        membership_type=" TEMPORARY ",  # type: ignore[arg-type]
+        bio="   ",
+        joined_at=naive_joined,
+        expires_at=aware_expires,
+    )
+    assert temp.membership_type == PartyMembershipType.TEMPORARY
+    assert temp.bio is None
+    assert temp.joined_at == datetime(2026, 12, 1, 10, 0, 0, tzinfo=UTC)
+    assert temp.expires_at == datetime(2026, 12, 1, 10, 30, 0, tzinfo=UTC)
+    assert temp.to_dict()["membership_type"] == "temporary"
+
+    with pytest.raises(ValidationError, match="Permanent party members cannot have expires_at"):
+        PartyMember(user_id="222", membership_type=PartyMembershipType.PERMANENT, expires_at=aware_expires)
+
+    with pytest.raises(ValidationError, match="Temporary party members must have expires_at"):
+        PartyMember(user_id="222", membership_type=PartyMembershipType.TEMPORARY, expires_at=None)
+
+    with pytest.raises(ValidationError, match="frozen"):
+        perm.bio = "changed"  # type: ignore[misc]
+
+
+def test_party_model_validation_ordering_host_invariants_and_roundtrip():
+    t1 = datetime(2026, 12, 1, 10, 0, 0, tzinfo=UTC)
+    t2 = datetime(2026, 12, 1, 10, 5, 0, tzinfo=UTC)
+    t3 = datetime(2026, 12, 1, 10, 10, 0, tzinfo=UTC)
+
+    oid = ObjectId()
+    party = Party(
+        _id=oid,
+        server_id=" 111 ",
+        name="  Hard   Lucid\nRun ",
+        alias="  LUCID1 ",
+        category=" BOSS ",  # type: ignore[arg-type]
+        access=" PRIVATE ",  # type: ignore[arg-type]
+        description="  Min\n260+  ",
+        host_id=" 222 ",
+        members=[
+            PartyMember(user_id="333", membership_type=PartyMembershipType.TEMPORARY, joined_at=t2, expires_at=t3),
+            PartyMember(user_id="222", membership_type=PartyMembershipType.PERMANENT, joined_at=t1),
+        ],
+        created_by=" 222 ",
+        created_at=t1,
+        updated_at=t2,
+    )
+    assert party._id == oid
+    assert party.server_id == "111"
+    assert party.name == "Hard Lucid Run"
+    assert party.alias == "lucid1"
+    assert party.category == PartyCategory.BOSS
+    assert party.access == PartyAccess.PRIVATE
+    assert party.description == "Min 260+"
+    assert [member.user_id for member in party.members] == ["222", "333"]
+
+    dumped = party.to_dict(include_id=False)
+    assert "_id" not in dumped
+    assert dumped["category"] == "boss"
+    assert dumped["access"] == "private"
+    assert dumped["members"][0]["membership_type"] == "permanent"
+    assert dumped["members"][1]["membership_type"] == "temporary"
+    dumped["_id"] = oid
+    assert Party.from_dict(dumped) == party
+
+    empty_party = Party.from_dict(
+        {
+            "server_id": "111",
+            "name": "Watch Party",
+            "alias": "movie1",
+            "category": "movie",
+            "access": None,
+            "host_id": None,
+            "members": None,
+            "created_by": "222",
+            "created_at": None,
+            "updated_at": None,
+        }
+    )
+    assert empty_party.access == PartyAccess.PUBLIC
+    assert empty_party.members == []
+    assert empty_party.host_id is None
+    assert empty_party.created_at.tzinfo == UTC
+    assert empty_party.updated_at.tzinfo == UTC
+
+    with pytest.raises(ValidationError, match="Duplicate member user_id"):
+        Party(
+            server_id="111",
+            name="Dupes",
+            alias="dupes",
+            category=PartyCategory.OTHER,
+            host_id="222",
+            members=[
+                PartyMember(user_id="222", joined_at=t1),
+                PartyMember(user_id="222", joined_at=t2),
+            ],
+            created_by="222",
+        )
+
+    with pytest.raises(ValidationError, match="host_id must be None when party has no members"):
+        Party(
+            server_id="111",
+            name="Empty Bad Host",
+            alias="empty1",
+            category=PartyCategory.OTHER,
+            host_id="222",
+            members=[],
+            created_by="222",
+        )
+
+    with pytest.raises(ValidationError, match="host_id is required when party has members"):
+        Party(
+            server_id="111",
+            name="Missing Host",
+            alias="nohost",
+            category=PartyCategory.OTHER,
+            host_id=None,
+            members=[PartyMember(user_id="222", joined_at=t1)],
+            created_by="222",
+        )
+
+    with pytest.raises(ValidationError, match="host_id must match a current party member"):
+        Party(
+            server_id="111",
+            name="Ghost Host",
+            alias="ghost",
+            category=PartyCategory.OTHER,
+            host_id="999",
+            members=[PartyMember(user_id="222", joined_at=t1)],
+            created_by="222",
+        )
+
+    with pytest.raises(TypeError, match="members"):
+        Party(
+            server_id="111",
+            name="Bad Members",
+            alias="badm",
+            category=PartyCategory.OTHER,
+            members=None,  # type: ignore[arg-type]
+            created_by="222",
+        )
+
+    with pytest.raises(ValidationError, match=f"cannot exceed {PARTY_MAX_MEMBERS} members"):
+        Party(
+            server_id="111",
+            name="Too Many",
+            alias="toomany",
+            category=PartyCategory.OTHER,
+            host_id="u0",
+            members=[PartyMember(user_id=f"u{i}", joined_at=t1) for i in range(PARTY_MAX_MEMBERS + 1)],
+            created_by="u0",
+        )
+
+    with pytest.raises(ValidationError, match="frozen"):
+        party.name = "Changed"  # type: ignore[misc]

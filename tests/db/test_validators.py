@@ -3,7 +3,17 @@ from uuid import UUID
 
 import pytest
 
-from db.constants import EmbedColor, FameSource
+from db.constants import (
+    PARTY_BIO_MAX_LENGTH,
+    PARTY_DESCRIPTION_MAX_LENGTH,
+    PARTY_NAME_MAX_LENGTH,
+    PARTY_RESERVED_ALIASES,
+    EmbedColor,
+    FameSource,
+    PartyAccess,
+    PartyCategory,
+    PartyMembershipType,
+)
 from db.validators import (
     coerce_id_str,
     ensure_distinct_fame_emojis,
@@ -17,6 +27,13 @@ from db.validators import (
     validate_fame_card_id,
     validate_fame_emoji_ids,
     validate_fame_source,
+    validate_party_access,
+    validate_party_alias,
+    validate_party_bio,
+    validate_party_category,
+    validate_party_description,
+    validate_party_membership_type,
+    validate_party_name,
 )
 
 
@@ -189,3 +206,109 @@ def test_validate_embed_color_accepts_enum_and_normalized_strings(value: object,
 def test_validate_embed_color_rejects_invalid_values(bad_color: object):
     with pytest.raises(ValueError, match="embed_color"):
         validate_embed_color(bad_color)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (PartyCategory.BOSS, PartyCategory.BOSS),
+        ("training", PartyCategory.TRAINING),
+        ("quest", PartyCategory.QUEST),
+        ("  MOVIE ", PartyCategory.MOVIE),
+        ("series", PartyCategory.SERIES),
+        ("other", PartyCategory.OTHER),
+    ],
+)
+def test_validate_party_category_accepts_enum_and_strings(value: object, expected: PartyCategory):
+    assert validate_party_category(value) is expected
+
+
+@pytest.mark.parametrize("bad_category", ["", "raid", 123, True, None])
+def test_validate_party_category_rejects_invalid_values(bad_category: object):
+    with pytest.raises(ValueError, match="category"):
+        validate_party_category(bad_category)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (PartyAccess.PUBLIC, PartyAccess.PUBLIC),
+        ("private", PartyAccess.PRIVATE),
+        ("  PUBLIC ", PartyAccess.PUBLIC),
+    ],
+)
+def test_validate_party_access_accepts_enum_and_strings(value: object, expected: PartyAccess):
+    assert validate_party_access(value) is expected
+
+
+@pytest.mark.parametrize("bad_access", ["", "invite_only", 123, True, None])
+def test_validate_party_access_rejects_invalid_values(bad_access: object):
+    with pytest.raises(ValueError, match="access"):
+        validate_party_access(bad_access)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (PartyMembershipType.PERMANENT, PartyMembershipType.PERMANENT),
+        ("temporary", PartyMembershipType.TEMPORARY),
+        ("  PERMANENT ", PartyMembershipType.PERMANENT),
+    ],
+)
+def test_validate_party_membership_type_accepts_enum_and_strings(value: object, expected: PartyMembershipType):
+    assert validate_party_membership_type(value) is expected
+
+
+@pytest.mark.parametrize("bad_type", ["", "temp", 123, True, None])
+def test_validate_party_membership_type_rejects_invalid_values(bad_type: object):
+    with pytest.raises(ValueError, match="membership_type"):
+        validate_party_membership_type(bad_type)
+
+
+def test_validate_party_name():
+    assert validate_party_name("  Hard   Lucid\nRun  ") == "Hard Lucid Run"
+    assert validate_party_name("a" * PARTY_NAME_MAX_LENGTH) == "a" * PARTY_NAME_MAX_LENGTH
+
+    for bad_name in (None, 123, True, "", "   \n\t ", "\u200b"):
+        with pytest.raises(ValueError, match="name"):
+            validate_party_name(bad_name)
+
+    with pytest.raises(ValueError, match="at most 50"):
+        validate_party_name("a" * (PARTY_NAME_MAX_LENGTH + 1))
+
+
+def test_validate_party_alias():
+    assert validate_party_alias("  Lucid_1- ") == "lucid_1-"
+    assert validate_party_alias("A") == "a"
+    assert validate_party_alias("12345678") == "12345678"
+
+    for bad_alias in (None, 123, True, "", "   ", "too_long9", "has space", "boss!", "café"):
+        with pytest.raises(ValueError, match="alias"):
+            validate_party_alias(bad_alias)
+
+    assert len(PARTY_RESERVED_ALIASES) == 14
+    for reserved in PARTY_RESERVED_ALIASES:
+        with pytest.raises(ValueError, match="reserved"):
+            validate_party_alias(f" {reserved.upper()} ")
+        assert validate_party_alias(f" {reserved.upper()} ", allow_reserved=True) == reserved
+
+
+def test_validate_party_description_and_bio():
+    assert validate_party_description(None) is None
+    assert validate_party_description("   \n\t ") is None
+    assert validate_party_description("\u200b") is None
+    assert validate_party_description("  Bring   pots\nand buffs ") == "Bring pots and buffs"
+    assert validate_party_description("d" * PARTY_DESCRIPTION_MAX_LENGTH) == "d" * PARTY_DESCRIPTION_MAX_LENGTH
+
+    for bad_desc in (123, True, "d" * (PARTY_DESCRIPTION_MAX_LENGTH + 1)):
+        with pytest.raises(ValueError, match="description"):
+            validate_party_description(bad_desc)
+
+    assert validate_party_bio(None) is None
+    assert validate_party_bio("   ") is None
+    assert validate_party_bio("  Bishop\nLv 265  ") == "Bishop Lv 265"
+    assert validate_party_bio("b" * PARTY_BIO_MAX_LENGTH) == "b" * PARTY_BIO_MAX_LENGTH
+
+    for bad_bio in (123, True, "b" * (PARTY_BIO_MAX_LENGTH + 1)):
+        with pytest.raises(ValueError, match="bio"):
+            validate_party_bio(bad_bio)

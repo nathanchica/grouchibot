@@ -37,6 +37,7 @@ A simple Python Discord bot with various features
 - **In-Memory Caching**: Uses `async-lru` TTL caching in `db/` for server configurations (minimizing MongoDB reads) and in `utils/` for Discord user/webhook bot checks (alongside `bot.cached_messages` lookups to minimize REST calls).
 - **On-Demand Slash Command Sync**: Fast bot startup with rate-limit protection using `sync.py`.
 - **Hot Reloading**: Fast local development via `dev.py`.
+- **Automated Testing & Deployment**: GitHub Actions runs Ruff lint/format checks and the `pytest` suite on pull requests and merges to `main`, then deploys the verified commit over SSH to the GCP systemd service via `scripts/deploy.sh` (see the [Deployment Guide](docs/Deployment.md)).
 
 ## Setup & Running
 
