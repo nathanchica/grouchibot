@@ -354,7 +354,7 @@ async def test_execute_mention_fame_success_and_lock_serialization():
     )
 
 
-async def test_execute_mention_fame_check_outcomes(caplog: pytest.LogCaptureFixture):
+async def test_execute_mention_fame_check_outcomes():
     bob = _make_member(TARGET_1_ID, display_name="Bob")
     ctx = _make_context(mentions=[bob])
 
@@ -367,14 +367,6 @@ async def test_execute_mention_fame_check_outcomes(caplog: pytest.LogCaptureFixt
     assert isinstance(rejected.error, FameParseError)
 
     parsed_ok = FameCheckParseResult(target=bob)
-    with (
-        caplog.at_level(logging.ERROR),
-        patch("services.fame.mentions.parse_fame_check_args", new=AsyncMock(return_value=parsed_ok)),
-    ):
-        missing_db = await execute_mention_fame_check(db=None, context=ctx, args=f"<@{TARGET_1_ID}>")
-    assert missing_db == MentionFameCheckResult(status="error")
-    assert "Database handle is unavailable for fame check" in caplog.text
-
     with (
         patch("services.fame.mentions.parse_fame_check_args", new=AsyncMock(return_value=parsed_ok)),
         patch("services.fame.mentions.get_user_fame_summary", new=AsyncMock(side_effect=RuntimeError("boom"))),
@@ -403,7 +395,7 @@ async def test_execute_mention_fame_check_outcomes(caplog: pytest.LogCaptureFixt
     mock_summary.assert_awaited_once_with(db=db, guild_id=111, user_id=TARGET_1_ID)
 
 
-async def test_execute_mention_fame_board_outcomes(caplog: pytest.LogCaptureFixture):
+async def test_execute_mention_fame_board_outcomes():
     ctx = _make_context()
 
     with pytest.raises(ValueError, match="page_size must be positive"):
@@ -418,11 +410,6 @@ async def test_execute_mention_fame_board_outcomes(caplog: pytest.LogCaptureFixt
     assert extra_res.status == "rejected"
     assert isinstance(extra_res.error, FameParseError)
     assert extra_res.error.reason == "invalid_board_usage"
-
-    with caplog.at_level(logging.ERROR):
-        missing_db = await execute_mention_fame_board(db=None, context=ctx)
-    assert missing_db == MentionFameBoardResult(status="error")
-    assert "Database handle is unavailable for fame board" in caplog.text
 
     with patch("services.fame.mentions.get_server_fame_board_page", new=AsyncMock(side_effect=RuntimeError("boom"))):
         err_res = await execute_mention_fame_board(db=MagicMock(), context=ctx)

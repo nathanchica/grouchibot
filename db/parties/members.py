@@ -1,5 +1,6 @@
 from collections.abc import Iterable
 from datetime import datetime
+from typing import Any
 
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -32,6 +33,7 @@ from db.validators import (
     validate_party_bio,
     validate_party_membership_type,
 )
+from utils.lock import KeyedAsyncLock
 
 
 async def create_party_member(
@@ -388,15 +390,25 @@ async def delete_party_expired_members(
     party_id: ObjectId | str,
     server_id: str,
     now: datetime | None = None,
+    party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
 ) -> Party | None:
     """Deletes expired temporary members for a single party and reassigns host if needed."""
     party_oid = normalize_party_object_id(party_id)
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
-    cleaned = await delete_expired_members_in_doc(
-        db=db,
-        lookup_filter={"_id": party_oid, "server_id": server_id_str},
-        now=now,
-    )
+    lookup_filter = {"_id": party_oid, "server_id": server_id_str}
+    if party_locks is None:
+        cleaned = await delete_expired_members_in_doc(
+            db=db,
+            lookup_filter=lookup_filter,
+            now=now,
+        )
+    else:
+        async with party_locks.acquire((server_id_str, str(party_oid))):
+            cleaned = await delete_expired_members_in_doc(
+                db=db,
+                lookup_filter=lookup_filter,
+                now=resolve_now(now=now),
+            )
     return None if cleaned is None else cleaned[0]
 
 
@@ -404,30 +416,54 @@ async def delete_expired_members(
     *,
     db: AsyncIOMotorDatabase,
     now: datetime | None = None,
+    party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
 ) -> DeleteExpiredMembersResult:
     """Deletes expired temporary members across all parties with `expires_at <= now`."""
     current_now = resolve_now(now=now)
-    cursor = db[COLLECTION_PARTIES].find(
-        {
-            "members.expires_at": {
-                "$type": "date",
-                "$lte": current_now,
-            }
+    query: dict[str, Any] = {
+        "members.expires_at": {
+            "$type": "date",
+            "$lte": current_now,
         }
-    )
+    }
     parties_updated = 0
     members_deleted = 0
+
+    if party_locks is None:
+        cursor = db[COLLECTION_PARTIES].find(query)
+        async for doc in cursor:
+            party_id = doc.get("_id")
+            server_id = doc.get("server_id")
+            if party_id is None or server_id is None:
+                continue
+            cleaned = await delete_expired_members_in_doc(
+                db=db,
+                lookup_filter={"_id": party_id, "server_id": str(server_id)},
+                initial_doc=doc,
+                now=current_now,
+            )
+            if cleaned is not None and cleaned[1] > 0:
+                parties_updated += 1
+                members_deleted += cleaned[1]
+        return DeleteExpiredMembersResult(parties_updated=parties_updated, members_deleted=members_deleted)
+
+    cursor = db[COLLECTION_PARTIES].find(query, projection={"_id": 1, "server_id": 1})
+    targets: list[tuple[Any, str]] = []
     async for doc in cursor:
         party_id = doc.get("_id")
         server_id = doc.get("server_id")
         if party_id is None or server_id is None:
             continue
-        cleaned = await delete_expired_members_in_doc(
-            db=db,
-            lookup_filter={"_id": party_id, "server_id": str(server_id)},
-            initial_doc=doc,
-            now=current_now,
-        )
+        targets.append((party_id, str(server_id)))
+
+    for party_id, server_id_str in targets:
+        async with party_locks.acquire((server_id_str, str(party_id))):
+            cleaned = await delete_expired_members_in_doc(
+                db=db,
+                lookup_filter={"_id": party_id, "server_id": server_id_str},
+                initial_doc=None,
+                now=resolve_now(now=now),
+            )
         if cleaned is not None and cleaned[1] > 0:
             parties_updated += 1
             members_deleted += cleaned[1]

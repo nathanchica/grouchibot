@@ -1,4 +1,5 @@
 import logging
+from typing import Final
 
 import discord
 from discord.ext import commands
@@ -13,6 +14,18 @@ from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_m
 from utils.interactions import send_non_pinging_reply
 
 logger = logging.getLogger(__name__)
+
+_MENTION_COMMAND_SUCCEEDED_ATTR: Final[str] = "_grouchibot_mention_succeeded"
+
+
+def mark_mention_command_succeeded(*, context: commands.Context) -> None:
+    """Marks `context` as having completed a mention command successfully."""
+    setattr(context, _MENTION_COMMAND_SUCCEEDED_ATTR, True)
+
+
+def is_mention_command_succeeded(*, context: commands.Context) -> bool:
+    """Returns True when a mention command handler marked `context` as succeeded."""
+    return getattr(context, _MENTION_COMMAND_SUCCEEDED_ATTR, False) is True
 
 
 async def validate_interaction_guild(*, interaction: discord.Interaction) -> bool:
@@ -33,7 +46,7 @@ async def validate_mention_guild(*, context: commands.Context) -> bool:
 
 async def authorize_guild_admin_config(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     context: commands.Context,
 ) -> ServerConfig | None:
     """Validates guild context and server admin access, returning the ServerConfig or None."""
@@ -59,7 +72,7 @@ async def authorize_guild_admin_config(
 
 async def is_authorized_admin(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     context: commands.Context,
 ) -> bool:
     """Validates guild context and server admin authorization."""
@@ -72,7 +85,7 @@ async def reply_mention_usage(
     context: commands.Context,
     doc: CommandDoc,
     command_path: str | None = None,
-) -> None:
+) -> discord.Message | None:
     """Replies with the tree-formatted usage embed for a mention command, group, or top-level help."""
     color = await get_embed_color(
         db=bot.db,
@@ -84,7 +97,7 @@ async def reply_mention_usage(
         command_path=command_path,
         color=color,
     )
-    await send_non_pinging_reply(context=context, embed=embed)
+    return await send_non_pinging_reply(context=context, embed=embed)
 
 
 async def reply_admin_group_usage(

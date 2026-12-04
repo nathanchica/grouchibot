@@ -28,6 +28,7 @@ from db.validators import (
     validate_party_alias,
     validate_party_category,
 )
+from utils.lock import KeyedAsyncLock
 
 
 def _count_active_members(*, raw_members: object, now: datetime) -> int:
@@ -297,6 +298,30 @@ def _build_members_page_from_doc(
     )
 
 
+async def _cleanup_expired_under_lock(
+    *,
+    db: AsyncIOMotorDatabase,
+    party_oid: ObjectId,
+    server_id: str,
+    now: datetime | None,
+    fallback_now: datetime,
+    party_locks: KeyedAsyncLock[tuple[str, str]] | None,
+) -> tuple[Party, int] | None:
+    lookup_filter = {"_id": party_oid, "server_id": server_id}
+    if party_locks is None:
+        return await delete_expired_members_in_doc(
+            db=db,
+            lookup_filter=lookup_filter,
+            now=fallback_now,
+        )
+    async with party_locks.acquire((server_id, str(party_oid))):
+        return await delete_expired_members_in_doc(
+            db=db,
+            lookup_filter=lookup_filter,
+            now=resolve_now(now=now),
+        )
+
+
 async def get_party_members_page(
     *,
     db: AsyncIOMotorDatabase,
@@ -305,6 +330,7 @@ async def get_party_members_page(
     page: int = 0,
     page_size: int = DEFAULT_PARTY_PAGE_SIZE,
     now: datetime | None = None,
+    party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
 ) -> PartyMembersPage | None:
     """Loads one 25-member page using `$size` and `$slice` after deleting expired members."""
     if isinstance(page_size, bool) or page_size <= 0:
@@ -326,10 +352,13 @@ async def get_party_members_page(
         return None
 
     if doc.get("has_expired"):
-        cleaned = await delete_expired_members_in_doc(
+        cleaned = await _cleanup_expired_under_lock(
             db=db,
-            lookup_filter={"_id": party_oid, "server_id": server_id_str},
-            now=current_now,
+            party_oid=party_oid,
+            server_id=server_id_str,
+            now=now,
+            fallback_now=current_now,
+            party_locks=party_locks,
         )
         if cleaned is None:
             return None
@@ -361,10 +390,13 @@ async def get_party_members_page(
         if doc is None:
             return None
         if doc.get("has_expired"):
-            cleaned = await delete_expired_members_in_doc(
+            cleaned = await _cleanup_expired_under_lock(
                 db=db,
-                lookup_filter={"_id": party_oid, "server_id": server_id_str},
-                now=current_now,
+                party_oid=party_oid,
+                server_id=server_id_str,
+                now=now,
+                fallback_now=current_now,
+                party_locks=party_locks,
             )
             if cleaned is None:
                 return None

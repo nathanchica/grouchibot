@@ -180,7 +180,7 @@ async def execute_mention_fame(
 
 async def execute_mention_fame_check(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     context: commands.Context,
     args: str | None,
 ) -> MentionFameCheckResult:
@@ -188,10 +188,6 @@ async def execute_mention_fame_check(
     parsed = await parse_fame_check_args(context=context, args=args)
     if not parsed.success or parsed.target is None:
         return MentionFameCheckResult(status="rejected", error=parsed.error)
-
-    if db is None:
-        logger.error("Database handle is unavailable for fame check in server %s", context.guild.id)
-        return MentionFameCheckResult(status="error")
 
     try:
         summary = await get_user_fame_summary(
@@ -214,7 +210,7 @@ async def execute_mention_fame_check(
 
 async def execute_mention_fame_board(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     context: commands.Context,
     extra: str | None = None,
     page_size: int = 25,
@@ -232,10 +228,6 @@ async def execute_mention_fame_board(
             status="rejected",
             error=FameParseError(reason="invalid_board_usage", action="board"),
         )
-
-    if db is None:
-        logger.error("Database handle is unavailable for fame board in server %s", guild.id)
-        return MentionFameBoardResult(status="error")
 
     try:
         board_page, embed_color = await asyncio.gather(

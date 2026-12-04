@@ -199,16 +199,7 @@ async def test_prepare_give_fame_button_click_handles_timeout_ttl_and_card_error
             message_id=555,
             message_created_at=now - DEFAULT_FAME_CARD_TTL - timedelta(seconds=1),
         )
-        missing_db = await prepare_give_fame_button_click(
-            db=None,
-            card_id=TEST_CARD_ID,
-            guild_id=111,
-            user_id=444,
-            message_id=555,
-            message_created_at=now,
-        )
     assert expired_ttl.status == "expired"
-    assert missing_db.status == "error"
     mock_get_card.assert_not_awaited()
 
     with (

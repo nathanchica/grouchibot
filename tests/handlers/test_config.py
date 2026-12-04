@@ -6,6 +6,7 @@ from discord.ext import commands
 from command_docs.config import CONFIG_COMMAND_DOCS
 from db.constants import EmbedColor
 from db.models import ServerConfig
+from handlers.common import is_mention_command_succeeded
 from handlers.config import (
     handle_config_usage,
     handle_edit_config,
@@ -94,6 +95,7 @@ async def test_handle_config_usage_delegates_to_reply_admin_group_usage():
         doc=CONFIG_COMMAND_DOCS,
         command_path="config",
     )
+    assert is_mention_command_succeeded(context=context) is False
 
 
 async def test_handle_show_config_returns_early_when_unauthorized():
@@ -105,6 +107,7 @@ async def test_handle_show_config_returns_early_when_unauthorized():
 
     mock_auth.assert_awaited_once_with(db=db, context=context)
     context.reply.assert_not_awaited()
+    assert is_mention_command_succeeded(context=context) is False
 
 
 async def test_handle_show_config_replies_with_formatted_config_embed():
@@ -135,6 +138,7 @@ async def test_handle_show_config_replies_with_formatted_config_embed():
     assert "Deleted role (`404404`)" in fields["Admin Roles"]
     assert "<:customstar:555001>" in fields["Fame Emoji (+1)"]
     assert "unavailable in this server" in fields["Defame Emoji (-1)"]
+    assert is_mention_command_succeeded(context=context) is True
 
 
 async def test_handle_edit_config_returns_early_when_unauthorized():
@@ -175,6 +179,7 @@ async def test_handle_edit_config_replies_with_edit_view_and_binds_message():
     assert view.bot is bot
     assert view.message is sent_message
     assert view.container.accent_color == EmbedColor.TEAL.hex_value
+    assert is_mention_command_succeeded(context=context) is True
 
 
 async def test_handle_reset_config_returns_early_when_unauthorized():
@@ -200,6 +205,7 @@ async def test_handle_reset_config_blocks_self_lockout_before_sending_view():
     assert args == (SELF_LOCKOUT_ERROR,)
     assert "view" not in kwargs
     assert "embed" not in kwargs
+    assert is_mention_command_succeeded(context=context) is False
 
 
 async def test_handle_reset_config_sends_confirmation_prompt_and_binds_message():
@@ -234,3 +240,15 @@ async def test_handle_reset_config_sends_confirmation_prompt_and_binds_message()
     assert view.config == config
     assert view.guild is context.guild
     assert view.message is sent_message
+    assert is_mention_command_succeeded(context=context) is True
+
+    failed_reply_context = _make_context(
+        author_roles=[999],
+        permissions=discord.Permissions(moderate_members=True),
+    )
+    with (
+        patch("handlers.config.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
+        patch("handlers.config.send_non_pinging_reply", new=AsyncMock(return_value=None)),
+    ):
+        await handle_reset_config(db=db, context=failed_reply_context)
+    assert is_mention_command_succeeded(context=failed_reply_context) is False

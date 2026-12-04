@@ -6,7 +6,7 @@ This guide outlines how **grouchibot** is structured, how commands and events fl
 
 ## Entrypoints & Lifecycle
 
-- **`bot.py`**: Connects and initializes MongoDB (`init_db`), loads all extensions in `cogs/` (excluding files starting with `_`), enforces server-scoped user timeouts globally (`interaction_check` and `_check_user_not_timed_out`), re-runs edited mention commands within 15 minutes (`on_message_edit`), and handles top-level timeout, database, and unknown-command errors.
+- **`bot.py`**: Connects and initializes MongoDB (`init_db`), loads all extensions in `cogs/` (excluding files starting with `_`), enforces server-scoped user timeouts globally (`interaction_check` and `_check_user_not_timed_out`), re-runs edited mention commands within 15 minutes (`on_message_edit`) while deduplicating already-succeeded messages for 20 minutes via `IdempotencyGuard`, and handles top-level timeout, database, and unknown-command errors.
 - **`sync.py`**: Boots `GrouchiBot(connect_db=False)` to sync or clear slash commands (`--guild`, `--global`, `--clear`) on demand.
 - **`dev.py`**: Runs `bot.py` under `watchfiles` for local hot reloading.
 - **`setup_db.py`**: Runs `db.setup.cli_main` to verify MongoDB connectivity and create collections and indexes.
@@ -23,7 +23,7 @@ This guide outlines how **grouchibot** is structured, how commands and events fl
 | **`services/`** | Argument parsing, input validation, domain invariants and permissions (`ServiceError` subclasses), and database orchestration returning typed dataclasses. Never imports `cogs/`, `handlers/`, or `views/`, and never sends Discord messages. |
 | **`views/`** | Embed builders, formatters, and `discord.ui` views/components whose interactive callbacks verify callers via `views/common.py` and delegate mutations to `services/`. |
 | **`db/`** | Motor async persistence, Pydantic models, JSON schemas, indexes, atomic transactions, and TTL-cached server config/timeout lookups. |
-| **`utils/`** | Shared reply helpers (`utils/interactions.py`), formatting, text/emoji utilities, locks, avatar compositing, and Discord user/name resolution. |
+| **`utils/`** | Shared reply helpers (`utils/interactions.py`), formatting, text/emoji utilities, locks, TTL idempotency cache/guards (`utils/idempotency.py`), avatar compositing, and Discord user/name resolution. |
 
 ---
 

@@ -10,7 +10,7 @@ from command_docs.profile import (
     PROFILE_RESET_COMMAND_DOCS,
     PROFILE_SET_COMMAND_DOCS,
 )
-from handlers.common import is_authorized_admin, reply_admin_group_usage
+from handlers.common import is_authorized_admin, mark_mention_command_succeeded, reply_admin_group_usage
 from services.profile.errors import ProfileInputError
 from services.profile.validation import resolve_bio_update, resolve_image_update, resolve_nickname_update
 from utils.constants import RATE_LIMITED_ERROR
@@ -73,6 +73,7 @@ async def _apply_member_edit(
         )
         return
 
+    mark_mention_command_succeeded(context=context)
     await send_non_pinging_reply(context=context, message=success_message)
 
 

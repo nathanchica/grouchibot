@@ -9,9 +9,12 @@ from discord.ext import commands
 
 from utils.user import (
     DISPLAY_NAME_FETCH_CONCURRENCY,
+    ExtractedUserMentions,
+    UserMentionParseError,
     clear_display_name_cache,
     clear_user_bot_cache,
     extract_user_id,
+    extract_user_mentions,
     is_bot_or_system_user,
     is_bot_or_unresolvable,
     resolve_cached_display_names,
@@ -58,6 +61,72 @@ def _make_not_found() -> discord.NotFound:
 )
 def test_extract_user_id(token: str, expected: int | None) -> None:
     assert extract_user_id(token=token) == expected
+
+
+def test_extract_user_mentions_strict_and_trailing_modes() -> None:
+    u1 = 100000000000000001
+    u2 = 200000000000000002
+    u3 = 300000000000000003
+    role_id = 400000000000000001
+
+    with pytest.raises(ValueError, match="max_targets must be positive"):
+        extract_user_mentions(text=f"<@{u1}>", max_targets=0)
+
+    # Strict multi-target mode deduplicates while preserving order.
+    assert extract_user_mentions(
+        text=f"  <@{u2}>, <@!{u1}> <@{u2}><@{u3}>  ",
+        max_targets=3,
+        allow_trailing=False,
+    ) == ExtractedUserMentions(user_ids=(u2, u1, u3))
+
+    for bad_strict, expected_reason in (
+        (None, "missing"),
+        ("   ", "missing"),
+        ("alice", "missing"),
+        (f", <@{u1}>", "missing"),
+        (f"<@&{role_id}>", "role"),
+        (f"<@{u1}> <@&{role_id}>", "role"),
+        ("@everyone", "mass_mention"),
+        (f"<@{u1}>, @here", "mass_mention"),
+        (f"<@{u1}>,", "invalid_trailing"),
+        (f"<@{u1}>, <@{u2}>,", "invalid_trailing"),
+        (f"<@{u1}>,, <@{u2}>", "invalid_trailing"),
+        (f"<@{u1}> extra", "invalid_trailing"),
+    ):
+        with pytest.raises(UserMentionParseError) as exc_info:
+            extract_user_mentions(text=bad_strict, max_targets=5, allow_trailing=False)
+        assert exc_info.value.reason == expected_reason
+
+    with pytest.raises(UserMentionParseError) as too_many_exc:
+        extract_user_mentions(text=f"<@{u1}> <@{u2}> <@{u3}>", max_targets=2, allow_trailing=False)
+    assert too_many_exc.value.reason == "too_many"
+    assert too_many_exc.value.max_targets == 2
+
+    # max_targets=1 rejects duplicates and multiple mentions with reason="multiple".
+    assert extract_user_mentions(text=f" <@!{u1}> ", max_targets=1, allow_trailing=False) == ExtractedUserMentions(
+        user_ids=(u1,)
+    )
+    for multiple_input in (f"<@{u1}> <@{u2}>", f"<@{u1}>, <@{u1}>"):
+        with pytest.raises(UserMentionParseError) as mult_exc:
+            extract_user_mentions(text=multiple_input, max_targets=1, allow_trailing=False)
+        assert mult_exc.value.reason == "multiple"
+
+    # Leading-mention mode preserves trailing text and consumes separator before trailing text.
+    assert extract_user_mentions(
+        text=f"  <@{u1}>, <@{u2}>, thanks for carrying!",
+        max_targets=5,
+        allow_trailing=True,
+    ) == ExtractedUserMentions(user_ids=(u1, u2), trailing_text="thanks for carrying!")
+    assert extract_user_mentions(
+        text=f"<@{u1}>,<@{u2}>,",
+        max_targets=5,
+        allow_trailing=True,
+    ) == ExtractedUserMentions(user_ids=(u1, u2), trailing_text="")
+    assert extract_user_mentions(
+        text=f"<@{u1}> @everyone_squad gg",
+        max_targets=5,
+        allow_trailing=True,
+    ) == ExtractedUserMentions(user_ids=(u1,), trailing_text="@everyone_squad gg")
 
 
 async def test_resolve_guild_member_uses_cache_fetch_and_member_converter(monkeypatch: pytest.MonkeyPatch) -> None:

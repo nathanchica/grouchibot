@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 async def get_embed_color(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int | None,
 ) -> int:
     """Returns the configured embed hex color for `guild_id`, or the default color."""
@@ -34,7 +34,7 @@ async def get_embed_color(
 
 async def authorize_server_admin(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     user: discord.User | discord.Member,
 ) -> ServerConfig:

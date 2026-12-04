@@ -20,6 +20,9 @@ class InvalidUserMessageError(ValueError):
 
 
 _CUSTOM_EMOJI_RE = re.compile(r"(<a?:[a-zA-Z0-9_]{2,32}:[0-9]{17,20}>)")
+_ROLE_MENTION_RE = re.compile(r"<@&([0-9]+)>")
+_USER_MENTION_RE = re.compile(r"<@!?([0-9]{15,22})>")
+_MASS_MENTION_RE = re.compile(r"@(everyone|here)", re.IGNORECASE)
 _LINK_LABEL_ESCAPE_RE = re.compile(r"([\\_*~`|[\]])")
 _URL_OR_INVITE_RE = re.compile(
     r"(?:\b[a-z][a-z0-9+.-]*://\S+|\bwww\.\S+|\b(?:discord\.gg|discord(?:app)?\.com/invite)/\S+)",
@@ -101,6 +104,52 @@ def normalize_user_message(
     return normalized
 
 
+def escape_discord_mentions(
+    *,
+    text: str,
+    include_user_mentions: bool = True,
+) -> str:
+    """Neutralizes Discord mass/role (and optionally user) mentions with zero-width spaces."""
+    escaped = _ROLE_MENTION_RE.sub("<@\u200b&\\1>", text)
+    if include_user_mentions:
+        escaped = _USER_MENTION_RE.sub(lambda match: f"<@\u200b{match.group(0)[2:]}", escaped)
+        escaped = discord.utils.escape_mentions(escaped)
+    return _MASS_MENTION_RE.sub("@\u200b\\1", escaped)
+
+
+def escape_non_user_mentions(
+    *,
+    text: str,
+    guild: discord.Guild | None = None,
+    role_mentions: Sequence[discord.Role] = (),
+) -> str:
+    """Resolves guild role mentions to `@Role` text and neutralizes `@everyone`, `@here`, and `<@&role_id>`."""
+
+    def _replace_role_mention(match: re.Match[str]) -> str:
+        raw_id = match.group(1)
+        if 15 <= len(raw_id) <= 22:
+            role_id = int(raw_id)
+            role_obj = guild.get_role(role_id) if guild is not None else None
+            if role_obj is None and role_mentions:
+                role_obj = discord.utils.get(role_mentions, id=role_id)
+            role_name = getattr(role_obj, "name", None)
+            if isinstance(role_name, str):
+                cleaned_role_name = normalize_single_line(text=role_name)
+                if cleaned_role_name is not None:
+                    safe_role_name = escape_discord_mentions(
+                        text=cleaned_role_name,
+                        include_user_mentions=True,
+                    )
+                    return escape_discord_mentions(
+                        text=f"@{safe_role_name}",
+                        include_user_mentions=False,
+                    )
+        return f"<@\u200b&{raw_id}>"
+
+    resolved_roles = _ROLE_MENTION_RE.sub(_replace_role_mention, text)
+    return escape_discord_mentions(text=resolved_roles, include_user_mentions=False)
+
+
 def escape_discord_text(*, text: str, escape_brackets: bool = False) -> str:
     """Escapes Discord markdown and mentions while preserving valid custom emojis.
 
@@ -118,7 +167,7 @@ def escape_discord_text(*, text: str, escape_brackets: bool = False) -> str:
                 if escape_brackets
                 else discord.utils.escape_markdown(part, ignore_links=False)
             )
-            escaped_parts.append(discord.utils.escape_mentions(escaped_md))
+            escaped_parts.append(escape_discord_mentions(text=escaped_md))
     return "".join(escaped_parts)
 
 
@@ -135,7 +184,7 @@ def format_code_preview(*, text: str, max_length: int = DEFAULT_CODE_PREVIEW_LEN
         raise ValueError("max_length must be positive")
     cleaned = " ".join(strip_unsafe_chars(text=text).split()).replace("`", "'")
     truncated = f"{cleaned[:max_length]}..." if len(cleaned) > max_length else cleaned
-    return discord.utils.escape_mentions(truncated)
+    return escape_discord_mentions(text=truncated)
 
 
 def format_english_list(*, items: Sequence[str]) -> str:

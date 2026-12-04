@@ -2,7 +2,7 @@ from discord.ext import commands
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from command_docs.timeout import TIMEOUT_COMMAND_DOCS
-from handlers.common import authorize_guild_admin_config, is_authorized_admin
+from handlers.common import authorize_guild_admin_config, is_authorized_admin, mark_mention_command_succeeded
 from services.timeout.actions import (
     apply_mention_timeout,
     cancel_mention_timeout,
@@ -56,6 +56,7 @@ async def handle_timeout(
         )
         return
 
+    mark_mention_command_succeeded(context=context)
     await send_non_pinging_reply(
         context=context,
         message=format_timeout_applied_message(
@@ -67,7 +68,7 @@ async def handle_timeout(
 
 async def handle_cancel_timeout(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     context: commands.Context,
     target: str | None = None,
 ) -> None:
@@ -93,12 +94,16 @@ async def handle_cancel_timeout(
         if result.canceled
         else format_timeout_not_active_message(user_id=result.user_id)
     )
-    await send_non_pinging_reply(context=context, message=message)
+    if result.canceled:
+        mark_mention_command_succeeded(context=context)
+    sent = await send_non_pinging_reply(context=context, message=message)
+    if not result.canceled and sent is not None:
+        mark_mention_command_succeeded(context=context)
 
 
 async def handle_list_timeouts(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     context: commands.Context,
     extra: str | None = None,
 ) -> None:
@@ -126,7 +131,9 @@ async def handle_list_timeouts(
             timeouts=timeouts,
             embed_color=embed_color,
         )
-        await send_non_pinging_reply(context=context, embed=embed)
+        sent = await send_non_pinging_reply(context=context, embed=embed)
+        if sent is not None:
+            mark_mention_command_succeeded(context=context)
         return
 
     view = TimeoutListView(
@@ -140,3 +147,5 @@ async def handle_list_timeouts(
         embed=view.build_current_embed(),
         view=view,
     )
+    if view.message is not None:
+        mark_mention_command_succeeded(context=context)

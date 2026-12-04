@@ -10,6 +10,7 @@ from command_docs.profile import (
     PROFILE_RESET_COMMAND_DOCS,
     PROFILE_SET_COMMAND_DOCS,
 )
+from handlers.common import is_mention_command_succeeded
 from handlers.profile import (
     MISSING_MEMBER_ERROR,
     NICK_FORBIDDEN_ERROR,
@@ -91,6 +92,7 @@ async def test_profile_usage_handlers_delegate_to_reply_admin_group_usage(
         doc=expected_doc,
         command_path=expected_path,
     )
+    assert is_mention_command_succeeded(context=context) is False
 
 
 @pytest.mark.parametrize(
@@ -195,6 +197,7 @@ async def test_handle_profile_set_nick_success_escapes_markdown_and_mentions():
         _assert_non_pinging_reply(context)
         == "Updated my nickname for this server to **Cool \\*Bot\\* @\u200beveryone**."
     )
+    assert is_mention_command_succeeded(context=context) is True
 
 
 async def test_handle_profile_set_bio_success_omits_value_from_reply():
@@ -242,6 +245,7 @@ async def test_profile_text_handlers_reply_on_validation_error(call_fn, resolver
 
     context.guild.me.edit.assert_not_awaited()
     assert _assert_non_pinging_reply(context) == error_msg
+    assert is_mention_command_succeeded(context=context) is False
 
 
 @pytest.mark.parametrize(
@@ -326,6 +330,7 @@ async def test_profile_handlers_handle_forbidden_errors(call_fn, expected_forbid
         await call_fn(bot, context)
 
     assert _assert_non_pinging_reply(context) == expected_forbidden_message
+    assert is_mention_command_succeeded(context=context) is False
 
 
 @pytest.mark.parametrize(
@@ -349,3 +354,4 @@ async def test_profile_handlers_handle_http_exceptions(status: int, expected_mes
         await handle_profile_set_image(bot=bot, context=context, field_name="avatar", extra=None)
 
     assert _assert_non_pinging_reply(context) == expected_message
+    assert is_mention_command_succeeded(context=context) is False

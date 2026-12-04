@@ -5,6 +5,7 @@ from discord.ext import commands
 
 from command_docs.help import HELP_COMMAND_DOCS
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor
+from handlers.common import is_mention_command_succeeded
 from handlers.help import handle_help
 
 
@@ -102,3 +103,9 @@ async def test_handle_help_works_in_dm():
     assert embed.color is not None and embed.color.value == DEFAULT_EMBED_COLOR.hex_value
     assert embed.fields[0].name == "@GlobalGrouchi"
     assert embed.fields[1].name == "@GlobalGrouchi fame"
+    assert is_mention_command_succeeded(context=dm_context) is True
+
+    failed_context = _make_context(in_guild=False)
+    with patch("handlers.help.reply_mention_usage", new=AsyncMock(return_value=None)):
+        await handle_help(bot=bot, context=failed_context)
+    assert is_mention_command_succeeded(context=failed_context) is False

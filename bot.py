@@ -13,7 +13,9 @@ from db.client import close_mongo_client, get_database, is_configured_mongo_uri,
 from db.errors import TimeoutLookupError, is_database_error
 from db.setup import init_db
 from db.timeouts import fetch_active_timeout
+from handlers.common import is_mention_command_succeeded
 from utils.constants import GENERIC_ERROR
+from utils.idempotency import IdempotencyGuard, extract_message_idempotency_key
 from utils.interactions import send_ephemeral_notice, send_non_pinging_reply
 from utils.text import escape_discord_text
 from views.common import format_timeout_notice
@@ -147,6 +149,7 @@ class GrouchiBot(commands.Bot):
         )
         self.db: AsyncIOMotorDatabase | None = None
         self.connect_db = connect_db
+        self.mention_idempotency: IdempotencyGuard[tuple[str, str]] = IdempotencyGuard()
         self.add_check(self._check_user_not_timed_out)
 
     async def _check_user_not_timed_out(self, context: commands.Context) -> bool:
@@ -200,10 +203,30 @@ class GrouchiBot(commands.Bot):
                         raise
 
     async def close(self):
-        if self.connect_db:
-            await close_mongo_client()
-        self.db = None
-        await super().close()
+        try:
+            await super().close()
+        finally:
+            if self.connect_db:
+                await close_mongo_client()
+            self.db = None
+
+    async def invoke(self, context: commands.Context, /) -> None:
+        """Deduplicates edited mention commands once a command invocation succeeds on that message."""
+        if context.command is None and not context.invoked_with:
+            await super().invoke(context)
+            return
+
+        key = extract_message_idempotency_key(message=context.message, guild=context.guild)
+        if key is None:
+            await super().invoke(context)
+            return
+
+        async with self.mention_idempotency.acquire(key):
+            if self.mention_idempotency.contains(key):
+                return
+            await super().invoke(context)
+            if is_mention_command_succeeded(context=context):
+                self.mention_idempotency.mark(key)
 
     async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
         """Re-processes commands when a user edits a recent message's content or attachments."""

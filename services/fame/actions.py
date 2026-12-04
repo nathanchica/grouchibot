@@ -160,7 +160,7 @@ async def set_user_fame_as_admin(
 
 async def prepare_give_fame_button_click(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     card_id: str,
     guild_id: int,
     user_id: int,
@@ -182,9 +182,6 @@ async def prepare_give_fame_button_click(
 
     if message_created_at is not None and datetime.now(UTC) - message_created_at >= ttl:
         return GiveFameButtonPreparation(status="expired")
-
-    if db is None:
-        return GiveFameButtonPreparation(status="error")
 
     try:
         card = await get_fame_card_record(db=db, card_id=card_id)

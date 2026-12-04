@@ -2,7 +2,11 @@ from discord.ext import commands
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from command_docs.config import CONFIG_COMMAND_DOCS
-from handlers.common import authorize_guild_admin_config, reply_admin_group_usage
+from handlers.common import (
+    authorize_guild_admin_config,
+    mark_mention_command_succeeded,
+    reply_admin_group_usage,
+)
 from services.config.common import ensure_not_self_lockout
 from services.config.errors import ConfigError
 from utils.interactions import send_non_pinging_reply
@@ -27,7 +31,7 @@ async def handle_config_usage(*, bot: commands.Bot, context: commands.Context) -
 
 async def handle_show_config(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     context: commands.Context,
 ) -> None:
     """Displays the server's current configuration."""
@@ -35,7 +39,9 @@ async def handle_show_config(
     if config is None:
         return
     embed = build_config_embed(config=config, guild=context.guild)
-    await send_non_pinging_reply(context=context, embed=embed)
+    sent = await send_non_pinging_reply(context=context, embed=embed)
+    if sent is not None:
+        mark_mention_command_succeeded(context=context)
 
 
 async def handle_edit_config(*, bot: commands.Bot, context: commands.Context) -> None:
@@ -54,11 +60,13 @@ async def handle_edit_config(*, bot: commands.Bot, context: commands.Context) ->
         context=context,
         view=view,
     )
+    if view.message is not None:
+        mark_mention_command_succeeded(context=context)
 
 
 async def handle_reset_config(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     context: commands.Context,
 ) -> None:
     """Prompts for confirmation before resetting all server settings to defaults."""
@@ -86,3 +94,5 @@ async def handle_reset_config(
         embed=build_reset_prompt_embed(config=config, guild=context.guild),
         view=view,
     )
+    if view.message is not None:
+        mark_mention_command_succeeded(context=context)

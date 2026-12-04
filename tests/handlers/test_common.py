@@ -13,6 +13,8 @@ from db.models import ServerConfig
 from handlers.common import (
     authorize_guild_admin_config,
     is_authorized_admin,
+    is_mention_command_succeeded,
+    mark_mention_command_succeeded,
     reply_admin_group_usage,
     reply_mention_usage,
     validate_interaction_guild,
@@ -270,3 +272,36 @@ async def test_reply_admin_group_usage_authorizes_and_uses_config_color():
     assert embed.title == "config [settings]"
     assert embed.color is not None and embed.color.value == EmbedColor.GOLD.hex_value
     assert embed.fields[0].name == "@CustomBot config"
+
+
+async def test_mention_command_succeeded_flag_and_reply_mention_usage_return_value():
+    context = _make_context()
+    assert is_mention_command_succeeded(context=context) is False
+
+    mark_mention_command_succeeded(context=context)
+    assert is_mention_command_succeeded(context=context) is True
+
+    bot = _make_bot()
+    sent_message = MagicMock(spec=discord.Message)
+    ctx_for_reply = _make_context()
+    ctx_for_reply.reply = AsyncMock(return_value=sent_message)
+    with patch("handlers.common.get_embed_color", new=AsyncMock(return_value=EmbedColor.AQUA.hex_value)):
+        returned = await reply_mention_usage(
+            bot=bot,
+            context=ctx_for_reply,
+            doc=CONFIG_COMMAND_DOCS,
+            command_path="config",
+        )
+    assert returned is sent_message
+
+    with (
+        patch("handlers.common.get_embed_color", new=AsyncMock(return_value=EmbedColor.AQUA.hex_value)),
+        patch("handlers.common.send_non_pinging_reply", new=AsyncMock(return_value=None)),
+    ):
+        failed = await reply_mention_usage(
+            bot=bot,
+            context=ctx_for_reply,
+            doc=CONFIG_COMMAND_DOCS,
+            command_path="config",
+        )
+    assert failed is None
