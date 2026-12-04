@@ -8,6 +8,7 @@ from pymongo.errors import ServerSelectionTimeoutError
 
 from db.constants import EmbedColor
 from db.models import ServerConfig, UserTimeout
+from handlers.common import is_mention_command_succeeded
 from handlers.timeout import handle_cancel_timeout, handle_list_timeouts, handle_timeout
 from services.timeout.actions import ApplyTimeoutResult, CancelTimeoutResult
 from services.timeout.errors import (
@@ -96,6 +97,7 @@ async def test_handle_timeout_without_args_displays_usage_embed(raw_args: str | 
     assert "@grouchibot timeout @user <time>" in field_names
     assert "@grouchibot timeout cancel @user" in field_names
     assert "@grouchibot timeout list" in field_names
+    assert is_mention_command_succeeded(context=context) is False
 
 
 async def test_handle_timeout_success_formats_applied_message():
@@ -121,6 +123,7 @@ async def test_handle_timeout_success_formats_applied_message():
     mock_apply.assert_awaited_once_with(db=bot.db, context=context, args="<@333> 10m")
     args, _kwargs = _assert_non_pinging_reply(context)
     assert args == (f"<@333> has been timed out until <t:{int(expires_at.timestamp())}:F>.",)
+    assert is_mention_command_succeeded(context=context) is True
 
 
 @pytest.mark.parametrize(
@@ -146,6 +149,7 @@ async def test_handle_timeout_formats_service_errors(service_error: TimeoutServi
 
     args, _kwargs = _assert_non_pinging_reply(context)
     assert args == (format_timeout_error_message(error=service_error),)
+    assert is_mention_command_succeeded(context=context) is False
 
 
 async def test_handle_timeout_propagates_unexpected_errors():
@@ -200,6 +204,17 @@ async def test_handle_cancel_timeout_success_and_not_active(canceled: bool, expe
     mock_cancel.assert_awaited_once_with(db=db, context=context, target="<@333>")
     args, _kwargs = _assert_non_pinging_reply(context)
     assert args == (expected_message,)
+    assert is_mention_command_succeeded(context=context) is True
+
+    # A canceled timeout marks succeeded even if Discord reply delivery fails, whereas a non-active reply does not.
+    canceled_reply_fail_ctx = _make_context()
+    with (
+        patch("handlers.timeout.is_authorized_admin", new=AsyncMock(return_value=True)),
+        patch("handlers.timeout.cancel_mention_timeout", new=AsyncMock(return_value=result)),
+        patch("handlers.timeout.send_non_pinging_reply", new=AsyncMock(return_value=None)),
+    ):
+        await handle_cancel_timeout(db=db, context=canceled_reply_fail_ctx, target="<@333>")
+    assert is_mention_command_succeeded(context=canceled_reply_fail_ctx) is canceled
 
 
 @pytest.mark.parametrize(
@@ -223,6 +238,7 @@ async def test_handle_cancel_timeout_formats_service_errors(service_error: Timeo
 
     args, _kwargs = _assert_non_pinging_reply(context)
     assert args == (format_timeout_error_message(error=service_error),)
+    assert is_mention_command_succeeded(context=context) is False
 
 
 async def test_handle_cancel_timeout_propagates_unexpected_errors():
@@ -356,3 +372,4 @@ async def test_handle_list_timeouts_multipage_replies_with_view_and_binds_messag
     assert view.timeouts == tuple(timeouts)
     assert view.embed_color == EmbedColor.GREEN.hex_value
     assert view.message is sent_message
+    assert is_mention_command_succeeded(context=context) is True

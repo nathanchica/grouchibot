@@ -2,7 +2,7 @@ from discord.ext import commands
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import FameSource
-from handlers.common import reply_mention_usage, validate_mention_guild
+from handlers.common import mark_mention_command_succeeded, reply_mention_usage, validate_mention_guild
 from services.fame.errors import FameError
 from services.fame.mentions import (
     execute_mention_fame,
@@ -63,6 +63,7 @@ async def handle_mention_fame(
     )
 
     if outcome.status == "already_executed":
+        mark_mention_command_succeeded(context=context)
         return
     if outcome.status == "show_usage":
         await reply_mention_usage(bot=bot, context=context, doc=doc, command_path=command_path)
@@ -70,6 +71,8 @@ async def handle_mention_fame(
     if outcome.status != "success" or outcome.parsed is None or outcome.embed_color is None:
         await _send_fame_mention_failure(context=context, status=outcome.status, error=outcome.error)
         return
+
+    mark_mention_command_succeeded(context=context)
 
     view = FameActionView(
         db=bot.db,
@@ -115,7 +118,9 @@ async def handle_mention_fame_check(
         total_fame=outcome.summary.total_fame,
         embed_color=outcome.summary.embed_color,
     )
-    await send_non_pinging_reply(context=context, embed=embed)
+    sent = await send_non_pinging_reply(context=context, embed=embed)
+    if sent is not None:
+        mark_mention_command_succeeded(context=context)
 
 
 async def handle_mention_fame_board(
@@ -148,7 +153,9 @@ async def handle_mention_fame_board(
             page_size=outcome.page.page_size,
             total_count=outcome.page.total_count,
         )
-        await send_non_pinging_reply(context=context, embed=embed)
+        sent = await send_non_pinging_reply(context=context, embed=embed)
+        if sent is not None:
+            mark_mention_command_succeeded(context=context)
         return
 
     view = FameBoardView(
@@ -165,3 +172,5 @@ async def handle_mention_fame_board(
         embed=view.build_current_embed(),
         view=view,
     )
+    if view.message is not None:
+        mark_mention_command_succeeded(context=context)

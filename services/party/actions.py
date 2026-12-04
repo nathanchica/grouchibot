@@ -1,11 +1,10 @@
 import asyncio
 import logging
-from collections import OrderedDict
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from typing import Final, Literal
+from datetime import datetime
+from typing import Literal
 
 import discord
 from bson import ObjectId
@@ -45,7 +44,6 @@ from db.parties import (
 from db.parties.common import normalize_party_object_id, resolve_now
 from db.parties.types import UNSET, UnsetType
 from db.validators import (
-    ensure_utc_datetime,
     validate_party_access,
     validate_party_category,
     validate_party_membership_type,
@@ -78,85 +76,9 @@ from utils.user import is_bot_or_system_user, resolve_display_names
 
 logger = logging.getLogger(__name__)
 
-ANNOUNCE_IDEMPOTENCY_TTL: Final[timedelta] = timedelta(minutes=20)
-ANNOUNCE_IDEMPOTENCY_MAXSIZE: Final[int] = 4096
-
 PartyCommandScope = Literal["all", "member", "host_or_admin"]
 
-
-class AnnounceIdempotencyCache:
-    """Bounded in-memory TTL cache tracking executed mention announcements by `(server_id, message_id)`."""
-
-    def __init__(
-        self,
-        *,
-        ttl: timedelta = ANNOUNCE_IDEMPOTENCY_TTL,
-        maxsize: int = ANNOUNCE_IDEMPOTENCY_MAXSIZE,
-    ) -> None:
-        if not isinstance(ttl, timedelta) or ttl <= timedelta(0):
-            raise ValueError("ttl must be positive")
-        if isinstance(maxsize, bool) or not isinstance(maxsize, int) or maxsize <= 0:
-            raise ValueError("maxsize must be a positive integer")
-        self.ttl = ttl
-        self.maxsize = maxsize
-        self._entries: OrderedDict[tuple[str, str], datetime] = OrderedDict()
-
-    def __len__(self) -> int:
-        return len(self._entries)
-
-    @staticmethod
-    def _resolve_now(*, now: datetime | None = None) -> datetime:
-        return datetime.now(UTC) if now is None else ensure_utc_datetime(now)
-
-    def _prune_expired(self, *, current_now: datetime) -> None:
-        expired_keys = [key for key, expires_at in self._entries.items() if expires_at <= current_now]
-        for key in expired_keys:
-            del self._entries[key]
-
-    def contains(self, key: tuple[str, str], *, now: datetime | None = None) -> bool:
-        """Returns True when `key` was recorded within the active TTL window."""
-        current_now = self._resolve_now(now=now)
-        self._prune_expired(current_now=current_now)
-        return key in self._entries
-
-    def mark(self, key: tuple[str, str], *, now: datetime | None = None) -> None:
-        """Records `key` as executed until `now + ttl`, evicting the oldest entry if full."""
-        current_now = self._resolve_now(now=now)
-        self._prune_expired(current_now=current_now)
-        if key in self._entries:
-            self._entries.move_to_end(key)
-        self._entries[key] = current_now + self.ttl
-        while len(self._entries) > self.maxsize:
-            self._entries.popitem(last=False)
-
-    def unmark(self, key: tuple[str, str]) -> bool:
-        """Removes `key` from the cache if present, returning True when removed."""
-        return self._entries.pop(key, None) is not None
-
-    def clear(self) -> None:
-        """Clears all cached idempotency keys."""
-        self._entries.clear()
-
-
 _DEFAULT_PARTY_LOCKS: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
-_DEFAULT_ANNOUNCE_LOCKS: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
-_DEFAULT_ANNOUNCE_CACHE: AnnounceIdempotencyCache = AnnounceIdempotencyCache()
-
-
-def clear_announce_idempotency_cache() -> None:
-    """Clears the default announcement edit-idempotency cache."""
-    _DEFAULT_ANNOUNCE_CACHE.clear()
-
-
-def release_announce_idempotency(
-    *,
-    server_id: str,
-    source_message_id: str,
-    announce_cache: AnnounceIdempotencyCache | None = None,
-) -> bool:
-    """Removes a failed announcement's `(server_id, source_message_id)` idempotency key."""
-    cache = _DEFAULT_ANNOUNCE_CACHE if announce_cache is None else announce_cache
-    return cache.unmark((str(server_id), str(source_message_id)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,15 +220,6 @@ class PartyAnnounceResult:
     actor_id: str
     message: str
     member_user_ids: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class MentionPartyAnnounceResult:
-    """Outcome of idempotent mention announcement preparation."""
-
-    status: Literal["already_executed", "ready"]
-    announcement: PartyAnnounceResult | None = None
-    idempotency_key: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1155,67 +1068,24 @@ async def prepare_party_announce(
         guild=guild,
         role_mentions=role_mentions,
     )
-    party = await _load_party_by_id_or_alias(
+    actor_id_str = str(actor_id)
+    async with _acquire_locked_party(
         db=database,
         server_id=str(guild_id),
         alias=normalized_alias,
         party_locks=party_locks,
         now=now,
-    )
-    actor_id_str = str(actor_id)
-    if _find_member(party=party, user_id=actor_id_str) is None:
-        raise NotPartyMemberError(alias=party.alias, user_id=actor_id_str, action="announce")
+    ) as (_, _, party, _):
+        if _find_member(party=party, user_id=actor_id_str) is None:
+            raise NotPartyMemberError(alias=party.alias, user_id=actor_id_str, action="announce")
+        member_user_ids = tuple(member.user_id for member in party.members)
 
-    member_user_ids = tuple(member.user_id for member in party.members)
     return PartyAnnounceResult(
         party=party,
         actor_id=actor_id_str,
         message=sanitized_message,
         member_user_ids=member_user_ids,
     )
-
-
-async def prepare_mention_party_announce(
-    *,
-    db: AsyncIOMotorDatabase | None,
-    guild_id: int,
-    actor_id: int,
-    source_message_id: int | str,
-    alias: str,
-    message: str | None,
-    guild: discord.Guild | None = None,
-    role_mentions: Sequence[discord.Role] = (),
-    announce_cache: AnnounceIdempotencyCache | None = None,
-    announce_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
-    party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
-    now: datetime | None = None,
-) -> MentionPartyAnnounceResult:
-    """Enforces 20-minute TTL `(server_id, source_message_id)` edit idempotency for mention announcements."""
-    database = _require_db(db)
-    cache = _DEFAULT_ANNOUNCE_CACHE if announce_cache is None else announce_cache
-    locks = _DEFAULT_ANNOUNCE_LOCKS if announce_locks is None else announce_locks
-    key = (str(guild_id), str(source_message_id))
-
-    async with locks.acquire(key):
-        if cache.contains(key, now=now):
-            return MentionPartyAnnounceResult(status="already_executed")
-        announcement = await prepare_party_announce(
-            db=database,
-            guild_id=guild_id,
-            actor_id=actor_id,
-            alias=alias,
-            message=message,
-            guild=guild,
-            role_mentions=role_mentions,
-            party_locks=party_locks,
-            now=now,
-        )
-        cache.mark(key, now=now)
-        return MentionPartyAnnounceResult(
-            status="ready",
-            announcement=announcement,
-            idempotency_key=key,
-        )
 
 
 async def load_server_parties_page(

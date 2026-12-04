@@ -20,10 +20,7 @@ from db.models import PartyMember
 from db.parties.types import UNSET
 from db.server_config import clear_server_config_cache
 from services.party.actions import (
-    ANNOUNCE_IDEMPOTENCY_TTL,
-    AnnounceIdempotencyCache,
     add_members_to_party,
-    clear_announce_idempotency_cache,
     create_server_party,
     delete_server_party,
     edit_server_party,
@@ -33,13 +30,11 @@ from services.party.actions import (
     load_party_autocomplete_candidates,
     load_party_members_page,
     load_server_parties_page,
-    prepare_mention_party_announce,
     prepare_party_announce,
     prepare_party_delete,
     prepare_party_edit,
     prepare_party_join,
     reassign_party_host,
-    release_announce_idempotency,
     remove_member_from_party,
     sweep_expired_party_members,
     update_party_self_info,
@@ -47,6 +42,7 @@ from services.party.actions import (
 from services.party.errors import (
     AlreadyPartyMemberError,
     InvalidPartyAliasError,
+    InvalidPartyAnnouncementError,
     InvalidPartyDurationError,
     NotPartyMemberError,
     PartyAlreadyExistsError,
@@ -76,10 +72,8 @@ DEPARTED_ID = 500000000000000001
 @pytest.fixture(autouse=True)
 def _clear_caches() -> Iterator[None]:
     clear_server_config_cache()
-    clear_announce_idempotency_cache()
     yield
     clear_server_config_cache()
-    clear_announce_idempotency_cache()
 
 
 def _make_member(
@@ -669,28 +663,12 @@ async def test_add_remove_host_and_delete_workflows():
         await load_party_members_page(db=db, guild_id=GUILD_ID, alias="quest", now=now)
 
 
-async def test_announce_idempotency_ttl_and_concurrency():
-    for bad_ttl in (timedelta(0), timedelta(seconds=-5)):
-        with pytest.raises(ValueError, match="ttl"):
-            AnnounceIdempotencyCache(ttl=bad_ttl)
-
-    for bad_maxsize in (0, -1, True, 2.5, "10"):
-        with pytest.raises(ValueError, match="maxsize"):
-            AnnounceIdempotencyCache(maxsize=bad_maxsize)  # type: ignore[arg-type]
-
-    cache = AnnounceIdempotencyCache(ttl=ANNOUNCE_IDEMPOTENCY_TTL, maxsize=2)
+async def test_prepare_party_announce_validates_membership_sanitization_and_expired_pruning():
     t0 = datetime(2026, 12, 4, 16, 0, 0, tzinfo=UTC)
-    cache.mark(("1", "10"), now=t0)
-    cache.mark(("1", "11"), now=t0 + timedelta(seconds=1))
-    assert cache.contains(("1", "10"), now=t0 + timedelta(minutes=19)) is True
-    cache.mark(("1", "12"), now=t0 + timedelta(seconds=2))
-    assert len(cache) == 2
-    assert cache.contains(("1", "10"), now=t0 + timedelta(seconds=3)) is False
-    assert cache.contains(("1", "11"), now=t0 + ANNOUNCE_IDEMPOTENCY_TTL + timedelta(seconds=1)) is False
-
     db, _ = _make_fake_db()
     u2 = _make_member(user_id=USER_2_ID)
     u3 = _make_member(user_id=USER_3_ID)
+    u4 = _make_member(user_id=USER_4_ID)
     await create_server_party(
         db=db,
         guild_id=GUILD_ID,
@@ -708,107 +686,196 @@ async def test_announce_idempotency_ttl_and_concurrency():
         targets=[u2],
         now=t0 + timedelta(seconds=1),
     )
+    await join_server_party(
+        db=db,
+        guild_id=GUILD_ID,
+        actor=u4,
+        alias="raid",
+        membership_type="temporary",
+        raw_duration="2m",
+        now=t0 + timedelta(seconds=2),
+    )
 
-    # Non-member rejected without marking idempotency cache.
-    shared_cache = AnnounceIdempotencyCache()
-    shared_locks: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
     with pytest.raises(NotPartyMemberError):
-        await prepare_mention_party_announce(
+        await prepare_party_announce(
             db=db,
             guild_id=GUILD_ID,
             actor_id=USER_3_ID,
-            source_message_id=9001,
             alias="raid",
             message="hi",
-            announce_cache=shared_cache,
-            announce_locks=shared_locks,
             now=t0,
         )
-    assert len(shared_cache) == 0
 
-    # Once u3 joins, same message edit can now execute and then is idempotent for 20 minutes.
-    await join_server_party(db=db, guild_id=GUILD_ID, actor=u3, alias="raid", now=t0 + timedelta(seconds=2))
-    first = await prepare_mention_party_announce(
+    with pytest.raises(InvalidPartyAnnouncementError):
+        await prepare_party_announce(
+            db=db,
+            guild_id=GUILD_ID,
+            actor_id=HOST_ID,
+            alias="raid",
+            message="   ",
+            now=t0,
+        )
+
+    await join_server_party(db=db, guild_id=GUILD_ID, actor=u3, alias="raid", now=t0 + timedelta(seconds=3))
+    # Temp member u4 expires before t0 + 3 minutes, so they are lazily pruned before collecting pings.
+    prepared = await prepare_party_announce(
         db=db,
         guild_id=GUILD_ID,
         actor_id=USER_3_ID,
-        source_message_id=9001,
         alias="raid",
         message="Starting @everyone!",
-        announce_cache=shared_cache,
-        announce_locks=shared_locks,
+        now=t0 + timedelta(minutes=3),
+    )
+    assert prepared.actor_id == str(USER_3_ID)
+    assert prepared.message == "Starting @\u200beveryone!"
+    assert prepared.member_user_ids == (str(HOST_ID), str(USER_2_ID), str(USER_3_ID))
+
+    # Expired actor is rejected once temp membership expires.
+    with pytest.raises(NotPartyMemberError):
+        await prepare_party_announce(
+            db=db,
+            guild_id=GUILD_ID,
+            actor_id=USER_4_ID,
+            alias="raid",
+            message="Too late!",
+            now=t0 + timedelta(minutes=3),
+        )
+
+
+async def test_prepare_party_announce_serializes_with_sweep_and_membership_mutations():
+    db, _ = _make_fake_db()
+    t0 = datetime(2026, 12, 4, 17, 0, 0, tzinfo=UTC)
+    u2 = _make_member(user_id=USER_2_ID)
+    temp_actor = _make_member(user_id=USER_3_ID)
+
+    await create_server_party(
+        db=db,
+        guild_id=GUILD_ID,
+        creator_id=HOST_ID,
+        name="Locked Announce",
+        alias="lckann",
+        category="boss",
         now=t0,
     )
-    assert first.status == "ready"
-    assert first.announcement is not None
-    assert first.announcement.message == "Starting @\u200beveryone!"
-    assert first.announcement.member_user_ids == (str(HOST_ID), str(USER_2_ID), str(USER_3_ID))
-
-    edited_retry = await prepare_mention_party_announce(
+    await add_members_to_party(
         db=db,
         guild_id=GUILD_ID,
-        actor_id=USER_3_ID,
-        source_message_id=9001,
-        alias="raid",
-        message="Starting now!",
-        announce_cache=shared_cache,
-        announce_locks=shared_locks,
-        now=t0 + timedelta(minutes=14),
+        actor=_make_member(user_id=HOST_ID),
+        alias="lckann",
+        targets=[u2],
+        now=t0 + timedelta(seconds=1),
     )
-    assert edited_retry.status == "already_executed"
-    assert edited_retry.announcement is None
-
-    # After 20m TTL expires, same key can run again; release_announce_idempotency also clears on send failure.
-    after_ttl = await prepare_mention_party_announce(
+    await join_server_party(
         db=db,
         guild_id=GUILD_ID,
-        actor_id=USER_3_ID,
-        source_message_id=9001,
-        alias="raid",
-        message="Round 2",
-        announce_cache=shared_cache,
-        announce_locks=shared_locks,
-        now=t0 + timedelta(minutes=20, seconds=1),
+        actor=temp_actor,
+        alias="lckann",
+        membership_type="temporary",
+        raw_duration="5m",
+        now=t0 + timedelta(seconds=2),
     )
-    assert after_ttl.status == "ready"
-    assert (
-        release_announce_idempotency(
-            server_id=str(GUILD_ID),
-            source_message_id="9001",
-            announce_cache=shared_cache,
-        )
-        is True
-    )
-    assert len(shared_cache) == 0
 
-    # Concurrent edit race on same message executes prepare_party_announce only once.
-    with patch("services.party.actions.prepare_party_announce", wraps=prepare_party_announce) as wrapped_prep:
-        r1, r2 = await asyncio.gather(
-            prepare_mention_party_announce(
+    # Interleaving A: prepare_party_announce holds party lock across load, _find_member, and member_user_ids snapshot;
+    # concurrent leave must wait until the announcement payload snapshot completes.
+    from services.party import actions as party_actions
+
+    original_get_party_by_id = party_actions.get_party_by_id
+    original_find_member = party_actions._find_member
+    entered_locked_read = asyncio.Event()
+    allow_snapshot = asyncio.Event()
+    read_calls = 0
+    lock_held_at_auth = False
+
+    async def _paused_get_party_by_id(**kwargs):
+        nonlocal read_calls
+        read_calls += 1
+        party = await original_get_party_by_id(**kwargs)
+        if read_calls == 1:
+            entered_locked_read.set()
+            await allow_snapshot.wait()
+        return party
+
+    def _checked_find_member(*, party, user_id):
+        nonlocal lock_held_at_auth
+        lock_held_at_auth = party_actions._DEFAULT_PARTY_LOCKS.is_locked((str(GUILD_ID), str(party.id)))
+        return original_find_member(party=party, user_id=user_id)
+
+    with (
+        patch("services.party.actions.get_party_by_id", side_effect=_paused_get_party_by_id),
+        patch("services.party.actions._find_member", side_effect=_checked_find_member),
+    ):
+        announce_task = asyncio.create_task(
+            prepare_party_announce(
                 db=db,
                 guild_id=GUILD_ID,
                 actor_id=HOST_ID,
-                source_message_id=9002,
-                alias="raid",
-                message="Go",
-                announce_cache=shared_cache,
-                announce_locks=shared_locks,
-                now=t0,
-            ),
-            prepare_mention_party_announce(
+                alias="lckann",
+                message="Pulling!",
+                now=t0 + timedelta(minutes=2),
+            )
+        )
+        await entered_locked_read.wait()
+
+        leave_task = asyncio.create_task(
+            leave_server_party(
                 db=db,
                 guild_id=GUILD_ID,
-                actor_id=HOST_ID,
-                source_message_id=9002,
-                alias="raid",
-                message="Go!",
-                announce_cache=shared_cache,
-                announce_locks=shared_locks,
-                now=t0,
-            ),
+                actor_id=USER_2_ID,
+                alias="lckann",
+                now=t0 + timedelta(minutes=2, seconds=1),
+            )
         )
-    assert wrapped_prep.call_count == 1
-    assert sorted([r1.status, r2.status]) == ["already_executed", "ready"]
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert not leave_task.done()
+
+        allow_snapshot.set()
+        announced = await announce_task
+        left = await leave_task
+
+    assert read_calls == 2
+    assert lock_held_at_auth is True
+    assert party_actions._DEFAULT_PARTY_LOCKS.is_locked((str(GUILD_ID), str(announced.party.id))) is False
+    assert announced.member_user_ids == (str(HOST_ID), str(USER_2_ID), str(USER_3_ID))
+    assert str(USER_2_ID) not in {m.user_id for m in left.party.members}
+
+    # Interleaving B: expiration sweep runs first while holding _DEFAULT_PARTY_LOCKS;
+    # prepare_party_announce waits on the party lock and rejects the newly expired actor.
+    from db.parties import members as db_party_members
+
+    sweep_entered = asyncio.Event()
+    allow_sweep_finish = asyncio.Event()
+    original_cleanup = db_party_members.delete_expired_members_in_doc
+
+    async def _paused_cleanup(**kwargs):
+        sweep_entered.set()
+        await allow_sweep_finish.wait()
+        return await original_cleanup(**kwargs)
+
+    with patch("db.parties.members.delete_expired_members_in_doc", side_effect=_paused_cleanup):
+        sweep_task = asyncio.create_task(sweep_expired_party_members(db=db, now=t0 + timedelta(minutes=6)))
+        await sweep_entered.wait()
+
+        blocked_announce = asyncio.create_task(
+            prepare_party_announce(
+                db=db,
+                guild_id=GUILD_ID,
+                actor_id=USER_3_ID,
+                alias="lckann",
+                message="Still here?",
+                now=t0 + timedelta(minutes=4),
+            )
+        )
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert not blocked_announce.done()
+
+        allow_sweep_finish.set()
+        sweep_done = await sweep_task
+        assert sweep_done.members_deleted == 1
+
+        with pytest.raises(NotPartyMemberError):
+            await blocked_announce
 
 
 async def test_paginated_lookups_autocomplete_and_silent_expiration_sweep():

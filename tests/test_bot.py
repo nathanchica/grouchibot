@@ -22,9 +22,12 @@ from bot import (
     UserTimedOutCommandError,
 )
 from cogs.config import ConfigCog
+from cogs.help import HelpCog
 from db.errors import TimeoutLookupError
 from db.models import UserTimeout
+from handlers.common import mark_mention_command_succeeded
 from utils.constants import GENERIC_ERROR
+from utils.idempotency import IdempotencyGuard
 from views.common import format_timeout_notice
 
 
@@ -101,6 +104,7 @@ def test_grouchibot_initialization_configures_tree_and_global_check():
     assert bot.case_insensitive is True
     assert bot.db is None
     assert bot.connect_db is False
+    assert isinstance(bot.mention_idempotency, IdempotencyGuard)
     assert bot._check_user_not_timed_out in bot._checks
 
 
@@ -560,6 +564,177 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
         )
         await asyncio.sleep(0)
     mock_show.assert_awaited_once()
+
+
+async def test_mention_idempotency_allows_retries_until_success_then_deduplicates_edits():
+    bot = GrouchiBot(connect_db=False)
+    bot.db = MagicMock()
+    bot.loop = asyncio.get_running_loop()
+    await bot.add_cog(ConfigCog(bot))
+    await bot.add_cog(HelpCog(bot))
+
+    fake_bot_user = MagicMock(id=777777777777777777)
+    bot._connection.user = fake_bot_user
+    guild = _make_guild()
+    member = MagicMock(spec=discord.Member)
+    member.id = 222
+    member.bot = False
+    member.roles = [MagicMock(id=999)]
+    member.guild_permissions = discord.Permissions.none()
+
+    def make_msg(content: str, *, message_id: int = 9001, msg_guild: MagicMock | None = guild) -> MagicMock:
+        msg = MagicMock(spec=discord.Message)
+        msg.id = message_id
+        msg.content = content
+        msg.author = member
+        msg.guild = msg_guild
+        msg.channel = MagicMock(spec=discord.TextChannel)
+        msg.attachments = []
+        msg.created_at = datetime.now(UTC)
+        msg._state = bot._connection
+        return msg
+
+    # 1. Unknown command does not mark message processed -> editing to bare `config` usage runs.
+    # 2. Bare `config` usage does not mark processed -> editing to `config show` succeeds and marks processed.
+    # 3. Subsequent edit to `help` or unknown command on same message ID is silently ignored.
+    async def succeed_show(*, db, context):
+        mark_mention_command_succeeded(context=context)
+
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)) as mock_timeout,
+        patch("cogs.config.handle_config_usage", new=AsyncMock()) as mock_usage,
+        patch("cogs.config.handle_show_config", new=AsyncMock(side_effect=succeed_show)) as mock_show,
+        patch("cogs.help.handle_help", new=AsyncMock()) as mock_help,
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> badcmd"))
+        await asyncio.sleep(0)
+        assert mock_reply.await_args.args == ('No command called "badcmd" found.',)
+        assert len(bot.mention_idempotency) == 0
+
+        await bot.on_message_edit(
+            make_msg(f"<@{fake_bot_user.id}> badcmd"),
+            make_msg(f"<@{fake_bot_user.id}> config"),
+        )
+        await asyncio.sleep(0)
+        mock_usage.assert_awaited_once()
+        assert len(bot.mention_idempotency) == 0
+
+        await bot.on_message_edit(
+            make_msg(f"<@{fake_bot_user.id}> config"),
+            make_msg(f"<@{fake_bot_user.id}> config show"),
+        )
+        await asyncio.sleep(0)
+        mock_show.assert_awaited_once()
+        assert bot.mention_idempotency.contains(("111", "9001")) is True
+
+        mock_timeout.reset_mock()
+        mock_reply.reset_mock()
+        await bot.on_message_edit(
+            make_msg(f"<@{fake_bot_user.id}> config show"),
+            make_msg(f"<@{fake_bot_user.id}> help"),
+        )
+        await bot.on_message_edit(
+            make_msg(f"<@{fake_bot_user.id}> help"),
+            make_msg(f"<@{fake_bot_user.id}> stillbad"),
+        )
+        await asyncio.sleep(0)
+        mock_help.assert_not_awaited()
+        mock_timeout.assert_not_awaited()
+        mock_reply.assert_not_awaited()
+
+    # Non-command chat edits bypass the lock/cache cleanly.
+    await bot.on_message_edit(
+        make_msg("hello", message_id=9002),
+        make_msg("hello!", message_id=9002),
+    )
+    assert bot.mention_idempotency.contains(("111", "9002")) is False
+
+    # DM commands track ("dm", message_id) and ignore follow-up edits once succeeded.
+    async def succeed_help(*, bot, context):
+        mark_mention_command_succeeded(context=context)
+
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("cogs.help.handle_help", new=AsyncMock(side_effect=succeed_help)) as mock_help,
+    ):
+        await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> help", message_id=9003, msg_guild=None))
+        await bot.on_message_edit(
+            make_msg(f"<@{fake_bot_user.id}> help", message_id=9003, msg_guild=None),
+            make_msg(f"<@{fake_bot_user.id}> help again", message_id=9003, msg_guild=None),
+        )
+        await asyncio.sleep(0)
+    mock_help.assert_awaited_once()
+    assert bot.mention_idempotency.contains(("dm", "9003")) is True
+
+
+async def test_mention_idempotency_serializes_concurrent_invocations_and_leaves_errors_unmarked():
+    bot = GrouchiBot(connect_db=False)
+    bot.db = MagicMock()
+    bot.loop = asyncio.get_running_loop()
+    await bot.add_cog(ConfigCog(bot))
+
+    fake_bot_user = MagicMock(id=777777777777777777)
+    bot._connection.user = fake_bot_user
+    guild = _make_guild()
+    member = MagicMock(spec=discord.Member)
+    member.id = 222
+    member.bot = False
+    member.roles = [MagicMock(id=999)]
+    member.guild_permissions = discord.Permissions.none()
+
+    def make_msg(content: str, *, message_id: int) -> MagicMock:
+        msg = MagicMock(spec=discord.Message)
+        msg.id = message_id
+        msg.content = content
+        msg.author = member
+        msg.guild = guild
+        msg.channel = MagicMock(spec=discord.TextChannel)
+        msg.attachments = []
+        msg.created_at = datetime.now(UTC)
+        msg._state = bot._connection
+        return msg
+
+    # Unhandled DB error leaves message unmarked so editing can retry.
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch(
+            "cogs.config.handle_show_config",
+            new=AsyncMock(side_effect=ServerSelectionTimeoutError("db down")),
+        ),
+        patch.object(commands.Context, "reply", new=AsyncMock()),
+    ):
+        await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> config show", message_id=9100))
+        await asyncio.sleep(0)
+    assert bot.mention_idempotency.contains(("111", "9100")) is False
+
+    # Concurrent edits on the same message_id execute once and deduplicate the second call.
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_show(*, db, context):
+        started.set()
+        await release.wait()
+        mark_mention_command_succeeded(context=context)
+
+    with (
+        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("cogs.config.handle_show_config", new=AsyncMock(side_effect=slow_show)) as mock_show,
+    ):
+        t1 = asyncio.create_task(bot.process_commands(make_msg(f"<@{fake_bot_user.id}> config show", message_id=9101)))
+        await started.wait()
+        t2 = asyncio.create_task(
+            bot.on_message_edit(
+                make_msg(f"<@{fake_bot_user.id}> config show", message_id=9101),
+                make_msg(f"<@{fake_bot_user.id}> config view", message_id=9101),
+            )
+        )
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(t1, t2)
+
+    mock_show.assert_awaited_once()
+    assert bot.mention_idempotency.contains(("111", "9101")) is True
 
 
 def test_main_validates_token_and_mongo_uri_before_running(monkeypatch: pytest.MonkeyPatch):
