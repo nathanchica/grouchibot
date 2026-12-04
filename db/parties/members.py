@@ -1,0 +1,435 @@
+from collections.abc import Iterable
+from datetime import datetime
+
+from bson import ObjectId
+from motor.motor_asyncio import AsyncIOMotorDatabase
+
+from db.constants import COLLECTION_PARTIES, PARTY_MAX_MEMBERS, PartyMembershipType
+from db.errors import DuplicateRecordError, PartyCapacityError
+from db.models import Party, PartyMember
+from db.parties.common import (
+    CasContext,
+    CasPlan,
+    delete_expired_members_in_doc,
+    normalize_party_object_id,
+    resolve_now,
+    run_party_cas,
+    select_next_host,
+)
+from db.parties.types import (
+    UNSET,
+    AddPartyMembersResult,
+    DeleteExpiredMembersResult,
+    DeletePartyMemberResult,
+    UnsetType,
+    UpdatePartyHostResult,
+    UpdatePartyMemberResult,
+)
+from db.validators import (
+    ensure_utc_datetime,
+    normalize_discord_id,
+    normalize_discord_ids,
+    validate_party_bio,
+    validate_party_membership_type,
+)
+
+
+async def create_party_member(
+    *,
+    db: AsyncIOMotorDatabase,
+    party_id: ObjectId | str,
+    server_id: str,
+    user_id: str,
+    membership_type: PartyMembershipType | str = PartyMembershipType.PERMANENT,
+    bio: str | None = None,
+    expires_at: datetime | None = None,
+    now: datetime | None = None,
+) -> Party | None:
+    """Atomically creates a member entry on a party (recovering host if empty), deleting expired members first.
+
+    Raises `DuplicateRecordError` when `user_id` is already an active member, or
+    `PartyCapacityError` when the party already has `PARTY_MAX_MEMBERS` active members.
+    """
+    party_oid = normalize_party_object_id(party_id)
+    server_id_str = normalize_discord_id(server_id, field_name="server_id")
+    user_id_str = normalize_discord_id(user_id, field_name="user_id")
+    validated_type = validate_party_membership_type(membership_type)
+    validated_bio = validate_party_bio(bio)
+
+    if validated_type == PartyMembershipType.PERMANENT and expires_at is not None:
+        raise ValueError("Permanent party members cannot have expires_at")
+    if validated_type == PartyMembershipType.TEMPORARY and expires_at is None:
+        raise ValueError("Temporary party members must have expires_at")
+
+    normalized_expires_at = None if expires_at is None else ensure_utc_datetime(expires_at)
+    if normalized_expires_at is not None and normalized_expires_at <= resolve_now(now=now):
+        raise ValueError("expires_at must be in the future")
+
+    def _transform(ctx: CasContext) -> CasPlan[Party]:
+        if any(member.user_id == user_id_str for member in ctx.active_members):
+            raise DuplicateRecordError(f"User '{user_id_str}' is already a member of party '{ctx.party.alias}'")
+        if len(ctx.active_members) >= PARTY_MAX_MEMBERS:
+            raise PartyCapacityError(
+                max_members=PARTY_MAX_MEMBERS,
+                current_count=len(ctx.active_members),
+                requested_count=1,
+            )
+        if normalized_expires_at is not None and normalized_expires_at <= ctx.now:
+            raise ValueError("expires_at must be in the future")
+
+        new_member = PartyMember(
+            user_id=user_id_str,
+            membership_type=validated_type,
+            bio=validated_bio,
+            joined_at=ctx.now,
+            expires_at=normalized_expires_at,
+        )
+        next_members = [*ctx.active_members, new_member]
+        next_host_id = select_next_host(members=next_members, current_host_id=ctx.party.host_id)
+        return CasPlan(
+            set_fields={
+                "members": [member.to_dict() for member in next_members],
+                "host_id": next_host_id,
+                "updated_at": ctx.now,
+            },
+            build_result=lambda updated: updated,
+        )
+
+    return await run_party_cas(
+        db=db,
+        lookup_filter={"_id": party_oid, "server_id": server_id_str},
+        transform=_transform,
+        now=now,
+    )
+
+
+async def add_party_members(
+    *,
+    db: AsyncIOMotorDatabase,
+    party_id: ObjectId | str,
+    server_id: str,
+    user_ids: Iterable[str],
+    now: datetime | None = None,
+) -> AddPartyMembersResult | None:
+    """Atomically adds one or more permanent members, skipping users already active in the party.
+
+    Raises `PartyCapacityError` when adding new users would exceed `PARTY_MAX_MEMBERS` active members.
+    """
+    party_oid = normalize_party_object_id(party_id)
+    server_id_str = normalize_discord_id(server_id, field_name="server_id")
+    deduped_ids = normalize_discord_ids(user_ids, field_name="user_id", param_name="user_ids")
+    if not deduped_ids:
+        raise ValueError("user_ids must contain at least one user ID")
+
+    def _transform(ctx: CasContext) -> CasPlan[AddPartyMembersResult]:
+        active_id_set = {member.user_id for member in ctx.active_members}
+        added_ids = [uid for uid in deduped_ids if uid not in active_id_set]
+        skipped_ids = [uid for uid in deduped_ids if uid in active_id_set]
+        if added_ids and len(ctx.active_members) + len(added_ids) > PARTY_MAX_MEMBERS:
+            raise PartyCapacityError(
+                max_members=PARTY_MAX_MEMBERS,
+                current_count=len(ctx.active_members),
+                requested_count=len(added_ids),
+            )
+        if not added_ids and ctx.expired_count == 0:
+            return CasPlan(
+                set_fields=None,
+                build_result=lambda p: AddPartyMembersResult(
+                    party=p,
+                    added_user_ids=(),
+                    skipped_user_ids=tuple(skipped_ids),
+                ),
+            )
+
+        new_members = [
+            PartyMember(
+                user_id=uid,
+                membership_type=PartyMembershipType.PERMANENT,
+                bio=None,
+                joined_at=ctx.now,
+                expires_at=None,
+            )
+            for uid in added_ids
+        ]
+        next_members = [*ctx.active_members, *new_members]
+        next_host_id = select_next_host(members=next_members, current_host_id=ctx.party.host_id)
+        return CasPlan(
+            set_fields={
+                "members": [member.to_dict() for member in next_members],
+                "host_id": next_host_id,
+                "updated_at": ctx.now,
+            },
+            build_result=lambda updated: AddPartyMembersResult(
+                party=updated,
+                added_user_ids=tuple(added_ids),
+                skipped_user_ids=tuple(skipped_ids),
+            ),
+        )
+
+    return await run_party_cas(
+        db=db,
+        lookup_filter={"_id": party_oid, "server_id": server_id_str},
+        transform=_transform,
+        now=now,
+    )
+
+
+async def delete_party_member(
+    *,
+    db: AsyncIOMotorDatabase,
+    party_id: ObjectId | str,
+    server_id: str,
+    user_id: str,
+    now: datetime | None = None,
+) -> DeletePartyMemberResult | None:
+    """Atomically deletes `user_id` from a party and reassigns host if needed."""
+    party_oid = normalize_party_object_id(party_id)
+    server_id_str = normalize_discord_id(server_id, field_name="server_id")
+    user_id_str = normalize_discord_id(user_id, field_name="user_id")
+
+    def _transform(ctx: CasContext) -> CasPlan[DeletePartyMemberResult]:
+        remaining = [member for member in ctx.active_members if member.user_id != user_id_str]
+        deleted = len(remaining) != len(ctx.active_members)
+        prev_host_id = ctx.party.host_id
+        if not deleted and ctx.expired_count == 0:
+            return CasPlan(
+                set_fields=None,
+                build_result=lambda p: DeletePartyMemberResult(
+                    party=p,
+                    deleted=False,
+                    previous_host_id=prev_host_id,
+                    new_host_id=p.host_id,
+                ),
+            )
+
+        next_host_id = select_next_host(members=remaining, current_host_id=prev_host_id)
+        return CasPlan(
+            set_fields={
+                "members": [member.to_dict() for member in remaining],
+                "host_id": next_host_id,
+                "updated_at": ctx.now,
+            },
+            build_result=lambda updated: DeletePartyMemberResult(
+                party=updated,
+                deleted=deleted,
+                previous_host_id=prev_host_id,
+                new_host_id=updated.host_id,
+            ),
+        )
+
+    return await run_party_cas(
+        db=db,
+        lookup_filter={"_id": party_oid, "server_id": server_id_str},
+        transform=_transform,
+        now=now,
+    )
+
+
+async def update_party_member(
+    *,
+    db: AsyncIOMotorDatabase,
+    party_id: ObjectId | str,
+    server_id: str,
+    user_id: str,
+    bio: str | UnsetType | None = UNSET,
+    upgrade_to_permanent: bool = False,
+    now: datetime | None = None,
+) -> UpdatePartyMemberResult | None:
+    """Atomically updates a member's bio and/or upgrades `temporary` -> `permanent`."""
+    party_oid = normalize_party_object_id(party_id)
+    server_id_str = normalize_discord_id(server_id, field_name="server_id")
+    user_id_str = normalize_discord_id(user_id, field_name="user_id")
+    validated_bio = validate_party_bio(bio) if not isinstance(bio, UnsetType) else UNSET
+
+    def _transform(ctx: CasContext) -> CasPlan[UpdatePartyMemberResult]:
+        target_index = next(
+            (idx for idx, member in enumerate(ctx.active_members) if member.user_id == user_id_str),
+            None,
+        )
+        if target_index is None:
+            if ctx.expired_count == 0:
+                return CasPlan(
+                    set_fields=None,
+                    build_result=lambda p: UpdatePartyMemberResult(party=p, found=False, upgraded=False),
+                )
+            next_host_id = select_next_host(members=ctx.active_members, current_host_id=ctx.party.host_id)
+            return CasPlan(
+                set_fields={
+                    "members": [member.to_dict() for member in ctx.active_members],
+                    "host_id": next_host_id,
+                    "updated_at": ctx.now,
+                },
+                build_result=lambda updated: UpdatePartyMemberResult(party=updated, found=False, upgraded=False),
+            )
+
+        existing = ctx.active_members[target_index]
+        did_upgrade = upgrade_to_permanent and existing.membership_type == PartyMembershipType.TEMPORARY
+        next_type = PartyMembershipType.PERMANENT if upgrade_to_permanent else existing.membership_type
+        next_expires_at = None if upgrade_to_permanent else existing.expires_at
+        next_bio = existing.bio if isinstance(validated_bio, UnsetType) else validated_bio
+        bio_changed = next_bio != existing.bio
+
+        if not did_upgrade and not bio_changed and ctx.expired_count == 0:
+            return CasPlan(
+                set_fields=None,
+                build_result=lambda p: UpdatePartyMemberResult(party=p, found=True, upgraded=False),
+            )
+
+        updated_member = PartyMember(
+            user_id=existing.user_id,
+            membership_type=next_type,
+            bio=next_bio,
+            joined_at=existing.joined_at,
+            expires_at=next_expires_at,
+        )
+        next_members = list(ctx.active_members)
+        next_members[target_index] = updated_member
+        next_host_id = select_next_host(members=next_members, current_host_id=ctx.party.host_id)
+        return CasPlan(
+            set_fields={
+                "members": [member.to_dict() for member in next_members],
+                "host_id": next_host_id,
+                "updated_at": ctx.now,
+            },
+            build_result=lambda updated: UpdatePartyMemberResult(
+                party=updated,
+                found=True,
+                upgraded=did_upgrade,
+            ),
+        )
+
+    return await run_party_cas(
+        db=db,
+        lookup_filter={"_id": party_oid, "server_id": server_id_str},
+        transform=_transform,
+        now=now,
+    )
+
+
+async def update_party_host(
+    *,
+    db: AsyncIOMotorDatabase,
+    party_id: ObjectId | str,
+    server_id: str,
+    new_host_id: str,
+    now: datetime | None = None,
+) -> UpdatePartyHostResult | None:
+    """Atomically updates the party host to `new_host_id` if they are an active member."""
+    party_oid = normalize_party_object_id(party_id)
+    server_id_str = normalize_discord_id(server_id, field_name="server_id")
+    new_host_id_str = normalize_discord_id(new_host_id, field_name="new_host_id")
+
+    def _transform(ctx: CasContext) -> CasPlan[UpdatePartyHostResult]:
+        prev_host_id = ctx.party.host_id
+        target_is_member = any(member.user_id == new_host_id_str for member in ctx.active_members)
+        if not target_is_member:
+            if ctx.expired_count == 0:
+                return CasPlan(
+                    set_fields=None,
+                    build_result=lambda p: UpdatePartyHostResult(
+                        party=p,
+                        target_is_member=False,
+                        changed=False,
+                        previous_host_id=prev_host_id,
+                    ),
+                )
+            fallback_host = select_next_host(members=ctx.active_members, current_host_id=prev_host_id)
+            return CasPlan(
+                set_fields={
+                    "members": [member.to_dict() for member in ctx.active_members],
+                    "host_id": fallback_host,
+                    "updated_at": ctx.now,
+                },
+                build_result=lambda updated: UpdatePartyHostResult(
+                    party=updated,
+                    target_is_member=False,
+                    changed=False,
+                    previous_host_id=prev_host_id,
+                ),
+            )
+
+        changed = prev_host_id != new_host_id_str
+        if not changed and ctx.expired_count == 0:
+            return CasPlan(
+                set_fields=None,
+                build_result=lambda p: UpdatePartyHostResult(
+                    party=p,
+                    target_is_member=True,
+                    changed=False,
+                    previous_host_id=prev_host_id,
+                ),
+            )
+
+        return CasPlan(
+            set_fields={
+                "members": [member.to_dict() for member in ctx.active_members],
+                "host_id": new_host_id_str,
+                "updated_at": ctx.now,
+            },
+            build_result=lambda updated: UpdatePartyHostResult(
+                party=updated,
+                target_is_member=True,
+                changed=changed,
+                previous_host_id=prev_host_id,
+            ),
+        )
+
+    return await run_party_cas(
+        db=db,
+        lookup_filter={"_id": party_oid, "server_id": server_id_str},
+        transform=_transform,
+        now=now,
+    )
+
+
+async def delete_party_expired_members(
+    *,
+    db: AsyncIOMotorDatabase,
+    party_id: ObjectId | str,
+    server_id: str,
+    now: datetime | None = None,
+) -> Party | None:
+    """Deletes expired temporary members for a single party and reassigns host if needed."""
+    party_oid = normalize_party_object_id(party_id)
+    server_id_str = normalize_discord_id(server_id, field_name="server_id")
+    cleaned = await delete_expired_members_in_doc(
+        db=db,
+        lookup_filter={"_id": party_oid, "server_id": server_id_str},
+        now=now,
+    )
+    return None if cleaned is None else cleaned[0]
+
+
+async def delete_expired_members(
+    *,
+    db: AsyncIOMotorDatabase,
+    now: datetime | None = None,
+) -> DeleteExpiredMembersResult:
+    """Deletes expired temporary members across all parties with `expires_at <= now`."""
+    current_now = resolve_now(now=now)
+    cursor = db[COLLECTION_PARTIES].find(
+        {
+            "members.expires_at": {
+                "$type": "date",
+                "$lte": current_now,
+            }
+        }
+    )
+    parties_updated = 0
+    members_deleted = 0
+    async for doc in cursor:
+        party_id = doc.get("_id")
+        server_id = doc.get("server_id")
+        if party_id is None or server_id is None:
+            continue
+        cleaned = await delete_expired_members_in_doc(
+            db=db,
+            lookup_filter={"_id": party_id, "server_id": str(server_id)},
+            initial_doc=doc,
+            now=current_now,
+        )
+        if cleaned is not None and cleaned[1] > 0:
+            parties_updated += 1
+            members_deleted += cleaned[1]
+
+    return DeleteExpiredMembersResult(parties_updated=parties_updated, members_deleted=members_deleted)

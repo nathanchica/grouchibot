@@ -228,13 +228,13 @@ Following `docs/Architecture.md`:
 | Layer | Planned Files | Responsibility |
 | :--- | :--- | :--- |
 | **`utils/`** | `utils/duration.py` *(extracted from `services/timeout/parser.py`)* | Shared `pytimeparse2` natural-language duration parser & bounds validation for both `timeout` and `party`. |
-| **`db/`** | `db/models.py`, `db/schemas.py`, `db/setup.py`, `db/constants.py`, `db/parties.py` | `Party` & `PartyMember` Pydantic models, JSON schema validator, indexes, atomic create/edit/join/leave/add/remove/host/delete/prune queries. |
+| **`db/`** | `db/models.py`, `db/schemas.py`, `db/setup.py`, `db/constants.py`, `db/parties/` | `Party` & `PartyMember` Pydantic models, JSON schema validator, indexes, atomic create/edit/join/leave/add/remove/host/delete/expired-member CRUD and queries. |
 | **`services/`** | `services/party/` (`errors.py`, `parser.py`, `validation.py`, `actions.py`) | Name/alias/blocklist/bio/description/mention validation, host/admin/member authorization, lazy pruning & host reassignment business logic. |
 | **`views/`** | `views/common.py`, `views/party/` (`formatting.py`, `modals.py`, `launcher_view.py`, `info_view.py`, `self_view.py`, `list_view.py`, `delete_view.py`) | Shared non-caller-restricted guild+timeout interaction helper (`views/common.py`), launcher `LayoutView`s, `Create/Edit`, `Join`, and upgrade-only `Self` `Modal`s, live-refreshing paginated `PartyInfoView`, `PartySelfView`, alphabetical `PartyListView`, delete confirmation. |
 | **`command_docs/`** | `command_docs/party.py`, `command_docs/help.py` | `PARTY_COMMAND_DOCS` usage tree and top-level help integration. |
 | **`handlers/`** | `handlers/party/` (`mention.py`, `slash.py`, `common.py`) | Context/guild checks, `<alias>` vs. static subcommand routing, slash autocomplete, announcement chunked sending. |
 | **`cogs/`** | `cogs/party.py` | `@commands.group(name="party")` + `@app_commands` `/party` commands + `discord.ext.tasks` 60s silent expiration sweep. |
-| **`tests/`** | `tests/db/test_parties.py`, `tests/services/party/`, `tests/views/party/`, `tests/handlers/party/`, `tests/cogs/test_party.py` | Full unit/async test coverage matching existing test suites. |
+| **`tests/`** | `tests/db/parties/`, `tests/services/party/`, `tests/views/party/`, `tests/handlers/party/`, `tests/cogs/test_party.py` | Full unit/async test coverage matching existing test suites. |
 
 ---
 
@@ -247,8 +247,8 @@ Each milestone builds sequentially and ends with full `pytest`, `ruff check .`, 
   - Extract `pytimeparse2` duration parsing & bounds validation from `services/timeout/parser.py` into a shared `utils/duration.py` helper (keeping existing `timeout` behavior and tests green).
   - Add `PartyCategory`, `PartyAccess`, `PartyMembershipType`, `COLLECTION_PARTIES`, `PARTY_MAX_MEMBERS` (`1000`), and `DEFAULT_TEMP_PARTY_DURATION` (`30m`) to `db/constants.py`.
   - Add `Party` and `PartyMember` Pydantic models (`db/models.py`), field validators (`db/validators.py`), JSON Schema validator and indexes (`uniq_server_alias` and partial `idx_member_expires_at` with `partialFilterExpression={"members.expires_at": {"$type": "date"}}`) in `db/schemas.py`, and register the collection in `db/setup.py`.
-  - Implement `db/parties.py`: atomic CRUD (`create_party`, `get_party_by_alias`, `get_party_by_id`, `update_party`, `delete_party`), member/host mutations (including `temporary` → `permanent` upgrade), silent expiration pruning + host auto-reassignment, context-aware prefix autocomplete queries (capped at `25`, sorted by `alias`), and **25-per-page** on-demand queries (`get_server_parties_page` sorted alphabetically by `alias` ascending, `get_party_members_page` returning `$size` + `$slice`).
-- **Exit Criteria:** `tests/utils/test_duration.py`, `tests/db/test_parties.py`, and existing DB/timeout tests pass.
+  - Implement `db/parties/` (`types.py`, `common.py`, `mutations.py`, `members.py`, `queries.py`, `__init__.py`): atomic CRUD (`create_party`, `get_party_by_alias`, `get_party_by_id`, `update_party`, `delete_party`), member/host mutations (`create_party_member`, `add_party_members`, `delete_party_member`, `update_party_member` including `temporary` → `permanent` upgrade, `update_party_host`), silent expired-member cleanup (`delete_party_expired_members`, `delete_expired_members`) + host auto-reassignment, context-aware prefix autocomplete queries (`get_party_autocomplete_candidates`, capped at `25`, sorted by `alias`), and **25-per-page** on-demand queries (`get_server_parties_page` sorted alphabetically by `alias` ascending, `get_party_members_page` returning `$size` + `$slice`).
+- **Exit Criteria:** `tests/utils/test_duration.py`, `tests/db/parties/`, and existing DB/timeout tests pass.
 
 ### Milestone 2 — Party Domain Services, Validation & Permissions (`services/party/`)
 - **Deliverables:**
