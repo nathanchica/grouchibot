@@ -1,0 +1,143 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sync_commands:
+        description: "Sync Discord slash commands after deploy"
+        required: true
+        type: choice
+        default: "none"
+        options:
+          - "none"
+          - "guild"
+          - "global"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    name: Deploy to GCP VM
+    needs: ci
+    if: success() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+
+    steps:
+      - name: Validate required deploy secrets
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_USER: ${{ secrets.VM_USER }}
+          VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+          VM_SSH_KNOWN_HOSTS: ${{ secrets.VM_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          for var in VM_HOST VM_USER VM_SSH_KEY VM_SSH_KNOWN_HOSTS; do
+            if [ -z "$(printf '%s' "${!var}" | tr -d '[:space:]')" ]; then
+              echo "::error::Missing required GitHub Secret: $var. See docs/Deployment.md for setup."
+              exit 1
+            fi
+          done
+
+      - name: Deploy over SSH
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_USER: ${{ secrets.VM_USER }}
+          VM_SSH_PORT: ${{ secrets.VM_SSH_PORT }}
+          VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+          VM_SSH_KNOWN_HOSTS: ${{ secrets.VM_SSH_KNOWN_HOSTS }}
+          VM_APP_DIR: ${{ vars.VM_APP_DIR }}
+          SYNC_COMMANDS: ${{ inputs.sync_commands || 'none' }}
+          DEPLOY_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.ssh"
+          chmod 700 "$HOME/.ssh"
+
+          KEY_FILE="$HOME/.ssh/deploy_key"
+          KNOWN_HOSTS_FILE="$HOME/.ssh/known_hosts"
+          cleanup() {
+            rm -f "$KEY_FILE" "$KNOWN_HOSTS_FILE"
+          }
+          trap cleanup EXIT
+
+          VM_HOST="$(printf '%s' "$VM_HOST" | tr -d '[:space:]')"
+          VM_USER="$(printf '%s' "$VM_USER" | tr -d '[:space:]')"
+          VM_SSH_PORT="$(printf '%s' "$VM_SSH_PORT" | tr -d '[:space:]')"
+
+          printf '%s\n' "$VM_SSH_KEY" | tr -d '\r' > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+
+          SSH_PORT="${VM_SSH_PORT:-22}"
+          printf '%s\n' "$VM_SSH_KNOWN_HOSTS" | tr -d '\r' > "$KNOWN_HOSTS_FILE"
+          chmod 600 "$KNOWN_HOSTS_FILE"
+
+          case "$SYNC_COMMANDS" in
+            none|guild|global) ;;
+            *)
+              echo "::error::Invalid sync_commands option: $SYNC_COMMANDS"
+              exit 1
+              ;;
+          esac
+
+          if [[ ! "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid DEPLOY_SHA: $DEPLOY_SHA"
+            exit 1
+          fi
+
+          printf -v REMOTE_CMD 'bash -s -- %q %q %q' "$SYNC_COMMANDS" "$VM_APP_DIR" "$DEPLOY_SHA"
+
+          ssh -i "$KEY_FILE" \
+            -p "$SSH_PORT" \
+            -o BatchMode=yes \
+            -o ConnectTimeout=15 \
+            -o ServerAliveInterval=15 \
+            -o ServerAliveCountMax=4 \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$KNOWN_HOSTS_FILE" \
+            "${VM_USER}@${VM_HOST}" \
+            "$REMOTE_CMD" << 'REMOTE_SCRIPT'
+          set -euo pipefail
+
+          SYNC_MODE="${1:-none}"
+          APP_DIR="${2:-}"
+          TARGET_SHA="${3:-}"
+          if [ -z "$APP_DIR" ]; then
+            APP_DIR="$HOME/grouchibot"
+          fi
+          if [ -z "$TARGET_SHA" ]; then
+            echo "Error: Target commit SHA is required." >&2
+            exit 1
+          fi
+
+          if [ ! -d "$APP_DIR/.git" ]; then
+            echo "Error: Git repository not found at $APP_DIR" >&2
+            exit 1
+          fi
+
+          cd "$APP_DIR"
+          git fetch origin main
+          if ! git cat-file -e "${TARGET_SHA}^{commit}" 2>/dev/null; then
+            echo "Error: Commit $TARGET_SHA not found on origin/main." >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$TARGET_SHA" origin/main; then
+            echo "Error: Commit $TARGET_SHA is not reachable from origin/main." >&2
+            exit 1
+          fi
+
+          git checkout -f -B main "$TARGET_SHA"
+
+          exec bash "$APP_DIR/scripts/deploy.sh" --sync "$SYNC_MODE"
+          REMOTE_SCRIPT

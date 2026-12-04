@@ -1,0 +1,232 @@
+# Deployment Guide (GCP `e2-micro` + GitHub Actions)
+
+Grouchibot uses **GitHub Actions** to run checks on pull requests and automatically deploy to the GCP Ubuntu VM over SSH whenever code is merged to `main`. Keeping CI on GitHub's runners avoids running a heavy CI server inside the `e2-micro` VM's 1 GB RAM budget.
+
+## Workflow Overview
+
+- **Pull Requests to `main`** (`.github/workflows/ci.yml`): Runs `ruff check .`, `ruff format --check .`, and `pytest` on GitHub-hosted `ubuntu-latest`.
+- **Merges / Pushes to `main`** (`.github/workflows/deploy.yml`):
+  1. Runs the `CI` workflow first; deploys only if all checks pass.
+  2. SSHs into the GCP VM, checks out/resets `main` to the exact tested commit SHA, and runs `scripts/deploy.sh`.
+  3. Cleans up stale repo bytecode (`__pycache__` / `*.pyc` outside `.venv` and `.git`), `~/.cache/pip`, and user-owned `/tmp/pip-*` temp directories.
+  4. Reinstalls `requirements.txt` (`--no-cache-dir`) only if `requirements.txt` changed.
+  5. Restarts `grouchibot.service` and verifies systemd reports `active (running)`.
+- **Manual Deploy / Slash Command Sync** (`workflow_dispatch` on `.github/workflows/deploy.yml`): Lets you manually redeploy and optionally run `sync.py` (`none`, `guild`, or `global`).
+
+---
+
+## GCP VM Instance Outline (Always Free Tier)
+
+If provisioning the VM from scratch in **Google Cloud Console → Compute Engine → VM instances**:
+
+- **Region / Zone:** Pick an Always Free eligible US region (`us-central1`, `us-west1`, or `us-east1`).
+- **Machine type:** `e2-micro` (shared 2 vCPU, 1 GB RAM).
+- **Boot disk:** Ubuntu LTS (e.g., 20 GB Standard Persistent Disk; Always Free includes up to 30 GB standard PD).
+- **Firewall & Network:** Allow SSH (TCP port `22`, enabled via GCP's default `default-allow-ssh` firewall rule) and keep password SSH authentication disabled.
+- **External IP behavior:**
+  - **Ephemeral (default):** Stays the same across normal Ubuntu OS reboots (`sudo reboot`) and service restarts, but **changes** if you Stop and Start the VM in GCP. If it changes, update `VM_HOST` in GitHub Secrets.
+  - **Static (optional):** Promote the VM's IP under **VPC network → IP addresses** so it survives Stop/Start cycles. The Always Free allowance covers **1 in-use external IPv4 address** attached to an active `e2-micro` VM in an eligible region—never leave a static IP reserved and unattached (or attached to a stopped VM you aren't running), as unattached static IPs are billed hourly.
+
+Install baseline packages on a fresh Ubuntu VM, then clone and configure the repo:
+
+```bash
+sudo apt-get update && sudo apt-get install -y git python3 python3-venv
+git clone https://github.com/nathanchica/grouchibot.git /home/your_username/grouchibot
+cd /home/your_username/grouchibot
+python3 -m venv .venv
+.venv/bin/pip install --no-cache-dir -r requirements.txt
+cp .env.example .env
+# Edit .env with your DISCORD_TOKEN and MONGODB_URI
+```
+
+---
+
+## One-Time GCP VM Setup
+
+Replace `your_username` below with your VM Linux username (`/home/your_username/grouchibot`), and ensure `User=` and paths in `/etc/systemd/system/grouchibot.service` (based on [grouchibot.service](../grouchibot.service)) match it.
+
+### 1. Verify the Repository, `.env`, and `systemd` Service
+
+On the GCP VM (as `your_username`):
+
+```bash
+cd /home/your_username/grouchibot
+git status
+```
+
+Make sure:
+- `.env` exists in `/home/your_username/grouchibot/.env` with valid `DISCORD_TOKEN` and `MONGODB_URI` values.
+- `.venv` exists (`python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements.txt`).
+- The systemd unit is installed and enabled:
+
+```bash
+sudo cp /home/your_username/grouchibot/grouchibot.service /etc/systemd/system/grouchibot.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now grouchibot
+sudo systemctl status grouchibot
+```
+
+> **If your GitHub repository is private:** Configure a read-only GitHub Deploy Key on the VM (**GitHub Repo → Settings → Deploy keys**) and set the VM's `origin` remote to `git@github.com:nathanchica/grouchibot.git` so `git fetch origin main` works non-interactively.
+
+### 2. Create a Dedicated SSH Deploy Key
+
+On your local machine, generate a dedicated Ed25519 keypair in `/tmp` (outside the git repo so it can never be committed) with an empty passphrase:
+
+```bash
+ssh-keygen -t ed25519 -C "github-actions-grouchibot-deploy" -f /tmp/grouchibot_deploy_key -N ""
+```
+
+Print the **public** key (`grouchibot_deploy_key.pub`) and copy the single line (`ssh-ed25519 AAAA...`):
+
+```bash
+cat /tmp/grouchibot_deploy_key.pub
+```
+
+On the GCP VM (as `your_username`), authorize that public key in `~/.ssh/authorized_keys` with strict permissions:
+
+```bash
+mkdir -p ~/.ssh
+chmod 700 ~/.ssh
+touch ~/.ssh/authorized_keys
+chmod 600 ~/.ssh/authorized_keys
+echo 'PASTE_PUBLIC_KEY_LINE_HERE' >> ~/.ssh/authorized_keys
+```
+
+*(Optional hardening)* Prefix the public key line in `~/.ssh/authorized_keys` with `restrict ` so the deploy key cannot forward ports, X11, or SSH agents.
+
+Test the key from your local machine before deleting the temporary files:
+
+```bash
+ssh -i /tmp/grouchibot_deploy_key your_username@<VM_IP> "echo SSH deploy key works"
+```
+
+Print the **private** key (`grouchibot_deploy_key`), paste the entire output (including the `BEGIN` and `END` lines) into the `VM_SSH_KEY` GitHub Secret below, and then delete both temporary key files:
+
+```bash
+cat /tmp/grouchibot_deploy_key
+rm -f /tmp/grouchibot_deploy_key /tmp/grouchibot_deploy_key.pub
+```
+
+Capture the VM's host key for the required `VM_SSH_KNOWN_HOSTS` secret (and confirm the key fingerprint matches `/etc/ssh/ssh_host_ed25519_key.pub` on your VM via `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`):
+
+```bash
+ssh-keyscan -t ed25519 <VM_IP>
+```
+
+### 3. Allow Passwordless `systemctl restart grouchibot`
+
+`scripts/deploy.sh` uses `sudo -n systemctl restart grouchibot`. Grant passwordless `sudo` **only** for restarting that single service.
+
+First check the exact `systemctl` binary path on your VM:
+
+```bash
+command -v systemctl
+```
+
+Using that path (typically `/usr/bin/systemctl`), add a narrow `sudoers` drop-in file:
+
+```bash
+echo "your_username ALL=(root) NOPASSWD: /usr/bin/systemctl restart grouchibot" | sudo tee /etc/sudoers.d/grouchibot-deploy
+sudo chmod 440 /etc/sudoers.d/grouchibot-deploy
+sudo visudo -c
+```
+
+Verify it works without prompting for a password:
+
+```bash
+sudo -n systemctl restart grouchibot
+```
+
+### 4. Recommended on `e2-micro`: Add Swap Space
+
+An `e2-micro` VM has 1 GB of RAM. If `requirements.txt` changes and `pip install` runs while the bot is running, adding a 1 GB swapfile helps prevent out-of-memory kills:
+
+```bash
+free -h
+swapon --show
+```
+
+If no swap is configured and you have free disk space (`df -h`):
+
+```bash
+sudo fallocate -l 1G /swapfile
+sudo chmod 600 /swapfile
+sudo mkswap /swapfile
+sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+```
+
+### 5. Firewall & IP Address Notes
+
+- **Port 22:** GitHub-hosted runners connect over SSH using rotating IP ranges, so TCP port `22` (or `VM_SSH_PORT`) must be reachable on your VM's external IP (GCP's default `default-allow-ssh` firewall rule allows this; keep password SSH authentication disabled).
+- **External IP changes:** If your VM uses an ephemeral external IP and is stopped/restarted in GCP, update `VM_HOST` and `VM_SSH_KNOWN_HOSTS` in GitHub Secrets. If you promoted the IP to Static, keep it attached to the active VM and make sure to release it during teardown.
+
+---
+
+## GitHub Repository Configuration
+
+Go to your GitHub repository → **Settings → Secrets and variables → Actions**.
+
+### Required Secrets
+
+| Name | Value |
+| :--- | :--- |
+| `VM_HOST` | External IP (or hostname) of your GCP VM |
+| `VM_USER` | SSH username on the VM (e.g., `your_username`) |
+| `VM_SSH_KEY` | Full contents of the private deploy key (`grouchibot_deploy_key`) |
+| `VM_SSH_KNOWN_HOSTS` | Output of `ssh-keyscan -t ed25519 <VM_HOST>` for strict host-key verification |
+
+### Optional Secrets & Variables
+
+| Kind | Name | Value |
+| :--- | :--- | :--- |
+| Secret | `VM_SSH_PORT` | Custom SSH port if not `22` |
+| Variable | `VM_APP_DIR` | Repo path on the VM (defaults to `$HOME/grouchibot`) |
+
+> **Security tip:** Store these secrets inside the **`production` environment** (**Settings → Environments → `production`**) rather than as repository-wide secrets, and set **Deployment branches and tags** to **`main`** only. That prevents non-`main` branches from ever accessing `VM_SSH_KEY` during manual `workflow_dispatch` runs.
+
+---
+
+## Syncing Slash Commands
+
+Normal merges to `main` skip `sync.py` so deploys stay fast and avoid Discord command-sync rate limits. When you add, rename, or remove slash commands:
+
+1. Open **Actions → Deploy → Run workflow** in GitHub.
+2. Choose `sync_commands`:
+   - `guild`: Runs `.venv/bin/python sync.py` (syncs to `DISCORD_GUILD_ID` in the VM's `.env`).
+   - `global`: Runs `.venv/bin/python sync.py --global` (syncs globally to all servers; takes up to 1 hour to propagate).
+
+Or SSH into the VM and run `.venv/bin/python sync.py --global` manually.
+
+---
+
+## Teardown / Decommissioning
+
+If you want to shut down the bot and clean up GCP resources without leaving billable items behind:
+
+1. **Stop the service** (optional if deleting the VM immediately):
+
+   ```bash
+   sudo systemctl disable --now grouchibot
+   ```
+
+2. **Delete the GCP VM instance:**
+   - In **GCP Console → Compute Engine → VM instances**, delete the instance (confirm the boot disk is also deleted if you no longer need it), or via `gcloud`:
+
+     ```bash
+     gcloud compute instances delete <INSTANCE_NAME> --zone=<ZONE>
+     ```
+
+3. **Release any reserved Static External IP (avoids hourly billing):**
+   - Deleting a VM does **not** automatically release a promoted Static External IP, and unused/unattached static IPs are billed hourly.
+   - Check **GCP Console → VPC network → IP addresses** and release any unused static IP, or via `gcloud`:
+
+     ```bash
+     gcloud compute addresses list
+     gcloud compute addresses delete <ADDRESS_NAME> --region=<REGION>
+     ```
+
+4. **Revoke GitHub access & secrets:**
+   - Delete `VM_HOST`, `VM_USER`, `VM_SSH_KEY`, `VM_SSH_KNOWN_HOSTS` (and any optional `VM_SSH_PORT`, `VM_APP_DIR`) under **GitHub Repo → Settings → Secrets and variables → Actions**.
+   - If you added a read-only Deploy Key for a private repo under **Settings → Deploy keys**, delete it as well.
+   - *(If keeping the VM running without automated deploys)* Remove the deploy key line from `~/.ssh/authorized_keys` and delete `/etc/sudoers.d/grouchibot-deploy` (`sudo rm -f /etc/sudoers.d/grouchibot-deploy`).

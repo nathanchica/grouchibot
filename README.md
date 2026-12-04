@@ -115,6 +115,10 @@ Once the bot is running in your server, server admins can configure the server's
 
 See the [Server Configuration Guide](docs/ServerConfig.md) for all available commands, permissions, and options.
 
+## Deployment
+
+Automated CI checks (`ruff` + `pytest`) and SSH deployments to the GCP `e2-micro` systemd service ([grouchibot.service](grouchibot.service)) are configured via GitHub Actions. See the [Deployment Guide](docs/Deployment.md) for one-time VM and GitHub secret setup.
+
 ## Development & Code Quality
 
 This project uses **[Ruff](https://docs.astral.sh/ruff/)** for linting/formatting and **[pre-commit](https://pre-commit.com/)** to trigger checks automatically before git commits.
