@@ -14,11 +14,12 @@ from pymongo.errors import DuplicateKeyError
 from db.constants import (
     COLLECTION_PARTIES,
     PARTY_ALIAS_MAX_LENGTH,
+    PARTY_MAX_MEMBERS,
     PartyAccess,
     PartyCategory,
     PartyMembershipType,
 )
-from db.errors import DuplicateRecordError, is_duplicate_key_error
+from db.errors import DuplicateRecordError, PartyCapacityError, is_duplicate_key_error
 from db.models import Party, PartyMember
 from db.validators import (
     ensure_utc_datetime,
@@ -272,6 +273,11 @@ async def _run_party_cas[T](
 
         cas_filter: dict[str, Any] = {
             **lookup_filter,
+            "name": doc.get("name"),
+            "alias": doc.get("alias"),
+            "category": doc.get("category"),
+            "access": doc.get("access"),
+            "description": doc.get("description"),
             "host_id": doc.get("host_id"),
             "members": doc.get("members", []),
             "updated_at": doc.get("updated_at"),
@@ -547,7 +553,8 @@ async def create_party_member(
 ) -> Party | None:
     """Atomically creates a member entry on a party (recovering host if empty), deleting expired members first.
 
-    Raises `DuplicateRecordError` when `user_id` is already an active member.
+    Raises `DuplicateRecordError` when `user_id` is already an active member, or
+    `PartyCapacityError` when the party already has `PARTY_MAX_MEMBERS` active members.
     """
     party_oid = _normalize_party_object_id(party_id)
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
@@ -567,6 +574,12 @@ async def create_party_member(
     def _transform(ctx: _CasContext) -> _CasPlan[Party]:
         if any(member.user_id == user_id_str for member in ctx.active_members):
             raise DuplicateRecordError(f"User '{user_id_str}' is already a member of party '{ctx.party.alias}'")
+        if len(ctx.active_members) >= PARTY_MAX_MEMBERS:
+            raise PartyCapacityError(
+                max_members=PARTY_MAX_MEMBERS,
+                current_count=len(ctx.active_members),
+                requested_count=1,
+            )
         if normalized_expires_at is not None and normalized_expires_at <= ctx.now:
             raise ValueError("expires_at must be in the future")
 
@@ -604,7 +617,10 @@ async def add_party_members(
     user_ids: Iterable[str],
     now: datetime | None = None,
 ) -> AddPartyMembersResult | None:
-    """Atomically adds one or more permanent members, skipping users already active in the party."""
+    """Atomically adds one or more permanent members, skipping users already active in the party.
+
+    Raises `PartyCapacityError` when adding new users would exceed `PARTY_MAX_MEMBERS` active members.
+    """
     party_oid = _normalize_party_object_id(party_id)
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
     deduped_ids = normalize_discord_ids(user_ids, field_name="user_id", param_name="user_ids")
@@ -615,6 +631,12 @@ async def add_party_members(
         active_id_set = {member.user_id for member in ctx.active_members}
         added_ids = [uid for uid in deduped_ids if uid not in active_id_set]
         skipped_ids = [uid for uid in deduped_ids if uid in active_id_set]
+        if added_ids and len(ctx.active_members) + len(added_ids) > PARTY_MAX_MEMBERS:
+            raise PartyCapacityError(
+                max_members=PARTY_MAX_MEMBERS,
+                current_count=len(ctx.active_members),
+                requested_count=len(added_ids),
+            )
         if not added_ids and ctx.expired_count == 0:
             return _CasPlan(
                 set_fields=None,

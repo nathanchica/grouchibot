@@ -8,6 +8,7 @@ from db.constants import (
     PARTY_ALIAS_PATTERN,
     PARTY_BIO_MAX_LENGTH,
     PARTY_DESCRIPTION_MAX_LENGTH,
+    PARTY_MAX_MEMBERS,
     PARTY_NAME_MAX_LENGTH,
     EmbedColor,
     FameSource,
@@ -372,6 +373,7 @@ PARTIES_VALIDATOR: dict[str, Any] = {
             },
             "members": {
                 "bsonType": "array",
+                "maxItems": PARTY_MAX_MEMBERS,
                 "items": {
                     "bsonType": "object",
                     "required": ["user_id", "membership_type", "joined_at"],
@@ -400,7 +402,7 @@ PARTIES_VALIDATOR: dict[str, Any] = {
                         },
                     },
                 },
-                "description": "Ordered list of party members by join order",
+                "description": f"Ordered list of party members by join order (max {PARTY_MAX_MEMBERS})",
             },
             "created_by": {
                 "bsonType": "string",

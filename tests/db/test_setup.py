@@ -10,6 +10,7 @@ from db.constants import (
     COLLECTION_SERVER_CONFIGS,
     COLLECTION_USER_FAME_TOTALS,
     COLLECTION_USER_TIMEOUTS,
+    PARTY_MAX_MEMBERS,
 )
 from db.schemas import (
     FAME_CARDS_INDEXES,
@@ -113,6 +114,7 @@ async def test_init_db_initializes_all_collections_schemas_and_indexes():
     assert index_map["uniq_server_alias"]["unique"] is True
     assert index_map["idx_member_expires_at"]["partialFilterExpression"] == {"members.expires_at": {"$type": "date"}}
     assert "quest" in PARTIES_VALIDATOR["$jsonSchema"]["properties"]["category"]["enum"]
+    assert PARTIES_VALIDATOR["$jsonSchema"]["properties"]["members"]["maxItems"] == PARTY_MAX_MEMBERS == 1000
 
     collections = {}
     for name, _validator, _indexes, idx_names in expected_specs:

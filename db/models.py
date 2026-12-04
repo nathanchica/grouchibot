@@ -16,6 +16,7 @@ from pydantic import (
 
 from db.constants import (
     DEFAULT_EMBED_COLOR,
+    PARTY_MAX_MEMBERS,
     EmbedColor,
     FameCardAction,
     FameSource,
@@ -300,6 +301,8 @@ class Party(_MongoModel):
     @field_validator("members", mode="after")
     @classmethod
     def _validate_unique_ordered_members(cls, value: list[PartyMember]) -> list[PartyMember]:
+        if len(value) > PARTY_MAX_MEMBERS:
+            raise ValueError(f"Party cannot exceed {PARTY_MAX_MEMBERS} members")
         seen_ids: set[str] = set()
         for member in value:
             if member.user_id in seen_ids:

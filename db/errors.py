@@ -18,6 +18,22 @@ class DuplicateRecordError(Exception):
     """Raised when a database write violates a unique key or idempotency constraint."""
 
 
+class PartyCapacityError(ValueError):
+    """Raised when adding members would exceed the maximum per-party member limit."""
+
+    def __init__(
+        self,
+        *,
+        max_members: int,
+        current_count: int | None = None,
+        requested_count: int | None = None,
+    ) -> None:
+        self.max_members = max_members
+        self.current_count = current_count
+        self.requested_count = requested_count
+        super().__init__(f"Party cannot exceed {max_members} members")
+
+
 def is_database_error(*, exc: BaseException) -> bool:
     """Returns True when `exc` indicates database unavailability, connectivity loss, or query failure."""
     return isinstance(exc, DatabaseUnavailableError | PyMongoError | TimeoutError | ConnectionError)

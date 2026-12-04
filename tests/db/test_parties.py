@@ -10,8 +10,8 @@ from bson import ObjectId
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from db.constants import COLLECTION_PARTIES, PartyAccess, PartyCategory, PartyMembershipType
-from db.errors import DuplicateRecordError
+from db.constants import COLLECTION_PARTIES, PARTY_MAX_MEMBERS, PartyAccess, PartyCategory, PartyMembershipType
+from db.errors import DuplicateRecordError, PartyCapacityError
 from db.models import Party, PartyMember
 from db.parties import (
     DEFAULT_CAS_MAX_ATTEMPTS,
@@ -1002,3 +1002,170 @@ async def test_party_cas_retries_concurrent_delete_and_exhaustion():
             now=t0 + timedelta(seconds=5),
         )
     assert col.find_one_and_update.await_count == DEFAULT_CAS_MAX_ATTEMPTS
+
+
+async def test_party_cas_detects_same_millisecond_metadata_edit_and_merges():
+    col = _InMemoryPartiesCollection()
+    db = _mock_parties_db(col)
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+
+    party = await create_party(
+        db=db,
+        server_id="111",
+        name="Old Name",
+        alias="meta1",
+        category=PartyCategory.BOSS,
+        creator_id="u1",
+        now=t0,
+    )
+    assert party.id is not None
+
+    # Simulate another update_party(name="New Name", now=t0) committing right after the initial read
+    # at the exact same millisecond `t0`, before this update_party(description="New Desc", now=t0) writes.
+    original_find_one = col.find_one
+    injected = False
+
+    async def interleaving_find_one(filt: dict[str, Any], projection: dict[str, Any] | None = None):
+        nonlocal injected
+        result = await original_find_one(filt, projection)
+        if not injected and result is not None:
+            injected = True
+            col.find_one = original_find_one  # type: ignore[method-assign]
+            await update_party(
+                db=db,
+                party_id=party.id,  # type: ignore[arg-type]
+                server_id="111",
+                name="New Name",
+                now=t0,
+            )
+        return result
+
+    col.find_one = interleaving_find_one  # type: ignore[method-assign]
+
+    merged = await update_party(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        description="New Desc",
+        now=t0,
+    )
+    assert merged is not None
+    assert merged.name == "New Name"
+    assert merged.description == "New Desc"
+    assert merged.updated_at == t0
+
+    # Verify CAS filter includes all mutable metadata fields on update_party
+    mock_col = MagicMock()
+    base_doc = merged.to_dict()
+    updated_doc = {**base_doc, "alias": "meta2"}
+    mock_col.find_one = AsyncMock(return_value=base_doc)
+    mock_col.find_one_and_update = AsyncMock(return_value=updated_doc)
+    await update_party(db=_mock_parties_db(mock_col), party_id=party.id, server_id="111", alias="meta2", now=t0)
+    cas_filter = mock_col.find_one_and_update.await_args.args[0]
+    assert cas_filter == {
+        "_id": party.id,
+        "server_id": "111",
+        "name": "New Name",
+        "alias": "meta1",
+        "category": "boss",
+        "access": "public",
+        "description": "New Desc",
+        "host_id": "u1",
+        "members": base_doc["members"],
+        "updated_at": t0,
+    }
+
+
+async def test_party_member_capacity_limit_enforced_with_expired_cleanup():
+    col = _InMemoryPartiesCollection()
+    db = _mock_parties_db(col)
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+
+    party = await create_party(
+        db=db,
+        server_id="111",
+        name="Full Party",
+        alias="cap1",
+        category=PartyCategory.BOSS,
+        creator_id="u0",
+        now=t0,
+    )
+    assert party.id is not None
+
+    # Fill to PARTY_MAX_MEMBERS - 1 (999) active permanent members + 1 expiring temp member = 1000
+    add_998 = await add_party_members(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        user_ids=[f"u{i}" for i in range(1, PARTY_MAX_MEMBERS - 1)],
+        now=t0 + timedelta(seconds=1),
+    )
+    assert add_998 is not None and len(add_998.party.members) == PARTY_MAX_MEMBERS - 1
+
+    at_cap = await create_party_member(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        user_id="temp_slot",
+        membership_type=PartyMembershipType.TEMPORARY,
+        expires_at=t0 + timedelta(minutes=5),
+        now=t0 + timedelta(seconds=2),
+    )
+    assert at_cap is not None and len(at_cap.members) == PARTY_MAX_MEMBERS == 1000
+
+    # At 1000 active members, new join or bulk add of new user fails with PartyCapacityError
+    with pytest.raises(PartyCapacityError) as cap_exc:
+        await create_party_member(
+            db=db,
+            party_id=party.id,
+            server_id="111",
+            user_id="overflow_1",
+            now=t0 + timedelta(minutes=1),
+        )
+    assert cap_exc.value.max_members == PARTY_MAX_MEMBERS
+    assert cap_exc.value.current_count == PARTY_MAX_MEMBERS
+    assert cap_exc.value.requested_count == 1
+
+    # Duplicate check still takes precedence over capacity when user is already a member
+    with pytest.raises(DuplicateRecordError, match="already a member"):
+        await create_party_member(
+            db=db,
+            party_id=party.id,
+            server_id="111",
+            user_id="u1",
+            now=t0 + timedelta(minutes=1),
+        )
+
+    # Bulk add containing only existing members still succeeds as a no-op at capacity
+    noop_at_cap = await add_party_members(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        user_ids=["u1", "u2"],
+        now=t0 + timedelta(minutes=1),
+    )
+    assert noop_at_cap is not None and noop_at_cap.added_user_ids == () and noop_at_cap.skipped_user_ids == ("u1", "u2")
+
+    # Once temp_slot expires, active count drops to 999: adding 2 fails (999 + 2 > 1000), adding 1 succeeds
+    with pytest.raises(PartyCapacityError) as bulk_exc:
+        await add_party_members(
+            db=db,
+            party_id=party.id,
+            server_id="111",
+            user_ids=["u1", "new_1", "new_2"],
+            now=t0 + timedelta(minutes=10),
+        )
+    assert bulk_exc.value.current_count == PARTY_MAX_MEMBERS - 1
+    assert bulk_exc.value.requested_count == 2
+
+    filled = await add_party_members(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        user_ids=["u1", "new_1"],
+        now=t0 + timedelta(minutes=10),
+    )
+    assert filled is not None
+    assert filled.added_user_ids == ("new_1",)
+    assert filled.skipped_user_ids == ("u1",)
+    assert len(filled.party.members) == PARTY_MAX_MEMBERS

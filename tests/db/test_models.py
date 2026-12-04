@@ -5,7 +5,15 @@ import pytest
 from bson import ObjectId
 from pydantic import ValidationError
 
-from db.constants import DEFAULT_EMBED_COLOR, EmbedColor, FameSource, PartyAccess, PartyCategory, PartyMembershipType
+from db.constants import (
+    DEFAULT_EMBED_COLOR,
+    PARTY_MAX_MEMBERS,
+    EmbedColor,
+    FameSource,
+    PartyAccess,
+    PartyCategory,
+    PartyMembershipType,
+)
 from db.models import FameCard, FameTransaction, Party, PartyMember, ServerConfig, UserFameTotal, UserTimeout
 
 
@@ -457,6 +465,17 @@ def test_party_model_validation_ordering_host_invariants_and_roundtrip():
             category=PartyCategory.OTHER,
             members=None,  # type: ignore[arg-type]
             created_by="222",
+        )
+
+    with pytest.raises(ValidationError, match=f"cannot exceed {PARTY_MAX_MEMBERS} members"):
+        Party(
+            server_id="111",
+            name="Too Many",
+            alias="toomany",
+            category=PartyCategory.OTHER,
+            host_id="u0",
+            members=[PartyMember(user_id=f"u{i}", joined_at=t1) for i in range(PARTY_MAX_MEMBERS + 1)],
+            created_by="u0",
         )
 
     with pytest.raises(ValidationError, match="frozen"):

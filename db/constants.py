@@ -17,6 +17,7 @@ PARTY_NAME_MAX_LENGTH: Final[int] = 50
 PARTY_ALIAS_MAX_LENGTH: Final[int] = 8
 PARTY_DESCRIPTION_MAX_LENGTH: Final[int] = 50
 PARTY_BIO_MAX_LENGTH: Final[int] = 50
+PARTY_MAX_MEMBERS: Final[int] = 1000
 PARTY_ALIAS_PATTERN: Final[str] = r"^[a-z0-9_-]{1,8}$"
 PARTY_RESERVED_ALIASES: Final[frozenset[str]] = frozenset(
     {

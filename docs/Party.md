@@ -23,7 +23,7 @@ This document defines the complete specification, Discord UI architecture, lifec
   - `public` *(default)*: Anyone in the server can view and self-join.
   - `private`: Visible in `list` (marked with `🔒`) and `<alias>` (including full member details and bios) to anyone in the server; regular non-admin users cannot self-join, while **server admins** (`is_server_admin`) can self-join directly and the **host** or **server admins** can `add` members.
 - **Description:** Optional, max **50 characters** (whitespace-normalized single line).
-- **No party or member count caps:** Unlimited parties per server and unlimited members per party.
+- **Party & member limits:** Unlimited parties per server, max **1000** active members per party.
 - **Empty party persistence:** Parties are **not** deleted when all members leave (`host_id = None`, `0` members). Parties are only removed when explicitly deleted by the host or a server admin. If a `private` party becomes empty, only a **server admin** can rejoin, `add` members, edit, or delete it (when the last member manually leaves a `private` party, the reply notes this).
 - **Server theme styling:** All party `LayoutView` containers (`accent_color`) and embeds honor the server's configured `ServerConfig.embed_color` via `get_embed_color` (matching `fame`, `config`, and `timeout`).
 - **Global timeout enforcement:** Timed-out users (via `@grouchibot timeout`) are blocked from all mention commands (`GrouchiBot._check_user_not_timed_out`), slash commands and autocomplete (`GrouchiCommandTree.interaction_check`), and interactive component clicks and `Modal` submissions (`Modal.interaction_check` / `on_submit` via `views/common.py`, including a non-caller-restricted guild + timeout check for shared buttons and modals).
@@ -44,7 +44,7 @@ This document defines the complete specification, Discord UI architecture, lifec
 | `access` | Enum: `public \| private` | Join access mode; defaults to `public`. |
 | `description` | `str \| None` | Optional, max **50** characters (single-line). |
 | `host_id` | `str \| None` | Current host's Discord user ID (`None` when `0` members remain). Can be a permanent or temporary member. |
-| `members` | `list[PartyMember]` | Ordered by `joined_at` ascending (preserves join order for auto-reassignment). |
+| `members` | `list[PartyMember]` | Ordered by `joined_at` ascending (max **1000** members; preserves join order for auto-reassignment). |
 | `created_by` | `str` | Original creator's Discord user ID. |
 | `created_at` | `datetime` (UTC) | Creation timestamp. |
 | `updated_at` | `datetime` (UTC) | Last metadata or membership update timestamp. |
@@ -211,7 +211,7 @@ When the current `host` leaves (`leave`), is removed (`remove`/`kick`), or expir
 
 ## 6. Announcements (`announce`) & Discord Message Limits
 
-Because parties have **no cap on member count** and `<message>` allows up to **1000 characters**:
+Because parties can hold up to **1000 members** and `<message>` allows up to **1000 characters**:
 - **Authorization:** Only current members of `<alias>` (after lazy pruning) may run `announce`.
 - **Mention scope:** Pings **all current members including the announcer**. No cooldown.
 - **Sanitization:** Strip/escape `@everyone`, `@here`, and `<@&role_id>` tokens inside `<message>` (reusing `resolve_message_mentions` / `escape_discord_text` patterns) so announcement body text cannot trigger unintended role or mass pings.
@@ -245,7 +245,7 @@ Each milestone builds sequentially and ends with full `pytest`, `ruff check .`, 
 ### Milestone 1 — Shared Utilities, Models & Database Layer (`utils/`, `db/`)
 - **Deliverables:**
   - Extract `pytimeparse2` duration parsing & bounds validation from `services/timeout/parser.py` into a shared `utils/duration.py` helper (keeping existing `timeout` behavior and tests green).
-  - Add `PartyCategory`, `PartyAccess`, `PartyMembershipType`, `COLLECTION_PARTIES`, and `DEFAULT_TEMP_PARTY_DURATION` (`30m`) to `db/constants.py`.
+  - Add `PartyCategory`, `PartyAccess`, `PartyMembershipType`, `COLLECTION_PARTIES`, `PARTY_MAX_MEMBERS` (`1000`), and `DEFAULT_TEMP_PARTY_DURATION` (`30m`) to `db/constants.py`.
   - Add `Party` and `PartyMember` Pydantic models (`db/models.py`), field validators (`db/validators.py`), JSON Schema validator and indexes (`uniq_server_alias` and partial `idx_member_expires_at` with `partialFilterExpression={"members.expires_at": {"$type": "date"}}`) in `db/schemas.py`, and register the collection in `db/setup.py`.
   - Implement `db/parties.py`: atomic CRUD (`create_party`, `get_party_by_alias`, `get_party_by_id`, `update_party`, `delete_party`), member/host mutations (including `temporary` → `permanent` upgrade), silent expiration pruning + host auto-reassignment, context-aware prefix autocomplete queries (capped at `25`, sorted by `alias`), and **25-per-page** on-demand queries (`get_server_parties_page` sorted alphabetically by `alias` ascending, `get_party_members_page` returning `$size` + `$slice`).
 - **Exit Criteria:** `tests/utils/test_duration.py`, `tests/db/test_parties.py`, and existing DB/timeout tests pass.
