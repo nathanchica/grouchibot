@@ -1,4 +1,3 @@
-import asyncio
 import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -16,7 +15,7 @@ from db.constants import (
     PartyCategory,
     PartyMembershipType,
 )
-from db.errors import DatabaseUnavailableError, DuplicateRecordError, PartyCapacityError
+from db.errors import DuplicateRecordError, PartyCapacityError
 from db.models import Party, PartyMember
 from db.parties import (
     DEFAULT_PARTY_PAGE_SIZE,
@@ -48,7 +47,7 @@ from db.validators import (
     validate_party_category,
     validate_party_membership_type,
 )
-from services.common import authorize_server_admin, get_embed_color
+from services.common import authorize_server_admin
 from services.errors import AdminPermissionError
 from services.party.errors import (
     AlreadyPartyMemberError,
@@ -86,7 +85,6 @@ class CreatePartyResult:
     """Outcome of creating a new server party."""
 
     party: Party
-    embed_color: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,7 +100,6 @@ class EditPartyResult:
 
     previous: Party
     party: Party
-    embed_color: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,7 +116,6 @@ class JoinPartyResult:
     party: Party
     member: PartyMember
     became_host: bool
-    embed_color: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,7 +125,6 @@ class PartySelfInfoResult:
     party: Party
     member: PartyMember
     is_host: bool
-    embed_color: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,7 +136,6 @@ class UpdatePartySelfResult:
     upgraded: bool
     bio_changed: bool
     changed: bool
-    embed_color: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,7 +148,6 @@ class LeavePartyResult:
     host_reassigned: bool
     became_empty: bool
     is_private: bool
-    embed_color: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,7 +160,6 @@ class AddPartyMembersOutcome:
     previous_host_id: str | None
     new_host_id: str | None
     host_assigned: bool
-    embed_color: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,7 +174,6 @@ class RemovePartyMemberResult:
     host_reassigned: bool
     became_empty: bool
     is_private: bool
-    embed_color: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,7 +184,6 @@ class ReassignPartyHostResult:
     previous_host_id: str | None
     new_host_id: str
     changed: bool
-    embed_color: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,7 +191,6 @@ class PartyDeleteContext:
     """Validated confirmation prompt context prior to deleting a party."""
 
     party: Party
-    embed_color: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,7 +198,6 @@ class DeletePartyResult:
     """Outcome of deleting a party document."""
 
     party: Party
-    embed_color: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,25 +212,17 @@ class PartyAnnounceResult:
 
 @dataclass(frozen=True, slots=True)
 class PartyListViewData:
-    """Loaded server party list page and theme color."""
+    """Loaded server party list page."""
 
     page: PartyListPage
-    embed_color: int
 
 
 @dataclass(frozen=True, slots=True)
 class PartyInfoViewData:
-    """Loaded party detail page, page-scoped display names, and theme color."""
+    """Loaded party detail page and page-scoped display names."""
 
     page: PartyMembersPage
     display_names: dict[str, str]
-    embed_color: int
-
-
-def _require_db(db: AsyncIOMotorDatabase | None) -> AsyncIOMotorDatabase:
-    if db is None:
-        raise DatabaseUnavailableError("Database handle is unavailable")
-    return db
 
 
 def _resolve_locks(
@@ -412,7 +392,7 @@ def _was_host_reassigned(
 
 async def create_server_party(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     creator_id: int,
     name: str,
@@ -425,7 +405,6 @@ async def create_server_party(
     now: datetime | None = None,
 ) -> CreatePartyResult:
     """Validates inputs and creates a new server party with `creator_id` as initial host."""
-    database = _require_db(db)
     validated_name = validate_party_name(name=name)
     validated_alias = validate_party_alias(alias=alias)
     validated_category = validate_party_category(category)
@@ -438,7 +417,7 @@ async def create_server_party(
     async with locks.acquire((server_id, f"create:{validated_alias}")):
         try:
             party = await create_party(
-                db=database,
+                db=db,
                 server_id=server_id,
                 name=validated_name,
                 alias=validated_alias,
@@ -452,13 +431,12 @@ async def create_server_party(
         except DuplicateRecordError as err:
             raise PartyAlreadyExistsError(alias=validated_alias) from err
 
-    embed_color = await get_embed_color(db=database, guild_id=guild_id)
-    return CreatePartyResult(party=party, embed_color=embed_color)
+    return CreatePartyResult(party=party)
 
 
 async def prepare_party_edit(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     actor: discord.User | discord.Member,
     alias: str | None = None,
@@ -467,22 +445,21 @@ async def prepare_party_edit(
     now: datetime | None = None,
 ) -> PartyEditContext:
     """Loads a party and verifies host/admin permission prior to opening the Edit Party modal."""
-    database = _require_db(db)
     party = await _load_party_by_id_or_alias(
-        db=database,
+        db=db,
         server_id=str(guild_id),
         party_id=party_id,
         alias=alias,
         party_locks=party_locks,
         now=now,
     )
-    await _ensure_host_or_admin(db=database, guild_id=guild_id, party=party, actor=actor, action="edit")
+    await _ensure_host_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="edit")
     return PartyEditContext(party=party)
 
 
 async def edit_server_party(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     actor: discord.User | discord.Member,
     party_id: ObjectId | str,
@@ -495,7 +472,6 @@ async def edit_server_party(
     now: datetime | None = None,
 ) -> EditPartyResult:
     """Validates updated metadata, enforces host/admin access, and atomically updates the party."""
-    database = _require_db(db)
     validated_name = UNSET if isinstance(name, UnsetType) else validate_party_name(name=name)
     validated_alias = UNSET if isinstance(alias, UnsetType) else validate_party_alias(alias=alias)
     validated_category = UNSET if isinstance(category, UnsetType) else validate_party_category(category)
@@ -506,16 +482,16 @@ async def edit_server_party(
 
     server_id = str(guild_id)
     async with _acquire_locked_party(
-        db=database,
+        db=db,
         server_id=server_id,
         party_id=party_id,
         party_locks=party_locks,
         now=now,
     ) as (party_oid, _, previous, locked_now):
-        await _ensure_host_or_admin(db=database, guild_id=guild_id, party=previous, actor=actor, action="edit")
+        await _ensure_host_or_admin(db=db, guild_id=guild_id, party=previous, actor=actor, action="edit")
         try:
             updated = await update_party(
-                db=database,
+                db=db,
                 party_id=party_oid,
                 server_id=server_id,
                 name=validated_name,
@@ -532,13 +508,12 @@ async def edit_server_party(
         if updated is None:
             raise PartyNotFoundError(party_id=str(party_oid))
 
-    embed_color = await get_embed_color(db=database, guild_id=guild_id)
-    return EditPartyResult(previous=previous, party=updated, embed_color=embed_color)
+    return EditPartyResult(previous=previous, party=updated)
 
 
 async def prepare_party_join(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     actor: discord.User | discord.Member,
     alias: str | None = None,
@@ -547,9 +522,8 @@ async def prepare_party_join(
     now: datetime | None = None,
 ) -> PartyJoinContext:
     """Validates join eligibility (`public` or admin for `private`, non-member, capacity) before opening Join modal."""
-    database = _require_db(db)
     party = await _load_party_by_id_or_alias(
-        db=database,
+        db=db,
         server_id=str(guild_id),
         party_id=party_id,
         alias=alias,
@@ -560,7 +534,7 @@ async def prepare_party_join(
     if _find_member(party=party, user_id=actor_id_str) is not None:
         raise AlreadyPartyMemberError(alias=party.alias, user_id=actor_id_str)
     if party.access == PartyAccess.PRIVATE and not await _is_actor_server_admin(
-        db=database,
+        db=db,
         guild_id=guild_id,
         actor=actor,
     ):
@@ -576,7 +550,7 @@ async def prepare_party_join(
 
 async def join_server_party(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     actor: discord.User | discord.Member,
     party_id: ObjectId | str | None = None,
@@ -588,7 +562,6 @@ async def join_server_party(
     now: datetime | None = None,
 ) -> JoinPartyResult:
     """Validates join parameters and adds the caller to a party (recovering host if empty)."""
-    database = _require_db(db)
     validated_type = validate_party_membership_type(membership_type)
     validated_bio = validate_party_bio(bio=bio)
     duration = (
@@ -598,7 +571,7 @@ async def join_server_party(
     server_id = str(guild_id)
     actor_id_str = str(actor.id)
     async with _acquire_locked_party(
-        db=database,
+        db=db,
         server_id=server_id,
         party_id=party_id,
         alias=alias,
@@ -608,7 +581,7 @@ async def join_server_party(
         if _find_member(party=party, user_id=actor_id_str) is not None:
             raise AlreadyPartyMemberError(alias=party.alias, user_id=actor_id_str)
         if party.access == PartyAccess.PRIVATE and not await _is_actor_server_admin(
-            db=database,
+            db=db,
             guild_id=guild_id,
             actor=actor,
         ):
@@ -618,7 +591,7 @@ async def join_server_party(
         expires_at = compute_temp_member_expires_at(duration=duration, now=locked_now) if duration is not None else None
         try:
             updated = await create_party_member(
-                db=database,
+                db=db,
                 party_id=party_oid,
                 server_id=server_id,
                 user_id=actor_id_str,
@@ -642,18 +615,16 @@ async def join_server_party(
     joined_member = _find_member(party=updated, user_id=actor_id_str)
     if joined_member is None:
         raise RuntimeError(f"Joined member '{actor_id_str}' missing from updated party '{updated.alias}'")
-    embed_color = await get_embed_color(db=database, guild_id=guild_id)
     return JoinPartyResult(
         party=updated,
         member=joined_member,
         became_host=was_empty and updated.host_id == actor_id_str,
-        embed_color=embed_color,
     )
 
 
 async def get_party_self_info(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     actor_id: int,
     alias: str | None = None,
@@ -662,9 +633,8 @@ async def get_party_self_info(
     now: datetime | None = None,
 ) -> PartySelfInfoResult:
     """Loads caller's active membership entry for `<alias>` (after lazy expiration cleanup)."""
-    database = _require_db(db)
     party = await _load_party_by_id_or_alias(
-        db=database,
+        db=db,
         server_id=str(guild_id),
         party_id=party_id,
         alias=alias,
@@ -675,18 +645,16 @@ async def get_party_self_info(
     member = _find_member(party=party, user_id=actor_id_str)
     if member is None:
         raise NotPartyMemberError(alias=party.alias, user_id=actor_id_str, action="self")
-    embed_color = await get_embed_color(db=database, guild_id=guild_id)
     return PartySelfInfoResult(
         party=party,
         member=member,
         is_host=(party.host_id == actor_id_str),
-        embed_color=embed_color,
     )
 
 
 async def update_party_self_info(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     actor_id: int,
     party_id: ObjectId | str,
@@ -696,13 +664,12 @@ async def update_party_self_info(
     now: datetime | None = None,
 ) -> UpdatePartySelfResult:
     """Updates caller's bio and/or upgrades `temporary` membership to `permanent`."""
-    database = _require_db(db)
     validated_bio = UNSET if isinstance(bio, UnsetType) else validate_party_bio(bio=bio)
     server_id = str(guild_id)
     actor_id_str = str(actor_id)
 
     async with _acquire_locked_party(
-        db=database,
+        db=db,
         server_id=server_id,
         party_id=party_id,
         party_locks=party_locks,
@@ -713,7 +680,7 @@ async def update_party_self_info(
             raise NotPartyMemberError(alias=party.alias, user_id=actor_id_str, action="self")
 
         result = await update_party_member(
-            db=database,
+            db=db,
             party_id=party_oid,
             server_id=server_id,
             user_id=actor_id_str,
@@ -730,20 +697,18 @@ async def update_party_self_info(
     if updated_member is None:
         raise RuntimeError(f"Updated member '{actor_id_str}' missing from party '{result.party.alias}'")
     bio_changed = updated_member.bio != existing_member.bio
-    embed_color = await get_embed_color(db=database, guild_id=guild_id)
     return UpdatePartySelfResult(
         party=result.party,
         member=updated_member,
         upgraded=result.upgraded,
         bio_changed=bio_changed,
         changed=result.upgraded or bio_changed,
-        embed_color=embed_color,
     )
 
 
 async def leave_server_party(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     actor_id: int,
     alias: str | None = None,
@@ -752,12 +717,11 @@ async def leave_server_party(
     now: datetime | None = None,
 ) -> LeavePartyResult:
     """Removes caller from a party, auto-reassigning host or keeping empty party alive."""
-    database = _require_db(db)
     server_id = str(guild_id)
     actor_id_str = str(actor_id)
 
     async with _acquire_locked_party(
-        db=database,
+        db=db,
         server_id=server_id,
         party_id=party_id,
         alias=alias,
@@ -768,7 +732,7 @@ async def leave_server_party(
             raise NotPartyMemberError(alias=party.alias, user_id=actor_id_str, action="leave")
 
         result = await delete_party_member(
-            db=database,
+            db=db,
             party_id=party_oid,
             server_id=server_id,
             user_id=actor_id_str,
@@ -779,7 +743,6 @@ async def leave_server_party(
         if not result.deleted:
             raise NotPartyMemberError(alias=result.party.alias, user_id=actor_id_str, action="leave")
 
-    embed_color = await get_embed_color(db=database, guild_id=guild_id)
     return LeavePartyResult(
         party=result.party,
         previous_host_id=result.previous_host_id,
@@ -791,7 +754,6 @@ async def leave_server_party(
         ),
         became_empty=len(result.party.members) == 0,
         is_private=(result.party.access == PartyAccess.PRIVATE),
-        embed_color=embed_color,
     )
 
 
@@ -810,7 +772,7 @@ def _ensure_guild_member_target(*, target: object, guild_id: int) -> int:
 
 async def add_members_to_party(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     actor: discord.User | discord.Member,
     targets: Sequence[discord.Member],
@@ -820,7 +782,6 @@ async def add_members_to_party(
     now: datetime | None = None,
 ) -> AddPartyMembersOutcome:
     """Adds one or more guild members as permanent members (host or server admin only)."""
-    database = _require_db(db)
     if not targets:
         raise ValueError("targets must contain at least one target")
 
@@ -837,19 +798,19 @@ async def add_members_to_party(
 
     server_id = str(guild_id)
     async with _acquire_locked_party(
-        db=database,
+        db=db,
         server_id=server_id,
         party_id=party_id,
         alias=alias,
         party_locks=party_locks,
         now=now,
     ) as (party_oid, expected_alias, party, locked_now):
-        await _ensure_host_or_admin(db=database, guild_id=guild_id, party=party, actor=actor, action="add")
+        await _ensure_host_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="add")
         previous_host_id = party.host_id
         was_empty = len(party.members) == 0
         try:
             result = await add_party_members(
-                db=database,
+                db=db,
                 party_id=party_oid,
                 server_id=server_id,
                 user_ids=deduped_ids,
@@ -865,7 +826,6 @@ async def add_members_to_party(
         if result is None:
             raise PartyNotFoundError(alias=expected_alias, party_id=str(party_oid))
 
-    embed_color = await get_embed_color(db=database, guild_id=guild_id)
     return AddPartyMembersOutcome(
         party=result.party,
         added_user_ids=result.added_user_ids,
@@ -873,13 +833,12 @@ async def add_members_to_party(
         previous_host_id=previous_host_id,
         new_host_id=result.party.host_id,
         host_assigned=was_empty and result.party.host_id is not None,
-        embed_color=embed_color,
     )
 
 
 async def remove_member_from_party(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     actor: discord.User | discord.Member,
     target: discord.User | discord.Member | None = None,
@@ -890,7 +849,6 @@ async def remove_member_from_party(
     now: datetime | None = None,
 ) -> RemovePartyMemberResult:
     """Removes a member (including departed guild members) from a party (host or server admin only)."""
-    database = _require_db(db)
     if target is not None:
         if is_bot_or_system_user(target):
             raise PartyBotTargetError.from_user(user=target, action="remove")
@@ -903,19 +861,19 @@ async def remove_member_from_party(
     server_id = str(guild_id)
     target_id_str = str(resolved_target_id)
     async with _acquire_locked_party(
-        db=database,
+        db=db,
         server_id=server_id,
         party_id=party_id,
         alias=alias,
         party_locks=party_locks,
         now=now,
     ) as (party_oid, expected_alias, party, locked_now):
-        await _ensure_host_or_admin(db=database, guild_id=guild_id, party=party, actor=actor, action="remove")
+        await _ensure_host_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="remove")
         if _find_member(party=party, user_id=target_id_str) is None:
             raise PartyTargetNotMemberError(alias=party.alias, user_id=target_id_str, action="remove")
 
         result = await delete_party_member(
-            db=database,
+            db=db,
             party_id=party_oid,
             server_id=server_id,
             user_id=target_id_str,
@@ -926,7 +884,6 @@ async def remove_member_from_party(
         if not result.deleted:
             raise PartyTargetNotMemberError(alias=result.party.alias, user_id=target_id_str, action="remove")
 
-    embed_color = await get_embed_color(db=database, guild_id=guild_id)
     return RemovePartyMemberResult(
         party=result.party,
         removed_user_id=target_id_str,
@@ -940,13 +897,12 @@ async def remove_member_from_party(
         ),
         became_empty=len(result.party.members) == 0,
         is_private=(result.party.access == PartyAccess.PRIVATE),
-        embed_color=embed_color,
     )
 
 
 async def reassign_party_host(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     actor: discord.User | discord.Member,
     target: discord.User | discord.Member,
@@ -956,23 +912,22 @@ async def reassign_party_host(
     now: datetime | None = None,
 ) -> ReassignPartyHostResult:
     """Reassigns the party host to an existing active member (host or server admin only)."""
-    database = _require_db(db)
     if is_bot_or_system_user(target):
         raise PartyBotTargetError.from_user(user=target, action="host")
 
     server_id = str(guild_id)
     target_id_str = str(target.id)
     async with _acquire_locked_party(
-        db=database,
+        db=db,
         server_id=server_id,
         party_id=party_id,
         alias=alias,
         party_locks=party_locks,
         now=now,
     ) as (party_oid, expected_alias, party, locked_now):
-        await _ensure_host_or_admin(db=database, guild_id=guild_id, party=party, actor=actor, action="host")
+        await _ensure_host_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="host")
         result = await update_party_host(
-            db=database,
+            db=db,
             party_id=party_oid,
             server_id=server_id,
             new_host_id=target_id_str,
@@ -983,19 +938,17 @@ async def reassign_party_host(
         if not result.target_is_member:
             raise PartyTargetNotMemberError(alias=result.party.alias, user_id=target_id_str, action="host")
 
-    embed_color = await get_embed_color(db=database, guild_id=guild_id)
     return ReassignPartyHostResult(
         party=result.party,
         previous_host_id=result.previous_host_id,
         new_host_id=target_id_str,
         changed=result.changed,
-        embed_color=embed_color,
     )
 
 
 async def prepare_party_delete(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     actor: discord.User | discord.Member,
     alias: str | None = None,
@@ -1004,23 +957,21 @@ async def prepare_party_delete(
     now: datetime | None = None,
 ) -> PartyDeleteContext:
     """Loads a party and verifies host/admin permission prior to delete confirmation."""
-    database = _require_db(db)
     party = await _load_party_by_id_or_alias(
-        db=database,
+        db=db,
         server_id=str(guild_id),
         party_id=party_id,
         alias=alias,
         party_locks=party_locks,
         now=now,
     )
-    await _ensure_host_or_admin(db=database, guild_id=guild_id, party=party, actor=actor, action="delete")
-    embed_color = await get_embed_color(db=database, guild_id=guild_id)
-    return PartyDeleteContext(party=party, embed_color=embed_color)
+    await _ensure_host_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="delete")
+    return PartyDeleteContext(party=party)
 
 
 async def delete_server_party(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     actor: discord.User | discord.Member,
     alias: str | None = None,
@@ -1029,28 +980,26 @@ async def delete_server_party(
     now: datetime | None = None,
 ) -> DeletePartyResult:
     """Verifies host/admin access and deletes a party document."""
-    database = _require_db(db)
     server_id = str(guild_id)
     async with _acquire_locked_party(
-        db=database,
+        db=db,
         server_id=server_id,
         party_id=party_id,
         alias=alias,
         party_locks=party_locks,
         now=now,
     ) as (party_oid, expected_alias, party, _):
-        await _ensure_host_or_admin(db=database, guild_id=guild_id, party=party, actor=actor, action="delete")
-        deleted = await delete_party(db=database, party_id=party_oid, server_id=server_id)
+        await _ensure_host_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="delete")
+        deleted = await delete_party(db=db, party_id=party_oid, server_id=server_id)
         if deleted is None:
             raise PartyNotFoundError(alias=expected_alias, party_id=str(party_oid))
 
-    embed_color = await get_embed_color(db=database, guild_id=guild_id)
-    return DeletePartyResult(party=deleted, embed_color=embed_color)
+    return DeletePartyResult(party=deleted)
 
 
 async def prepare_party_announce(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     actor_id: int,
     alias: str,
@@ -1061,7 +1010,6 @@ async def prepare_party_announce(
     now: datetime | None = None,
 ) -> PartyAnnounceResult:
     """Validates member authorization and announcement message, returning member IDs to ping."""
-    database = _require_db(db)
     normalized_alias = validate_party_alias(alias=alias)
     sanitized_message = validate_party_announcement(
         message=message,
@@ -1070,7 +1018,7 @@ async def prepare_party_announce(
     )
     actor_id_str = str(actor_id)
     async with _acquire_locked_party(
-        db=database,
+        db=db,
         server_id=str(guild_id),
         alias=normalized_alias,
         party_locks=party_locks,
@@ -1090,30 +1038,26 @@ async def prepare_party_announce(
 
 async def load_server_parties_page(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     page: int = 0,
     page_size: int = DEFAULT_PARTY_PAGE_SIZE,
     now: datetime | None = None,
 ) -> PartyListViewData:
-    """Loads one alphabetical page of server parties and the server's configured theme color."""
-    database = _require_db(db)
-    list_page, embed_color = await asyncio.gather(
-        get_server_parties_page(
-            db=database,
-            server_id=str(guild_id),
-            page=page,
-            page_size=page_size,
-            now=now,
-        ),
-        get_embed_color(db=database, guild_id=guild_id),
+    """Loads one alphabetical page of server parties."""
+    list_page = await get_server_parties_page(
+        db=db,
+        server_id=str(guild_id),
+        page=page,
+        page_size=page_size,
+        now=now,
     )
-    return PartyListViewData(page=list_page, embed_color=embed_color)
+    return PartyListViewData(page=list_page)
 
 
 async def load_party_members_page(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     alias: str | None = None,
     party_id: ObjectId | str | None = None,
@@ -1125,10 +1069,9 @@ async def load_party_members_page(
     now: datetime | None = None,
 ) -> PartyInfoViewData:
     """Loads one 25-member party roster page and resolves display names only for that page."""
-    database = _require_db(db)
     server_id = str(guild_id)
     party_oid, not_found_alias, _ = await _resolve_party_id(
-        db=database,
+        db=db,
         server_id=server_id,
         party_id=party_id,
         alias=alias,
@@ -1137,17 +1080,14 @@ async def load_party_members_page(
     )
     locks = _resolve_locks(party_locks)
 
-    members_page, embed_color = await asyncio.gather(
-        get_party_members_page(
-            db=database,
-            party_id=party_oid,
-            server_id=server_id,
-            page=page,
-            page_size=page_size,
-            now=now,
-            party_locks=locks,
-        ),
-        get_embed_color(db=database, guild_id=guild_id),
+    members_page = await get_party_members_page(
+        db=db,
+        party_id=party_oid,
+        server_id=server_id,
+        page=page,
+        page_size=page_size,
+        now=now,
+        party_locks=locks,
     )
     if members_page is None:
         raise PartyNotFoundError(
@@ -1166,13 +1106,12 @@ async def load_party_members_page(
     return PartyInfoViewData(
         page=members_page,
         display_names=display_names,
-        embed_color=embed_color,
     )
 
 
 async def load_party_autocomplete_candidates(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     guild_id: int,
     user: discord.User | discord.Member,
     scope: PartyCommandScope = "all",
@@ -1181,9 +1120,8 @@ async def load_party_autocomplete_candidates(
     now: datetime | None = None,
 ) -> list[PartyListEntry]:
     """Returns up to 25 matching parties filtered by command permission scope."""
-    database = _require_db(db)
     if scope == "host_or_admin":
-        is_admin = await _is_actor_server_admin(db=database, guild_id=guild_id, actor=user)
+        is_admin = await _is_actor_server_admin(db=db, guild_id=guild_id, actor=user)
         db_scope: PartyAutocompleteScope = "all" if is_admin else "host"
     elif scope in {"all", "member"}:
         db_scope = scope
@@ -1191,7 +1129,7 @@ async def load_party_autocomplete_candidates(
         raise ValueError(f"Unsupported autocomplete scope {scope!r}")
 
     return await get_party_autocomplete_candidates(
-        db=database,
+        db=db,
         server_id=str(guild_id),
         prefix=prefix,
         scope=db_scope,
@@ -1203,14 +1141,13 @@ async def load_party_autocomplete_candidates(
 
 async def sweep_expired_party_members(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> DeleteExpiredMembersResult:
     """Silently prunes expired temporary party members across all servers under per-party locks."""
-    database = _require_db(db)
     locks = _resolve_locks(party_locks)
-    result = await delete_expired_members(db=database, now=now, party_locks=locks)
+    result = await delete_expired_members(db=db, now=now, party_locks=locks)
     if result.members_deleted > 0:
         logger.info(
             "Silently pruned %s expired temporary party member(s) across %s party(s)",

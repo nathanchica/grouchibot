@@ -203,10 +203,12 @@ class GrouchiBot(commands.Bot):
                         raise
 
     async def close(self):
-        if self.connect_db:
-            await close_mongo_client()
-        self.db = None
-        await super().close()
+        try:
+            await super().close()
+        finally:
+            if self.connect_db:
+                await close_mongo_client()
+            self.db = None
 
     async def invoke(self, context: commands.Context, /) -> None:
         """Deduplicates edited mention commands once a command invocation succeeds on that message."""

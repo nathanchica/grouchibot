@@ -85,10 +85,13 @@ class IdempotencyCache[K: Hashable]:
             del self._entries[key]
 
     def contains(self, key: K, *, now: datetime | None = None) -> bool:
-        """Returns True when `key` was recorded within the active TTL window."""
+        """Returns True when `key` was recorded within the active TTL window, refreshing its LRU position."""
         current_now = _resolve_utc_now(now=now)
         self._prune_expired(current_now=current_now)
-        return key in self._entries
+        if key not in self._entries:
+            return False
+        self._entries.move_to_end(key)
+        return True
 
     def mark(self, key: K, *, now: datetime | None = None) -> None:
         """Records `key` as executed until `now + ttl`, evicting the oldest entry if full."""

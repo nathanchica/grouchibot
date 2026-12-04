@@ -15,7 +15,6 @@ from db.constants import (
     PartyCategory,
     PartyMembershipType,
 )
-from db.errors import DatabaseUnavailableError
 from db.models import PartyMember
 from db.parties.types import UNSET
 from db.server_config import clear_server_config_cache
@@ -107,13 +106,12 @@ def _make_member(
 
 def _make_fake_db(
     *,
-    embed_color: EmbedColor = EmbedColor.PINK,
     admin_role_ids: list[str] | None = None,
 ) -> tuple[MagicMock, InMemoryPartiesCollection]:
     parties_col = InMemoryPartiesCollection()
     config_doc = {
         "server_id": str(GUILD_ID),
-        "embed_color": embed_color.value,
+        "embed_color": EmbedColor.PINK.value,
         "admin_role_ids": admin_role_ids if admin_role_ids is not None else [str(ADMIN_ROLE_ID)],
     }
     config_col = MagicMock()
@@ -129,21 +127,11 @@ def _make_fake_db(
 
 
 async def test_create_and_edit_server_party_rules_and_permissions():
-    db, _ = _make_fake_db(embed_color=EmbedColor.GOLD)
+    db, _ = _make_fake_db()
     host = _make_member(user_id=HOST_ID)
     admin = _make_member(user_id=ADMIN_ID, role_ids=[ADMIN_ROLE_ID])
     outsider = _make_member(user_id=USER_2_ID)
     now = datetime(2026, 12, 4, 10, 0, 0, tzinfo=UTC)
-
-    with pytest.raises(DatabaseUnavailableError):
-        await create_server_party(
-            db=None,
-            guild_id=GUILD_ID,
-            creator_id=HOST_ID,
-            name="Lucid",
-            alias="lucid",
-            category="boss",
-        )
 
     with pytest.raises(InvalidPartyAliasError) as reserved_exc:
         await create_server_party(
@@ -168,7 +156,6 @@ async def test_create_and_edit_server_party_rules_and_permissions():
         creator_bio="  Bishop\n270 ",
         now=now,
     )
-    assert created.embed_color == EmbedColor.GOLD.hex_value
     assert created.party.name == "Hard Lucid Run"
     assert created.party.alias == "lucid_1"
     assert created.party.description == "Min clear run"
@@ -231,7 +218,6 @@ async def test_create_and_edit_server_party_rules_and_permissions():
     assert edited_host.party.category == PartyCategory.OTHER
     assert edited_host.party.access == PartyAccess.PRIVATE
     assert edited_host.party.description is None
-    assert edited_host.embed_color == EmbedColor.GOLD.hex_value
 
     # Renaming to an existing server alias fails cleanly.
     with pytest.raises(PartyAlreadyExistsError) as rename_dup:
@@ -259,7 +245,6 @@ async def test_create_and_edit_server_party_rules_and_permissions():
 
 async def test_join_self_and_private_admin_access_workflows():
     db, col = _make_fake_db()
-    host = _make_member(user_id=HOST_ID)
     member = _make_member(user_id=USER_2_ID)
     non_admin = _make_member(user_id=USER_3_ID)
     admin = _make_member(user_id=ADMIN_ID, role_ids=[ADMIN_ROLE_ID])
@@ -371,7 +356,7 @@ async def test_join_self_and_private_admin_access_workflows():
         access="private",
         now=now,
     )
-    assert priv.party.host_id == host.id if False else priv.party.host_id == str(HOST_ID)
+    assert priv.party.host_id == str(HOST_ID)
     with pytest.raises(PrivatePartyJoinError):
         await prepare_party_join(db=db, guild_id=GUILD_ID, actor=non_admin, alias="secret", now=now)
     with pytest.raises(PrivatePartyJoinError):
@@ -879,7 +864,7 @@ async def test_prepare_party_announce_serializes_with_sweep_and_membership_mutat
 
 
 async def test_paginated_lookups_autocomplete_and_silent_expiration_sweep():
-    db, _ = _make_fake_db(embed_color=EmbedColor.TEAL)
+    db, _ = _make_fake_db()
     host = _make_member(user_id=HOST_ID)
     regular = _make_member(user_id=USER_2_ID)
     admin = _make_member(user_id=ADMIN_ID, role_ids=[ADMIN_ROLE_ID])
@@ -915,7 +900,6 @@ async def test_paginated_lookups_autocomplete_and_silent_expiration_sweep():
     )
 
     list_page = await load_server_parties_page(db=db, guild_id=GUILD_ID, page=0, page_size=1, now=now)
-    assert list_page.embed_color == EmbedColor.TEAL.hex_value
     assert list_page.page.total_count == 2
     assert list_page.page.total_pages == 2
     assert [e.alias for e in list_page.page.entries] == ["alpha"]

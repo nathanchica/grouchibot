@@ -92,6 +92,15 @@ async def test_give_fame_button_validation_properties_and_from_custom_id() -> No
     assert restored.card_id == card_id
     assert restored.disabled is True
 
+    no_db_interaction = _make_interaction()
+    no_db_interaction.client.db = None
+    with pytest.raises(RuntimeError, match="Database handle is unavailable"):
+        await GiveFameButton.from_custom_id(
+            interaction=no_db_interaction,  # type: ignore[arg-type]
+            item=SimpleNamespace(disabled=False),  # type: ignore[arg-type]
+            match=match,
+        )
+
 
 async def test_give_fame_button_callback_handles_guards_and_prep_states(
     monkeypatch: pytest.MonkeyPatch,

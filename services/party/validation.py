@@ -27,11 +27,9 @@ from services.party.errors import (
     InvalidPartyNameError,
 )
 from utils.duration import InvalidDurationError, parse_duration
-from utils.text import normalize_multiline, normalize_single_line
+from utils.text import escape_non_user_mentions, normalize_multiline, normalize_single_line
 
 _PARTY_ALIAS_RE: Final[re.Pattern[str]] = re.compile(PARTY_ALIAS_PATTERN)
-_ROLE_MENTION_RE: Final[re.Pattern[str]] = re.compile(r"<@&([0-9]+)>")
-_MASS_MENTION_RE: Final[re.Pattern[str]] = re.compile(r"@(everyone|here)", re.IGNORECASE)
 
 
 def validate_party_name(*, name: object) -> str:
@@ -137,33 +135,6 @@ def compute_temp_member_expires_at(
     return base.replace(microsecond=0) + duration
 
 
-def sanitize_party_announcement_mentions(
-    *,
-    message: str,
-    guild: discord.Guild | None = None,
-    role_mentions: Sequence[discord.Role] = (),
-) -> str:
-    """Neutralizes `@everyone`, `@here`, and `<@&role_id>` mentions inside an announcement body."""
-
-    def _replace_role_mention(match: re.Match[str]) -> str:
-        raw_id = match.group(1)
-        if 15 <= len(raw_id) <= 22:
-            role_id = int(raw_id)
-            role_obj = guild.get_role(role_id) if guild is not None else None
-            if role_obj is None and role_mentions:
-                role_obj = discord.utils.get(role_mentions, id=role_id)
-            role_name = getattr(role_obj, "name", None)
-            if isinstance(role_name, str):
-                cleaned_role_name = normalize_single_line(text=role_name)
-                if cleaned_role_name is not None:
-                    return f"@{cleaned_role_name}"
-        return f"<@\u200b&{raw_id}>"
-
-    resolved_roles = _ROLE_MENTION_RE.sub(_replace_role_mention, message)
-    escaped_remaining_roles = _ROLE_MENTION_RE.sub("<@\u200b&\\1>", resolved_roles)
-    return _MASS_MENTION_RE.sub("@\u200b\\1", escaped_remaining_roles)
-
-
 def validate_party_announcement(
     *,
     message: object,
@@ -176,8 +147,8 @@ def validate_party_announcement(
     normalized = normalize_multiline(text=message)
     if normalized is None:
         raise InvalidPartyAnnouncementError(reason="missing", max_length=PARTY_ANNOUNCE_MAX_LENGTH)
-    sanitized = sanitize_party_announcement_mentions(
-        message=normalized,
+    sanitized = escape_non_user_mentions(
+        text=normalized,
         guild=guild,
         role_mentions=role_mentions,
     )

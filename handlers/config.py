@@ -31,7 +31,7 @@ async def handle_config_usage(*, bot: commands.Bot, context: commands.Context) -
 
 async def handle_show_config(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     context: commands.Context,
 ) -> None:
     """Displays the server's current configuration."""
@@ -66,7 +66,7 @@ async def handle_edit_config(*, bot: commands.Bot, context: commands.Context) ->
 
 async def handle_reset_config(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     context: commands.Context,
 ) -> None:
     """Prompts for confirmation before resetting all server settings to defaults."""

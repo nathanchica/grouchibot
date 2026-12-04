@@ -68,7 +68,7 @@ async def handle_timeout(
 
 async def handle_cancel_timeout(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     context: commands.Context,
     target: str | None = None,
 ) -> None:
@@ -103,7 +103,7 @@ async def handle_cancel_timeout(
 
 async def handle_list_timeouts(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     context: commands.Context,
     extra: str | None = None,
 ) -> None:

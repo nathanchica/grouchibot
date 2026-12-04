@@ -59,6 +59,25 @@ def test_idempotency_cache_validates_params_and_enforces_ttl_lru_unmark_and_clea
     assert len(cache) == 0
 
 
+def test_idempotency_cache_contains_refreshes_lru_order_without_extending_ttl() -> None:
+    cache: IdempotencyCache[tuple[str, str]] = IdempotencyCache(ttl=DEFAULT_IDEMPOTENCY_TTL, maxsize=2)
+    t0 = datetime(2026, 12, 4, 16, 0, 0, tzinfo=UTC)
+
+    cache.mark(("1", "old"), now=t0)
+    cache.mark(("1", "mid"), now=t0 + timedelta(seconds=1))
+
+    # Accessing ("1", "old") via contains() moves it to MRU so ("1", "mid") is evicted instead.
+    assert cache.contains(("1", "old"), now=t0 + timedelta(minutes=5)) is True
+    cache.mark(("1", "new"), now=t0 + timedelta(minutes=6))
+
+    assert cache.contains(("1", "mid"), now=t0 + timedelta(minutes=7)) is False
+    assert cache.contains(("1", "old"), now=t0 + timedelta(minutes=7)) is True
+    assert cache.contains(("1", "new"), now=t0 + timedelta(minutes=7)) is True
+
+    # Refreshing LRU order does not extend ("1", "old")'s original TTL deadline.
+    assert cache.contains(("1", "old"), now=t0 + DEFAULT_IDEMPOTENCY_TTL) is False
+
+
 def test_build_and_extract_message_idempotency_key() -> None:
     assert build_message_idempotency_key(guild_id=111, message_id=900) == ("111", "900")
     assert build_message_idempotency_key(guild_id=" 111 ", message_id=" 900 ") == ("111", "900")

@@ -96,7 +96,7 @@ async def handle_mention_fame(
 
 async def handle_mention_fame_check(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     context: commands.Context,
     args: str | None,
 ) -> None:

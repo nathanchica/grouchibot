@@ -26,7 +26,6 @@ from services.party.errors import (
 )
 from services.party.validation import (
     compute_temp_member_expires_at,
-    sanitize_party_announcement_mentions,
     validate_party_alias,
     validate_party_announcement,
     validate_party_bio,
@@ -183,9 +182,6 @@ def test_validate_party_announcement_and_sanitization():
     assert f"<@\u200b&{missing_role_id}>" in sanitized
     assert "<@123456789012345678>" in sanitized
 
-    # Idempotent when run again
-    assert sanitize_party_announcement_mentions(message=sanitized, guild=guild) == sanitized
-
     # Length limit is enforced after sanitization (mass mentions, unresolvable roles, and long role names).
     with pytest.raises(InvalidPartyAnnouncementError) as mass_over:
         validate_party_announcement(message=("x" * (PARTY_ANNOUNCE_MAX_LENGTH - 9)) + "@everyone")
@@ -215,3 +211,18 @@ def test_validate_party_announcement_and_sanitization():
     )
     assert len(shrunk) == PARTY_ANNOUNCE_MAX_LENGTH
     assert shrunk.endswith("@Raiders")
+
+    nested_mention_role_id = 400000000000000004
+    nested_mention_role = MagicMock(spec=discord.Role)
+    nested_mention_role.id = nested_mention_role_id
+    nested_mention_role.name = "Ops <@&123456789012345678> <@987654321098765432> @everyone"
+    nested_sanitized = validate_party_announcement(
+        message=f"Ping <@&{nested_mention_role_id}> now",
+        role_mentions=[nested_mention_role],
+    )
+    assert "<@&123456789012345678>" not in nested_sanitized
+    assert "<@987654321098765432>" not in nested_sanitized
+    assert "@everyone" not in nested_sanitized
+    assert "<@\u200b&123456789012345678>" in nested_sanitized
+    assert "<@\u200b987654321098765432>" in nested_sanitized
+    assert "@\u200beveryone" in nested_sanitized

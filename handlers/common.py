@@ -46,7 +46,7 @@ async def validate_mention_guild(*, context: commands.Context) -> bool:
 
 async def authorize_guild_admin_config(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     context: commands.Context,
 ) -> ServerConfig | None:
     """Validates guild context and server admin access, returning the ServerConfig or None."""
@@ -72,7 +72,7 @@ async def authorize_guild_admin_config(
 
 async def is_authorized_admin(
     *,
-    db: AsyncIOMotorDatabase | None,
+    db: AsyncIOMotorDatabase,
     context: commands.Context,
 ) -> bool:
     """Validates guild context and server admin authorization."""
