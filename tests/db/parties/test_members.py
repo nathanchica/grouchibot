@@ -25,6 +25,7 @@ from db.parties import (
     update_party_member,
 )
 from tests.db.parties.fake_collection import InMemoryPartiesCollection, mock_parties_db
+from utils.lock import KeyedAsyncLock
 
 
 def test_select_next_host_precedence():
@@ -347,6 +348,44 @@ async def test_delete_expired_members_on_read_and_bulk_cleanup():
 
     # Explicit single-party cleanup returns None if party missing
     assert await delete_party_expired_members(db=db, party_id=ObjectId(), server_id="111", now=t0) is None
+
+    # Lock-aware cleanup acquires per-party (server_id, str(party_id)) locks
+    p3 = await create_party(
+        db=db,
+        server_id="333",
+        name="Party Three",
+        alias="p3",
+        category=PartyCategory.BOSS,
+        creator_id="z1",
+        now=t0,
+    )
+    assert p3.id is not None
+    await create_party_member(
+        db=db,
+        party_id=p3.id,
+        server_id="333",
+        user_id="z2",
+        membership_type=PartyMembershipType.TEMPORARY,
+        expires_at=t0 + timedelta(minutes=5),
+        now=t0 + timedelta(minutes=1),
+    )
+    locks: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
+    locked_keys: list[tuple[str, str]] = []
+    orig_acquire = locks.acquire
+
+    class _SpyLock:
+        def acquire(self, key: tuple[str, str]):
+            locked_keys.append(key)
+            return orig_acquire(key)
+
+    locked_cleanup = await delete_expired_members(
+        db=db,
+        now=t0 + timedelta(minutes=10),
+        party_locks=_SpyLock(),  # type: ignore[arg-type]
+    )
+    assert locked_cleanup == DeleteExpiredMembersResult(parties_updated=1, members_deleted=1)
+    assert locked_keys == [("333", str(p3.id))]
+    assert len(locks) == 0
 
 
 async def test_party_member_capacity_limit_enforced_with_expired_cleanup():
