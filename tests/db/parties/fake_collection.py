@@ -1,0 +1,223 @@
+import copy
+import re
+from datetime import datetime
+from typing import Any
+from unittest.mock import MagicMock
+
+import pymongo
+from bson import ObjectId
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
+
+from db.constants import COLLECTION_PARTIES
+from db.validators import ensure_utc_datetime
+
+
+def _normalize_compare_value(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return ensure_utc_datetime(value)
+    if isinstance(value, list):
+        return [_normalize_compare_value(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _normalize_compare_value(v) for k, v in value.items()}
+    return value
+
+
+def _matches_expr(doc_val: Any, cond: Any) -> bool:
+    if isinstance(cond, dict) and any(k.startswith("$") for k in cond):
+        for op, target in cond.items():
+            if op == "$type":
+                if target == "date" and not isinstance(doc_val, datetime):
+                    return False
+            elif op == "$lte":
+                if not isinstance(doc_val, datetime) or _normalize_compare_value(doc_val) > _normalize_compare_value(
+                    target
+                ):
+                    return False
+            elif op == "$gt":
+                if not isinstance(doc_val, datetime) or _normalize_compare_value(doc_val) <= _normalize_compare_value(
+                    target
+                ):
+                    return False
+            elif op == "$regex":
+                if not isinstance(doc_val, str) or re.search(target, doc_val) is None:
+                    return False
+            else:
+                raise AssertionError(f"Unsupported operator in fake collection: {op}")
+        return True
+    return _normalize_compare_value(doc_val) == _normalize_compare_value(cond)
+
+
+def _matches_filter(doc: dict[str, Any], filt: dict[str, Any]) -> bool:
+    for key, cond in filt.items():
+        if key == "$or":
+            if not any(_matches_filter(doc, branch) for branch in cond):
+                return False
+            continue
+        if key == "members.expires_at":
+            members = doc.get("members", [])
+            if not any(_matches_expr(m.get("expires_at"), cond) for m in members):
+                return False
+            continue
+        if key == "members" and isinstance(cond, dict) and "$elemMatch" in cond:
+            members = doc.get("members", [])
+            if not any(_matches_filter(m, cond["$elemMatch"]) for m in members):
+                return False
+            continue
+        if not _matches_expr(doc.get(key), cond):
+            return False
+    return True
+
+
+def _apply_projection(doc: dict[str, Any], projection: dict[str, Any] | None) -> dict[str, Any]:
+    copied = copy.deepcopy(doc)
+    if projection is None:
+        return copied
+    projected: dict[str, Any] = {}
+    if projection.get("_id", 1):
+        projected["_id"] = copied["_id"]
+    for field in projection:
+        if field == "_id":
+            continue
+        if field == "members.expires_at":
+            projected["members"] = [{"expires_at": m.get("expires_at")} for m in copied.get("members", [])]
+        elif field in copied:
+            projected[field] = copied[field]
+    return projected
+
+
+class InMemoryCursor:
+    """Async cursor fake supporting sort, skip, and limit."""
+
+    def __init__(self, docs: list[dict[str, Any]]) -> None:
+        self._docs = docs
+
+    def sort(self, key: str, direction: int = pymongo.ASCENDING) -> "InMemoryCursor":
+        reverse = direction == pymongo.DESCENDING
+        self._docs = sorted(self._docs, key=lambda d: d.get(key, ""), reverse=reverse)
+        return self
+
+    def skip(self, count: int) -> "InMemoryCursor":
+        self._docs = self._docs[count:]
+        return self
+
+    def limit(self, count: int) -> "InMemoryCursor":
+        self._docs = self._docs[:count]
+        return self
+
+    def __aiter__(self) -> "InMemoryCursor":
+        self._iter = iter(self._docs)
+        return self
+
+    async def __anext__(self) -> dict[str, Any]:
+        try:
+            return next(self._iter)
+        except StopIteration as err:
+            raise StopAsyncIteration from err
+
+
+class InMemoryPartiesCollection:
+    """In-memory fake Motor collection simulating MongoDB unique indexes, CAS updates, and $size/$slice."""
+
+    def __init__(self) -> None:
+        self.docs: list[dict[str, Any]] = []
+        self.find_queries: list[dict[str, Any]] = []
+        self.aggregate_pipelines: list[list[dict[str, Any]]] = []
+
+    def _has_duplicate_alias(self, *, server_id: str, alias: str, exclude_id: ObjectId | None = None) -> bool:
+        return any(d["server_id"] == server_id and d["alias"] == alias and d["_id"] != exclude_id for d in self.docs)
+
+    async def insert_one(self, doc: dict[str, Any]) -> MagicMock:
+        stored = copy.deepcopy(doc)
+        oid = stored.get("_id") or ObjectId()
+        stored["_id"] = oid
+        if self._has_duplicate_alias(server_id=stored["server_id"], alias=stored["alias"]):
+            raise DuplicateKeyError("E11000 duplicate key error collection: parties index: uniq_server_alias")
+        self.docs.append(stored)
+        return MagicMock(inserted_id=oid)
+
+    async def find_one(self, filt: dict[str, Any], projection: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        self.find_queries.append(copy.deepcopy(filt))
+        for doc in self.docs:
+            if _matches_filter(doc, filt):
+                return _apply_projection(doc, projection)
+        return None
+
+    async def find_one_and_update(
+        self,
+        filt: dict[str, Any],
+        update: dict[str, Any],
+        *,
+        return_document: ReturnDocument = ReturnDocument.AFTER,
+    ) -> dict[str, Any] | None:
+        for idx, doc in enumerate(self.docs):
+            if not _matches_filter(doc, filt):
+                continue
+            updated = copy.deepcopy(doc)
+            if "$set" in update:
+                for key, val in update["$set"].items():
+                    updated[key] = copy.deepcopy(val)
+            if self._has_duplicate_alias(
+                server_id=updated["server_id"],
+                alias=updated["alias"],
+                exclude_id=updated["_id"],
+            ):
+                raise DuplicateKeyError("E11000 duplicate key error collection: parties index: uniq_server_alias")
+            self.docs[idx] = updated
+            return copy.deepcopy(updated if return_document == ReturnDocument.AFTER else doc)
+        return None
+
+    async def find_one_and_delete(self, filt: dict[str, Any]) -> dict[str, Any] | None:
+        for idx, doc in enumerate(self.docs):
+            if _matches_filter(doc, filt):
+                removed = self.docs.pop(idx)
+                return copy.deepcopy(removed)
+        return None
+
+    async def count_documents(self, filt: dict[str, Any]) -> int:
+        return sum(1 for doc in self.docs if _matches_filter(doc, filt))
+
+    def find(self, filt: dict[str, Any], projection: dict[str, Any] | None = None) -> InMemoryCursor:
+        self.find_queries.append(copy.deepcopy(filt))
+        matched = [_apply_projection(doc, projection) for doc in self.docs if _matches_filter(doc, filt)]
+        return InMemoryCursor(matched)
+
+    def aggregate(self, pipeline: list[dict[str, Any]]) -> InMemoryCursor:
+        self.aggregate_pipelines.append(copy.deepcopy(pipeline))
+        match_stage = pipeline[0]["$match"]
+        project_stage = pipeline[1]["$project"]
+        results: list[dict[str, Any]] = []
+        for doc in self.docs:
+            if not _matches_filter(doc, match_stage):
+                continue
+            members = doc.get("members", [])
+            slice_spec = project_stage["members"]["$slice"]
+            skip, limit = slice_spec[1], slice_spec[2]
+            filter_cond = project_stage["has_expired"]["$gt"][0]["$size"]["$filter"]["cond"]["$and"]
+            cutoff = _normalize_compare_value(filter_cond[1]["$lte"][1])
+            has_expired = any(
+                m.get("expires_at") is not None and _normalize_compare_value(m["expires_at"]) <= cutoff for m in members
+            )
+            results.append(
+                {
+                    "_id": doc["_id"],
+                    "server_id": doc["server_id"],
+                    "name": doc["name"],
+                    "alias": doc["alias"],
+                    "category": doc["category"],
+                    "access": doc["access"],
+                    "description": doc.get("description"),
+                    "host_id": doc.get("host_id"),
+                    "members": copy.deepcopy(members[skip : skip + limit]),
+                    "total_members": len(members),
+                    "has_expired": has_expired,
+                }
+            )
+        return InMemoryCursor(results)
+
+
+def mock_parties_db(collection: Any) -> MagicMock:
+    """Returns a mock Motor database routing `COLLECTION_PARTIES` to `collection`."""
+    mock_db = MagicMock()
+    mock_db.__getitem__.side_effect = lambda name: collection if name == COLLECTION_PARTIES else MagicMock()
+    return mock_db
