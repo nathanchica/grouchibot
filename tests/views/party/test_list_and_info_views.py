@@ -192,6 +192,9 @@ async def test_party_list_view_enforces_caller_only_pagination_and_clamps_shrink
         author_id=100,
         list_page=PartyListPage(entries=(single_entry,), page=0, page_size=25, total_count=1, total_pages=1),
     )
+    rendered_one_page = _collect_text(one_page_view.container)
+    assert rendered_one_page.startswith("## Party List\n")
+    assert "member" not in rendered_one_page
     assert not any(isinstance(child, discord.ui.ActionRow) for child in one_page_view.container.children)
 
     # Multi-page mounts pagination ActionRow and enforces caller-only clicks.

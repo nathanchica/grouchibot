@@ -219,11 +219,10 @@ def format_party_pagination_footer(
 
 def format_party_list_row(*, entry: PartyListEntry) -> str:
     """Formats a compact single-line server party summary row for `PartyListView`."""
-    lock = " 🔒" if entry.access == PartyAccess.PRIVATE else ""
+    lock = " *(Invite-only)*" if entry.access == PartyAccess.PRIVATE else ""
     escaped_name = escape_discord_text(text=entry.name, escape_brackets=True)
     category_label = format_party_category_label(category=entry.category)
-    noun = "member" if entry.member_count == 1 else "members"
-    return f"• `{entry.alias}`{lock} — {escaped_name} ({category_label} • {entry.member_count} {noun})"
+    return f"• [{entry.alias}] **{escaped_name}** {lock} `{category_label}`"
 
 
 def format_party_list_body(*, list_page: PartyListPage) -> str:

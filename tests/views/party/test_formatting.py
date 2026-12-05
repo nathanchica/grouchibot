@@ -213,12 +213,12 @@ def test_member_row_header_roster_list_and_self_formatting() -> None:
             host_id="200",
         ),
     )
-    assert format_party_list_row(entry=entries[0]) == "• `alpha` — Alpha Grinding (Training • 1 member)"
-    assert format_party_list_row(entry=entries[1]) == "• `sec` 🔒 — Secret Boss (Boss • 4 members)"
+    assert format_party_list_row(entry=entries[0]) == "• [alpha] **Alpha Grinding**  `Training`"
+    assert format_party_list_row(entry=entries[1]) == "• [sec] **Secret Boss**  *(Invite-only)* `Boss`"
     list_body = format_party_list_body(
         list_page=PartyListPage(entries=entries, page=0, page_size=25, total_count=2, total_pages=1)
     )
-    assert "`alpha`" in list_body and "`sec` 🔒" in list_body
+    assert list_body == "• [alpha] **Alpha Grinding**  `Training`\n• [sec] **Secret Boss**  *(Invite-only)* `Boss`"
 
     party_with_temp = _make_party(host_id="200", members=[temp_member])
     self_body = format_party_self_body(
