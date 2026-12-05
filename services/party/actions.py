@@ -1,5 +1,4 @@
 import logging
-import math
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -39,6 +38,7 @@ from db.parties import (
     get_party_by_alias,
     get_party_by_id,
     get_party_info,
+    get_party_members_page,
     get_server_parties_page,
     promote_party_leaders,
     update_party,
@@ -414,23 +414,6 @@ def sort_leader_ids_alphabetically(
     """Returns deduplicated leader user IDs sorted alphabetically by display name."""
     deduped = dict.fromkeys(leader_ids)
     return tuple(sorted(deduped, key=lambda uid: _display_name_sort_key(user_id=uid, display_names=display_names)))
-
-
-def sort_members_for_display(
-    *,
-    members: Sequence[PartyMember],
-    leader_ids: Sequence[str],
-    display_names: Mapping[str, str],
-) -> list[PartyMember]:
-    """Orders members with leaders first, then regular members, sorted alphabetically in each group."""
-    leader_set = set(leader_ids)
-    return sorted(
-        members,
-        key=lambda member: (
-            0 if member.user_id in leader_set else 1,
-            *_display_name_sort_key(user_id=member.user_id, display_names=display_names),
-        ),
-    )
 
 
 async def create_server_party(
@@ -1172,6 +1155,18 @@ async def load_server_parties_page(
     return PartyListViewData(page=list_page)
 
 
+def _normalize_party_lookup_args(
+    *,
+    party_id: ObjectId | str | None,
+    alias: str | None,
+) -> tuple[ObjectId | None, str | None]:
+    if party_id is not None:
+        return normalize_party_object_id(party_id), None
+    if alias is not None:
+        return None, validate_party_alias(alias=alias)
+    raise ValueError("Either party_id or alias must be provided")
+
+
 async def load_party_info_card(
     *,
     db: AsyncIOMotorDatabase,
@@ -1186,27 +1181,21 @@ async def load_party_info_card(
 ) -> PartyInfoCardData:
     """Loads party metadata, sorted leader list, and member count for `PartyInfoView`."""
     server_id = str(guild_id)
-    party_oid, not_found_alias, _ = await _resolve_party_id(
-        db=db,
-        server_id=server_id,
-        party_id=party_id,
-        alias=alias,
-        delete_expired_on_alias=False,
-        now=now,
-    )
+    normalized_oid, validated_alias = _normalize_party_lookup_args(party_id=party_id, alias=alias)
     locks = _resolve_locks(party_locks)
 
     summary = await get_party_info(
         db=db,
-        party_id=party_oid,
         server_id=server_id,
+        party_id=normalized_oid,
+        alias=validated_alias,
         now=now,
         party_locks=locks,
     )
     if summary is None:
         raise PartyNotFoundError(
-            alias=not_found_alias,
-            party_id=None if not_found_alias is not None else str(party_oid),
+            alias=validated_alias,
+            party_id=None if validated_alias is not None else str(normalized_oid),
         )
 
     display_names = await resolve_display_names(
@@ -1239,71 +1228,36 @@ async def load_party_members_page(
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> PartyMembersViewData:
-    """Loads an alphabetically sorted (leaders first) 15-member roster page."""
+    """Loads one 15-member roster page (leaders first) from db and resolves names only for that page."""
     if isinstance(page_size, bool) or page_size <= 0:
         raise ValueError("page_size must be positive")
 
-    party = await _load_party_by_id_or_alias(
+    server_id = str(guild_id)
+    normalized_oid, validated_alias = _normalize_party_lookup_args(party_id=party_id, alias=alias)
+    locks = _resolve_locks(party_locks)
+    members_page = await get_party_members_page(
         db=db,
-        server_id=str(guild_id),
-        party_id=party_id,
-        alias=alias,
-        party_locks=party_locks,
+        server_id=server_id,
+        party_id=normalized_oid,
+        alias=validated_alias,
+        page=page,
+        page_size=page_size,
         now=now,
+        party_locks=locks,
     )
-    target_user_ids = [member.user_id for member in party.members]
+    if members_page is None:
+        raise PartyNotFoundError(
+            alias=validated_alias,
+            party_id=None if validated_alias is not None else str(normalized_oid),
+        )
+
+    target_user_ids = [member.user_id for member in members_page.members]
     display_names = await resolve_display_names(
         guild=guild,
         bot=bot,
         user_ids=target_user_ids,
         existing=existing_display_names,
     )
-    sorted_leader_ids = sort_leader_ids_alphabetically(
-        leader_ids=party.leader_ids,
-        display_names=display_names,
-    )
-    sorted_members = sort_members_for_display(
-        members=party.members,
-        leader_ids=sorted_leader_ids,
-        display_names=display_names,
-    )
-    total_count = len(sorted_members)
-    if total_count <= 0:
-        members_page = PartyMembersPage(
-            party_id=party.id,
-            server_id=party.server_id,
-            name=party.name,
-            alias=party.alias,
-            category=party.category,
-            access=party.access,
-            description=party.description,
-            leader_ids=sorted_leader_ids,
-            members=(),
-            page=0,
-            page_size=page_size,
-            total_count=0,
-            total_pages=1,
-        )
-    else:
-        total_pages = math.ceil(total_count / page_size)
-        clamped_page = max(0, min(page, total_pages - 1))
-        start = clamped_page * page_size
-        members_page = PartyMembersPage(
-            party_id=party.id,
-            server_id=party.server_id,
-            name=party.name,
-            alias=party.alias,
-            category=party.category,
-            access=party.access,
-            description=party.description,
-            leader_ids=sorted_leader_ids,
-            members=tuple(sorted_members[start : start + page_size]),
-            page=clamped_page,
-            page_size=page_size,
-            total_count=total_count,
-            total_pages=total_pages,
-        )
-
     return PartyMembersViewData(
         page=members_page,
         display_names=display_names,

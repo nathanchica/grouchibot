@@ -214,8 +214,18 @@ class InMemoryPartiesCollection:
             members_proj = project_stage.get("members")
             if isinstance(members_proj, dict) and "$slice" in members_proj:
                 slice_spec = members_proj["$slice"]
-                skip, limit = slice_spec[1], slice_spec[2]
-                projected_doc["members"] = copy.deepcopy(members[skip : skip + limit])
+                slice_input, skip, limit = slice_spec[0], slice_spec[1], slice_spec[2]
+                if slice_input == "$members":
+                    ordered_members = members
+                elif isinstance(slice_input, dict) and "$concatArrays" in slice_input:
+                    leader_set = set(doc.get("leader_ids", ()))
+                    ordered_members = [
+                        *(m for m in members if m.get("user_id") in leader_set),
+                        *(m for m in members if m.get("user_id") not in leader_set),
+                    ]
+                else:
+                    raise AssertionError(f"Unsupported $slice input in fake collection: {slice_input!r}")
+                projected_doc["members"] = copy.deepcopy(ordered_members[skip : skip + limit])
             results.append(projected_doc)
         return InMemoryCursor(results)
 

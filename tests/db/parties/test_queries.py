@@ -10,6 +10,7 @@ from db.parties import (
     PartyInfoSummary,
     PartyListEntry,
     PartyListPage,
+    PartyMembersPage,
     add_party_members,
     create_party,
     create_party_member,
@@ -18,6 +19,7 @@ from db.parties import (
     get_party_by_alias,
     get_party_by_id,
     get_party_info,
+    get_party_members_page,
     get_server_parties_page,
     promote_party_leaders,
 )
@@ -212,6 +214,135 @@ async def test_get_party_info_uses_size_and_cleans_expired_members():
     assert empty_res is not None
     assert empty_res.member_count == 0
     assert empty_res.leader_ids == ()
+
+
+async def test_get_party_members_page_uses_size_and_slice_leaders_first_and_cleans_expired():
+    col = InMemoryPartiesCollection()
+    db = mock_parties_db(col)
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+
+    assert await get_party_members_page(db=db, server_id="111", party_id=ObjectId(), now=t0) is None
+    assert await get_party_members_page(db=db, server_id="111", alias="missing", now=t0) is None
+    with pytest.raises(ValueError, match="page_size"):
+        await get_party_members_page(db=db, server_id="111", party_id=ObjectId(), page_size=0)
+    with pytest.raises(ValueError, match="party_id or alias"):
+        await get_party_members_page(db=db, server_id="111")
+
+    party = await create_party(
+        db=db,
+        server_id="111",
+        name="Big Raid",
+        alias="raid",
+        category=PartyCategory.BOSS,
+        creator_id="m00",
+        now=t0,
+    )
+    assert party.id is not None
+
+    await add_party_members(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        user_ids=[f"m{i:02d}" for i in range(1, 30)],
+        now=t0 + timedelta(minutes=1),
+    )
+    # Promote a later-joined member (m20) to verify leaders partition ahead of regular members in DB slicing.
+    await promote_party_leaders(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        user_ids=["m20"],
+        now=t0 + timedelta(minutes=1),
+    )
+
+    p0 = await get_party_members_page(
+        db=db,
+        server_id="111",
+        party_id=party.id,
+        page=0,
+        page_size=15,
+        now=t0 + timedelta(minutes=2),
+    )
+    assert isinstance(p0, PartyMembersPage)
+    assert p0.page == 0
+    assert p0.page_size == 15
+    assert p0.total_count == 30
+    assert p0.total_pages == 2
+    assert p0.leader_ids == ("m00", "m20")
+    assert [m.user_id for m in p0.members] == [
+        "m00",
+        "m20",
+        *(f"m{i:02d}" for i in range(1, 14)),
+    ]
+
+    p1 = await get_party_members_page(
+        db=db,
+        server_id="111",
+        alias="raid",
+        page=5,
+        page_size=15,
+        now=t0 + timedelta(minutes=2),
+    )
+    assert p1 is not None
+    assert p1.page == 1
+    assert p1.total_count == 30
+    assert p1.total_pages == 2
+    assert [m.user_id for m in p1.members] == [
+        *(f"m{i:02d}" for i in range(14, 20)),
+        *(f"m{i:02d}" for i in range(21, 30)),
+    ]
+
+    # Verify $size and $slice were emitted in the aggregation pipeline.
+    last_project = col.aggregate_pipelines[-1][1]["$project"]
+    assert last_project["total_members"] == {"$size": "$members"}
+    assert "$slice" in last_project["members"]
+    assert last_project["members"]["$slice"][1:] == [15, 15]
+
+    # Expired temporary member triggers lazy cleanup and is excluded from the returned slice.
+    await create_party_member(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        user_id="temp_last",
+        membership_type=PartyMembershipType.TEMPORARY,
+        expires_at=t0 + timedelta(minutes=10),
+        now=t0 + timedelta(minutes=3),
+    )
+    cleaned_page = await get_party_members_page(
+        db=db,
+        server_id="111",
+        party_id=party.id,
+        page=1,
+        page_size=15,
+        now=t0 + timedelta(minutes=15),
+    )
+    assert cleaned_page is not None
+    assert cleaned_page.total_count == 30
+    assert all(m.user_id != "temp_last" for m in cleaned_page.members)
+
+    # Empty party returns 0 members, 1 page.
+    empty_p = await create_party(
+        db=db,
+        server_id="111",
+        name="Empty",
+        alias="empty",
+        category=PartyCategory.OTHER,
+        creator_id="solo",
+        now=t0,
+    )
+    assert empty_p.id is not None
+    await delete_party_member(
+        db=db,
+        party_id=empty_p.id,
+        server_id="111",
+        user_id="solo",
+        now=t0 + timedelta(minutes=1),
+    )
+    empty_res = await get_party_members_page(db=db, server_id="111", party_id=empty_p.id, now=t0 + timedelta(minutes=2))
+    assert empty_res is not None
+    assert empty_res.members == ()
+    assert empty_res.total_count == 0
+    assert empty_res.total_pages == 1
 
 
 async def test_get_party_autocomplete_candidates_scopes_prefix_and_cap():

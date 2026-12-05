@@ -1040,10 +1040,16 @@ async def test_sorted_info_members_pagination_autocomplete_and_sweep():
         str(USER_4_ID): "Aardvark",
         **{str(700000000000000000 + i): f"Member{i:02d}" for i in range(16)},
     }
-    with patch(
-        "services.party.actions.resolve_display_names",
-        new=AsyncMock(side_effect=lambda *, user_ids, **_: {uid: beta_names[uid] for uid in user_ids}),
-    ) as mock_info_names:
+    with (
+        patch(
+            "services.party.actions.resolve_display_names",
+            new=AsyncMock(side_effect=lambda *, user_ids, **_: {uid: beta_names[uid] for uid in user_ids}),
+        ) as mock_info_names,
+        patch(
+            "services.party.actions.get_party_by_alias",
+            side_effect=AssertionError("should not load full party doc for info card"),
+        ),
+    ):
         info_data = await load_party_info_card(
             db=db,
             guild_id=GUILD_ID,
@@ -1054,10 +1060,21 @@ async def test_sorted_info_members_pagination_autocomplete_and_sweep():
     assert info_data.summary.leader_ids == (str(USER_3_ID), str(LEADER_ID))
     assert info_data.summary.member_count == 19
 
-    # Members view sorts leaders first (Aaron, Zed), then regular members (Aardvark, Member00..15).
-    with patch(
-        "services.party.actions.resolve_display_names",
-        new=AsyncMock(return_value=beta_names),
+    # Members view slices 15 members at the DB layer (leaders first, then regular members)
+    # and resolves display names ONLY for the current page's members (never the entire roster).
+    with (
+        patch(
+            "services.party.actions.resolve_display_names",
+            new=AsyncMock(side_effect=lambda *, user_ids, **_: {uid: beta_names[uid] for uid in user_ids}),
+        ) as mock_member_names,
+        patch(
+            "services.party.actions.get_party_by_id",
+            side_effect=AssertionError("should not load full party doc when paginating"),
+        ),
+        patch(
+            "services.party.actions.get_party_by_alias",
+            side_effect=AssertionError("should not load full party doc when paginating"),
+        ),
     ):
         page0 = await load_party_members_page(
             db=db,
@@ -1066,25 +1083,35 @@ async def test_sorted_info_members_pagination_autocomplete_and_sweep():
             page=0,
             now=now + timedelta(seconds=3),
         )
+        page0_user_ids = list(mock_member_names.await_args.kwargs["user_ids"])
         page1 = await load_party_members_page(
             db=db,
             guild_id=GUILD_ID,
-            alias="beta",
+            party_id=p_beta.party.id,
             page=1,
             now=now + timedelta(seconds=3),
         )
+        page1_user_ids = list(mock_member_names.await_args.kwargs["user_ids"])
+
     assert page0.page.page == 0
     assert page0.page.page_size == 15
     assert page0.page.total_pages == 2
     assert page0.page.total_count == 19
-    assert [m.user_id for m in page0.page.members[:4]] == [
-        str(USER_3_ID),
+    assert [m.user_id for m in page0.page.members] == [
         str(LEADER_ID),
+        str(USER_3_ID),
         str(USER_4_ID),
-        str(700000000000000000),
+        *(str(700000000000000000 + i) for i in range(12)),
     ]
+    assert page0_user_ids == [m.user_id for m in page0.page.members]
+    assert len(page0_user_ids) == 15
+    assert set(page0.display_names) == set(page0_user_ids)
+
     assert len(page1.page.members) == 4
     assert [m.user_id for m in page1.page.members] == [str(700000000000000000 + i) for i in range(12, 16)]
+    assert page1_user_ids == [m.user_id for m in page1.page.members]
+    assert len(page1_user_ids) == 4
+    assert set(page1.display_names) == set(page1_user_ids)
 
     # Autocomplete scopes: all, member, leader_or_admin + expired temp member exclusion.
     await join_server_party(

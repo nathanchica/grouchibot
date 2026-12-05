@@ -177,7 +177,7 @@ Displays a dual-mode `LayoutView` card keyed by `party._id` (so alias renames du
    - *(If the party was deleted externally, any button click replies ephemerally with `"This party no longer exists"` and updates/disables the card in-place.)*
 
 2. **Members Mode *(when caller clicks `View members`)*:**
-   - **Sorted paginated roster (15 per page):** Displays `### Members` ordered with **leaders first, then regular members**, sorted **alphabetically by Discord display name** within each group. Each row uses a clickable masked profile link (`[Name](https://discord.com/users/{id})`), `(Leader)` badge if applicable, and `bio` if set (omitting permanent/temporary membership type, staying strictly under Discord's 4000-char `LayoutView` total text budget).
+   - **DB-sliced paginated roster (15 per page):** Uses `get_party_members_page` (`$size` + `$slice` over **leaders first, then regular members**, in join order) so each page click fetches at most **15** member entries from MongoDB and resolves Discord display names **only for the active page**. Each row uses a clickable masked profile link (`[Name](https://discord.com/users/{id})`), `(Leader)` badge if applicable, and `bio` if set (omitting permanent/temporary membership type, staying strictly under Discord's 4000-char `LayoutView` total text budget).
    - **Caller-only navigation controls (single `ActionRow`):**
      - When `total_pages > 1`: `[◀ Previous]` | `[Party info]` | `[Next ▶]` (`page` clamps automatically if roster size shrinks).
      - When `total_pages <= 1`: `[Party info]` only.
@@ -240,8 +240,8 @@ Following `docs/Architecture.md`:
 | Layer | Files | Responsibility |
 | :--- | :--- | :--- |
 | **`utils/`** | `utils/duration.py` | Shared `pytimeparse2` natural-language duration parser & bounds validation for both `timeout` and `party`. |
-| **`db/`** | `db/models.py`, `db/schemas.py`, `db/setup.py`, `db/constants.py`, `db/errors.py`, `db/parties/` | `Party` (`leader_ids`, max 25) & `PartyMember` Pydantic models, JSON schema validator, indexes, atomic create/edit/join/leave/add/remove/promote/demote/delete/expired-member CRUD and summary/list queries. |
-| **`services/`** | `services/party/` (`errors.py`, `parser.py`, `validation.py`, `actions.py`) | Name/alias/blocklist/bio/description/mention validation, leader/admin/member authorization, alphabetical leader/member sorting, lazy pruning, and party business logic. |
+| **`db/`** | `db/models.py`, `db/schemas.py`, `db/setup.py`, `db/constants.py`, `db/errors.py`, `db/parties/` | `Party` (`leader_ids`, max 25) & `PartyMember` Pydantic models, JSON schema validator, indexes, atomic create/edit/join/leave/add/remove/promote/demote/delete/expired-member CRUD and `$size`/`$slice` summary/list/member-page queries. |
+| **`services/`** | `services/party/` (`errors.py`, `parser.py`, `validation.py`, `actions.py`) | Name/alias/blocklist/bio/description/mention validation, leader/admin/member authorization, alphabetical leader sorting, per-page display-name resolution, lazy pruning, and party business logic. |
 | **`views/`** | `views/common.py`, `views/party/` (`formatting.py`, `modals.py`, `launcher_view.py`, `info_view.py`, `self_view.py`, `list_view.py`, `delete_view.py`) | Shared non-caller-restricted guild+timeout interaction helper (`views/common.py`), launcher `LayoutView`s (including `Delete` in edit mode), `Create/Edit`, `Join`, and upgrade-only `Self` `Modal`s, dual-mode `PartyInfoView` (Leaders Info ↔ 15-member paginated Roster with masked profile links), `PartySelfView`, alphabetical `PartyListView`, delete confirmation. |
 | **`command_docs/`** | `command_docs/party.py`, `command_docs/help.py` | `PARTY_COMMAND_DOCS` usage tree and top-level help integration. |
 | **`handlers/`** | `handlers/party/` (`mention.py`, `slash.py`, `common.py`) | Context/guild checks, `<alias>` vs. static subcommand routing, slash autocomplete, announcement chunked sending. |
