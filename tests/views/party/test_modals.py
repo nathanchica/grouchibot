@@ -312,7 +312,7 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     assert perm_modal.upgrade_checkbox is None
     assert perm_modal.bio_input.placeholder == "e.g. Cleric Lv 70 / Top-platform"
     assert len(perm_modal.to_components()) == 1
-    assert "Leave and rejoin" in (perm_modal.bio_label.description or "")
+    assert perm_modal.bio_label.description == "Optional note (max 50 chars)."
 
     temp_self_modal = PartySelfModal(
         db=db,

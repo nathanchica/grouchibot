@@ -167,8 +167,8 @@ For `@grouchibot party create`, `@grouchibot party <alias> edit`, and `@grouchib
 Displays a dual-mode `LayoutView` card keyed by `party._id` (so alias renames during the card's lifetime stay consistent) with `accent_color` from `ServerConfig.embed_color` and a 5-minute timeout:
 
 1. **Party Info Mode *(default)*:**
-   - **Header & metadata:** `## [alias] Name` title (with markdown-escaped `alias` and `name`), category pill (`` `Category` ``) with `*(Invite-only)*` appended only when `access == "private"` (public parties show only the category pill), and description (if set).
-   - **Leaders section (`### Leaders`):** Lists up to **25** party leaders sorted by join date (oldest first) using clickable masked profile links (`[Name](https://discord.com/users/{id})`, truncated to `16` chars, **no bios**). When the party has no leaders, displays `This party currently has no leaders.`. Total member count appears in the `-#` footer (`-# X members`).
+   - **Header & metadata:** ``## [alias] Name `Category` `` title (with markdown-escaped `alias` and `name`, plus inline category pill), `-# X member(s)` subtext line with `*(Invite-only)*` appended only when `access == "private"`, and description (if set).
+   - **Leaders section (`### Leaders`):** Lists up to **25** party leaders sorted alphabetically by Discord display name using clickable masked profile links (`[Name](https://discord.com/users/{id})`, truncated to `16` chars, **no bios**). When the party has no leaders, displays `This party currently has no leaders.`.
    - **Action buttons (single `ActionRow`):**
      - **Join** *(shared)* — Validates party is `public` (or clicker is a server admin for `private`) and clicker is not already a member; opens **Join Party Modal**, and refreshes the card in-place on submit.
      - **View members** *(caller-only)* — Loads the 15-member paginated roster (leaders first, sorted oldest-first by join date) and switches the card in-place to **Members Mode**.

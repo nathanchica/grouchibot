@@ -571,6 +571,7 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
     buttons = _collect_action_buttons(view.container)
     assert [btn.label for btn in buttons] == ["Join", "View members", "My info", "Leave"]
     rendered_info = _collect_text(view.container)
+    assert "## [zak] Zakum Run `Boss`\n-# 1 member" in rendered_info
     assert "[Alice](https://discord.com/users/100)" in rendered_info
     assert "Bishop Lv 265" not in rendered_info
 

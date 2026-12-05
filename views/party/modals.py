@@ -529,9 +529,6 @@ class PartySelfModal(_BasePartyModal):
                 component=self.upgrade_checkbox,
             )
             self.add_item(self.upgrade_label)
-            bio_description = "Optional note (max 50 chars)."
-        else:
-            bio_description = "Optional note (max 50 chars). Leave and rejoin to switch to temporary."
 
         self.bio_input = discord.ui.TextInput(
             required=False,
@@ -541,7 +538,7 @@ class PartySelfModal(_BasePartyModal):
         )
         self.bio_label = discord.ui.Label(
             text="Bio",
-            description=bio_description,
+            description="Optional note (max 50 chars).",
             component=self.bio_input,
         )
         self.add_item(self.bio_label)
