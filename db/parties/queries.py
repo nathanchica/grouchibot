@@ -182,27 +182,70 @@ async def get_server_parties_page(
     )
 
 
-def _build_ordered_members_expr() -> dict[str, Any]:
-    """Builds an aggregation expression partitioning leaders before regular members while preserving order."""
+def _build_leader_members_expr() -> dict[str, Any]:
+    """Builds an aggregation expression selecting current leader subdocuments from `$members`."""
     leader_ids_expr: dict[str, Any] = {"$ifNull": ["$leader_ids", []]}
+    return {
+        "$filter": {
+            "input": "$members",
+            "as": "member",
+            "cond": {"$in": ["$$member.user_id", leader_ids_expr]},
+        }
+    }
+
+
+def _build_ordered_members_expr() -> dict[str, Any]:
+    """Builds an aggregation expression partitioning leaders before regular members, oldest `joined_at` first."""
+    leader_ids_expr: dict[str, Any] = {"$ifNull": ["$leader_ids", []]}
+    sort_by = {"joined_at": 1, "user_id": 1}
     return {
         "$concatArrays": [
             {
-                "$filter": {
-                    "input": "$members",
-                    "as": "member",
-                    "cond": {"$in": ["$$member.user_id", leader_ids_expr]},
+                "$sortArray": {
+                    "input": _build_leader_members_expr(),
+                    "sortBy": sort_by,
                 }
             },
             {
-                "$filter": {
-                    "input": "$members",
-                    "as": "member",
-                    "cond": {"$not": [{"$in": ["$$member.user_id", leader_ids_expr]}]},
+                "$sortArray": {
+                    "input": {
+                        "$filter": {
+                            "input": "$members",
+                            "as": "member",
+                            "cond": {"$not": [{"$in": ["$$member.user_id", leader_ids_expr]}]},
+                        }
+                    },
+                    "sortBy": sort_by,
                 }
             },
         ]
     }
+
+
+def _member_join_sort_key(member: PartyMember) -> tuple[datetime, str]:
+    return (member.joined_at, member.user_id)
+
+
+def order_leader_ids_by_join_date(
+    *,
+    members: Sequence[PartyMember],
+    leader_ids: Sequence[str],
+) -> tuple[str, ...]:
+    """Returns deduplicated leader user IDs ordered by `joined_at` ascending (oldest first)."""
+    deduped_leaders = tuple(dict.fromkeys(leader_ids))
+    if not deduped_leaders:
+        return ()
+    leader_set = set(deduped_leaders)
+    sorted_leaders = sorted(
+        (member for member in members if member.user_id in leader_set),
+        key=_member_join_sort_key,
+    )
+    ordered = tuple(dict.fromkeys(member.user_id for member in sorted_leaders))
+    if len(ordered) == len(deduped_leaders):
+        return ordered
+    ordered_set = set(ordered)
+    missing = tuple(uid for uid in deduped_leaders if uid not in ordered_set)
+    return (*ordered, *missing)
 
 
 def _partition_members_leaders_first(
@@ -210,10 +253,10 @@ def _partition_members_leaders_first(
     members: Sequence[PartyMember],
     leader_ids: Sequence[str],
 ) -> list[PartyMember]:
-    """Partitions `members` with leaders first, preserving relative order within each group."""
+    """Partitions `members` with leaders first, sorting both groups by `joined_at` ascending (oldest first)."""
     leader_set = set(leader_ids)
-    leaders = [member for member in members if member.user_id in leader_set]
-    regular = [member for member in members if member.user_id not in leader_set]
+    leaders = sorted((member for member in members if member.user_id in leader_set), key=_member_join_sort_key)
+    regular = sorted((member for member in members if member.user_id not in leader_set), key=_member_join_sort_key)
     return [*leaders, *regular]
 
 
@@ -256,6 +299,8 @@ async def _fetch_party_projected_doc(
     if members_slice is not None:
         skip, limit = members_slice
         project_stage["members"] = {"$slice": [_build_ordered_members_expr(), skip, limit]}
+    else:
+        project_stage["leader_members"] = _build_leader_members_expr()
 
     pipeline: list[dict[str, Any]] = [
         {"$match": dict(match_filter)},
@@ -267,7 +312,8 @@ async def _fetch_party_projected_doc(
     return None
 
 
-def _build_party_info_summary_from_party(*, party: Party) -> PartyInfoSummary:
+def build_party_info_summary(*, party: Party) -> PartyInfoSummary:
+    """Builds a `PartyInfoSummary` from an in-memory `Party`, ordering leaders oldest-first by join date."""
     return PartyInfoSummary(
         party_id=party.id,
         server_id=party.server_id,
@@ -276,13 +322,15 @@ def _build_party_info_summary_from_party(*, party: Party) -> PartyInfoSummary:
         category=party.category,
         access=party.access,
         description=party.description,
-        leader_ids=tuple(party.leader_ids),
+        leader_ids=order_leader_ids_by_join_date(members=party.members, leader_ids=party.leader_ids),
         member_count=len(party.members),
     )
 
 
 def _build_party_info_summary_from_doc(*, doc: Mapping[str, Any], party_oid: ObjectId) -> PartyInfoSummary:
     raw_id = doc.get("_id")
+    raw_leader_ids = _normalize_raw_leader_ids(doc.get("leader_ids"))
+    leader_members = tuple(PartyMember.from_dict(member_doc) for member_doc in doc.get("leader_members", ()))
     return PartyInfoSummary(
         party_id=raw_id if isinstance(raw_id, ObjectId) else party_oid,
         server_id=str(doc["server_id"]),
@@ -291,7 +339,7 @@ def _build_party_info_summary_from_doc(*, doc: Mapping[str, Any], party_oid: Obj
         category=validate_party_category(doc["category"]),
         access=validate_party_access(doc.get("access") or PartyAccess.PUBLIC),
         description=doc.get("description"),
-        leader_ids=_normalize_raw_leader_ids(doc.get("leader_ids")),
+        leader_ids=order_leader_ids_by_join_date(members=leader_members, leader_ids=raw_leader_ids),
         member_count=int(doc.get("total_members", 0)),
     )
 
@@ -303,6 +351,7 @@ def _build_members_page_from_party(
     page_size: int,
 ) -> PartyMembersPage:
     ordered_members = _partition_members_leaders_first(members=party.members, leader_ids=party.leader_ids)
+    ordered_leader_ids = order_leader_ids_by_join_date(members=party.members, leader_ids=party.leader_ids)
     total_count = len(ordered_members)
     if total_count <= 0:
         return PartyMembersPage(
@@ -313,7 +362,7 @@ def _build_members_page_from_party(
             category=party.category,
             access=party.access,
             description=party.description,
-            leader_ids=tuple(party.leader_ids),
+            leader_ids=ordered_leader_ids,
             members=(),
             page=0,
             page_size=page_size,
@@ -332,7 +381,7 @@ def _build_members_page_from_party(
         category=party.category,
         access=party.access,
         description=party.description,
-        leader_ids=tuple(party.leader_ids),
+        leader_ids=ordered_leader_ids,
         members=tuple(ordered_members[start : start + page_size]),
         page=clamped_page,
         page_size=page_size,
@@ -472,7 +521,7 @@ async def get_party_info(
             fallback_now=current_now,
             party_locks=party_locks,
         )
-        return None if cleaned_party is None else _build_party_info_summary_from_party(party=cleaned_party)
+        return None if cleaned_party is None else build_party_info_summary(party=cleaned_party)
 
     resolved_oid = doc.get("_id") if isinstance(doc.get("_id"), ObjectId) else party_oid
     if resolved_oid is None:

@@ -1033,7 +1033,7 @@ async def test_sorted_info_members_pagination_autocomplete_and_sweep():
     assert list_page.page.total_pages == 2
     assert [e.alias for e in list_page.page.entries] == ["alpha"]
 
-    # Info card resolves display names ONLY for leaders and sorts them alphabetically.
+    # Info card resolves display names ONLY for leaders and preserves oldest-first join-date order.
     beta_names = {
         str(LEADER_ID): "Zed",
         str(USER_3_ID): "Aaron",
@@ -1057,7 +1057,7 @@ async def test_sorted_info_members_pagination_autocomplete_and_sweep():
             now=now + timedelta(seconds=3),
         )
     assert set(mock_info_names.await_args.kwargs["user_ids"]) == {str(LEADER_ID), str(USER_3_ID)}
-    assert info_data.summary.leader_ids == (str(USER_3_ID), str(LEADER_ID))
+    assert info_data.summary.leader_ids == (str(LEADER_ID), str(USER_3_ID))
     assert info_data.summary.member_count == 19
 
     # Members view slices 15 members at the DB layer (leaders first, then regular members)

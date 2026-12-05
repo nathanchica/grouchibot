@@ -1,7 +1,7 @@
 import logging
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
@@ -77,7 +77,6 @@ from services.party.validation import (
     validate_party_name,
 )
 from utils.lock import KeyedAsyncLock
-from utils.text import normalize_single_line
 from utils.user import is_bot_or_system_user, resolve_display_names
 
 logger = logging.getLogger(__name__)
@@ -397,23 +396,6 @@ async def _acquire_locked_party(
 
 def _find_member(*, party: Party, user_id: str) -> PartyMember | None:
     return next((member for member in party.members if member.user_id == user_id), None)
-
-
-def _display_name_sort_key(*, user_id: str, display_names: Mapping[str, str]) -> tuple[str, str]:
-    raw_name = display_names.get(user_id)
-    normalized = normalize_single_line(text=raw_name) if raw_name is not None else None
-    label = normalized if normalized is not None else f"User {user_id}"
-    return (label.casefold(), user_id)
-
-
-def sort_leader_ids_alphabetically(
-    *,
-    leader_ids: Sequence[str],
-    display_names: Mapping[str, str],
-) -> tuple[str, ...]:
-    """Returns deduplicated leader user IDs sorted alphabetically by display name."""
-    deduped = dict.fromkeys(leader_ids)
-    return tuple(sorted(deduped, key=lambda uid: _display_name_sort_key(user_id=uid, display_names=display_names)))
 
 
 async def create_server_party(
@@ -1179,7 +1161,7 @@ async def load_party_info_card(
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> PartyInfoCardData:
-    """Loads party metadata, sorted leader list, and member count for `PartyInfoView`."""
+    """Loads party metadata, oldest-first leader list, and member count for `PartyInfoView`."""
     server_id = str(guild_id)
     normalized_oid, validated_alias = _normalize_party_lookup_args(party_id=party_id, alias=alias)
     locks = _resolve_locks(party_locks)
@@ -1204,12 +1186,8 @@ async def load_party_info_card(
         user_ids=summary.leader_ids,
         existing=existing_display_names,
     )
-    sorted_leaders = sort_leader_ids_alphabetically(
-        leader_ids=summary.leader_ids,
-        display_names=display_names,
-    )
     return PartyInfoCardData(
-        summary=replace(summary, leader_ids=sorted_leaders),
+        summary=summary,
         display_names=display_names,
     )
 

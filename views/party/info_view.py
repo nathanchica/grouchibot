@@ -1,6 +1,5 @@
 import logging
 from collections.abc import Mapping
-from dataclasses import replace
 from typing import Literal, Self
 
 import discord
@@ -8,7 +7,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.models import Party
-from db.parties import PartyInfoSummary, PartyMembersPage
+from db.parties import PartyInfoSummary, PartyMembersPage, build_party_info_summary
 from services.party.actions import (
     JoinPartyResult,
     UpdatePartySelfResult,
@@ -17,7 +16,6 @@ from services.party.actions import (
     load_party_info_card,
     load_party_members_page,
     prepare_party_join,
-    sort_leader_ids_alphabetically,
 )
 from services.party.errors import PartyNotFoundError, PartyServiceError
 from utils.constants import GENERIC_ERROR
@@ -48,21 +46,6 @@ from views.party.modals import JoinPartyModal, PartySelfModal
 logger = logging.getLogger(__name__)
 
 PartyInfoViewMode = Literal["info", "members"]
-
-
-def build_party_info_summary(*, party: Party) -> PartyInfoSummary:
-    """Builds a `PartyInfoSummary` directly from an in-memory `Party` model."""
-    return PartyInfoSummary(
-        party_id=party.id,
-        server_id=party.server_id,
-        name=party.name,
-        alias=party.alias,
-        category=party.category,
-        access=party.access,
-        description=party.description,
-        leader_ids=tuple(party.leader_ids),
-        member_count=len(party.members),
-    )
 
 
 class _PartyJoinButton(discord.ui.Button["PartyInfoView"]):
@@ -414,14 +397,10 @@ class PartyInfoView(discord.ui.LayoutView):
             user_ids=summary.leader_ids,
             existing=seed_names,
         )
-        sorted_leaders = sort_leader_ids_alphabetically(
-            leader_ids=summary.leader_ids,
-            display_names=resolved,
-        )
         return cls(
             db=db,
             author_id=author_id,
-            summary=replace(summary, leader_ids=sorted_leaders),
+            summary=summary,
             display_names=resolved,
             embed_color=embed_color,
             guild=guild,

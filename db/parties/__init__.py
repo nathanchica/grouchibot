@@ -15,6 +15,7 @@ from db.parties.mutations import (
     update_party,
 )
 from db.parties.queries import (
+    build_party_info_summary,
     get_party_autocomplete_candidates,
     get_party_by_alias,
     get_party_by_id,
@@ -57,6 +58,7 @@ __all__ = [
     "PromotePartyLeadersResult",
     "UpdatePartyMemberResult",
     "add_party_members",
+    "build_party_info_summary",
     "create_party",
     "create_party_member",
     "delete_expired_members",

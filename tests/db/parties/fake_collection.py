@@ -211,6 +211,10 @@ class InMemoryPartiesCollection:
                 "total_members": len(members),
                 "has_expired": has_expired,
             }
+            leader_members_proj = project_stage.get("leader_members")
+            if isinstance(leader_members_proj, dict) and "$filter" in leader_members_proj:
+                leader_set = set(doc.get("leader_ids", ()))
+                projected_doc["leader_members"] = copy.deepcopy([m for m in members if m.get("user_id") in leader_set])
             members_proj = project_stage.get("members")
             if isinstance(members_proj, dict) and "$slice" in members_proj:
                 slice_spec = members_proj["$slice"]
@@ -219,10 +223,29 @@ class InMemoryPartiesCollection:
                     ordered_members = members
                 elif isinstance(slice_input, dict) and "$concatArrays" in slice_input:
                     leader_set = set(doc.get("leader_ids", ()))
-                    ordered_members = [
-                        *(m for m in members if m.get("user_id") in leader_set),
-                        *(m for m in members if m.get("user_id") not in leader_set),
-                    ]
+                    branches = slice_input["$concatArrays"]
+                    uses_join_sort = all(
+                        isinstance(branch, dict)
+                        and "$sortArray" in branch
+                        and branch["$sortArray"].get("sortBy") == {"joined_at": 1, "user_id": 1}
+                        for branch in branches
+                    )
+                    if uses_join_sort:
+                        ordered_members = [
+                            *sorted(
+                                (m for m in members if m.get("user_id") in leader_set),
+                                key=lambda m: (_normalize_compare_value(m["joined_at"]), m["user_id"]),
+                            ),
+                            *sorted(
+                                (m for m in members if m.get("user_id") not in leader_set),
+                                key=lambda m: (_normalize_compare_value(m["joined_at"]), m["user_id"]),
+                            ),
+                        ]
+                    else:
+                        ordered_members = [
+                            *(m for m in members if m.get("user_id") in leader_set),
+                            *(m for m in members if m.get("user_id") not in leader_set),
+                        ]
                 else:
                     raise AssertionError(f"Unsupported $slice input in fake collection: {slice_input!r}")
                 projected_doc["members"] = copy.deepcopy(ordered_members[skip : skip + limit])

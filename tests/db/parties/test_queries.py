@@ -12,6 +12,7 @@ from db.parties import (
     PartyListPage,
     PartyMembersPage,
     add_party_members,
+    build_party_info_summary,
     create_party,
     create_party_member,
     delete_party_member,
@@ -439,3 +440,106 @@ async def test_get_party_autocomplete_candidates_scopes_prefix_and_cap():
         await get_party_autocomplete_candidates(db=db, server_id="111", scope="invalid")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="user_id is required"):
         await get_party_autocomplete_candidates(db=db, server_id="111", scope="member")
+
+
+async def test_party_info_and_members_page_sort_leaders_first_oldest_join_date():
+    col = InMemoryPartiesCollection()
+    db = mock_parties_db(col)
+    t0 = datetime(2026, 4, 1, 12, 0, tzinfo=UTC)
+
+    party = await create_party(
+        db=db,
+        server_id="111",
+        name="Order Guild",
+        alias="order",
+        category=PartyCategory.BOSS,
+        creator_id="creator",
+        now=t0,
+    )
+    assert party.id is not None
+
+    await add_party_members(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        user_ids=["u_early_member"],
+        now=t0 + timedelta(seconds=1),
+    )
+    await add_party_members(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        user_ids=["u_early_leader"],
+        now=t0 + timedelta(seconds=2),
+    )
+    await add_party_members(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        user_ids=["u_late_member"],
+        now=t0 + timedelta(seconds=3),
+    )
+    await add_party_members(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        user_ids=["u_late_leader"],
+        now=t0 + timedelta(seconds=4),
+    )
+    # Promote in reverse join-date order so stored leader_ids != oldest-first join order.
+    await promote_party_leaders(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        user_ids=["u_late_leader", "u_early_leader"],
+        now=t0 + timedelta(seconds=5),
+    )
+
+    # Reverse stored members order in MongoDB to verify explicit joined_at sort.
+    col.docs[0]["members"] = list(reversed(col.docs[0]["members"]))
+
+    info = await get_party_info(db=db, server_id="111", party_id=party.id, now=t0 + timedelta(seconds=6))
+    assert info is not None
+    assert info.leader_ids == ("creator", "u_early_leader", "u_late_leader")
+
+    full_party = await get_party_by_id(db=db, party_id=party.id, server_id="111", now=t0 + timedelta(seconds=6))
+    assert full_party is not None
+    assert build_party_info_summary(party=full_party).leader_ids == ("creator", "u_early_leader", "u_late_leader")
+
+    page = await get_party_members_page(db=db, server_id="111", party_id=party.id, now=t0 + timedelta(seconds=6))
+    assert page is not None
+    assert [m.user_id for m in page.members] == [
+        "creator",
+        "u_early_leader",
+        "u_late_leader",
+        "u_early_member",
+        "u_late_member",
+    ]
+
+    # Add an expiring member and verify post-cleanup Python partition preserves oldest-first order.
+    await create_party_member(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        user_id="u_temp",
+        membership_type=PartyMembershipType.TEMPORARY,
+        now=t0 + timedelta(seconds=7),
+        expires_at=t0 + timedelta(minutes=1),
+    )
+    col.docs[0]["members"] = list(reversed(col.docs[0]["members"]))
+
+    cleaned_page = await get_party_members_page(
+        db=db,
+        server_id="111",
+        party_id=party.id,
+        now=t0 + timedelta(minutes=2),
+    )
+    assert cleaned_page is not None
+    assert cleaned_page.leader_ids == ("creator", "u_early_leader", "u_late_leader")
+    assert [m.user_id for m in cleaned_page.members] == [
+        "creator",
+        "u_early_leader",
+        "u_late_leader",
+        "u_early_member",
+        "u_late_member",
+    ]
