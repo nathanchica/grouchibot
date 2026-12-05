@@ -34,6 +34,22 @@ class PartyCapacityError(ValueError):
         super().__init__(f"Party cannot exceed {max_members} members")
 
 
+class PartyLeaderCapacityError(ValueError):
+    """Raised when promoting members would exceed the maximum per-party leader limit."""
+
+    def __init__(
+        self,
+        *,
+        max_leaders: int,
+        current_count: int | None = None,
+        requested_count: int | None = None,
+    ) -> None:
+        self.max_leaders = max_leaders
+        self.current_count = current_count
+        self.requested_count = requested_count
+        super().__init__(f"Party cannot exceed {max_leaders} leaders")
+
+
 def is_database_error(*, exc: BaseException) -> bool:
     """Returns True when `exc` indicates database unavailability, connectivity loss, or query failure."""
     return isinstance(exc, DatabaseUnavailableError | PyMongoError | TimeoutError | ConnectionError)

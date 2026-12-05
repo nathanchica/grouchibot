@@ -61,7 +61,7 @@ def _make_party(*, alias: str = "zak", access: PartyAccess = PartyAccess.PRIVATE
         category=PartyCategory.QUEST,
         access=access,
         description="Bring keys",
-        host_id="100",
+        leader_ids=["100"],
         members=[member],
         created_by="100",
         created_at=now,
@@ -136,11 +136,12 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     # CreatePartyModal has 5 Label items and requires category selection.
     on_created = AsyncMock()
     create_modal = CreatePartyModal(db=db, on_success=on_created)
+    assert create_modal.title == "Create Party"
     assert create_modal.name_input.placeholder == "e.g. Kerning City Party Quest"
     assert create_modal.alias_input.placeholder == "e.g. kpq"
     assert [opt.description for opt in create_modal.access_radio.options] == [
         "Anyone in the server can join.",
-        "Only host or admins can invite members to this party.",
+        "Only party leaders or admins can invite members to this party.",
     ]
     payload = create_modal.to_components()
     assert len(payload) == 5
@@ -201,6 +202,7 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
         on_success=on_edited,
         on_party_deleted=on_deleted,
     )
+    assert edit_modal.title == "[zak] Edit Party"
     assert edit_modal.name_input.value == "Zakum Run"
     assert edit_modal.alias_input.value == "zak"
     assert edit_modal.description_input.value == "Bring keys"
@@ -255,6 +257,7 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
         party_alias="zak",
         on_success=on_joined,
     )
+    assert join_modal.title == "[zak] Join Party"
     assert join_modal.bio_input.placeholder == "e.g. Cleric Lv 70 / Top-platform"
     assert len(join_modal.to_components()) == 3
 
@@ -278,7 +281,7 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
         expires_at=expires,
         bio="NL",
     )
-    join_result = JoinPartyResult(party=party, member=temp_member, became_host=False)
+    join_result = JoinPartyResult(party=party, member=temp_member)
     join_service_mock = AsyncMock(return_value=join_result)
     monkeypatch.setattr(modals_module, "join_server_party", join_service_mock)
     join_modal.duration_input._value = "1h"
@@ -305,6 +308,7 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
         party_alias="zak",
         member=perm_member,
     )
+    assert perm_modal.title == "[zak] Edit My Info"
     assert perm_modal.upgrade_checkbox is None
     assert perm_modal.bio_input.placeholder == "e.g. Cleric Lv 70 / Top-platform"
     assert len(perm_modal.to_components()) == 1
@@ -316,7 +320,11 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
         party_alias="zak",
         member=temp_member,
     )
+    assert temp_self_modal.title == "[zak] Edit My Info"
     assert temp_self_modal.upgrade_checkbox is not None
+    assert temp_self_modal.upgrade_label is not None
+    assert temp_self_modal.upgrade_label.text == "Upgrade to permanent membership"
+    assert temp_self_modal.upgrade_label.description is None
     assert len(temp_self_modal.to_components()) == 2
     temp_self_modal.upgrade_checkbox._value = True
     temp_self_modal.bio_input._value = "Shadower"
@@ -420,7 +428,7 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
     monkeypatch.setattr(
         modals_module,
         "join_server_party",
-        AsyncMock(return_value=JoinPartyResult(party=party, member=member, became_host=False)),
+        AsyncMock(return_value=JoinPartyResult(party=party, member=member)),
     )
 
     async def _fail_after_defer(interaction: discord.Interaction, _result: JoinPartyResult) -> None:

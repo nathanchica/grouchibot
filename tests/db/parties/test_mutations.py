@@ -44,7 +44,7 @@ async def test_create_update_and_delete_party():
     assert created.category == PartyCategory.BOSS
     assert created.access == PartyAccess.PRIVATE
     assert created.description == "Min 260+"
-    assert created.host_id == "222"
+    assert created.leader_ids == ["222"]
     assert created.created_by == "222"
     assert len(created.members) == 1
     assert created.members[0].bio == "Bishop"
@@ -124,7 +124,7 @@ async def test_party_cas_retries_concurrent_delete_and_exhaustion():
         name="CAS Party",
         alias="cas1",
         category=PartyCategory.OTHER,
-        host_id="u1",
+        leader_ids=["u1"],
         members=[PartyMember(user_id="u1", joined_at=t0)],
         created_by="u1",
         created_at=t0,
@@ -243,7 +243,7 @@ async def test_party_cas_detects_same_millisecond_metadata_edit_and_merges():
         "category": "boss",
         "access": "public",
         "description": "New Desc",
-        "host_id": "u1",
+        "leader_ids": ["u1"],
         "members": base_doc["members"],
         "updated_at": t0,
     }

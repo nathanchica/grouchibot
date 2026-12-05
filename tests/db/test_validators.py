@@ -286,7 +286,9 @@ def test_validate_party_alias():
         with pytest.raises(ValueError, match="alias"):
             validate_party_alias(bad_alias)
 
-    assert len(PARTY_RESERVED_ALIASES) == 14
+    assert len(PARTY_RESERVED_ALIASES) == 15
+    assert {"promote", "demote"} <= PARTY_RESERVED_ALIASES
+    assert "host" not in PARTY_RESERVED_ALIASES
     for reserved in PARTY_RESERVED_ALIASES:
         with pytest.raises(ValueError, match="reserved"):
             validate_party_alias(f" {reserved.upper()} ")

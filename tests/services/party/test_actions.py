@@ -9,6 +9,7 @@ import pytest
 from db.constants import (
     COLLECTION_PARTIES,
     COLLECTION_SERVER_CONFIGS,
+    PARTY_MAX_LEADERS,
     PARTY_MAX_MEMBERS,
     EmbedColor,
     PartyAccess,
@@ -22,18 +23,20 @@ from services.party.actions import (
     add_members_to_party,
     create_server_party,
     delete_server_party,
+    demote_leaders_from_party,
     edit_server_party,
     get_party_self_info,
     join_server_party,
     leave_server_party,
     load_party_autocomplete_candidates,
+    load_party_info_card,
     load_party_members_page,
     load_server_parties_page,
     prepare_party_announce,
     prepare_party_delete,
     prepare_party_edit,
     prepare_party_join,
-    reassign_party_host,
+    promote_members_to_leaders,
     remove_member_from_party,
     sweep_expired_party_members,
     update_party_self_info,
@@ -47,10 +50,12 @@ from services.party.errors import (
     PartyAlreadyExistsError,
     PartyBotTargetError,
     PartyCapacityReachedError,
+    PartyLeaderCapacityReachedError,
     PartyMemberNotFoundError,
     PartyNotFoundError,
     PartyPermissionError,
     PartyTargetNotMemberError,
+    PartyTemporaryLeaderError,
     PrivatePartyJoinError,
 )
 from tests.db.parties.fake_collection import InMemoryPartiesCollection
@@ -59,7 +64,7 @@ from utils.lock import KeyedAsyncLock
 GUILD_ID = 111000000000000001
 OTHER_GUILD_ID = 111000000000000002
 ADMIN_ROLE_ID = 999000000000000001
-HOST_ID = 200000000000000001
+LEADER_ID = 200000000000000001
 USER_2_ID = 200000000000000002
 USER_3_ID = 200000000000000003
 USER_4_ID = 200000000000000004
@@ -128,7 +133,7 @@ def _make_fake_db(
 
 async def test_create_and_edit_server_party_rules_and_permissions():
     db, _ = _make_fake_db()
-    host = _make_member(user_id=HOST_ID)
+    leader = _make_member(user_id=LEADER_ID)
     admin = _make_member(user_id=ADMIN_ID, role_ids=[ADMIN_ROLE_ID])
     outsider = _make_member(user_id=USER_2_ID)
     now = datetime(2026, 12, 4, 10, 0, 0, tzinfo=UTC)
@@ -137,7 +142,7 @@ async def test_create_and_edit_server_party_rules_and_permissions():
         await create_server_party(
             db=db,
             guild_id=GUILD_ID,
-            creator_id=HOST_ID,
+            creator_id=LEADER_ID,
             name="Lucid",
             alias="CREATE",
             category="boss",
@@ -147,7 +152,7 @@ async def test_create_and_edit_server_party_rules_and_permissions():
     created = await create_server_party(
         db=db,
         guild_id=GUILD_ID,
-        creator_id=HOST_ID,
+        creator_id=LEADER_ID,
         name="  Hard   Lucid\nRun ",
         alias="  Lucid_1 ",
         category="boss",
@@ -159,7 +164,7 @@ async def test_create_and_edit_server_party_rules_and_permissions():
     assert created.party.name == "Hard Lucid Run"
     assert created.party.alias == "lucid_1"
     assert created.party.description == "Min clear run"
-    assert created.party.host_id == str(HOST_ID)
+    assert created.party.leader_ids == [str(LEADER_ID)]
     assert created.party.members[0].bio == "Bishop 270"
     assert created.party.members[0].membership_type == PartyMembershipType.PERMANENT
 
@@ -187,6 +192,7 @@ async def test_create_and_edit_server_party_rules_and_permissions():
     with pytest.raises(PartyPermissionError) as perm_exc:
         await prepare_party_edit(db=db, guild_id=GUILD_ID, actor=outsider, alias="lucid_1")
     assert perm_exc.value.action == "edit"
+    assert perm_exc.value.is_leaderless is False
 
     with pytest.raises(PartyPermissionError):
         await edit_server_party(
@@ -197,13 +203,13 @@ async def test_create_and_edit_server_party_rules_and_permissions():
             name="Hijacked",
         )
 
-    # Host can keep same normalized alias and clear description.
-    edit_ctx = await prepare_party_edit(db=db, guild_id=GUILD_ID, actor=host, alias="LUCID_1")
+    # Leader can keep same normalized alias and clear description.
+    edit_ctx = await prepare_party_edit(db=db, guild_id=GUILD_ID, actor=leader, alias="LUCID_1")
     assert edit_ctx.party.alias == "lucid_1"
-    edited_host = await edit_server_party(
+    edited_leader = await edit_server_party(
         db=db,
         guild_id=GUILD_ID,
-        actor=host,
+        actor=leader,
         party_id=created.party.id,  # type: ignore[arg-type]
         name="Chaos Lucid",
         alias="LUCID_1",
@@ -212,25 +218,25 @@ async def test_create_and_edit_server_party_rules_and_permissions():
         description="   ",
         now=now + timedelta(minutes=1),
     )
-    assert edited_host.previous.alias == "lucid_1"
-    assert edited_host.party.name == "Chaos Lucid"
-    assert edited_host.party.alias == "lucid_1"
-    assert edited_host.party.category == PartyCategory.OTHER
-    assert edited_host.party.access == PartyAccess.PRIVATE
-    assert edited_host.party.description is None
+    assert edited_leader.previous.alias == "lucid_1"
+    assert edited_leader.party.name == "Chaos Lucid"
+    assert edited_leader.party.alias == "lucid_1"
+    assert edited_leader.party.category == PartyCategory.OTHER
+    assert edited_leader.party.access == PartyAccess.PRIVATE
+    assert edited_leader.party.description is None
 
     # Renaming to an existing server alias fails cleanly.
     with pytest.raises(PartyAlreadyExistsError) as rename_dup:
         await edit_server_party(
             db=db,
             guild_id=GUILD_ID,
-            actor=host,
+            actor=leader,
             party_id=created.party.id,  # type: ignore[arg-type]
             alias="will",
         )
     assert rename_dup.value.alias == "will"
 
-    # Server admin can edit too.
+    # Server admin can edit too even without being a party leader.
     edited_admin = await edit_server_party(
         db=db,
         guild_id=GUILD_ID,
@@ -253,7 +259,7 @@ async def test_join_self_and_private_admin_access_workflows():
     pub = await create_server_party(
         db=db,
         guild_id=GUILD_ID,
-        creator_id=HOST_ID,
+        creator_id=LEADER_ID,
         name="Public Train",
         alias="train",
         category="training",
@@ -264,7 +270,6 @@ async def test_join_self_and_private_admin_access_workflows():
     prep = await prepare_party_join(db=db, guild_id=GUILD_ID, actor=member, alias="train", now=now)
     assert prep.party.alias == "train"
 
-    # Permanent join ignores invalid/unused raw_duration string.
     perm_join = await join_server_party(
         db=db,
         guild_id=GUILD_ID,
@@ -278,15 +283,12 @@ async def test_join_self_and_private_admin_access_workflows():
     assert perm_join.member.membership_type == PartyMembershipType.PERMANENT
     assert perm_join.member.expires_at is None
     assert perm_join.member.bio == "NL 260"
-    assert perm_join.became_host is False
 
-    # Already-joined user rejected in both prepare and join.
     with pytest.raises(AlreadyPartyMemberError):
         await prepare_party_join(db=db, guild_id=GUILD_ID, actor=member, alias="train", now=now)
     with pytest.raises(AlreadyPartyMemberError):
         await join_server_party(db=db, guild_id=GUILD_ID, actor=member, alias="train", now=now)
 
-    # Temporary join defaults to 30m when duration omitted and validates bounds.
     with pytest.raises(InvalidPartyDurationError):
         await join_server_party(
             db=db,
@@ -312,8 +314,11 @@ async def test_join_self_and_private_admin_access_workflows():
     assert temp_join.member.expires_at == now + timedelta(minutes=30)
 
     # Self info & upgrade-only self update.
+    leader_self = await get_party_self_info(db=db, guild_id=GUILD_ID, actor_id=LEADER_ID, alias="train", now=now)
+    assert leader_self.is_leader is True
+
     self_info = await get_party_self_info(db=db, guild_id=GUILD_ID, actor_id=USER_3_ID, alias="train", now=now)
-    assert self_info.is_host is False
+    assert self_info.is_leader is False
     assert self_info.member.bio == "Leech"
 
     no_op = await update_party_self_info(
@@ -349,14 +354,14 @@ async def test_join_self_and_private_admin_access_workflows():
     priv = await create_server_party(
         db=db,
         guild_id=GUILD_ID,
-        creator_id=HOST_ID,
+        creator_id=LEADER_ID,
         name="Secret Boss",
         alias="secret",
         category="boss",
         access="private",
         now=now,
     )
-    assert priv.party.host_id == str(HOST_ID)
+    assert priv.party.leader_ids == [str(LEADER_ID)]
     with pytest.raises(PrivatePartyJoinError):
         await prepare_party_join(db=db, guild_id=GUILD_ID, actor=non_admin, alias="secret", now=now)
     with pytest.raises(PrivatePartyJoinError):
@@ -378,16 +383,16 @@ async def test_join_self_and_private_admin_access_workflows():
     col.docs[0]["members"] = [
         PartyMember(user_id=str(800000000000000000 + i), joined_at=now).to_dict() for i in range(PARTY_MAX_MEMBERS)
     ]
-    col.docs[0]["host_id"] = str(800000000000000000)
+    col.docs[0]["leader_ids"] = [str(800000000000000000)]
     with pytest.raises(PartyCapacityReachedError):
         await prepare_party_join(db=db, guild_id=GUILD_ID, actor=admin, alias="train", now=now)
     with pytest.raises(PartyCapacityReachedError):
         await join_server_party(db=db, guild_id=GUILD_ID, actor=admin, alias="train", now=now)
 
 
-async def test_leave_empty_party_recovery_and_private_lockout():
+async def test_leaderless_persistence_and_admin_only_recovery():
     db, _ = _make_fake_db(admin_role_ids=[])
-    host = _make_member(user_id=HOST_ID)
+    leader = _make_member(user_id=LEADER_ID)
     temp_user = _make_member(user_id=USER_2_ID)
     perm_user = _make_member(user_id=USER_3_ID)
     mod_admin = _make_member(user_id=ADMIN_ID, moderate_members=True)
@@ -396,7 +401,7 @@ async def test_leave_empty_party_recovery_and_private_lockout():
     pub = await create_server_party(
         db=db,
         guild_id=GUILD_ID,
-        creator_id=HOST_ID,
+        creator_id=LEADER_ID,
         name="Public Movie",
         alias="movie",
         category="movie",
@@ -420,83 +425,93 @@ async def test_leave_empty_party_recovery_and_private_lockout():
         now=now + timedelta(seconds=2),
     )
 
-    # Host leaves -> earliest permanent member becomes host even though temp joined earlier.
-    left_host = await leave_server_party(db=db, guild_id=GUILD_ID, actor_id=HOST_ID, alias="movie", now=now)
-    assert left_host.host_reassigned is True
-    assert left_host.new_host_id == str(USER_3_ID)
-    assert left_host.became_empty is False
+    # Sole leader leaves while members remain -> party stays leaderless (no auto-reassignment).
+    left_leader = await leave_server_party(db=db, guild_id=GUILD_ID, actor_id=LEADER_ID, alias="movie", now=now)
+    assert left_leader.was_leader is True
+    assert left_leader.became_leaderless is True
+    assert left_leader.became_empty is False
+    assert left_leader.party.leader_ids == []
 
-    # Permanent host leaves -> fallback to temporary member.
-    left_perm = await leave_server_party(db=db, guild_id=GUILD_ID, actor_id=USER_3_ID, alias="movie", now=now)
-    assert left_perm.host_reassigned is True
-    assert left_perm.new_host_id == str(USER_2_ID)
+    # Regular members cannot manage a leaderless party; only server admins can.
+    with pytest.raises(PartyPermissionError) as perm_edit:
+        await prepare_party_edit(db=db, guild_id=GUILD_ID, actor=perm_user, alias="movie", now=now)
+    assert perm_edit.value.is_leaderless is True
 
-    # Last member leaves -> empty party stays alive with host_id=None.
+    # Remaining members leave -> empty party stays alive with leader_ids=[].
+    await leave_server_party(db=db, guild_id=GUILD_ID, actor_id=USER_3_ID, alias="movie", now=now)
     left_last = await leave_server_party(db=db, guild_id=GUILD_ID, actor_id=USER_2_ID, alias="movie", now=now)
     assert left_last.became_empty is True
+    assert left_last.became_leaderless is False
     assert left_last.is_private is False
-    assert left_last.party.host_id is None
+    assert left_last.party.leader_ids == []
 
-    # Next joiner recovers host on empty public party.
+    # Joining an empty public party does NOT auto-promote the joiner.
     rejoined = await join_server_party(
         db=db,
         guild_id=GUILD_ID,
-        actor=temp_user,
+        actor=perm_user,
         party_id=pub.party.id,
-        membership_type="temporary",
-        raw_duration="10m",
+        membership_type="permanent",
         now=now + timedelta(minutes=1),
     )
-    assert rejoined.became_host is True
-    assert rejoined.party.host_id == str(USER_2_ID)
+    assert rejoined.party.leader_ids == []
+
+    # Admin promotes perm_user to leader even though admin isn't in the party.
+    promoted = await promote_members_to_leaders(
+        db=db,
+        guild_id=GUILD_ID,
+        actor=mod_admin,
+        party_id=pub.party.id,
+        targets=[perm_user],
+        now=now + timedelta(minutes=2),
+    )
+    assert promoted.promoted_user_ids == (str(USER_3_ID),)
+    assert promoted.party.leader_ids == [str(USER_3_ID)]
 
     # Private empty party recovery is strictly admin-only.
     priv = await create_server_party(
         db=db,
         guild_id=GUILD_ID,
-        creator_id=HOST_ID,
+        creator_id=LEADER_ID,
         name="Private",
         alias="priv",
         category="other",
         access="private",
         now=now,
     )
-    priv_left = await leave_server_party(db=db, guild_id=GUILD_ID, actor_id=HOST_ID, alias="priv", now=now)
+    priv_left = await leave_server_party(db=db, guild_id=GUILD_ID, actor_id=LEADER_ID, alias="priv", now=now)
     assert priv_left.became_empty is True
+    assert priv_left.became_leaderless is True
     assert priv_left.is_private is True
-    assert priv_left.party.host_id is None
+    assert priv_left.party.leader_ids == []
 
     with pytest.raises(NotPartyMemberError):
-        await leave_server_party(db=db, guild_id=GUILD_ID, actor_id=HOST_ID, alias="priv", now=now)
+        await leave_server_party(db=db, guild_id=GUILD_ID, actor_id=LEADER_ID, alias="priv", now=now)
     with pytest.raises(PrivatePartyJoinError):
-        await join_server_party(db=db, guild_id=GUILD_ID, actor=host, alias="priv", now=now)
+        await join_server_party(db=db, guild_id=GUILD_ID, actor=leader, alias="priv", now=now)
     with pytest.raises(PartyPermissionError) as add_perm:
-        await add_members_to_party(db=db, guild_id=GUILD_ID, actor=host, alias="priv", targets=[host], now=now)
-    assert add_perm.value.is_private_empty is True
-    with pytest.raises(PartyPermissionError) as edit_perm:
-        await prepare_party_edit(db=db, guild_id=GUILD_ID, actor=host, alias="priv", now=now)
-    assert edit_perm.value.is_private_empty is True
+        await add_members_to_party(db=db, guild_id=GUILD_ID, actor=leader, alias="priv", targets=[leader], now=now)
+    assert add_perm.value.is_leaderless is True
     with pytest.raises(PartyPermissionError) as del_perm:
-        await prepare_party_delete(db=db, guild_id=GUILD_ID, actor=host, alias="priv", now=now)
-    assert del_perm.value.is_private_empty is True
+        await prepare_party_delete(db=db, guild_id=GUILD_ID, actor=leader, alias="priv", now=now)
+    assert del_perm.value.is_leaderless is True
 
-    # Server admin can recover empty private party via add or join or delete.
+    # Server admin can recover empty private party via add without auto-promoting anyone.
     recovered = await add_members_to_party(
         db=db,
         guild_id=GUILD_ID,
         actor=mod_admin,
         party_id=priv.party.id,
-        targets=[host, temp_user],
+        targets=[leader, temp_user],
         now=now + timedelta(minutes=1),
     )
-    assert recovered.host_assigned is True
-    assert recovered.new_host_id == str(HOST_ID)
-    assert recovered.added_user_ids == (str(HOST_ID), str(USER_2_ID))
+    assert recovered.added_user_ids == (str(LEADER_ID), str(USER_2_ID))
+    assert recovered.party.leader_ids == []
 
 
-async def test_add_remove_host_and_delete_workflows():
+async def test_add_promote_demote_remove_and_delete_workflows():
     db, _ = _make_fake_db()
-    host = _make_member(user_id=HOST_ID)
+    leader1 = _make_member(user_id=LEADER_ID)
     u2 = _make_member(user_id=USER_2_ID)
     u3 = _make_member(user_id=USER_3_ID)
     u4 = _make_member(user_id=USER_4_ID)
@@ -504,18 +519,19 @@ async def test_add_remove_host_and_delete_workflows():
     bot_user = _make_member(user_id=BOT_ID, bot=True)
     now = datetime(2026, 12, 4, 15, 0, 0, tzinfo=UTC)
 
-    await create_server_party(
+    created = await create_server_party(
         db=db,
         guild_id=GUILD_ID,
-        creator_id=HOST_ID,
+        creator_id=LEADER_ID,
         name="Quest Party",
         alias="quest",
         category="quest",
         now=now,
     )
+    assert created.party.id is not None
 
     with pytest.raises(PartyBotTargetError):
-        await add_members_to_party(db=db, guild_id=GUILD_ID, actor=host, alias="quest", targets=[bot_user], now=now)
+        await add_members_to_party(db=db, guild_id=GUILD_ID, actor=leader1, alias="quest", targets=[bot_user], now=now)
 
     non_member_user = MagicMock(spec=discord.User)
     non_member_user.id = USER_4_ID
@@ -525,7 +541,7 @@ async def test_add_remove_host_and_delete_workflows():
         await add_members_to_party(
             db=db,
             guild_id=GUILD_ID,
-            actor=host,
+            actor=leader1,
             alias="quest",
             targets=[u2, non_member_user],  # type: ignore[list-item]
             now=now,
@@ -537,7 +553,7 @@ async def test_add_remove_host_and_delete_workflows():
         await add_members_to_party(
             db=db,
             guild_id=GUILD_ID,
-            actor=host,
+            actor=leader1,
             alias="quest",
             targets=[other_guild_member],
             now=now,
@@ -551,51 +567,146 @@ async def test_add_remove_host_and_delete_workflows():
     added = await add_members_to_party(
         db=db,
         guild_id=GUILD_ID,
-        actor=host,
+        actor=leader1,
         alias="quest",
-        targets=[host, u2, u2, u3],
+        targets=[leader1, u2, u2, u3],
         now=now + timedelta(seconds=1),
     )
     assert added.added_user_ids == (str(USER_2_ID), str(USER_3_ID))
-    assert added.skipped_user_ids == (str(HOST_ID),)
-    assert added.host_assigned is False
+    assert added.skipped_user_ids == (str(LEADER_ID),)
 
-    # Host reassignment: no-op when targeting current host; fails for non-member.
-    noop_host = await reassign_party_host(
+    # Temporary member u4 cannot be promoted to leader.
+    await join_server_party(
         db=db,
         guild_id=GUILD_ID,
-        actor=host,
+        actor=u4,
         alias="quest",
-        target=host,
+        membership_type="temporary",
+        raw_duration="1h",
         now=now + timedelta(seconds=2),
     )
-    assert noop_host.changed is False
-    assert noop_host.new_host_id == str(HOST_ID)
+    with pytest.raises(PartyTemporaryLeaderError) as temp_prom_exc:
+        await promote_members_to_leaders(
+            db=db,
+            guild_id=GUILD_ID,
+            actor=leader1,
+            alias="quest",
+            targets=[u2, u4],
+            now=now + timedelta(seconds=3),
+        )
+    assert temp_prom_exc.value.user_ids == (str(USER_4_ID),)
 
-    with pytest.raises(PartyTargetNotMemberError) as host_nonmember:
-        await reassign_party_host(db=db, guild_id=GUILD_ID, actor=host, alias="quest", target=u4, now=now)
-    assert host_nonmember.value.action == "host"
+    # Non-member cannot be promoted.
+    stranger = _make_member(user_id=777000000000000001)
+    with pytest.raises(PartyTargetNotMemberError) as prom_nonmember:
+        await promote_members_to_leaders(
+            db=db,
+            guild_id=GUILD_ID,
+            actor=leader1,
+            alias="quest",
+            targets=[stranger],
+            now=now + timedelta(seconds=3),
+        )
+    assert prom_nonmember.value.action == "promote"
 
     with pytest.raises(PartyBotTargetError):
-        await reassign_party_host(db=db, guild_id=GUILD_ID, actor=host, alias="quest", target=bot_user, now=now)
+        await promote_members_to_leaders(
+            db=db,
+            guild_id=GUILD_ID,
+            actor=leader1,
+            alias="quest",
+            targets=[bot_user],
+            now=now,
+        )
 
-    reassigned = await reassign_party_host(
+    # Multi-target promote skips already-leader leader1 and promotes u2 and u3.
+    promoted = await promote_members_to_leaders(
         db=db,
         guild_id=GUILD_ID,
-        actor=host,
+        actor=leader1,
+        alias="quest",
+        targets=[leader1, u2, u3, u2],
+        now=now + timedelta(seconds=4),
+    )
+    assert promoted.promoted_user_ids == (str(USER_2_ID), str(USER_3_ID))
+    assert promoted.skipped_leader_ids == (str(LEADER_ID),)
+    assert promoted.party.leader_ids == [str(LEADER_ID), str(USER_2_ID), str(USER_3_ID)]
+
+    # Leaders can demote other leaders (u2 demotes leader1) and skip non-leaders (u4).
+    demoted = await demote_leaders_from_party(
+        db=db,
+        guild_id=GUILD_ID,
+        actor=u2,
+        alias="quest",
+        targets=[leader1, u4],
+        now=now + timedelta(seconds=5),
+    )
+    assert demoted.demoted_user_ids == (str(LEADER_ID),)
+    assert demoted.skipped_non_leader_ids == (str(USER_4_ID),)
+    assert demoted.became_leaderless is False
+    assert demoted.party.leader_ids == [str(USER_2_ID), str(USER_3_ID)]
+
+    # Demoted leader1 is no longer a leader, so cannot kick or demote anymore.
+    with pytest.raises(PartyPermissionError):
+        await remove_member_from_party(db=db, guild_id=GUILD_ID, actor=leader1, alias="quest", target=u3, now=now)
+    with pytest.raises(PartyPermissionError):
+        await demote_leaders_from_party(db=db, guild_id=GUILD_ID, actor=leader1, alias="quest", targets=[u2], now=now)
+
+    # Leaders can kick other leaders (u3 kicks u2).
+    kicked_leader = await remove_member_from_party(
+        db=db,
+        guild_id=GUILD_ID,
+        actor=u3,
         alias="quest",
         target=u2,
-        now=now + timedelta(seconds=3),
+        now=now + timedelta(seconds=6),
     )
-    assert reassigned.changed is True
-    assert reassigned.previous_host_id == str(HOST_ID)
-    assert reassigned.new_host_id == str(USER_2_ID)
+    assert kicked_leader.was_leader is True
+    assert kicked_leader.became_leaderless is False
+    assert kicked_leader.party.leader_ids == [str(USER_3_ID)]
 
-    # Old host is no longer host, so cannot remove/host anymore.
-    with pytest.raises(PartyPermissionError):
-        await remove_member_from_party(db=db, guild_id=GUILD_ID, actor=host, alias="quest", target=u3, now=now)
+    # Leader can demote themselves, leaving party leaderless.
+    self_demoted = await demote_leaders_from_party(
+        db=db,
+        guild_id=GUILD_ID,
+        actor=u3,
+        alias="quest",
+        targets=[u3],
+        now=now + timedelta(seconds=7),
+    )
+    assert self_demoted.demoted_user_ids == (str(USER_3_ID),)
+    assert self_demoted.became_leaderless is True
+    assert self_demoted.party.leader_ids == []
 
-    # Admin removes departed member by raw target_user_id (first inject departed member).
+    # Server admin retains full privileges on leaderless party & can promote/demote themselves too.
+    await add_members_to_party(
+        db=db,
+        guild_id=GUILD_ID,
+        actor=admin,
+        alias="quest",
+        targets=[admin],
+        now=now + timedelta(seconds=8),
+    )
+    admin_prom = await promote_members_to_leaders(
+        db=db,
+        guild_id=GUILD_ID,
+        actor=admin,
+        alias="quest",
+        targets=[admin],
+        now=now + timedelta(seconds=9),
+    )
+    assert admin_prom.party.leader_ids == [str(ADMIN_ID)]
+    admin_dem = await demote_leaders_from_party(
+        db=db,
+        guild_id=GUILD_ID,
+        actor=admin,
+        alias="quest",
+        targets=[admin],
+        now=now + timedelta(seconds=10),
+    )
+    assert admin_dem.party.leader_ids == []
+
+    # Admin removes departed member by raw target_user_id.
     departed_member = _make_member(user_id=DEPARTED_ID)
     await add_members_to_party(
         db=db,
@@ -603,7 +714,7 @@ async def test_add_remove_host_and_delete_workflows():
         actor=admin,
         alias="quest",
         targets=[departed_member],
-        now=now + timedelta(seconds=4),
+        now=now + timedelta(seconds=11),
     )
     removed_departed = await remove_member_from_party(
         db=db,
@@ -611,27 +722,39 @@ async def test_add_remove_host_and_delete_workflows():
         actor=admin,
         alias="quest",
         target_user_id=DEPARTED_ID,
-        now=now + timedelta(seconds=5),
+        now=now + timedelta(seconds=12),
     )
     assert removed_departed.removed_user_id == str(DEPARTED_ID)
     assert removed_departed.self_removed is False
 
-    # remove @self by current host behaves like leave and auto-reassigns host.
-    self_removed = await remove_member_from_party(
+    # 25-leader capacity check maps PartyLeaderCapacityError -> PartyLeaderCapacityReachedError.
+    extra = [_make_member(user_id=720000000000000000 + i) for i in range(PARTY_MAX_LEADERS + 1)]
+    await add_members_to_party(
         db=db,
         guild_id=GUILD_ID,
-        actor=u2,
+        actor=admin,
         alias="quest",
-        target=u2,
-        now=now + timedelta(seconds=6),
+        targets=extra,
+        now=now + timedelta(seconds=13),
     )
-    assert self_removed.self_removed is True
-    assert self_removed.host_reassigned is True
-    assert self_removed.new_host_id == str(HOST_ID)
-
-    with pytest.raises(PartyTargetNotMemberError) as rem_nonmember:
-        await remove_member_from_party(db=db, guild_id=GUILD_ID, actor=host, alias="quest", target=u4, now=now)
-    assert rem_nonmember.value.action == "remove"
+    await promote_members_to_leaders(
+        db=db,
+        guild_id=GUILD_ID,
+        actor=admin,
+        alias="quest",
+        targets=extra[:PARTY_MAX_LEADERS],
+        now=now + timedelta(seconds=14),
+    )
+    with pytest.raises(PartyLeaderCapacityReachedError) as leader_cap_exc:
+        await promote_members_to_leaders(
+            db=db,
+            guild_id=GUILD_ID,
+            actor=admin,
+            alias="quest",
+            targets=[extra[PARTY_MAX_LEADERS]],
+            now=now + timedelta(seconds=15),
+        )
+    assert leader_cap_exc.value.max_leaders == PARTY_MAX_LEADERS
 
     # Delete confirmation prep & deletion.
     with pytest.raises(PartyPermissionError):
@@ -639,11 +762,13 @@ async def test_add_remove_host_and_delete_workflows():
     with pytest.raises(PartyPermissionError):
         await delete_server_party(db=db, guild_id=GUILD_ID, actor=u3, alias="quest", now=now)
 
-    del_ctx = await prepare_party_delete(db=db, guild_id=GUILD_ID, actor=host, alias="quest", now=now)
+    del_ctx = await prepare_party_delete(db=db, guild_id=GUILD_ID, actor=admin, alias="quest", now=now)
     assert del_ctx.party.alias == "quest"
-    deleted = await delete_server_party(db=db, guild_id=GUILD_ID, actor=host, party_id=del_ctx.party.id, now=now)
+    deleted = await delete_server_party(db=db, guild_id=GUILD_ID, actor=admin, party_id=del_ctx.party.id, now=now)
     assert deleted.party.alias == "quest"
 
+    with pytest.raises(PartyNotFoundError):
+        await load_party_info_card(db=db, guild_id=GUILD_ID, alias="quest", now=now)
     with pytest.raises(PartyNotFoundError):
         await load_party_members_page(db=db, guild_id=GUILD_ID, alias="quest", now=now)
 
@@ -657,7 +782,7 @@ async def test_prepare_party_announce_validates_membership_sanitization_and_expi
     await create_server_party(
         db=db,
         guild_id=GUILD_ID,
-        creator_id=HOST_ID,
+        creator_id=LEADER_ID,
         name="Raid",
         alias="raid",
         category="boss",
@@ -666,7 +791,7 @@ async def test_prepare_party_announce_validates_membership_sanitization_and_expi
     await add_members_to_party(
         db=db,
         guild_id=GUILD_ID,
-        actor=_make_member(user_id=HOST_ID),
+        actor=_make_member(user_id=LEADER_ID),
         alias="raid",
         targets=[u2],
         now=t0 + timedelta(seconds=1),
@@ -695,14 +820,13 @@ async def test_prepare_party_announce_validates_membership_sanitization_and_expi
         await prepare_party_announce(
             db=db,
             guild_id=GUILD_ID,
-            actor_id=HOST_ID,
+            actor_id=LEADER_ID,
             alias="raid",
             message="   ",
             now=t0,
         )
 
     await join_server_party(db=db, guild_id=GUILD_ID, actor=u3, alias="raid", now=t0 + timedelta(seconds=3))
-    # Temp member u4 expires before t0 + 3 minutes, so they are lazily pruned before collecting pings.
     prepared = await prepare_party_announce(
         db=db,
         guild_id=GUILD_ID,
@@ -713,9 +837,8 @@ async def test_prepare_party_announce_validates_membership_sanitization_and_expi
     )
     assert prepared.actor_id == str(USER_3_ID)
     assert prepared.message == "Starting @\u200beveryone!"
-    assert prepared.member_user_ids == (str(HOST_ID), str(USER_2_ID), str(USER_3_ID))
+    assert prepared.member_user_ids == (str(LEADER_ID), str(USER_2_ID), str(USER_3_ID))
 
-    # Expired actor is rejected once temp membership expires.
     with pytest.raises(NotPartyMemberError):
         await prepare_party_announce(
             db=db,
@@ -736,7 +859,7 @@ async def test_prepare_party_announce_serializes_with_sweep_and_membership_mutat
     await create_server_party(
         db=db,
         guild_id=GUILD_ID,
-        creator_id=HOST_ID,
+        creator_id=LEADER_ID,
         name="Locked Announce",
         alias="lckann",
         category="boss",
@@ -745,7 +868,7 @@ async def test_prepare_party_announce_serializes_with_sweep_and_membership_mutat
     await add_members_to_party(
         db=db,
         guild_id=GUILD_ID,
-        actor=_make_member(user_id=HOST_ID),
+        actor=_make_member(user_id=LEADER_ID),
         alias="lckann",
         targets=[u2],
         now=t0 + timedelta(seconds=1),
@@ -760,8 +883,6 @@ async def test_prepare_party_announce_serializes_with_sweep_and_membership_mutat
         now=t0 + timedelta(seconds=2),
     )
 
-    # Interleaving A: prepare_party_announce holds party lock across load, _find_member, and member_user_ids snapshot;
-    # concurrent leave must wait until the announcement payload snapshot completes.
     from services.party import actions as party_actions
 
     original_get_party_by_id = party_actions.get_party_by_id
@@ -793,7 +914,7 @@ async def test_prepare_party_announce_serializes_with_sweep_and_membership_mutat
             prepare_party_announce(
                 db=db,
                 guild_id=GUILD_ID,
-                actor_id=HOST_ID,
+                actor_id=LEADER_ID,
                 alias="lckann",
                 message="Pulling!",
                 now=t0 + timedelta(minutes=2),
@@ -821,11 +942,9 @@ async def test_prepare_party_announce_serializes_with_sweep_and_membership_mutat
     assert read_calls == 2
     assert lock_held_at_auth is True
     assert party_actions._DEFAULT_PARTY_LOCKS.is_locked((str(GUILD_ID), str(announced.party.id))) is False
-    assert announced.member_user_ids == (str(HOST_ID), str(USER_2_ID), str(USER_3_ID))
+    assert announced.member_user_ids == (str(LEADER_ID), str(USER_2_ID), str(USER_3_ID))
     assert str(USER_2_ID) not in {m.user_id for m in left.party.members}
 
-    # Interleaving B: expiration sweep runs first while holding _DEFAULT_PARTY_LOCKS;
-    # prepare_party_announce waits on the party lock and rejects the newly expired actor.
     from db.parties import members as db_party_members
 
     sweep_entered = asyncio.Event()
@@ -863,9 +982,9 @@ async def test_prepare_party_announce_serializes_with_sweep_and_membership_mutat
             await blocked_announce
 
 
-async def test_paginated_lookups_autocomplete_and_silent_expiration_sweep():
+async def test_sorted_info_members_pagination_autocomplete_and_sweep():
     db, _ = _make_fake_db()
-    host = _make_member(user_id=HOST_ID)
+    leader = _make_member(user_id=LEADER_ID)
     regular = _make_member(user_id=USER_2_ID)
     admin = _make_member(user_id=ADMIN_ID, role_ids=[ADMIN_ROLE_ID])
     now = datetime(2026, 12, 4, 18, 0, 0, tzinfo=UTC)
@@ -873,13 +992,13 @@ async def test_paginated_lookups_autocomplete_and_silent_expiration_sweep():
     p_beta = await create_server_party(
         db=db,
         guild_id=GUILD_ID,
-        creator_id=HOST_ID,
+        creator_id=LEADER_ID,
         name="Beta",
         alias="beta",
         category="boss",
         now=now,
     )
-    p_alpha = await create_server_party(
+    await create_server_party(
         db=db,
         guild_id=GUILD_ID,
         creator_id=USER_2_ID,
@@ -888,15 +1007,25 @@ async def test_paginated_lookups_autocomplete_and_silent_expiration_sweep():
         category="training",
         now=now,
     )
-    # Add 30 members to beta so page 1 tests page-scoped display name resolution + host resolution.
-    extra_members = [_make_member(user_id=700000000000000000 + i) for i in range(29)]
+
+    u3 = _make_member(user_id=USER_3_ID)
+    u4 = _make_member(user_id=USER_4_ID)
+    extra_members = [_make_member(user_id=700000000000000000 + i) for i in range(16)]
     await add_members_to_party(
         db=db,
         guild_id=GUILD_ID,
-        actor=host,
+        actor=leader,
         party_id=p_beta.party.id,
-        targets=extra_members,
+        targets=[u3, u4, *extra_members],
         now=now + timedelta(seconds=1),
+    )
+    await promote_members_to_leaders(
+        db=db,
+        guild_id=GUILD_ID,
+        actor=leader,
+        party_id=p_beta.party.id,
+        targets=[u3],
+        now=now + timedelta(seconds=2),
     )
 
     list_page = await load_server_parties_page(db=db, guild_id=GUILD_ID, page=0, page_size=1, now=now)
@@ -904,21 +1033,87 @@ async def test_paginated_lookups_autocomplete_and_silent_expiration_sweep():
     assert list_page.page.total_pages == 2
     assert [e.alias for e in list_page.page.entries] == ["alpha"]
 
-    with patch("services.party.actions.resolve_display_names", new=AsyncMock(return_value={"ok": "yes"})) as mock_names:
-        page1 = await load_party_members_page(
+    # Info card resolves display names ONLY for leaders and preserves oldest-first join-date order.
+    beta_names = {
+        str(LEADER_ID): "Zed",
+        str(USER_3_ID): "Aaron",
+        str(USER_4_ID): "Aardvark",
+        **{str(700000000000000000 + i): f"Member{i:02d}" for i in range(16)},
+    }
+    with (
+        patch(
+            "services.party.actions.resolve_display_names",
+            new=AsyncMock(side_effect=lambda *, user_ids, **_: {uid: beta_names[uid] for uid in user_ids}),
+        ) as mock_info_names,
+        patch(
+            "services.party.actions.get_party_by_alias",
+            side_effect=AssertionError("should not load full party doc for info card"),
+        ),
+    ):
+        info_data = await load_party_info_card(
             db=db,
             guild_id=GUILD_ID,
             alias="beta",
-            page=1,
-            page_size=25,
-            now=now + timedelta(seconds=2),
+            now=now + timedelta(seconds=3),
         )
-    assert page1.page.page == 1
-    assert len(page1.page.members) == 5
-    resolved_ids = mock_names.await_args.kwargs["user_ids"]
-    assert resolved_ids == [*(m.user_id for m in page1.page.members), str(HOST_ID)]
+    assert set(mock_info_names.await_args.kwargs["user_ids"]) == {str(LEADER_ID), str(USER_3_ID)}
+    assert info_data.summary.leader_ids == (str(LEADER_ID), str(USER_3_ID))
+    assert info_data.summary.member_count == 19
 
-    # Autocomplete scopes: all, member, host_or_admin + expired temp member exclusion.
+    # Members view slices 15 members at the DB layer (leaders first, then regular members)
+    # and resolves display names ONLY for the current page's members (never the entire roster).
+    with (
+        patch(
+            "services.party.actions.resolve_display_names",
+            new=AsyncMock(side_effect=lambda *, user_ids, **_: {uid: beta_names[uid] for uid in user_ids}),
+        ) as mock_member_names,
+        patch(
+            "services.party.actions.get_party_by_id",
+            side_effect=AssertionError("should not load full party doc when paginating"),
+        ),
+        patch(
+            "services.party.actions.get_party_by_alias",
+            side_effect=AssertionError("should not load full party doc when paginating"),
+        ),
+    ):
+        page0 = await load_party_members_page(
+            db=db,
+            guild_id=GUILD_ID,
+            alias="beta",
+            page=0,
+            now=now + timedelta(seconds=3),
+        )
+        page0_user_ids = list(mock_member_names.await_args.kwargs["user_ids"])
+        page1 = await load_party_members_page(
+            db=db,
+            guild_id=GUILD_ID,
+            party_id=p_beta.party.id,
+            page=1,
+            now=now + timedelta(seconds=3),
+        )
+        page1_user_ids = list(mock_member_names.await_args.kwargs["user_ids"])
+
+    assert page0.page.page == 0
+    assert page0.page.page_size == 15
+    assert page0.page.total_pages == 2
+    assert page0.page.total_count == 19
+    assert [m.user_id for m in page0.page.members] == [
+        str(LEADER_ID),
+        str(USER_3_ID),
+        str(USER_4_ID),
+        *(str(700000000000000000 + i) for i in range(12)),
+    ]
+    assert page0_user_ids == [m.user_id for m in page0.page.members]
+    assert len(page0_user_ids) == 15
+    assert set(page0.display_names) == set(page0_user_ids)
+
+    assert len(page1.page.members) == 4
+    assert [m.user_id for m in page1.page.members] == [str(700000000000000000 + i) for i in range(12, 16)]
+    assert page1_user_ids == [m.user_id for m in page1.page.members]
+    assert len(page1_user_ids) == 4
+    assert set(page1.display_names) == set(page1_user_ids)
+
+    # Autocomplete scopes: all, member, leader_or_admin + expired temp member exclusion.
     await join_server_party(
         db=db,
         guild_id=GUILD_ID,
@@ -926,9 +1121,8 @@ async def test_paginated_lookups_autocomplete_and_silent_expiration_sweep():
         alias="beta",
         membership_type="temporary",
         raw_duration="5m",
-        now=now + timedelta(seconds=3),
+        now=now + timedelta(seconds=4),
     )
-    # Before expiration: regular is member of both alpha (host) and beta (temp).
     member_candidates = await load_party_autocomplete_candidates(
         db=db,
         guild_id=GUILD_ID,
@@ -938,7 +1132,6 @@ async def test_paginated_lookups_autocomplete_and_silent_expiration_sweep():
     )
     assert [c.alias for c in member_candidates] == ["alpha", "beta"]
 
-    # After 5m expiration: regular is only active in alpha.
     member_candidates_after = await load_party_autocomplete_candidates(
         db=db,
         guild_id=GUILD_ID,
@@ -948,75 +1141,28 @@ async def test_paginated_lookups_autocomplete_and_silent_expiration_sweep():
     )
     assert [c.alias for c in member_candidates_after] == ["alpha"]
 
-    host_only = await load_party_autocomplete_candidates(
+    leader_only = await load_party_autocomplete_candidates(
         db=db,
         guild_id=GUILD_ID,
         user=regular,
-        scope="host_or_admin",
+        scope="leader_or_admin",
         now=now + timedelta(minutes=1),
     )
-    assert [c.alias for c in host_only] == ["alpha"]
+    assert [c.alias for c in leader_only] == ["alpha"]
 
     admin_all = await load_party_autocomplete_candidates(
         db=db,
         guild_id=GUILD_ID,
         user=admin,
-        scope="host_or_admin",
+        scope="leader_or_admin",
         now=now + timedelta(minutes=1),
     )
     assert [c.alias for c in admin_all] == ["alpha", "beta"]
 
-    # Silent expiration sweep prunes expired temp member and reassigns host when expired host leaves.
-    p_temp_host = await create_server_party(
-        db=db,
-        guild_id=GUILD_ID,
-        creator_id=HOST_ID,
-        name="Temp Host Party",
-        alias="temph",
-        category="quest",
-        now=now,
-    )
-    await join_server_party(
-        db=db,
-        guild_id=GUILD_ID,
-        actor=admin,
-        party_id=p_temp_host.party.id,
-        membership_type="temporary",
-        raw_duration="2m",
-        now=now + timedelta(seconds=1),
-    )
-    # Transfer host to temp member admin, then remove permanent creator so temp member is sole host.
-    await reassign_party_host(
-        db=db,
-        guild_id=GUILD_ID,
-        actor=host,
-        party_id=p_temp_host.party.id,
-        target=admin,
-        now=now + timedelta(seconds=2),
-    )
-    await join_server_party(
-        db=db,
-        guild_id=GUILD_ID,
-        actor=regular,
-        party_id=p_temp_host.party.id,
-        membership_type="permanent",
-        now=now + timedelta(seconds=3),
-    )
-    await leave_server_party(
-        db=db,
-        guild_id=GUILD_ID,
-        actor_id=HOST_ID,
-        party_id=p_temp_host.party.id,
-        now=now + timedelta(seconds=4),
-    )
+    # Silent expiration sweep prunes expired temp member while leaving permanent members/leaders intact.
     sweep_res = await sweep_expired_party_members(db=db, now=now + timedelta(minutes=6))
-    assert sweep_res.parties_updated == 2
-    assert sweep_res.members_deleted == 2
-
-    refreshed_temph = await load_party_members_page(db=db, guild_id=GUILD_ID, party_id=p_temp_host.party.id)
-    assert refreshed_temph.page.host_id == str(USER_2_ID)
-    assert [m.user_id for m in refreshed_temph.page.members] == [str(USER_2_ID)]
-    assert p_alpha.party.alias == "alpha"
+    assert sweep_res.parties_updated == 1
+    assert sweep_res.members_deleted == 1
 
 
 async def test_per_party_lock_serializes_concurrent_mutations():
@@ -1025,7 +1171,7 @@ async def test_per_party_lock_serializes_concurrent_mutations():
     created = await create_server_party(
         db=db,
         guild_id=GUILD_ID,
-        creator_id=HOST_ID,
+        creator_id=LEADER_ID,
         name="Lock Test",
         alias="lock",
         category="boss",
@@ -1078,20 +1224,19 @@ async def test_per_party_lock_serializes_concurrent_mutations():
     page = await load_party_members_page(db=db, guild_id=GUILD_ID, party_id=party_id, page_size=25)
     assert page.page.total_count == 11
     member_ids = {m.user_id for m in page.page.members}
-    assert member_ids == {str(HOST_ID), *(str(m.id) for m in joiners)}
+    assert member_ids == {str(LEADER_ID), *(str(m.id) for m in joiners)}
 
 
 async def test_sweep_and_mutations_serialize_under_default_party_locks():
     db, _ = _make_fake_db()
     t0 = datetime(2026, 12, 4, 20, 0, 0, tzinfo=UTC)
-    host = _make_member(user_id=HOST_ID)
-    temp_host = _make_member(user_id=USER_2_ID)
-    perm_backup = _make_member(user_id=USER_3_ID)
+    leader = _make_member(user_id=LEADER_ID)
+    temp_member = _make_member(user_id=USER_2_ID)
 
     created = await create_server_party(
         db=db,
         guild_id=GUILD_ID,
-        creator_id=HOST_ID,
+        creator_id=LEADER_ID,
         name="Sweep Lock Party",
         alias="swplck",
         category="boss",
@@ -1100,59 +1245,33 @@ async def test_sweep_and_mutations_serialize_under_default_party_locks():
     party_id = created.party.id
     assert party_id is not None
 
-    # Make temp_host (5m TTL) the current host, with perm_backup as fallback.
     await join_server_party(
         db=db,
         guild_id=GUILD_ID,
-        actor=temp_host,
+        actor=temp_member,
         party_id=party_id,
         membership_type="temporary",
         raw_duration="5m",
         now=t0 + timedelta(seconds=1),
     )
-    await join_server_party(
-        db=db,
-        guild_id=GUILD_ID,
-        actor=perm_backup,
-        party_id=party_id,
-        membership_type="permanent",
-        now=t0 + timedelta(seconds=2),
-    )
-    await reassign_party_host(
-        db=db,
-        guild_id=GUILD_ID,
-        actor=host,
-        party_id=party_id,
-        target=temp_host,
-        now=t0 + timedelta(seconds=3),
-    )
-    await leave_server_party(
-        db=db,
-        guild_id=GUILD_ID,
-        actor_id=HOST_ID,
-        party_id=party_id,
-        now=t0 + timedelta(seconds=4),
-    )
 
-    # Interleaving A: edit holds _DEFAULT_PARTY_LOCKS between _ensure_host_or_admin and update_party.
-    # Sweep must wait on _DEFAULT_PARTY_LOCKS rather than expiring temp_host mid-action.
     from services.party import actions as party_actions
 
     entered_auth = asyncio.Event()
     allow_commit = asyncio.Event()
-    original_ensure = party_actions._ensure_host_or_admin
+    original_ensure = party_actions._ensure_leader_or_admin
 
     async def _paused_ensure(**kwargs):
         await original_ensure(**kwargs)
         entered_auth.set()
         await allow_commit.wait()
 
-    with patch("services.party.actions._ensure_host_or_admin", side_effect=_paused_ensure):
+    with patch("services.party.actions._ensure_leader_or_admin", side_effect=_paused_ensure):
         edit_task = asyncio.create_task(
             edit_server_party(
                 db=db,
                 guild_id=GUILD_ID,
-                actor=temp_host,
+                actor=leader,
                 party_id=party_id,
                 name="Edited Before Sweep",
                 now=t0 + timedelta(minutes=4),
@@ -1173,28 +1292,16 @@ async def test_sweep_and_mutations_serialize_under_default_party_locks():
     assert sweep_res.parties_updated == 1
     assert sweep_res.members_deleted == 1
 
-    after_sweep = await load_party_members_page(db=db, guild_id=GUILD_ID, party_id=party_id)
-    assert after_sweep.page.name == "Edited Before Sweep"
-    assert after_sweep.page.host_id == str(USER_3_ID)
-
-    # Interleaving B: sweep acquires lock first; waiting action by expired temp_host sees post-sweep host and rejects.
-    temp_host_2 = _make_member(user_id=USER_4_ID)
+    # Interleaving B: sweep acquires lock first; waiting action by expired temp_member rejects.
+    temp_member_2 = _make_member(user_id=USER_4_ID)
     await join_server_party(
         db=db,
         guild_id=GUILD_ID,
-        actor=temp_host_2,
+        actor=temp_member_2,
         party_id=party_id,
         membership_type="temporary",
         raw_duration="5m",
         now=t0 + timedelta(minutes=7),
-    )
-    await reassign_party_host(
-        db=db,
-        guild_id=GUILD_ID,
-        actor=perm_backup,
-        party_id=party_id,
-        target=temp_host_2,
-        now=t0 + timedelta(minutes=7, seconds=1),
     )
 
     from db.parties import members as db_party_members
@@ -1212,38 +1319,36 @@ async def test_sweep_and_mutations_serialize_under_default_party_locks():
         sweep_first = asyncio.create_task(sweep_expired_party_members(db=db, now=t0 + timedelta(minutes=13)))
         await sweep_entered_cleanup.wait()
 
-        # Even if action's clock was slightly earlier, waiting for sweep means DB already reassigned host away.
-        blocked_delete = asyncio.create_task(
-            delete_server_party(
+        blocked_leave = asyncio.create_task(
+            leave_server_party(
                 db=db,
                 guild_id=GUILD_ID,
-                actor=temp_host_2,
+                actor_id=USER_4_ID,
                 party_id=party_id,
                 now=t0 + timedelta(minutes=11),
             )
         )
         await asyncio.sleep(0)
         await asyncio.sleep(0)
-        assert not blocked_delete.done()
+        assert not blocked_leave.done()
 
         allow_sweep_finish.set()
         sweep_done = await sweep_first
         assert sweep_done.members_deleted == 1
 
-        with pytest.raises(PartyPermissionError):
-            await blocked_delete
+        with pytest.raises(NotPartyMemberError):
+            await blocked_leave
 
 
 async def test_locked_action_uses_consistent_now_between_auth_check_and_cas():
     db, _ = _make_fake_db()
     t0 = datetime(2026, 12, 4, 21, 0, 0, tzinfo=UTC)
-    host = _make_member(user_id=HOST_ID)
-    temp_host = _make_member(user_id=USER_2_ID)
+    temp_member = _make_member(user_id=USER_2_ID)
 
     created = await create_server_party(
         db=db,
         guild_id=GUILD_ID,
-        creator_id=HOST_ID,
+        creator_id=LEADER_ID,
         name="Clock Consistency",
         alias="clk",
         category="boss",
@@ -1255,45 +1360,31 @@ async def test_locked_action_uses_consistent_now_between_auth_check_and_cas():
     await join_server_party(
         db=db,
         guild_id=GUILD_ID,
-        actor=temp_host,
+        actor=temp_member,
         party_id=party_id,
         membership_type="temporary",
         raw_duration="5m",
         now=t0 + timedelta(seconds=1),
     )
-    await reassign_party_host(
-        db=db,
-        guild_id=GUILD_ID,
-        actor=host,
-        party_id=party_id,
-        target=temp_host,
-        now=t0 + timedelta(seconds=2),
-    )
-    await leave_server_party(
-        db=db,
-        guild_id=GUILD_ID,
-        actor_id=HOST_ID,
-        party_id=party_id,
-        now=t0 + timedelta(seconds=3),
-    )
 
-    # Simulate wall clock crossing expiry while _ensure_host_or_admin runs.
     timestamps = iter(
         [
-            t0 + timedelta(minutes=4),  # _acquire_locked_party samples locked_now once
-            t0 + timedelta(minutes=6),  # any unpinned resolve_now(now=None) would be past expiry
+            t0 + timedelta(minutes=4),
+            t0 + timedelta(minutes=6),
         ]
     )
     with patch(
         "services.party.actions.resolve_now", side_effect=lambda *, now=None: next(timestamps) if now is None else now
     ):
-        res = await edit_server_party(
+        res = await update_party_self_info(
             db=db,
             guild_id=GUILD_ID,
-            actor=temp_host,
+            actor_id=USER_2_ID,
             party_id=party_id,
-            name="Consistent Timestamp",
+            bio="Saved in time",
+            upgrade_to_permanent=True,
         )
 
-    assert res.party.name == "Consistent Timestamp"
-    assert res.party.host_id == str(USER_2_ID)
+    assert res.upgraded is True
+    assert res.member.bio == "Saved in time"
+    assert res.member.membership_type == PartyMembershipType.PERMANENT

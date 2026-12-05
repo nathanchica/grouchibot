@@ -30,7 +30,7 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
     assert cog.sweep_expired_members.seconds == PARTY_EXPIRATION_SWEEP_INTERVAL_SECONDS
     assert cog.sweep_expired_members.is_running() is False
 
-    # Slash group & all 12 subcommands
+    # Slash group & all 13 subcommands
     slash_group = bot.tree.get_command("party")
     assert isinstance(slash_group, app_commands.Group)
     assert slash_group.guild_only is True
@@ -44,7 +44,8 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
         "add",
         "remove",
         "edit",
-        "host",
+        "promote",
+        "demote",
         "delete",
         "announce",
     }
@@ -61,11 +62,12 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
         "leave": cog._autocomplete_member_parties.__func__,
         "self": cog._autocomplete_member_parties.__func__,
         "announce": cog._autocomplete_member_parties.__func__,
-        "add": cog._autocomplete_host_or_admin_parties.__func__,
-        "remove": cog._autocomplete_host_or_admin_parties.__func__,
-        "edit": cog._autocomplete_host_or_admin_parties.__func__,
-        "host": cog._autocomplete_host_or_admin_parties.__func__,
-        "delete": cog._autocomplete_host_or_admin_parties.__func__,
+        "add": cog._autocomplete_leader_or_admin_parties.__func__,
+        "remove": cog._autocomplete_leader_or_admin_parties.__func__,
+        "edit": cog._autocomplete_leader_or_admin_parties.__func__,
+        "promote": cog._autocomplete_leader_or_admin_parties.__func__,
+        "demote": cog._autocomplete_leader_or_admin_parties.__func__,
+        "delete": cog._autocomplete_leader_or_admin_parties.__func__,
     }
     for cmd_name, expected_ac in expected_autocomplete.items():
         cmd = slash_group.get_command(cmd_name)
@@ -73,7 +75,7 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
         assert cmd._params["alias"].required is True
         assert cmd._params["alias"].autocomplete is expected_ac
 
-    for member_cmd_name in ("add", "host"):
+    for member_cmd_name in ("add", "promote"):
         cmd = slash_group.get_command(member_cmd_name)
         assert [(p.name, p.required, p.type) for p in cmd.parameters] == [
             ("alias", True, discord.AppCommandOptionType.string),
@@ -81,12 +83,13 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
         ]
         assert isinstance(cmd._params["user"]._annotation, app_commands.transformers.MemberTransformer)
 
-    remove_cmd = slash_group.get_command("remove")
-    assert [(p.name, p.required, p.type) for p in remove_cmd.parameters] == [
-        ("alias", True, discord.AppCommandOptionType.string),
-        ("user", True, discord.AppCommandOptionType.user),
-    ]
-    assert isinstance(remove_cmd._params["user"]._annotation, app_commands.transformers.IdentityTransformer)
+    for user_cmd_name in ("remove", "demote"):
+        user_cmd = slash_group.get_command(user_cmd_name)
+        assert [(p.name, p.required, p.type) for p in user_cmd.parameters] == [
+            ("alias", True, discord.AppCommandOptionType.string),
+            ("user", True, discord.AppCommandOptionType.user),
+        ]
+        assert isinstance(user_cmd._params["user"]._annotation, app_commands.transformers.IdentityTransformer)
 
     announce_cmd = slash_group.get_command("announce")
     assert [(p.name, p.required) for p in announce_cmd.parameters] == [("alias", True), ("message", True)]
@@ -108,7 +111,7 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
     [
         ("_autocomplete_all_parties", "all"),
         ("_autocomplete_member_parties", "member"),
-        ("_autocomplete_host_or_admin_parties", "host_or_admin"),
+        ("_autocomplete_leader_or_admin_parties", "leader_or_admin"),
     ],
 )
 async def test_autocomplete_callbacks_delegate_to_handler(method_name: str, expected_scope: str):
@@ -172,9 +175,13 @@ async def test_slash_and_mention_callbacks_delegate_to_handlers():
         await cog.edit_party_slash.callback(cog, interaction, alias="zak")
     mock_h.assert_awaited_once_with(db=bot.db, interaction=interaction, alias="zak")
 
-    with patch("cogs.party.handle_slash_party_host", new=AsyncMock()) as mock_h:
-        await cog.host_party_slash.callback(cog, interaction, alias="zak", user=member)
+    with patch("cogs.party.handle_slash_party_promote", new=AsyncMock()) as mock_h:
+        await cog.promote_party_leader_slash.callback(cog, interaction, alias="zak", user=member)
     mock_h.assert_awaited_once_with(db=bot.db, interaction=interaction, alias="zak", user=member)
+
+    with patch("cogs.party.handle_slash_party_demote", new=AsyncMock()) as mock_h:
+        await cog.demote_party_leader_slash.callback(cog, interaction, alias="zak", user=user)
+    mock_h.assert_awaited_once_with(db=bot.db, interaction=interaction, alias="zak", user=user)
 
     with patch("cogs.party.handle_slash_party_delete", new=AsyncMock()) as mock_h:
         await cog.delete_party_slash.callback(cog, interaction, alias="zak")

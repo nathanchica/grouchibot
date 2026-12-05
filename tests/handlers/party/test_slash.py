@@ -8,18 +8,19 @@ from discord.ext import commands
 
 from db.constants import PartyAccess, PartyCategory, PartyMembershipType
 from db.models import Party, PartyMember
-from db.parties import PartyListEntry, PartyListPage, PartyMembersPage
+from db.parties import PartyInfoSummary, PartyListEntry, PartyListPage
 from handlers.party.slash import (
     handle_slash_party_add,
     handle_slash_party_alias_autocomplete,
     handle_slash_party_announce,
     handle_slash_party_create,
     handle_slash_party_delete,
+    handle_slash_party_demote,
     handle_slash_party_edit,
-    handle_slash_party_host,
     handle_slash_party_join,
     handle_slash_party_leave,
     handle_slash_party_list,
+    handle_slash_party_promote,
     handle_slash_party_remove,
     handle_slash_party_self,
     handle_slash_party_view,
@@ -28,17 +29,18 @@ from services.party.actions import (
     AddPartyMembersOutcome,
     CreatePartyResult,
     DeletePartyResult,
+    DemotePartyLeadersOutcome,
     EditPartyResult,
     JoinPartyResult,
     LeavePartyResult,
     PartyAnnounceResult,
     PartyDeleteContext,
     PartyEditContext,
-    PartyInfoViewData,
+    PartyInfoCardData,
     PartyJoinContext,
     PartyListViewData,
     PartySelfInfoResult,
-    ReassignPartyHostResult,
+    PromotePartyLeadersOutcome,
     RemovePartyMemberResult,
 )
 from services.party.errors import NotPartyMemberError, PartyNotFoundError, PartyPermissionError, PrivatePartyJoinError
@@ -63,6 +65,7 @@ def _make_member(user_id: int = 222, *, display_name: str = "Alice", bot: bool =
     member.bot = bot
     member.system = False
     member.display_name = display_name
+    member.display_avatar = MagicMock(url=f"https://cdn.example/{user_id}.png")
     member.mention = f"<@{user_id}>"
     return member
 
@@ -118,7 +121,7 @@ def _make_party(*, alias: str = "zak") -> Party:
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
         description="Bring potions",
-        host_id="222",
+        leader_ids=["222"],
         members=[member],
         created_by="222",
         created_at=now,
@@ -152,7 +155,7 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
             category=PartyCategory.BOSS,
             access=PartyAccess.PRIVATE,
             member_count=3,
-            host_id="222",
+            leader_ids=("222",),
         )
     ] + [
         PartyListEntry(
@@ -163,7 +166,7 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
             category=PartyCategory.OTHER,
             access=PartyAccess.PUBLIC,
             member_count=1,
-            host_id="222",
+            leader_ids=("222",),
         )
         for i in range(30)
     ]
@@ -176,14 +179,14 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
             db=db,
             interaction=uncached_ix,
             current="p",
-            scope="host_or_admin",
+            scope="leader_or_admin",
         )
 
     mock_load.assert_awaited_once_with(
         db=db,
         guild_id=999,
         user=uncached_ix.user,
-        scope="host_or_admin",
+        scope="leader_or_admin",
         prefix="p",
     )
     assert len(choices) == 25
@@ -227,7 +230,8 @@ async def test_slash_handlers_reject_outside_guild():
         handle_slash_party_add(db=db, interaction=_make_interaction(guild_id=None), alias="zak", user=member),
         handle_slash_party_remove(db=db, interaction=_make_interaction(guild_id=None), alias="zak", user=user),
         handle_slash_party_edit(db=db, interaction=_make_interaction(guild_id=None), alias="zak"),
-        handle_slash_party_host(db=db, interaction=_make_interaction(guild_id=None), alias="zak", user=member),
+        handle_slash_party_promote(db=db, interaction=_make_interaction(guild_id=None), alias="zak", user=member),
+        handle_slash_party_demote(db=db, interaction=_make_interaction(guild_id=None), alias="zak", user=user),
         handle_slash_party_delete(db=db, interaction=_make_interaction(guild_id=None), alias="zak"),
         handle_slash_party_announce(db=db, interaction=_make_interaction(guild_id=None), alias="zak", message="hi"),
     ]
@@ -297,7 +301,7 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
     with patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0xABCDEF)):
         await join_modal.on_success(
             join_submit_ix,
-            JoinPartyResult(party=party, member=party.members[0], became_host=False),
+            JoinPartyResult(party=party, member=party.members[0]),
         )
     join_embed = join_submit_ix.response.send_message.await_args.kwargs["embed"]
     assert "<@222> joined **Zakum Run** (`zak`)" in join_embed.description
@@ -324,7 +328,7 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
     assert "Updated party **Zakum Run** (`zak`)" in edit_embed.description
 
 
-async def test_slash_public_deferred_handlers_list_view_leave_add_remove_host_and_errors():
+async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote_demote_and_errors():
     bot = _make_bot()
     db = bot.db
     party = _make_party()
@@ -336,7 +340,7 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_host_an
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
         member_count=1,
-        host_id="222",
+        leader_ids=("222",),
     )
 
     # /party list (single page stops view)
@@ -360,7 +364,7 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_host_an
 
     # /party view
     view_ix = _make_interaction()
-    members_page = PartyMembersPage(
+    summary = PartyInfoSummary(
         party_id=party.id,
         server_id="111",
         name=party.name,
@@ -368,17 +372,13 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_host_an
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
         description=party.description,
-        host_id="222",
-        members=tuple(party.members),
-        page=0,
-        page_size=25,
-        total_count=1,
-        total_pages=1,
+        leader_ids=("222",),
+        member_count=1,
     )
     with (
         patch(
-            "handlers.party.slash.load_party_members_page",
-            new=AsyncMock(return_value=PartyInfoViewData(page=members_page, display_names={"222": "Alice"})),
+            "handlers.party.slash.load_party_info_card",
+            new=AsyncMock(return_value=PartyInfoCardData(summary=summary, display_names={"222": "Alice"})),
         ),
         patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x112233)),
     ):
@@ -391,7 +391,7 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_host_an
     # /party view error deletes deferred placeholder and sends ephemeral followup
     err_view_ix = _make_interaction()
     with patch(
-        "handlers.party.slash.load_party_members_page",
+        "handlers.party.slash.load_party_info_card",
         new=AsyncMock(side_effect=PartyNotFoundError(alias="nope")),
     ):
         await handle_slash_party_view(bot=bot, interaction=err_view_ix, alias="nope")
@@ -403,9 +403,8 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_host_an
     leave_ix = _make_interaction()
     leave_res = LeavePartyResult(
         party=party,
-        previous_host_id="222",
-        new_host_id=None,
-        host_reassigned=False,
+        was_leader=True,
+        became_leaderless=True,
         became_empty=True,
         is_private=True,
     )
@@ -423,9 +422,6 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_host_an
         party=party,
         added_user_ids=("333",),
         skipped_user_ids=(),
-        previous_host_id="222",
-        new_host_id="222",
-        host_assigned=False,
     )
     with (
         patch("handlers.party.slash.add_members_to_party", new=AsyncMock(return_value=add_res)) as mock_add,
@@ -451,9 +447,8 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_host_an
         party=party,
         removed_user_id="444",
         self_removed=False,
-        previous_host_id="222",
-        new_host_id="222",
-        host_reassigned=False,
+        was_leader=False,
+        became_leaderless=False,
         became_empty=False,
         is_private=False,
     )
@@ -464,21 +459,35 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_host_an
         await handle_slash_party_remove(db=db, interaction=remove_ix, alias="zak", user=departed_user)
     assert "Removed <@444>" in remove_ix.followup.send.await_args.kwargs["embed"].description
 
-    # /party host + unexpected exception fallback
-    host_ix = _make_interaction()
-    host_res = ReassignPartyHostResult(party=party, previous_host_id="222", new_host_id="333", changed=True)
+    # /party promote + /party demote + unexpected exception fallback
+    promote_ix = _make_interaction()
+    promote_res = PromotePartyLeadersOutcome(party=party, promoted_user_ids=("333",), skipped_leader_ids=())
     with (
-        patch("handlers.party.slash.reassign_party_host", new=AsyncMock(return_value=host_res)),
+        patch("handlers.party.slash.promote_members_to_leaders", new=AsyncMock(return_value=promote_res)),
         patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x112233)),
     ):
-        await handle_slash_party_host(db=db, interaction=host_ix, alias="zak", user=target_member)
-    assert "<@333> is now the host" in host_ix.followup.send.await_args.kwargs["embed"].description
+        await handle_slash_party_promote(db=db, interaction=promote_ix, alias="zak", user=target_member)
+    assert "Promoted <@333> to leader" in promote_ix.followup.send.await_args.kwargs["embed"].description
 
-    err_host_ix = _make_interaction()
-    with patch("handlers.party.slash.reassign_party_host", new=AsyncMock(side_effect=RuntimeError("db err"))):
-        await handle_slash_party_host(db=db, interaction=err_host_ix, alias="zak", user=target_member)
-    err_host_ix.delete_original_response.assert_awaited_once()
-    err_host_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+    demote_ix = _make_interaction()
+    demote_res = DemotePartyLeadersOutcome(
+        party=party,
+        demoted_user_ids=("444",),
+        skipped_non_leader_ids=(),
+        became_leaderless=False,
+    )
+    with (
+        patch("handlers.party.slash.demote_leaders_from_party", new=AsyncMock(return_value=demote_res)),
+        patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x112233)),
+    ):
+        await handle_slash_party_demote(db=db, interaction=demote_ix, alias="zak", user=departed_user)
+    assert "Demoted <@444> from leader" in demote_ix.followup.send.await_args.kwargs["embed"].description
+
+    err_promote_ix = _make_interaction()
+    with patch("handlers.party.slash.promote_members_to_leaders", new=AsyncMock(side_effect=RuntimeError("db err"))):
+        await handle_slash_party_promote(db=db, interaction=err_promote_ix, alias="zak", user=target_member)
+    err_promote_ix.delete_original_response.assert_awaited_once()
+    err_promote_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
 
 
 async def test_slash_announce_chunks_and_delivery_failures():
@@ -527,7 +536,7 @@ async def test_slash_ephemeral_self_and_delete_handlers():
 
     # /party self success
     self_ix = _make_interaction()
-    self_info = PartySelfInfoResult(party=party, member=party.members[0], is_host=True)
+    self_info = PartySelfInfoResult(party=party, member=party.members[0], is_leader=True)
     with (
         patch("handlers.party.slash.get_party_self_info", new=AsyncMock(return_value=self_info)),
         patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x445566)),
@@ -538,6 +547,9 @@ async def test_slash_ephemeral_self_and_delete_handlers():
     assert isinstance(self_view, PartySelfView)
     assert self_view.is_ephemeral is True
     assert self_view.interaction is self_ix
+    assert self_view.display_name == "Alice"
+    assert self_view.thumbnail is not None
+    assert self_view.thumbnail.media.url == "https://cdn.example/222.png"
     self_view.stop()
 
     # /party self PartyServiceError edits deferred ephemeral response without sending a second followup
@@ -598,7 +610,7 @@ async def test_slash_ephemeral_self_and_delete_handlers():
     perm_del_ix.response.defer.assert_awaited_once_with(ephemeral=True)
     perm_del_ix.edit_original_response.assert_awaited_once()
     assert (
-        "Only the party host or a server admin can delete `zak`."
+        "Only a party leader or a server admin can delete `zak`."
         in perm_del_ix.edit_original_response.await_args.kwargs["content"]
     )
     perm_del_allowed = perm_del_ix.edit_original_response.await_args.kwargs["allowed_mentions"]

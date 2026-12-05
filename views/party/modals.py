@@ -98,7 +98,7 @@ def _build_access_options(*, selected: PartyAccess = PartyAccess.PUBLIC) -> list
         discord.RadioGroupOption(
             label="Private",
             value=PartyAccess.PRIVATE.value,
-            description="Only host or admins can invite members to this party.",
+            description="Only party leaders or admins can invite members to this party.",
             default=(selected == PartyAccess.PRIVATE),
         ),
     ]
@@ -365,7 +365,7 @@ class EditPartyModal(_PartyMetadataModalBase):
         if party.id is None:
             raise ValueError("party._id is required for EditPartyModal")
         super().__init__(
-            title=f"Edit Party — {party.alias}",
+            title=f"[{party.alias}] Edit Party",
             db=db,
             author_id=author_id,
             initial_name=party.name,
@@ -427,7 +427,7 @@ class JoinPartyModal(_BasePartyModal):
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
         super().__init__(
-            title=f"Join Party — {party_alias}",
+            title=f"[{party_alias}] Join Party",
             db=db,
             author_id=author_id,
             on_party_deleted=on_party_deleted,
@@ -509,7 +509,7 @@ class PartySelfModal(_BasePartyModal):
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
         super().__init__(
-            title=f"Edit My Info — {party_alias}",
+            title=f"[{party_alias}] Edit My Info",
             db=db,
             author_id=author_id,
             on_party_deleted=on_party_deleted,
@@ -525,8 +525,7 @@ class PartySelfModal(_BasePartyModal):
         if self.is_temporary:
             self.upgrade_checkbox = discord.ui.Checkbox(default=False)
             self.upgrade_label = discord.ui.Label(
-                text="Upgrade to Permanent",
-                description="Clears your expiration timer (temporary duration is not editable in-place).",
+                text="Upgrade to permanent membership",
                 component=self.upgrade_checkbox,
             )
             self.add_item(self.upgrade_label)

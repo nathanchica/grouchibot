@@ -5,7 +5,7 @@ from typing import Final, Literal
 import discord
 from discord.ext import commands
 
-from db.constants import PARTY_MAX_MEMBERS
+from db.constants import PARTY_MAX_LEADERS, PARTY_MAX_MEMBERS
 from services.party.errors import (
     PartyBotTargetError,
     PartyGuildOnlyError,
@@ -34,7 +34,8 @@ PartyMentionAction = Literal[
     "add",
     "remove",
     "edit",
-    "host",
+    "promote",
+    "demote",
     "delete",
     "announce",
 ]
@@ -52,7 +53,7 @@ _PARTY_USER_MENTION_ERROR_REASONS: Final[dict[UserMentionErrorReason, PartyParse
 
 _ALIAS_REQUIRED_PREFIX_ACTIONS: Final[frozenset[str]] = frozenset({"view", "join", "leave"})
 _ALIAS_FIRST_ACTIONS: Final[frozenset[str]] = frozenset(
-    {"self", "add", "remove", "kick", "edit", "host", "delete", "announce"}
+    {"self", "add", "remove", "kick", "edit", "promote", "demote", "delete", "announce"}
 )
 _NO_EXTRA_ALIAS_SUBACTIONS: Final[frozenset[str]] = frozenset({"view", "join", "leave", "self", "edit", "delete"})
 
@@ -75,6 +76,7 @@ class ParsedPartyMentionCommand:
     alias: str | None = None
     targets: tuple[discord.Member, ...] = ()
     target_user_id: int | None = None
+    target_user_ids: tuple[int, ...] = ()
     announcement: str | None = None
 
 
@@ -99,31 +101,47 @@ def _split_head(*, text: str) -> tuple[str, str]:
     return match.group(1), match.group(2) or ""
 
 
-def extract_party_add_target_ids(*, args: str | None, alias: str) -> list[int]:
-    """Extracts 1+ deduplicated explicit `<@id>` / `<@!id>` target IDs for `party <alias> add`."""
+def extract_party_target_ids(
+    *,
+    args: str | None,
+    action: Literal["add", "promote", "demote"],
+    alias: str,
+    max_targets: int = PARTY_MAX_MEMBERS,
+) -> list[int]:
+    """Extracts 1+ deduplicated explicit `<@id>` / `<@!id>` target IDs for multi-target party actions."""
     try:
         extracted = extract_user_mentions(
             text=args,
-            max_targets=PARTY_MAX_MEMBERS,
+            max_targets=max_targets,
             allow_trailing=False,
         )
     except UserMentionParseError as err:
         raise PartyParseError(
             reason=_PARTY_USER_MENTION_ERROR_REASONS[err.reason],
-            action="add",
+            action=action,
             alias=alias,
             max_targets=err.max_targets,
         ) from err
     return list(extracted.user_ids)
 
 
+def extract_party_add_target_ids(*, args: str | None, alias: str) -> list[int]:
+    """Extracts 1+ deduplicated explicit `<@id>` / `<@!id>` target IDs for `party <alias> add`."""
+    return extract_party_target_ids(
+        args=args,
+        action="add",
+        alias=alias,
+        max_targets=PARTY_MAX_MEMBERS,
+    )
+
+
 def extract_single_party_target_id(
     *,
     args: str | None,
-    action: Literal["remove", "host"],
+    action: Literal["remove"],
     alias: str,
 ) -> int:
-    """Extracts exactly one explicit `<@id>` / `<@!id>` target ID for `remove`/`kick` or `host`."""
+    """Extracts exactly one explicit `<@id>` / `<@!id>` target ID for `remove`/`kick`."""
     try:
         extracted = extract_user_mentions(
             text=args,
@@ -178,16 +196,26 @@ def parse_party_command_syntax(*, args: str | None) -> ParsedPartySyntax:
         return ParsedPartySyntax(action=cmd1, alias=alias)
 
     if cmd1 == "add":
-        target_ids = extract_party_add_target_ids(args=rest1, alias=alias)
+        target_ids = extract_party_target_ids(
+            args=rest1,
+            action="add",
+            alias=alias,
+            max_targets=PARTY_MAX_MEMBERS,
+        )
         return ParsedPartySyntax(action="add", alias=alias, target_user_ids=tuple(target_ids))
 
     if cmd1 in {"remove", "kick"}:
         target_id = extract_single_party_target_id(args=rest1, action="remove", alias=alias)
         return ParsedPartySyntax(action="remove", alias=alias, target_user_ids=(target_id,))
 
-    if cmd1 == "host":
-        target_id = extract_single_party_target_id(args=rest1, action="host", alias=alias)
-        return ParsedPartySyntax(action="host", alias=alias, target_user_ids=(target_id,))
+    if cmd1 in {"promote", "demote"}:
+        target_ids = extract_party_target_ids(
+            args=rest1,
+            action=cmd1,
+            alias=alias,
+            max_targets=PARTY_MAX_LEADERS,
+        )
+        return ParsedPartySyntax(action=cmd1, alias=alias, target_user_ids=tuple(target_ids))
 
     if cmd1 == "announce":
         if not rest1.strip():
@@ -248,35 +276,33 @@ async def parse_party_mention_args(
     except PartyServiceError as err:
         return PartyMentionParseResult(error=err)
 
-    if syntax.action == "add":
+    if syntax.action in {"add", "promote"}:
         resolved_members: list[discord.Member] = []
         for user_id in syntax.target_user_ids:
             member = await _resolve_target_member(context=context, actor=actor, user_id=user_id)
             if member is None:
                 return PartyMentionParseResult(error=PartyMemberNotFoundError(user_id=user_id))
             if is_bot_or_system_user(member):
-                return PartyMentionParseResult(error=PartyBotTargetError.from_user(user=member, action="add"))
+                return PartyMentionParseResult(error=PartyBotTargetError.from_user(user=member, action=syntax.action))
             resolved_members.append(member)
         return PartyMentionParseResult(
             command=ParsedPartyMentionCommand(
-                action="add",
+                action=syntax.action,
                 alias=syntax.alias,
                 targets=tuple(resolved_members),
             )
         )
 
-    if syntax.action == "host":
-        target_id = syntax.target_user_ids[0]
-        member = await _resolve_target_member(context=context, actor=actor, user_id=target_id)
-        if member is None:
-            return PartyMentionParseResult(error=PartyMemberNotFoundError(user_id=target_id))
-        if is_bot_or_system_user(member):
-            return PartyMentionParseResult(error=PartyBotTargetError.from_user(user=member, action="host"))
+    if syntax.action == "demote":
+        for user_id in syntax.target_user_ids:
+            local_user = _find_local_user_object(context=context, user_id=user_id)
+            if local_user is not None and is_bot_or_system_user(local_user):
+                return PartyMentionParseResult(error=PartyBotTargetError.from_user(user=local_user, action="demote"))
         return PartyMentionParseResult(
             command=ParsedPartyMentionCommand(
-                action="host",
+                action="demote",
                 alias=syntax.alias,
-                targets=(member,),
+                target_user_ids=syntax.target_user_ids,
             )
         )
 

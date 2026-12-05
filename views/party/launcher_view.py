@@ -8,8 +8,10 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from db.models import Party
 from services.party.actions import (
     CreatePartyResult,
+    DeletePartyResult,
     EditPartyResult,
     JoinPartyResult,
+    prepare_party_delete,
     prepare_party_edit,
     prepare_party_join,
 )
@@ -22,11 +24,12 @@ from views.common import (
     authorize_caller_interaction,
     sanitize_db_error_message,
 )
-from views.party.delete_view import edit_view_from_interaction
+from views.party.delete_view import PartyDeleteConfirmView, edit_view_from_interaction
 from views.party.formatting import (
     PARTY_EMBED_COLOR,
     PARTY_NO_LONGER_EXISTS_ERROR,
     PARTY_VIEW_TIMEOUT_SECONDS,
+    format_party_deleted_message,
     format_party_edited_message,
     format_party_error_message,
     format_party_joined_message,
@@ -149,6 +152,66 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
         await interaction.response.send_modal(join_modal)
 
 
+class _DeleteLauncherButton(discord.ui.Button["PartyLauncherView"]):
+    def __init__(self) -> None:
+        super().__init__(label="Delete", style=discord.ButtonStyle.danger)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view = self.view
+        if view is None:
+            return
+        if view.message is None and interaction.message is not None:
+            view.message = interaction.message
+
+        if not await authorize_caller_interaction(
+            interaction=interaction,
+            author_id=view.author_id,
+            db=view.db,
+            caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
+        ):
+            return
+
+        if view.party_id is None:
+            await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
+            return
+
+        try:
+            delete_ctx = await prepare_party_delete(
+                db=view.db,
+                guild_id=interaction.guild.id,
+                actor=interaction.user,
+                party_id=view.party_id,
+            )
+        except PartyNotFoundError:
+            await view.handle_party_missing(interaction)
+            return
+        except PartyServiceError as err:
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=format_party_error_message(error=err),
+            )
+            return
+        except Exception as err:
+            logger.exception("Failed to prepare party delete launcher for party %s", view.party_id)
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
+            )
+            return
+
+        confirm_view = PartyDeleteConfirmView(
+            db=view.db,
+            author_id=interaction.user.id,
+            party=delete_ctx.party,
+            embed_color=view.embed_color,
+            is_ephemeral=True,
+            interaction=interaction,
+            on_confirmed=view.handle_party_deleted,
+            on_party_missing=view.handle_party_missing_silent,
+        )
+        await interaction.response.send_message(view=confirm_view, ephemeral=True)
+
+
 class _CancelLauncherButton(discord.ui.Button["PartyLauncherView"]):
     def __init__(self) -> None:
         super().__init__(label="Cancel", style=discord.ButtonStyle.secondary)
@@ -212,6 +275,7 @@ class PartyLauncherView(discord.ui.LayoutView):
         self.message: discord.Message | None = None
 
         self.primary_button = _OpenModalLauncherButton(mode=mode)
+        self.delete_button: _DeleteLauncherButton | None = _DeleteLauncherButton() if mode == "edit" else None
         self.cancel_button = _CancelLauncherButton()
         self.container: discord.ui.Container
         self.render_launcher_layout()
@@ -287,22 +351,28 @@ class PartyLauncherView(discord.ui.LayoutView):
         if self.mode == "create":
             return "## Create a Party\nClick **Create Party** below to open the party setup form."
         assert self.party is not None
+        escaped_alias = escape_discord_text(text=self.party.alias, escape_brackets=True)
         escaped_name = escape_discord_text(text=self.party.name, escape_brackets=True)
         if self.mode == "edit":
             return (
-                f"## Edit Party — {escaped_name} (`{self.party.alias}`)\n"
-                "Click **Edit Party** below to update this party's settings."
+                f"## [{escaped_alias}] Edit {escaped_name}\n"
+                "Click **Edit Party** below to update this party's settings, or **Delete** to remove it."
             )
         return (
-            f"## Join Party — {escaped_name} (`{self.party.alias}`)\n"
+            f"## [{escaped_alias}] Join {escaped_name}\n"
             "Click **Join Party** below to select permanent or temporary membership and an optional bio."
         )
+
+    def _build_action_row(self) -> discord.ui.ActionRow:
+        if self.delete_button is not None:
+            return discord.ui.ActionRow(self.primary_button, self.delete_button, self.cancel_button)
+        return discord.ui.ActionRow(self.primary_button, self.cancel_button)
 
     def render_launcher_layout(self) -> None:
         self.container = discord.ui.Container(
             discord.ui.TextDisplay(self._build_prompt_text()),
             discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            discord.ui.ActionRow(self.primary_button, self.cancel_button),
+            self._build_action_row(),
             accent_color=self.embed_color,
         )
         self.clear_items()
@@ -312,7 +382,7 @@ class PartyLauncherView(discord.ui.LayoutView):
         self.container = discord.ui.Container(
             discord.ui.TextDisplay(f"## {title}\n{body}"),
             discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            discord.ui.ActionRow(self.primary_button, self.cancel_button),
+            self._build_action_row(),
             accent_color=self.embed_color,
         )
         self.clear_items()
@@ -379,6 +449,29 @@ class PartyLauncherView(discord.ui.LayoutView):
         await send_ephemeral_notice(interaction=interaction, message=PARTY_NO_LONGER_EXISTS_ERROR)
         await self._safe_edit_view()
 
+    async def handle_party_missing_silent(self, _interaction: discord.Interaction) -> None:
+        self.disable_all()
+        self.stop()
+        self.render_status_layout(
+            title="Party Unavailable",
+            body=PARTY_NO_LONGER_EXISTS_ERROR,
+        )
+        await self._safe_edit_view()
+
+    async def handle_party_deleted(
+        self,
+        _interaction: discord.Interaction,
+        result: DeletePartyResult,
+    ) -> None:
+        self.party = result.party
+        self.disable_all()
+        self.stop()
+        self.render_status_layout(
+            title="Party Deleted",
+            body=format_party_deleted_message(party=result.party),
+        )
+        await self._safe_edit_view()
+
     async def _safe_edit_view(self) -> None:
         if self.message is None:
             return
@@ -389,6 +482,8 @@ class PartyLauncherView(discord.ui.LayoutView):
 
     def disable_all(self) -> None:
         self.primary_button.disabled = True
+        if self.delete_button is not None:
+            self.delete_button.disabled = True
         self.cancel_button.disabled = True
 
     async def on_timeout(self) -> None:

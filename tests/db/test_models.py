@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from db.constants import (
     DEFAULT_EMBED_COLOR,
+    PARTY_MAX_LEADERS,
     PARTY_MAX_MEMBERS,
     EmbedColor,
     FameSource,
@@ -349,7 +350,7 @@ def test_party_member_model_validation_serialization_and_roundtrip():
         perm.bio = "changed"  # type: ignore[misc]
 
 
-def test_party_model_validation_ordering_host_invariants_and_roundtrip():
+def test_party_model_validation_ordering_leader_invariants_and_roundtrip():
     t1 = datetime(2026, 12, 1, 10, 0, 0, tzinfo=UTC)
     t2 = datetime(2026, 12, 1, 10, 5, 0, tzinfo=UTC)
     t3 = datetime(2026, 12, 1, 10, 10, 0, tzinfo=UTC)
@@ -363,7 +364,7 @@ def test_party_model_validation_ordering_host_invariants_and_roundtrip():
         category=" BOSS ",  # type: ignore[arg-type]
         access=" PRIVATE ",  # type: ignore[arg-type]
         description="  Min\n260+  ",
-        host_id=" 222 ",
+        leader_ids=[" 222 ", "222"],
         members=[
             PartyMember(user_id="333", membership_type=PartyMembershipType.TEMPORARY, joined_at=t2, expires_at=t3),
             PartyMember(user_id="222", membership_type=PartyMembershipType.PERMANENT, joined_at=t1),
@@ -379,12 +380,14 @@ def test_party_model_validation_ordering_host_invariants_and_roundtrip():
     assert party.category == PartyCategory.BOSS
     assert party.access == PartyAccess.PRIVATE
     assert party.description == "Min 260+"
+    assert party.leader_ids == ["222"]
     assert [member.user_id for member in party.members] == ["222", "333"]
 
     dumped = party.to_dict(include_id=False)
     assert "_id" not in dumped
     assert dumped["category"] == "boss"
     assert dumped["access"] == "private"
+    assert dumped["leader_ids"] == ["222"]
     assert dumped["members"][0]["membership_type"] == "permanent"
     assert dumped["members"][1]["membership_type"] == "temporary"
     dumped["_id"] = oid
@@ -397,7 +400,7 @@ def test_party_model_validation_ordering_host_invariants_and_roundtrip():
             "alias": "movie1",
             "category": "movie",
             "access": None,
-            "host_id": None,
+            "leader_ids": None,
             "members": None,
             "created_by": "222",
             "created_at": None,
@@ -406,9 +409,21 @@ def test_party_model_validation_ordering_host_invariants_and_roundtrip():
     )
     assert empty_party.access == PartyAccess.PUBLIC
     assert empty_party.members == []
-    assert empty_party.host_id is None
+    assert empty_party.leader_ids == []
     assert empty_party.created_at.tzinfo == UTC
     assert empty_party.updated_at.tzinfo == UTC
+
+    # Leaderless party with members is explicitly allowed
+    leaderless_party = Party(
+        server_id="111",
+        name="Leaderless Party",
+        alias="nolead",
+        category=PartyCategory.OTHER,
+        leader_ids=[],
+        members=[PartyMember(user_id="222", joined_at=t1)],
+        created_by="222",
+    )
+    assert leaderless_party.leader_ids == []
 
     with pytest.raises(ValidationError, match="Duplicate member user_id"):
         Party(
@@ -416,7 +431,7 @@ def test_party_model_validation_ordering_host_invariants_and_roundtrip():
             name="Dupes",
             alias="dupes",
             category=PartyCategory.OTHER,
-            host_id="222",
+            leader_ids=["222"],
             members=[
                 PartyMember(user_id="222", joined_at=t1),
                 PartyMember(user_id="222", joined_at=t2),
@@ -424,37 +439,61 @@ def test_party_model_validation_ordering_host_invariants_and_roundtrip():
             created_by="222",
         )
 
-    with pytest.raises(ValidationError, match="host_id must be None when party has no members"):
+    with pytest.raises(ValidationError, match="leader_ids must match current party members"):
         Party(
             server_id="111",
-            name="Empty Bad Host",
+            name="Empty Bad Leader",
             alias="empty1",
             category=PartyCategory.OTHER,
-            host_id="222",
+            leader_ids=["222"],
             members=[],
             created_by="222",
         )
 
-    with pytest.raises(ValidationError, match="host_id is required when party has members"):
+    with pytest.raises(ValidationError, match="leader_ids must match current party members"):
         Party(
             server_id="111",
-            name="Missing Host",
-            alias="nohost",
+            name="Ghost Leader",
+            alias="ghost",
             category=PartyCategory.OTHER,
-            host_id=None,
+            leader_ids=["999"],
             members=[PartyMember(user_id="222", joined_at=t1)],
             created_by="222",
         )
 
-    with pytest.raises(ValidationError, match="host_id must match a current party member"):
+    with pytest.raises(ValidationError, match="Temporary party members cannot be leaders"):
         Party(
             server_id="111",
-            name="Ghost Host",
-            alias="ghost",
+            name="Temp Leader",
+            alias="tmpldr",
             category=PartyCategory.OTHER,
-            host_id="999",
+            leader_ids=["333"],
+            members=[
+                PartyMember(user_id="333", membership_type=PartyMembershipType.TEMPORARY, joined_at=t1, expires_at=t3),
+            ],
+            created_by="222",
+        )
+
+    with pytest.raises(TypeError, match="leader_ids"):
+        Party(
+            server_id="111",
+            name="Bad Leaders",
+            alias="badl",
+            category=PartyCategory.OTHER,
+            leader_ids="222",  # type: ignore[arg-type]
             members=[PartyMember(user_id="222", joined_at=t1)],
             created_by="222",
+        )
+
+    with pytest.raises(ValidationError, match=f"cannot exceed {PARTY_MAX_LEADERS} leaders"):
+        Party(
+            server_id="111",
+            name="Too Many Leaders",
+            alias="manyl",
+            category=PartyCategory.OTHER,
+            leader_ids=[f"u{i}" for i in range(PARTY_MAX_LEADERS + 1)],
+            members=[PartyMember(user_id=f"u{i}", joined_at=t1) for i in range(PARTY_MAX_LEADERS + 1)],
+            created_by="u0",
         )
 
     with pytest.raises(TypeError, match="members"):
@@ -473,7 +512,7 @@ def test_party_model_validation_ordering_host_invariants_and_roundtrip():
             name="Too Many",
             alias="toomany",
             category=PartyCategory.OTHER,
-            host_id="u0",
+            leader_ids=["u0"],
             members=[PartyMember(user_id=f"u{i}", joined_at=t1) for i in range(PARTY_MAX_MEMBERS + 1)],
             created_by="u0",
         )

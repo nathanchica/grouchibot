@@ -1,4 +1,5 @@
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import Final
 
@@ -6,20 +7,29 @@ import discord
 
 from db.constants import (
     DEFAULT_EMBED_COLOR,
+    PARTY_MAX_LEADERS,
     PARTY_MAX_MEMBERS,
     PartyAccess,
     PartyCategory,
     PartyMembershipType,
 )
 from db.models import Party, PartyMember
-from db.parties import DEFAULT_PARTY_PAGE_SIZE, PartyListEntry, PartyListPage, PartyMembersPage
+from db.parties import (
+    DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
+    DEFAULT_PARTY_PAGE_SIZE,
+    PartyInfoSummary,
+    PartyListEntry,
+    PartyListPage,
+    PartyMembersPage,
+)
 from services.party.actions import (
     AddPartyMembersOutcome,
+    DemotePartyLeadersOutcome,
     EditPartyResult,
     JoinPartyResult,
     LeavePartyResult,
     PartySelfInfoResult,
-    ReassignPartyHostResult,
+    PromotePartyLeadersOutcome,
     RemovePartyMemberResult,
     UpdatePartySelfResult,
 )
@@ -36,12 +46,14 @@ from services.party.errors import (
     PartyBotTargetError,
     PartyCapacityReachedError,
     PartyGuildOnlyError,
+    PartyLeaderCapacityReachedError,
     PartyMemberNotFoundError,
     PartyNotFoundError,
     PartyParseError,
     PartyPermissionError,
     PartyServiceError,
     PartyTargetNotMemberError,
+    PartyTemporaryLeaderError,
     PrivatePartyJoinError,
 )
 from utils.constants import GUILD_ONLY_ERROR
@@ -58,12 +70,19 @@ PARTY_VIEW_TIMEOUT_SECONDS: Final[float] = 300.0
 PARTY_DELETE_TIMEOUT_SECONDS: Final[float] = 60.0
 PARTY_MODAL_TIMEOUT_SECONDS: Final[float] = 300.0
 PARTY_PAGE_SIZE: Final[int] = DEFAULT_PARTY_PAGE_SIZE
+PARTY_MEMBERS_PAGE_SIZE: Final[int] = DEFAULT_PARTY_MEMBERS_PAGE_SIZE
 MAX_PARTY_MEMBER_NAME_LENGTH: Final[int] = 16
+MAX_PARTY_SELF_NAME_LENGTH: Final[int] = 32
+PARTY_SELF_PASSPORT_MIN_WIDTH_CHARS: Final[int] = 32
 MAX_DISCORD_MESSAGE_LENGTH: Final[int] = 2000
 MAX_DISCORD_ALLOWED_USER_MENTIONS: Final[int] = 100
 MAX_ANNOUNCEMENT_USERS_PER_CHUNK: Final[int] = 80
 
 PARTY_NO_LONGER_EXISTS_ERROR: Final[str] = "This party no longer exists."
+LEADERLESS_PARTY_NOTICE: Final[str] = "This party currently has no leaders."
+PARTY_BECAME_LEADERLESS_NOTICE: Final[str] = (
+    "This party now has no leaders — a server admin will need to promote a member to leader."
+)
 PRIVATE_EMPTY_PARTY_NOTICE: Final[str] = (
     "Because this party is private and now empty, only a server admin can rejoin, add members, edit, or delete it."
 )
@@ -132,64 +151,96 @@ def format_party_member_name(
     return "…"
 
 
+def format_party_profile_link(
+    *,
+    user_id: str | int,
+    display_name: str | None = None,
+    max_length: int = MAX_PARTY_MEMBER_NAME_LENGTH,
+) -> str:
+    """Formats a clickable masked Discord profile link `[display_name](https://discord.com/users/{id})`."""
+    label = format_party_member_name(
+        user_id=user_id,
+        display_name=display_name,
+        max_length=max_length,
+    )
+    return f"[{label}](https://discord.com/users/{user_id})"
+
+
 def format_party_member_row(
     *,
     member: PartyMember,
-    host_id: str | None,
+    leader_ids: Sequence[str] | AbstractSet[str],
     display_names: Mapping[str, str] | None = None,
 ) -> str:
-    """Formats a single compact member roster entry safe within 25-row LayoutView budgets."""
-    name_label = format_party_member_name(
+    """Formats a single compact member roster entry with masked profile link, leader badge, and bio."""
+    profile_link = format_party_profile_link(
         user_id=member.user_id,
         display_name=(display_names or {}).get(member.user_id),
     )
-    host_badge = " **Host**" if host_id is not None and member.user_id == host_id else ""
-    if member.membership_type == PartyMembershipType.TEMPORARY and member.expires_at is not None:
-        membership_badge = f"(Temp {format_discord_timestamp(timestamp=member.expires_at, style='R')})"
-    else:
-        membership_badge = "(Permanent)"
+    leader_badge = " (Leader)" if member.user_id in leader_ids else ""
 
     if member.bio:
         escaped_bio = escape_discord_text(text=member.bio, escape_brackets=True)
-        return f"• {name_label}{host_badge} {membership_badge}: {escaped_bio}"
-    return f"• {name_label}{host_badge} {membership_badge}"
+        return f"• {profile_link}{leader_badge}: {escaped_bio}"
+    return f"• {profile_link}{leader_badge}"
 
 
-def format_party_info_header(*, page: PartyMembersPage) -> str:
+def format_party_title(*, alias: str, name: str) -> str:
+    """Formats the shared `## [alias] Name` heading for party cards."""
+    escaped_alias = escape_discord_text(text=alias, escape_brackets=True)
+    escaped_name = escape_discord_text(text=name, escape_brackets=True)
+    return f"## [{escaped_alias}] {escaped_name}"
+
+
+def format_party_info_header(*, party: PartyInfoSummary | PartyMembersPage) -> str:
     """Formats the title, metadata, and optional description header for `PartyInfoView`."""
-    escaped_alias = escape_discord_text(text=page.alias, escape_brackets=True)
-    escaped_name = escape_discord_text(text=page.name, escape_brackets=True)
-    category_label = format_party_category_label(category=page.category)
+    category_label = format_party_category_label(category=party.category)
     access_suffix = (
-        f" *({format_party_access_label(access=page.access)})*" if page.access == PartyAccess.PRIVATE else ""
+        f" *({format_party_access_label(access=party.access)})*" if party.access == PartyAccess.PRIVATE else ""
     )
 
     lines: list[str] = [
-        f"## [{escaped_alias}] {escaped_name}",
+        format_party_title(alias=party.alias, name=party.name),
         f"`{category_label}`{access_suffix}",
     ]
-    if page.description:
-        party_description = escape_discord_text(text=page.description, escape_brackets=True)
+    if party.description:
+        party_description = escape_discord_text(text=party.description, escape_brackets=True)
         lines.append(f"\n{party_description}")
     return "\n".join(lines)
 
 
-def format_party_info_roster(
+def format_party_info_leaders(
+    *,
+    leader_ids: Sequence[str],
+    display_names: Mapping[str, str] | None = None,
+) -> str:
+    """Formats the leaders section for `PartyInfoView` (profile links only, no bios)."""
+    if not leader_ids:
+        return f"### Leaders\n{LEADERLESS_PARTY_NOTICE}"
+    rows = [
+        f"• {format_party_profile_link(user_id=leader_id, display_name=(display_names or {}).get(leader_id))}"
+        for leader_id in leader_ids
+    ]
+    return "### Leaders\n" + "\n".join(rows)
+
+
+def format_party_members_roster(
     *,
     page: PartyMembersPage,
     display_names: Mapping[str, str] | None = None,
 ) -> str:
-    """Formats the current 25-member roster slice for `PartyInfoView`."""
+    """Formats the current 15-member roster slice for `PartyInfoView`'s members view."""
     if page.total_count <= 0 or not page.members:
-        return "*No active members in this party.*"
-    return "\n".join(
+        return "### Members\n*No active members in this party.*"
+    rows = [
         format_party_member_row(
             member=member,
-            host_id=page.host_id,
+            leader_ids=page.leader_ids,
             display_names=display_names,
         )
         for member in page.members
-    )
+    ]
+    return "### Members\n" + "\n".join(rows)
 
 
 def format_party_pagination_footer(
@@ -223,28 +274,49 @@ def format_party_list_body(*, list_page: PartyListPage) -> str:
     return "\n".join(format_party_list_row(entry=entry) for entry in list_page.entries)
 
 
-def format_party_self_body(
+def format_party_self_header(*, party: Party, note: str | None = None) -> str:
+    """Formats the `[alias] Name` heading and optional status note for `PartySelfView`."""
+    title = format_party_title(alias=party.alias, name=party.name)
+    if note:
+        return f"{title}\n{note}"
+    return title
+
+
+def format_party_self_passport_header(
     *,
-    self_info: PartySelfInfoResult,
-    note: str | None = None,
+    user_id: str | int,
+    display_name: str | None = None,
 ) -> str:
-    """Formats the caller's membership detail body for `PartySelfView`."""
-    party = self_info.party
-    member = self_info.member
-    escaped_name = escape_discord_text(text=party.name, escape_brackets=True)
-    role_text = "**Host**" if self_info.is_host else "Member"
-    type_text = "Temporary" if member.membership_type == PartyMembershipType.TEMPORARY else "Permanent"
-    joined_text = (
-        f"{format_discord_timestamp(timestamp=member.joined_at, style='F')} "
-        f"({format_discord_timestamp(timestamp=member.joined_at, style='R')})"
+    """Formats the masked profile link heading for `PartySelfView`'s user passport.
+
+    Trailing em-spaces terminated by ZWSP keep Discord from shrink-wrapping the
+    passport container too tightly against short fields and the right-hand thumbnail.
+    """
+    profile_link = format_party_profile_link(
+        user_id=user_id,
+        display_name=display_name,
+        max_length=MAX_PARTY_SELF_NAME_LENGTH,
     )
+    normalized = normalize_single_line(text=display_name) if display_name is not None else None
+    raw_label = normalized if normalized is not None else f"User {user_id}"
+    visible_len = min(len(raw_label), MAX_PARTY_SELF_NAME_LENGTH)
+    pad_em_spaces = max(0, (PARTY_SELF_PASSPORT_MIN_WIDTH_CHARS - visible_len) // 2)
+    width_padding = f"{'\u2003' * pad_em_spaces}\u200b" if pad_em_spaces > 0 else ""
+    return f"### {profile_link}{width_padding}"
+
+
+def format_party_self_details(*, self_info: PartySelfInfoResult) -> str:
+    """Formats the caller's membership detail lines for `PartySelfView`'s user passport."""
+    member = self_info.member
+    role_text = "**Leader**" if self_info.is_leader else "Member"
+    type_text = "Temporary" if member.membership_type == PartyMembershipType.TEMPORARY else "Permanent"
+    joined_text = format_discord_timestamp(timestamp=member.joined_at, style="D")
     bio_text = escape_discord_text(text=member.bio, escape_brackets=True) if member.bio else "*Not set*"
 
-    lines: list[str] = [f"## My Membership — {escaped_name} (`{party.alias}`)"]
-    if note:
-        lines.append(note)
-    lines.append(f"- **Role:** {role_text}")
-    lines.append(f"- **Membership:** {type_text}")
+    lines: list[str] = [
+        f"- **Role:** {role_text}",
+        f"- **Membership:** {type_text}",
+    ]
     if member.membership_type == PartyMembershipType.TEMPORARY and member.expires_at is not None:
         expires_text = (
             f"{format_discord_timestamp(timestamp=member.expires_at, style='F')} "
@@ -254,6 +326,22 @@ def format_party_self_body(
     lines.append(f"- **Joined:** {joined_text}")
     lines.append(f"- **Bio:** {bio_text}")
     return "\n".join(lines)
+
+
+def format_party_self_body(
+    *,
+    self_info: PartySelfInfoResult,
+    display_name: str | None = None,
+    note: str | None = None,
+) -> str:
+    """Formats the caller's membership detail body for `PartySelfView`."""
+    header = format_party_self_header(party=self_info.party, note=note)
+    passport_header = format_party_self_passport_header(
+        user_id=self_info.member.user_id,
+        display_name=display_name,
+    )
+    details = format_party_self_details(self_info=self_info)
+    return f"{header}\n{passport_header}\n{details}"
 
 
 def format_party_created_message(*, party: Party) -> str:
@@ -286,11 +374,10 @@ def format_party_joined_message(
     else:
         mode_text = "as a **permanent** member"
 
-    host_suffix = " and became the **party host**" if result.became_host else ""
     bio_suffix = (
         f"\n**Bio:** {escape_discord_text(text=result.member.bio, escape_brackets=True)}" if result.member.bio else ""
     )
-    return f"{subject} **{escaped_name}** (`{result.party.alias}`) {mode_text}{host_suffix}.{bio_suffix}"
+    return f"{subject} **{escaped_name}** (`{result.party.alias}`) {mode_text}.{bio_suffix}"
 
 
 def format_party_edited_message(*, result: EditPartyResult) -> str:
@@ -332,12 +419,12 @@ def format_party_left_message(
     escaped_name = escape_discord_text(text=result.party.name, escape_brackets=True)
     subject = f"<@{actor_id}> left" if actor_id is not None else "You left"
     parts: list[str] = [f"{subject} **{escaped_name}** (`{result.party.alias}`)."]
-    if result.host_reassigned and result.new_host_id is not None:
-        parts.append(f"<@{result.new_host_id}> is now the party host.")
-    elif result.became_empty:
+    if result.became_empty:
         parts.append("The party is now empty.")
         if result.is_private:
             parts.append(PRIVATE_EMPTY_PARTY_NOTICE)
+    elif result.became_leaderless:
+        parts.append(PARTY_BECAME_LEADERLESS_NOTICE)
     return " ".join(parts)
 
 
@@ -353,8 +440,6 @@ def format_party_members_added_message(*, outcome: AddPartyMembersOutcome) -> st
     parts: list[str] = [
         f"Added {added_mentions} to **{escaped_name}** (`{outcome.party.alias}`) as permanent member(s)."
     ]
-    if outcome.host_assigned and outcome.new_host_id is not None:
-        parts.append(f"<@{outcome.new_host_id}> is now the party host.")
     if outcome.skipped_user_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_user_ids])
         parts.append(f"(Skipped already-joined: {skipped_mentions}.)")
@@ -365,21 +450,49 @@ def format_party_member_removed_message(*, result: RemovePartyMemberResult) -> s
     """Formats confirmation text after removing a member from a party."""
     escaped_name = escape_discord_text(text=result.party.name, escape_brackets=True)
     parts: list[str] = [f"Removed <@{result.removed_user_id}> from **{escaped_name}** (`{result.party.alias}`)."]
-    if result.host_reassigned and result.new_host_id is not None:
-        parts.append(f"<@{result.new_host_id}> is now the party host.")
-    elif result.became_empty:
+    if result.became_empty:
         parts.append("The party is now empty.")
         if result.is_private:
             parts.append(PRIVATE_EMPTY_PARTY_NOTICE)
+    elif result.became_leaderless:
+        parts.append(PARTY_BECAME_LEADERLESS_NOTICE)
     return " ".join(parts)
 
 
-def format_party_host_reassigned_message(*, result: ReassignPartyHostResult) -> str:
-    """Formats confirmation text after reassigning party host."""
-    escaped_name = escape_discord_text(text=result.party.name, escape_brackets=True)
-    if not result.changed:
-        return f"<@{result.new_host_id}> is already the host of **{escaped_name}** (`{result.party.alias}`)."
-    return f"<@{result.new_host_id}> is now the host of **{escaped_name}** (`{result.party.alias}`)."
+def format_party_leaders_promoted_message(*, outcome: PromotePartyLeadersOutcome) -> str:
+    """Formats confirmation text after promoting permanent members to party leader."""
+    escaped_name = escape_discord_text(text=outcome.party.name, escape_brackets=True)
+    if not outcome.promoted_user_ids:
+        skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_leader_ids])
+        verb = "is" if len(outcome.skipped_leader_ids) == 1 else "are"
+        return f"{skipped_mentions} {verb} already party leader(s) of **{escaped_name}** (`{outcome.party.alias}`)."
+
+    promoted_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.promoted_user_ids])
+    parts: list[str] = [f"Promoted {promoted_mentions} to leader of **{escaped_name}** (`{outcome.party.alias}`)."]
+    if outcome.skipped_leader_ids:
+        skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_leader_ids])
+        parts.append(f"(Already leader(s): {skipped_mentions}.)")
+    return " ".join(parts)
+
+
+def format_party_leaders_demoted_message(*, outcome: DemotePartyLeadersOutcome) -> str:
+    """Formats confirmation text after demoting party leaders back to regular members."""
+    escaped_name = escape_discord_text(text=outcome.party.name, escape_brackets=True)
+    if not outcome.demoted_user_ids:
+        skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_non_leader_ids])
+        verb = "is" if len(outcome.skipped_non_leader_ids) == 1 else "are"
+        return (
+            f"{skipped_mentions} {verb} not currently party leader(s) of **{escaped_name}** (`{outcome.party.alias}`)."
+        )
+
+    demoted_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.demoted_user_ids])
+    parts: list[str] = [f"Demoted {demoted_mentions} from leader of **{escaped_name}** (`{outcome.party.alias}`)."]
+    if outcome.skipped_non_leader_ids:
+        skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_non_leader_ids])
+        parts.append(f"(Not leader(s): {skipped_mentions}.)")
+    if outcome.became_leaderless:
+        parts.append(PARTY_BECAME_LEADERLESS_NOTICE)
+    return " ".join(parts)
 
 
 def format_party_deleted_message(*, party: Party) -> str:
@@ -425,13 +538,11 @@ def _format_party_parse_error(*, error: PartyParseError) -> str:
     if error.reason == "missing_alias":
         return f"Please provide a party alias (Usage: `party {error.action} <alias>`)."
     if error.reason == "alias_first_usage":
-        if error.action == "add":
-            return "Usage: `party <alias> add @user...`"
+        if error.action in {"add", "promote", "demote"}:
+            return f"Usage: `party <alias> {error.action} @user...`"
         if error.action == "remove":
             verb = error.token or "remove"
             return f"Usage: `party <alias> {verb} @user`"
-        if error.action == "host":
-            return "Usage: `party <alias> host @user`"
         if error.action == "announce":
             return "Usage: `party <alias> announce <message>`"
         return f"Usage: `party <alias> {error.action}`"
@@ -445,23 +556,27 @@ def _format_party_parse_error(*, error: PartyParseError) -> str:
         safe_token = format_code_preview(text=error.token or "")
         return f"Unknown party action `{safe_token}` for `{alias_placeholder}`. Run `party help` for usage."
     if error.reason == "missing_targets":
-        if error.action == "add":
-            return f"Please mention at least one user to add (Usage: `party {alias_placeholder} add @user...`)."
+        if error.action in {"add", "promote", "demote"}:
+            return (
+                f"Please mention at least one user to {error.action} "
+                f"(Usage: `party {alias_placeholder} {error.action} @user...`)."
+            )
         return f"Please mention a user (Usage: `party {alias_placeholder} {error.action} @user`)."
     if error.reason == "multiple_targets":
         return f"Please mention only one user (Usage: `party {alias_placeholder} {error.action} @user`)."
     if error.reason == "too_many_targets":
-        max_targets = error.max_targets or PARTY_MAX_MEMBERS
-        return f"You can only add up to {max_targets} users at once."
+        default_max = PARTY_MAX_LEADERS if error.action in {"promote", "demote"} else PARTY_MAX_MEMBERS
+        max_targets = error.max_targets or default_max
+        return f"You can only {error.action} up to {max_targets} users at once."
     if error.reason == "role_target":
-        target_phrase = "individual users" if error.action == "add" else "a user"
+        target_phrase = "individual users" if error.action in {"add", "promote", "demote"} else "a user"
         return f"You cannot {error.action} a role! Please mention {target_phrase} instead."
     if error.reason == "mass_mention_target":
-        target_phrase = "individual users" if error.action == "add" else "a user"
+        target_phrase = "individual users" if error.action in {"add", "promote", "demote"} else "a user"
         return f"You cannot {error.action} `@everyone` or `@here`! Please mention {target_phrase} instead."
     if error.reason == "invalid_target_usage":
-        if error.action == "add":
-            return f"Only `@user` mentions are allowed (Usage: `party {alias_placeholder} add @user...`)."
+        if error.action in {"add", "promote", "demote"}:
+            return f"Only `@user` mentions are allowed (Usage: `party {alias_placeholder} {error.action} @user...`)."
         return f"Only a single `@user` mention is allowed (Usage: `party {alias_placeholder} {error.action} @user`)."
     if error.reason == "missing_announcement":
         return f"Please provide an announcement message (Usage: `party {alias_placeholder} announce <message>`)."
@@ -517,23 +632,31 @@ def format_party_error_message(*, error: PartyServiceError) -> str:
         safe_alias = format_code_preview(text=error.alias)
         return f"A party with alias `{safe_alias}` already exists in this server."
     if isinstance(error, PartyPermissionError):
-        if error.is_private_empty and error.alias is not None:
-            return f"Party `{error.alias}` is private and currently empty — only a server admin can {error.action} it."
+        if error.is_leaderless and error.alias is not None:
+            return f"Party `{error.alias}` currently has no leaders — only a server admin can {error.action} it."
         if error.alias is not None:
-            return f"Only the party host or a server admin can {error.action} `{error.alias}`."
-        return f"Only the party host or a server admin can {error.action} this party."
+            return f"Only a party leader or a server admin can {error.action} `{error.alias}`."
+        return f"Only a party leader or a server admin can {error.action} this party."
     if isinstance(error, PrivatePartyJoinError):
-        return f"Party `{error.alias}` is private. Ask the host or a server admin to add you."
+        return f"Party `{error.alias}` is private. Ask a party leader or a server admin to add you."
     if isinstance(error, AlreadyPartyMemberError):
         return f"You are already a member of `{error.alias}`."
     if isinstance(error, NotPartyMemberError):
         return f"You are not a member of `{error.alias}`."
     if isinstance(error, PartyTargetNotMemberError):
-        if error.action == "host":
-            return f"<@{error.user_id}> must already be a member of `{error.alias}` to become host."
-        return f"<@{error.user_id}> is not a member of `{error.alias}`."
+        mentions = format_english_list(items=[f"<@{uid}>" for uid in error.user_ids])
+        if error.action == "promote":
+            return f"{mentions} must already be a member of `{error.alias}` to be promoted to leader."
+        verb = "is" if len(error.user_ids) == 1 else "are"
+        return f"{mentions} {verb} not a member of `{error.alias}`."
+    if isinstance(error, PartyTemporaryLeaderError):
+        mentions = format_english_list(items=[f"<@{uid}>" for uid in error.user_ids])
+        noun = "a temporary member" if len(error.user_ids) == 1 else "temporary members"
+        return f"{mentions} cannot be promoted to leader of `{error.alias}` because {noun} cannot lead a party."
     if isinstance(error, PartyCapacityReachedError):
         return f"This party cannot exceed {error.max_members} members."
+    if isinstance(error, PartyLeaderCapacityReachedError):
+        return f"This party cannot exceed {error.max_leaders} leaders."
     raise TypeError(f"Unsupported party error type: {type(error).__name__}")
 
 

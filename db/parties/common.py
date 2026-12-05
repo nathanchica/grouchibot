@@ -55,26 +55,22 @@ def filter_active_members(*, members: Sequence[PartyMember], now: datetime) -> l
     return [member for member in members if member.expires_at is None or member.expires_at > now]
 
 
-def select_next_host(
+def filter_active_leader_ids(
     *,
-    members: Sequence[PartyMember],
-    current_host_id: str | None = None,
-) -> str | None:
-    """Selects the party host from active members ordered by `joined_at` ascending.
-
-    Keeps `current_host_id` when still present in `members`; otherwise prefers the
-    earliest-joined permanent member and falls back to the earliest-joined temporary member.
-    Returns None when `members` is empty.
-    """
-    if not members:
-        return None
-    if current_host_id is not None and any(member.user_id == current_host_id for member in members):
-        return current_host_id
-    ordered = sorted(members, key=lambda member: member.joined_at)
-    for member in ordered:
-        if member.membership_type == PartyMembershipType.PERMANENT:
-            return member.user_id
-    return ordered[0].user_id
+    leader_ids: Sequence[str],
+    active_members: Sequence[PartyMember],
+) -> list[str]:
+    """Retains leader IDs that correspond to active permanent members, preserving order."""
+    permanent_ids = {
+        member.user_id for member in active_members if member.membership_type == PartyMembershipType.PERMANENT
+    }
+    seen: set[str] = set()
+    filtered: list[str] = []
+    for leader_id in leader_ids:
+        if leader_id in permanent_ids and leader_id not in seen:
+            seen.add(leader_id)
+            filtered.append(leader_id)
+    return filtered
 
 
 async def run_party_cas[T](
@@ -116,7 +112,7 @@ async def run_party_cas[T](
             "category": doc.get("category"),
             "access": doc.get("access"),
             "description": doc.get("description"),
-            "host_id": doc.get("host_id"),
+            "leader_ids": doc.get("leader_ids", []),
             "members": doc.get("members", []),
             "updated_at": doc.get("updated_at"),
         }
@@ -139,16 +135,19 @@ async def delete_expired_members_in_doc(
     initial_doc: Mapping[str, Any] | None = None,
     now: datetime | None = None,
 ) -> tuple[Party, int] | None:
-    """Deletes expired temporary members and reassigns host via CAS if needed."""
+    """Deletes expired temporary members via CAS while preserving active permanent leaders."""
 
     def _transform(ctx: CasContext) -> CasPlan[tuple[Party, int]]:
         if ctx.expired_count == 0:
             return CasPlan(set_fields=None, build_result=lambda p: (p, 0))
-        next_host_id = select_next_host(members=ctx.active_members, current_host_id=ctx.party.host_id)
+        next_leader_ids = filter_active_leader_ids(
+            leader_ids=ctx.party.leader_ids,
+            active_members=ctx.active_members,
+        )
         return CasPlan(
             set_fields={
                 "members": [member.to_dict() for member in ctx.active_members],
-                "host_id": next_host_id,
+                "leader_ids": next_leader_ids,
                 "updated_at": ctx.now,
             },
             build_result=lambda updated: (updated, ctx.expired_count),

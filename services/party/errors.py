@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from typing import Literal
 
 from db.constants import (
@@ -6,6 +7,7 @@ from db.constants import (
     PARTY_ALIAS_MAX_LENGTH,
     PARTY_BIO_MAX_LENGTH,
     PARTY_DESCRIPTION_MAX_LENGTH,
+    PARTY_MAX_LEADERS,
     PARTY_MAX_MEMBERS,
     PARTY_NAME_MAX_LENGTH,
 )
@@ -202,18 +204,18 @@ class PartyAlreadyExistsError(PartyServiceError):
 
 
 class PartyPermissionError(PartyServiceError):
-    """Raised when a user is neither the party host nor a server admin for a privileged action."""
+    """Raised when a user is neither a party leader nor a server admin for a privileged action."""
 
     def __init__(
         self,
         *,
         action: str,
         alias: str | None = None,
-        is_private_empty: bool = False,
+        is_leaderless: bool = False,
     ) -> None:
         self.action = action
         self.alias = alias
-        self.is_private_empty = is_private_empty
+        self.is_leaderless = is_leaderless
         super().__init__(f"User lacks permission to {action} party {alias!r}")
 
 
@@ -251,19 +253,52 @@ class NotPartyMemberError(PartyServiceError):
 
 
 class PartyTargetNotMemberError(PartyServiceError):
-    """Raised when a remove/host target user is not an active member of the party."""
+    """Raised when one or more remove/promote/demote target users are not active members of the party."""
 
     def __init__(
         self,
         *,
         alias: str,
-        user_id: str,
-        action: Literal["remove", "host"],
+        action: Literal["remove", "promote", "demote"],
+        user_id: str | None = None,
+        user_ids: Sequence[str] | None = None,
     ) -> None:
+        if user_ids is not None:
+            resolved_ids = tuple(dict.fromkeys(user_ids))
+        elif user_id is not None:
+            resolved_ids = (user_id,)
+        else:
+            resolved_ids = ()
+        if not resolved_ids:
+            raise ValueError("Either user_id or user_ids must contain at least one user ID")
         self.alias = alias
-        self.user_id = user_id
+        self.user_ids = resolved_ids
         self.action = action
-        super().__init__(f"Target user {user_id} is not a member of party {alias!r}")
+        joined = ", ".join(resolved_ids)
+        super().__init__(f"Target user(s) {joined} not active member(s) of party {alias!r}")
+
+    @property
+    def user_id(self) -> str:
+        """Returns the first target user ID."""
+        return self.user_ids[0]
+
+
+class PartyTemporaryLeaderError(PartyServiceError):
+    """Raised when attempting to promote one or more temporary party members to leader."""
+
+    def __init__(
+        self,
+        *,
+        alias: str,
+        user_ids: Sequence[str],
+    ) -> None:
+        resolved_ids = tuple(dict.fromkeys(user_ids))
+        if not resolved_ids:
+            raise ValueError("user_ids must contain at least one user ID")
+        self.alias = alias
+        self.user_ids = resolved_ids
+        joined = ", ".join(resolved_ids)
+        super().__init__(f"Temporary member(s) {joined} cannot be promoted to leader of party {alias!r}")
 
 
 class PartyCapacityReachedError(PartyServiceError):
@@ -280,3 +315,19 @@ class PartyCapacityReachedError(PartyServiceError):
         self.current_count = current_count
         self.requested_count = requested_count
         super().__init__(f"Party cannot exceed {max_members} members")
+
+
+class PartyLeaderCapacityReachedError(PartyServiceError):
+    """Raised when promoting members would exceed the party's leader limit."""
+
+    def __init__(
+        self,
+        *,
+        max_leaders: int = PARTY_MAX_LEADERS,
+        current_count: int | None = None,
+        requested_count: int | None = None,
+    ) -> None:
+        self.max_leaders = max_leaders
+        self.current_count = current_count
+        self.requested_count = requested_count
+        super().__init__(f"Party cannot exceed {max_leaders} leaders")

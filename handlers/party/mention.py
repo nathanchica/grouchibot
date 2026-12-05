@@ -10,15 +10,16 @@ from handlers.party.common import send_mention_announcement_chunks
 from services.common import get_embed_color
 from services.party.actions import (
     add_members_to_party,
+    demote_leaders_from_party,
     get_party_self_info,
     leave_server_party,
-    load_party_members_page,
+    load_party_info_card,
     load_server_parties_page,
     prepare_party_announce,
     prepare_party_delete,
     prepare_party_edit,
     prepare_party_join,
-    reassign_party_host,
+    promote_members_to_leaders,
     remove_member_from_party,
 )
 from services.party.errors import PartyServiceError
@@ -30,7 +31,8 @@ from views.party.formatting import (
     build_party_announcement_chunks,
     build_party_notice_embed,
     format_party_error_message,
-    format_party_host_reassigned_message,
+    format_party_leaders_demoted_message,
+    format_party_leaders_promoted_message,
     format_party_left_message,
     format_party_member_removed_message,
     format_party_members_added_message,
@@ -108,12 +110,10 @@ async def _dispatch_mention_party_view_or_action(
         return
 
     if action == "view":
-        data = await load_party_members_page(
+        data = await load_party_info_card(
             db=db,
             guild_id=guild.id,
             alias=command.alias,
-            page=0,
-            page_size=PARTY_PAGE_SIZE,
             guild=guild,
             bot=bot,
         )
@@ -121,7 +121,7 @@ async def _dispatch_mention_party_view_or_action(
         view = PartyInfoView(
             db=db,
             author_id=context.author.id,
-            members_page=data.page,
+            summary=data.summary,
             display_names=data.display_names,
             embed_color=embed_color,
             guild=guild,
@@ -177,6 +177,7 @@ async def _dispatch_mention_party_view_or_action(
             db=db,
             author_id=context.author.id,
             self_info=self_info,
+            user=context.author,
             embed_color=embed_color,
             is_ephemeral=False,
         )
@@ -239,23 +240,43 @@ async def _dispatch_mention_party_view_or_action(
         await _send_party_view_reply(context=context, view=view)
         return
 
-    if action == "host":
-        result = await reassign_party_host(
+    if action == "promote":
+        outcome = await promote_members_to_leaders(
             db=db,
             guild_id=guild.id,
             actor=context.author,
-            target=command.targets[0],
+            targets=command.targets,
             alias=command.alias,
         )
-        if result.changed:
+        if outcome.promoted_user_ids:
             mark_mention_command_succeeded(context=context)
         embed_color = await get_embed_color(db=db, guild_id=guild.id)
         embed = build_party_notice_embed(
-            description=format_party_host_reassigned_message(result=result),
+            description=format_party_leaders_promoted_message(outcome=outcome),
             embed_color=embed_color,
         )
         sent = await send_non_pinging_reply(context=context, embed=embed)
-        if not result.changed and sent is not None:
+        if not outcome.promoted_user_ids and sent is not None:
+            mark_mention_command_succeeded(context=context)
+        return
+
+    if action == "demote":
+        outcome = await demote_leaders_from_party(
+            db=db,
+            guild_id=guild.id,
+            actor=context.author,
+            target_user_ids=command.target_user_ids,
+            alias=command.alias,
+        )
+        if outcome.demoted_user_ids:
+            mark_mention_command_succeeded(context=context)
+        embed_color = await get_embed_color(db=db, guild_id=guild.id)
+        embed = build_party_notice_embed(
+            description=format_party_leaders_demoted_message(outcome=outcome),
+            embed_color=embed_color,
+        )
+        sent = await send_non_pinging_reply(context=context, embed=embed)
+        if not outcome.demoted_user_ids and sent is not None:
             mark_mention_command_succeeded(context=context)
         return
 

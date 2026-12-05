@@ -19,16 +19,17 @@ from services.party.actions import (
     JoinPartyResult,
     PartyCommandScope,
     add_members_to_party,
+    demote_leaders_from_party,
     get_party_self_info,
     leave_server_party,
     load_party_autocomplete_candidates,
-    load_party_members_page,
+    load_party_info_card,
     load_server_parties_page,
     prepare_party_announce,
     prepare_party_delete,
     prepare_party_edit,
     prepare_party_join,
-    reassign_party_host,
+    promote_members_to_leaders,
     remove_member_from_party,
 )
 from services.party.errors import PartyServiceError
@@ -42,8 +43,9 @@ from views.party.formatting import (
     format_party_deleted_message,
     format_party_edited_message,
     format_party_error_message,
-    format_party_host_reassigned_message,
     format_party_joined_message,
+    format_party_leaders_demoted_message,
+    format_party_leaders_promoted_message,
     format_party_left_message,
     format_party_member_removed_message,
     format_party_members_added_message,
@@ -221,7 +223,7 @@ async def handle_slash_party_edit(
     interaction: discord.Interaction,
     alias: str,
 ) -> None:
-    """Validates host/admin permission, opens the pre-filled Edit Party modal, and posts an update summary."""
+    """Validates leader/admin permission, opens the pre-filled Edit Party modal, and posts an update summary."""
     if not await validate_interaction_guild(interaction=interaction):
         return
 
@@ -308,18 +310,16 @@ async def handle_slash_party_view(
     interaction: discord.Interaction,
     alias: str,
 ) -> None:
-    """Displays the public `PartyInfoView` card with quick-action buttons and member pagination."""
+    """Displays the public `PartyInfoView` card with leaders list and quick-action buttons."""
     if not await validate_interaction_guild(interaction=interaction):
         return
 
     await interaction.response.defer()
     try:
-        data = await load_party_members_page(
+        data = await load_party_info_card(
             db=bot.db,
             guild_id=interaction.guild.id,
             alias=alias,
-            page=0,
-            page_size=PARTY_PAGE_SIZE,
             guild=interaction.guild,
             bot=bot,
         )
@@ -335,7 +335,7 @@ async def handle_slash_party_view(
     view = PartyInfoView(
         db=bot.db,
         author_id=interaction.user.id,
-        members_page=data.page,
+        summary=data.summary,
         display_names=data.display_names,
         embed_color=embed_color,
         guild=interaction.guild,
@@ -392,7 +392,7 @@ async def handle_slash_party_add(
     alias: str,
     user: discord.Member,
 ) -> None:
-    """Adds a server member as a permanent party member (host/admin only)."""
+    """Adds a server member as a permanent party member (leader/admin only)."""
     if not await validate_interaction_guild(interaction=interaction):
         return
 
@@ -431,7 +431,7 @@ async def handle_slash_party_remove(
     alias: str,
     user: discord.User,
 ) -> None:
-    """Removes a user (including departed guild members) from `<alias>` (host/admin only)."""
+    """Removes a user (including departed guild members) from `<alias>` (leader/admin only)."""
     if not await validate_interaction_guild(interaction=interaction):
         return
 
@@ -463,24 +463,24 @@ async def handle_slash_party_remove(
     )
 
 
-async def handle_slash_party_host(
+async def handle_slash_party_promote(
     *,
     db: AsyncIOMotorDatabase,
     interaction: discord.Interaction,
     alias: str,
     user: discord.Member,
 ) -> None:
-    """Reassigns party host to an active member (host/admin only)."""
+    """Promotes a permanent party member to party leader (leader/admin only)."""
     if not await validate_interaction_guild(interaction=interaction):
         return
 
     await interaction.response.defer()
     try:
-        result = await reassign_party_host(
+        outcome = await promote_members_to_leaders(
             db=db,
             guild_id=interaction.guild.id,
             actor=interaction.user,
-            target=user,
+            targets=(user,),
             alias=alias,
         )
         embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
@@ -488,12 +488,51 @@ async def handle_slash_party_host(
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
     except Exception:
-        logger.exception("Failed to process /party host for %r in server %s", alias, interaction.guild.id)
+        logger.exception("Failed to process /party promote for %r in server %s", alias, interaction.guild.id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
     embed = build_party_notice_embed(
-        description=format_party_host_reassigned_message(result=result),
+        description=format_party_leaders_promoted_message(outcome=outcome),
+        embed_color=embed_color,
+    )
+    await interaction.followup.send(
+        embed=embed,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+async def handle_slash_party_demote(
+    *,
+    db: AsyncIOMotorDatabase,
+    interaction: discord.Interaction,
+    alias: str,
+    user: discord.User,
+) -> None:
+    """Demotes a party leader back to a regular member (leader/admin only)."""
+    if not await validate_interaction_guild(interaction=interaction):
+        return
+
+    await interaction.response.defer()
+    try:
+        outcome = await demote_leaders_from_party(
+            db=db,
+            guild_id=interaction.guild.id,
+            actor=interaction.user,
+            targets=(user,),
+            alias=alias,
+        )
+        embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
+    except PartyServiceError as err:
+        await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
+        return
+    except Exception:
+        logger.exception("Failed to process /party demote for %r in server %s", alias, interaction.guild.id)
+        await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
+        return
+
+    embed = build_party_notice_embed(
+        description=format_party_leaders_demoted_message(outcome=outcome),
         embed_color=embed_color,
     )
     await interaction.followup.send(
@@ -576,6 +615,7 @@ async def handle_slash_party_self(
         db=db,
         author_id=interaction.user.id,
         self_info=self_info,
+        user=interaction.user,
         embed_color=embed_color,
         is_ephemeral=True,
         interaction=interaction,
