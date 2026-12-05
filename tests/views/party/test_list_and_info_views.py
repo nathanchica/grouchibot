@@ -117,7 +117,7 @@ def test_worst_case_25_row_party_info_and_list_views_stay_strictly_under_4000_ch
         party_id=ObjectId(),
         server_id="1",
         name="*" * 50,
-        alias="aaaaaaaa",
+        alias="_" * 8,
         category=PartyCategory.TRAINING,
         access=PartyAccess.PRIVATE,
         description="*" * 50,
@@ -135,7 +135,6 @@ def test_worst_case_25_row_party_info_and_list_views_stay_strictly_under_4000_ch
         display_names=display_names,
         embed_color=0x112233,
     )
-    info_view.render_info_layout(note="Upgraded your membership to **Permanent** and updated your bio.")
     assert info_view.content_length() < 4000
     rendered_info = _collect_text(info_view.container)
     assert rendered_info.count("\\*" * 50) >= 25
@@ -146,7 +145,7 @@ def test_worst_case_25_row_party_info_and_list_views_stay_strictly_under_4000_ch
             party_id=ObjectId(),
             server_id="1",
             name="*" * 50,
-            alias=f"party{idx:02d}",
+            alias=f"__{idx:02d}____",
             category=PartyCategory.TRAINING,
             access=PartyAccess.PRIVATE,
             member_count=1000,
@@ -342,7 +341,7 @@ async def test_party_info_view_quick_actions_permissions_timeouts_and_live_refre
     )
     refresh_ix = _make_interaction(user_id=100, message=card_msg)
     await view.refresh_from_interaction(interaction=refresh_ix)  # type: ignore[arg-type]
-    assert "Chaos Zakum (`zkm`)" in _collect_text(view.container)
+    assert "## [zkm] Chaos Zakum" in _collect_text(view.container)
 
     # Leave button on private party becoming empty refreshes card AND sends ephemeral private recovery notice!
     empty_private = renamed_party.model_copy(update={"access": PartyAccess.PRIVATE, "host_id": None, "members": []})

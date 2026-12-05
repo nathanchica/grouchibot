@@ -125,7 +125,7 @@ async def test_party_create_launcher_opens_fresh_modals_and_transforms_into_info
     assert isinstance(transformed_view, PartyInfoView)
     assert transformed_view.party_id == party.id
     assert transformed_view.message is msg
-    assert "Zakum Run (`zak`)" in _collect_text(transformed_view.container)
+    assert "## [zak] Zakum Run" in _collect_text(transformed_view.container)
 
 
 async def test_party_edit_and_join_launchers_handle_permissions_missing_cancel_and_timeout(
