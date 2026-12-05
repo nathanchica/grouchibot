@@ -2,6 +2,7 @@ from typing import Final
 
 from command_docs.config import CONFIG_COMMAND_DOCS
 from command_docs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS
+from command_docs.party import PARTY_COMMAND_DOCS
 from command_docs.profile import PROFILE_COMMAND_DOCS
 from command_docs.timeout import TIMEOUT_COMMAND_DOCS
 from utils.documentation import CommandDoc
@@ -15,6 +16,7 @@ HELP_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
         CONFIG_COMMAND_DOCS,
         PROFILE_COMMAND_DOCS,
         TIMEOUT_COMMAND_DOCS,
+        PARTY_COMMAND_DOCS,
         CommandDoc(
             name="help",
             summary="Show available top-level mention commands and their usage.",

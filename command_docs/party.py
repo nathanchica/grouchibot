@@ -1,0 +1,71 @@
+from typing import Final
+
+from services.party.errors import PARTY_ANNOUNCE_MAX_LENGTH
+from utils.documentation import CommandDoc
+
+PARTY_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
+    name="party",
+    aliases=("p",),
+    summary="Create, join, manage, and announce server parties.",
+    children=(
+        CommandDoc(
+            name="create",
+            summary="Open a modal to create a new party.",
+        ),
+        CommandDoc(
+            name="list",
+            summary="List all parties in this server sorted alphabetically by alias.",
+        ),
+        CommandDoc(
+            name="<alias>",
+            summary="View a party's details, members, and quick-action buttons.",
+        ),
+        CommandDoc(
+            name="join",
+            args="<alias>",
+            summary="Join a public party (or private party as admin); also works as `party <alias> join`.",
+        ),
+        CommandDoc(
+            name="leave",
+            args="<alias>",
+            summary="Leave a party; also works as `party <alias> leave`.",
+        ),
+        CommandDoc(
+            name="<alias> self",
+            summary="View your membership details, edit your bio, or upgrade to permanent.",
+        ),
+        CommandDoc(
+            name="<alias> add",
+            args="@user...",
+            summary="(Host/Admin) Add one or more mentioned server members as permanent members.",
+        ),
+        CommandDoc(
+            name="<alias> remove",
+            args="@user",
+            aliases=("kick",),
+            summary="(Host/Admin) Remove a mentioned member from the party.",
+        ),
+        CommandDoc(
+            name="<alias> edit",
+            summary="(Host/Admin) Open a modal to edit the party's settings.",
+        ),
+        CommandDoc(
+            name="<alias> host",
+            args="@user",
+            summary="(Host/Admin) Reassign party host to an existing member.",
+        ),
+        CommandDoc(
+            name="<alias> delete",
+            summary="(Host/Admin) Delete the party (with confirmation).",
+        ),
+        CommandDoc(
+            name="<alias> announce",
+            args="<message>",
+            summary=f"Mention all party members with an announcement (up to {PARTY_ANNOUNCE_MAX_LENGTH} characters).",
+        ),
+        CommandDoc(
+            name="help",
+            summary="Show this party command usage guide.",
+        ),
+    ),
+)

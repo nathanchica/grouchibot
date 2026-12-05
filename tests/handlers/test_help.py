@@ -86,6 +86,7 @@ async def test_handle_help_shows_all_top_level_commands_without_permission_filte
         ("@ServerGrouchi config [settings]", HELP_COMMAND_DOCS.get_child(name="config").summary),
         ("@ServerGrouchi profile", HELP_COMMAND_DOCS.get_child(name="profile").summary),
         ("@ServerGrouchi timeout", HELP_COMMAND_DOCS.get_child(name="timeout").summary),
+        ("@ServerGrouchi party [p]", HELP_COMMAND_DOCS.get_child(name="party").summary),
         ("@ServerGrouchi help", HELP_COMMAND_DOCS.get_child(name="help").summary),
     ]
 
