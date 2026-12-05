@@ -1,0 +1,567 @@
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from functools import partial
+
+import discord
+from bson import ObjectId
+from motor.motor_asyncio import AsyncIOMotorDatabase
+
+from db.constants import (
+    PARTY_ALIAS_MAX_LENGTH,
+    PARTY_BIO_MAX_LENGTH,
+    PARTY_DESCRIPTION_MAX_LENGTH,
+    PARTY_NAME_MAX_LENGTH,
+    PartyAccess,
+    PartyCategory,
+    PartyMembershipType,
+)
+from db.models import Party, PartyMember
+from services.party.actions import (
+    CreatePartyResult,
+    EditPartyResult,
+    JoinPartyResult,
+    UpdatePartySelfResult,
+    create_server_party,
+    edit_server_party,
+    join_server_party,
+    update_party_self_info,
+)
+from services.party.errors import PartyNotFoundError, PartyServiceError
+from utils.constants import GENERIC_ERROR
+from utils.interactions import send_ephemeral_notice
+from views.common import (
+    CALLER_ONLY_USER_CONTROL_ERROR,
+    authorize_caller_interaction,
+    authorize_guild_user_interaction,
+    sanitize_db_error_message,
+)
+from views.party.formatting import (
+    CATEGORY_DISPLAY_NAMES,
+    PARTY_MODAL_TIMEOUT_SECONDS,
+    format_party_created_message,
+    format_party_display_update_failed_message,
+    format_party_edited_message,
+    format_party_error_message,
+    format_party_joined_message,
+    format_party_self_updated_note,
+)
+
+logger = logging.getLogger(__name__)
+
+PartyDeletedModalCallback = Callable[[discord.Interaction], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class _ModalPostCommitAction:
+    """Post-commit callback and fallback notices returned after a modal mutation succeeds."""
+
+    fallback_message: str
+    display_error_message: str
+    on_success: Callable[[], Awaitable[None]] | None = None
+
+
+def _selected_select_value(*, select: discord.ui.Select) -> str | None:
+    if select.values:
+        return select.values[0]
+    return next((option.value for option in select.options if option.default), None)
+
+
+def _selected_radio_value(*, radio: discord.ui.RadioGroup) -> str | None:
+    if radio.value is not None:
+        return radio.value
+    return next((option.value for option in radio.options if option.default), None)
+
+
+def _build_category_options(*, selected: PartyCategory | None = None) -> list[discord.SelectOption]:
+    return [
+        discord.SelectOption(
+            label=label,
+            value=category.value,
+            default=(category == selected),
+        )
+        for category, label in CATEGORY_DISPLAY_NAMES.items()
+    ]
+
+
+def _build_access_options(*, selected: PartyAccess = PartyAccess.PUBLIC) -> list[discord.RadioGroupOption]:
+    return [
+        discord.RadioGroupOption(
+            label="Public",
+            value=PartyAccess.PUBLIC.value,
+            description="Anyone in the server can view and join.",
+            default=(selected == PartyAccess.PUBLIC),
+        ),
+        discord.RadioGroupOption(
+            label="Private",
+            value=PartyAccess.PRIVATE.value,
+            description="Visible to all; only host or admins can add members.",
+            default=(selected == PartyAccess.PRIVATE),
+        ),
+    ]
+
+
+class _BasePartyModal(discord.ui.Modal):
+    """Shared base modal enforcing server presence, active timeout checks, and domain error handling."""
+
+    def __init__(
+        self,
+        *,
+        title: str,
+        db: AsyncIOMotorDatabase,
+        author_id: int | None = None,
+        on_party_deleted: PartyDeletedModalCallback | None = None,
+        timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
+    ) -> None:
+        super().__init__(title=title, timeout=timeout)
+        self.db = db
+        self.author_id = author_id
+        self.on_party_deleted = on_party_deleted
+        self._authorized_interaction_id: int | None = None
+
+    async def _authorize_submission(self, *, interaction: discord.Interaction) -> bool:
+        if self._authorized_interaction_id == id(interaction):
+            return True
+
+        if self.author_id is not None:
+            allowed = await authorize_caller_interaction(
+                interaction=interaction,
+                author_id=self.author_id,
+                db=self.db,
+                caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
+            )
+        else:
+            allowed = await authorize_guild_user_interaction(
+                interaction=interaction,
+                db=self.db,
+            )
+        if allowed:
+            self._authorized_interaction_id = id(interaction)
+        return allowed
+
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        return await self._authorize_submission(interaction=interaction)
+
+    async def _execute_submission(
+        self,
+        *,
+        interaction: discord.Interaction,
+    ) -> _ModalPostCommitAction | None:
+        raise NotImplementedError
+
+    def _build_post_commit_action[ResultT](
+        self,
+        *,
+        interaction: discord.Interaction,
+        result: ResultT,
+        on_success: Callable[[discord.Interaction, ResultT], Awaitable[None]] | None,
+        confirmation: str,
+        changed: bool = True,
+    ) -> _ModalPostCommitAction:
+        callback = partial(on_success, interaction, result) if on_success is not None else None
+        return _ModalPostCommitAction(
+            fallback_message=confirmation,
+            display_error_message=format_party_display_update_failed_message(
+                confirmation=confirmation,
+                changed=changed,
+            ),
+            on_success=callback,
+        )
+
+    async def on_submit(self, interaction: discord.Interaction, /) -> None:
+        if not await self._authorize_submission(interaction=interaction):
+            return
+
+        try:
+            post_commit = await self._execute_submission(interaction=interaction)
+        except PartyNotFoundError as err:
+            if err.alias is None and self.on_party_deleted is not None:
+                await self.on_party_deleted(interaction)
+                return
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=format_party_error_message(error=err),
+            )
+            return
+        except PartyServiceError as err:
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=format_party_error_message(error=err),
+            )
+            return
+        except Exception as err:
+            logger.exception(
+                "Unhandled error submitting modal %s in server %s",
+                type(self).__name__,
+                getattr(interaction.guild, "id", None),
+            )
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
+            )
+            return
+
+        if post_commit is None:
+            return
+
+        if post_commit.on_success is None:
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=post_commit.fallback_message,
+            )
+            return
+
+        try:
+            await post_commit.on_success()
+        except Exception:
+            logger.exception(
+                "Post-commit callback failed for modal %s in server %s",
+                type(self).__name__,
+                getattr(interaction.guild, "id", None),
+            )
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=post_commit.display_error_message,
+            )
+
+
+class _PartyMetadataModalBase(_BasePartyModal):
+    """5-item Label modal layout shared by Create Party and Edit Party."""
+
+    def __init__(
+        self,
+        *,
+        title: str,
+        db: AsyncIOMotorDatabase,
+        author_id: int | None = None,
+        initial_name: str | None = None,
+        initial_alias: str | None = None,
+        initial_category: PartyCategory | None = None,
+        initial_access: PartyAccess = PartyAccess.PUBLIC,
+        initial_description: str | None = None,
+        on_party_deleted: PartyDeletedModalCallback | None = None,
+        timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
+    ) -> None:
+        super().__init__(
+            title=title,
+            db=db,
+            author_id=author_id,
+            on_party_deleted=on_party_deleted,
+            timeout=timeout,
+        )
+        self.name_input = discord.ui.TextInput(
+            placeholder="e.g. Zakum Boss Run",
+            default=initial_name,
+            required=True,
+            max_length=PARTY_NAME_MAX_LENGTH,
+        )
+        self.alias_input = discord.ui.TextInput(
+            placeholder="e.g. zak",
+            default=initial_alias,
+            required=True,
+            max_length=PARTY_ALIAS_MAX_LENGTH,
+        )
+        self.category_select = discord.ui.Select(
+            placeholder="Select a category...",
+            required=True,
+            options=_build_category_options(selected=initial_category),
+        )
+        self.access_radio = discord.ui.RadioGroup(
+            required=True,
+            options=_build_access_options(selected=initial_access),
+        )
+        self.description_input = discord.ui.TextInput(
+            placeholder="Optional short note (max 50 characters)",
+            default=initial_description,
+            required=False,
+            max_length=PARTY_DESCRIPTION_MAX_LENGTH,
+        )
+
+        self.name_label = discord.ui.Label(text="Name", component=self.name_input)
+        self.alias_label = discord.ui.Label(
+            text="Alias",
+            description="1-8 chars (letters, numbers, - or _); saved in lowercase.",
+            component=self.alias_input,
+        )
+        self.category_label = discord.ui.Label(text="Category", component=self.category_select)
+        self.access_label = discord.ui.Label(text="Access", component=self.access_radio)
+        self.description_label = discord.ui.Label(text="Description", component=self.description_input)
+
+        self.add_item(self.name_label)
+        self.add_item(self.alias_label)
+        self.add_item(self.category_label)
+        self.add_item(self.access_label)
+        self.add_item(self.description_label)
+
+
+class CreatePartyModal(_PartyMetadataModalBase):
+    """All-in-one 5-item modal for creating a new party."""
+
+    def __init__(
+        self,
+        *,
+        db: AsyncIOMotorDatabase,
+        author_id: int | None = None,
+        on_success: Callable[[discord.Interaction, CreatePartyResult], Awaitable[None]] | None = None,
+        timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
+    ) -> None:
+        super().__init__(
+            title="Create Party",
+            db=db,
+            author_id=author_id,
+            initial_access=PartyAccess.PUBLIC,
+            timeout=timeout,
+        )
+        self.on_success = on_success
+
+    async def _execute_submission(
+        self,
+        *,
+        interaction: discord.Interaction,
+    ) -> _ModalPostCommitAction | None:
+        category_value = _selected_select_value(select=self.category_select)
+        if not category_value:
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message="Please select a party category.",
+            )
+            return None
+
+        access_value = _selected_radio_value(radio=self.access_radio) or PartyAccess.PUBLIC.value
+        result = await create_server_party(
+            db=self.db,
+            guild_id=interaction.guild.id,
+            creator_id=interaction.user.id,
+            name=self.name_input.value,
+            alias=self.alias_input.value,
+            category=category_value,
+            access=access_value,
+            description=self.description_input.value or None,
+        )
+        return self._build_post_commit_action(
+            interaction=interaction,
+            result=result,
+            on_success=self.on_success,
+            confirmation=format_party_created_message(party=result.party),
+        )
+
+
+class EditPartyModal(_PartyMetadataModalBase):
+    """Pre-populated 5-item modal for editing an existing party's metadata."""
+
+    def __init__(
+        self,
+        *,
+        db: AsyncIOMotorDatabase,
+        party: Party,
+        author_id: int | None = None,
+        on_success: Callable[[discord.Interaction, EditPartyResult], Awaitable[None]] | None = None,
+        on_party_deleted: PartyDeletedModalCallback | None = None,
+        timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
+    ) -> None:
+        if party.id is None:
+            raise ValueError("party._id is required for EditPartyModal")
+        super().__init__(
+            title=f"Edit Party — {party.alias}",
+            db=db,
+            author_id=author_id,
+            initial_name=party.name,
+            initial_alias=party.alias,
+            initial_category=party.category,
+            initial_access=party.access,
+            initial_description=party.description,
+            on_party_deleted=on_party_deleted,
+            timeout=timeout,
+        )
+        self.party_id: ObjectId = party.id
+        self.on_success = on_success
+
+    async def _execute_submission(
+        self,
+        *,
+        interaction: discord.Interaction,
+    ) -> _ModalPostCommitAction | None:
+        category_value = _selected_select_value(select=self.category_select)
+        if not category_value:
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message="Please select a party category.",
+            )
+            return None
+
+        access_value = _selected_radio_value(radio=self.access_radio) or PartyAccess.PUBLIC.value
+        result = await edit_server_party(
+            db=self.db,
+            guild_id=interaction.guild.id,
+            actor=interaction.user,
+            party_id=self.party_id,
+            name=self.name_input.value,
+            alias=self.alias_input.value,
+            category=category_value,
+            access=access_value,
+            description=self.description_input.value or None,
+        )
+        return self._build_post_commit_action(
+            interaction=interaction,
+            result=result,
+            on_success=self.on_success,
+            confirmation=format_party_edited_message(result=result),
+        )
+
+
+class JoinPartyModal(_BasePartyModal):
+    """3-item modal for joining a party as a permanent or temporary member."""
+
+    def __init__(
+        self,
+        *,
+        db: AsyncIOMotorDatabase,
+        party_id: ObjectId | str,
+        party_alias: str,
+        author_id: int | None = None,
+        on_success: Callable[[discord.Interaction, JoinPartyResult], Awaitable[None]] | None = None,
+        on_party_deleted: PartyDeletedModalCallback | None = None,
+        timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
+    ) -> None:
+        super().__init__(
+            title=f"Join Party — {party_alias}",
+            db=db,
+            author_id=author_id,
+            on_party_deleted=on_party_deleted,
+            timeout=timeout,
+        )
+        self.party_id = party_id
+        self.party_alias = party_alias
+        self.on_success = on_success
+
+        self.membership_radio = discord.ui.RadioGroup(
+            required=True,
+            options=[
+                discord.RadioGroupOption(
+                    label="Permanent",
+                    value=PartyMembershipType.PERMANENT.value,
+                    default=True,
+                ),
+                discord.RadioGroupOption(
+                    label="Temporary (30m default)",
+                    value=PartyMembershipType.TEMPORARY.value,
+                    default=False,
+                ),
+            ],
+        )
+        self.duration_input = discord.ui.TextInput(
+            required=False,
+            placeholder="e.g. 30m, 1h 30m, 2d (ignored if Permanent)",
+        )
+        self.bio_input = discord.ui.TextInput(
+            required=False,
+            max_length=PARTY_BIO_MAX_LENGTH,
+            placeholder="e.g. Bishop Lv 265 / Tank",
+        )
+
+        self.membership_label = discord.ui.Label(text="Membership Type", component=self.membership_radio)
+        self.duration_label = discord.ui.Label(text="Temporary Duration", component=self.duration_input)
+        self.bio_label = discord.ui.Label(text="Bio", component=self.bio_input)
+
+        self.add_item(self.membership_label)
+        self.add_item(self.duration_label)
+        self.add_item(self.bio_label)
+
+    async def _execute_submission(
+        self,
+        *,
+        interaction: discord.Interaction,
+    ) -> _ModalPostCommitAction:
+        membership_value = _selected_radio_value(radio=self.membership_radio) or PartyMembershipType.PERMANENT.value
+        result = await join_server_party(
+            db=self.db,
+            guild_id=interaction.guild.id,
+            actor=interaction.user,
+            party_id=self.party_id,
+            membership_type=membership_value,
+            raw_duration=self.duration_input.value or None,
+            bio=self.bio_input.value or None,
+        )
+        return self._build_post_commit_action(
+            interaction=interaction,
+            result=result,
+            on_success=self.on_success,
+            confirmation=format_party_joined_message(result=result),
+        )
+
+
+class PartySelfModal(_BasePartyModal):
+    """Upgrade-only 1-2 item modal for editing caller's bio and optionally upgrading to permanent."""
+
+    def __init__(
+        self,
+        *,
+        db: AsyncIOMotorDatabase,
+        party_id: ObjectId | str,
+        party_alias: str,
+        member: PartyMember,
+        author_id: int | None = None,
+        on_success: Callable[[discord.Interaction, UpdatePartySelfResult], Awaitable[None]] | None = None,
+        on_party_deleted: PartyDeletedModalCallback | None = None,
+        timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
+    ) -> None:
+        super().__init__(
+            title=f"Edit My Info — {party_alias}",
+            db=db,
+            author_id=author_id,
+            on_party_deleted=on_party_deleted,
+            timeout=timeout,
+        )
+        self.party_id = party_id
+        self.party_alias = party_alias
+        self.is_temporary = member.membership_type == PartyMembershipType.TEMPORARY
+        self.on_success = on_success
+
+        self.upgrade_checkbox: discord.ui.Checkbox | None = None
+        self.upgrade_label: discord.ui.Label | None = None
+        if self.is_temporary:
+            self.upgrade_checkbox = discord.ui.Checkbox(default=False)
+            self.upgrade_label = discord.ui.Label(
+                text="Upgrade to Permanent",
+                description="Clears your expiration timer (temporary duration is not editable in-place).",
+                component=self.upgrade_checkbox,
+            )
+            self.add_item(self.upgrade_label)
+            bio_description = "Optional note (max 50 chars)."
+        else:
+            bio_description = "Optional note (max 50 chars). Leave and rejoin to switch to temporary."
+
+        self.bio_input = discord.ui.TextInput(
+            required=False,
+            max_length=PARTY_BIO_MAX_LENGTH,
+            default=member.bio,
+            placeholder="e.g. Bishop Lv 265 / Tank",
+        )
+        self.bio_label = discord.ui.Label(
+            text="Bio",
+            description=bio_description,
+            component=self.bio_input,
+        )
+        self.add_item(self.bio_label)
+
+    async def _execute_submission(
+        self,
+        *,
+        interaction: discord.Interaction,
+    ) -> _ModalPostCommitAction:
+        upgrade = bool(self.upgrade_checkbox.value) if self.upgrade_checkbox is not None else False
+        result = await update_party_self_info(
+            db=self.db,
+            guild_id=interaction.guild.id,
+            actor_id=interaction.user.id,
+            party_id=self.party_id,
+            bio=self.bio_input.value or None,
+            upgrade_to_permanent=upgrade,
+        )
+        return self._build_post_commit_action(
+            interaction=interaction,
+            result=result,
+            on_success=self.on_success,
+            confirmation=format_party_self_updated_note(result=result),
+            changed=result.changed,
+        )
