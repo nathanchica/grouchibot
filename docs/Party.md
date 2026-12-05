@@ -70,7 +70,7 @@ This document defines the complete specification, Discord UI architecture, lifec
 
 All commands must run in a **server channel**. "Admin" follows `utils/perms.py` (`is_server_admin`: configured `Admin Roles`, or Discord `Moderate Members` / `Administrator` when unset).
 
-### Mention Commands (`@grouchibot party ...`)
+### Mention Commands (`@grouchibot party ...` / `@grouchibot p ...`)
 
 | Command | Who Can Run | Behavior |
 | :--- | :--- | :--- |
