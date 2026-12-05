@@ -136,6 +136,12 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     # CreatePartyModal has 5 Label items and requires category selection.
     on_created = AsyncMock()
     create_modal = CreatePartyModal(db=db, on_success=on_created)
+    assert create_modal.name_input.placeholder == "e.g. Kerning City Party Quest"
+    assert create_modal.alias_input.placeholder == "e.g. kpq"
+    assert [opt.description for opt in create_modal.access_radio.options] == [
+        "Anyone in the server can join.",
+        "Only host or admins can invite members to this party.",
+    ]
     payload = create_modal.to_components()
     assert len(payload) == 5
     assert [row["label"] for row in payload] == ["Name", "Alias", "Category", "Access", "Description"]
@@ -249,6 +255,7 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
         party_alias="zak",
         on_success=on_joined,
     )
+    assert join_modal.bio_input.placeholder == "e.g. Cleric Lv 70 / Top-platform"
     assert len(join_modal.to_components()) == 3
 
     join_modal.membership_radio._value = "temporary"
@@ -299,6 +306,7 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
         member=perm_member,
     )
     assert perm_modal.upgrade_checkbox is None
+    assert perm_modal.bio_input.placeholder == "e.g. Cleric Lv 70 / Top-platform"
     assert len(perm_modal.to_components()) == 1
     assert "Leave and rejoin" in (perm_modal.bio_label.description or "")
 

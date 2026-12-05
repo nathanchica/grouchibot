@@ -101,9 +101,9 @@ def format_party_category_label(*, category: PartyCategory) -> str:
 
 
 def format_party_access_label(*, access: PartyAccess) -> str:
-    """Returns the human-readable access mode label (`Public` or `Private 🔒`)."""
+    """Returns the human-readable access mode label (`Public` or `Invite-only`)."""
     if access == PartyAccess.PRIVATE:
-        return "Private 🔒"
+        return "Invite-only"
     return "Public"
 
 
@@ -155,32 +155,22 @@ def format_party_member_row(
     return f"• {name_label}{host_badge} {membership_badge}"
 
 
-def format_party_info_header(
-    *,
-    page: PartyMembersPage,
-    display_names: Mapping[str, str] | None = None,
-    note: str | None = None,
-) -> str:
-    """Formats the title, metadata, host, and optional description header for `PartyInfoView`."""
+def format_party_info_header(*, page: PartyMembersPage) -> str:
+    """Formats the title, metadata, and optional description header for `PartyInfoView`."""
+    escaped_alias = escape_discord_text(text=page.alias, escape_brackets=True)
     escaped_name = escape_discord_text(text=page.name, escape_brackets=True)
     category_label = format_party_category_label(category=page.category)
-    access_label = format_party_access_label(access=page.access)
-    member_noun = "member" if page.total_count == 1 else "members"
-    if page.host_id is not None:
-        host_name = format_party_member_name(
-            user_id=page.host_id,
-            display_name=(display_names or {}).get(page.host_id),
-        )
-        host_display = f"**{host_name}**"
-    else:
-        host_display = "*None — empty*"
+    access_suffix = (
+        f" *({format_party_access_label(access=page.access)})*" if page.access == PartyAccess.PRIVATE else ""
+    )
 
-    lines: list[str] = [f"## {escaped_name} (`{page.alias}`)"]
-    if note:
-        lines.append(note)
-    lines.append(f"{category_label} • {access_label} • {page.total_count} {member_noun} • Host: {host_display}")
+    lines: list[str] = [
+        f"## [{escaped_alias}] {escaped_name}",
+        f"`{category_label}`{access_suffix}",
+    ]
     if page.description:
-        lines.append(escape_discord_text(text=page.description, escape_brackets=True))
+        party_description = escape_discord_text(text=page.description, escape_brackets=True)
+        lines.append(f"\n{party_description}")
     return "\n".join(lines)
 
 
@@ -219,11 +209,11 @@ def format_party_pagination_footer(
 
 def format_party_list_row(*, entry: PartyListEntry) -> str:
     """Formats a compact single-line server party summary row for `PartyListView`."""
-    lock = " 🔒" if entry.access == PartyAccess.PRIVATE else ""
+    lock = " *(Invite-only)*" if entry.access == PartyAccess.PRIVATE else ""
+    escaped_alias = escape_discord_text(text=entry.alias, escape_brackets=True)
     escaped_name = escape_discord_text(text=entry.name, escape_brackets=True)
     category_label = format_party_category_label(category=entry.category)
-    noun = "member" if entry.member_count == 1 else "members"
-    return f"• `{entry.alias}`{lock} — {escaped_name} ({category_label} • {entry.member_count} {noun})"
+    return f"• [{escaped_alias}] **{escaped_name}** {lock} `{category_label}`"
 
 
 def format_party_list_body(*, list_page: PartyListPage) -> str:
@@ -564,7 +554,8 @@ def build_party_announcement_chunks(
 
     actor_id_int = int(actor_id)
     deduped_ids = list(dict.fromkeys(int(uid) for uid in member_user_ids))
-    base_content = f"**[{alias}] Announcement by <@{actor_id_int}>:**\n{message}"
+    escaped_alias = escape_discord_text(text=alias, escape_brackets=True)
+    base_content = f"**[{escaped_alias}] Announcement by <@{actor_id_int}>:**\n{message}"
     if len(base_content) > max_length:
         raise ValueError("Announcement header and message exceed max_length")
 

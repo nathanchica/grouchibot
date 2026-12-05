@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -95,7 +96,7 @@ def test_category_access_and_member_name_formatting() -> None:
     assert format_party_category_label(category=PartyCategory.BOSS) == "Boss"
     assert format_party_category_label(category=PartyCategory.SERIES) == "Series"
     assert format_party_access_label(access=PartyAccess.PUBLIC) == "Public"
-    assert format_party_access_label(access=PartyAccess.PRIVATE) == "Private 🔒"
+    assert format_party_access_label(access=PartyAccess.PRIVATE) == "Invite-only"
 
     with pytest.raises(ValueError, match="max_length must be positive"):
         format_party_member_name(user_id="100", max_length=0)
@@ -151,11 +152,8 @@ def test_member_row_header_roster_list_and_self_formatting() -> None:
         total_count=2,
         total_pages=1,
     )
-    header = format_party_info_header(page=page, display_names={"100": "Alice"}, note="Updated!")
-    assert "## Zakum Run (`zak`)" in header
-    assert "Updated!" in header
-    assert "Boss • Private 🔒 • 2 members • Host: **Alice**" in header
-    assert "Bring potions" in header
+    header = format_party_info_header(page=page)
+    assert header == "## [zak] Zakum Run\n`Boss` *(Invite-only)*\n\nBring potions"
 
     roster = format_party_info_roster(page=page, display_names={"100": "Alice", "200": "Bob"})
     assert "Alice **Host**" in roster
@@ -176,7 +174,8 @@ def test_member_row_header_roster_list_and_self_formatting() -> None:
         total_count=0,
         total_pages=1,
     )
-    assert "*None — empty*" in format_party_info_header(page=empty_page)
+    assert format_party_info_header(page=empty_page) == "## [emp] Empty\n`Other`"
+    assert format_party_info_header(page=replace(empty_page, alias="__foo__")) == "## [\\_\\_foo\\_\\_] Empty\n`Other`"
     assert format_party_info_roster(page=empty_page) == "*No active members in this party.*"
 
     assert (
@@ -213,12 +212,27 @@ def test_member_row_header_roster_list_and_self_formatting() -> None:
             host_id="200",
         ),
     )
-    assert format_party_list_row(entry=entries[0]) == "• `alpha` — Alpha Grinding (Training • 1 member)"
-    assert format_party_list_row(entry=entries[1]) == "• `sec` 🔒 — Secret Boss (Boss • 4 members)"
+    assert format_party_list_row(entry=entries[0]) == "• [alpha] **Alpha Grinding**  `Training`"
+    assert format_party_list_row(entry=entries[1]) == "• [sec] **Secret Boss**  *(Invite-only)* `Boss`"
+    assert (
+        format_party_list_row(
+            entry=PartyListEntry(
+                party_id=ObjectId(),
+                server_id="1",
+                name="Underscore Party",
+                alias="__foo__",
+                category=PartyCategory.OTHER,
+                access=PartyAccess.PUBLIC,
+                member_count=1,
+                host_id="100",
+            )
+        )
+        == "• [\\_\\_foo\\_\\_] **Underscore Party**  `Other`"
+    )
     list_body = format_party_list_body(
         list_page=PartyListPage(entries=entries, page=0, page_size=25, total_count=2, total_pages=1)
     )
-    assert "`alpha`" in list_body and "`sec` 🔒" in list_body
+    assert list_body == "• [alpha] **Alpha Grinding**  `Training`\n• [sec] **Secret Boss**  *(Invite-only)* `Boss`"
 
     party_with_temp = _make_party(host_id="200", members=[temp_member])
     self_body = format_party_self_body(
@@ -266,7 +280,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     renamed = _make_party(alias="zkm", access=PartyAccess.PRIVATE)
     edit_msg = format_party_edited_message(result=EditPartyResult(previous=party, party=renamed))
     assert "(renamed from `zak`)" in edit_msg
-    assert "Private 🔒" in edit_msg
+    assert "Invite-only" in edit_msg
 
     perm_member = PartyMember(user_id="100", joined_at=now, bio="New bio")
     assert (
@@ -450,6 +464,13 @@ def test_build_party_announcement_chunks_handles_small_and_1000_member_parties()
     )
     assert len(small_chunks) == 1
     assert small_chunks[0].content == ("**[zak] Announcement by <@100>:**\nStarting in 5 minutes!\n-# <@100> <@200>")
+    escaped_chunks = build_party_announcement_chunks(
+        alias="__foo__",
+        actor_id=100,
+        message="Hi",
+        member_user_ids=["100"],
+    )
+    assert escaped_chunks[0].content == "**[\\_\\_foo\\_\\_] Announcement by <@100>:**\nHi\n-# <@100>"
     assert small_chunks[0].user_ids == (100, 200)
     allowed = small_chunks[0].allowed_mentions
     assert allowed.everyone is False

@@ -21,7 +21,7 @@ This document defines the complete specification, Discord UI architecture, lifec
 - **Access (`public` | `private`):**
   - Controls who can **self-join** (not visibility — all parties are visible in `list` and `<alias>`):
   - `public` *(default)*: Anyone in the server can view and self-join.
-  - `private`: Visible in `list` (marked with `🔒`) and `<alias>` (including full member details and bios) to anyone in the server; regular non-admin users cannot self-join, while **server admins** (`is_server_admin`) can self-join directly and the **host** or **server admins** can `add` members.
+  - `private`: Visible in `list` and `<alias>` (marked with `*(Invite-only)*`, and `🔒` in slash autocomplete) to anyone in the server; regular non-admin users cannot self-join, while **server admins** (`is_server_admin`) can self-join directly and the **host** or **server admins** can `add` members.
 - **Description:** Optional, max **50 characters** (whitespace-normalized single line).
 - **Party & member limits:** Unlimited parties per server, max **1000** active members per party.
 - **Empty party persistence:** Parties are **not** deleted when all members leave (`host_id = None`, `0` members). Parties are only removed when explicitly deleted by the host or a server admin. If a `private` party becomes empty, only a **server admin** can rejoin, `add` members, edit, or delete it (when the last member manually leaves a `private` party, the reply notes this).
@@ -55,7 +55,7 @@ This document defines the complete specification, Discord UI architecture, lifec
 | :--- | :--- | :--- |
 | `user_id` | `str` (Discord user ID) | Unique within `party.members`. |
 | `membership_type` | Enum: `permanent \| temporary` | Chosen on `join` (`permanent` or `temporary`). `self` edit only allows **upgrading** `temporary` → `permanent` (no in-place downgrade or duration editing; users leave & rejoin to set a new temp timer). Defaults to `permanent` on `create` and `add`. |
-| `bio` | `str \| None` | Optional note (e.g., `Bishop Lv 265`), max **50** characters (single-line normalized). |
+| `bio` | `str \| None` | Optional note (e.g., `Cleric Lv 70 / Top-platform`), max **50** characters (single-line normalized). |
 | `joined_at` | `datetime` (UTC) | Preserves join order. |
 | `expires_at` | `datetime \| None` | `None` when `permanent`; UTC expiration timestamp when `temporary` (`30 minutes` default, min `1 minute`, max `5 years`, set at join time). |
 
@@ -76,8 +76,8 @@ All commands must run in a **server channel**. "Admin" follows `utils/perms.py` 
 | :--- | :--- | :--- |
 | `@grouchibot party` *(or `party help`)* | Any member | Shows the `party` usage tree (`CommandDoc`). |
 | `@grouchibot party create` | Any member | Posts a caller-only launcher card with a button opening the all-in-one Create Party modal. Creator becomes `host` + permanent member, and submitting transforms the launcher card into the full `PartyInfoView` card. |
-| `@grouchibot party list` | Any member | Displays an alphabetically sorted (`alias` ascending), paginated list of **all** parties in the server (marking `private` parties with `🔒`). |
-| `@grouchibot party <alias>` | Any member | Displays the full party card (name, alias, category, access, description, host, paginated members with temp timers & bios, and quick-action buttons). |
+| `@grouchibot party list` | Any member | Displays an alphabetically sorted (`alias` ascending), paginated list of **all** parties in the server (marking `private` parties with `*(Invite-only)*`). |
+| `@grouchibot party <alias>` | Any member | Displays the full party card (alias, name, category, invite-only label if private, description, paginated members with host badge, temp timers & bios, total count, and quick-action buttons). |
 | `@grouchibot party join <alias>` *(or `party <alias> join`)* | Any member *(admins for private)* | Posts a caller-only launcher card with a button opening the Join Party modal (`public` parties for anyone; `private` parties allowed for server admins, rejected for non-admins; rejects already-joined members). |
 | `@grouchibot party leave <alias>` *(or `party <alias> leave`)* | Party members | Removes caller from `<alias>`; triggers host auto-reassignment if caller was `host`; keeps party alive with `host_id = None` if empty (noting admin-only recovery if `private`). |
 | `@grouchibot party <alias> self` | Party members | Displays caller's current membership details (type, remaining time/expiry, bio, host badge) + a button opening the Edit My Info modal (bio edit + optional `temporary` → `permanent` upgrade). |
@@ -128,21 +128,21 @@ Consistent with `services/fame/parser.py`:
 Discord prohibits `TextInput` on message views, and mention commands have no `Interaction` token to open modals directly. Using **`discord.py` 2.7.1**'s `Label` modal layout (max 5 items per modal, instantiating a fresh `Modal` per button click since `discord.py` stops a `Modal` instance on submit, and verifying guild + active timeout in `Modal.interaction_check` / `on_submit`):
 
 1. **Create / Edit Party Modal (5 items — Discord's per-modal max):**
-   - **Name** (`TextInput`, required, `max_length=50`, pre-filled on `edit`)
-   - **Alias** (`TextInput`, required, `max_length=8`, pre-filled on `edit`; normalized to lowercase in code)
+   - **Name** (`TextInput`, required, `max_length=50`, placeholder `e.g. Kerning City Party Quest`, pre-filled on `edit`)
+   - **Alias** (`TextInput`, required, `max_length=8`, placeholder `e.g. kpq`, pre-filled on `edit`; normalized to lowercase in code)
    - **Category** (`Select`, required: `training`, `boss`, `quest`, `movie`, `series`, `other`, current value `default=True` on `edit`)
-   - **Access** (`RadioGroup`, required: `Public` [`default=True` on `create`] / `Private`, current value `default=True` on `edit`)
-   - **Description** (`TextInput`, optional, `max_length=50`, pre-filled on `edit`)
+   - **Access** (`RadioGroup`, required: `Public` — *"Anyone in the server can join."* [`default=True` on `create`] / `Private` — *"Only host or admins can invite members to this party."*, current value `default=True` on `edit`)
+   - **Description** (`TextInput`, optional, `max_length=50`, placeholder `Optional short note (max 50 characters)`, pre-filled on `edit`)
 2. **Join Party Modal (3 items):**
    - **Membership Type** (`RadioGroup`, required: `Permanent` [`default=True`] / `Temporary (30m default)`)
    - **Temporary Duration** (`TextInput`, optional, placeholder `e.g. 30m, 1h 30m, 2d (ignored if Permanent)`)
-   - **Bio** (`TextInput`, optional, `max_length=50`, placeholder `e.g. Bishop Lv 265 / Tank`)
+   - **Bio** (`TextInput`, optional, `max_length=50`, placeholder `e.g. Cleric Lv 70 / Top-platform`)
 3. **Edit My Info (`self`) Modal (1–2 items, upgrade-only):**
    - **For `permanent` members (1 item):**
-     - **Bio** (`TextInput`, optional, `max_length=50`, pre-filled; label description notes that switching to temporary requires leaving and rejoining).
+     - **Bio** (`TextInput`, optional, `max_length=50`, placeholder `e.g. Cleric Lv 70 / Top-platform`, pre-filled; label description notes that switching to temporary requires leaving and rejoining).
    - **For `temporary` members (2 items):**
      - **Upgrade to Permanent** (`Checkbox`, `default=False`, label description notes this clears their expiration timer; temporary duration is not editable in-place).
-     - **Bio** (`TextInput`, optional, `max_length=50`, pre-filled).
+     - **Bio** (`TextInput`, optional, `max_length=50`, placeholder `e.g. Cleric Lv 70 / Top-platform`, pre-filled).
 
 ### Launcher Cards (Mention Commands Only)
 
@@ -154,7 +154,7 @@ For `@grouchibot party create`, `@grouchibot party <alias> edit`, and `@grouchib
 ### Party View Card (`@grouchibot party <alias>` / `/party view <alias>`)
 
 Displays a `LayoutView` card keyed by `party._id` (so alias renames during the card's lifetime stay consistent) with `accent_color` from `ServerConfig.embed_color` and a 5-minute timeout:
-- **Header & metadata:** Party **Name**, `alias`, category badge, access (`Public` / `Private 🔒`), description (if set), current **Host** (or *None — empty*), total member count.
+- **Header & metadata:** `## [alias] Name` title (with markdown-escaped `alias` and `name`), category pill (`` `Category` ``) with `*(Invite-only)*` appended only when `access == "private"` (public parties show only the category pill), and description (if set). Total member count appears in the `-#` footer, and the current host is marked with a **Host** badge in the member roster.
 - **Member roster (25 per page, on-demand DB fetch):** Lists active members in join order (`25` per page, formatted compactly with truncated display names — matching `MAX_FAME_BOARD_NAME_LENGTH = 16` rather than duplicating display name + `<@id>` — so 25 max-length escaped bios + header always stay comfortably under Discord's 4000-char `LayoutView` total text budget), showing **Host** badge, `Permanent` vs. `Temporary` (`<t:...:R>` relative expiration timestamp), and `bio` if set. Each page click fetches `total_members` (`$size`) and that 25-member `$slice` from MongoDB (after lazy pruning) and resolves display names only for that page.
 - **Quick-action buttons** *(authorize the clicking user via non-caller-restricted guild + active timeout check in `views/common.py` + current party permissions; if the party was deleted externally, reply ephemerally with `"This party no longer exists"` and disable controls)*:
   - **Join** — Validates party is `public` (or clicker is a server admin for `private`) and clicker is not already a member; opens **Join Party Modal**, and refreshes the `PartyInfoView` card in-place on submit.
@@ -166,7 +166,7 @@ Displays a `LayoutView` card keyed by `party._id` (so alias renames during the c
 
 ### Party List View (`@grouchibot party list` / `/party list`)
 
-- **Alphabetical (`alias` ascending), 25 parties per page, on-demand DB fetch:** Uses `get_server_parties_page` (`count_documents` + `.sort("alias", ASCENDING).skip(page * 25).limit(25)` backed by `uniq_server_alias`) so each page click loads at most 25 party documents from MongoDB. Each row compactly shows `alias` (with a `🔒` lock symbol if `access == "private"` instead of spelling out `"Private"`), party `name`, `category`, and active member count (excluding `expires_at <= now`) — keeping full `description` on the individual party card so 25 rows always fit comfortably within the 4000-char `LayoutView` limit.
+- **Alphabetical (`alias` ascending), 25 parties per page, on-demand DB fetch:** Uses `get_server_parties_page` (`count_documents` + `.sort("alias", ASCENDING).skip(page * 25).limit(25)` backed by `uniq_server_alias`) so each page click loads at most 25 party documents from MongoDB. Under the `## Party List` heading, each row compactly renders `` • [alias] **Name** [*(Invite-only)*] `Category` `` (markdown-escaped `alias` and `name`, showing `*(Invite-only)*` only when `access == "private"` and omitting per-party member counts) — keeping full `description` on the individual party card so 25 rows always fit comfortably within the 4000-char `LayoutView` limit.
 - **Caller-only pagination controls:** Shown only when total parties exceed `25`; `◀ Previous` / `Next ▶` buttons are strictly **caller-only** (`authorize_caller_interaction`, 5-minute timeout), clamp `page` if party count shrinks, and trigger an on-demand DB fetch for the target page.
 
 ### `@grouchibot party <alias> self` / `/party self <alias>` Card

@@ -1,7 +1,7 @@
 import logging
 import math
 from collections.abc import Mapping
-from typing import Final, Self
+from typing import Self
 
 import discord
 from bson import ObjectId
@@ -47,8 +47,6 @@ from views.party.formatting import (
 from views.party.modals import EditPartyModal, JoinPartyModal, PartySelfModal
 
 logger = logging.getLogger(__name__)
-
-_MAX_LAYOUT_VIEW_CONTENT_LENGTH: Final[int] = 4000
 
 
 def build_initial_party_members_page(
@@ -482,7 +480,7 @@ class PartyInfoView(discord.ui.LayoutView):
         self._sync_buttons()
         self.render_info_layout()
 
-    def render_info_layout(self, *, note: str | None = None) -> None:
+    def render_info_layout(self) -> None:
         roster_text = format_party_info_roster(
             page=self.members_page,
             display_names=self.display_names,
@@ -494,20 +492,7 @@ class PartyInfoView(discord.ui.LayoutView):
             singular="member",
             plural="members",
         )
-        header_text = format_party_info_header(
-            page=self.members_page,
-            display_names=self.display_names,
-            note=note,
-        )
-        if (
-            note is not None
-            and len(header_text) + len(roster_text) + len(footer_text) >= _MAX_LAYOUT_VIEW_CONTENT_LENGTH
-        ):
-            header_text = format_party_info_header(
-                page=self.members_page,
-                display_names=self.display_names,
-                note=None,
-            )
+        header_text = format_party_info_header(page=self.members_page)
 
         items: list[discord.ui.Item] = [
             discord.ui.TextDisplay(header_text),

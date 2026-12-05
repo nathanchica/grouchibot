@@ -122,7 +122,7 @@ class PartyListView(discord.ui.LayoutView):
 
     def render_list_layout(self) -> None:
         items: list[discord.ui.Item] = [
-            discord.ui.TextDisplay("## Server Parties"),
+            discord.ui.TextDisplay("## Party List"),
             discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
             discord.ui.TextDisplay(format_party_list_body(list_page=self.list_page)),
         ]

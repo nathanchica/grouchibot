@@ -2,6 +2,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import partial
+from typing import Final
 
 import discord
 from bson import ObjectId
@@ -49,6 +50,8 @@ from views.party.formatting import (
 
 logger = logging.getLogger(__name__)
 
+_PARTY_BIO_PLACEHOLDER: Final[str] = "e.g. Cleric Lv 70 / Top-platform"
+
 PartyDeletedModalCallback = Callable[[discord.Interaction], Awaitable[None]]
 
 
@@ -89,13 +92,13 @@ def _build_access_options(*, selected: PartyAccess = PartyAccess.PUBLIC) -> list
         discord.RadioGroupOption(
             label="Public",
             value=PartyAccess.PUBLIC.value,
-            description="Anyone in the server can view and join.",
+            description="Anyone in the server can join.",
             default=(selected == PartyAccess.PUBLIC),
         ),
         discord.RadioGroupOption(
             label="Private",
             value=PartyAccess.PRIVATE.value,
-            description="Visible to all; only host or admins can add members.",
+            description="Only host or admins can invite members to this party.",
             default=(selected == PartyAccess.PRIVATE),
         ),
     ]
@@ -250,13 +253,13 @@ class _PartyMetadataModalBase(_BasePartyModal):
             timeout=timeout,
         )
         self.name_input = discord.ui.TextInput(
-            placeholder="e.g. Zakum Boss Run",
+            placeholder="e.g. Kerning City Party Quest",
             default=initial_name,
             required=True,
             max_length=PARTY_NAME_MAX_LENGTH,
         )
         self.alias_input = discord.ui.TextInput(
-            placeholder="e.g. zak",
+            placeholder="e.g. kpq",
             default=initial_alias,
             required=True,
             max_length=PARTY_ALIAS_MAX_LENGTH,
@@ -456,7 +459,7 @@ class JoinPartyModal(_BasePartyModal):
         self.bio_input = discord.ui.TextInput(
             required=False,
             max_length=PARTY_BIO_MAX_LENGTH,
-            placeholder="e.g. Bishop Lv 265 / Tank",
+            placeholder=_PARTY_BIO_PLACEHOLDER,
         )
 
         self.membership_label = discord.ui.Label(text="Membership Type", component=self.membership_radio)
@@ -535,7 +538,7 @@ class PartySelfModal(_BasePartyModal):
             required=False,
             max_length=PARTY_BIO_MAX_LENGTH,
             default=member.bio,
-            placeholder="e.g. Bishop Lv 265 / Tank",
+            placeholder=_PARTY_BIO_PLACEHOLDER,
         )
         self.bio_label = discord.ui.Label(
             text="Bio",
