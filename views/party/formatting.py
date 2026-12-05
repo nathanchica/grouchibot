@@ -267,9 +267,11 @@ def format_party_list_row(*, entry: PartyListEntry) -> str:
     return f"• [{escaped_alias}] **{escaped_name}** {lock} `{category_label}`"
 
 
-def format_party_list_body(*, list_page: PartyListPage) -> str:
+def format_party_list_body(*, list_page: PartyListPage, has_active_filters: bool = False) -> str:
     """Formats the body of `PartyListView` for the given alphabetical page."""
     if list_page.total_count <= 0 or not list_page.entries:
+        if has_active_filters:
+            return "No parties match the selected filters."
         return "No parties have been created in this server yet."
     return "\n".join(format_party_list_row(entry=entry) for entry in list_page.entries)
 

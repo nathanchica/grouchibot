@@ -242,6 +242,10 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
 
     empty_list = PartyListPage(entries=(), page=0, page_size=25, total_count=0, total_pages=1)
     assert format_party_list_body(list_page=empty_list) == "No parties have been created in this server yet."
+    assert (
+        format_party_list_body(list_page=empty_list, has_active_filters=True)
+        == "No parties match the selected filters."
+    )
 
     entries = (
         PartyListEntry(

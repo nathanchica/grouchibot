@@ -271,7 +271,7 @@ async def test_handle_mention_party_create_view_join_edit_self_delete_views():
     delete_view.stop()
 
 
-async def test_handle_mention_party_list_stops_single_page_and_keeps_multi_page_active():
+async def test_handle_mention_party_list_keeps_single_and_multi_page_views_active_and_wires_bot():
     bot = _make_bot()
     entry = PartyListEntry(
         party_id=ObjectId(),
@@ -296,8 +296,10 @@ async def test_handle_mention_party_list_stops_single_page_and_keeps_multi_page_
         await handle_mention_party(bot=bot, context=single_ctx, args="list")
     single_view = single_ctx.reply.await_args.kwargs["view"]
     assert isinstance(single_view, PartyListView)
-    assert single_view.is_finished() is True
+    assert single_view.bot is bot
+    assert single_view.is_finished() is False
     assert is_mention_command_succeeded(context=single_ctx) is True
+    single_view.stop()
 
     multi_ctx = _make_context()
     multi_page = PartyListPage(entries=(entry,), page=0, page_size=25, total_count=30, total_pages=2)
@@ -311,6 +313,7 @@ async def test_handle_mention_party_list_stops_single_page_and_keeps_multi_page_
         await handle_mention_party(bot=bot, context=multi_ctx, args="list")
     multi_view = multi_ctx.reply.await_args.kwargs["view"]
     assert isinstance(multi_view, PartyListView)
+    assert multi_view.bot is bot
     assert multi_view.is_finished() is False
     assert is_mention_command_succeeded(context=multi_ctx) is True
     multi_view.stop()

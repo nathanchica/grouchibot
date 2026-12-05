@@ -1033,7 +1033,24 @@ async def test_sorted_info_members_pagination_autocomplete_and_sweep():
     assert list_page.page.total_pages == 2
     assert [e.alias for e in list_page.page.entries] == ["alpha"]
 
-    # Info card resolves display names ONLY for leaders and preserves oldest-first join-date order.
+    filtered_cat_page = await load_server_parties_page(
+        db=db,
+        guild_id=GUILD_ID,
+        categories=[PartyCategory.TRAINING],
+        now=now,
+    )
+    assert filtered_cat_page.page.total_count == 1
+    assert [e.alias for e in filtered_cat_page.page.entries] == ["alpha"]
+
+    filtered_member_page = await load_server_parties_page(
+        db=db,
+        guild_id=GUILD_ID,
+        member_user_id=USER_2_ID,
+        now=now,
+    )
+    assert [e.alias for e in filtered_member_page.page.entries] == ["alpha"]
+
+    # Info card resolves display names ONLY for leaders and sorts them alphabetically.
     beta_names = {
         str(LEADER_ID): "Zed",
         str(USER_3_ID): "Aaron",
@@ -1158,6 +1175,26 @@ async def test_sorted_info_members_pagination_autocomplete_and_sweep():
         now=now + timedelta(minutes=1),
     )
     assert [c.alias for c in admin_all] == ["alpha", "beta"]
+
+    # load_server_parties_page member_user_id respects temporary expiration and category intersection.
+    member_list_before_exp = await load_server_parties_page(
+        db=db,
+        guild_id=GUILD_ID,
+        member_user_id=USER_2_ID,
+        categories=[PartyCategory.BOSS],
+        now=now + timedelta(minutes=1),
+    )
+    assert [e.alias for e in member_list_before_exp.page.entries] == ["beta"]
+
+    member_list_after_exp = await load_server_parties_page(
+        db=db,
+        guild_id=GUILD_ID,
+        member_user_id=USER_2_ID,
+        categories=[PartyCategory.BOSS],
+        now=now + timedelta(minutes=6),
+    )
+    assert member_list_after_exp.page.entries == ()
+    assert member_list_after_exp.page.total_count == 0
 
     # Silent expiration sweep prunes expired temp member while leaving permanent members/leaders intact.
     sweep_res = await sweep_expired_party_members(db=db, now=now + timedelta(minutes=6))

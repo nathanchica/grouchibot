@@ -42,6 +42,14 @@ def _matches_expr(doc_val: Any, cond: Any) -> bool:
             elif op == "$regex":
                 if not isinstance(doc_val, str) or re.search(target, doc_val) is None:
                     return False
+            elif op == "$in":
+                normalized_val = _normalize_compare_value(doc_val)
+                normalized_targets = [_normalize_compare_value(item) for item in target]
+                if isinstance(doc_val, list):
+                    if not any(item in normalized_targets for item in normalized_val):
+                        return False
+                elif normalized_val not in normalized_targets:
+                    return False
             else:
                 raise AssertionError(f"Unsupported operator in fake collection: {op}")
         return True
