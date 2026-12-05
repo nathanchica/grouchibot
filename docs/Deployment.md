@@ -161,6 +161,43 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 - **Port 22:** GitHub-hosted runners connect over SSH using rotating IP ranges, so TCP port `22` (or `VM_SSH_PORT`) must be reachable on your VM's external IP (GCP's default `default-allow-ssh` firewall rule allows this; keep password SSH authentication disabled).
 - **External IP changes:** If your VM uses an ephemeral external IP and is stopped/restarted in GCP, update `VM_HOST` and `VM_SSH_KNOWN_HOSTS` in GitHub Secrets. If you promoted the IP to Static, keep it attached to the active VM and make sure to release it during teardown.
 
+### 6. Optional: VM Health Alerts via Discord Webhook (`scripts/health_alert.sh`)
+
+To get notified in a private Discord channel if the bot stops, auto-restarts, hits an OOM kill, or crosses RAM/swap/disk thresholds (without running a heavy background monitoring agent on `e2-micro`'s 1 GB RAM):
+
+1. In your private Discord server/channel, go to **Edit Channel → Integrations → Webhooks → New Webhook** and copy the Webhook URL.
+2. Add it to `.env` on the VM (and ensure `.env` stays private with `chmod 600 .env`; prefer `.env` over passing `--webhook-url` in `crontab` so the token does not appear in `ps`):
+
+   ```env
+   ALERT_WEBHOOK_URL=https://discord.com/api/webhooks/...
+   ```
+
+3. Ensure the account running cron has read access to the systemd kernel journal (required for OOM killer detection):
+
+   ```bash
+   journalctl -k -n 1
+   ```
+
+   If it reports insufficient permissions, grant journal-read access to that user (and log out/back in for your interactive shell):
+
+   ```bash
+   sudo usermod -aG systemd-journal your_username
+   ```
+
+4. Test delivery and journal access from the VM:
+
+   ```bash
+   /home/your_username/grouchibot/scripts/health_alert.sh --test
+   ```
+
+5. Schedule it via `crontab -e` (for example, every 15 minutes):
+
+   ```cron
+   */15 * * * * /home/your_username/grouchibot/scripts/health_alert.sh 2>&1 | logger -t grouchibot-health
+   ```
+
+Default thresholds (`--mem-threshold 85`, `--swap-threshold 50`, `--disk-threshold 80`, `--cooldown 21600`) can be customized via flags (see `scripts/health_alert.sh --help`), and a **Resolved** notification is sent automatically when active alerts clear. Also consider capping `systemd` journal disk usage (`SystemMaxUse=500M` in `/etc/systemd/journald.conf`).
+
 ---
 
 ## GitHub Repository Configuration
