@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import discord
 import pytest
 from bson import ObjectId
 
@@ -342,3 +343,121 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     db_err_ix = _make_interaction(user_id=200)
     await temp_self_modal.on_submit(db_err_ix)  # type: ignore[arg-type]
     db_err_ix.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+
+
+async def test_modal_post_commit_on_success_failure_reports_saved_change_instead_of_retry_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = MagicMock()
+    monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
+    party = _make_party()
+    assert party.id is not None
+    http_err = discord.HTTPException(MagicMock(status=500, reason="Error"), "edit failed")
+
+    # 1. CreatePartyModal: on_success failure reports created party + display-update failure (never GENERIC_ERROR).
+    monkeypatch.setattr(
+        modals_module,
+        "create_server_party",
+        AsyncMock(return_value=CreatePartyResult(party=party)),
+    )
+    create_modal = CreatePartyModal(
+        db=db,
+        on_success=AsyncMock(side_effect=http_err),
+    )
+    create_modal.name_input._value = "Zakum Run"
+    create_modal.alias_input._value = "zak"
+    create_modal.category_select._values = ["quest"]
+    create_ix = _make_interaction()
+    await create_modal.on_submit(create_ix)  # type: ignore[arg-type]
+    create_ix.response.send_message.assert_awaited_once_with(
+        "Created party **Zakum Run** (`zak`).\nThe change succeeded, but the display could not be updated.",
+        ephemeral=True,
+    )
+
+    # CreatePartyModal without on_success uses escaped fallback confirmation.
+    fallback_create_modal = CreatePartyModal(db=db, on_success=None)
+    fallback_create_modal.name_input._value = "Zakum Run"
+    fallback_create_modal.alias_input._value = "zak"
+    fallback_create_modal.category_select._values = ["quest"]
+    fallback_ix = _make_interaction()
+    await fallback_create_modal.on_submit(fallback_ix)  # type: ignore[arg-type]
+    fallback_ix.response.send_message.assert_awaited_once_with(
+        "Created party **Zakum Run** (`zak`).",
+        ephemeral=True,
+    )
+
+    # 2. EditPartyModal: post-commit PartyNotFoundError does NOT invoke on_party_deleted or report missing party.
+    on_deleted = AsyncMock()
+    monkeypatch.setattr(
+        modals_module,
+        "edit_server_party",
+        AsyncMock(return_value=EditPartyResult(previous=party, party=party)),
+    )
+    edit_modal = EditPartyModal(
+        db=db,
+        party=party,
+        on_success=AsyncMock(side_effect=PartyNotFoundError(party_id=str(party.id))),
+        on_party_deleted=on_deleted,
+    )
+    edit_ix = _make_interaction()
+    await edit_modal.on_submit(edit_ix)  # type: ignore[arg-type]
+    on_deleted.assert_not_awaited()
+    edit_msg = edit_ix.response.send_message.call_args.args[0]
+    assert "Updated party **Zakum Run** (`zak`)" in edit_msg
+    assert "The change succeeded, but the display could not be updated." in edit_msg
+
+    # 3. JoinPartyModal: post-commit failure after interaction response was already done uses followup.send.
+    now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+    member = PartyMember(user_id="200", joined_at=now)
+    monkeypatch.setattr(
+        modals_module,
+        "join_server_party",
+        AsyncMock(return_value=JoinPartyResult(party=party, member=member, became_host=False)),
+    )
+
+    async def _fail_after_defer(interaction: discord.Interaction, _result: JoinPartyResult) -> None:
+        interaction.response.is_done = MagicMock(return_value=True)
+        raise http_err
+
+    join_modal = JoinPartyModal(
+        db=db,
+        party_id=party.id,
+        party_alias="zak",
+        on_success=_fail_after_defer,
+    )
+    join_ix = _make_interaction(user_id=200)
+    await join_modal.on_submit(join_ix)  # type: ignore[arg-type]
+    join_ix.response.send_message.assert_not_awaited()
+    join_ix.followup.send.assert_awaited_once()
+    join_msg = join_ix.followup.send.call_args.args[0]
+    assert join_ix.followup.send.call_args.kwargs["ephemeral"] is True
+    assert "Joined **Zakum Run** (`zak`) as a **permanent** member." in join_msg
+    assert "The change succeeded, but the display could not be updated." in join_msg
+
+    # 4. PartySelfModal: distinguishes changed=True vs changed=False in post-commit display failure notice.
+    monkeypatch.setattr(
+        modals_module,
+        "update_party_self_info",
+        AsyncMock(
+            return_value=UpdatePartySelfResult(
+                party=party,
+                member=member,
+                upgraded=False,
+                bio_changed=False,
+                changed=False,
+            )
+        ),
+    )
+    unchanged_self_modal = PartySelfModal(
+        db=db,
+        party_id=party.id,
+        party_alias="zak",
+        member=member,
+        on_success=AsyncMock(side_effect=http_err),
+    )
+    unchanged_ix = _make_interaction(user_id=200)
+    await unchanged_self_modal.on_submit(unchanged_ix)  # type: ignore[arg-type]
+    unchanged_ix.response.send_message.assert_awaited_once_with(
+        "No changes were made.\nThe display could not be updated.",
+        ephemeral=True,
+    )

@@ -12,6 +12,7 @@ from db.models import Party, PartyMember
 from db.parties import PartyListEntry, PartyListPage, PartyMembersPage
 from services.party.actions import (
     DeletePartyResult,
+    EditPartyResult,
     LeavePartyResult,
     PartyDeleteContext,
     PartyEditContext,
@@ -30,6 +31,7 @@ from views import common as common_views
 from views.common import format_timeout_notice
 from views.party import info_view as info_module
 from views.party import list_view as list_module
+from views.party import modals as modals_module
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.formatting import (
     PARTY_NO_LONGER_EXISTS_ERROR,
@@ -481,3 +483,63 @@ async def test_party_info_view_caller_only_pagination_and_external_deletion(
     assert view.join_button.disabled is True
     assert view.prev_button.disabled is True
     assert view.next_button.disabled is True
+
+
+async def test_party_info_view_modal_refresh_failure_reports_post_commit_display_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = MagicMock()
+    party = _make_party()
+    assert party.id is not None
+    view = await PartyInfoView.from_party(
+        db=db,
+        author_id=100,
+        party=party,
+        fallback_user=SimpleNamespace(id=100, display_name="Alice"),  # type: ignore[arg-type]
+    )
+    monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        modals_module,
+        "edit_server_party",
+        AsyncMock(return_value=EditPartyResult(previous=party, party=party)),
+    )
+
+    # DB failure while refreshing PartyInfoView after EditPartyModal commit reports saved change, not GENERIC_ERROR.
+    monkeypatch.setattr(
+        info_module,
+        "load_party_members_page",
+        AsyncMock(side_effect=DatabaseUnavailableError("down")),
+    )
+    edit_modal = EditPartyModal(
+        db=db,
+        party=party,
+        on_success=view.handle_modal_mutation_refresh,
+        on_party_deleted=view.handle_party_missing,
+    )
+    db_fail_ix = _make_interaction(user_id=100)
+    await edit_modal.on_submit(db_fail_ix)  # type: ignore[arg-type]
+    db_fail_ix.response.send_message.assert_awaited_once()
+    db_fail_msg = db_fail_ix.response.send_message.call_args.args[0]
+    assert db_fail_msg != GENERIC_ERROR
+    assert "Updated party **Zakum Run** (`zak`)" in db_fail_msg
+    assert "The change succeeded, but the display could not be updated." in db_fail_msg
+
+    # Discord NotFound while editing card after modal commit also sends the post-commit notice.
+    monkeypatch.setattr(
+        info_module,
+        "load_party_members_page",
+        AsyncMock(
+            return_value=PartyInfoViewData(
+                page=build_initial_party_members_page(party=party),
+                display_names={"100": "Alice"},
+            )
+        ),
+    )
+    not_found_ix = _make_interaction(user_id=100)
+    not_found_ix.response.edit_message = AsyncMock(
+        side_effect=discord.NotFound(response=SimpleNamespace(status=404, reason="Not Found"), message="gone")  # type: ignore[arg-type]
+    )
+    await edit_modal.on_submit(not_found_ix)  # type: ignore[arg-type]
+    not_found_ix.response.send_message.assert_awaited_once()
+    not_found_msg = not_found_ix.response.send_message.call_args.args[0]
+    assert "The change succeeded, but the display could not be updated." in not_found_msg

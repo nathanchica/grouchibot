@@ -48,7 +48,9 @@ from views.party.formatting import (
     build_party_notice_embed,
     format_party_access_label,
     format_party_category_label,
+    format_party_created_message,
     format_party_deleted_message,
+    format_party_display_update_failed_message,
     format_party_edited_message,
     format_party_error_message,
     format_party_host_reassigned_message,
@@ -249,6 +251,17 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     assert "<@200> joined **Zakum Run** (`zak`) as a **temporary** member" in join_msg
     assert "became the **party host**" in join_msg
     assert "**Bio:** Tank" in join_msg
+
+    created_msg = format_party_created_message(party=_make_party(name="Boss *Run* [1]"))
+    assert created_msg == "Created party **Boss \\*Run\\* \\[1\\]** (`zak`)."
+    assert (
+        format_party_display_update_failed_message(confirmation=created_msg)
+        == f"{created_msg}\nThe change succeeded, but the display could not be updated."
+    )
+    assert (
+        format_party_display_update_failed_message(confirmation="No changes were made.", changed=False)
+        == "No changes were made.\nThe display could not be updated."
+    )
 
     renamed = _make_party(alias="zkm", access=PartyAccess.PRIVATE)
     edit_msg = format_party_edited_message(result=EditPartyResult(previous=party, party=renamed))

@@ -1,5 +1,7 @@
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from functools import partial
 
 import discord
 from bson import ObjectId
@@ -37,6 +39,8 @@ from views.common import (
 from views.party.formatting import (
     CATEGORY_DISPLAY_NAMES,
     PARTY_MODAL_TIMEOUT_SECONDS,
+    format_party_created_message,
+    format_party_display_update_failed_message,
     format_party_edited_message,
     format_party_error_message,
     format_party_joined_message,
@@ -46,6 +50,15 @@ from views.party.formatting import (
 logger = logging.getLogger(__name__)
 
 PartyDeletedModalCallback = Callable[[discord.Interaction], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class _ModalPostCommitAction:
+    """Post-commit callback and fallback notices returned after a modal mutation succeeds."""
+
+    fallback_message: str
+    display_error_message: str
+    on_success: Callable[[], Awaitable[None]] | None = None
 
 
 def _selected_select_value(*, select: discord.ui.Select) -> str | None:
@@ -129,15 +142,38 @@ class _BasePartyModal(discord.ui.Modal):
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
         return await self._authorize_submission(interaction=interaction)
 
-    async def _execute_submission(self, *, interaction: discord.Interaction) -> None:
+    async def _execute_submission(
+        self,
+        *,
+        interaction: discord.Interaction,
+    ) -> _ModalPostCommitAction | None:
         raise NotImplementedError
+
+    def _build_post_commit_action[ResultT](
+        self,
+        *,
+        interaction: discord.Interaction,
+        result: ResultT,
+        on_success: Callable[[discord.Interaction, ResultT], Awaitable[None]] | None,
+        confirmation: str,
+        changed: bool = True,
+    ) -> _ModalPostCommitAction:
+        callback = partial(on_success, interaction, result) if on_success is not None else None
+        return _ModalPostCommitAction(
+            fallback_message=confirmation,
+            display_error_message=format_party_display_update_failed_message(
+                confirmation=confirmation,
+                changed=changed,
+            ),
+            on_success=callback,
+        )
 
     async def on_submit(self, interaction: discord.Interaction, /) -> None:
         if not await self._authorize_submission(interaction=interaction):
             return
 
         try:
-            await self._execute_submission(interaction=interaction)
+            post_commit = await self._execute_submission(interaction=interaction)
         except PartyNotFoundError as err:
             if err.alias is None and self.on_party_deleted is not None:
                 await self.on_party_deleted(interaction)
@@ -146,11 +182,13 @@ class _BasePartyModal(discord.ui.Modal):
                 interaction=interaction,
                 message=format_party_error_message(error=err),
             )
+            return
         except PartyServiceError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_party_error_message(error=err),
             )
+            return
         except Exception as err:
             logger.exception(
                 "Unhandled error submitting modal %s in server %s",
@@ -160,6 +198,30 @@ class _BasePartyModal(discord.ui.Modal):
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
+            )
+            return
+
+        if post_commit is None:
+            return
+
+        if post_commit.on_success is None:
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=post_commit.fallback_message,
+            )
+            return
+
+        try:
+            await post_commit.on_success()
+        except Exception:
+            logger.exception(
+                "Post-commit callback failed for modal %s in server %s",
+                type(self).__name__,
+                getattr(interaction.guild, "id", None),
+            )
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=post_commit.display_error_message,
             )
 
 
@@ -252,14 +314,18 @@ class CreatePartyModal(_PartyMetadataModalBase):
         )
         self.on_success = on_success
 
-    async def _execute_submission(self, *, interaction: discord.Interaction) -> None:
+    async def _execute_submission(
+        self,
+        *,
+        interaction: discord.Interaction,
+    ) -> _ModalPostCommitAction | None:
         category_value = _selected_select_value(select=self.category_select)
         if not category_value:
             await send_ephemeral_notice(
                 interaction=interaction,
                 message="Please select a party category.",
             )
-            return
+            return None
 
         access_value = _selected_radio_value(radio=self.access_radio) or PartyAccess.PUBLIC.value
         result = await create_server_party(
@@ -272,13 +338,11 @@ class CreatePartyModal(_PartyMetadataModalBase):
             access=access_value,
             description=self.description_input.value or None,
         )
-        if self.on_success is not None:
-            await self.on_success(interaction, result)
-            return
-
-        await send_ephemeral_notice(
+        return self._build_post_commit_action(
             interaction=interaction,
-            message=f"Created party **{result.party.name}** (`{result.party.alias}`).",
+            result=result,
+            on_success=self.on_success,
+            confirmation=format_party_created_message(party=result.party),
         )
 
 
@@ -312,14 +376,18 @@ class EditPartyModal(_PartyMetadataModalBase):
         self.party_id: ObjectId = party.id
         self.on_success = on_success
 
-    async def _execute_submission(self, *, interaction: discord.Interaction) -> None:
+    async def _execute_submission(
+        self,
+        *,
+        interaction: discord.Interaction,
+    ) -> _ModalPostCommitAction | None:
         category_value = _selected_select_value(select=self.category_select)
         if not category_value:
             await send_ephemeral_notice(
                 interaction=interaction,
                 message="Please select a party category.",
             )
-            return
+            return None
 
         access_value = _selected_radio_value(radio=self.access_radio) or PartyAccess.PUBLIC.value
         result = await edit_server_party(
@@ -333,13 +401,11 @@ class EditPartyModal(_PartyMetadataModalBase):
             access=access_value,
             description=self.description_input.value or None,
         )
-        if self.on_success is not None:
-            await self.on_success(interaction, result)
-            return
-
-        await send_ephemeral_notice(
+        return self._build_post_commit_action(
             interaction=interaction,
-            message=format_party_edited_message(result=result),
+            result=result,
+            on_success=self.on_success,
+            confirmation=format_party_edited_message(result=result),
         )
 
 
@@ -401,7 +467,11 @@ class JoinPartyModal(_BasePartyModal):
         self.add_item(self.duration_label)
         self.add_item(self.bio_label)
 
-    async def _execute_submission(self, *, interaction: discord.Interaction) -> None:
+    async def _execute_submission(
+        self,
+        *,
+        interaction: discord.Interaction,
+    ) -> _ModalPostCommitAction:
         membership_value = _selected_radio_value(radio=self.membership_radio) or PartyMembershipType.PERMANENT.value
         result = await join_server_party(
             db=self.db,
@@ -412,13 +482,11 @@ class JoinPartyModal(_BasePartyModal):
             raw_duration=self.duration_input.value or None,
             bio=self.bio_input.value or None,
         )
-        if self.on_success is not None:
-            await self.on_success(interaction, result)
-            return
-
-        await send_ephemeral_notice(
+        return self._build_post_commit_action(
             interaction=interaction,
-            message=format_party_joined_message(result=result),
+            result=result,
+            on_success=self.on_success,
+            confirmation=format_party_joined_message(result=result),
         )
 
 
@@ -476,7 +544,11 @@ class PartySelfModal(_BasePartyModal):
         )
         self.add_item(self.bio_label)
 
-    async def _execute_submission(self, *, interaction: discord.Interaction) -> None:
+    async def _execute_submission(
+        self,
+        *,
+        interaction: discord.Interaction,
+    ) -> _ModalPostCommitAction:
         upgrade = bool(self.upgrade_checkbox.value) if self.upgrade_checkbox is not None else False
         result = await update_party_self_info(
             db=self.db,
@@ -486,11 +558,10 @@ class PartySelfModal(_BasePartyModal):
             bio=self.bio_input.value or None,
             upgrade_to_permanent=upgrade,
         )
-        if self.on_success is not None:
-            await self.on_success(interaction, result)
-            return
-
-        await send_ephemeral_notice(
+        return self._build_post_commit_action(
             interaction=interaction,
-            message=format_party_self_updated_note(result=result),
+            result=result,
+            on_success=self.on_success,
+            confirmation=format_party_self_updated_note(result=result),
+            changed=result.changed,
         )

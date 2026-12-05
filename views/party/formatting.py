@@ -266,6 +266,22 @@ def format_party_self_body(
     return "\n".join(lines)
 
 
+def format_party_created_message(*, party: Party) -> str:
+    """Formats confirmation text after creating a party."""
+    escaped_name = escape_discord_text(text=party.name, escape_brackets=True)
+    return f"Created party **{escaped_name}** (`{party.alias}`)."
+
+
+def format_party_display_update_failed_message(*, confirmation: str, changed: bool = True) -> str:
+    """Appends a notice that the submission succeeded even though the display could not be updated."""
+    suffix = (
+        "The change succeeded, but the display could not be updated."
+        if changed
+        else "The display could not be updated."
+    )
+    return f"{confirmation}\n{suffix}"
+
+
 def format_party_joined_message(
     *,
     result: JoinPartyResult,

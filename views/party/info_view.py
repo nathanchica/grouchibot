@@ -558,6 +558,7 @@ class PartyInfoView(discord.ui.LayoutView):
         *,
         interaction: discord.Interaction,
         target_page: int | None = None,
+        reraise_on_error: bool = False,
     ) -> bool:
         self._capture_message(interaction=interaction)
         guild = interaction.guild if interaction.guild is not None else self.guild
@@ -580,6 +581,8 @@ class PartyInfoView(discord.ui.LayoutView):
             await self.handle_party_missing(interaction)
             return False
         except Exception as err:
+            if reraise_on_error:
+                raise
             logger.exception("Failed to refresh party card %s in server %s", self.party_id, guild.id)
             await send_ephemeral_notice(
                 interaction=interaction,
@@ -597,7 +600,10 @@ class PartyInfoView(discord.ui.LayoutView):
         interaction: discord.Interaction,
         _result: JoinPartyResult | EditPartyResult | UpdatePartySelfResult,
     ) -> None:
-        await self.refresh_from_interaction(interaction=interaction)
+        await self.refresh_from_interaction(
+            interaction=interaction,
+            reraise_on_error=True,
+        )
 
     async def handle_party_missing(self, interaction: discord.Interaction) -> None:
         self._capture_message(interaction=interaction)
