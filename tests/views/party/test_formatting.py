@@ -7,14 +7,15 @@ from bson import ObjectId
 
 from db.constants import PartyAccess, PartyCategory, PartyMembershipType
 from db.models import Party, PartyMember
-from db.parties import PartyListEntry, PartyListPage, PartyMembersPage
+from db.parties import PartyInfoSummary, PartyListEntry, PartyListPage, PartyMembersPage
 from services.party.actions import (
     AddPartyMembersOutcome,
+    DemotePartyLeadersOutcome,
     EditPartyResult,
     JoinPartyResult,
     LeavePartyResult,
     PartySelfInfoResult,
-    ReassignPartyHostResult,
+    PromotePartyLeadersOutcome,
     RemovePartyMemberResult,
     UpdatePartySelfResult,
 )
@@ -31,18 +32,22 @@ from services.party.errors import (
     PartyBotTargetError,
     PartyCapacityReachedError,
     PartyGuildOnlyError,
+    PartyLeaderCapacityReachedError,
     PartyMemberNotFoundError,
     PartyNotFoundError,
     PartyParseError,
     PartyPermissionError,
     PartyTargetNotMemberError,
+    PartyTemporaryLeaderError,
     PrivatePartyJoinError,
 )
 from utils.constants import GUILD_ONLY_ERROR
 from views.party.formatting import (
+    LEADERLESS_PARTY_NOTICE,
     MAX_ANNOUNCEMENT_USERS_PER_CHUNK,
     MAX_DISCORD_MESSAGE_LENGTH,
     MAX_PARTY_MEMBER_NAME_LENGTH,
+    PARTY_BECAME_LEADERLESS_NOTICE,
     PARTY_NO_LONGER_EXISTS_ERROR,
     PRIVATE_EMPTY_PARTY_NOTICE,
     build_party_announcement_chunks,
@@ -54,10 +59,11 @@ from views.party.formatting import (
     format_party_display_update_failed_message,
     format_party_edited_message,
     format_party_error_message,
-    format_party_host_reassigned_message,
     format_party_info_header,
-    format_party_info_roster,
+    format_party_info_leaders,
     format_party_joined_message,
+    format_party_leaders_demoted_message,
+    format_party_leaders_promoted_message,
     format_party_left_message,
     format_party_list_body,
     format_party_list_row,
@@ -65,15 +71,21 @@ from views.party.formatting import (
     format_party_member_removed_message,
     format_party_member_row,
     format_party_members_added_message,
+    format_party_members_roster,
     format_party_pagination_footer,
+    format_party_profile_link,
     format_party_self_body,
+    format_party_self_details,
+    format_party_self_header,
+    format_party_self_passport_header,
     format_party_self_updated_note,
+    format_party_title,
 )
 
 
 def _make_party(**overrides: Any) -> Party:
     now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
-    host_member = PartyMember(user_id="100", joined_at=now, bio="Bishop Lv 265")
+    leader_member = PartyMember(user_id="100", joined_at=now, bio="Bishop Lv 265")
     data: dict[str, Any] = {
         "_id": ObjectId(),
         "server_id": "1",
@@ -82,8 +94,8 @@ def _make_party(**overrides: Any) -> Party:
         "category": PartyCategory.BOSS,
         "access": PartyAccess.PUBLIC,
         "description": "Bring all-cures",
-        "host_id": "100",
-        "members": [host_member],
+        "leader_ids": ["100"],
+        "members": [leader_member],
         "created_by": "100",
         "created_at": now,
         "updated_at": now,
@@ -105,17 +117,17 @@ def test_category_access_and_member_name_formatting() -> None:
     assert format_party_member_name(user_id="100", display_name="   ") == "User 100"
     assert format_party_member_name(user_id="100", display_name="A" * 25) == f"{'A' * 15}…"
     assert format_party_member_name(user_id="100", display_name="Alice", max_length=1) == "…"
+    assert format_party_profile_link(user_id="100", display_name="Alice") == "[Alice](https://discord.com/users/100)"
 
-    # Pathological all-markdown display names never exceed max_length even after escaping.
     escaped_stars = format_party_member_name(user_id="100", display_name="*" * 30)
     assert len(escaped_stars) <= MAX_PARTY_MEMBER_NAME_LENGTH
     assert "\\*" in escaped_stars
 
 
-def test_member_row_header_roster_list_and_self_formatting() -> None:
+def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
     joined = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
     expires = datetime(2026, 5, 1, 13, 0, tzinfo=UTC)
-    perm_host = PartyMember(user_id="100", joined_at=joined, bio="[Click](https://x.test)")
+    perm_leader = PartyMember(user_id="100", joined_at=joined, bio="[Click](https://x.test)")
     temp_member = PartyMember(
         user_id="200",
         membership_type=PartyMembershipType.TEMPORARY,
@@ -123,21 +135,41 @@ def test_member_row_header_roster_list_and_self_formatting() -> None:
         expires_at=expires,
     )
 
-    host_row = format_party_member_row(
-        member=perm_host,
-        host_id="100",
+    leader_row = format_party_member_row(
+        member=perm_leader,
+        leader_ids=("100",),
         display_names={"100": "Alice"},
     )
-    assert host_row == "• Alice **Host** (Permanent): \\[Click\\](https://x.test)"
+    assert leader_row == "• [Alice](https://discord.com/users/100) (Leader): \\[Click\\](https://x.test)"
+
+    leader_no_bio_row = format_party_member_row(
+        member=PartyMember(user_id="100", joined_at=joined),
+        leader_ids=("100",),
+        display_names={"100": "Nate"},
+    )
+    assert leader_no_bio_row == "• [Nate](https://discord.com/users/100) (Leader)"
 
     temp_row = format_party_member_row(
         member=temp_member,
-        host_id="100",
+        leader_ids=("100",),
         display_names={"200": "Bob"},
     )
-    assert temp_row == f"• Bob (Temp <t:{int(expires.timestamp())}:R>)"
+    assert temp_row == "• [Bob](https://discord.com/users/200)"
 
-    page = PartyMembersPage(
+    member_bio_row = format_party_member_row(
+        member=PartyMember(
+            user_id="200",
+            membership_type=PartyMembershipType.TEMPORARY,
+            joined_at=joined,
+            expires_at=expires,
+            bio="Tank",
+        ),
+        leader_ids=("100",),
+        display_names={"200": "Bob"},
+    )
+    assert member_bio_row == "• [Bob](https://discord.com/users/200): Tank"
+
+    summary = PartyInfoSummary(
         party_id=ObjectId(),
         server_id="1",
         name="Zakum Run",
@@ -145,19 +177,40 @@ def test_member_row_header_roster_list_and_self_formatting() -> None:
         category=PartyCategory.BOSS,
         access=PartyAccess.PRIVATE,
         description="Bring potions",
-        host_id="100",
-        members=(perm_host, temp_member),
+        leader_ids=("100",),
+        member_count=2,
+    )
+    assert format_party_info_header(party=summary) == "## [zak] Zakum Run\n`Boss` *(Invite-only)*\n\nBring potions"
+    assert (
+        format_party_info_leaders(leader_ids=("100",), display_names={"100": "Alice"})
+        == "### Leaders\n• [Alice](https://discord.com/users/100)"
+    )
+    assert format_party_info_leaders(leader_ids=()) == f"### Leaders\n{LEADERLESS_PARTY_NOTICE}"
+
+    page = PartyMembersPage(
+        party_id=summary.party_id,
+        server_id="1",
+        name="Zakum Run",
+        alias="zak",
+        category=PartyCategory.BOSS,
+        access=PartyAccess.PRIVATE,
+        description="Bring potions",
+        leader_ids=("100",),
+        members=(perm_leader, temp_member),
         page=0,
-        page_size=25,
+        page_size=15,
         total_count=2,
         total_pages=1,
     )
-    header = format_party_info_header(page=page)
-    assert header == "## [zak] Zakum Run\n`Boss` *(Invite-only)*\n\nBring potions"
+    assert format_party_info_header(party=page) == "## [zak] Zakum Run\n`Boss` *(Invite-only)*\n\nBring potions"
 
-    roster = format_party_info_roster(page=page, display_names={"100": "Alice", "200": "Bob"})
-    assert "Alice **Host**" in roster
-    assert "Bob (Temp" in roster
+    roster = format_party_members_roster(page=page, display_names={"100": "Alice", "200": "Bob"})
+    assert roster.startswith("### Members\n")
+    assert "[Alice](https://discord.com/users/100) (Leader): \\[Click\\](https://x.test)" in roster
+    assert "• [Bob](https://discord.com/users/200)" in roster
+    assert "**Leader**" not in roster
+    assert "Permanent" not in roster
+    assert "Temp" not in roster
 
     empty_page = PartyMembersPage(
         party_id=ObjectId(),
@@ -167,16 +220,16 @@ def test_member_row_header_roster_list_and_self_formatting() -> None:
         category=PartyCategory.OTHER,
         access=PartyAccess.PUBLIC,
         description=None,
-        host_id=None,
+        leader_ids=(),
         members=(),
         page=0,
-        page_size=25,
+        page_size=15,
         total_count=0,
         total_pages=1,
     )
-    assert format_party_info_header(page=empty_page) == "## [emp] Empty\n`Other`"
-    assert format_party_info_header(page=replace(empty_page, alias="__foo__")) == "## [\\_\\_foo\\_\\_] Empty\n`Other`"
-    assert format_party_info_roster(page=empty_page) == "*No active members in this party.*"
+    assert format_party_info_header(party=empty_page) == "## [emp] Empty\n`Other`"
+    assert format_party_info_header(party=replace(empty_page, alias="__foo__")) == "## [\\_\\_foo\\_\\_] Empty\n`Other`"
+    assert format_party_members_roster(page=empty_page) == "### Members\n*No active members in this party.*"
 
     assert (
         format_party_pagination_footer(page=1, total_pages=3, total_count=55, singular="member", plural="members")
@@ -199,7 +252,7 @@ def test_member_row_header_roster_list_and_self_formatting() -> None:
             category=PartyCategory.TRAINING,
             access=PartyAccess.PUBLIC,
             member_count=1,
-            host_id="100",
+            leader_ids=("100",),
         ),
         PartyListEntry(
             party_id=ObjectId(),
@@ -209,7 +262,7 @@ def test_member_row_header_roster_list_and_self_formatting() -> None:
             category=PartyCategory.BOSS,
             access=PartyAccess.PRIVATE,
             member_count=4,
-            host_id="200",
+            leader_ids=("200",),
         ),
     )
     assert format_party_list_row(entry=entries[0]) == "• [alpha] **Alpha Grinding**  `Training`"
@@ -224,7 +277,7 @@ def test_member_row_header_roster_list_and_self_formatting() -> None:
                 category=PartyCategory.OTHER,
                 access=PartyAccess.PUBLIC,
                 member_count=1,
-                host_id="100",
+                leader_ids=("100",),
             )
         )
         == "• [\\_\\_foo\\_\\_] **Underscore Party**  `Other`"
@@ -234,13 +287,35 @@ def test_member_row_header_roster_list_and_self_formatting() -> None:
     )
     assert list_body == "• [alpha] **Alpha Grinding**  `Training`\n• [sec] **Secret Boss**  *(Invite-only)* `Boss`"
 
-    party_with_temp = _make_party(host_id="200", members=[temp_member])
+    assert format_party_title(alias="__zak__", name="Zakum *Run* [1]") == "## [\\_\\_zak\\_\\_] Zakum \\*Run\\* \\[1\\]"
+
+    party_with_temp = _make_party(leader_ids=[], members=[temp_member])
+    self_info = PartySelfInfoResult(party=party_with_temp, member=temp_member, is_leader=True)
+    assert format_party_self_header(party=party_with_temp, note="Saved!") == "## [zak] Zakum Run\nSaved!"
+    assert (
+        format_party_self_passport_header(user_id="200", display_name="Bob_Test")
+        == f"### [Bob\\_Test](https://discord.com/users/200){'\u2003' * 12}\u200b"
+    )
+    assert (
+        format_party_self_passport_header(user_id="200", display_name="A" * 40)
+        == f"### [{'A' * 31}…](https://discord.com/users/200)"
+    )
+    details = format_party_self_details(self_info=self_info)
+    assert "- **Role:** **Leader**" in details
+    assert "- **Membership:** Temporary" in details
+    assert "- **Expires:**" in details
+    assert f"- **Joined:** <t:{int(joined.timestamp())}:D>" in details
+    assert "- **Bio:** *Not set*" in details
+
     self_body = format_party_self_body(
-        self_info=PartySelfInfoResult(party=party_with_temp, member=temp_member, is_host=True),
+        self_info=self_info,
+        display_name="Bob",
         note="Saved!",
     )
-    assert "Saved!" in self_body
-    assert "- **Role:** **Host**" in self_body
+    assert self_body.startswith(
+        f"## [zak] Zakum Run\nSaved!\n### [Bob](https://discord.com/users/200){'\u2003' * 14}\u200b\n"
+    )
+    assert "- **Role:** **Leader**" in self_body
     assert "- **Membership:** Temporary" in self_body
     assert "- **Expires:**" in self_body
     assert "- **Bio:** *Not set*" in self_body
@@ -259,11 +334,10 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     )
 
     join_msg = format_party_joined_message(
-        result=JoinPartyResult(party=party, member=temp_member, became_host=True),
+        result=JoinPartyResult(party=party, member=temp_member),
         actor_id="200",
     )
     assert "<@200> joined **Zakum Run** (`zak`) as a **temporary** member" in join_msg
-    assert "became the **party host**" in join_msg
     assert "**Bio:** Tank" in join_msg
 
     created_msg = format_party_created_message(party=_make_party(name="Boss *Run* [1]"))
@@ -314,13 +388,12 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         == "No changes were made."
     )
 
-    empty_private = _make_party(access=PartyAccess.PRIVATE, host_id=None, members=[])
+    empty_private = _make_party(access=PartyAccess.PRIVATE, leader_ids=[], members=[])
     leave_msg = format_party_left_message(
         result=LeavePartyResult(
             party=empty_private,
-            previous_host_id="100",
-            new_host_id=None,
-            host_reassigned=False,
+            was_leader=True,
+            became_leaderless=True,
             became_empty=True,
             is_private=True,
         ),
@@ -328,26 +401,22 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     )
     assert PRIVATE_EMPTY_PARTY_NOTICE in leave_msg
 
-    leave_reassigned = format_party_left_message(
+    leave_leaderless = format_party_left_message(
         result=LeavePartyResult(
             party=party,
-            previous_host_id="99",
-            new_host_id="100",
-            host_reassigned=True,
+            was_leader=True,
+            became_leaderless=True,
             became_empty=False,
             is_private=False,
         )
     )
-    assert "<@100> is now the party host." in leave_reassigned
+    assert PARTY_BECAME_LEADERLESS_NOTICE in leave_leaderless
 
     all_skipped = format_party_members_added_message(
         outcome=AddPartyMembersOutcome(
             party=party,
             added_user_ids=(),
             skipped_user_ids=("100",),
-            previous_host_id="100",
-            new_host_id="100",
-            host_assigned=False,
         )
     )
     assert all_skipped == "<@100> is already in **Zakum Run** (`zak`)."
@@ -357,13 +426,9 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             party=party,
             added_user_ids=("200", "300"),
             skipped_user_ids=("100",),
-            previous_host_id=None,
-            new_host_id="200",
-            host_assigned=True,
         )
     )
     assert "<@200> and <@300>" in partial_added
-    assert "<@200> is now the party host." in partial_added
     assert "Skipped already-joined: <@100>." in partial_added
 
     removed_msg = format_party_member_removed_message(
@@ -371,21 +436,60 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             party=empty_private,
             removed_user_id="100",
             self_removed=False,
-            previous_host_id="100",
-            new_host_id=None,
-            host_reassigned=False,
+            was_leader=True,
+            became_leaderless=True,
             became_empty=True,
             is_private=True,
         )
     )
     assert PRIVATE_EMPTY_PARTY_NOTICE in removed_msg
 
-    assert "already the host" in format_party_host_reassigned_message(
-        result=ReassignPartyHostResult(party=party, previous_host_id="100", new_host_id="100", changed=False)
+    removed_leaderless = format_party_member_removed_message(
+        result=RemovePartyMemberResult(
+            party=party,
+            removed_user_id="100",
+            self_removed=False,
+            was_leader=True,
+            became_leaderless=True,
+            became_empty=False,
+            is_private=False,
+        )
     )
-    assert "now the host" in format_party_host_reassigned_message(
-        result=ReassignPartyHostResult(party=party, previous_host_id="100", new_host_id="200", changed=True)
+    assert PARTY_BECAME_LEADERLESS_NOTICE in removed_leaderless
+
+    assert "already party leader(s)" in format_party_leaders_promoted_message(
+        outcome=PromotePartyLeadersOutcome(party=party, promoted_user_ids=(), skipped_leader_ids=("100",))
     )
+    promoted_msg = format_party_leaders_promoted_message(
+        outcome=PromotePartyLeadersOutcome(
+            party=party,
+            promoted_user_ids=("200", "300"),
+            skipped_leader_ids=("100",),
+        )
+    )
+    assert "Promoted <@200> and <@300> to leader" in promoted_msg
+    assert "(Already leader(s): <@100>.)" in promoted_msg
+
+    assert "not currently party leader(s)" in format_party_leaders_demoted_message(
+        outcome=DemotePartyLeadersOutcome(
+            party=party,
+            demoted_user_ids=(),
+            skipped_non_leader_ids=("200",),
+            became_leaderless=False,
+        )
+    )
+    demoted_msg = format_party_leaders_demoted_message(
+        outcome=DemotePartyLeadersOutcome(
+            party=party,
+            demoted_user_ids=("100",),
+            skipped_non_leader_ids=("200",),
+            became_leaderless=True,
+        )
+    )
+    assert "Demoted <@100> from leader" in demoted_msg
+    assert "(Not leader(s): <@200>.)" in demoted_msg
+    assert PARTY_BECAME_LEADERLESS_NOTICE in demoted_msg
+
     assert format_party_deleted_message(party=party) == "Party **Zakum Run** (`zak`) was deleted."
 
     embed = build_party_notice_embed(description="Done", embed_color=0x123456, title="Success")
@@ -416,7 +520,8 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         (PartyParseError(reason="missing_alias", action="join"), "Usage: `party join <alias>`"),
         (PartyParseError(reason="alias_first_usage", action="add"), "Usage: `party <alias> add @user...`"),
         (PartyParseError(reason="alias_first_usage", action="remove", token="kick"), "party <alias> kick @user"),
-        (PartyParseError(reason="alias_first_usage", action="host"), "Usage: `party <alias> host @user`"),
+        (PartyParseError(reason="alias_first_usage", action="promote"), "Usage: `party <alias> promote @user...`"),
+        (PartyParseError(reason="alias_first_usage", action="demote"), "Usage: `party <alias> demote @user...`"),
         (PartyParseError(reason="alias_first_usage", action="announce"), "Usage: `party <alias> announce <message>`"),
         (PartyParseError(reason="alias_first_usage", action="edit"), "Usage: `party <alias> edit`"),
         (PartyParseError(reason="unexpected_args", action="edit", alias="zak"), "Usage: `party zak edit`"),
@@ -424,13 +529,14 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         (PartyParseError(reason="unexpected_args", action="list"), "Usage: `party list`"),
         (PartyParseError(reason="unknown_action", alias="zak", token="dance"), "Unknown party action `dance`"),
         (PartyParseError(reason="missing_targets", action="add", alias="zak"), "party zak add @user..."),
-        (PartyParseError(reason="missing_targets", action="host", alias="zak"), "party zak host @user"),
+        (PartyParseError(reason="missing_targets", action="promote", alias="zak"), "party zak promote @user..."),
         (PartyParseError(reason="multiple_targets", action="remove", alias="zak"), "mention only one user"),
         (PartyParseError(reason="too_many_targets", action="add", max_targets=1000), "up to 1000 users"),
+        (PartyParseError(reason="too_many_targets", action="promote", max_targets=25), "only promote up to 25 users"),
         (PartyParseError(reason="role_target", action="add"), "cannot add a role"),
         (PartyParseError(reason="mass_mention_target", action="remove"), "`@everyone` or `@here`"),
         (PartyParseError(reason="invalid_target_usage", action="add", alias="zak"), "Only `@user` mentions"),
-        (PartyParseError(reason="invalid_target_usage", action="host", alias="zak"), "Only a single `@user` mention"),
+        (PartyParseError(reason="invalid_target_usage", action="remove", alias="zak"), "Only a single `@user` mention"),
         (PartyParseError(reason="missing_announcement", alias="zak"), "party zak announce <message>"),
         (PartyMemberNotFoundError(user_id=999), "<@999>"),
         (PartyBotTargetError(action="add", is_system=False), "a bot"),
@@ -438,14 +544,17 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         (PartyNotFoundError(alias="zak"), "Could not find a party with alias `zak`"),
         (PartyNotFoundError(party_id="abc"), PARTY_NO_LONGER_EXISTS_ERROR),
         (PartyAlreadyExistsError(alias="zak"), "already exists"),
-        (PartyPermissionError(action="edit", alias="zak", is_private_empty=True), "private and currently empty"),
-        (PartyPermissionError(action="edit", alias="zak"), "Only the party host or a server admin can edit `zak`"),
+        (PartyPermissionError(action="edit", alias="zak", is_leaderless=True), "currently has no leaders"),
+        (PartyPermissionError(action="edit", alias="zak"), "Only a party leader or a server admin can edit `zak`"),
         (PrivatePartyJoinError(alias="zak"), "is private"),
         (AlreadyPartyMemberError(alias="zak", user_id="100"), "already a member of `zak`"),
         (NotPartyMemberError(alias="zak", user_id="100"), "not a member of `zak`"),
-        (PartyTargetNotMemberError(alias="zak", user_id="200", action="host"), "must already be a member"),
+        (PartyTargetNotMemberError(alias="zak", user_id="200", action="promote"), "must already be a member"),
+        (PartyTargetNotMemberError(alias="zak", user_ids=["200", "300"], action="demote"), "<@200> and <@300> are not"),
         (PartyTargetNotMemberError(alias="zak", user_id="200", action="remove"), "<@200> is not a member"),
+        (PartyTemporaryLeaderError(alias="zak", user_ids=["200"]), "temporary member cannot lead a party"),
         (PartyCapacityReachedError(), "cannot exceed 1000 members"),
+        (PartyLeaderCapacityReachedError(), "cannot exceed 25 leaders"),
     ],
 )
 def test_format_party_error_message_covers_all_domain_errors(
@@ -477,7 +586,6 @@ def test_build_party_announcement_chunks_handles_small_and_1000_member_parties()
     assert allowed.roles is False
     assert [u.id for u in allowed.users] == [100, 200]
 
-    # Worst-case 1000-member party with a max-length 1000-char announcement and 19-digit snowflakes.
     member_ids = [str(100_000_000_000_000_000 + idx) for idx in range(1000)]
     long_message = "X" * 1000
     large_chunks = build_party_announcement_chunks(

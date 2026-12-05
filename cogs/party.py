@@ -12,11 +12,12 @@ from handlers.party.slash import (
     handle_slash_party_announce,
     handle_slash_party_create,
     handle_slash_party_delete,
+    handle_slash_party_demote,
     handle_slash_party_edit,
-    handle_slash_party_host,
     handle_slash_party_join,
     handle_slash_party_leave,
     handle_slash_party_list,
+    handle_slash_party_promote,
     handle_slash_party_remove,
     handle_slash_party_self,
     handle_slash_party_view,
@@ -89,7 +90,7 @@ class PartyCog(
             scope="member",
         )
 
-    async def _autocomplete_host_or_admin_parties(
+    async def _autocomplete_leader_or_admin_parties(
         self,
         interaction: discord.Interaction,
         current: str,
@@ -98,7 +99,7 @@ class PartyCog(
             db=self.bot.db,
             interaction=interaction,
             current=current,
-            scope="host_or_admin",
+            scope="leader_or_admin",
         )
 
     @app_commands.command(name="create", description="Create a new party in this server")
@@ -139,9 +140,9 @@ class PartyCog(
         """Shows your membership card with an Edit My Info modal button."""
         await handle_slash_party_self(db=self.bot.db, interaction=interaction, alias=alias)
 
-    @app_commands.command(name="add", description="(Host/Admin) Add a server member to a party")
+    @app_commands.command(name="add", description="(Leader/Admin) Add a server member to a party")
     @app_commands.describe(alias="The party alias", user="The server member to add")
-    @app_commands.autocomplete(alias=_autocomplete_host_or_admin_parties)
+    @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
     async def add_party_member_slash(
         self,
         interaction: discord.Interaction,
@@ -152,9 +153,9 @@ class PartyCog(
         """Adds `user` to `<alias>` as a permanent member."""
         await handle_slash_party_add(db=self.bot.db, interaction=interaction, alias=alias, user=user)
 
-    @app_commands.command(name="remove", description="(Host/Admin) Remove a member from a party")
+    @app_commands.command(name="remove", description="(Leader/Admin) Remove a member from a party")
     @app_commands.describe(alias="The party alias", user="The member to remove")
-    @app_commands.autocomplete(alias=_autocomplete_host_or_admin_parties)
+    @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
     async def remove_party_member_slash(
         self,
         interaction: discord.Interaction,
@@ -165,29 +166,42 @@ class PartyCog(
         """Removes `user` from `<alias>`."""
         await handle_slash_party_remove(db=self.bot.db, interaction=interaction, alias=alias, user=user)
 
-    @app_commands.command(name="edit", description="(Host/Admin) Edit a party's settings")
+    @app_commands.command(name="edit", description="(Leader/Admin) Edit a party's settings")
     @app_commands.describe(alias="The party alias to edit")
-    @app_commands.autocomplete(alias=_autocomplete_host_or_admin_parties)
+    @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
     async def edit_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
         """Opens the pre-filled Edit Party modal for `<alias>`."""
         await handle_slash_party_edit(db=self.bot.db, interaction=interaction, alias=alias)
 
-    @app_commands.command(name="host", description="(Host/Admin) Reassign a party's host")
-    @app_commands.describe(alias="The party alias", user="The party member to make host")
-    @app_commands.autocomplete(alias=_autocomplete_host_or_admin_parties)
-    async def host_party_slash(
+    @app_commands.command(name="promote", description="(Leader/Admin) Promote a permanent party member to leader")
+    @app_commands.describe(alias="The party alias", user="The permanent party member to promote")
+    @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
+    async def promote_party_leader_slash(
         self,
         interaction: discord.Interaction,
         *,
         alias: str,
         user: discord.Member,
     ) -> None:
-        """Reassigns the host of `<alias>` to `user`."""
-        await handle_slash_party_host(db=self.bot.db, interaction=interaction, alias=alias, user=user)
+        """Promotes `user` to leader of `<alias>`."""
+        await handle_slash_party_promote(db=self.bot.db, interaction=interaction, alias=alias, user=user)
 
-    @app_commands.command(name="delete", description="(Host/Admin) Delete a party")
+    @app_commands.command(name="demote", description="(Leader/Admin) Demote a party leader to regular member")
+    @app_commands.describe(alias="The party alias", user="The party leader to demote")
+    @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
+    async def demote_party_leader_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        alias: str,
+        user: discord.User,
+    ) -> None:
+        """Demotes `user` from leader of `<alias>`."""
+        await handle_slash_party_demote(db=self.bot.db, interaction=interaction, alias=alias, user=user)
+
+    @app_commands.command(name="delete", description="(Leader/Admin) Delete a party")
     @app_commands.describe(alias="The party alias to delete")
-    @app_commands.autocomplete(alias=_autocomplete_host_or_admin_parties)
+    @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
     async def delete_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
         """Prompts ephemerally to confirm deleting `<alias>`."""
         await handle_slash_party_delete(db=self.bot.db, interaction=interaction, alias=alias)

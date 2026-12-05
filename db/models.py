@@ -16,6 +16,7 @@ from pydantic import (
 
 from db.constants import (
     DEFAULT_EMBED_COLOR,
+    PARTY_MAX_LEADERS,
     PARTY_MAX_MEMBERS,
     EmbedColor,
     FameCardAction,
@@ -282,14 +283,23 @@ class Party(_MongoModel):
     category: Annotated[PartyCategory, BeforeValidator(validate_party_category)]
     access: Annotated[PartyAccess, BeforeValidator(validate_party_access)] = PartyAccess.PUBLIC
     description: Annotated[str | None, BeforeValidator(validate_party_description)] = None
-    host_id: Annotated[
-        str | None,
-        BeforeValidator(lambda v: normalize_optional_discord_id(v, field_name="host_id")),
-    ] = None
+    leader_ids: list[str] = Field(default_factory=list)
     members: list[PartyMember] = Field(default_factory=list)
     created_by: Annotated[str, BeforeValidator(lambda v: normalize_discord_id(v, field_name="created_by"))]
     created_at: datetime = Field(default_factory=_utc_now)
     updated_at: datetime = Field(default_factory=_utc_now)
+
+    @field_validator("leader_ids", mode="before")
+    @classmethod
+    def _normalize_leader_ids(cls, value: object) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str | bytes) or not isinstance(value, Iterable):
+            raise TypeError("leader_ids must be an iterable of user ID strings")
+        normalized = normalize_discord_ids(value, field_name="leader_id", param_name="leader_ids")
+        if len(normalized) > PARTY_MAX_LEADERS:
+            raise ValueError(f"Party cannot exceed {PARTY_MAX_LEADERS} leaders")
+        return normalized
 
     @field_validator("members", mode="before")
     @classmethod
@@ -321,15 +331,16 @@ class Party(_MongoModel):
         return ensure_utc_datetime(value)
 
     @model_validator(mode="after")
-    def _validate_host_membership(self) -> Self:
-        if not self.members:
-            if self.host_id is not None:
-                raise ValueError("host_id must be None when party has no members")
+    def _validate_leader_membership(self) -> Self:
+        if not self.leader_ids:
             return self
-        if self.host_id is None:
-            raise ValueError("host_id is required when party has members")
-        if not any(member.user_id == self.host_id for member in self.members):
-            raise ValueError("host_id must match a current party member")
+        members_by_id = {member.user_id: member for member in self.members}
+        for leader_id in self.leader_ids:
+            member = members_by_id.get(leader_id)
+            if member is None:
+                raise ValueError("leader_ids must match current party members")
+            if member.membership_type != PartyMembershipType.PERMANENT:
+                raise ValueError("Temporary party members cannot be leaders")
         return self
 
     @field_serializer("category")
@@ -345,6 +356,8 @@ class Party(_MongoModel):
         normalized = dict(data)
         if normalized.get("access") is None:
             normalized["access"] = PartyAccess.PUBLIC
+        if normalized.get("leader_ids") is None:
+            normalized["leader_ids"] = []
         if normalized.get("members") is None:
             normalized["members"] = []
         return cls.model_validate(normalized)

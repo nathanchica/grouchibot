@@ -23,12 +23,29 @@ from views.party.formatting import (
     PARTY_NO_LONGER_EXISTS_ERROR,
     PARTY_VIEW_TIMEOUT_SECONDS,
     format_party_error_message,
-    format_party_self_body,
+    format_party_self_details,
+    format_party_self_header,
+    format_party_self_passport_header,
     format_party_self_updated_note,
 )
 from views.party.modals import PartySelfModal
 
 logger = logging.getLogger(__name__)
+
+
+def _extract_user_display_name(*, user: object | None) -> str | None:
+    raw_name = getattr(user, "display_name", None) if user is not None else None
+    if isinstance(raw_name, str) and raw_name.strip():
+        return raw_name.strip()
+    return None
+
+
+def _extract_user_avatar_url(*, user: object | None) -> str | None:
+    asset = getattr(user, "display_avatar", None) if user is not None else None
+    raw_url = getattr(asset, "url", None) if asset is not None else None
+    if isinstance(raw_url, str) and raw_url.strip():
+        return raw_url.strip()
+    return None
 
 
 class _EditSelfButton(discord.ui.Button["PartySelfView"]):
@@ -80,6 +97,7 @@ class _EditSelfButton(discord.ui.Button["PartySelfView"]):
             )
             return
 
+        view._capture_user_identity(user=interaction.user)
         view.self_info = fresh_info
         modal = PartySelfModal(
             db=view.db,
@@ -94,7 +112,7 @@ class _EditSelfButton(discord.ui.Button["PartySelfView"]):
 
 
 class PartySelfView(discord.ui.LayoutView):
-    """Caller-only membership card showing current bio/type/expiry with an Edit My Info modal button."""
+    """Caller-only membership card showing a user passport with bio/type/expiry and an Edit My Info button."""
 
     def __init__(
         self,
@@ -102,6 +120,7 @@ class PartySelfView(discord.ui.LayoutView):
         db: AsyncIOMotorDatabase,
         author_id: int,
         self_info: PartySelfInfoResult,
+        user: discord.abc.User | None = None,
         embed_color: int = PARTY_EMBED_COLOR,
         is_ephemeral: bool = False,
         interaction: discord.Interaction | None = None,
@@ -118,17 +137,61 @@ class PartySelfView(discord.ui.LayoutView):
         self.is_ephemeral = is_ephemeral
         self.interaction: discord.Interaction | None = interaction
         self.message: discord.Message | None = None
+        self.display_name: str | None = None
+        self.avatar_url: str | None = None
+        resolved_user = user if user is not None else getattr(interaction, "user", None)
+        self._capture_user_identity(user=resolved_user)
 
         self.edit_button = _EditSelfButton()
+        self.thumbnail: discord.ui.Thumbnail | None = None
+        self.passport_section: discord.ui.Section | None = None
         self.container: discord.ui.Container
         self.render_self_layout()
 
+    def _capture_user_identity(self, *, user: object | None) -> None:
+        display_name = _extract_user_display_name(user=user)
+        if display_name is not None:
+            self.display_name = display_name
+        avatar_url = _extract_user_avatar_url(user=user)
+        if avatar_url is not None:
+            self.avatar_url = avatar_url
+
     def render_self_layout(self, *, note: str | None = None) -> None:
-        body = format_party_self_body(self_info=self.self_info, note=note)
-        self.container = discord.ui.Container(
-            discord.ui.TextDisplay(body),
+        header_text = format_party_self_header(party=self.self_info.party, note=note)
+        passport_header = format_party_self_passport_header(
+            user_id=self.self_info.member.user_id,
+            display_name=self.display_name,
+        )
+        details_text = format_party_self_details(self_info=self.self_info)
+        passport_items: list[discord.ui.TextDisplay] = [
+            discord.ui.TextDisplay(passport_header),
+            discord.ui.TextDisplay(details_text),
+        ]
+
+        container_items: list[discord.ui.Item] = [
+            discord.ui.TextDisplay(header_text),
             discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            discord.ui.ActionRow(self.edit_button),
+        ]
+        if self.avatar_url is not None:
+            self.thumbnail = discord.ui.Thumbnail(self.avatar_url)
+            self.passport_section = discord.ui.Section(
+                *passport_items,
+                accessory=self.thumbnail,
+            )
+            container_items.append(self.passport_section)
+        else:
+            self.thumbnail = None
+            self.passport_section = None
+            container_items.extend(passport_items)
+
+        container_items.extend(
+            [
+                discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+                discord.ui.ActionRow(self.edit_button),
+            ]
+        )
+        self.container = discord.ui.Container(
+            *container_items,
             accent_color=self.embed_color,
         )
         self.clear_items()
@@ -139,10 +202,11 @@ class PartySelfView(discord.ui.LayoutView):
         interaction: discord.Interaction,
         result: UpdatePartySelfResult,
     ) -> None:
+        self._capture_user_identity(user=interaction.user)
         self.self_info = PartySelfInfoResult(
             party=result.party,
             member=result.member,
-            is_host=(result.party.host_id == str(self.author_id)),
+            is_leader=(str(self.author_id) in result.party.leader_ids),
         )
         self.render_self_layout(note=format_party_self_updated_note(result=result))
         await edit_view_from_interaction(interaction=interaction, view=self)

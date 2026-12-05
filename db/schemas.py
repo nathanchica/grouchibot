@@ -8,6 +8,7 @@ from db.constants import (
     PARTY_ALIAS_PATTERN,
     PARTY_BIO_MAX_LENGTH,
     PARTY_DESCRIPTION_MAX_LENGTH,
+    PARTY_MAX_LEADERS,
     PARTY_MAX_MEMBERS,
     PARTY_NAME_MAX_LENGTH,
     EmbedColor,
@@ -328,7 +329,7 @@ PARTIES_VALIDATOR: dict[str, Any] = {
             "alias",
             "category",
             "access",
-            "host_id",
+            "leader_ids",
             "members",
             "created_by",
             "created_at",
@@ -367,9 +368,14 @@ PARTIES_VALIDATOR: dict[str, Any] = {
                 "maxLength": PARTY_DESCRIPTION_MAX_LENGTH,
                 "description": "Optional single-line party description (max 50 characters)",
             },
-            "host_id": {
-                "bsonType": ["string", "null"],
-                "description": "Discord user ID of current party host (null when empty)",
+            "leader_ids": {
+                "bsonType": "array",
+                "maxItems": PARTY_MAX_LEADERS,
+                "uniqueItems": True,
+                "items": {
+                    "bsonType": "string",
+                },
+                "description": f"Deduplicated list of party leader Discord user IDs (max {PARTY_MAX_LEADERS})",
             },
             "members": {
                 "bsonType": "array",

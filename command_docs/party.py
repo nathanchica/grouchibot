@@ -18,7 +18,7 @@ PARTY_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
         ),
         CommandDoc(
             name="<alias>",
-            summary="View a party's details, members, and quick-action buttons.",
+            summary="View a party's leaders, details, members button, and quick-action buttons.",
         ),
         CommandDoc(
             name="join",
@@ -37,26 +37,31 @@ PARTY_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
         CommandDoc(
             name="<alias> add",
             args="@user...",
-            summary="(Host/Admin) Add one or more mentioned server members as permanent members.",
+            summary="(Leader/Admin) Add one or more mentioned server members as permanent members.",
         ),
         CommandDoc(
             name="<alias> remove",
             args="@user",
             aliases=("kick",),
-            summary="(Host/Admin) Remove a mentioned member from the party.",
+            summary="(Leader/Admin) Remove a mentioned member from the party.",
         ),
         CommandDoc(
             name="<alias> edit",
-            summary="(Host/Admin) Open a modal to edit the party's settings.",
+            summary="(Leader/Admin) Open controls to edit the party's settings or delete the party.",
         ),
         CommandDoc(
-            name="<alias> host",
-            args="@user",
-            summary="(Host/Admin) Reassign party host to an existing member.",
+            name="<alias> promote",
+            args="@user...",
+            summary="(Leader/Admin) Promote one or more permanent members to party leader.",
+        ),
+        CommandDoc(
+            name="<alias> demote",
+            args="@user...",
+            summary="(Leader/Admin) Demote one or more party leaders back to regular members.",
         ),
         CommandDoc(
             name="<alias> delete",
-            summary="(Host/Admin) Delete the party (with confirmation).",
+            summary="(Leader/Admin) Delete the party (with confirmation).",
         ),
         CommandDoc(
             name="<alias> announce",

@@ -1,7 +1,8 @@
 import logging
-from collections.abc import AsyncIterator, Sequence
+import math
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Literal
 
@@ -15,13 +16,15 @@ from db.constants import (
     PartyCategory,
     PartyMembershipType,
 )
-from db.errors import DuplicateRecordError, PartyCapacityError
+from db.errors import DuplicateRecordError, PartyCapacityError, PartyLeaderCapacityError
 from db.models import Party, PartyMember
 from db.parties import (
+    DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     DEFAULT_PARTY_PAGE_SIZE,
     MAX_PARTY_AUTOCOMPLETE_RESULTS,
     DeleteExpiredMembersResult,
     PartyAutocompleteScope,
+    PartyInfoSummary,
     PartyListEntry,
     PartyListPage,
     PartyMembersPage,
@@ -31,13 +34,14 @@ from db.parties import (
     delete_expired_members,
     delete_party,
     delete_party_member,
+    demote_party_leaders,
     get_party_autocomplete_candidates,
     get_party_by_alias,
     get_party_by_id,
-    get_party_members_page,
+    get_party_info,
     get_server_parties_page,
+    promote_party_leaders,
     update_party,
-    update_party_host,
     update_party_member,
 )
 from db.parties.common import normalize_party_object_id, resolve_now
@@ -55,10 +59,12 @@ from services.party.errors import (
     PartyAlreadyExistsError,
     PartyBotTargetError,
     PartyCapacityReachedError,
+    PartyLeaderCapacityReachedError,
     PartyMemberNotFoundError,
     PartyNotFoundError,
     PartyPermissionError,
     PartyTargetNotMemberError,
+    PartyTemporaryLeaderError,
     PrivatePartyJoinError,
 )
 from services.party.validation import (
@@ -71,11 +77,12 @@ from services.party.validation import (
     validate_party_name,
 )
 from utils.lock import KeyedAsyncLock
+from utils.text import normalize_single_line
 from utils.user import is_bot_or_system_user, resolve_display_names
 
 logger = logging.getLogger(__name__)
 
-PartyCommandScope = Literal["all", "member", "host_or_admin"]
+PartyCommandScope = Literal["all", "member", "leader_or_admin"]
 
 _DEFAULT_PARTY_LOCKS: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
 
@@ -115,7 +122,6 @@ class JoinPartyResult:
 
     party: Party
     member: PartyMember
-    became_host: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,7 +130,7 @@ class PartySelfInfoResult:
 
     party: Party
     member: PartyMember
-    is_host: bool
+    is_leader: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,47 +149,51 @@ class LeavePartyResult:
     """Outcome of a member leaving a party."""
 
     party: Party
-    previous_host_id: str | None
-    new_host_id: str | None
-    host_reassigned: bool
+    was_leader: bool
+    became_leaderless: bool
     became_empty: bool
     is_private: bool
 
 
 @dataclass(frozen=True, slots=True)
 class AddPartyMembersOutcome:
-    """Outcome of a host/admin adding one or more permanent members to a party."""
+    """Outcome of a leader/admin adding one or more permanent members to a party."""
 
     party: Party
     added_user_ids: tuple[str, ...]
     skipped_user_ids: tuple[str, ...]
-    previous_host_id: str | None
-    new_host_id: str | None
-    host_assigned: bool
 
 
 @dataclass(frozen=True, slots=True)
 class RemovePartyMemberResult:
-    """Outcome of a host/admin removing a member from a party."""
+    """Outcome of a leader/admin removing a member from a party."""
 
     party: Party
     removed_user_id: str
     self_removed: bool
-    previous_host_id: str | None
-    new_host_id: str | None
-    host_reassigned: bool
+    was_leader: bool
+    became_leaderless: bool
     became_empty: bool
     is_private: bool
 
 
 @dataclass(frozen=True, slots=True)
-class ReassignPartyHostResult:
-    """Outcome of reassigning a party's host to an active member."""
+class PromotePartyLeadersOutcome:
+    """Outcome of promoting one or more permanent members to party leader."""
 
     party: Party
-    previous_host_id: str | None
-    new_host_id: str
-    changed: bool
+    promoted_user_ids: tuple[str, ...]
+    skipped_leader_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DemotePartyLeadersOutcome:
+    """Outcome of demoting one or more party leaders back to regular members."""
+
+    party: Party
+    demoted_user_ids: tuple[str, ...]
+    skipped_non_leader_ids: tuple[str, ...]
+    became_leaderless: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,8 +228,16 @@ class PartyListViewData:
 
 
 @dataclass(frozen=True, slots=True)
-class PartyInfoViewData:
-    """Loaded party detail page and page-scoped display names."""
+class PartyInfoCardData:
+    """Loaded party summary card data and resolved leader display names."""
+
+    summary: PartyInfoSummary
+    display_names: dict[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class PartyMembersViewData:
+    """Loaded party member page and resolved display names."""
 
     page: PartyMembersPage
     display_names: dict[str, str]
@@ -244,7 +262,7 @@ async def _is_actor_server_admin(
         return False
 
 
-async def _ensure_host_or_admin(
+async def _ensure_leader_or_admin(
     *,
     db: AsyncIOMotorDatabase,
     guild_id: int,
@@ -252,14 +270,14 @@ async def _ensure_host_or_admin(
     actor: discord.User | discord.Member,
     action: str,
 ) -> None:
-    if party.host_id == str(actor.id):
+    if str(actor.id) in party.leader_ids:
         return
     if await _is_actor_server_admin(db=db, guild_id=guild_id, actor=actor):
         return
     raise PartyPermissionError(
         action=action,
         alias=party.alias,
-        is_private_empty=(party.access == PartyAccess.PRIVATE and party.host_id is None),
+        is_leaderless=(len(party.leader_ids) == 0),
     )
 
 
@@ -381,13 +399,38 @@ def _find_member(*, party: Party, user_id: str) -> PartyMember | None:
     return next((member for member in party.members if member.user_id == user_id), None)
 
 
-def _was_host_reassigned(
+def _display_name_sort_key(*, user_id: str, display_names: Mapping[str, str]) -> tuple[str, str]:
+    raw_name = display_names.get(user_id)
+    normalized = normalize_single_line(text=raw_name) if raw_name is not None else None
+    label = normalized if normalized is not None else f"User {user_id}"
+    return (label.casefold(), user_id)
+
+
+def sort_leader_ids_alphabetically(
     *,
-    previous_host_id: str | None,
-    new_host_id: str | None,
-    departed_user_id: str,
-) -> bool:
-    return previous_host_id == departed_user_id and new_host_id is not None and new_host_id != departed_user_id
+    leader_ids: Sequence[str],
+    display_names: Mapping[str, str],
+) -> tuple[str, ...]:
+    """Returns deduplicated leader user IDs sorted alphabetically by display name."""
+    deduped = dict.fromkeys(leader_ids)
+    return tuple(sorted(deduped, key=lambda uid: _display_name_sort_key(user_id=uid, display_names=display_names)))
+
+
+def sort_members_for_display(
+    *,
+    members: Sequence[PartyMember],
+    leader_ids: Sequence[str],
+    display_names: Mapping[str, str],
+) -> list[PartyMember]:
+    """Orders members with leaders first, then regular members, sorted alphabetically in each group."""
+    leader_set = set(leader_ids)
+    return sorted(
+        members,
+        key=lambda member: (
+            0 if member.user_id in leader_set else 1,
+            *_display_name_sort_key(user_id=member.user_id, display_names=display_names),
+        ),
+    )
 
 
 async def create_server_party(
@@ -404,7 +447,7 @@ async def create_server_party(
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> CreatePartyResult:
-    """Validates inputs and creates a new server party with `creator_id` as initial host."""
+    """Validates inputs and creates a new server party with `creator_id` as initial leader."""
     validated_name = validate_party_name(name=name)
     validated_alias = validate_party_alias(alias=alias)
     validated_category = validate_party_category(category)
@@ -444,7 +487,7 @@ async def prepare_party_edit(
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> PartyEditContext:
-    """Loads a party and verifies host/admin permission prior to opening the Edit Party modal."""
+    """Loads a party and verifies leader/admin permission prior to opening the Edit Party modal."""
     party = await _load_party_by_id_or_alias(
         db=db,
         server_id=str(guild_id),
@@ -453,7 +496,7 @@ async def prepare_party_edit(
         party_locks=party_locks,
         now=now,
     )
-    await _ensure_host_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="edit")
+    await _ensure_leader_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="edit")
     return PartyEditContext(party=party)
 
 
@@ -471,7 +514,7 @@ async def edit_server_party(
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> EditPartyResult:
-    """Validates updated metadata, enforces host/admin access, and atomically updates the party."""
+    """Validates updated metadata, enforces leader/admin access, and atomically updates the party."""
     validated_name = UNSET if isinstance(name, UnsetType) else validate_party_name(name=name)
     validated_alias = UNSET if isinstance(alias, UnsetType) else validate_party_alias(alias=alias)
     validated_category = UNSET if isinstance(category, UnsetType) else validate_party_category(category)
@@ -488,7 +531,7 @@ async def edit_server_party(
         party_locks=party_locks,
         now=now,
     ) as (party_oid, _, previous, locked_now):
-        await _ensure_host_or_admin(db=db, guild_id=guild_id, party=previous, actor=actor, action="edit")
+        await _ensure_leader_or_admin(db=db, guild_id=guild_id, party=previous, actor=actor, action="edit")
         try:
             updated = await update_party(
                 db=db,
@@ -561,7 +604,7 @@ async def join_server_party(
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> JoinPartyResult:
-    """Validates join parameters and adds the caller to a party (recovering host if empty)."""
+    """Validates join parameters and adds the caller to a party."""
     validated_type = validate_party_membership_type(membership_type)
     validated_bio = validate_party_bio(bio=bio)
     duration = (
@@ -587,7 +630,6 @@ async def join_server_party(
         ):
             raise PrivatePartyJoinError(alias=party.alias)
 
-        was_empty = len(party.members) == 0
         expires_at = compute_temp_member_expires_at(duration=duration, now=locked_now) if duration is not None else None
         try:
             updated = await create_party_member(
@@ -618,7 +660,6 @@ async def join_server_party(
     return JoinPartyResult(
         party=updated,
         member=joined_member,
-        became_host=was_empty and updated.host_id == actor_id_str,
     )
 
 
@@ -648,7 +689,7 @@ async def get_party_self_info(
     return PartySelfInfoResult(
         party=party,
         member=member,
-        is_host=(party.host_id == actor_id_str),
+        is_leader=(actor_id_str in party.leader_ids),
     )
 
 
@@ -716,7 +757,7 @@ async def leave_server_party(
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> LeavePartyResult:
-    """Removes caller from a party, auto-reassigning host or keeping empty party alive."""
+    """Removes caller from a party, updating leader status if they were a leader."""
     server_id = str(guild_id)
     actor_id_str = str(actor_id)
 
@@ -745,13 +786,8 @@ async def leave_server_party(
 
     return LeavePartyResult(
         party=result.party,
-        previous_host_id=result.previous_host_id,
-        new_host_id=result.new_host_id,
-        host_reassigned=_was_host_reassigned(
-            previous_host_id=result.previous_host_id,
-            new_host_id=result.new_host_id,
-            departed_user_id=actor_id_str,
-        ),
+        was_leader=result.was_leader,
+        became_leaderless=result.became_leaderless,
         became_empty=len(result.party.members) == 0,
         is_private=(result.party.access == PartyAccess.PRIVATE),
     )
@@ -781,7 +817,7 @@ async def add_members_to_party(
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> AddPartyMembersOutcome:
-    """Adds one or more guild members as permanent members (host or server admin only)."""
+    """Adds one or more guild members as permanent members (leader or server admin only)."""
     if not targets:
         raise ValueError("targets must contain at least one target")
 
@@ -805,9 +841,7 @@ async def add_members_to_party(
         party_locks=party_locks,
         now=now,
     ) as (party_oid, expected_alias, party, locked_now):
-        await _ensure_host_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="add")
-        previous_host_id = party.host_id
-        was_empty = len(party.members) == 0
+        await _ensure_leader_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="add")
         try:
             result = await add_party_members(
                 db=db,
@@ -830,9 +864,6 @@ async def add_members_to_party(
         party=result.party,
         added_user_ids=result.added_user_ids,
         skipped_user_ids=result.skipped_user_ids,
-        previous_host_id=previous_host_id,
-        new_host_id=result.party.host_id,
-        host_assigned=was_empty and result.party.host_id is not None,
     )
 
 
@@ -848,7 +879,7 @@ async def remove_member_from_party(
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> RemovePartyMemberResult:
-    """Removes a member (including departed guild members) from a party (host or server admin only)."""
+    """Removes a member (including departed guild members) from a party (leader or server admin only)."""
     if target is not None:
         if is_bot_or_system_user(target):
             raise PartyBotTargetError.from_user(user=target, action="remove")
@@ -868,7 +899,7 @@ async def remove_member_from_party(
         party_locks=party_locks,
         now=now,
     ) as (party_oid, expected_alias, party, locked_now):
-        await _ensure_host_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="remove")
+        await _ensure_leader_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="remove")
         if _find_member(party=party, user_id=target_id_str) is None:
             raise PartyTargetNotMemberError(alias=party.alias, user_id=target_id_str, action="remove")
 
@@ -888,35 +919,40 @@ async def remove_member_from_party(
         party=result.party,
         removed_user_id=target_id_str,
         self_removed=(target_id_str == str(actor.id)),
-        previous_host_id=result.previous_host_id,
-        new_host_id=result.new_host_id,
-        host_reassigned=_was_host_reassigned(
-            previous_host_id=result.previous_host_id,
-            new_host_id=result.new_host_id,
-            departed_user_id=target_id_str,
-        ),
+        was_leader=result.was_leader,
+        became_leaderless=result.became_leaderless,
         became_empty=len(result.party.members) == 0,
         is_private=(result.party.access == PartyAccess.PRIVATE),
     )
 
 
-async def reassign_party_host(
+async def promote_members_to_leaders(
     *,
     db: AsyncIOMotorDatabase,
     guild_id: int,
     actor: discord.User | discord.Member,
-    target: discord.User | discord.Member,
+    targets: Sequence[discord.Member],
     alias: str | None = None,
     party_id: ObjectId | str | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
-) -> ReassignPartyHostResult:
-    """Reassigns the party host to an existing active member (host or server admin only)."""
-    if is_bot_or_system_user(target):
-        raise PartyBotTargetError.from_user(user=target, action="host")
+) -> PromotePartyLeadersOutcome:
+    """Promotes one or more permanent active party members to leader (leader or server admin only)."""
+    if not targets:
+        raise ValueError("targets must contain at least one target")
+
+    deduped_ids: list[str] = []
+    seen_ids: set[str] = set()
+    for target in targets:
+        target_id = _ensure_guild_member_target(target=target, guild_id=guild_id)
+        if is_bot_or_system_user(target):
+            raise PartyBotTargetError.from_user(user=target, action="promote")
+        target_id_str = str(target_id)
+        if target_id_str not in seen_ids:
+            seen_ids.add(target_id_str)
+            deduped_ids.append(target_id_str)
 
     server_id = str(guild_id)
-    target_id_str = str(target.id)
     async with _acquire_locked_party(
         db=db,
         server_id=server_id,
@@ -925,24 +961,105 @@ async def reassign_party_host(
         party_locks=party_locks,
         now=now,
     ) as (party_oid, expected_alias, party, locked_now):
-        await _ensure_host_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="host")
-        result = await update_party_host(
+        await _ensure_leader_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="promote")
+        try:
+            result = await promote_party_leaders(
+                db=db,
+                party_id=party_oid,
+                server_id=server_id,
+                user_ids=deduped_ids,
+                now=locked_now,
+            )
+        except PartyLeaderCapacityError as err:
+            raise PartyLeaderCapacityReachedError(
+                max_leaders=err.max_leaders,
+                current_count=err.current_count,
+                requested_count=err.requested_count,
+            ) from err
+
+        if result is None:
+            raise PartyNotFoundError(alias=expected_alias, party_id=str(party_oid))
+        if result.not_member_user_ids:
+            raise PartyTargetNotMemberError(
+                alias=result.party.alias,
+                user_ids=result.not_member_user_ids,
+                action="promote",
+            )
+        if result.temporary_member_user_ids:
+            raise PartyTemporaryLeaderError(
+                alias=result.party.alias,
+                user_ids=result.temporary_member_user_ids,
+            )
+
+    return PromotePartyLeadersOutcome(
+        party=result.party,
+        promoted_user_ids=result.promoted_user_ids,
+        skipped_leader_ids=result.already_leader_user_ids,
+    )
+
+
+async def demote_leaders_from_party(
+    *,
+    db: AsyncIOMotorDatabase,
+    guild_id: int,
+    actor: discord.User | discord.Member,
+    targets: Sequence[discord.User | discord.Member] = (),
+    target_user_ids: Sequence[int] = (),
+    alias: str | None = None,
+    party_id: ObjectId | str | None = None,
+    party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
+    now: datetime | None = None,
+) -> DemotePartyLeadersOutcome:
+    """Demotes one or more party leaders back to regular members (leader or server admin only)."""
+    if not targets and not target_user_ids:
+        raise ValueError("Either targets or target_user_ids must contain at least one target")
+
+    deduped_ids: list[str] = []
+    seen_ids: set[str] = set()
+    for target in targets:
+        if is_bot_or_system_user(target):
+            raise PartyBotTargetError.from_user(user=target, action="demote")
+        uid_str = str(target.id)
+        if uid_str not in seen_ids:
+            seen_ids.add(uid_str)
+            deduped_ids.append(uid_str)
+    for raw_uid in target_user_ids:
+        uid_str = str(raw_uid)
+        if uid_str not in seen_ids:
+            seen_ids.add(uid_str)
+            deduped_ids.append(uid_str)
+
+    server_id = str(guild_id)
+    async with _acquire_locked_party(
+        db=db,
+        server_id=server_id,
+        party_id=party_id,
+        alias=alias,
+        party_locks=party_locks,
+        now=now,
+    ) as (party_oid, expected_alias, party, locked_now):
+        await _ensure_leader_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="demote")
+        result = await demote_party_leaders(
             db=db,
             party_id=party_oid,
             server_id=server_id,
-            new_host_id=target_id_str,
+            user_ids=deduped_ids,
             now=locked_now,
         )
         if result is None:
             raise PartyNotFoundError(alias=expected_alias, party_id=str(party_oid))
-        if not result.target_is_member:
-            raise PartyTargetNotMemberError(alias=result.party.alias, user_id=target_id_str, action="host")
+        if result.not_member_user_ids:
+            raise PartyTargetNotMemberError(
+                alias=result.party.alias,
+                user_ids=result.not_member_user_ids,
+                action="demote",
+            )
 
-    return ReassignPartyHostResult(
+    return DemotePartyLeadersOutcome(
         party=result.party,
-        previous_host_id=result.previous_host_id,
-        new_host_id=target_id_str,
-        changed=result.changed,
+        demoted_user_ids=result.demoted_user_ids,
+        skipped_non_leader_ids=result.not_leader_user_ids,
+        became_leaderless=result.became_leaderless,
     )
 
 
@@ -956,7 +1073,7 @@ async def prepare_party_delete(
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> PartyDeleteContext:
-    """Loads a party and verifies host/admin permission prior to delete confirmation."""
+    """Loads a party and verifies leader/admin permission prior to delete confirmation."""
     party = await _load_party_by_id_or_alias(
         db=db,
         server_id=str(guild_id),
@@ -965,7 +1082,7 @@ async def prepare_party_delete(
         party_locks=party_locks,
         now=now,
     )
-    await _ensure_host_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="delete")
+    await _ensure_leader_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="delete")
     return PartyDeleteContext(party=party)
 
 
@@ -979,7 +1096,7 @@ async def delete_server_party(
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> DeletePartyResult:
-    """Verifies host/admin access and deletes a party document."""
+    """Verifies leader/admin access and deletes a party document."""
     server_id = str(guild_id)
     async with _acquire_locked_party(
         db=db,
@@ -989,7 +1106,7 @@ async def delete_server_party(
         party_locks=party_locks,
         now=now,
     ) as (party_oid, expected_alias, party, _):
-        await _ensure_host_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="delete")
+        await _ensure_leader_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="delete")
         deleted = await delete_party(db=db, party_id=party_oid, server_id=server_id)
         if deleted is None:
             raise PartyNotFoundError(alias=expected_alias, party_id=str(party_oid))
@@ -1055,20 +1172,19 @@ async def load_server_parties_page(
     return PartyListViewData(page=list_page)
 
 
-async def load_party_members_page(
+async def load_party_info_card(
     *,
     db: AsyncIOMotorDatabase,
     guild_id: int,
     alias: str | None = None,
     party_id: ObjectId | str | None = None,
-    page: int = 0,
-    page_size: int = DEFAULT_PARTY_PAGE_SIZE,
     guild: discord.Guild | None = None,
     bot: discord.Client | None = None,
+    existing_display_names: Mapping[str, str] | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
-) -> PartyInfoViewData:
-    """Loads one 25-member party roster page and resolves display names only for that page."""
+) -> PartyInfoCardData:
+    """Loads party metadata, sorted leader list, and member count for `PartyInfoView`."""
     server_id = str(guild_id)
     party_oid, not_found_alias, _ = await _resolve_party_id(
         db=db,
@@ -1080,30 +1196,115 @@ async def load_party_members_page(
     )
     locks = _resolve_locks(party_locks)
 
-    members_page = await get_party_members_page(
+    summary = await get_party_info(
         db=db,
         party_id=party_oid,
         server_id=server_id,
-        page=page,
-        page_size=page_size,
         now=now,
         party_locks=locks,
     )
-    if members_page is None:
+    if summary is None:
         raise PartyNotFoundError(
             alias=not_found_alias,
             party_id=None if not_found_alias is not None else str(party_oid),
         )
 
-    target_user_ids = [member.user_id for member in members_page.members]
-    if members_page.host_id is not None:
-        target_user_ids.append(members_page.host_id)
+    display_names = await resolve_display_names(
+        guild=guild,
+        bot=bot,
+        user_ids=summary.leader_ids,
+        existing=existing_display_names,
+    )
+    sorted_leaders = sort_leader_ids_alphabetically(
+        leader_ids=summary.leader_ids,
+        display_names=display_names,
+    )
+    return PartyInfoCardData(
+        summary=replace(summary, leader_ids=sorted_leaders),
+        display_names=display_names,
+    )
+
+
+async def load_party_members_page(
+    *,
+    db: AsyncIOMotorDatabase,
+    guild_id: int,
+    alias: str | None = None,
+    party_id: ObjectId | str | None = None,
+    page: int = 0,
+    page_size: int = DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
+    guild: discord.Guild | None = None,
+    bot: discord.Client | None = None,
+    existing_display_names: Mapping[str, str] | None = None,
+    party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
+    now: datetime | None = None,
+) -> PartyMembersViewData:
+    """Loads an alphabetically sorted (leaders first) 15-member roster page."""
+    if isinstance(page_size, bool) or page_size <= 0:
+        raise ValueError("page_size must be positive")
+
+    party = await _load_party_by_id_or_alias(
+        db=db,
+        server_id=str(guild_id),
+        party_id=party_id,
+        alias=alias,
+        party_locks=party_locks,
+        now=now,
+    )
+    target_user_ids = [member.user_id for member in party.members]
     display_names = await resolve_display_names(
         guild=guild,
         bot=bot,
         user_ids=target_user_ids,
+        existing=existing_display_names,
     )
-    return PartyInfoViewData(
+    sorted_leader_ids = sort_leader_ids_alphabetically(
+        leader_ids=party.leader_ids,
+        display_names=display_names,
+    )
+    sorted_members = sort_members_for_display(
+        members=party.members,
+        leader_ids=sorted_leader_ids,
+        display_names=display_names,
+    )
+    total_count = len(sorted_members)
+    if total_count <= 0:
+        members_page = PartyMembersPage(
+            party_id=party.id,
+            server_id=party.server_id,
+            name=party.name,
+            alias=party.alias,
+            category=party.category,
+            access=party.access,
+            description=party.description,
+            leader_ids=sorted_leader_ids,
+            members=(),
+            page=0,
+            page_size=page_size,
+            total_count=0,
+            total_pages=1,
+        )
+    else:
+        total_pages = math.ceil(total_count / page_size)
+        clamped_page = max(0, min(page, total_pages - 1))
+        start = clamped_page * page_size
+        members_page = PartyMembersPage(
+            party_id=party.id,
+            server_id=party.server_id,
+            name=party.name,
+            alias=party.alias,
+            category=party.category,
+            access=party.access,
+            description=party.description,
+            leader_ids=sorted_leader_ids,
+            members=tuple(sorted_members[start : start + page_size]),
+            page=clamped_page,
+            page_size=page_size,
+            total_count=total_count,
+            total_pages=total_pages,
+        )
+
+    return PartyMembersViewData(
         page=members_page,
         display_names=display_names,
     )
@@ -1120,9 +1321,9 @@ async def load_party_autocomplete_candidates(
     now: datetime | None = None,
 ) -> list[PartyListEntry]:
     """Returns up to 25 matching parties filtered by command permission scope."""
-    if scope == "host_or_admin":
+    if scope == "leader_or_admin":
         is_admin = await _is_actor_server_admin(db=db, guild_id=guild_id, actor=user)
-        db_scope: PartyAutocompleteScope = "all" if is_admin else "host"
+        db_scope: PartyAutocompleteScope = "all" if is_admin else "leader"
     elif scope in {"all", "member"}:
         db_scope = scope
     else:

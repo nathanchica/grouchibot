@@ -9,20 +9,21 @@ from discord.ext import commands
 from command_docs.party import PARTY_COMMAND_DOCS
 from db.constants import EmbedColor, PartyAccess, PartyCategory, PartyMembershipType
 from db.models import Party, PartyMember
-from db.parties import PartyListEntry, PartyListPage, PartyMembersPage
+from db.parties import PartyInfoSummary, PartyListEntry, PartyListPage
 from handlers.common import is_mention_command_succeeded
 from handlers.party.mention import handle_mention_party
 from services.party.actions import (
     AddPartyMembersOutcome,
+    DemotePartyLeadersOutcome,
     LeavePartyResult,
     PartyAnnounceResult,
     PartyDeleteContext,
     PartyEditContext,
-    PartyInfoViewData,
+    PartyInfoCardData,
     PartyJoinContext,
     PartyListViewData,
     PartySelfInfoResult,
-    ReassignPartyHostResult,
+    PromotePartyLeadersOutcome,
     RemovePartyMemberResult,
 )
 from services.party.errors import PartyNotFoundError, PartyPermissionError
@@ -49,6 +50,7 @@ def _make_member(user_id: int = 222, *, display_name: str = "Alice", bot: bool =
     member.bot = bot
     member.system = False
     member.display_name = display_name
+    member.display_avatar = MagicMock(url=f"https://cdn.example/{user_id}.png")
     member.mention = f"<@{user_id}>"
     member.guild_permissions = discord.Permissions.none()
     member.roles = []
@@ -100,7 +102,7 @@ def _make_party(*, alias: str = "zak") -> Party:
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
         description="Bring potions",
-        host_id="222",
+        leader_ids=["222"],
         members=[member],
         created_by="222",
         created_at=now,
@@ -178,7 +180,7 @@ async def test_handle_mention_party_create_view_join_edit_self_delete_views():
 
     # view (<alias>)
     view_ctx = _make_context()
-    members_page = PartyMembersPage(
+    summary = PartyInfoSummary(
         party_id=party.id,
         server_id="111",
         name=party.name,
@@ -186,27 +188,21 @@ async def test_handle_mention_party_create_view_join_edit_self_delete_views():
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
         description=party.description,
-        host_id="222",
-        members=tuple(party.members),
-        page=0,
-        page_size=25,
-        total_count=1,
-        total_pages=1,
+        leader_ids=("222",),
+        member_count=1,
     )
     with (
         patch(
-            "handlers.party.mention.load_party_members_page",
-            new=AsyncMock(return_value=PartyInfoViewData(page=members_page, display_names={"222": "Alice"})),
-        ) as mock_load_members,
+            "handlers.party.mention.load_party_info_card",
+            new=AsyncMock(return_value=PartyInfoCardData(summary=summary, display_names={"222": "Alice"})),
+        ) as mock_load_info,
         patch("handlers.party.mention.get_embed_color", new=AsyncMock(return_value=0x112233)),
     ):
         await handle_mention_party(bot=bot, context=view_ctx, args="zak")
-    mock_load_members.assert_awaited_once_with(
+    mock_load_info.assert_awaited_once_with(
         db=bot.db,
         guild_id=111,
         alias="zak",
-        page=0,
-        page_size=25,
         guild=view_ctx.guild,
         bot=bot,
     )
@@ -243,7 +239,7 @@ async def test_handle_mention_party_create_view_join_edit_self_delete_views():
 
     # self
     self_ctx = _make_context()
-    self_info = PartySelfInfoResult(party=party, member=party.members[0], is_host=True)
+    self_info = PartySelfInfoResult(party=party, member=party.members[0], is_leader=True)
     with (
         patch("handlers.party.mention.get_party_self_info", new=AsyncMock(return_value=self_info)),
         patch("handlers.party.mention.get_embed_color", new=AsyncMock(return_value=0x112233)),
@@ -252,6 +248,9 @@ async def test_handle_mention_party_create_view_join_edit_self_delete_views():
     self_view = self_ctx.reply.await_args.kwargs["view"]
     assert isinstance(self_view, PartySelfView)
     assert self_view.is_ephemeral is False
+    assert self_view.display_name == "Alice"
+    assert self_view.thumbnail is not None
+    assert self_view.thumbnail.media.url == "https://cdn.example/222.png"
     assert is_mention_command_succeeded(context=self_ctx) is True
     self_view.stop()
 
@@ -282,7 +281,7 @@ async def test_handle_mention_party_list_stops_single_page_and_keeps_multi_page_
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
         member_count=2,
-        host_id="222",
+        leader_ids=("222",),
     )
 
     single_ctx = _make_context()
@@ -317,7 +316,7 @@ async def test_handle_mention_party_list_stops_single_page_and_keeps_multi_page_
     multi_view.stop()
 
 
-async def test_handle_mention_party_leave_add_remove_host_and_idempotency():
+async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempotency():
     bot = _make_bot()
     party = _make_party()
 
@@ -325,9 +324,8 @@ async def test_handle_mention_party_leave_add_remove_host_and_idempotency():
     leave_ctx = _make_context()
     leave_res = LeavePartyResult(
         party=party,
-        previous_host_id="222",
-        new_host_id="333",
-        host_reassigned=True,
+        was_leader=True,
+        became_leaderless=True,
         became_empty=False,
         is_private=False,
     )
@@ -336,7 +334,7 @@ async def test_handle_mention_party_leave_add_remove_host_and_idempotency():
         patch("handlers.party.mention.get_embed_color", new=AsyncMock(return_value=0x112233)),
     ):
         await handle_mention_party(bot=bot, context=leave_ctx, args="leave zak")
-    assert "<@333> is now the party host." in leave_ctx.reply.await_args.kwargs["embed"].description
+    assert "This party now has no leaders" in leave_ctx.reply.await_args.kwargs["embed"].description
     assert is_mention_command_succeeded(context=leave_ctx) is True
 
     # add (with added members -> marked succeeded immediately even if reply fails)
@@ -348,9 +346,6 @@ async def test_handle_mention_party_leave_add_remove_host_and_idempotency():
         party=party,
         added_user_ids=(str(target_id),),
         skipped_user_ids=(),
-        previous_host_id="222",
-        new_host_id="222",
-        host_assigned=False,
     )
     with (
         patch("handlers.party.mention.add_members_to_party", new=AsyncMock(return_value=add_res)),
@@ -367,9 +362,6 @@ async def test_handle_mention_party_leave_add_remove_host_and_idempotency():
         party=party,
         added_user_ids=(),
         skipped_user_ids=(str(target_id),),
-        previous_host_id="222",
-        new_host_id="222",
-        host_assigned=False,
     )
     with (
         patch("handlers.party.mention.add_members_to_party", new=AsyncMock(return_value=skip_res)),
@@ -395,9 +387,8 @@ async def test_handle_mention_party_leave_add_remove_host_and_idempotency():
         party=party,
         removed_user_id=str(departed_id),
         self_removed=False,
-        previous_host_id="222",
-        new_host_id="222",
-        host_reassigned=False,
+        was_leader=False,
+        became_leaderless=False,
         became_empty=False,
         is_private=False,
     )
@@ -416,38 +407,77 @@ async def test_handle_mention_party_leave_add_remove_host_and_idempotency():
     assert f"Removed <@{departed_id}>" in remove_ctx.reply.await_args.kwargs["embed"].description
     assert is_mention_command_succeeded(context=remove_ctx) is True
 
-    # host changed vs unchanged
-    host_ctx = _make_context()
-    host_ctx.guild.get_member = MagicMock(return_value=target_member)
-    host_changed = ReassignPartyHostResult(
+    # promote changed vs noop
+    promote_ctx = _make_context()
+    promote_ctx.guild.get_member = MagicMock(return_value=target_member)
+    promote_changed = PromotePartyLeadersOutcome(
         party=party,
-        previous_host_id="222",
-        new_host_id=str(target_id),
-        changed=True,
+        promoted_user_ids=(str(target_id),),
+        skipped_leader_ids=(),
     )
     with (
-        patch("handlers.party.mention.reassign_party_host", new=AsyncMock(return_value=host_changed)),
+        patch("handlers.party.mention.promote_members_to_leaders", new=AsyncMock(return_value=promote_changed)),
         patch("handlers.party.mention.get_embed_color", new=AsyncMock(return_value=0x112233)),
     ):
-        await handle_mention_party(bot=bot, context=host_ctx, args=f"zak host <@{target_id}>")
-    assert f"<@{target_id}> is now the host" in host_ctx.reply.await_args.kwargs["embed"].description
-    assert is_mention_command_succeeded(context=host_ctx) is True
+        await handle_mention_party(bot=bot, context=promote_ctx, args=f"zak promote <@{target_id}>")
+    assert f"Promoted <@{target_id}> to leader" in promote_ctx.reply.await_args.kwargs["embed"].description
+    assert is_mention_command_succeeded(context=promote_ctx) is True
 
-    host_noop_ctx = _make_context()
-    host_noop_ctx.guild.get_member = MagicMock(return_value=target_member)
-    host_unchanged = ReassignPartyHostResult(
+    promote_noop_ctx = _make_context()
+    promote_noop_ctx.guild.get_member = MagicMock(return_value=target_member)
+    promote_unchanged = PromotePartyLeadersOutcome(
         party=party,
-        previous_host_id=str(target_id),
-        new_host_id=str(target_id),
-        changed=False,
+        promoted_user_ids=(),
+        skipped_leader_ids=(str(target_id),),
     )
     with (
-        patch("handlers.party.mention.reassign_party_host", new=AsyncMock(return_value=host_unchanged)),
+        patch("handlers.party.mention.promote_members_to_leaders", new=AsyncMock(return_value=promote_unchanged)),
         patch("handlers.party.mention.get_embed_color", new=AsyncMock(return_value=0x112233)),
         patch("handlers.party.mention.send_non_pinging_reply", new=AsyncMock(return_value=None)),
     ):
-        await handle_mention_party(bot=bot, context=host_noop_ctx, args=f"zak host <@{target_id}>")
-    assert is_mention_command_succeeded(context=host_noop_ctx) is False
+        await handle_mention_party(bot=bot, context=promote_noop_ctx, args=f"zak promote <@{target_id}>")
+    assert is_mention_command_succeeded(context=promote_noop_ctx) is False
+
+    # demote changed (departed supported) vs noop
+    demote_ctx = _make_context()
+    demote_changed = DemotePartyLeadersOutcome(
+        party=party,
+        demoted_user_ids=(str(departed_id),),
+        skipped_non_leader_ids=(),
+        became_leaderless=True,
+    )
+    with (
+        patch(
+            "handlers.party.mention.demote_leaders_from_party",
+            new=AsyncMock(return_value=demote_changed),
+        ) as mock_dem,
+        patch("handlers.party.mention.get_embed_color", new=AsyncMock(return_value=0x112233)),
+    ):
+        await handle_mention_party(bot=bot, context=demote_ctx, args=f"zak demote <@{departed_id}>")
+    mock_dem.assert_awaited_once_with(
+        db=bot.db,
+        guild_id=111,
+        actor=demote_ctx.author,
+        target_user_ids=(departed_id,),
+        alias="zak",
+    )
+    assert f"Demoted <@{departed_id}> from leader" in demote_ctx.reply.await_args.kwargs["embed"].description
+    assert is_mention_command_succeeded(context=demote_ctx) is True
+
+    demote_noop_ctx = _make_context()
+    demote_unchanged = DemotePartyLeadersOutcome(
+        party=party,
+        demoted_user_ids=(),
+        skipped_non_leader_ids=(str(departed_id),),
+        became_leaderless=False,
+    )
+    with (
+        patch("handlers.party.mention.demote_leaders_from_party", new=AsyncMock(return_value=demote_unchanged)),
+        patch("handlers.party.mention.get_embed_color", new=AsyncMock(return_value=0x112233)),
+        patch("handlers.party.mention.send_non_pinging_reply", new=AsyncMock(return_value=None)),
+    ):
+        await handle_mention_party(bot=bot, context=demote_noop_ctx, args=f"zak demote <@{departed_id}>")
+    assert is_mention_command_succeeded(context=demote_noop_ctx) is False
 
 
 async def test_handle_mention_party_announce_chunks_and_delivery_idempotency():
@@ -514,7 +544,7 @@ async def test_handle_mention_party_service_errors_stay_unmarked_and_unexpected_
 
     not_found_ctx = _make_context()
     with patch(
-        "handlers.party.mention.load_party_members_page",
+        "handlers.party.mention.load_party_info_card",
         new=AsyncMock(side_effect=PartyNotFoundError(alias="missing")),
     ):
         await handle_mention_party(bot=bot, context=not_found_ctx, args="missing")
@@ -527,7 +557,7 @@ async def test_handle_mention_party_service_errors_stay_unmarked_and_unexpected_
         new=AsyncMock(side_effect=PartyPermissionError(action="edit", alias="zak")),
     ):
         await handle_mention_party(bot=bot, context=perm_ctx, args="zak edit")
-    assert "Only the party host or a server admin can edit `zak`." in perm_ctx.reply.await_args.args[0]
+    assert "Only a party leader or a server admin can edit `zak`." in perm_ctx.reply.await_args.args[0]
     assert is_mention_command_succeeded(context=perm_ctx) is False
 
     db_err_ctx = _make_context()

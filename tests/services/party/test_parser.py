@@ -4,7 +4,7 @@ import discord
 import pytest
 from discord.ext import commands
 
-from db.constants import PARTY_MAX_MEMBERS, PARTY_RESERVED_ALIASES
+from db.constants import PARTY_MAX_LEADERS, PARTY_MAX_MEMBERS, PARTY_RESERVED_ALIASES
 from services.party.errors import (
     InvalidPartyAliasError,
     InvalidPartyAnnouncementError,
@@ -18,6 +18,7 @@ from services.party.parser import (
     ParsedPartySyntax,
     PartyMentionParseResult,
     extract_party_add_target_ids,
+    extract_party_target_ids,
     extract_single_party_target_id,
     parse_party_command_syntax,
     parse_party_mention_args,
@@ -146,8 +147,12 @@ def test_parse_result_success_property():
             ParsedPartySyntax(action="remove", alias="lucid", target_user_ids=(TARGET_1_ID,)),
         ),
         (
-            f"lucid host <@{TARGET_1_ID}>",
-            ParsedPartySyntax(action="host", alias="lucid", target_user_ids=(TARGET_1_ID,)),
+            f"lucid promote <@{TARGET_2_ID}>, <@!{TARGET_1_ID}> <@{TARGET_2_ID}>",
+            ParsedPartySyntax(action="promote", alias="lucid", target_user_ids=(TARGET_2_ID, TARGET_1_ID)),
+        ),
+        (
+            f"lucid DEMOTE <@{TARGET_1_ID}> <@{TARGET_2_ID}>",
+            ParsedPartySyntax(action="demote", alias="lucid", target_user_ids=(TARGET_1_ID, TARGET_2_ID)),
         ),
         (
             "lucid announce   Hello raiders!\nBring potions  ",
@@ -182,7 +187,8 @@ def test_parse_party_command_syntax_valid_routing(args: str | None, expected: Pa
         ("remove @user", "alias_first_usage", "remove"),
         ("kick @user", "alias_first_usage", "remove"),
         ("edit lucid", "alias_first_usage", "edit"),
-        ("host @user", "alias_first_usage", "host"),
+        ("promote @user", "alias_first_usage", "promote"),
+        ("demote @user", "alias_first_usage", "demote"),
         ("delete lucid", "alias_first_usage", "delete"),
         ("announce hi", "alias_first_usage", "announce"),
         ("lucid unknown", "unknown_action", "unknown"),
@@ -248,7 +254,23 @@ def test_extract_party_add_target_ids_enforces_max_members():
     assert exc_info.value.max_targets == PARTY_MAX_MEMBERS
 
 
-@pytest.mark.parametrize("action", ["remove", "host"])
+@pytest.mark.parametrize("action", ["promote", "demote"])
+def test_extract_party_leader_target_ids_enforces_max_leaders(action: str):
+    base = 700000000000000000
+    too_many = " ".join(f"<@{base + i}>" for i in range(PARTY_MAX_LEADERS + 1))
+    with pytest.raises(PartyParseError) as exc_info:
+        extract_party_target_ids(
+            args=too_many,
+            action=action,  # type: ignore[arg-type]
+            alias="boss",
+            max_targets=PARTY_MAX_LEADERS,
+        )
+    assert exc_info.value.reason == "too_many_targets"
+    assert exc_info.value.action == action
+    assert exc_info.value.max_targets == PARTY_MAX_LEADERS
+
+
+@pytest.mark.parametrize("action", ["remove"])
 @pytest.mark.parametrize(
     ("args", "expected_reason"),
     [
@@ -292,7 +314,7 @@ async def test_parse_party_mention_args_guards_dm_and_author():
         await parse_party_mention_args(context=no_author_ctx, args="list")
 
 
-async def test_parse_party_mention_args_resolves_add_host_remove_and_announce():
+async def test_parse_party_mention_args_resolves_add_promote_demote_remove_and_announce():
     actor = _make_member(user_id=ACTOR_ID, display_name="Alice")
     bob = _make_member(user_id=TARGET_1_ID, display_name="Bob")
     fetched_carol = _make_member(user_id=TARGET_2_ID, display_name="Carol")
@@ -329,22 +351,44 @@ async def test_parse_party_mention_args_resolves_add_host_remove_and_announce():
     assert isinstance(bot_add.error, PartyBotTargetError)
     assert bot_add.error.is_system is False
 
-    sys_host = await parse_party_mention_args(context=ctx, args=f"Lucid host <@{SYSTEM_ID}>")
-    assert not sys_host.success
-    assert isinstance(sys_host.error, PartyBotTargetError)
-    assert sys_host.error.is_system is True
+    sys_promote = await parse_party_mention_args(context=ctx, args=f"Lucid promote <@{SYSTEM_ID}>")
+    assert not sys_promote.success
+    assert isinstance(sys_promote.error, PartyBotTargetError)
+    assert sys_promote.error.is_system is True
 
-    missing_host = await parse_party_mention_args(context=ctx, args=f"Lucid host <@{DEPARTED_ID}>")
-    assert not missing_host.success
-    assert isinstance(missing_host.error, PartyMemberNotFoundError)
+    missing_promote = await parse_party_mention_args(context=ctx, args=f"Lucid promote <@{DEPARTED_ID}>")
+    assert not missing_promote.success
+    assert isinstance(missing_promote.error, PartyMemberNotFoundError)
 
-    ok_host = await parse_party_mention_args(context=ctx, args=f"Lucid host <@{TARGET_1_ID}>")
-    assert ok_host.success is True
-    assert ok_host.command == ParsedPartyMentionCommand(
-        action="host",
-        alias="lucid",
-        targets=(bob,),
+    ok_promote = await parse_party_mention_args(
+        context=ctx,
+        args=f"Lucid promote <@{TARGET_1_ID}>, <@{TARGET_2_ID}>",
     )
+    assert ok_promote.success is True
+    assert ok_promote.command == ParsedPartyMentionCommand(
+        action="promote",
+        alias="lucid",
+        targets=(bob, fetched_carol),
+    )
+
+    # Demote allows departed uncached users without calling fetch_member or fetch_user.
+    ctx.guild.fetch_member.reset_mock()
+    ok_demote = await parse_party_mention_args(
+        context=ctx,
+        args=f"Lucid demote <@{TARGET_1_ID}> <@{DEPARTED_ID}>",
+    )
+    assert ok_demote.success is True
+    assert ok_demote.command == ParsedPartyMentionCommand(
+        action="demote",
+        alias="lucid",
+        target_user_ids=(TARGET_1_ID, DEPARTED_ID),
+    )
+    ctx.guild.fetch_member.assert_not_awaited()
+    ctx.bot.fetch_user.assert_not_awaited()
+
+    bot_demote = await parse_party_mention_args(context=ctx, args=f"Lucid demote <@{BOT_ID}>")
+    assert not bot_demote.success
+    assert isinstance(bot_demote.error, PartyBotTargetError)
 
     # Remove allows departed uncached users without calling fetch_member or fetch_user.
     ctx.guild.fetch_member.reset_mock()

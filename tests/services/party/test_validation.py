@@ -67,7 +67,9 @@ def test_validate_party_alias():
         assert exc_info.value.reason == "invalid_format"
         assert exc_info.value.max_length == PARTY_ALIAS_MAX_LENGTH
 
-    assert len(PARTY_RESERVED_ALIASES) == 14
+    assert len(PARTY_RESERVED_ALIASES) == 15
+    assert {"promote", "demote"} <= PARTY_RESERVED_ALIASES
+    assert "host" not in PARTY_RESERVED_ALIASES
     for reserved in PARTY_RESERVED_ALIASES:
         with pytest.raises(InvalidPartyAliasError) as exc_info:
             validate_party_alias(alias=f" {reserved.upper()} ")

@@ -45,6 +45,9 @@ def _matches_expr(doc_val: Any, cond: Any) -> bool:
             else:
                 raise AssertionError(f"Unsupported operator in fake collection: {op}")
         return True
+    if isinstance(doc_val, list) and not isinstance(cond, list):
+        normalized_target = _normalize_compare_value(cond)
+        return any(_normalize_compare_value(item) == normalized_target for item in doc_val)
     return _normalize_compare_value(doc_val) == _normalize_compare_value(cond)
 
 
@@ -191,28 +194,29 @@ class InMemoryPartiesCollection:
             if not _matches_filter(doc, match_stage):
                 continue
             members = doc.get("members", [])
-            slice_spec = project_stage["members"]["$slice"]
-            skip, limit = slice_spec[1], slice_spec[2]
             filter_cond = project_stage["has_expired"]["$gt"][0]["$size"]["$filter"]["cond"]["$and"]
             cutoff = _normalize_compare_value(filter_cond[1]["$lte"][1])
             has_expired = any(
                 m.get("expires_at") is not None and _normalize_compare_value(m["expires_at"]) <= cutoff for m in members
             )
-            results.append(
-                {
-                    "_id": doc["_id"],
-                    "server_id": doc["server_id"],
-                    "name": doc["name"],
-                    "alias": doc["alias"],
-                    "category": doc["category"],
-                    "access": doc["access"],
-                    "description": doc.get("description"),
-                    "host_id": doc.get("host_id"),
-                    "members": copy.deepcopy(members[skip : skip + limit]),
-                    "total_members": len(members),
-                    "has_expired": has_expired,
-                }
-            )
+            projected_doc: dict[str, Any] = {
+                "_id": doc["_id"],
+                "server_id": doc["server_id"],
+                "name": doc["name"],
+                "alias": doc["alias"],
+                "category": doc["category"],
+                "access": doc["access"],
+                "description": doc.get("description"),
+                "leader_ids": copy.deepcopy(doc.get("leader_ids", [])),
+                "total_members": len(members),
+                "has_expired": has_expired,
+            }
+            members_proj = project_stage.get("members")
+            if isinstance(members_proj, dict) and "$slice" in members_proj:
+                slice_spec = members_proj["$slice"]
+                skip, limit = slice_spec[1], slice_spec[2]
+                projected_doc["members"] = copy.deepcopy(members[skip : skip + limit])
+            results.append(projected_doc)
         return InMemoryCursor(results)
 
 

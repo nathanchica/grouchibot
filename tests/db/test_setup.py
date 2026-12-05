@@ -115,6 +115,9 @@ async def test_init_db_initializes_all_collections_schemas_and_indexes():
     assert index_map["idx_member_expires_at"]["partialFilterExpression"] == {"members.expires_at": {"$type": "date"}}
     assert "quest" in PARTIES_VALIDATOR["$jsonSchema"]["properties"]["category"]["enum"]
     assert PARTIES_VALIDATOR["$jsonSchema"]["properties"]["members"]["maxItems"] == PARTY_MAX_MEMBERS == 1000
+    assert "leader_ids" in PARTIES_VALIDATOR["$jsonSchema"]["required"]
+    assert PARTIES_VALIDATOR["$jsonSchema"]["properties"]["leader_ids"]["maxItems"] == 25
+    assert PARTIES_VALIDATOR["$jsonSchema"]["properties"]["leader_ids"]["uniqueItems"] is True
 
     collections = {}
     for name, _validator, _indexes, idx_names in expected_specs:

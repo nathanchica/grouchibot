@@ -10,10 +10,10 @@ from db.models import Party, PartyMember
 from db.parties.common import (
     CasContext,
     CasPlan,
+    filter_active_leader_ids,
     normalize_party_object_id,
     resolve_now,
     run_party_cas,
-    select_next_host,
 )
 from db.parties.types import UNSET, UnsetType
 from db.validators import (
@@ -39,7 +39,7 @@ async def create_party(
     creator_bio: str | None = None,
     now: datetime | None = None,
 ) -> Party:
-    """Creates a new server party with `creator_id` as its initial host and permanent member.
+    """Creates a new server party with `creator_id` as its initial leader and permanent member.
 
     Raises `DuplicateRecordError` if `(server_id, alias)` already exists.
     """
@@ -58,7 +58,7 @@ async def create_party(
         category=category,
         access=access,
         description=description,
-        host_id=creator.user_id,
+        leader_ids=[creator.user_id],
         members=[creator],
         created_by=creator.user_id,
         created_at=current_now,
@@ -121,7 +121,10 @@ async def update_party(
         next_description = (
             ctx.party.description if isinstance(validated_description, UnsetType) else validated_description
         )
-        next_host_id = select_next_host(members=ctx.active_members, current_host_id=ctx.party.host_id)
+        next_leader_ids = filter_active_leader_ids(
+            leader_ids=ctx.party.leader_ids,
+            active_members=ctx.active_members,
+        )
         return CasPlan(
             set_fields={
                 "name": next_name,
@@ -130,7 +133,7 @@ async def update_party(
                 "access": next_access.value,
                 "description": next_description,
                 "members": [member.to_dict() for member in ctx.active_members],
-                "host_id": next_host_id,
+                "leader_ids": next_leader_ids,
                 "updated_at": ctx.now,
             },
             build_result=lambda updated: updated,

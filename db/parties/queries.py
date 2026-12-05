@@ -9,7 +9,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import COLLECTION_PARTIES, PartyAccess
-from db.models import Party, PartyMember
+from db.models import Party
 from db.parties.common import delete_expired_members_in_doc, normalize_party_object_id, resolve_now
 from db.parties.types import (
     ALIAS_PREFIX_RE,
@@ -17,9 +17,9 @@ from db.parties.types import (
     MAX_PARTY_AUTOCOMPLETE_RESULTS,
     PARTY_LIST_PROJECTION,
     PartyAutocompleteScope,
+    PartyInfoSummary,
     PartyListEntry,
     PartyListPage,
-    PartyMembersPage,
 )
 from db.validators import (
     ensure_utc_datetime,
@@ -44,10 +44,15 @@ def _count_active_members(*, raw_members: object, now: datetime) -> int:
     return count
 
 
+def _normalize_raw_leader_ids(raw_leaders: object) -> tuple[str, ...]:
+    if not isinstance(raw_leaders, Sequence) or isinstance(raw_leaders, str | bytes):
+        return ()
+    return tuple(dict.fromkeys(str(uid) for uid in raw_leaders if uid is not None))
+
+
 def _doc_to_party_list_entry(*, doc: Mapping[str, Any], now: datetime) -> PartyListEntry:
     raw_id = doc.get("_id")
     party_id = raw_id if isinstance(raw_id, ObjectId) else None
-    raw_host = doc.get("host_id")
     return PartyListEntry(
         party_id=party_id,
         server_id=str(doc["server_id"]),
@@ -56,7 +61,7 @@ def _doc_to_party_list_entry(*, doc: Mapping[str, Any], now: datetime) -> PartyL
         category=validate_party_category(doc["category"]),
         access=validate_party_access(doc.get("access") or PartyAccess.PUBLIC),
         member_count=_count_active_members(raw_members=doc.get("members"), now=now),
-        host_id=str(raw_host) if raw_host is not None else None,
+        leader_ids=_normalize_raw_leader_ids(doc.get("leader_ids")),
     )
 
 
@@ -175,13 +180,11 @@ async def get_server_parties_page(
     )
 
 
-async def _fetch_party_members_slice_doc(
+async def _fetch_party_info_doc(
     *,
     db: AsyncIOMotorDatabase,
     party_oid: ObjectId,
     server_id: str,
-    skip: int,
-    limit: int,
     now: datetime,
 ) -> dict[str, Any] | None:
     pipeline: list[dict[str, Any]] = [
@@ -194,8 +197,7 @@ async def _fetch_party_members_slice_doc(
                 "category": 1,
                 "access": 1,
                 "description": 1,
-                "host_id": 1,
-                "members": {"$slice": ["$members", skip, limit]},
+                "leader_ids": 1,
                 "total_members": {"$size": "$members"},
                 "has_expired": {
                     "$gt": [
@@ -225,34 +227,8 @@ async def _fetch_party_members_slice_doc(
     return None
 
 
-def _build_members_page_from_party(
-    *,
-    party: Party,
-    page: int,
-    page_size: int,
-) -> PartyMembersPage:
-    total_count = len(party.members)
-    if total_count <= 0:
-        return PartyMembersPage(
-            party_id=party.id,
-            server_id=party.server_id,
-            name=party.name,
-            alias=party.alias,
-            category=party.category,
-            access=party.access,
-            description=party.description,
-            host_id=party.host_id,
-            members=(),
-            page=0,
-            page_size=page_size,
-            total_count=0,
-            total_pages=1,
-        )
-
-    total_pages = math.ceil(total_count / page_size)
-    clamped_page = max(0, min(page, total_pages - 1))
-    start = clamped_page * page_size
-    return PartyMembersPage(
+def _build_party_info_summary_from_party(*, party: Party) -> PartyInfoSummary:
+    return PartyInfoSummary(
         party_id=party.id,
         server_id=party.server_id,
         name=party.name,
@@ -260,28 +236,14 @@ def _build_members_page_from_party(
         category=party.category,
         access=party.access,
         description=party.description,
-        host_id=party.host_id,
-        members=tuple(party.members[start : start + page_size]),
-        page=clamped_page,
-        page_size=page_size,
-        total_count=total_count,
-        total_pages=total_pages,
+        leader_ids=tuple(party.leader_ids),
+        member_count=len(party.members),
     )
 
 
-def _build_members_page_from_doc(
-    *,
-    doc: Mapping[str, Any],
-    party_oid: ObjectId,
-    members: tuple[PartyMember, ...],
-    page: int,
-    page_size: int,
-    total_count: int,
-    total_pages: int,
-) -> PartyMembersPage:
+def _build_party_info_summary_from_doc(*, doc: Mapping[str, Any], party_oid: ObjectId) -> PartyInfoSummary:
     raw_id = doc.get("_id")
-    raw_host = doc.get("host_id")
-    return PartyMembersPage(
+    return PartyInfoSummary(
         party_id=raw_id if isinstance(raw_id, ObjectId) else party_oid,
         server_id=str(doc["server_id"]),
         name=str(doc["name"]),
@@ -289,12 +251,8 @@ def _build_members_page_from_doc(
         category=validate_party_category(doc["category"]),
         access=validate_party_access(doc.get("access") or PartyAccess.PUBLIC),
         description=doc.get("description"),
-        host_id=str(raw_host) if raw_host is not None else None,
-        members=members,
-        page=page,
-        page_size=page_size,
-        total_count=total_count,
-        total_pages=total_pages,
+        leader_ids=_normalize_raw_leader_ids(doc.get("leader_ids")),
+        member_count=int(doc.get("total_members", 0)),
     )
 
 
@@ -322,30 +280,23 @@ async def _cleanup_expired_under_lock(
         )
 
 
-async def get_party_members_page(
+async def get_party_info(
     *,
     db: AsyncIOMotorDatabase,
     party_id: ObjectId | str,
     server_id: str,
-    page: int = 0,
-    page_size: int = DEFAULT_PARTY_PAGE_SIZE,
     now: datetime | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
-) -> PartyMembersPage | None:
-    """Loads one 25-member page using `$size` and `$slice` after deleting expired members."""
-    if isinstance(page_size, bool) or page_size <= 0:
-        raise ValueError("page_size must be positive")
+) -> PartyInfoSummary | None:
+    """Loads party metadata, leader IDs, and `$size` member count after deleting expired members."""
     party_oid = normalize_party_object_id(party_id)
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
     current_now = resolve_now(now=now)
-    requested_page = max(0, page)
 
-    doc = await _fetch_party_members_slice_doc(
+    doc = await _fetch_party_info_doc(
         db=db,
         party_oid=party_oid,
         server_id=server_id_str,
-        skip=requested_page * page_size,
-        limit=page_size,
         now=current_now,
     )
     if doc is None:
@@ -362,69 +313,9 @@ async def get_party_members_page(
         )
         if cleaned is None:
             return None
-        return _build_members_page_from_party(party=cleaned[0], page=page, page_size=page_size)
+        return _build_party_info_summary_from_party(party=cleaned[0])
 
-    total_count = int(doc.get("total_members", 0))
-    if total_count <= 0:
-        return _build_members_page_from_doc(
-            doc=doc,
-            party_oid=party_oid,
-            members=(),
-            page=0,
-            page_size=page_size,
-            total_count=0,
-            total_pages=1,
-        )
-
-    total_pages = math.ceil(total_count / page_size)
-    clamped_page = max(0, min(page, total_pages - 1))
-    if clamped_page != requested_page:
-        doc = await _fetch_party_members_slice_doc(
-            db=db,
-            party_oid=party_oid,
-            server_id=server_id_str,
-            skip=clamped_page * page_size,
-            limit=page_size,
-            now=current_now,
-        )
-        if doc is None:
-            return None
-        if doc.get("has_expired"):
-            cleaned = await _cleanup_expired_under_lock(
-                db=db,
-                party_oid=party_oid,
-                server_id=server_id_str,
-                now=now,
-                fallback_now=current_now,
-                party_locks=party_locks,
-            )
-            if cleaned is None:
-                return None
-            return _build_members_page_from_party(party=cleaned[0], page=page, page_size=page_size)
-        total_count = int(doc.get("total_members", total_count))
-        if total_count <= 0:
-            return _build_members_page_from_doc(
-                doc=doc,
-                party_oid=party_oid,
-                members=(),
-                page=0,
-                page_size=page_size,
-                total_count=0,
-                total_pages=1,
-            )
-        total_pages = math.ceil(total_count / page_size)
-        clamped_page = max(0, min(clamped_page, total_pages - 1))
-
-    members = tuple(PartyMember.from_dict(member_doc) for member_doc in doc.get("members", ()))
-    return _build_members_page_from_doc(
-        doc=doc,
-        party_oid=party_oid,
-        members=members,
-        page=clamped_page,
-        page_size=page_size,
-        total_count=total_count,
-        total_pages=total_pages,
-    )
+    return _build_party_info_summary_from_doc(doc=doc, party_oid=party_oid)
 
 
 async def get_party_autocomplete_candidates(
@@ -440,7 +331,7 @@ async def get_party_autocomplete_candidates(
     """Queries up to 25 matching server parties sorted by `alias` ascending for slash autocomplete."""
     if isinstance(limit, bool) or limit <= 0:
         raise ValueError("limit must be positive")
-    if scope not in {"all", "member", "host"}:
+    if scope not in {"all", "member", "leader"}:
         raise ValueError(f"Unsupported autocomplete scope {scope!r}")
 
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
@@ -453,7 +344,7 @@ async def get_party_autocomplete_candidates(
             return []
         query["alias"] = {"$regex": f"^{re.escape(normalized_prefix)}"}
 
-    if scope in {"member", "host"}:
+    if scope in {"member", "leader"}:
         if user_id is None:
             raise ValueError(f"user_id is required when scope is {scope!r}")
         user_id_str = normalize_discord_id(user_id, field_name="user_id")
@@ -465,8 +356,8 @@ async def get_party_autocomplete_candidates(
             ],
         }
         query["members"] = {"$elemMatch": active_member_match}
-        if scope == "host":
-            query["host_id"] = user_id_str
+        if scope == "leader":
+            query["leader_ids"] = user_id_str
 
     capped_limit = min(limit, MAX_PARTY_AUTOCOMPLETE_RESULTS)
     cursor = (

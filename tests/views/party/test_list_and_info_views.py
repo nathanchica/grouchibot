@@ -9,22 +9,19 @@ from bson import ObjectId
 from db.constants import PartyAccess, PartyCategory, PartyMembershipType
 from db.errors import DatabaseUnavailableError
 from db.models import Party, PartyMember
-from db.parties import PartyListEntry, PartyListPage, PartyMembersPage
+from db.parties import PartyInfoSummary, PartyListEntry, PartyListPage, PartyMembersPage
 from services.party.actions import (
-    DeletePartyResult,
-    EditPartyResult,
+    JoinPartyResult,
     LeavePartyResult,
-    PartyDeleteContext,
-    PartyEditContext,
-    PartyInfoViewData,
+    PartyInfoCardData,
     PartyJoinContext,
     PartyListViewData,
+    PartyMembersViewData,
     PartySelfInfoResult,
 )
 from services.party.errors import (
     AlreadyPartyMemberError,
     PartyNotFoundError,
-    PartyPermissionError,
 )
 from utils.constants import GENERIC_ERROR
 from views import common as common_views
@@ -32,14 +29,15 @@ from views.common import format_timeout_notice
 from views.party import info_view as info_module
 from views.party import list_view as list_module
 from views.party import modals as modals_module
-from views.party.delete_view import PartyDeleteConfirmView
 from views.party.formatting import (
+    LEADERLESS_PARTY_NOTICE,
+    PARTY_BECAME_LEADERLESS_NOTICE,
     PARTY_NO_LONGER_EXISTS_ERROR,
     PRIVATE_EMPTY_PARTY_NOTICE,
 )
-from views.party.info_view import PartyInfoView, build_initial_party_members_page
+from views.party.info_view import PartyInfoView, build_party_info_summary
 from views.party.list_view import PartyListView
-from views.party.modals import EditPartyModal, JoinPartyModal, PartySelfModal
+from views.party.modals import JoinPartyModal, PartySelfModal
 
 
 def _collect_text(item: object) -> str:
@@ -47,6 +45,16 @@ def _collect_text(item: object) -> str:
         return item.content
     parts = [_collect_text(child) for child in getattr(item, "children", ())]
     return "\n".join(part for part in parts if part)
+
+
+def _collect_action_buttons(container: discord.ui.Container) -> list[discord.ui.Button]:
+    buttons: list[discord.ui.Button] = []
+    for child in container.children:
+        if isinstance(child, discord.ui.ActionRow):
+            for btn in child.children:
+                if isinstance(btn, discord.ui.Button):
+                    buttons.append(btn)
+    return buttons
 
 
 def _make_interaction(
@@ -87,7 +95,7 @@ def _make_party(*, alias: str = "zak", access: PartyAccess = PartyAccess.PUBLIC)
         category=PartyCategory.BOSS,
         access=access,
         description="Bring all-cure potions",
-        host_id="100",
+        leader_ids=["100"],
         members=[member],
         created_by="100",
         created_at=now,
@@ -95,13 +103,36 @@ def _make_party(*, alias: str = "zak", access: PartyAccess = PartyAccess.PUBLIC)
     )
 
 
-def test_worst_case_25_row_party_info_and_list_views_stay_strictly_under_4000_chars() -> None:
+def test_worst_case_party_info_members_and_list_views_stay_strictly_under_4000_chars() -> None:
     db = MagicMock()
     now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
     expires = now + timedelta(days=365 * 5)
 
-    # Worst-case PartyInfoView: page 40/40 (1000 members), 50-char all-"*" party name & description,
-    # 30-char all-"*" host & member display names, and 25 temporary members each with a 50-char all-"*" bio!
+    # 1. Worst-case PartyInfoView in Info mode: 25 leaders with 30-char all-"*" display names.
+    leader_ids = tuple(str(100_000_000_000_000_000 + idx) for idx in range(25))
+    leader_names = dict.fromkeys(leader_ids, "*" * 30)
+    worst_summary = PartyInfoSummary(
+        party_id=ObjectId(),
+        server_id="1",
+        name="*" * 50,
+        alias="_" * 8,
+        category=PartyCategory.TRAINING,
+        access=PartyAccess.PRIVATE,
+        description="*" * 50,
+        leader_ids=leader_ids,
+        member_count=1000,
+    )
+    info_view = PartyInfoView(
+        db=db,
+        author_id=100,
+        summary=worst_summary,
+        display_names=leader_names,
+        embed_color=0x112233,
+    )
+    assert info_view.content_length() < 4000
+    assert "### Leaders" in _collect_text(info_view.container)
+
+    # 2. Worst-case PartyInfoView in Members mode: 15 leader rows, masked links, temp timers, 50-char all-"*" bios.
     members = tuple(
         PartyMember(
             user_id=str(100_000_000_000_000_000 + idx),
@@ -110,36 +141,38 @@ def test_worst_case_25_row_party_info_and_list_views_stay_strictly_under_4000_ch
             expires_at=expires,
             bio="*" * 50,
         )
-        for idx in range(25)
+        for idx in range(15)
     )
-    display_names = {member.user_id: "*" * 30 for member in members}
-    worst_info_page = PartyMembersPage(
-        party_id=ObjectId(),
+    member_names = {member.user_id: "*" * 30 for member in members}
+    worst_members_page = PartyMembersPage(
+        party_id=worst_summary.party_id,
         server_id="1",
         name="*" * 50,
         alias="_" * 8,
         category=PartyCategory.TRAINING,
         access=PartyAccess.PRIVATE,
         description="*" * 50,
-        host_id=members[0].user_id,
+        leader_ids=tuple(member.user_id for member in members),
         members=members,
-        page=39,
-        page_size=25,
+        page=66,
+        page_size=15,
         total_count=1000,
-        total_pages=40,
+        total_pages=67,
     )
-    info_view = PartyInfoView(
+    members_view = PartyInfoView(
         db=db,
         author_id=100,
-        members_page=worst_info_page,
-        display_names=display_names,
+        summary=worst_summary,
+        members_page=worst_members_page,
+        mode="members",
+        display_names=member_names,
         embed_color=0x112233,
     )
-    assert info_view.content_length() < 4000
-    rendered_info = _collect_text(info_view.container)
-    assert rendered_info.count("\\*" * 50) >= 25
+    assert members_view.content_length() < 4000
+    rendered_members = _collect_text(members_view.container)
+    assert rendered_members.count("\\*" * 50) == 17
 
-    # Worst-case PartyListView: 25 private parties with 50-char all-"*" names and 1000 members on page 40/40.
+    # 3. Worst-case PartyListView: 25 private parties with 50-char all-"*" names and 1000 members.
     worst_entries = tuple(
         PartyListEntry(
             party_id=ObjectId(),
@@ -149,7 +182,7 @@ def test_worst_case_25_row_party_info_and_list_views_stay_strictly_under_4000_ch
             category=PartyCategory.TRAINING,
             access=PartyAccess.PRIVATE,
             member_count=1000,
-            host_id="100",
+            leader_ids=("100",),
         )
         for idx in range(25)
     )
@@ -183,9 +216,8 @@ async def test_party_list_view_enforces_caller_only_pagination_and_clamps_shrink
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
         member_count=2,
-        host_id="100",
+        leader_ids=("100",),
     )
-    # Single page hides pagination ActionRow.
     one_page_view = PartyListView(
         db=db,
         author_id=100,
@@ -196,7 +228,6 @@ async def test_party_list_view_enforces_caller_only_pagination_and_clamps_shrink
     assert "member" not in rendered_one_page
     assert not any(isinstance(child, discord.ui.ActionRow) for child in one_page_view.container.children)
 
-    # Multi-page mounts pagination ActionRow and enforces caller-only clicks.
     two_page_view = PartyListView(
         db=db,
         author_id=100,
@@ -212,7 +243,6 @@ async def test_party_list_view_enforces_caller_only_pagination_and_clamps_shrink
     await two_page_view.next_button.callback(_make_interaction(user_id=999))  # type: ignore[arg-type]
     load_mock.assert_not_awaited()
 
-    # Clicking next when server parties shrank to 1 clamps back to page 0 and hides pagination row!
     monkeypatch.setattr(list_module, "authorize_caller_interaction", AsyncMock(return_value=True))
     shrunk_page = PartyListPage(entries=(single_entry,), page=0, page_size=1, total_count=1, total_pages=1)
     monkeypatch.setattr(
@@ -227,7 +257,6 @@ async def test_party_list_view_enforces_caller_only_pagination_and_clamps_shrink
     assert not any(isinstance(child, discord.ui.ActionRow) for child in two_page_view.container.children)
     next_ix.edit_original_response.assert_awaited_once_with(view=two_page_view)
 
-    # DB error sends GENERIC_ERROR ephemerally.
     err_view = PartyListView(
         db=db,
         author_id=100,
@@ -244,7 +273,7 @@ async def test_party_list_view_enforces_caller_only_pagination_and_clamps_shrink
     err_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
 
 
-async def test_party_info_view_quick_actions_permissions_timeouts_and_live_refresh(
+async def test_party_info_view_buttons_quick_actions_and_live_refresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = MagicMock()
@@ -255,7 +284,7 @@ async def test_party_info_view_quick_actions_permissions_timeouts_and_live_refre
         PartyInfoView(
             db=db,
             author_id=100,
-            members_page=build_initial_party_members_page(party=party.model_copy(update={"id": None})),
+            summary=build_party_info_summary(party=party.model_copy(update={"id": None})),
         )
 
     card_msg = SimpleNamespace(id=900, edit=AsyncMock())
@@ -267,6 +296,13 @@ async def test_party_info_view_quick_actions_permissions_timeouts_and_live_refre
         fallback_user=SimpleNamespace(id=100, display_name="Alice"),  # type: ignore[arg-type]
     )
     view.message = card_msg  # type: ignore[assignment]
+
+    # Info mode shows exact buttons [Join, View members, My info, Leave] and leader profile link (no bio).
+    buttons = _collect_action_buttons(view.container)
+    assert [btn.label for btn in buttons] == ["Join", "View members", "My info", "Leave"]
+    rendered_info = _collect_text(view.container)
+    assert "[Alice](https://discord.com/users/100)" in rendered_info
+    assert "Bishop Lv 265" not in rendered_info
 
     # Timed-out user is blocked from shared quick-action buttons.
     expires_at = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -282,7 +318,7 @@ async def test_party_info_view_quick_actions_permissions_timeouts_and_live_refre
         ephemeral=True,
     )
 
-    # Non-caller guild user CAN click shared quick-action buttons when not timed out!
+    # Non-caller guild user CAN click shared quick-action buttons when not timed out.
     monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
     monkeypatch.setattr(
         info_module,
@@ -303,58 +339,63 @@ async def test_party_info_view_quick_actions_permissions_timeouts_and_live_refre
     await view.join_button.callback(dup_join_ix)  # type: ignore[arg-type]
     assert "already a member" in dup_join_ix.response.send_message.call_args.args[0]
 
-    # My Info button opens PartySelfModal in 1 click.
+    # My info button opens PartySelfModal in 1 click.
     monkeypatch.setattr(
         info_module,
         "get_party_self_info",
-        AsyncMock(return_value=PartySelfInfoResult(party=party, member=party.members[0], is_host=True)),
+        AsyncMock(return_value=PartySelfInfoResult(party=party, member=party.members[0], is_leader=True)),
     )
     self_ix = _make_interaction(user_id=100, message=card_msg)
     await view.self_button.callback(self_ix)  # type: ignore[arg-type]
     assert isinstance(self_ix.response.send_modal.call_args.args[0], PartySelfModal)
 
-    # Edit button blocks non-host/non-admin, opens EditPartyModal for host, and refreshes across alias rename.
+    # Leave button when party becomes leaderless updates card with leaderless notice and sends ephemeral tip.
+    two_member_party = party.model_copy(
+        update={
+            "leader_ids": [],
+            "members": [PartyMember(user_id="200", joined_at=party.created_at)],
+        }
+    )
+    leaderless_summary = build_party_info_summary(party=two_member_party)
     monkeypatch.setattr(
         info_module,
-        "prepare_party_edit",
-        AsyncMock(side_effect=PartyPermissionError(action="edit", alias="zak")),
+        "leave_server_party",
+        AsyncMock(
+            return_value=LeavePartyResult(
+                party=two_member_party,
+                was_leader=True,
+                became_leaderless=True,
+                became_empty=False,
+                is_private=False,
+            )
+        ),
     )
-    denied_edit_ix = _make_interaction(user_id=200, message=card_msg)
-    await view.edit_button.callback(denied_edit_ix)  # type: ignore[arg-type]
-    assert "Only the party host" in denied_edit_ix.response.send_message.call_args.args[0]
-
     monkeypatch.setattr(
         info_module,
-        "prepare_party_edit",
-        AsyncMock(return_value=PartyEditContext(party=party)),
+        "load_party_info_card",
+        AsyncMock(return_value=PartyInfoCardData(summary=leaderless_summary, display_names={})),
     )
-    ok_edit_ix = _make_interaction(user_id=100, message=card_msg)
-    await view.edit_button.callback(ok_edit_ix)  # type: ignore[arg-type]
-    assert isinstance(ok_edit_ix.response.send_modal.call_args.args[0], EditPartyModal)
+    leave_leaderless_ix = _make_interaction(user_id=100, message=card_msg)
 
-    renamed_party = party.model_copy(update={"alias": "zkm", "name": "Chaos Zakum"})
-    renamed_page = build_initial_party_members_page(party=renamed_party)
-    monkeypatch.setattr(
-        info_module,
-        "load_party_members_page",
-        AsyncMock(return_value=PartyInfoViewData(page=renamed_page, display_names={"100": "Alice"})),
-    )
-    refresh_ix = _make_interaction(user_id=100, message=card_msg)
-    await view.refresh_from_interaction(interaction=refresh_ix)  # type: ignore[arg-type]
-    assert "## [zkm] Chaos Zakum" in _collect_text(view.container)
+    async def _mark_done_leaderless(**_kwargs: object) -> None:
+        leave_leaderless_ix.response.is_done = MagicMock(return_value=True)
 
-    # Leave button on private party becoming empty refreshes card AND sends ephemeral private recovery notice!
-    empty_private = renamed_party.model_copy(update={"access": PartyAccess.PRIVATE, "host_id": None, "members": []})
-    empty_page = build_initial_party_members_page(party=empty_private)
+    leave_leaderless_ix.response.edit_message = AsyncMock(side_effect=_mark_done_leaderless)
+    await view.leave_button.callback(leave_leaderless_ix)  # type: ignore[arg-type]
+    assert LEADERLESS_PARTY_NOTICE in _collect_text(view.container)
+    leave_leaderless_ix.followup.send.assert_awaited_once_with(PARTY_BECAME_LEADERLESS_NOTICE, ephemeral=True)
+
+    # Leave button on private party becoming empty refreshes card AND sends ephemeral private recovery notice.
+    empty_private = party.model_copy(update={"access": PartyAccess.PRIVATE, "leader_ids": [], "members": []})
+    empty_summary = build_party_info_summary(party=empty_private)
     monkeypatch.setattr(
         info_module,
         "leave_server_party",
         AsyncMock(
             return_value=LeavePartyResult(
                 party=empty_private,
-                previous_host_id="100",
-                new_host_id=None,
-                host_reassigned=False,
+                was_leader=True,
+                became_leaderless=True,
                 became_empty=True,
                 is_private=True,
             )
@@ -362,10 +403,10 @@ async def test_party_info_view_quick_actions_permissions_timeouts_and_live_refre
     )
     monkeypatch.setattr(
         info_module,
-        "load_party_members_page",
-        AsyncMock(return_value=PartyInfoViewData(page=empty_page, display_names={})),
+        "load_party_info_card",
+        AsyncMock(return_value=PartyInfoCardData(summary=empty_summary, display_names={})),
     )
-    leave_ix = _make_interaction(user_id=100, message=card_msg)
+    leave_ix = _make_interaction(user_id=200, message=card_msg)
 
     async def _mark_done_on_edit(**_kwargs: object) -> None:
         leave_ix.response.is_done = MagicMock(return_value=True)
@@ -375,42 +416,46 @@ async def test_party_info_view_quick_actions_permissions_timeouts_and_live_refre
     leave_ix.response.edit_message.assert_awaited_once_with(view=view)
     leave_ix.followup.send.assert_awaited_once_with(PRIVATE_EMPTY_PARTY_NOTICE, ephemeral=True)
 
-    # Delete button opens ephemeral PartyDeleteConfirmView, and confirming disables PartyInfoView in-place!
-    monkeypatch.setattr(
-        info_module,
-        "prepare_party_delete",
-        AsyncMock(return_value=PartyDeleteContext(party=renamed_party)),
-    )
-    del_ix = _make_interaction(user_id=100, message=card_msg)
-    await view.delete_button.callback(del_ix)  # type: ignore[arg-type]
-    del_ix.response.send_message.assert_awaited_once()
-    assert del_ix.response.send_message.call_args.kwargs["ephemeral"] is True
-    confirm_view = del_ix.response.send_message.call_args.kwargs["view"]
-    assert isinstance(confirm_view, PartyDeleteConfirmView)
-    assert confirm_view.interaction is del_ix
-
-    await confirm_view.on_timeout()
-    assert confirm_view.confirm_button.disabled is True
-    assert confirm_view.cancel_button.disabled is True
-    assert "Deletion Timed Out" in _collect_text(confirm_view.container)
-    del_ix.edit_original_response.assert_awaited_once_with(view=confirm_view)
-
-    await view.handle_party_deleted(del_ix, DeletePartyResult(party=renamed_party))  # type: ignore[arg-type]
-    assert view.is_finished() is True
-    assert view.join_button.disabled is True
-    assert view.delete_button.disabled is True
+    # Timeout disables all Info buttons and re-renders.
+    await view.on_timeout()
+    assert all(btn.disabled for btn in _collect_action_buttons(view.container))
     card_msg.edit.assert_awaited_once_with(view=view)
-    assert "was deleted" in _collect_text(view.container)
 
 
-async def test_party_info_view_caller_only_pagination_and_external_deletion(
+async def test_party_info_view_members_mode_switching_caller_only_pagination_and_external_deletion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = MagicMock()
     now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
-    m1 = PartyMember(user_id="100", joined_at=now)
-    m2 = PartyMember(user_id="200", joined_at=now + timedelta(seconds=1))
+    m1 = PartyMember(user_id="100", joined_at=now, bio="Leader bio")
+    m2 = PartyMember(user_id="200", joined_at=now + timedelta(seconds=1), bio="Member bio")
     party_id = ObjectId()
+    summary = PartyInfoSummary(
+        party_id=party_id,
+        server_id="1",
+        name="Zakum Run",
+        alias="zak",
+        category=PartyCategory.BOSS,
+        access=PartyAccess.PUBLIC,
+        description=None,
+        leader_ids=("100",),
+        member_count=2,
+    )
+    single_page = PartyMembersPage(
+        party_id=party_id,
+        server_id="1",
+        name="Zakum Run",
+        alias="zak",
+        category=PartyCategory.BOSS,
+        access=PartyAccess.PUBLIC,
+        description=None,
+        leader_ids=("100",),
+        members=(m1, m2),
+        page=0,
+        page_size=15,
+        total_count=2,
+        total_pages=1,
+    )
     page0 = PartyMembersPage(
         party_id=party_id,
         server_id="1",
@@ -419,7 +464,7 @@ async def test_party_info_view_caller_only_pagination_and_external_deletion(
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
         description=None,
-        host_id="100",
+        leader_ids=("100",),
         members=(m1,),
         page=0,
         page_size=1,
@@ -434,7 +479,7 @@ async def test_party_info_view_caller_only_pagination_and_external_deletion(
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
         description=None,
-        host_id="100",
+        leader_ids=("100",),
         members=(m2,),
         page=1,
         page_size=1,
@@ -445,46 +490,130 @@ async def test_party_info_view_caller_only_pagination_and_external_deletion(
     view = PartyInfoView(
         db=db,
         author_id=100,
-        members_page=page0,
+        summary=summary,
         display_names={"100": "Alice"},
     )
     view.message = card_msg  # type: ignore[assignment]
 
-    # Non-caller blocked from pagination.
+    # Non-caller blocked from View members.
     monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=False))
-    load_mock = AsyncMock()
-    monkeypatch.setattr(info_module, "load_party_members_page", load_mock)
-    await view.next_button.callback(_make_interaction(user_id=200))  # type: ignore[arg-type]
-    load_mock.assert_not_awaited()
+    load_members_mock = AsyncMock()
+    monkeypatch.setattr(info_module, "load_party_members_page", load_members_mock)
+    await view.view_members_button.callback(_make_interaction(user_id=200))  # type: ignore[arg-type]
+    load_members_mock.assert_not_awaited()
 
-    # Caller advances to page 2 and resolves Bob's display name.
+    # Caller clicks View members with 1 page -> shows only [Party info] button (no prev/next).
     monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=True))
     monkeypatch.setattr(
         info_module,
         "load_party_members_page",
-        AsyncMock(return_value=PartyInfoViewData(page=page1, display_names={"200": "Bob"})),
+        AsyncMock(return_value=PartyMembersViewData(page=single_page, display_names={"100": "Alice", "200": "Bob"})),
+    )
+    vm_ix = _make_interaction(user_id=100)
+    vm_ix.response.is_done = MagicMock(return_value=True)
+    await view.view_members_button.callback(vm_ix)  # type: ignore[arg-type]
+    assert view.mode == "members"
+    assert [btn.label for btn in _collect_action_buttons(view.container)] == ["Party info"]
+    rendered_single = _collect_text(view.container)
+    assert "[Alice](https://discord.com/users/100) (Leader): Leader bio" in rendered_single
+    assert "• [Bob](https://discord.com/users/200): Member bio" in rendered_single
+    assert "**Leader**" not in rendered_single
+    assert "Permanent" not in rendered_single
+    assert "Temp" not in rendered_single
+    vm_ix.edit_original_response.assert_awaited_once_with(view=view)
+
+    # Switch back to Party info via caller-only Party info button (non-caller blocked).
+    monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=False))
+    load_info_mock = AsyncMock()
+    monkeypatch.setattr(info_module, "load_party_info_card", load_info_mock)
+    await view.party_info_button.callback(_make_interaction(user_id=200))  # type: ignore[arg-type]
+    load_info_mock.assert_not_awaited()
+
+    monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        info_module,
+        "load_party_info_card",
+        AsyncMock(return_value=PartyInfoCardData(summary=summary, display_names={"100": "Alice"})),
+    )
+    back_ix = _make_interaction(user_id=100)
+    back_ix.response.is_done = MagicMock(return_value=True)
+    await view.party_info_button.callback(back_ix)  # type: ignore[arg-type]
+    assert view.mode == "info"
+    assert [btn.label for btn in _collect_action_buttons(view.container)] == [
+        "Join",
+        "View members",
+        "My info",
+        "Leave",
+    ]
+    back_ix.edit_original_response.assert_awaited_once_with(view=view)
+
+    # Multi-page Members mode mounts [◀ Previous, Party info, Next ▶] and blocks non-callers.
+    view.set_members_page_data(members_page=page0)
+    assert [btn.label for btn in _collect_action_buttons(view.container)] == [
+        "◀ Previous",
+        "Party info",
+        "Next ▶",
+    ]
+    assert view.prev_button.disabled is True
+    assert view.next_button.disabled is False
+
+    monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=False))
+    await view.next_button.callback(_make_interaction(user_id=200))  # type: ignore[arg-type]
+    assert view.page == 0
+
+    monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        info_module,
+        "load_party_members_page",
+        AsyncMock(return_value=PartyMembersViewData(page=page1, display_names={"200": "Bob"})),
     )
     next_ix = _make_interaction(user_id=100)
     next_ix.response.is_done = MagicMock(return_value=True)
     await view.next_button.callback(next_ix)  # type: ignore[arg-type]
     assert view.page == 1
-    assert "Bob" in _collect_text(view.container)
+    assert "[Bob](https://discord.com/users/200)" in _collect_text(view.container)
     next_ix.edit_original_response.assert_awaited_once_with(view=view)
 
-    # External party deletion disables controls and sends PARTY_NO_LONGER_EXISTS_ERROR ephemerally.
+    # External party deletion in Members mode disables active mode controls and sends PARTY_NO_LONGER_EXISTS_ERROR.
+    monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        info_module,
+        "load_party_members_page",
+        AsyncMock(side_effect=PartyNotFoundError(party_id=str(party_id))),
+    )
+    gone_ix = _make_interaction(user_id=100, message=card_msg)
+
+    async def _mark_done_on_defer() -> None:
+        gone_ix.response.is_done = MagicMock(return_value=True)
+
+    gone_ix.response.defer = AsyncMock(side_effect=_mark_done_on_defer)
+    await view.prev_button.callback(gone_ix)  # type: ignore[arg-type]
+    gone_ix.followup.send.assert_awaited_once_with(PARTY_NO_LONGER_EXISTS_ERROR, ephemeral=True)
+    card_msg.edit.assert_awaited_once_with(view=view)
+    assert view.party_info_button.disabled is True
+    assert view.prev_button.disabled is True
+    assert view.next_button.disabled is True
+
+    # External party deletion in Info mode via Join button uses response.send_message.
+    info_gone_msg = SimpleNamespace(id=902, edit=AsyncMock())
+    info_gone_view = PartyInfoView(
+        db=db,
+        author_id=100,
+        summary=summary,
+        display_names={"100": "Alice"},
+    )
+    info_gone_view.message = info_gone_msg  # type: ignore[assignment]
     monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
     monkeypatch.setattr(
         info_module,
         "prepare_party_join",
         AsyncMock(side_effect=PartyNotFoundError(party_id=str(party_id))),
     )
-    gone_ix = _make_interaction(user_id=200, message=card_msg)
-    await view.join_button.callback(gone_ix)  # type: ignore[arg-type]
-    gone_ix.response.send_message.assert_awaited_once_with(PARTY_NO_LONGER_EXISTS_ERROR, ephemeral=True)
-    card_msg.edit.assert_awaited_once_with(view=view)
-    assert view.join_button.disabled is True
-    assert view.prev_button.disabled is True
-    assert view.next_button.disabled is True
+    gone_info_ix = _make_interaction(user_id=200, message=info_gone_msg)
+    await info_gone_view.join_button.callback(gone_info_ix)  # type: ignore[arg-type]
+    gone_info_ix.response.send_message.assert_awaited_once_with(PARTY_NO_LONGER_EXISTS_ERROR, ephemeral=True)
+    info_gone_msg.edit.assert_awaited_once_with(view=info_gone_view)
+    assert all(btn.disabled for btn in _collect_action_buttons(info_gone_view.container))
 
 
 async def test_party_info_view_modal_refresh_failure_reports_post_commit_display_error(
@@ -502,46 +631,45 @@ async def test_party_info_view_modal_refresh_failure_reports_post_commit_display
     monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
     monkeypatch.setattr(
         modals_module,
-        "edit_server_party",
-        AsyncMock(return_value=EditPartyResult(previous=party, party=party)),
+        "join_server_party",
+        AsyncMock(return_value=JoinPartyResult(party=party, member=party.members[0])),
     )
 
-    # DB failure while refreshing PartyInfoView after EditPartyModal commit reports saved change, not GENERIC_ERROR.
     monkeypatch.setattr(
         info_module,
-        "load_party_members_page",
+        "load_party_info_card",
         AsyncMock(side_effect=DatabaseUnavailableError("down")),
     )
-    edit_modal = EditPartyModal(
+    join_modal = JoinPartyModal(
         db=db,
-        party=party,
+        party_id=party.id,
+        party_alias="zak",
         on_success=view.handle_modal_mutation_refresh,
         on_party_deleted=view.handle_party_missing,
     )
-    db_fail_ix = _make_interaction(user_id=100)
-    await edit_modal.on_submit(db_fail_ix)  # type: ignore[arg-type]
+    db_fail_ix = _make_interaction(user_id=200)
+    await join_modal.on_submit(db_fail_ix)  # type: ignore[arg-type]
     db_fail_ix.response.send_message.assert_awaited_once()
     db_fail_msg = db_fail_ix.response.send_message.call_args.args[0]
     assert db_fail_msg != GENERIC_ERROR
-    assert "Updated party **Zakum Run** (`zak`)" in db_fail_msg
+    assert "Joined **Zakum Run** (`zak`)" in db_fail_msg
     assert "The change succeeded, but the display could not be updated." in db_fail_msg
 
-    # Discord NotFound while editing card after modal commit also sends the post-commit notice.
     monkeypatch.setattr(
         info_module,
-        "load_party_members_page",
+        "load_party_info_card",
         AsyncMock(
-            return_value=PartyInfoViewData(
-                page=build_initial_party_members_page(party=party),
+            return_value=PartyInfoCardData(
+                summary=build_party_info_summary(party=party),
                 display_names={"100": "Alice"},
             )
         ),
     )
-    not_found_ix = _make_interaction(user_id=100)
+    not_found_ix = _make_interaction(user_id=200)
     not_found_ix.response.edit_message = AsyncMock(
         side_effect=discord.NotFound(response=SimpleNamespace(status=404, reason="Not Found"), message="gone")  # type: ignore[arg-type]
     )
-    await edit_modal.on_submit(not_found_ix)  # type: ignore[arg-type]
+    await join_modal.on_submit(not_found_ix)  # type: ignore[arg-type]
     not_found_ix.response.send_message.assert_awaited_once()
     not_found_msg = not_found_ix.response.send_message.call_args.args[0]
     assert "The change succeeded, but the display could not be updated." in not_found_msg

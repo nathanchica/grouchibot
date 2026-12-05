@@ -4,14 +4,15 @@ from typing import Final, Literal
 
 from bson import ObjectId
 
-from db.constants import PARTY_ALIAS_MAX_LENGTH, PartyAccess, PartyCategory
+from db.constants import PARTY_ALIAS_MAX_LENGTH, PARTY_MEMBERS_PAGE_SIZE, PartyAccess, PartyCategory
 from db.models import Party, PartyMember
 
 DEFAULT_PARTY_PAGE_SIZE: Final[int] = 25
+DEFAULT_PARTY_MEMBERS_PAGE_SIZE: Final[int] = PARTY_MEMBERS_PAGE_SIZE
 MAX_PARTY_AUTOCOMPLETE_RESULTS: Final[int] = 25
 DEFAULT_CAS_MAX_ATTEMPTS: Final[int] = 5
 
-PartyAutocompleteScope = Literal["all", "member", "host"]
+PartyAutocompleteScope = Literal["all", "member", "leader"]
 
 
 class UnsetType:
@@ -27,7 +28,7 @@ PARTY_LIST_PROJECTION: Final[dict[str, int]] = {
     "alias": 1,
     "category": 1,
     "access": 1,
-    "host_id": 1,
+    "leader_ids": 1,
     "members.expires_at": 1,
 }
 
@@ -43,7 +44,7 @@ class PartyListEntry:
     category: PartyCategory
     access: PartyAccess
     member_count: int
-    host_id: str | None
+    leader_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,8 +59,8 @@ class PartyListPage:
 
 
 @dataclass(frozen=True, slots=True)
-class PartyMembersPage:
-    """Paginated party details with a 25-member roster slice and total member count."""
+class PartyInfoSummary:
+    """Metadata, active leader IDs, and total member count for the Party Info card."""
 
     party_id: ObjectId | None
     server_id: str
@@ -68,7 +69,22 @@ class PartyMembersPage:
     category: PartyCategory
     access: PartyAccess
     description: str | None
-    host_id: str | None
+    leader_ids: tuple[str, ...]
+    member_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class PartyMembersPage:
+    """Paginated party details with a member roster slice and total member count."""
+
+    party_id: ObjectId | None
+    server_id: str
+    name: str
+    alias: str
+    category: PartyCategory
+    access: PartyAccess
+    description: str | None
+    leader_ids: tuple[str, ...]
     members: tuple[PartyMember, ...]
     page: int
     page_size: int
@@ -91,8 +107,8 @@ class DeletePartyMemberResult:
 
     party: Party
     deleted: bool
-    previous_host_id: str | None
-    new_host_id: str | None
+    was_leader: bool
+    became_leaderless: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,13 +121,25 @@ class UpdatePartyMemberResult:
 
 
 @dataclass(frozen=True, slots=True)
-class UpdatePartyHostResult:
-    """Outcome of manually reassigning a party's host."""
+class PromotePartyLeadersResult:
+    """Outcome of promoting one or more permanent party members to leader."""
 
     party: Party
-    target_is_member: bool
-    changed: bool
-    previous_host_id: str | None
+    promoted_user_ids: tuple[str, ...]
+    already_leader_user_ids: tuple[str, ...]
+    not_member_user_ids: tuple[str, ...]
+    temporary_member_user_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DemotePartyLeadersResult:
+    """Outcome of demoting one or more party leaders back to regular members."""
+
+    party: Party
+    demoted_user_ids: tuple[str, ...]
+    not_leader_user_ids: tuple[str, ...]
+    not_member_user_ids: tuple[str, ...]
+    became_leaderless: bool
 
 
 @dataclass(frozen=True, slots=True)
