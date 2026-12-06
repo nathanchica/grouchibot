@@ -11,6 +11,7 @@ Grouchibot uses **GitHub Actions** to run checks on pull requests and automatica
   3. Cleans up stale repo bytecode (`__pycache__` / `*.pyc` outside `.venv` and `.git`), `~/.cache/pip`, and user-owned `/tmp/pip-*` temp directories.
   4. Reinstalls `requirements.txt` (`--no-cache-dir`) only if `requirements.txt` changed.
   5. Restarts `grouchibot.service` and verifies systemd reports `active (running)`.
+  6. If `ci` or `deploy` fails on `main` (and `ALERT_WEBHOOK_URL` is configured), sends a failure alert embed to Discord.
 - **Manual Deploy / Slash Command Sync** (`workflow_dispatch` on `.github/workflows/deploy.yml`): Lets you manually redeploy and optionally run `sync.py` (`none`, `guild`, or `global`).
 
 ---
@@ -218,6 +219,7 @@ Go to your GitHub repository → **Settings → Secrets and variables → Action
 | Kind | Name | Value |
 | :--- | :--- | :--- |
 | Secret | `VM_SSH_PORT` | Custom SSH port if not `22` |
+| Secret | `ALERT_WEBHOOK_URL` | Discord webhook URL for deploy workflow failure alerts (can reuse the same webhook as `scripts/health_alert.sh`) |
 | Variable | `VM_APP_DIR` | Repo path on the VM (defaults to `$HOME/grouchibot`) |
 
 > **Security tip:** Store these secrets inside the **`production` environment** (**Settings → Environments → `production`**) rather than as repository-wide secrets, and set **Deployment branches and tags** to **`main`** only. That prevents non-`main` branches from ever accessing `VM_SSH_KEY` during manual `workflow_dispatch` runs.
@@ -264,6 +266,6 @@ If you want to shut down the bot and clean up GCP resources without leaving bill
      ```
 
 4. **Revoke GitHub access & secrets:**
-   - Delete `VM_HOST`, `VM_USER`, `VM_SSH_KEY`, `VM_SSH_KNOWN_HOSTS` (and any optional `VM_SSH_PORT`, `VM_APP_DIR`) under **GitHub Repo → Settings → Secrets and variables → Actions**.
+   - Delete `VM_HOST`, `VM_USER`, `VM_SSH_KEY`, `VM_SSH_KNOWN_HOSTS` (and any optional `VM_SSH_PORT`, `ALERT_WEBHOOK_URL`, `VM_APP_DIR`) under **GitHub Repo → Settings → Secrets and variables → Actions**.
    - If you added a read-only Deploy Key for a private repo under **Settings → Deploy keys**, delete it as well.
    - *(If keeping the VM running without automated deploys)* Remove the deploy key line from `~/.ssh/authorized_keys` and delete `/etc/sudoers.d/grouchibot-deploy` (`sudo rm -f /etc/sudoers.d/grouchibot-deploy`).

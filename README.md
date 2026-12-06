@@ -38,6 +38,7 @@ A simple Python Discord bot with various features
 - **On-Demand Slash Command Sync**: Fast bot startup with rate-limit protection using `sync.py`.
 - **Hot Reloading**: Fast local development via `dev.py`.
 - **Automated Testing & Deployment**: GitHub Actions runs Ruff lint/format checks and the `pytest` suite on pull requests and merges to `main`, then deploys the verified commit over SSH to the GCP systemd service via `scripts/deploy.sh` (see the [Deployment Guide](docs/Deployment.md)).
+- **Deployment & Health Alerting**: Sends Discord webhook notifications if a `main` deploy workflow fails (`.github/workflows/deploy.yml`) or if VM health checks (`scripts/health_alert.sh`) detect service stops/restarts, kernel OOM kills, or RAM/swap/disk threshold breaches.
 
 ## Setup & Running
 

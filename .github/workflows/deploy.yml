@@ -141,3 +141,95 @@ jobs:
 
           exec bash "$APP_DIR/scripts/deploy.sh" --sync "$SYNC_MODE"
           REMOTE_SCRIPT
+
+  notify-failure:
+    name: Notify Discord on Failure
+    needs: [ci, deploy]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.ci.result == 'failure' || needs.deploy.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+
+    steps:
+      - name: Send Discord failure alert
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          CI_RESULT: ${{ needs.ci.result }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message || '' }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.error
+          import urllib.request
+          from datetime import datetime, timezone
+
+          webhook_url = os.environ.get("ALERT_WEBHOOK_URL", "").strip()
+          if not webhook_url:
+              print("ALERT_WEBHOOK_URL secret is not configured; skipping Discord notification.")
+              sys.exit(0)
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          ref_name = os.environ["GITHUB_REF_NAME"]
+          sha = os.environ["GITHUB_SHA"]
+          actor = os.environ["GITHUB_ACTOR"]
+          event_name = os.environ["GITHUB_EVENT_NAME"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+          server_url = os.environ["GITHUB_SERVER_URL"]
+          ci_result = os.environ["CI_RESULT"]
+          deploy_result = os.environ["DEPLOY_RESULT"]
+          raw_msg = os.environ.get("COMMIT_MESSAGE", "").strip()
+          first_line = raw_msg.splitlines()[0].strip() if raw_msg else ""
+          if len(first_line) > 180:
+              first_line = first_line[:177] + "..."
+
+          run_url = f"{server_url}/{repo}/actions/runs/{run_id}"
+          short_sha = sha[:7]
+
+          fields = [
+              {"name": "Repository", "value": repo, "inline": True},
+              {"name": "Branch", "value": f"`{ref_name}`", "inline": True},
+              {"name": "Trigger", "value": f"`{event_name}` by `{actor}`", "inline": True},
+              {"name": "CI Job", "value": f"`{ci_result}`", "inline": True},
+              {"name": "Deploy Job", "value": f"`{deploy_result}`", "inline": True},
+              {
+                  "name": "Commit",
+                  "value": f"`{short_sha}`" + (f" — {first_line}" if first_line else ""),
+                  "inline": False,
+              },
+              {"name": "Workflow Logs", "value": f"[View failed run]({run_url})", "inline": False},
+          ]
+
+          payload = {
+              "embeds": [
+                  {
+                      "title": "Deploy Workflow Failed",
+                      "color": 15158332,
+                      "fields": fields,
+                      "timestamp": datetime.now(timezone.utc).isoformat(),
+                  }
+              ]
+          }
+
+          req = urllib.request.Request(
+              webhook_url,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Content-Type": "application/json",
+                  "User-Agent": "grouchibot-deploy-alert/1.0",
+              },
+              method="POST",
+          )
+
+          try:
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  print(f"Sent Discord failure alert (HTTP {resp.status}).")
+          except urllib.error.HTTPError as exc:
+              print(f"::warning::Failed to send Discord alert (HTTP {exc.code}).", file=sys.stderr)
+              sys.exit(1)
+          except urllib.error.URLError as exc:
+              print(f"::warning::Failed to reach Discord webhook ({exc.reason}).", file=sys.stderr)
+              sys.exit(1)
+          PY
