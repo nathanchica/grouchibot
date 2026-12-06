@@ -14,6 +14,11 @@ from db.errors import TimeoutLookupError, is_database_error
 from db.setup import init_db
 from db.timeouts import fetch_active_timeout
 from handlers.common import is_mention_command_succeeded
+from utils.alerting import (
+    DiscordErrorAlertHandler,
+    is_configured_alert_webhook_url,
+    require_alert_webhook_url,
+)
 from utils.constants import GENERIC_ERROR
 from utils.idempotency import IdempotencyGuard, extract_message_idempotency_key
 from utils.interactions import send_ephemeral_notice, send_non_pinging_reply
@@ -137,7 +142,7 @@ class GrouchiCommandTree(app_commands.CommandTree):
 
 
 class GrouchiBot(commands.Bot):
-    def __init__(self, connect_db: bool = True):
+    def __init__(self, connect_db: bool = True, *, enable_error_alerts: bool | None = None):
         intents = discord.Intents.default()
         super().__init__(
             command_prefix=commands.when_mentioned,
@@ -149,6 +154,8 @@ class GrouchiBot(commands.Bot):
         )
         self.db: AsyncIOMotorDatabase | None = None
         self.connect_db = connect_db
+        self.enable_error_alerts: bool = connect_db if enable_error_alerts is None else enable_error_alerts
+        self.error_alert_handler: DiscordErrorAlertHandler | None = None
         self.mention_idempotency: IdempotencyGuard[tuple[str, str]] = IdempotencyGuard()
         self.add_check(self._check_user_not_timed_out)
 
@@ -171,6 +178,10 @@ class GrouchiBot(commands.Bot):
         return True
 
     async def setup_hook(self):
+        alert_webhook_url: str | None = None
+        if self.enable_error_alerts:
+            alert_webhook_url = require_alert_webhook_url()
+
         # Require a live MongoDB connection on bot startup (sync.py passes connect_db=False).
         if self.connect_db:
             if not is_configured_mongo_uri():
@@ -202,13 +213,27 @@ class GrouchiBot(commands.Bot):
                         logger.error("Failed to load cog %s: %s", extension, e, exc_info=True)
                         raise
 
+        if self.enable_error_alerts and alert_webhook_url is not None:
+            handler = DiscordErrorAlertHandler(webhook_url=alert_webhook_url)
+            handler.start()
+            self.error_alert_handler = handler
+            logger.info("Discord runtime error webhook alerting enabled.")
+
     async def close(self):
         try:
             await super().close()
         finally:
-            if self.connect_db:
-                await close_mongo_client()
-            self.db = None
+            try:
+                if self.error_alert_handler is not None:
+                    handler = self.error_alert_handler
+                    self.error_alert_handler = None
+                    await handler.aclose()
+            finally:
+                try:
+                    if self.connect_db:
+                        await close_mongo_client()
+                finally:
+                    self.db = None
 
     async def invoke(self, context: commands.Context, /) -> None:
         """Deduplicates edited mention commands once a command invocation succeeds on that message."""
@@ -322,6 +347,13 @@ def main():
         logger.error(
             "MONGODB_URI is missing or not set in .env! "
             "Please create a .env file based on .env.example and add your MongoDB connection string."
+        )
+        sys.exit(1)
+
+    if not is_configured_alert_webhook_url():
+        logger.error(
+            "ALERT_WEBHOOK_URL is missing or invalid in .env! "
+            "Please create a .env file based on .env.example and add a valid Discord webhook URL."
         )
         sys.exit(1)
 

@@ -37,7 +37,7 @@ cd /home/your_username/grouchibot
 python3 -m venv .venv
 .venv/bin/pip install --no-cache-dir -r requirements.txt
 cp .env.example .env
-# Edit .env with your DISCORD_TOKEN and MONGODB_URI
+# Edit .env with your DISCORD_TOKEN, MONGODB_URI, and ALERT_WEBHOOK_URL
 ```
 
 ---
@@ -56,7 +56,7 @@ git status
 ```
 
 Make sure:
-- `.env` exists in `/home/your_username/grouchibot/.env` with valid `DISCORD_TOKEN` and `MONGODB_URI` values.
+- `.env` exists in `/home/your_username/grouchibot/.env` with valid `DISCORD_TOKEN`, `MONGODB_URI`, and `ALERT_WEBHOOK_URL` values.
 - `.venv` exists (`python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements.txt`).
 - The systemd unit is installed and enabled:
 
@@ -167,7 +167,7 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 To get notified in a private Discord channel if the bot stops, auto-restarts, hits an OOM kill, or crosses RAM/swap/disk thresholds (without running a heavy background monitoring agent on `e2-micro`'s 1 GB RAM):
 
 1. In your private Discord server/channel, go to **Edit Channel → Integrations → Webhooks → New Webhook** and copy the Webhook URL.
-2. Add it to `.env` on the VM (and ensure `.env` stays private with `chmod 600 .env`; prefer `.env` over passing `--webhook-url` in `crontab` so the token does not appear in `ps`):
+2. Add it to `.env` on the VM (`bot.py` also requires `ALERT_WEBHOOK_URL` on startup for runtime error alerts, and `scripts/health_alert.sh` reuses the same variable; ensure `.env` stays private with `chmod 600 .env` and prefer `.env` over passing `--webhook-url` in `crontab` so the token does not appear in `ps`):
 
    ```env
    ALERT_WEBHOOK_URL=https://discord.com/api/webhooks/...
@@ -219,7 +219,7 @@ Go to your GitHub repository → **Settings → Secrets and variables → Action
 | Kind | Name | Value |
 | :--- | :--- | :--- |
 | Secret | `VM_SSH_PORT` | Custom SSH port if not `22` |
-| Secret | `ALERT_WEBHOOK_URL` | Discord webhook URL for deploy workflow failure alerts (can reuse the same webhook as `scripts/health_alert.sh`) |
+| Secret | `ALERT_WEBHOOK_URL` | Discord webhook URL for deploy workflow failure alerts (can reuse the same webhook as `bot.py` and `scripts/health_alert.sh`) |
 | Variable | `VM_APP_DIR` | Repo path on the VM (defaults to `$HOME/grouchibot`) |
 
 > **Security tip:** Store these secrets inside the **`production` environment** (**Settings → Environments → `production`**) rather than as repository-wide secrets, and set **Deployment branches and tags** to **`main`** only. That prevents non-`main` branches from ever accessing `VM_SSH_KEY` during manual `workflow_dispatch` runs.

@@ -39,13 +39,16 @@ async def test_resolve_reaction_fame_delta_handles_errors_timeouts_and_matches(c
     config = ServerConfig(server_id="111", fame_emoji_id="777", defame_emoji_id="👎")
 
     with (
-        caplog.at_level(logging.WARNING),
+        caplog.at_level(logging.ERROR, logger="services.fame.reactions"),
         patch("services.fame.reactions.get_server_config", new=AsyncMock(side_effect=RuntimeError("mongo down"))),
         patch("services.fame.reactions.fetch_active_timeout", new=AsyncMock()) as mock_timeout,
     ):
         assert await resolve_reaction_fame_delta(db=db, server_id="111", user_id=222, reaction_emoji="777") is None
     mock_timeout.assert_not_awaited()
-    assert "Failed to load server config for reaction fame in server 111" in caplog.text
+    assert any(
+        rec.levelno == logging.ERROR and "Failed to load server config for reaction fame in server 111" in rec.message
+        for rec in caplog.records
+    )
 
     with (
         patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),

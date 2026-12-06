@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -116,7 +117,7 @@ async def test_get_active_user_timeout_returns_none_once_cached_expiry_passes():
     col.find.assert_called_once()
 
 
-async def test_fetch_active_timeout_handles_guilds_timeouts_and_errors():
+async def test_fetch_active_timeout_handles_guilds_timeouts_and_errors(caplog: pytest.LogCaptureFixture):
     assert await fetch_active_timeout(db=MagicMock(), guild_id=None, user_id=222) is None
 
     with pytest.raises(ValueError, match="timeout_seconds must be positive"):
@@ -132,8 +133,15 @@ async def test_fetch_active_timeout_handles_guilds_timeouts_and_errors():
 
     broken_col = MagicMock()
     broken_col.find.side_effect = RuntimeError("db outage")
-    with pytest.raises(TimeoutLookupError, match="Failed to verify active timeout status"):
+    with (
+        caplog.at_level(logging.ERROR, logger="db.timeouts"),
+        pytest.raises(TimeoutLookupError, match="Failed to verify active timeout status"),
+    ):
         await fetch_active_timeout(db=_mock_timeouts_db(broken_col), guild_id=111, user_id=222)
+    assert any(
+        rec.levelno == logging.ERROR and "Failed to check active timeout for user 222 in server 111" in rec.message
+        for rec in caplog.records
+    )
 
     async def slow_lookup(*, db, server_id, user_id):
         await asyncio.sleep(0.2)
