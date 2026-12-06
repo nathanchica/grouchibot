@@ -59,7 +59,6 @@ class PartyErrorCode(StrEnum):
     BOT_TARGET = "party_bot_target"
     NOT_MEMBER = "party_not_member"
     TARGET_NOT_MEMBER = "party_target_not_member"
-    TEMPORARY_LEADER = "party_temporary_leader"
     SAME_PARTY = "party_same_party"
 
 
@@ -254,16 +253,6 @@ class PartyError(ServiceError[PartyCode, PartyContext]):
         return cls(
             code=PartyErrorCode.TARGET_NOT_MEMBER,
             context=PartyErrorContext(alias=alias, action=action, user_ids=resolved_ids),
-        )
-
-    @classmethod
-    def temporary_leader(cls, *, alias: str, user_ids: Sequence[str]) -> Self:
-        resolved_ids = tuple(dict.fromkeys(user_ids))
-        if not resolved_ids:
-            raise ValueError("user_ids must contain at least one user ID")
-        return cls(
-            code=PartyErrorCode.TEMPORARY_LEADER,
-            context=PartyErrorContext(alias=alias, user_ids=resolved_ids),
         )
 
     @classmethod

@@ -33,12 +33,11 @@ from views.party import modals as modals_module
 from views.party.formatting import (
     CATEGORY_DISPLAY_NAMES,
     LEADERLESS_PARTY_NOTICE,
-    PARTY_BECAME_LEADERLESS_NOTICE,
     PARTY_NO_LONGER_EXISTS_ERROR,
     PRIVATE_EMPTY_PARTY_NOTICE,
 )
 from views.party.info_view import PartyInfoView, build_party_info_summary
-from views.party.list_view import PARTY_LIST_MEMBER_FILTER_VALUE, PartyListView
+from views.party.list_view import PARTY_LIST_LEADER_FILTER_VALUE, PARTY_LIST_MEMBER_FILTER_VALUE, PartyListView
 from views.party.modals import CreatePartyModal, JoinPartyModal, PartySelfModal
 
 
@@ -224,13 +223,15 @@ async def test_party_list_view_enforces_caller_only_pagination_and_clamps_shrink
     assert "member" not in rendered_one_page
     assert [btn.label for btn in _collect_action_buttons(one_page_view.container)] == ["Create"]
     assert one_page_view.filter_select.min_values == 0
-    assert one_page_view.filter_select.max_values == 7
+    assert one_page_view.filter_select.max_values == 8
     assert one_page_view.filter_select.required is False
     assert [(opt.label, opt.value) for opt in one_page_view.filter_select.options] == [
-        ("My parties", PARTY_LIST_MEMBER_FILTER_VALUE),
+        ("Member", PARTY_LIST_MEMBER_FILTER_VALUE),
+        ("Leading", PARTY_LIST_LEADER_FILTER_VALUE),
         *((label, category.value) for category, label in CATEGORY_DISPLAY_NAMES.items()),
     ]
     assert one_page_view.filter_select.options[0].description is None
+    assert one_page_view.filter_select.options[1].description is None
     container_children = list(one_page_view.container.children)
     select_row_idx = next(
         idx
@@ -337,9 +338,9 @@ async def test_party_list_view_filtering_pagination_and_timeout(
     view.filter_select._values = [PARTY_LIST_MEMBER_FILTER_VALUE]
     await view.filter_select.callback(_make_interaction(user_id=999))  # type: ignore[arg-type]
     blocked_load.assert_not_awaited()
-    assert view.member_only is False
+    assert view.filter_member is False
 
-    # Caller selects My parties + multiple categories -> resets to page 0, passes filters, syncs defaults.
+    # Caller selects Member + Leading + multiple categories -> resets to page 0, passes filters, syncs defaults.
     monkeypatch.setattr(list_module, "authorize_caller_interaction", AsyncMock(return_value=True))
     filtered_p0 = PartyListPage(entries=(entry_boss,), page=0, page_size=1, total_count=2, total_pages=2)
     filtered_p1 = PartyListPage(entries=(entry_movie,), page=1, page_size=1, total_count=2, total_pages=2)
@@ -348,6 +349,7 @@ async def test_party_list_view_filtering_pagination_and_timeout(
 
     view.filter_select._values = [
         PARTY_LIST_MEMBER_FILTER_VALUE,
+        PARTY_LIST_LEADER_FILTER_VALUE,
         PartyCategory.MOVIE.value,
         PartyCategory.BOSS.value,
     ]
@@ -359,13 +361,16 @@ async def test_party_list_view_filtering_pagination_and_timeout(
         page_size=1,
         categories=(PartyCategory.BOSS, PartyCategory.MOVIE),
         member_user_id=100,
+        leader_user_id=100,
     )
     assert view.page == 0
-    assert view.member_only is True
+    assert view.filter_member is True
+    assert view.filter_leader is True
     assert view.selected_categories == (PartyCategory.BOSS, PartyCategory.MOVIE)
     assert view.has_active_filters is True
     assert [opt.value for opt in view.filter_select.options if opt.default] == [
         PARTY_LIST_MEMBER_FILTER_VALUE,
+        PARTY_LIST_LEADER_FILTER_VALUE,
         PartyCategory.BOSS.value,
         PartyCategory.MOVIE.value,
     ]
@@ -382,6 +387,7 @@ async def test_party_list_view_filtering_pagination_and_timeout(
         page_size=1,
         categories=(PartyCategory.BOSS, PartyCategory.MOVIE),
         member_user_id=100,
+        leader_user_id=100,
     )
     assert view.page == 1
     assert "• [beta]" in _collect_text(view.container)
@@ -397,13 +403,33 @@ async def test_party_list_view_filtering_pagination_and_timeout(
     err_filter_ix.response.is_done = MagicMock(return_value=True)
     await view.filter_select.callback(err_filter_ix)  # type: ignore[arg-type]
     err_filter_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
-    assert view.member_only is True
+    assert view.filter_member is True
+    assert view.filter_leader is True
     assert view.selected_categories == (PartyCategory.BOSS, PartyCategory.MOVIE)
     assert [opt.value for opt in view.filter_select.options if opt.default] == [
         PARTY_LIST_MEMBER_FILTER_VALUE,
+        PARTY_LIST_LEADER_FILTER_VALUE,
         PartyCategory.BOSS.value,
         PartyCategory.MOVIE.value,
     ]
+
+    # Selecting Leading alone sets filter_leader=True, filter_member=False.
+    leading_load = AsyncMock(return_value=PartyListViewData(page=filtered_p0))
+    monkeypatch.setattr(list_module, "load_server_parties_page", leading_load)
+    view.filter_select._values = [PARTY_LIST_LEADER_FILTER_VALUE]
+    leading_ix = _make_interaction(user_id=100, message=list_msg)
+    await view.filter_select.callback(leading_ix)  # type: ignore[arg-type]
+    leading_load.assert_awaited_once_with(
+        ctx=GuildContext(db=db, guild_id=1, guild=leading_ix.guild, bot=filter_ix.client),
+        page=0,
+        page_size=1,
+        categories=None,
+        member_user_id=None,
+        leader_user_id=100,
+    )
+    assert view.filter_member is False
+    assert view.filter_leader is True
+    assert view.has_active_filters is True
 
     # Empty filtered result displays filtered empty-state text.
     empty_filtered = PartyListPage(entries=(), page=0, page_size=1, total_count=0, total_pages=1)
@@ -415,7 +441,8 @@ async def test_party_list_view_filtering_pagination_and_timeout(
     view.filter_select._values = [PartyCategory.SERIES.value]
     empty_ix = _make_interaction(user_id=100, message=list_msg)
     await view.filter_select.callback(empty_ix)  # type: ignore[arg-type]
-    assert view.member_only is False
+    assert view.filter_member is False
+    assert view.filter_leader is False
     assert view.selected_categories == (PartyCategory.SERIES,)
     assert "No parties match the selected filters." in _collect_text(view.container)
 
@@ -431,8 +458,10 @@ async def test_party_list_view_filtering_pagination_and_timeout(
         page_size=1,
         categories=None,
         member_user_id=None,
+        leader_user_id=None,
     )
     assert view.has_active_filters is False
+    assert view.filter_leader is False
     assert [opt.value for opt in view.filter_select.options if opt.default] == []
 
     # Timeout disables select, create button, and pagination buttons and edits message.
@@ -619,7 +648,7 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
     await view.self_button.callback(self_ix)  # type: ignore[arg-type]
     assert isinstance(self_ix.response.send_modal.call_args.args[0], PartySelfModal)
 
-    # Leave button when party becomes leaderless updates card with leaderless notice and sends ephemeral tip.
+    # Leave button on leaderless party updates card with leaderless notice without sending ephemeral leave notice.
     two_member_party = party.model_copy(
         update={
             "leader_ids": [],
@@ -633,8 +662,7 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
         AsyncMock(
             return_value=LeavePartyResult(
                 party=two_member_party,
-                was_leader=True,
-                became_leaderless=True,
+                is_leaderless=True,
                 became_empty=False,
                 is_private=False,
             )
@@ -653,7 +681,7 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
     leave_leaderless_ix.response.edit_message = AsyncMock(side_effect=_mark_done_leaderless)
     await view.leave_button.callback(leave_leaderless_ix)  # type: ignore[arg-type]
     assert LEADERLESS_PARTY_NOTICE in _collect_text(view.container)
-    leave_leaderless_ix.followup.send.assert_awaited_once_with(PARTY_BECAME_LEADERLESS_NOTICE, ephemeral=True)
+    leave_leaderless_ix.followup.send.assert_not_awaited()
 
     # Leave button with role warning includes warning in ephemeral notice.
     monkeypatch.setattr(
@@ -662,8 +690,7 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
         AsyncMock(
             return_value=LeavePartyResult(
                 party=two_member_party,
-                was_leader=False,
-                became_leaderless=False,
+                is_leaderless=False,
                 became_empty=False,
                 is_private=False,
                 role_warnings=("role_unassign_failed",),
@@ -692,7 +719,38 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
     assert "Could not assign the party role" in join_warn_ix.followup.send.call_args.args[0]
     assert join_warn_ix.followup.send.call_args.kwargs["ephemeral"] is True
 
-    # Leave button on private party becoming empty refreshes card AND sends ephemeral private recovery notice.
+    # Leave button on private party becoming empty with a remaining leader sends no admin-only notice.
+    empty_private_with_leader = party.model_copy(update={"access": PartyAccess.PRIVATE, "members": []})
+    monkeypatch.setattr(
+        info_module,
+        "leave_server_party",
+        AsyncMock(
+            return_value=LeavePartyResult(
+                party=empty_private_with_leader,
+                is_leaderless=False,
+                became_empty=True,
+                is_private=True,
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        info_module,
+        "load_party_info_card",
+        AsyncMock(
+            return_value=PartyInfoCardData(
+                summary=build_party_info_summary(party=empty_private_with_leader),
+                display_names={"100": "Alice"},
+            )
+        ),
+    )
+    leave_priv_leader_ix = _make_interaction(user_id=100, message=card_msg)
+    leave_priv_leader_ix.response.edit_message = AsyncMock(
+        side_effect=lambda **_k: leave_priv_leader_ix.response.is_done.configure_mock(return_value=True)
+    )
+    await view.leave_button.callback(leave_priv_leader_ix)  # type: ignore[arg-type]
+    leave_priv_leader_ix.followup.send.assert_not_awaited()
+
+    # Leave button on private leaderless party becoming empty refreshes card & sends ephemeral private notice.
     empty_private = party.model_copy(update={"access": PartyAccess.PRIVATE, "leader_ids": [], "members": []})
     empty_summary = build_party_info_summary(party=empty_private)
     monkeypatch.setattr(
@@ -701,8 +759,7 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
         AsyncMock(
             return_value=LeavePartyResult(
                 party=empty_private,
-                was_leader=True,
-                became_leaderless=True,
+                is_leaderless=True,
                 became_empty=True,
                 is_private=True,
             )

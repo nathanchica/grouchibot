@@ -29,7 +29,6 @@ from views.common import (
 )
 from views.party.delete_view import edit_view_from_interaction
 from views.party.formatting import (
-    PARTY_BECAME_LEADERLESS_NOTICE,
     PARTY_MEMBERS_PAGE_SIZE,
     PARTY_NO_LONGER_EXISTS_ERROR,
     PARTY_VIEW_TIMEOUT_SECONDS,
@@ -240,10 +239,8 @@ class _PartyLeaveButton(discord.ui.Button["PartyInfoView"]):
         )
         if refreshed:
             notices: list[str] = []
-            if result.became_empty and result.is_private:
+            if result.became_empty and result.is_private and result.is_leaderless:
                 notices.append(PRIVATE_EMPTY_PARTY_NOTICE)
-            elif result.became_leaderless:
-                notices.append(PARTY_BECAME_LEADERLESS_NOTICE)
             warning_text = format_party_role_warnings(warnings=(*result.role_warnings, *refresh_warnings))
             if warning_text is not None:
                 notices.append(warning_text)

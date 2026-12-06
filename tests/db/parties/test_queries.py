@@ -4,7 +4,13 @@ import pytest
 from bson import ObjectId
 
 from db.constants import PartyAccess, PartyCategory, PartyMembershipType
-from db.parties.members import add_party_members, create_party_member, delete_party_member, promote_party_leaders
+from db.parties.members import (
+    add_party_members,
+    create_party_member,
+    delete_party_member,
+    demote_party_leaders,
+    promote_party_leaders,
+)
 from db.parties.mutations import create_party
 from db.parties.queries import (
     build_party_info_summary,
@@ -252,6 +258,67 @@ async def test_get_server_parties_page_filters_by_categories_member_and_combined
     )
     assert [e.alias for e in combined.entries] == ["b1"]
 
+    # leader_user_id includes non-member leaders; member_user_id + leader_user_id returns union ($or)
+    await delete_party_member(db=db, party_id=p_boss.id, server_id="111", user_id="u1", now=check_now)
+    u1_leader_page = await get_server_parties_page(
+        db=db,
+        server_id="111",
+        leader_user_id="u1",
+        now=check_now,
+    )
+    assert [e.alias for e in u1_leader_page.entries] == ["b1", "q1"]
+
+    await add_party_members(db=db, party_id=p_movie.id, server_id="111", user_ids=["u1"], now=check_now)
+    u1_union_page = await get_server_parties_page(
+        db=db,
+        server_id="111",
+        member_user_id="u1",
+        leader_user_id="u1",
+        now=check_now,
+    )
+    assert [e.alias for e in u1_union_page.entries] == ["b1", "m1", "q1"]
+
+    u1_union_boss = await get_server_parties_page(
+        db=db,
+        server_id="111",
+        categories=[PartyCategory.BOSS, PartyCategory.MOVIE],
+        member_user_id="u1",
+        leader_user_id="u1",
+        now=check_now,
+    )
+    assert [e.alias for e in u1_union_boss.entries] == ["b1", "m1"]
+
+    # Unpruned expired temporary leader is excluded from member_user_id but still included in leader_user_id & union
+    await promote_party_leaders(
+        db=db,
+        party_id=p_quest.id,
+        server_id="111",
+        user_ids=["u2"],
+        now=t0 + timedelta(minutes=2),
+    )
+    u2_exp_member = await get_server_parties_page(
+        db=db,
+        server_id="111",
+        member_user_id="u2",
+        now=check_now,
+    )
+    assert [e.alias for e in u2_exp_member.entries] == ["b1", "m1", "t1"]
+    u2_exp_leader = await get_server_parties_page(
+        db=db,
+        server_id="111",
+        leader_user_id="u2",
+        now=check_now,
+    )
+    assert [e.alias for e in u2_exp_leader.entries] == ["m1", "q1", "t1"]
+    u2_exp_union = await get_server_parties_page(
+        db=db,
+        server_id="111",
+        member_user_id="u2",
+        leader_user_id="u2",
+        now=check_now,
+    )
+    assert [e.alias for e in u2_exp_union.entries] == ["b1", "m1", "q1", "t1"]
+
     # Validation errors
     with pytest.raises(TypeError, match="not a string"):
         await get_server_parties_page(db=db, server_id="111", categories="boss")
@@ -343,7 +410,8 @@ async def test_get_party_info_uses_size_and_cleans_expired_members():
         )
     ]
 
-    # Empty / leaderless party returns member_count=0 and leader_ids=()
+    # Empty party with retained leader returns member_count=0 and leader_ids=("solo",);
+    # demoting solo yields leader_ids=().
     empty_p = await create_party(
         db=db,
         server_id="111",
@@ -361,7 +429,19 @@ async def test_get_party_info_uses_size_and_cleans_expired_members():
         user_id="solo",
         now=t0 + timedelta(minutes=1),
     )
-    empty_res = await get_party_info(db=db, party_id=empty_p.id, server_id="111", now=t0 + timedelta(minutes=2))
+    empty_with_leader = await get_party_info(db=db, party_id=empty_p.id, server_id="111", now=t0 + timedelta(minutes=2))
+    assert empty_with_leader is not None
+    assert empty_with_leader.member_count == 0
+    assert empty_with_leader.leader_ids == ("solo",)
+
+    await demote_party_leaders(
+        db=db,
+        party_id=empty_p.id,
+        server_id="111",
+        user_ids=["solo"],
+        now=t0 + timedelta(minutes=3),
+    )
+    empty_res = await get_party_info(db=db, party_id=empty_p.id, server_id="111", now=t0 + timedelta(minutes=4))
     assert empty_res is not None
     assert empty_res.member_count == 0
     assert empty_res.leader_ids == ()
@@ -619,6 +699,63 @@ async def test_get_party_autocomplete_candidates_scopes_prefix_and_cap():
     )
     assert [c.alias for c in leader_excluded] == ["movie1", "ra04"]
 
+    # Non-member leader (after leaving ra02 or promoted without membership on ra03) still appears in scope="leader"
+    ra02 = await get_party_by_alias(db=db, server_id="111", alias="ra02", now=now_after_exp)
+    ra03 = await get_party_by_alias(db=db, server_id="111", alias="ra03", now=now_after_exp)
+    assert ra02 is not None and ra02.id is not None and ra03 is not None and ra03.id is not None
+    await delete_party_member(db=db, party_id=ra02.id, server_id="111", user_id="u2", now=now_after_exp)
+    await promote_party_leaders(db=db, party_id=ra03.id, server_id="111", user_ids=["u2"], now=now_after_exp)
+
+    member_after_leave = await get_party_autocomplete_candidates(
+        db=db,
+        server_id="111",
+        prefix="ra",
+        scope="member",
+        user_id="u2",
+        now=now_after_exp,
+    )
+    assert [c.alias for c in member_after_leave] == ["ra04", "ra05"]
+
+    leader_with_non_member = await get_party_autocomplete_candidates(
+        db=db,
+        server_id="111",
+        prefix="",
+        scope="leader",
+        user_id="u2",
+        now=now_after_exp,
+    )
+    assert [c.alias for c in leader_with_non_member] == ["movie1", "ra02", "ra03", "ra04"]
+
+    # Unpruned expired temporary leader (ra06) is excluded from scope="member" but included in scope="leader"
+    ra06 = await get_party_by_alias(db=db, server_id="111", alias="ra06", delete_expired=False, now=now_after_exp)
+    assert ra06 is not None and ra06.id is not None
+    await promote_party_leaders(
+        db=db,
+        party_id=ra06.id,
+        server_id="111",
+        user_ids=["u2"],
+        now=t0 + timedelta(minutes=2),
+    )
+    # At t0 + 2m, expires_at is t0 + 5m so u2 is still active; at now_after_exp (t0 + 10m) u2 is expired and unpruned.
+    member_with_expired_leader = await get_party_autocomplete_candidates(
+        db=db,
+        server_id="111",
+        prefix="ra",
+        scope="member",
+        user_id="u2",
+        now=now_after_exp,
+    )
+    assert [c.alias for c in member_with_expired_leader] == ["ra04", "ra05"]
+    leader_with_expired_leader = await get_party_autocomplete_candidates(
+        db=db,
+        server_id="111",
+        prefix="ra",
+        scope="leader",
+        user_id="u2",
+        now=now_after_exp,
+    )
+    assert [c.alias for c in leader_with_expired_leader] == ["ra02", "ra03", "ra04", "ra06"]
+
     # Invalid prefix characters short-circuit without touching MongoDB
     query_count_before = len(col.find_queries)
     assert (
@@ -684,28 +821,35 @@ async def test_party_info_and_members_page_sort_leaders_first_oldest_join_date()
         user_ids=["u_late_leader"],
         now=t0 + timedelta(seconds=4),
     )
-    # Promote in reverse join-date order so stored leader_ids != oldest-first join order.
+    # Promote in reverse join-date order + a non-member leader to verify leader_ids preserves promotion order
+    # while members page still partitions member-leaders oldest-first and excludes non-member leaders.
     await promote_party_leaders(
         db=db,
         party_id=party.id,
         server_id="111",
-        user_ids=["u_late_leader", "u_early_leader"],
+        user_ids=["u_late_leader", "u_early_leader", "non_member_leader"],
         now=t0 + timedelta(seconds=5),
     )
 
-    # Reverse stored members order in MongoDB to verify explicit joined_at sort.
+    # Reverse stored members order in MongoDB to verify explicit joined_at sort for members page.
     col.docs[0]["members"] = list(reversed(col.docs[0]["members"]))
 
     info = await get_party_info(db=db, server_id="111", party_id=party.id, now=t0 + timedelta(seconds=6))
     assert info is not None
-    assert info.leader_ids == ("creator", "u_early_leader", "u_late_leader")
+    assert info.leader_ids == ("creator", "u_late_leader", "u_early_leader", "non_member_leader")
 
     full_party = await get_party_by_id(db=db, party_id=party.id, server_id="111", now=t0 + timedelta(seconds=6))
     assert full_party is not None
-    assert build_party_info_summary(party=full_party).leader_ids == ("creator", "u_early_leader", "u_late_leader")
+    assert build_party_info_summary(party=full_party).leader_ids == (
+        "creator",
+        "u_late_leader",
+        "u_early_leader",
+        "non_member_leader",
+    )
 
     page = await get_party_members_page(db=db, server_id="111", party_id=party.id, now=t0 + timedelta(seconds=6))
     assert page is not None
+    assert page.leader_ids == ("creator", "u_late_leader", "u_early_leader", "non_member_leader")
     assert [m.user_id for m in page.members] == [
         "creator",
         "u_early_leader",
@@ -714,7 +858,8 @@ async def test_party_info_and_members_page_sort_leaders_first_oldest_join_date()
         "u_late_member",
     ]
 
-    # Add an expiring member and verify post-cleanup Python partition preserves oldest-first order.
+    # Add an expiring member and verify post-cleanup Python partition preserves oldest-first order for members
+    # and stored promotion order for leader_ids.
     await create_party_member(
         db=db,
         party_id=party.id,
@@ -733,7 +878,7 @@ async def test_party_info_and_members_page_sort_leaders_first_oldest_join_date()
         now=t0 + timedelta(minutes=2),
     )
     assert cleaned_page is not None
-    assert cleaned_page.leader_ids == ("creator", "u_early_leader", "u_late_leader")
+    assert cleaned_page.leader_ids == ("creator", "u_late_leader", "u_early_leader", "non_member_leader")
     assert [m.user_id for m in cleaned_page.members] == [
         "creator",
         "u_early_leader",
@@ -741,6 +886,52 @@ async def test_party_info_and_members_page_sort_leaders_first_oldest_join_date()
         "u_early_member",
         "u_late_member",
     ]
+
+    # When only non-member leaders exist, members page returns regular members sorted by joined_at
+    # while keeping non-member leaders in leader_ids and excluding them from members & total_count.
+    non_member_only_party = await create_party(
+        db=db,
+        server_id="111",
+        name="Non-Member Leaders Only",
+        alias="nmlo",
+        category=PartyCategory.BOSS,
+        creator_id="creator_nm",
+        now=t0,
+    )
+    assert non_member_only_party.id is not None
+    await add_party_members(
+        db=db,
+        party_id=non_member_only_party.id,
+        server_id="111",
+        user_ids=["reg_1"],
+        now=t0 + timedelta(seconds=1),
+    )
+    await add_party_members(
+        db=db,
+        party_id=non_member_only_party.id,
+        server_id="111",
+        user_ids=["reg_2"],
+        now=t0 + timedelta(seconds=2),
+    )
+    await delete_party_member(
+        db=db,
+        party_id=non_member_only_party.id,
+        server_id="111",
+        user_id="creator_nm",
+        now=t0 + timedelta(seconds=3),
+    )
+    nmlo_doc = next(d for d in col.docs if d["_id"] == non_member_only_party.id)
+    nmlo_doc["members"] = list(reversed(nmlo_doc["members"]))
+    nmlo_page = await get_party_members_page(
+        db=db,
+        server_id="111",
+        party_id=non_member_only_party.id,
+        now=t0 + timedelta(seconds=4),
+    )
+    assert nmlo_page is not None
+    assert nmlo_page.leader_ids == ("creator_nm",)
+    assert nmlo_page.total_count == 2
+    assert [m.user_id for m in nmlo_page.members] == ["reg_1", "reg_2"]
 
 
 async def test_get_party_role_sync_state_projects_metadata_and_active_members():

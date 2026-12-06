@@ -32,19 +32,26 @@ from views.party.modals import CreatePartyModal
 logger = logging.getLogger(__name__)
 
 PARTY_LIST_MEMBER_FILTER_VALUE: Final[str] = "member"
+PARTY_LIST_LEADER_FILTER_VALUE: Final[str] = "leader"
 
 
 def _build_party_list_filter_options(
     *,
-    member_only: bool = False,
+    filter_member: bool = False,
+    filter_leader: bool = False,
     selected_categories: AbstractSet[PartyCategory] = frozenset(),
 ) -> list[discord.SelectOption]:
     options = [
         discord.SelectOption(
-            label="My parties",
+            label="Member",
             value=PARTY_LIST_MEMBER_FILTER_VALUE,
-            default=member_only,
-        )
+            default=filter_member,
+        ),
+        discord.SelectOption(
+            label="Leading",
+            value=PARTY_LIST_LEADER_FILTER_VALUE,
+            default=filter_leader,
+        ),
     ]
     options.extend(
         discord.SelectOption(
@@ -61,7 +68,7 @@ class _PartyListFilterSelect(discord.ui.Select["PartyListView"]):
     def __init__(self) -> None:
         options = _build_party_list_filter_options()
         super().__init__(
-            placeholder="Filter by membership or category...",
+            placeholder="Filter by membership, leadership, or category...",
             min_values=0,
             max_values=len(options),
             required=False,
@@ -71,13 +78,16 @@ class _PartyListFilterSelect(discord.ui.Select["PartyListView"]):
     def sync_selected(
         self,
         *,
-        member_only: bool,
+        filter_member: bool,
+        filter_leader: bool,
         selected_categories: Sequence[PartyCategory],
     ) -> None:
         selected_category_values = {category.value for category in selected_categories}
         for option in self.options:
             if option.value == PARTY_LIST_MEMBER_FILTER_VALUE:
-                option.default = member_only
+                option.default = filter_member
+            elif option.value == PARTY_LIST_LEADER_FILTER_VALUE:
+                option.default = filter_leader
             else:
                 option.default = option.value in selected_category_values
 
@@ -97,7 +107,8 @@ class _PartyListFilterSelect(discord.ui.Select["PartyListView"]):
             return
 
         selected_set = set(self.values)
-        member_only = PARTY_LIST_MEMBER_FILTER_VALUE in selected_set
+        filter_member = PARTY_LIST_MEMBER_FILTER_VALUE in selected_set
+        filter_leader = PARTY_LIST_LEADER_FILTER_VALUE in selected_set
         selected_categories = tuple(category for category in PartyCategory if category.value in selected_set)
 
         ctx = view.sync_guild_context(interaction=interaction)
@@ -109,7 +120,8 @@ class _PartyListFilterSelect(discord.ui.Select["PartyListView"]):
                 page=0,
                 page_size=view.page_size,
                 categories=selected_categories or None,
-                member_user_id=view.author_id if member_only else None,
+                member_user_id=view.author_id if filter_member else None,
+                leader_user_id=view.author_id if filter_leader else None,
             )
         except Exception as err:
             logger.exception("Failed to filter party list in server %s", ctx.guild_id)
@@ -121,7 +133,8 @@ class _PartyListFilterSelect(discord.ui.Select["PartyListView"]):
 
         view.set_filtered_page_data(
             list_page=data.page,
-            member_only=member_only,
+            filter_member=filter_member,
+            filter_leader=filter_leader,
             selected_categories=selected_categories,
         )
         await interaction.edit_original_response(view=view)
@@ -188,7 +201,8 @@ class _PartyListPaginationButton(discord.ui.Button["PartyListView"]):
                 page=target_page,
                 page_size=view.page_size,
                 categories=view.selected_categories or None,
-                member_user_id=view.author_id if view.member_only else None,
+                member_user_id=view.author_id if view.filter_member else None,
+                leader_user_id=view.author_id if view.filter_leader else None,
             )
         except Exception as err:
             logger.exception("Failed to load party list page %s in server %s", target_page, ctx.guild_id)
@@ -220,7 +234,8 @@ class PartyListView(ViewContextMixin, discord.ui.LayoutView):
         self.page_size = list_page.page_size
         self.total_pages = list_page.total_pages
         self.page = list_page.page
-        self.member_only: bool = False
+        self.filter_member: bool = False
+        self.filter_leader: bool = False
         self.selected_categories: tuple[PartyCategory, ...] = ()
         self.message: discord.Message | None = None
         self._disabled = False
@@ -235,7 +250,7 @@ class PartyListView(ViewContextMixin, discord.ui.LayoutView):
 
     @property
     def has_active_filters(self) -> bool:
-        return self.member_only or bool(self.selected_categories)
+        return self.filter_member or self.filter_leader or bool(self.selected_categories)
 
     def _sync_buttons(self) -> None:
         self.filter_select.disabled = self._disabled
@@ -259,13 +274,16 @@ class PartyListView(ViewContextMixin, discord.ui.LayoutView):
         self,
         *,
         list_page: PartyListPage,
-        member_only: bool,
+        filter_member: bool,
+        filter_leader: bool = False,
         selected_categories: Sequence[PartyCategory],
     ) -> None:
-        self.member_only = member_only
+        self.filter_member = filter_member
+        self.filter_leader = filter_leader
         self.selected_categories = tuple(selected_categories)
         self.filter_select.sync_selected(
-            member_only=self.member_only,
+            filter_member=self.filter_member,
+            filter_leader=self.filter_leader,
             selected_categories=self.selected_categories,
         )
         self.set_page_data(list_page=list_page)

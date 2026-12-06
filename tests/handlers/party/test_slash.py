@@ -578,8 +578,7 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
     leave_ix = _make_interaction()
     leave_res = LeavePartyResult(
         party=party,
-        was_leader=True,
-        became_leaderless=True,
+        is_leaderless=True,
         became_empty=True,
         is_private=True,
     )
@@ -588,7 +587,7 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
         patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x112233)),
     ):
         await handle_slash_party_leave(db=db, interaction=leave_ix, alias="zak")
-    assert "only a server admin can rejoin" in leave_ix.followup.send.await_args.kwargs["embed"].description
+    assert "only a server admin can join" in leave_ix.followup.send.await_args.kwargs["embed"].description
 
     # /party add
     add_ix = _make_interaction()
@@ -621,8 +620,7 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
         party=party,
         removed_user_id="444",
         self_removed=False,
-        was_leader=False,
-        became_leaderless=False,
+        is_leaderless=False,
         became_empty=False,
         is_private=False,
     )
@@ -672,8 +670,7 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
         target_user_id="333",
         removed_from_source=True,
         added_to_destination=True,
-        was_source_leader=False,
-        source_became_leaderless=False,
+        source_is_leaderless=False,
         source_became_empty=False,
         source_is_private=False,
     )

@@ -7,6 +7,7 @@ from db.constants import PartyCategory
 from services.party.members import (
     add_members_to_party,
     join_server_party,
+    leave_server_party,
     promote_members_to_leaders,
 )
 from services.party.mutations import create_server_party
@@ -245,3 +246,47 @@ async def test_sorted_info_members_pagination_and_autocomplete():
     )
     assert member_list_after_exp.page.entries == ()
     assert member_list_after_exp.page.total_count == 0
+
+    # Non-member leader coverage: leader_user_id filter, leader_or_admin autocomplete, info card vs members page.
+    await leave_server_party(
+        ctx=make_party_ctx(db, now=now + timedelta(minutes=7)),
+        actor=LEADER_ID,
+        party=PartyRef.by_id(p_beta.party.id),
+    )
+    leader_page = await load_server_parties_page(
+        ctx=make_party_ctx(db, now=now + timedelta(minutes=8)),
+        leader_user_id=LEADER_ID,
+    )
+    assert [e.alias for e in leader_page.page.entries] == ["beta"]
+
+    non_member_leader_ac = await load_party_autocomplete_candidates(
+        ctx=make_party_ctx(db, now=now + timedelta(minutes=8)),
+        user=leader,
+        scope="leader_or_admin",
+    )
+    assert [c.alias for c in non_member_leader_ac] == ["beta"]
+
+    with patch(
+        "services.party.queries.resolve_display_names",
+        new=AsyncMock(side_effect=lambda *, user_ids, **_: {uid: beta_names[uid] for uid in user_ids}),
+    ) as mock_non_member_info:
+        non_member_info = await load_party_info_card(
+            ctx=make_party_ctx(db, now=now + timedelta(minutes=8)),
+            party=PartyRef.by_id(p_beta.party.id),
+        )
+    assert set(mock_non_member_info.await_args.kwargs["user_ids"]) == {str(LEADER_ID), str(USER_3_ID)}
+    assert non_member_info.summary.leader_ids == (str(LEADER_ID), str(USER_3_ID))
+    assert non_member_info.summary.member_count == 18
+
+    with patch(
+        "services.party.queries.resolve_display_names",
+        new=AsyncMock(side_effect=lambda *, user_ids, **_: {uid: beta_names[uid] for uid in user_ids}),
+    ):
+        non_member_roster = await load_party_members_page(
+            ctx=make_party_ctx(db, now=now + timedelta(minutes=8)),
+            party=PartyRef.by_id(p_beta.party.id),
+            page=0,
+            page_size=25,
+        )
+    assert all(m.user_id != str(LEADER_ID) for m in non_member_roster.page.members)
+    assert non_member_roster.page.members[0].user_id == str(USER_3_ID)

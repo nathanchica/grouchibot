@@ -624,3 +624,118 @@ async def test_lazy_prune_expired_role_warnings_propagate_and_log(caplog: pytest
         sweep_res = await sweep_expired_party_members(db=db, bot=bot, now=expired_at_9)  # type: ignore[arg-type]
     assert sweep_res.members_deleted == 1
     assert any("expired_role_unassign_missing_permissions" in rec.message for rec in caplog.records)
+
+
+async def test_party_roles_stay_attached_to_membership_across_non_member_leadership():
+    db, _ = make_fake_db()
+    t0 = datetime(2026, 12, 5, 14, 0, 0, tzinfo=UTC)
+
+    bot_top = make_role_obj(role_id=888000000000000099, name="GrouchiBot", position=10)
+    party_role = make_role_obj(role_id=888000000000000014, name="Party-ldr", position=1)
+    leader = make_member(user_id=LEADER_ID)
+    leader.add_roles = AsyncMock()
+    leader.remove_roles = AsyncMock()
+    non_member = make_member(user_id=USER_2_ID)
+    non_member.add_roles = AsyncMock()
+    non_member.remove_roles = AsyncMock()
+    temp_leader = make_member(user_id=USER_3_ID)
+    temp_leader.add_roles = AsyncMock()
+    temp_leader.remove_roles = AsyncMock()
+
+    roles_by_id = {party_role.id: party_role}
+    members_by_id = {LEADER_ID: leader, USER_2_ID: non_member, USER_3_ID: temp_leader}
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = GUILD_ID
+    guild.me = MagicMock(
+        spec=discord.Member,
+        top_role=bot_top,
+        guild_permissions=discord.Permissions(manage_roles=True),
+    )
+    guild.get_role = MagicMock(side_effect=lambda rid: roles_by_id.get(rid))
+    guild.get_member = MagicMock(side_effect=lambda uid: members_by_id.get(uid))
+    guild.fetch_member = AsyncMock(side_effect=lambda uid: members_by_id[uid])
+    guild.create_role = AsyncMock(return_value=party_role)
+
+    created = await create_server_party(
+        ctx=make_party_ctx(db, guild=guild, now=t0),
+        creator=leader,
+        data=CreatePartyInput(name="Leader Role Test", alias="ldr", category="boss"),
+    )
+    party_id = created.party.id
+    assert party_id is not None
+    leader.roles = [party_role]
+
+    # Promoting a non-member does NOT assign the party role.
+    prom_non_member = await promote_members_to_leaders(
+        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=1)),
+        actor=leader,
+        party=PartyRef.by_id(party_id),
+        targets=[non_member],
+    )
+    assert str(USER_2_ID) in prom_non_member.party.leader_ids
+    non_member.add_roles.assert_not_awaited()
+
+    # Non-member leader joining DOES assign the party role; leaving unassigns while keeping leadership.
+    await join_server_party(
+        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=2)),
+        actor=non_member,
+        party=PartyRef.by_id(party_id),
+    )
+    non_member.add_roles.assert_awaited_once_with(party_role, reason="Joined party 'ldr'")
+    non_member.roles = [party_role]
+
+    leave_res = await leave_server_party(
+        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=3)),
+        actor=non_member,
+        party=PartyRef.by_id(party_id),
+    )
+    non_member.remove_roles.assert_awaited_once_with(party_role, reason="Left party 'ldr'")
+    assert str(USER_2_ID) in leave_res.party.leader_ids
+
+    # Re-joining assigns the role again; being kicked unassigns the role while keeping leadership.
+    non_member.add_roles.reset_mock()
+    non_member.remove_roles.reset_mock()
+    non_member.roles = []
+    await join_server_party(
+        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=4)),
+        actor=non_member,
+        party=PartyRef.by_id(party_id),
+    )
+    non_member.add_roles.assert_awaited_once_with(party_role, reason="Joined party 'ldr'")
+    non_member.roles = [party_role]
+
+    kick_res = await remove_member_from_party(
+        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=5)),
+        actor=leader,
+        party=PartyRef.by_id(party_id),
+        target=non_member,
+    )
+    non_member.remove_roles.assert_awaited_once_with(party_role, reason="Removed from party 'ldr'")
+    assert str(USER_2_ID) in kick_res.party.leader_ids
+
+    # Temporary member promoted to leader loses role on expiration while keeping leadership.
+    await join_server_party(
+        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=6)),
+        actor=temp_leader,
+        party=PartyRef.by_id(party_id),
+        data=JoinPartyInput(membership_type="temporary", raw_duration="5m"),
+    )
+    temp_leader.roles = [party_role]
+    await promote_members_to_leaders(
+        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=7)),
+        actor=leader,
+        party=PartyRef.by_id(party_id),
+        targets=[temp_leader],
+    )
+    bot = SimpleNamespace(get_guild=MagicMock(return_value=guild))
+    sweep_res = await sweep_expired_party_members(db=db, bot=bot, now=t0 + timedelta(minutes=6))  # type: ignore[arg-type]
+    assert sweep_res.members_deleted == 1
+    temp_leader.remove_roles.assert_awaited_once_with(
+        party_role,
+        reason="Temporary membership expired in party 'ldr'",
+    )
+    info = await load_party_info_card(
+        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(minutes=6)),
+        party=PartyRef.by_id(party_id),
+    )
+    assert str(USER_3_ID) in info.summary.leader_ids

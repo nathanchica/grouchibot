@@ -338,19 +338,6 @@ class Party(_MongoModel):
     def _normalize_utc_datetimes(cls, value: datetime) -> datetime:
         return ensure_utc_datetime(value)
 
-    @model_validator(mode="after")
-    def _validate_leader_membership(self) -> Self:
-        if not self.leader_ids:
-            return self
-        members_by_id = {member.user_id: member for member in self.members}
-        for leader_id in self.leader_ids:
-            member = members_by_id.get(leader_id)
-            if member is None:
-                raise ValueError("leader_ids must match current party members")
-            if member.membership_type != PartyMembershipType.PERMANENT:
-                raise ValueError("Temporary party members cannot be leaders")
-        return self
-
     @field_serializer("category")
     def _serialize_category(self, value: PartyCategory) -> str:
         return value.value

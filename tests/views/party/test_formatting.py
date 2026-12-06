@@ -311,7 +311,7 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
 
     assert format_party_title(alias="__zak__", name="Zakum *Run* [1]") == "## [\\_\\_zak\\_\\_] Zakum \\*Run\\* \\[1\\]"
 
-    party_with_temp = _make_party(leader_ids=[], members=[temp_member])
+    party_with_temp = _make_party(leader_ids=["200"], members=[temp_member])
     self_info = PartySelfInfoResult(party=party_with_temp, member=temp_member, is_leader=True)
     assert format_party_self_header(party=party_with_temp, note="Saved!") == "## [zak] Zakum Run\nSaved!"
     assert (
@@ -414,8 +414,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     leave_msg = format_party_left_message(
         result=LeavePartyResult(
             party=empty_private,
-            was_leader=True,
-            became_leaderless=True,
+            is_leaderless=True,
             became_empty=True,
             is_private=True,
         ),
@@ -423,16 +422,27 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     )
     assert PRIVATE_EMPTY_PARTY_NOTICE in leave_msg
 
-    leave_leaderless = format_party_left_message(
+    leave_empty_with_leader = format_party_left_message(
         result=LeavePartyResult(
             party=party,
-            was_leader=True,
-            became_leaderless=True,
+            is_leaderless=False,
+            became_empty=True,
+            is_private=True,
+        ),
+        actor_id="100",
+    )
+    assert "The party is now empty." in leave_empty_with_leader
+    assert PRIVATE_EMPTY_PARTY_NOTICE not in leave_empty_with_leader
+
+    leave_non_empty_leaderless = format_party_left_message(
+        result=LeavePartyResult(
+            party=party,
+            is_leaderless=True,
             became_empty=False,
             is_private=False,
         )
     )
-    assert PARTY_BECAME_LEADERLESS_NOTICE in leave_leaderless
+    assert PARTY_BECAME_LEADERLESS_NOTICE not in leave_non_empty_leaderless
 
     all_skipped = format_party_members_added_message(
         outcome=AddPartyMembersOutcome(
@@ -458,26 +468,37 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             party=empty_private,
             removed_user_id="100",
             self_removed=False,
-            was_leader=True,
-            became_leaderless=True,
+            is_leaderless=True,
             became_empty=True,
             is_private=True,
         )
     )
     assert PRIVATE_EMPTY_PARTY_NOTICE in removed_msg
 
-    removed_leaderless = format_party_member_removed_message(
+    removed_empty_with_leader = format_party_member_removed_message(
         result=RemovePartyMemberResult(
             party=party,
             removed_user_id="100",
             self_removed=False,
-            was_leader=True,
-            became_leaderless=True,
+            is_leaderless=False,
+            became_empty=True,
+            is_private=True,
+        )
+    )
+    assert "The party is now empty." in removed_empty_with_leader
+    assert PRIVATE_EMPTY_PARTY_NOTICE not in removed_empty_with_leader
+
+    removed_non_empty_leaderless = format_party_member_removed_message(
+        result=RemovePartyMemberResult(
+            party=party,
+            removed_user_id="100",
+            self_removed=False,
+            is_leaderless=True,
             became_empty=False,
             is_private=False,
         )
     )
-    assert PARTY_BECAME_LEADERLESS_NOTICE in removed_leaderless
+    assert PARTY_BECAME_LEADERLESS_NOTICE not in removed_non_empty_leaderless
 
     src_party = _make_party(name="Boss *Src* [1]", alias="src", access=PartyAccess.PRIVATE)
     dst_party = _make_party(name="Boss *Dst* [2]", alias="dst")
@@ -488,8 +509,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             target_user_id="200",
             removed_from_source=True,
             added_to_destination=True,
-            was_source_leader=False,
-            source_became_leaderless=False,
+            source_is_leaderless=False,
             source_became_empty=False,
             source_is_private=True,
             role_warnings=("role_assign_failed",),
@@ -510,8 +530,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             target_user_id="200",
             removed_from_source=True,
             added_to_destination=True,
-            was_source_leader=False,
-            source_became_leaderless=False,
+            source_is_leaderless=False,
             source_became_empty=False,
             source_is_private=True,
             role_warnings=(
@@ -530,8 +549,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             target_user_id="200",
             removed_from_source=True,
             added_to_destination=True,
-            was_source_leader=False,
-            source_became_leaderless=False,
+            source_is_leaderless=False,
             source_became_empty=False,
             source_is_private=True,
             role_warnings=(
@@ -561,8 +579,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             target_user_id="200",
             removed_from_source=True,
             added_to_destination=False,
-            was_source_leader=True,
-            source_became_leaderless=True,
+            source_is_leaderless=True,
             source_became_empty=True,
             source_is_private=True,
         )
@@ -573,26 +590,24 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     )
     assert "Party `src` is now empty." in moved_already_dest_empty
     assert (
-        "Because `src` is private and now empty, only a server admin can rejoin, add members, edit, or delete it."
-        in moved_already_dest_empty
+        "Because `src` is private, empty, and has no leaders, "
+        "only a server admin can join, add members, promote a leader, edit, or delete it." in moved_already_dest_empty
     )
 
-    moved_leaderless = format_party_member_moved_message(
+    moved_empty_with_leader = format_party_member_moved_message(
         outcome=MovePartyMemberOutcome(
             from_party=src_party,
             to_party=dst_party,
             target_user_id="100",
             removed_from_source=True,
             added_to_destination=True,
-            was_source_leader=True,
-            source_became_leaderless=True,
-            source_became_empty=False,
-            source_is_private=False,
+            source_is_leaderless=False,
+            source_became_empty=True,
+            source_is_private=True,
         )
     )
-    assert (
-        "Party `src` now has no leaders — a server admin will need to promote a member to leader." in moved_leaderless
-    )
+    assert "Party `src` is now empty." in moved_empty_with_leader
+    assert "only a server admin" not in moved_empty_with_leader
 
     moved_absent_added = format_party_member_moved_message(
         outcome=MovePartyMemberOutcome(
@@ -601,8 +616,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             target_user_id="200",
             removed_from_source=False,
             added_to_destination=True,
-            was_source_leader=False,
-            source_became_leaderless=False,
+            source_is_leaderless=False,
             source_became_empty=False,
             source_is_private=False,
             role_warnings=("role_assign_missing_permissions",),
@@ -618,8 +632,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             target_user_id="200",
             removed_from_source=False,
             added_to_destination=False,
-            was_source_leader=False,
-            source_became_leaderless=False,
+            source_is_leaderless=False,
             source_became_empty=False,
             source_is_private=False,
         )
@@ -658,6 +671,39 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     assert "Demoted <@100> from leader" in demoted_msg
     assert "(Not leader(s): <@200>.)" in demoted_msg
     assert PARTY_BECAME_LEADERLESS_NOTICE in demoted_msg
+
+    demoted_empty_private_msg = format_party_leaders_demoted_message(
+        outcome=DemotePartyLeadersOutcome(
+            party=_make_party(access=PartyAccess.PRIVATE, leader_ids=[], members=[]),
+            demoted_user_ids=("100",),
+            skipped_non_leader_ids=(),
+            became_leaderless=True,
+        )
+    )
+    assert PRIVATE_EMPTY_PARTY_NOTICE in demoted_empty_private_msg
+    assert PARTY_BECAME_LEADERLESS_NOTICE not in demoted_empty_private_msg
+
+    demoted_non_empty_private_msg = format_party_leaders_demoted_message(
+        outcome=DemotePartyLeadersOutcome(
+            party=_make_party(access=PartyAccess.PRIVATE, leader_ids=[]),
+            demoted_user_ids=("100",),
+            skipped_non_leader_ids=(),
+            became_leaderless=True,
+        )
+    )
+    assert PARTY_BECAME_LEADERLESS_NOTICE in demoted_non_empty_private_msg
+    assert PRIVATE_EMPTY_PARTY_NOTICE not in demoted_non_empty_private_msg
+
+    demoted_empty_public_msg = format_party_leaders_demoted_message(
+        outcome=DemotePartyLeadersOutcome(
+            party=_make_party(access=PartyAccess.PUBLIC, leader_ids=[], members=[]),
+            demoted_user_ids=("100",),
+            skipped_non_leader_ids=(),
+            became_leaderless=True,
+        )
+    )
+    assert PARTY_BECAME_LEADERLESS_NOTICE in demoted_empty_public_msg
+    assert PRIVATE_EMPTY_PARTY_NOTICE not in demoted_empty_public_msg
 
     assert format_party_deleted_message(party=party) == "Party **Zakum Run** (`zak`) was deleted."
 
@@ -715,8 +761,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     assert "Could not remove the party role" in format_party_left_message(
         result=LeavePartyResult(
             party=party,
-            was_leader=False,
-            became_leaderless=False,
+            is_leaderless=False,
             became_empty=False,
             is_private=False,
             role_warnings=("role_unassign_failed",),
@@ -743,8 +788,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             party=party,
             removed_user_id="200",
             self_removed=False,
-            was_leader=False,
-            became_leaderless=False,
+            is_leaderless=False,
             became_empty=False,
             is_private=False,
             role_warnings=("role_unassign_missing_permissions",),
@@ -881,13 +925,7 @@ _PARTY_ERROR_FORMAT_CASES: list[tuple[Any, str]] = [
     (PartyError.private_join(alias="zak"), "is private"),
     (PartyError.already_member(alias="zak", user_id="100"), "already a member of `zak`"),
     (PartyError.not_member(alias="zak", user_id="100", action="leave"), "not a member of `zak`"),
-    (PartyError.target_not_member(alias="zak", user_ids=("200",), action="promote"), "must already be a member"),
-    (
-        PartyError.target_not_member(alias="zak", user_ids=("200", "300"), action="demote"),
-        "<@200> and <@300> are not",
-    ),
     (PartyError.target_not_member(alias="zak", user_ids=("200",), action="remove"), "<@200> is not a member"),
-    (PartyError.temporary_leader(alias="zak", user_ids=("200",)), "temporary member cannot lead a party"),
     (PartyError.same_party(alias="zak"), "must be different (`zak`)"),
     (PartyError.same_party(), "must be different."),
     (PartyError.permission_denied(action="move", alias="dst"), "move members into `dst`"),
@@ -943,16 +981,10 @@ def test_party_error_factories_enforce_invariants_and_deduplicate() -> None:
         PartyError.not_found()
 
     with pytest.raises(ValueError, match="user_ids must contain at least one user ID"):
-        PartyError.target_not_member(alias="zak", action="promote", user_ids=[])
-
-    with pytest.raises(ValueError, match="user_ids must contain at least one user ID"):
-        PartyError.temporary_leader(alias="zak", user_ids=[])
+        PartyError.target_not_member(alias="zak", action="remove", user_ids=[])
 
     with pytest.raises(ValueError, match="Unsupported party parse error code"):
         PartyError.parse(code=PartyErrorCode.NOT_MEMBER, action="join")
 
-    dedup_target = PartyError.target_not_member(alias="zak", action="demote", user_ids=["2", "1", "2"])
+    dedup_target = PartyError.target_not_member(alias="zak", action="remove", user_ids=["2", "1", "2"])
     assert dedup_target.context.user_ids == ("2", "1")
-
-    dedup_temp = PartyError.temporary_leader(alias="zak", user_ids=["3", "1", "3"])
-    assert dedup_temp.context.user_ids == ("3", "1")

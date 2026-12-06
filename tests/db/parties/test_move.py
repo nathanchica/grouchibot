@@ -192,7 +192,7 @@ async def test_move_party_member_perm_temp_and_leader_transitions():
 
     col.sessions_seen.clear()
     t_move1 = t0 + timedelta(minutes=10)
-    # 1. Leader with co-leader remaining moved to dest -> permanent with empty bio, not a leader in dest
+    # 1. Leader moved to dest -> permanent with empty bio in dest, retains leadership in source, not a leader in dest
     res1 = await move_party_member(
         db=db,
         from_party_id=from_party.id,
@@ -204,10 +204,8 @@ async def test_move_party_member_perm_temp_and_leader_transitions():
     assert isinstance(res1, MovePartyMemberResult)
     assert res1.removed_from_source is True
     assert res1.added_to_destination is True
-    assert res1.was_source_leader is True
-    assert res1.source_became_leaderless is False
     assert res1.expired_entries == ()
-    assert res1.from_party.leader_ids == ["u1"]
+    assert res1.from_party.leader_ids == ["u1", "u2"]
     assert [m.user_id for m in res1.from_party.members] == ["u1", "u3", "u4"]
     moved_u2 = next(m for m in res1.to_party.members if m.user_id == "u2")
     assert moved_u2.membership_type == PartyMembershipType.PERMANENT
@@ -230,15 +228,13 @@ async def test_move_party_member_perm_temp_and_leader_transitions():
     assert res2 is not None
     assert res2.removed_from_source is True
     assert res2.added_to_destination is True
-    assert res2.was_source_leader is False
-    assert res2.source_became_leaderless is False
     moved_u3 = next(m for m in res2.to_party.members if m.user_id == "u3")
     assert moved_u3.membership_type == PartyMembershipType.PERMANENT
     assert moved_u3.bio is None
     assert moved_u3.expires_at is None
     assert moved_u3.joined_at == t_move2
 
-    # 3. Sole remaining leader in source moved to dest -> source becomes leaderless
+    # 3. Remaining leader u1 moved to dest -> retains leadership in source
     t_move3 = t0 + timedelta(minutes=12)
     res3 = await move_party_member(
         db=db,
@@ -249,12 +245,10 @@ async def test_move_party_member_perm_temp_and_leader_transitions():
         now=t_move3,
     )
     assert res3 is not None
-    assert res3.was_source_leader is True
-    assert res3.source_became_leaderless is True
-    assert res3.from_party.leader_ids == []
+    assert res3.from_party.leader_ids == ["u1", "u2"]
     assert [m.user_id for m in res3.from_party.members] == ["u4"]
 
-    # 4. Regular member leaving an already-leaderless source -> source_became_leaderless is False
+    # 4. Regular member leaving source leaves leader_ids untouched
     t_move4 = t0 + timedelta(minutes=13)
     res4 = await move_party_member(
         db=db,
@@ -266,9 +260,8 @@ async def test_move_party_member_perm_temp_and_leader_transitions():
     )
     assert res4 is not None
     assert res4.removed_from_source is True
-    assert res4.was_source_leader is False
-    assert res4.source_became_leaderless is False
     assert res4.from_party.members == []
+    assert res4.from_party.leader_ids == ["u1", "u2"]
 
 
 async def test_move_party_member_already_in_destination_and_absent_from_source():
@@ -385,8 +378,6 @@ async def test_move_party_member_already_in_destination_and_absent_from_source()
     assert res_u4 is not None
     assert res_u4.removed_from_source is False
     assert res_u4.added_to_destination is True
-    assert res_u4.was_source_leader is False
-    assert res_u4.source_became_leaderless is False
     assert res_u4.from_party.updated_at == from_before_u4.updated_at
     dest_u4 = next(m for m in res_u4.to_party.members if m.user_id == "u4")
     assert dest_u4.membership_type == PartyMembershipType.PERMANENT
@@ -859,7 +850,7 @@ async def test_move_party_member_reverse_oid_order_leader_in_dest_and_expired_so
         ),
     )
 
-    # 3. Co-leader in source already in dest -> removed from source, dest untouched, not leaderless
+    # 3. Co-leader in source already in dest -> removed from source, dest untouched, source retains leader_ids
     res_colead = await move_party_member(
         db=db,
         from_party_id=from_party.id,
@@ -871,12 +862,10 @@ async def test_move_party_member_reverse_oid_order_leader_in_dest_and_expired_so
     assert res_colead is not None
     assert res_colead.removed_from_source is True
     assert res_colead.added_to_destination is False
-    assert res_colead.was_source_leader is True
-    assert res_colead.source_became_leaderless is False
-    assert res_colead.from_party.leader_ids == ["u_lead_1"]
+    assert res_colead.from_party.leader_ids == ["u_lead_1", "u_lead_2"]
     assert res_colead.to_party.updated_at == to_before_exp.updated_at
 
-    # 4. Sole leader in source already in dest -> source becomes leaderless, dest untouched
+    # 4. Last member leader in source already in dest -> source emptied, retains leader_ids, dest untouched
     res_sole = await move_party_member(
         db=db,
         from_party_id=from_party.id,
@@ -888,8 +877,6 @@ async def test_move_party_member_reverse_oid_order_leader_in_dest_and_expired_so
     assert res_sole is not None
     assert res_sole.removed_from_source is True
     assert res_sole.added_to_destination is False
-    assert res_sole.was_source_leader is True
-    assert res_sole.source_became_leaderless is True
-    assert res_sole.from_party.leader_ids == []
+    assert res_sole.from_party.leader_ids == ["u_lead_1", "u_lead_2"]
     assert res_sole.from_party.members == []
     assert res_sole.to_party.updated_at == to_before_exp.updated_at

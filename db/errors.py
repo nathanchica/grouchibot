@@ -35,7 +35,7 @@ class PartyCapacityError(ValueError):
 
 
 class PartyLeaderCapacityError(ValueError):
-    """Raised when promoting members would exceed the maximum per-party leader limit."""
+    """Raised when promoting users would exceed the maximum per-party leader limit."""
 
     def __init__(
         self,

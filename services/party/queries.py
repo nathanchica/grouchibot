@@ -46,8 +46,13 @@ async def load_server_parties_page(
     page_size: int = DEFAULT_PARTY_PAGE_SIZE,
     categories: Sequence[PartyCategory | str] | None = None,
     member_user_id: int | None = None,
+    leader_user_id: int | None = None,
 ) -> PartyListViewData:
-    """Loads one alphabetical page of server parties."""
+    """Loads one alphabetical page of server parties.
+
+    When both `member_user_id` and `leader_user_id` are provided, they combine as a union
+    (active membership OR leadership), intersected with `categories` if provided.
+    """
     list_page = await get_server_parties_page(
         db=ctx.db,
         server_id=ctx.server_id,
@@ -55,6 +60,7 @@ async def load_server_parties_page(
         page_size=page_size,
         categories=categories,
         member_user_id=str(member_user_id) if member_user_id is not None else None,
+        leader_user_id=str(leader_user_id) if leader_user_id is not None else None,
         now=ctx.now,
     )
     return PartyListViewData(page=list_page)
@@ -91,7 +97,7 @@ async def load_party_info_card(
     party: PartyRef,
     existing_display_names: Mapping[str, str] | None = None,
 ) -> PartyInfoCardData:
-    """Loads party metadata, oldest-first leader list, and member count for `PartyInfoView`."""
+    """Loads party metadata, leader list, and member count for `PartyInfoView`."""
     party_ctx = to_party_ctx(ctx=ctx)
     normalized_oid, validated_alias = _normalize_party_lookup_args(party=party)
 

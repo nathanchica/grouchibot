@@ -447,40 +447,42 @@ def test_party_model_validation_ordering_leader_invariants_and_roundtrip():
             created_by="222",
         )
 
-    with pytest.raises(ValidationError, match="leader_ids must match current party members"):
-        Party(
-            server_id="111",
-            name="Empty Bad Leader",
-            alias="empty1",
-            category=PartyCategory.OTHER,
-            leader_ids=["222"],
-            members=[],
-            created_by="222",
-        )
+    # Empty party with leaders, non-member leaders, and temporary-member leaders are all allowed
+    empty_with_leader = Party(
+        server_id="111",
+        name="Empty With Leader",
+        alias="empty1",
+        category=PartyCategory.OTHER,
+        leader_ids=["222"],
+        members=[],
+        created_by="222",
+    )
+    assert empty_with_leader.leader_ids == ["222"]
+    assert empty_with_leader.members == []
 
-    with pytest.raises(ValidationError, match="leader_ids must match current party members"):
-        Party(
-            server_id="111",
-            name="Ghost Leader",
-            alias="ghost",
-            category=PartyCategory.OTHER,
-            leader_ids=["999"],
-            members=[PartyMember(user_id="222", joined_at=t1)],
-            created_by="222",
-        )
+    non_member_leader = Party(
+        server_id="111",
+        name="Non-Member Leader",
+        alias="ghost",
+        category=PartyCategory.OTHER,
+        leader_ids=["999"],
+        members=[PartyMember(user_id="222", joined_at=t1)],
+        created_by="222",
+    )
+    assert non_member_leader.leader_ids == ["999"]
 
-    with pytest.raises(ValidationError, match="Temporary party members cannot be leaders"):
-        Party(
-            server_id="111",
-            name="Temp Leader",
-            alias="tmpldr",
-            category=PartyCategory.OTHER,
-            leader_ids=["333"],
-            members=[
-                PartyMember(user_id="333", membership_type=PartyMembershipType.TEMPORARY, joined_at=t1, expires_at=t3),
-            ],
-            created_by="222",
-        )
+    temp_leader = Party(
+        server_id="111",
+        name="Temp Leader",
+        alias="tmpldr",
+        category=PartyCategory.OTHER,
+        leader_ids=["333"],
+        members=[
+            PartyMember(user_id="333", membership_type=PartyMembershipType.TEMPORARY, joined_at=t1, expires_at=t3),
+        ],
+        created_by="222",
+    )
+    assert temp_leader.leader_ids == ["333"]
 
     with pytest.raises(TypeError, match="leader_ids"):
         Party(

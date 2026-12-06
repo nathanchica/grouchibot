@@ -245,8 +245,7 @@ async def test_move_four_membership_cases_source_flags_and_capacity():
     assert isinstance(res_move, MovePartyMemberOutcome)
     assert res_move.removed_from_source is True
     assert res_move.added_to_destination is True
-    assert res_move.was_source_leader is False
-    assert res_move.source_became_leaderless is False
+    assert res_move.source_is_leaderless is False
     assert res_move.source_became_empty is False
     assert res_move.source_is_private is True
     dest_u3 = next(m for m in res_move.to_party.members if m.user_id == str(USER_3_ID))
@@ -287,7 +286,7 @@ async def test_move_four_membership_cases_source_flags_and_capacity():
     assert dest_u4.bio == "Keep dst bio"
     assert dest_u4.expires_at == temp_exp
 
-    # Move sole leader from private src -> src becomes empty + leaderless + private.
+    # Move leader from private src -> src becomes empty + private, yet retains leader_ids (source_is_leaderless=False).
     res_empty = await move_member_between_parties(
         ctx=make_party_ctx(db, now=now + timedelta(minutes=5)),
         actor=dst_leader,
@@ -297,10 +296,10 @@ async def test_move_four_membership_cases_source_flags_and_capacity():
     )
     assert res_empty.removed_from_source is True
     assert res_empty.added_to_destination is True
-    assert res_empty.was_source_leader is True
-    assert res_empty.source_became_leaderless is True
+    assert res_empty.source_is_leaderless is False
     assert res_empty.source_became_empty is True
     assert res_empty.source_is_private is True
+    assert res_empty.from_party.leader_ids == [str(LEADER_ID)]
 
     # Case 3 (absent from empty src, not in dst): treated as add; source_became_empty must be False.
     u5 = make_member(user_id=600000000000000005)
@@ -314,7 +313,35 @@ async def test_move_four_membership_cases_source_flags_and_capacity():
     assert res_add.removed_from_source is False
     assert res_add.added_to_destination is True
     assert res_add.source_became_empty is False
-    assert res_add.source_became_leaderless is False
+    assert res_add.source_is_leaderless is False
+
+    # Demoting src_leader makes source_is_leaderless=True on subsequent moves from src.
+    await demote_party_leaders(
+        db=db,
+        party_id=src.party.id,
+        server_id=str(GUILD_ID),
+        user_ids=[str(LEADER_ID)],
+        now=now + timedelta(minutes=6),
+    )
+    await create_party_member(
+        db=db,
+        party_id=src.party.id,
+        server_id=str(GUILD_ID),
+        user_id=str(u5.id),
+        now=now + timedelta(minutes=6),
+    )
+    res_leaderless_move = await move_member_between_parties(
+        ctx=make_party_ctx(db, now=now + timedelta(minutes=7)),
+        actor=dst_leader,
+        from_party=PartyRef.by_alias("src"),
+        to_party=PartyRef.by_alias("dst"),
+        target=u5,
+    )
+    assert res_leaderless_move.removed_from_source is True
+    assert res_leaderless_move.added_to_destination is False
+    assert res_leaderless_move.source_became_empty is True
+    assert res_leaderless_move.source_is_leaderless is True
+    assert res_leaderless_move.source_is_private is True
 
     # Case 4 (absent from src, already in dst): no-op.
     res_noop = await move_member_between_parties(
@@ -357,6 +384,7 @@ async def test_move_role_sync_and_warnings():
 
     src_leader = make_member(user_id=LEADER_ID)
     src_leader.add_roles = AsyncMock()
+    src_leader.remove_roles = AsyncMock()
     dst_leader = make_member(user_id=USER_2_ID)
     dst_leader.add_roles = AsyncMock()
     u3 = make_member(user_id=USER_3_ID)
@@ -391,6 +419,21 @@ async def test_move_role_sync_and_warnings():
         creator=dst_leader,
         data=CreatePartyInput(name="Dest", alias="dst", category="boss"),
     )
+
+    # 0. Moving a source leader out preserves src.leader_ids, unassigns src_role, and assigns dst_role.
+    src_leader.roles = [src_role]
+    res0 = await move_member_between_parties(
+        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=30)),
+        actor=dst_leader,
+        from_party=PartyRef.by_alias("src"),
+        to_party=PartyRef.by_alias("dst"),
+        target=src_leader,
+    )
+    assert res0.role_warnings == ()
+    assert res0.from_party.leader_ids == [str(LEADER_ID)]
+    assert res0.to_party.leader_ids == [str(USER_2_ID)]
+    src_leader.remove_roles.assert_awaited_once_with(src_role, reason="Moved from party 'src' to 'dst'")
+    src_leader.add_roles.assert_awaited_with(dst_role, reason="Moved from party 'src' to 'dst'")
 
     # 1. Normal move: unassigns src_role and assigns dst_role.
     await join_server_party(ctx=make_party_ctx(db, guild=guild, now=t0), actor=u3, party=PartyRef.by_alias("src"))

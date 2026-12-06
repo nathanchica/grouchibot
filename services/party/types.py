@@ -166,8 +166,7 @@ class LeavePartyResult:
     """Outcome of a member leaving a party."""
 
     party: Party
-    was_leader: bool
-    became_leaderless: bool
+    is_leaderless: bool
     became_empty: bool
     is_private: bool
     role_warnings: tuple[PartyRoleWarningCode, ...] = ()
@@ -190,8 +189,7 @@ class RemovePartyMemberResult:
     party: Party
     removed_user_id: str
     self_removed: bool
-    was_leader: bool
-    became_leaderless: bool
+    is_leaderless: bool
     became_empty: bool
     is_private: bool
     role_warnings: tuple[PartyRoleWarningCode, ...] = ()
@@ -206,8 +204,7 @@ class MovePartyMemberOutcome:
     target_user_id: str
     removed_from_source: bool
     added_to_destination: bool
-    was_source_leader: bool
-    source_became_leaderless: bool
+    source_is_leaderless: bool
     source_became_empty: bool
     source_is_private: bool
     role_warnings: tuple[PartyRoleWarningCode, ...] = ()
@@ -215,7 +212,7 @@ class MovePartyMemberOutcome:
 
 @dataclass(frozen=True, slots=True)
 class PromotePartyLeadersOutcome:
-    """Outcome of promoting one or more permanent members to party leader."""
+    """Outcome of promoting one or more users to party leader."""
 
     party: Party
     promoted_user_ids: tuple[str, ...]
@@ -225,7 +222,7 @@ class PromotePartyLeadersOutcome:
 
 @dataclass(frozen=True, slots=True)
 class DemotePartyLeadersOutcome:
-    """Outcome of demoting one or more party leaders back to regular members."""
+    """Outcome of removing party leader status from one or more users."""
 
     party: Party
     demoted_user_ids: tuple[str, ...]

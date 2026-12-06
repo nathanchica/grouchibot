@@ -13,7 +13,6 @@ from db.models import Party, PartyMember
 from db.parties.common import (
     build_expired_party_members,
     build_party_cas_filter,
-    filter_active_leader_ids,
     normalize_party_object_id,
     partition_party_members,
     resolve_now,
@@ -29,8 +28,6 @@ class _MoveCasConflictError(Exception):
 @dataclass(frozen=True, slots=True)
 class _SourceMovePlan:
     removed: bool
-    was_leader: bool
-    became_leaderless: bool
     expired_ids: tuple[str, ...]
     set_fields: dict[str, Any] | None
 
@@ -45,12 +42,10 @@ class _DestinationMovePlan:
 def _build_membership_set_fields(
     *,
     members: Sequence[PartyMember],
-    leader_ids: list[str],
     now: datetime,
 ) -> dict[str, Any]:
     return {
         "members": [member.to_dict() for member in members],
-        "leader_ids": leader_ids,
         "updated_at": now,
     }
 
@@ -59,18 +54,9 @@ def _plan_source_move(*, party: Party, user_id: str, now: datetime) -> _SourceMo
     active, expired_ids = partition_party_members(members=party.members, now=now)
     remaining = [member for member in active if member.user_id != user_id]
     removed = len(remaining) != len(active)
-    was_leader = removed and user_id in party.leader_ids
-    next_leaders = filter_active_leader_ids(leader_ids=party.leader_ids, active_members=remaining)
-    became_leaderless = removed and bool(party.leader_ids) and len(next_leaders) == 0
-    set_fields = (
-        _build_membership_set_fields(members=remaining, leader_ids=next_leaders, now=now)
-        if removed or expired_ids
-        else None
-    )
+    set_fields = _build_membership_set_fields(members=remaining, now=now) if removed or expired_ids else None
     return _SourceMovePlan(
         removed=removed,
-        was_leader=was_leader,
-        became_leaderless=became_leaderless,
         expired_ids=expired_ids,
         set_fields=set_fields,
     )
@@ -100,12 +86,7 @@ def _plan_destination_move(*, party: Party, user_id: str, now: datetime) -> _Des
     else:
         next_members = active
 
-    next_leaders = filter_active_leader_ids(leader_ids=party.leader_ids, active_members=next_members)
-    set_fields = (
-        _build_membership_set_fields(members=next_members, leader_ids=next_leaders, now=now)
-        if added or expired_ids
-        else None
-    )
+    set_fields = _build_membership_set_fields(members=next_members, now=now) if added or expired_ids else None
     return _DestinationMovePlan(added=added, expired_ids=expired_ids, set_fields=set_fields)
 
 
@@ -199,8 +180,6 @@ async def move_party_member(
             to_party=updated_to,
             removed_from_source=source_plan.removed,
             added_to_destination=dest_plan.added,
-            was_source_leader=source_plan.was_leader,
-            source_became_leaderless=source_plan.became_leaderless,
             expired_entries=tuple(expired_entries),
         )
 
