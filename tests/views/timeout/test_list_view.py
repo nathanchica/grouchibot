@@ -6,6 +6,7 @@ import discord
 import pytest
 
 from db.models import UserTimeout
+from views.common import ViewContext
 from views.timeout import list_view as timeout_list_module
 from views.timeout.list_view import TimeoutListView
 
@@ -32,9 +33,17 @@ def _make_interaction() -> SimpleNamespace:
 async def test_timeout_list_view_validates_page_size_and_tracks_page_state() -> None:
     db = MagicMock()
     with pytest.raises(ValueError, match="page_size must be positive"):
-        TimeoutListView(db=db, author_id=10, timeouts=[], embed_color=0x112233, page_size=0)
+        TimeoutListView(
+            view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
+            timeouts=[],
+            page_size=0,
+        )
 
-    view = TimeoutListView(db=db, author_id=10, timeouts=_make_timeouts(5), embed_color=0x112233, page_size=2)
+    view = TimeoutListView(
+        view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
+        timeouts=_make_timeouts(5),
+        page_size=2,
+    )
     assert view.total_pages == 3
     assert view.page == 0
     assert view.prev_button.disabled is True
@@ -58,7 +67,11 @@ async def test_pagination_buttons_require_authorization_and_update_pages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = MagicMock()
-    view = TimeoutListView(db=db, author_id=10, timeouts=_make_timeouts(4), embed_color=0x112233, page_size=2)
+    view = TimeoutListView(
+        view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
+        timeouts=_make_timeouts(4),
+        page_size=2,
+    )
 
     monkeypatch.setattr(timeout_list_module, "authorize_admin_interaction", AsyncMock(return_value=False))
     denied_interaction = _make_interaction()
@@ -91,13 +104,21 @@ async def test_pagination_buttons_require_authorization_and_update_pages(
 
 async def test_on_timeout_disables_buttons_and_tolerates_discord_edit_errors() -> None:
     db = MagicMock()
-    view = TimeoutListView(db=db, author_id=10, timeouts=_make_timeouts(3), embed_color=0x112233, page_size=2)
+    view = TimeoutListView(
+        view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
+        timeouts=_make_timeouts(3),
+        page_size=2,
+    )
     await view.on_timeout()
     assert view.prev_button.disabled is True
     assert view.next_button.disabled is True
 
     message = SimpleNamespace(id=555, edit=AsyncMock())
-    view2 = TimeoutListView(db=db, author_id=10, timeouts=_make_timeouts(3), embed_color=0x112233, page_size=2)
+    view2 = TimeoutListView(
+        view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
+        timeouts=_make_timeouts(3),
+        page_size=2,
+    )
     view2.message = message  # type: ignore[assignment]
     await view2.on_timeout()
     assert view2.prev_button.disabled is True

@@ -2,13 +2,18 @@ import logging
 from collections.abc import Awaitable, Callable
 
 import discord
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.models import ServerConfig
 from services.config.actions import reset_server_config
 from services.config.errors import ConfigError
 from utils.interactions import send_ephemeral_notice
-from views.common import authorize_admin_interaction, authorize_caller_interaction, sanitize_db_error_message
+from views.common import (
+    ViewContext,
+    ViewContextMixin,
+    authorize_admin_interaction,
+    authorize_caller_interaction,
+    sanitize_db_error_message,
+)
 from views.config.formatting import (
     CONFIG_RESET_TIMEOUT_SECONDS,
     CONFIG_SAVE_ERROR,
@@ -34,10 +39,10 @@ class _ConfirmResetButton(discord.ui.Button["ConfigResetConfirmView"]):
         ):
             return
 
+        ctx = view.sync_guild_context(interaction=interaction)
         try:
             updated_config = await reset_server_config(
-                db=view.db,
-                guild_id=interaction.guild.id,
+                ctx=ctx,
                 actor=interaction.user,
             )
         except ConfigError as err:
@@ -47,7 +52,7 @@ class _ConfirmResetButton(discord.ui.Button["ConfigResetConfirmView"]):
             )
             return
         except Exception as err:
-            logger.exception("Failed to reset server config for server %s", interaction.guild.id)
+            logger.exception("Failed to reset server config for server %s", ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
@@ -58,7 +63,7 @@ class _ConfirmResetButton(discord.ui.Button["ConfigResetConfirmView"]):
         view.stop()
         confirmed_embed = build_config_embed(
             config=updated_config,
-            guild=interaction.guild,
+            guild=ctx.guild,
             title="Server Configuration Reset",
             description="All server settings have been reset to defaults.",
         )
@@ -92,24 +97,20 @@ class _CancelResetButton(discord.ui.Button["ConfigResetConfirmView"]):
         await interaction.response.edit_message(embed=cancelled_embed, view=view)
 
 
-class ConfigResetConfirmView(discord.ui.View):
+class ConfigResetConfirmView(ViewContextMixin, discord.ui.View):
     """Confirmation view with Confirm Reset and Cancel buttons for wiping server configuration."""
 
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase,
-        author_id: int,
+        view_ctx: ViewContext,
         config: ServerConfig,
-        guild: discord.Guild | None = None,
         on_confirmed: Callable[[ServerConfig], Awaitable[None]] | None = None,
         timeout: float = CONFIG_RESET_TIMEOUT_SECONDS,
     ):
         super().__init__(timeout=timeout)
-        self.db = db
-        self.author_id = author_id
+        self.view_ctx = view_ctx
         self.config = config
-        self.guild = guild
         self.on_confirmed = on_confirmed
         self.message: discord.Message | None = None
         self.confirm_button = _ConfirmResetButton()

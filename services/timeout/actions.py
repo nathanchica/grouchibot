@@ -11,6 +11,7 @@ from db.timeouts import (
     list_active_timeouts,
     set_user_timeout,
 )
+from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.timeout.errors import TimeoutServiceError
 from services.timeout.parser import parse_timeout_duration, split_first_token
 from utils.user import is_bot_or_system_user, resolve_guild_member, resolve_user_id
@@ -48,26 +49,33 @@ def get_expires_at(*, duration: timedelta, now: datetime | None = None) -> datet
 
 async def apply_user_timeout(
     *,
-    db: AsyncIOMotorDatabase,
-    guild_id: int,
-    moderator_id: int,
-    target_id: int,
+    ctx: GuildContext,
+    moderator: UserTarget,
+    target: UserTarget,
     target_is_bot: bool = False,
     target_is_system: bool = False,
     raw_duration: str | None,
 ) -> ApplyTimeoutResult:
     """Validates target and duration rules and persists a server bot timeout."""
-    if target_is_bot or target_is_system:
-        raise TimeoutServiceError.bot_target(is_system=target_is_system and not target_is_bot)
+    moderator_id = resolve_user_target_id(target=moderator)
+    target_id = resolve_user_target_id(target=target)
+    if not isinstance(target, int) and is_bot_or_system_user(target):
+        resolved_is_system = target_is_system or getattr(target, "system", False) is True
+        resolved_is_bot = target_is_bot or getattr(target, "bot", False) is True or not resolved_is_system
+    else:
+        resolved_is_bot = target_is_bot
+        resolved_is_system = target_is_system
+    if resolved_is_bot or resolved_is_system:
+        raise TimeoutServiceError.bot_target(is_system=resolved_is_system and not resolved_is_bot)
 
     if target_id == moderator_id:
         raise TimeoutServiceError.self_timeout()
 
     duration = parse_timeout_duration(raw_duration=raw_duration)
-    expires_at = get_expires_at(duration=duration)
+    expires_at = get_expires_at(duration=duration, now=ctx.now)
     saved = await set_user_timeout(
-        db=db,
-        server_id=str(guild_id),
+        db=ctx.db,
+        server_id=ctx.server_id,
         user_id=str(target_id),
         moderator_id=str(moderator_id),
         expires_at=expires_at,
@@ -90,35 +98,31 @@ async def apply_mention_timeout(
     if target_member is None:
         raise TimeoutServiceError.member_not_found(token=target_token, has_duration=bool(duration_str))
 
-    is_bot_or_system = is_bot_or_system_user(target_member)
-    is_bot = getattr(target_member, "bot", False) is True
-    is_system = getattr(target_member, "system", False) is True
+    ctx = GuildContext.from_command(context=context, db=db)
     return await apply_user_timeout(
-        db=db,
-        guild_id=context.guild.id,
-        moderator_id=context.author.id,
-        target_id=target_member.id,
-        target_is_bot=is_bot or (is_bot_or_system and not is_system),
-        target_is_system=is_system,
+        ctx=ctx,
+        moderator=context.author,
+        target=target_member,
         raw_duration=duration_str,
     )
 
 
 async def cancel_timeout_for_user(
     *,
-    db: AsyncIOMotorDatabase,
-    guild_id: int,
-    moderator_id: int,
-    target_user_id: int,
+    ctx: GuildContext,
+    moderator: UserTarget,
+    target: UserTarget,
 ) -> CancelTimeoutResult:
-    """Validates non-self cancellation and deletes any active timeout for `target_user_id`."""
+    """Validates non-self cancellation and deletes any active timeout for `target`."""
+    moderator_id = resolve_user_target_id(target=moderator)
+    target_user_id = resolve_user_target_id(target=target)
     if target_user_id == moderator_id:
         raise TimeoutServiceError.self_cancel()
 
     target_id_str = str(target_user_id)
     removed = await cancel_user_timeout(
-        db=db,
-        server_id=str(guild_id),
+        db=ctx.db,
+        server_id=ctx.server_id,
         user_id=target_id_str,
     )
     return CancelTimeoutResult(
@@ -149,18 +153,17 @@ async def cancel_mention_timeout(
     if resolved_user_id is None:
         raise TimeoutServiceError.user_not_found()
 
+    ctx = GuildContext.from_command(context=context, db=db)
     return await cancel_timeout_for_user(
-        db=db,
-        guild_id=context.guild.id,
-        moderator_id=context.author.id,
-        target_user_id=resolved_user_id,
+        ctx=ctx,
+        moderator=context.author,
+        target=resolved_user_id,
     )
 
 
 async def list_server_timeouts(
     *,
-    db: AsyncIOMotorDatabase,
-    guild_id: int,
+    ctx: GuildContext,
     extra: str | None = None,
 ) -> list[UserTimeout]:
     """Validates `timeout list` arguments and returns active server timeouts ordered by expiration."""
@@ -168,8 +171,8 @@ async def list_server_timeouts(
         raise TimeoutServiceError.invalid_usage(subcommand="list")
 
     return await list_active_timeouts(
-        db=db,
-        server_id=str(guild_id),
+        db=ctx.db,
+        server_id=ctx.server_id,
     )
 
 

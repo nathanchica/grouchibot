@@ -8,6 +8,7 @@ import pytest
 
 from db.constants import FameSource
 from services.fame.actions import GiveFameButtonPreparation, GiveFameButtonResult, GiveFameClickContext
+from services.fame.common import MENTION_RAISE_FAME, SLASH_DROP_FAME, SLASH_RAISE_FAME, FameActionSpec
 from services.fame.errors import FameError
 from utils.constants import GENERIC_ERROR
 from views.common import format_timeout_notice
@@ -113,9 +114,7 @@ async def test_give_fame_button_callback_handles_guards_and_prep_states(
         db=db,
         actor=actor,  # type: ignore[arg-type]
         targets=[target],  # type: ignore[list-item]
-        action="raise",
-        action_past="raised",
-        delta=1,
+        spec=SLASH_RAISE_FAME,
         card_id=card_id,
     )
     assert view.action_button is not None
@@ -244,19 +243,23 @@ async def test_fame_action_view_builds_single_group_and_drop_layouts() -> None:
     target1 = _make_member(user_id=2, avatar_url="https://cdn.example/t1.png")
     target2 = _make_member(user_id=3, avatar_url="https://cdn.example/t2.png")
 
+    invalid_spec = FameActionSpec(
+        action="invalid",  # type: ignore[arg-type]
+        action_past="x",
+        delta=1,
+        source=FameSource.FAME_RAISE_COMMAND,
+    )
     with pytest.raises(ValueError, match="Unsupported fame button action"):
-        FameActionView(db=db, actor=actor, targets=[target1], action="invalid", action_past="x", delta=1)  # type: ignore[arg-type,list-item]
+        FameActionView(db=db, actor=actor, targets=[target1], spec=invalid_spec)  # type: ignore[arg-type,list-item]
     with pytest.raises(ValueError, match="at least one target"):
-        FameActionView(db=db, actor=actor, targets=[], action="raise", action_past="raised", delta=1)  # type: ignore[arg-type]
+        FameActionView(db=db, actor=actor, targets=[], spec=SLASH_RAISE_FAME)  # type: ignore[arg-type]
 
     # Single-user raise card: uses Thumbnail Section, optional message display, and GiveFameButton.
     single = FameActionView(
         db=db,
         actor=actor,  # type: ignore[arg-type]
         targets=[target1, target1],  # type: ignore[list-item]
-        action="raise",
-        action_past="raised",
-        delta=1,
+        spec=SLASH_RAISE_FAME,
         card_id="d" * 32,
         message="  nice play  ",
     )
@@ -277,9 +280,7 @@ async def test_fame_action_view_builds_single_group_and_drop_layouts() -> None:
         db=db,
         actor=actor,  # type: ignore[arg-type]
         targets=[target1, target2],  # type: ignore[list-item]
-        action="raise",
-        action_past="raised",
-        delta=1,
+        spec=MENTION_RAISE_FAME,
         include_actor=True,
         card_id="e" * 32,
         avatar_filename="  group.png  ",
@@ -300,11 +301,25 @@ async def test_fame_action_view_builds_single_group_and_drop_layouts() -> None:
         db=db,
         actor=actor,  # type: ignore[arg-type]
         targets=[target1],  # type: ignore[list-item]
-        action="drop",
-        action_past="dropped",
-        delta=-1,
+        spec=SLASH_DROP_FAME,
         card_id="f" * 32,
     )
     assert drop.action_button is None
     assert drop.prompt_display is None
     assert drop.header_section is not None
+
+    no_button_raise = FameActionView(
+        db=db,
+        actor=actor,  # type: ignore[arg-type]
+        targets=[target1],  # type: ignore[list-item]
+        spec=FameActionSpec(
+            action="raise",
+            action_past="raised",
+            delta=1,
+            source=FameSource.FAME_RAISE_COMMAND,
+            include_join_in_button=False,
+        ),
+        card_id="f" * 32,
+    )
+    assert no_button_raise.action_button is None
+    assert no_button_raise.prompt_display is None

@@ -17,8 +17,10 @@ from db.fame import (
     set_user_fame_as_admin as execute_set_user_fame_as_admin,
 )
 from db.timeouts import fetch_active_timeout
+from db.validators import ensure_utc_datetime
 from services.common import authorize_server_admin, get_embed_color
-from services.fame.common import create_fame_card_safely
+from services.context import GuildContext, UserTarget, resolve_user_target_id
+from services.fame.common import FameActionSpec, create_fame_card_safely
 from services.fame.errors import FameError
 
 logger = logging.getLogger(__name__)
@@ -78,43 +80,40 @@ class GiveFameButtonResult:
 
 async def adjust_user_fame(
     *,
-    db: AsyncIOMotorDatabase,
-    guild_id: int,
-    actor_id: int,
-    target_id: int,
-    delta: int,
-    action: str,
-    source: FameSource,
+    ctx: GuildContext,
+    actor: UserTarget,
+    target: UserTarget,
+    spec: FameActionSpec,
 ) -> FameActionResult:
     """Applies a single-target fame adjustment and prepares reply presentation assets."""
+    actor_id = resolve_user_target_id(target=actor)
+    target_id = resolve_user_target_id(target=target)
     if actor_id == target_id:
-        raise FameError.self_fame(action=action)
+        raise FameError.self_fame(action=spec.action)
 
-    server_id = str(guild_id)
     actor_id_str = str(actor_id)
     target_id_str = str(target_id)
 
     try:
         new_totals = await modify_user_fame(
-            db=db,
-            server_id=server_id,
+            db=ctx.db,
+            server_id=ctx.server_id,
             giver_id=actor_id_str,
             receiver_id=target_id_str,
-            amount=delta,
-            source=source,
+            amount=spec.delta,
+            source=spec.source,
         )
     except DuplicateRecordError as err:
-        raise FameError.duplicate_action(source=source, target_ids=[target_id_str]) from err
+        raise FameError.duplicate_action(source=spec.source, target_ids=[target_id_str]) from err
 
-    embed_color = await get_embed_color(db=db, guild_id=guild_id)
+    embed_color = await get_embed_color(db=ctx.db, guild_id=ctx.guild_id)
     card_id = (
         await create_fame_card_safely(
-            db=db,
-            server_id=server_id,
+            ctx=ctx,
             actor_id=actor_id_str,
             target_ids=[target_id_str],
         )
-        if action == "raise"
+        if spec.include_join_in_button
         else None
     )
     return FameActionResult(
@@ -126,23 +125,23 @@ async def adjust_user_fame(
 
 async def set_user_fame_as_admin(
     *,
-    db: AsyncIOMotorDatabase,
-    guild_id: int,
+    ctx: GuildContext,
     actor: discord.User | discord.Member,
-    target_id: int,
+    target: UserTarget,
     new_fame: int,
 ) -> AdminSetFameResult:
-    """Authorizes server admin access and sets `target_id`'s fame level."""
+    """Authorizes server admin access and sets `target`'s fame level."""
+    target_id = resolve_user_target_id(target=target)
     config = await authorize_server_admin(
-        db=db,
-        guild_id=guild_id,
+        db=ctx.db,
+        guild_id=ctx.guild_id,
         user=actor,
     )
 
     target_id_str = str(target_id)
     new_totals = await execute_set_user_fame_as_admin(
-        db=db,
-        server_id=str(guild_id),
+        db=ctx.db,
+        server_id=ctx.server_id,
         setter_id=str(actor.id),
         target_id=target_id_str,
         new_fame=new_fame,
@@ -155,19 +154,19 @@ async def set_user_fame_as_admin(
 
 async def prepare_give_fame_button_click(
     *,
-    db: AsyncIOMotorDatabase,
+    ctx: GuildContext,
     card_id: str,
-    guild_id: int,
-    user_id: int,
+    user: UserTarget,
     message_id: int,
     message_created_at: datetime | None,
     ttl: timedelta = DEFAULT_FAME_CARD_TTL,
 ) -> GiveFameButtonPreparation:
     """Performs pre-defer timeout, TTL, card validity, and target eligibility checks for Give fame clicks."""
+    user_id = resolve_user_target_id(target=user)
     try:
         timeout = await fetch_active_timeout(
-            db=db,
-            guild_id=guild_id,
+            db=ctx.db,
+            guild_id=ctx.guild_id,
             user_id=user_id,
         )
     except TimeoutLookupError:
@@ -175,11 +174,12 @@ async def prepare_give_fame_button_click(
     if timeout is not None:
         return GiveFameButtonPreparation(status="timeout", expires_at=timeout.expires_at)
 
-    if message_created_at is not None and datetime.now(UTC) - message_created_at >= ttl:
+    current_now = datetime.now(UTC) if ctx.now is None else ensure_utc_datetime(ctx.now)
+    if message_created_at is not None and current_now - ensure_utc_datetime(message_created_at) >= ttl:
         return GiveFameButtonPreparation(status="expired")
 
     try:
-        card = await get_fame_card_record(db=db, card_id=card_id)
+        card = await get_fame_card_record(db=ctx.db, card_id=card_id)
     except Exception:
         logger.exception("Failed to load fame card %s", card_id)
         return GiveFameButtonPreparation(status="error")
@@ -187,12 +187,12 @@ async def prepare_give_fame_button_click(
     if card is None:
         return GiveFameButtonPreparation(status="expired")
 
-    if card.server_id != str(guild_id):
+    if card.server_id != ctx.server_id:
         logger.warning(
             "Fame card %s server mismatch (expected=%s, got=%s)",
             card_id,
             card.server_id,
-            guild_id,
+            ctx.guild_id,
         )
         return GiveFameButtonPreparation(status="error")
 
@@ -220,7 +220,7 @@ async def prepare_give_fame_button_click(
     return GiveFameButtonPreparation(
         status="ready",
         context=GiveFameClickContext(
-            server_id=str(guild_id),
+            server_id=ctx.server_id,
             giver_id=user_id_str,
             eligible_target_ids=eligible_target_ids,
             action=card.action,

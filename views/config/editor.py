@@ -1,15 +1,16 @@
 import asyncio
 import logging
+from dataclasses import replace
 from typing import Literal
 
 import discord
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.models import ServerConfig
 from services.config.actions import process_emoji_picker_reaction
+from services.context import GuildContext
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
 from utils.emoji import extract_reaction_emoji
-from views.common import format_timeout_notice
+from views.common import ViewContext, ViewContextMixin, format_timeout_notice
 from views.config.controls import (
     AdminRolesSelect,
     CancelPendingEmojiButton,
@@ -33,26 +34,20 @@ from views.config.formatting import (
 logger = logging.getLogger(__name__)
 
 
-class ConfigEditView(discord.ui.LayoutView):
+class ConfigEditView(ViewContextMixin, discord.ui.LayoutView):
     """Components V2 vertical configuration editor with inline reaction emoji pickers."""
 
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase,
-        author_id: int,
+        view_ctx: ViewContext,
         config: ServerConfig,
-        guild: discord.Guild | None = None,
-        bot: discord.Client | None = None,
         reaction_timeout: float = EMOJI_REACTION_TIMEOUT_SECONDS,
         timeout: float = CONFIG_EDIT_TIMEOUT_SECONDS,
     ):
         super().__init__(timeout=timeout)
-        self.db = db
-        self.author_id = author_id
+        self.view_ctx = view_ctx
         self.config = config
-        self.guild = guild
-        self.bot = bot
         self.reaction_timeout = reaction_timeout
         self.message: discord.Message | None = None
 
@@ -61,10 +56,10 @@ class ConfigEditView(discord.ui.LayoutView):
         self._reaction_task: asyncio.Task[None] | None = None
 
         self.color_select = EmbedColorSelect(selected_color=config.embed_color)
-        self.roles_select = AdminRolesSelect(role_ids=config.admin_role_ids, guild=guild)
+        self.roles_select = AdminRolesSelect(role_ids=config.admin_role_ids, guild=view_ctx.guild)
         self.party_divider_role_select = PartyDividerRoleSelect(
             role_id=config.party_divider_role_id,
-            guild=guild,
+            guild=view_ctx.guild,
         )
         self.fame_emoji_button = PickEmojiButton(field="fame")
         self.defame_emoji_button = PickEmojiButton(field="defame")
@@ -75,7 +70,7 @@ class ConfigEditView(discord.ui.LayoutView):
         self.cancel_emoji_button = CancelPendingEmojiButton()
 
         self.container: discord.ui.Container
-        self.render_editor_layout(guild=guild)
+        self.render_editor_layout(guild=view_ctx.guild)
 
     @property
     def is_picking_emoji(self) -> bool:
@@ -216,6 +211,7 @@ class ConfigEditView(discord.ui.LayoutView):
             )
             return
 
+        self.view_ctx = self.view_ctx.with_interaction(interaction=interaction)
         self._cancel_reaction_task()
         self.pending_emoji_field = field
         session_id = self._reaction_session_id
@@ -294,11 +290,13 @@ class ConfigEditView(discord.ui.LayoutView):
                 guild = self.guild if self.guild is not None else getattr(message, "guild", None)
                 if guild is None:
                     return
+                if self.guild is None:
+                    self.view_ctx = replace(self.view_ctx, guild=guild)
 
                 actor = await self._resolve_reaction_member(guild=guild, payload=payload)
+                ctx = GuildContext.from_guild(db=self.db, guild=guild, bot=self.bot)
                 outcome = await process_emoji_picker_reaction(
-                    db=self.db,
-                    guild=guild,
+                    ctx=ctx,
                     user_id=payload.user_id,
                     actor=actor,
                     field=field,
@@ -379,7 +377,7 @@ class ConfigEditView(discord.ui.LayoutView):
         rebuild: bool = True,
     ) -> None:
         self.config = config
-        self.guild = guild
+        self.view_ctx = replace(self.view_ctx, guild=guild, embed_color=config.embed_color.hex_value)
         self.color_select.sync_selected(selected_color=config.embed_color)
         self.roles_select.sync_selected(role_ids=config.admin_role_ids, guild=guild)
         self.party_divider_role_select.sync_selected(role_id=config.party_divider_role_id, guild=guild)

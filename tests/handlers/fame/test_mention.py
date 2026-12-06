@@ -6,7 +6,7 @@ import pytest
 from discord.ext import commands
 
 from command_docs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS
-from db.constants import EmbedColor, FameSource
+from db.constants import EmbedColor
 from db.fame import FameBoardEntry, FameBoardPage
 from handlers.common import is_mention_command_succeeded
 from handlers.fame.mention import (
@@ -14,7 +14,7 @@ from handlers.fame.mention import (
     handle_mention_fame_board,
     handle_mention_fame_check,
 )
-from services.fame.common import FameProfileSummary
+from services.fame.common import MENTION_DROP_FAME, MENTION_RAISE_FAME, FameProfileSummary
 from services.fame.errors import FameError, FameErrorCode
 from services.fame.mentions import (
     MentionFameBoardResult,
@@ -85,10 +85,7 @@ async def test_handle_mention_fame_returns_early_outside_guild():
             mention_locks=locks,
             context=context,
             args="<@333>",
-            action="raise",
-            action_past="raised",
-            delta=1,
-            source=FameSource.FAME_MENTION_COMMAND,
+            spec=MENTION_RAISE_FAME,
             doc=FAME_COMMAND_DOCS,
             command_path="fame",
         )
@@ -116,10 +113,7 @@ async def test_handle_mention_fame_already_executed_is_silent():
             mention_locks=locks,
             context=context,
             args="<@333>",
-            action="raise",
-            action_past="raised",
-            delta=1,
-            source=FameSource.FAME_MENTION_COMMAND,
+            spec=MENTION_RAISE_FAME,
             doc=FAME_COMMAND_DOCS,
             command_path="fame",
         )
@@ -148,10 +142,7 @@ async def test_handle_mention_fame_show_usage_delegates_to_reply_mention_usage()
             mention_locks=locks,
             context=context,
             args=None,
-            action="drop",
-            action_past="dropped",
-            delta=-1,
-            source=FameSource.DEFAME_MENTION_COMMAND,
+            spec=MENTION_DROP_FAME,
             doc=DEFAME_COMMAND_DOCS,
             command_path="defame",
         )
@@ -216,10 +207,7 @@ async def test_handle_mention_fame_failure_outcomes(outcome: MentionFameResult, 
             mention_locks=locks,
             context=context,
             args="bad",
-            action="raise",
-            action_past="raised",
-            delta=1,
-            source=FameSource.FAME_MENTION_COMMAND,
+            spec=MENTION_RAISE_FAME,
             doc=FAME_COMMAND_DOCS,
             command_path="fame",
         )
@@ -259,10 +247,7 @@ async def test_handle_mention_fame_success_single_target_raise():
             mention_locks=locks,
             context=context,
             args="<@333> great carry!",
-            action="raise",
-            action_past="raised",
-            delta=1,
-            source=FameSource.FAME_MENTION_COMMAND,
+            spec=MENTION_RAISE_FAME,
             doc=FAME_COMMAND_DOCS,
             command_path="fame",
         )
@@ -272,9 +257,7 @@ async def test_handle_mention_fame_success_single_target_raise():
         mention_locks=locks,
         context=context,
         args="<@333> great carry!",
-        action="raise",
-        delta=1,
-        source=FameSource.FAME_MENTION_COMMAND,
+        spec=MENTION_RAISE_FAME,
     )
     args, kwargs = _assert_non_pinging_reply(context)
     assert args == ()
@@ -327,10 +310,7 @@ async def test_handle_mention_fame_success_party_with_avatar_file_and_drop():
             mention_locks=locks,
             context=party_context,
             args="<@222> <@333>",
-            action="raise",
-            action_past="raised",
-            delta=1,
-            source=FameSource.FAME_MENTION_COMMAND,
+            spec=MENTION_RAISE_FAME,
             doc=FAME_COMMAND_DOCS,
             command_path="fame",
         )
@@ -370,10 +350,7 @@ async def test_handle_mention_fame_success_party_with_avatar_file_and_drop():
             mention_locks=locks,
             context=drop_context,
             args="<@333> <@444> ninja",
-            action="drop",
-            action_past="dropped",
-            delta=-1,
-            source=FameSource.DEFAME_MENTION_COMMAND,
+            spec=MENTION_DROP_FAME,
             doc=DEFAME_COMMAND_DOCS,
             command_path="defame",
         )

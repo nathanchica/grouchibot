@@ -7,7 +7,6 @@ import discord
 from discord.ext import commands
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db.constants import FameSource
 from db.errors import DuplicateRecordError, is_database_error
 from db.fame import (
     FameBoardPage,
@@ -16,10 +15,15 @@ from db.fame import (
     modify_users_fame,
 )
 from services.common import get_embed_color
-from services.fame.common import FameProfileSummary, create_fame_card_safely, get_user_fame_summary
+from services.context import GuildContext
+from services.fame.common import (
+    FameActionSpec,
+    FameProfileSummary,
+    create_fame_card_safely,
+    get_user_fame_summary,
+)
 from services.fame.errors import FameError, FameErrorCode
 from services.fame.parser import (
-    FameAction,
     FameMentionParseResult,
     parse_fame_check_args,
     parse_fame_mention_args,
@@ -66,9 +70,8 @@ class MentionFameBoardResult:
 
 async def prepare_mention_reply_assets(
     *,
-    db: AsyncIOMotorDatabase,
-    guild_id: int,
-    action: FameAction,
+    ctx: GuildContext,
+    spec: FameActionSpec,
     actor_id: str,
     all_targets: tuple[discord.Member, ...],
 ) -> tuple[int, str | None, discord.File | None]:
@@ -76,11 +79,10 @@ async def prepare_mention_reply_assets(
     card_target_ids = [str(member.id) for member in all_targets]
 
     async def _maybe_create_card() -> str | None:
-        if action != "raise":
+        if not spec.include_join_in_button:
             return None
         return await create_fame_card_safely(
-            db=db,
-            server_id=str(guild_id),
+            ctx=ctx,
             actor_id=actor_id,
             target_ids=card_target_ids,
         )
@@ -91,11 +93,11 @@ async def prepare_mention_reply_assets(
         try:
             return await build_group_avatar_file(members=all_targets)
         except Exception:
-            logger.warning("Failed to build group avatar banner in server %s", guild_id, exc_info=True)
+            logger.warning("Failed to build group avatar banner in server %s", ctx.guild_id, exc_info=True)
             return None
 
     embed_color, card_id, avatar_file = await asyncio.gather(
-        get_embed_color(db=db, guild_id=guild_id),
+        get_embed_color(db=ctx.db, guild_id=ctx.guild_id),
         _maybe_create_card(),
         _maybe_build_avatars(),
     )
@@ -108,18 +110,16 @@ async def execute_mention_fame(
     mention_locks: KeyedAsyncLock[tuple[str, str]],
     context: commands.Context,
     args: str | None,
-    action: FameAction,
-    delta: int,
-    source: FameSource,
+    spec: FameActionSpec,
 ) -> MentionFameResult:
     """Runs idempotency locking, argument parsing, batch fame mutation, and asset prep."""
-    server_id = str(context.guild.id)
+    ctx = GuildContext.from_command(context=context, db=db)
     source_message_id = str(context.message.id)
 
-    async with mention_locks.acquire((server_id, source_message_id)):
+    async with mention_locks.acquire((ctx.server_id, source_message_id)):
         if await has_mention_command_executed(
-            db=db,
-            server_id=server_id,
+            db=ctx.db,
+            server_id=ctx.server_id,
             message_id=source_message_id,
         ):
             return MentionFameResult(status="already_executed")
@@ -127,23 +127,23 @@ async def execute_mention_fame(
         if args is None or not args.strip():
             return MentionFameResult(status="show_usage")
 
-        parsed = await parse_fame_mention_args(context=context, args=args, action=action)
+        parsed = await parse_fame_mention_args(context=context, args=args, action=spec.action)
         if not parsed.success:
             return MentionFameResult(status="rejected", error=parsed.error)
 
         actor_id = str(context.author.id)
         receiver_ids = [str(member.id) for member in parsed.targets]
         if actor_id in receiver_ids:
-            return MentionFameResult(status="rejected", error=FameError.self_fame(action=action))
+            return MentionFameResult(status="rejected", error=FameError.self_fame(action=spec.action))
 
         try:
             await modify_users_fame(
-                db=db,
-                server_id=server_id,
+                db=ctx.db,
+                server_id=ctx.server_id,
                 giver_id=actor_id,
                 receiver_ids=receiver_ids,
-                amount=delta,
-                source=source,
+                amount=spec.delta,
+                source=spec.source,
                 source_id=source_message_id,
             )
         except DuplicateRecordError:
@@ -155,13 +155,12 @@ async def execute_mention_fame(
         except Exception as err:
             if is_database_error(exc=err):
                 raise
-            logger.exception("Failed to %s fame for targets %s via mention command", action, receiver_ids)
+            logger.exception("Failed to %s fame for targets %s via mention command", spec.action, receiver_ids)
             return MentionFameResult(status="error")
 
         embed_color, card_id, avatar_file = await prepare_mention_reply_assets(
-            db=db,
-            guild_id=context.guild.id,
-            action=action,
+            ctx=ctx,
+            spec=spec,
             actor_id=actor_id,
             all_targets=parsed.all_targets,
         )
@@ -185,11 +184,11 @@ async def execute_mention_fame_check(
     if not parsed.success or parsed.target is None:
         return MentionFameCheckResult(status="rejected", error=parsed.error)
 
+    ctx = GuildContext.from_command(context=context, db=db)
     try:
         summary = await get_user_fame_summary(
-            db=db,
-            guild_id=context.guild.id,
-            user_id=parsed.target.id,
+            ctx=ctx,
+            user=parsed.target,
         )
     except Exception as err:
         if is_database_error(exc=err):
@@ -215,8 +214,7 @@ async def execute_mention_fame_board(
     if page_size <= 0:
         raise ValueError("page_size must be positive")
 
-    guild = getattr(context, "guild", None)
-    if guild is None:
+    if getattr(context, "guild", None) is None:
         return MentionFameBoardResult(status="rejected", error=FameError.guild_only())
 
     if extra is not None and extra.strip():
@@ -225,21 +223,22 @@ async def execute_mention_fame_board(
             error=FameError.parse(code=FameErrorCode.PARSE_INVALID_BOARD_USAGE, action="board"),
         )
 
+    ctx = GuildContext.from_command(context=context, db=db)
     try:
         board_page, embed_color = await asyncio.gather(
-            get_server_fame_board_page(db=db, server_id=str(guild.id), page=0, page_size=page_size),
-            get_embed_color(db=db, guild_id=guild.id),
+            get_server_fame_board_page(db=ctx.db, server_id=ctx.server_id, page=0, page_size=page_size),
+            get_embed_color(db=ctx.db, guild_id=ctx.guild_id),
         )
     except Exception as err:
         if is_database_error(exc=err):
             raise
-        logger.exception("Failed to load fame board in server %s", guild.id)
+        logger.exception("Failed to load fame board in server %s", ctx.guild_id)
         return MentionFameBoardResult(status="error")
 
     first_page_ids = [entry.user_id for entry in board_page.entries]
     display_names = await resolve_display_names(
-        guild=guild,
-        bot=getattr(context, "bot", None),
+        guild=ctx.guild,
+        bot=ctx.bot,
         user_ids=first_page_ids,
     )
     return MentionFameBoardResult(

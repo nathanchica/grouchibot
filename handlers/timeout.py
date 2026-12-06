@@ -3,6 +3,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from command_docs.timeout import TIMEOUT_COMMAND_DOCS
 from handlers.common import authorize_guild_admin_config, is_authorized_admin, mark_mention_command_succeeded
+from services.context import GuildContext
 from services.timeout.actions import (
     apply_mention_timeout,
     cancel_mention_timeout,
@@ -11,6 +12,7 @@ from services.timeout.actions import (
 from services.timeout.errors import TimeoutServiceError
 from utils.documentation import build_command_usage_embed, get_bot_mention_label
 from utils.interactions import send_non_pinging_reply
+from views.common import ViewContext
 from views.timeout.formatting import (
     TIMEOUT_LIST_PAGE_SIZE,
     build_timeout_list_embed,
@@ -112,10 +114,10 @@ async def handle_list_timeouts(
     if config is None:
         return
 
+    ctx = GuildContext.from_command(context=context, db=db)
     try:
         timeouts = await list_server_timeouts(
-            db=db,
-            guild_id=context.guild.id,
+            ctx=ctx,
             extra=extra,
         )
     except TimeoutServiceError as err:
@@ -137,10 +139,12 @@ async def handle_list_timeouts(
         return
 
     view = TimeoutListView(
-        db=db,
-        author_id=context.author.id,
+        view_ctx=ViewContext.from_command(
+            context=context,
+            db=db,
+            embed_color=embed_color,
+        ),
         timeouts=timeouts,
-        embed_color=embed_color,
     )
     view.message = await send_non_pinging_reply(
         context=context,

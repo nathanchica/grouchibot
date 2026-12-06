@@ -8,7 +8,9 @@ from pymongo.errors import ServerSelectionTimeoutError
 from db.constants import EmbedColor
 from db.models import ServerConfig
 from services.config.errors import ConfigError
+from services.context import GuildContext
 from utils.constants import GENERIC_ERROR
+from views.common import ViewContext
 from views.config import controls as controls_module
 from views.config.controls import _build_default_role_values
 from views.config.editor import ConfigEditView
@@ -69,7 +71,10 @@ async def test_embed_color_select_updates_config_or_surfaces_errors(
 ) -> None:
     db = MagicMock()
     config = ServerConfig(server_id="1", embed_color=EmbedColor.BLUE)
-    view = ConfigEditView(db=db, author_id=10, config=config)
+    view = ConfigEditView(
+        view_ctx=ViewContext(db=db, author_id=10, embed_color=config.embed_color.hex_value),
+        config=config,
+    )
 
     assert [opt.value for opt in view.color_select.options if opt.default] == ["blue"]
 
@@ -122,7 +127,11 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
 ) -> None:
     db = MagicMock()
     guild = _make_guild(guild_id=1, valid_role_ids={222})
-    view = ConfigEditView(db=db, author_id=10, config=ServerConfig(server_id="1"), guild=guild)
+    config = ServerConfig(server_id="1")
+    view = ConfigEditView(
+        view_ctx=ViewContext(db=db, author_id=10, guild=guild, embed_color=config.embed_color.hex_value),
+        config=config,
+    )
 
     monkeypatch.setattr(controls_module, "authorize_admin_interaction", AsyncMock(return_value=True))
     notice_mock = AsyncMock()
@@ -167,8 +176,7 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
     await view.roles_select.callback(interaction)  # type: ignore[arg-type]
 
     update_roles_mock.assert_awaited_once_with(
-        db=db,
-        guild_id=1,
+        ctx=GuildContext.from_interaction(db=db, interaction=interaction),
         actor=interaction.user,
         proposed_role_ids=["222"],
     )
@@ -184,11 +192,10 @@ async def test_party_divider_role_select_updates_clears_and_surfaces_errors(
 ) -> None:
     db = MagicMock()
     guild = _make_guild(guild_id=1, valid_role_ids={555})
+    config = ServerConfig(server_id="1", party_divider_role_id="555")
     view = ConfigEditView(
-        db=db,
-        author_id=10,
-        config=ServerConfig(server_id="1", party_divider_role_id="555"),
-        guild=guild,
+        view_ctx=ViewContext(db=db, author_id=10, guild=guild, embed_color=config.embed_color.hex_value),
+        config=config,
     )
     assert [dv.id for dv in view.party_divider_role_select.default_values] == [555]
 
@@ -233,7 +240,10 @@ async def test_party_divider_role_select_updates_clears_and_surfaces_errors(
     view.party_divider_role_select._values = [role_555]  # type: ignore[assignment]
     set_ix = _make_interaction(guild=guild)
     await view.party_divider_role_select.callback(set_ix)  # type: ignore[arg-type]
-    update_divider_mock.assert_awaited_once_with(db=db, guild=guild, role=role_555)
+    update_divider_mock.assert_awaited_once_with(
+        ctx=GuildContext.from_interaction(db=db, interaction=set_ix),
+        role=role_555,
+    )
     assert any("Updated party divider role." in text for text in _collect_text(view.container))
     assert set_ix.response.edit_message.call_args.kwargs["view"] is view
     assert set_ix.response.edit_message.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
@@ -244,7 +254,10 @@ async def test_party_divider_role_select_updates_clears_and_surfaces_errors(
     view.party_divider_role_select._values = []
     clear_ix = _make_interaction(guild=guild)
     await view.party_divider_role_select.callback(clear_ix)  # type: ignore[arg-type]
-    clear_divider_mock.assert_awaited_once_with(db=db, guild=guild, role=None)
+    clear_divider_mock.assert_awaited_once_with(
+        ctx=GuildContext.from_interaction(db=db, interaction=clear_ix),
+        role=None,
+    )
     assert view.party_divider_role_select.default_values == []
     assert any("Cleared party divider role." in text for text in _collect_text(view.container))
 
@@ -254,7 +267,10 @@ async def test_pick_clear_and_cancel_emoji_buttons_drive_picker_lifecycle(
 ) -> None:
     db = MagicMock()
     latest = ServerConfig(server_id="1", fame_emoji_id="⭐")
-    view = ConfigEditView(db=db, author_id=10, config=latest)
+    view = ConfigEditView(
+        view_ctx=ViewContext(db=db, author_id=10, embed_color=latest.embed_color.hex_value),
+        config=latest,
+    )
     enter_mock = AsyncMock()
     monkeypatch.setattr(view, "enter_emoji_picker", enter_mock)
 
@@ -326,7 +342,10 @@ async def test_pick_clear_and_cancel_emoji_buttons_drive_picker_lifecycle(
 async def test_reset_all_and_done_editing_buttons(monkeypatch: pytest.MonkeyPatch) -> None:
     db = MagicMock()
     config = ServerConfig(server_id="1", fame_emoji_id="⭐")
-    view = ConfigEditView(db=db, author_id=10, config=config)
+    view = ConfigEditView(
+        view_ctx=ViewContext(db=db, author_id=10, embed_color=config.embed_color.hex_value),
+        config=config,
+    )
 
     monkeypatch.setattr(controls_module, "authorize_admin_config", AsyncMock(return_value=config))
     monkeypatch.setattr(controls_module, "ensure_not_self_lockout", MagicMock(side_effect=ConfigError.self_lockout()))
@@ -336,13 +355,16 @@ async def test_reset_all_and_done_editing_buttons(monkeypatch: pytest.MonkeyPatc
     await view.reset_button.callback(_make_interaction())  # type: ignore[arg-type]
     notice_mock.assert_awaited_once()
 
+    assert view.guild is None
     monkeypatch.setattr(controls_module, "ensure_not_self_lockout", MagicMock())
     reset_interaction = _make_interaction()
     await view.reset_button.callback(reset_interaction)  # type: ignore[arg-type]
 
+    assert view.guild is reset_interaction.guild
     reset_interaction.response.send_message.assert_awaited_once()
     send_kwargs = reset_interaction.response.send_message.call_args.kwargs
     assert send_kwargs["ephemeral"] is True
+    assert send_kwargs["view"].guild is reset_interaction.guild
     assert send_kwargs["view"].message.id == 777
 
     view.pending_emoji_field = "fame"

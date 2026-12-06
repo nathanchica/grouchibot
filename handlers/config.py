@@ -10,6 +10,7 @@ from handlers.common import (
 from services.config.common import ensure_not_self_lockout
 from services.config.errors import ConfigError
 from utils.interactions import send_non_pinging_reply
+from views.common import ViewContext
 from views.config.editor import ConfigEditView
 from views.config.formatting import (
     build_config_embed,
@@ -50,11 +51,13 @@ async def handle_edit_config(*, bot: commands.Bot, context: commands.Context) ->
     if config is None:
         return
     view = ConfigEditView(
-        db=bot.db,
-        author_id=context.author.id,
+        view_ctx=ViewContext.from_command(
+            context=context,
+            db=bot.db,
+            bot=bot,
+            embed_color=config.embed_color.hex_value,
+        ),
         config=config,
-        guild=context.guild,
-        bot=bot,
     )
     view.message = await send_non_pinging_reply(
         context=context,
@@ -84,10 +87,12 @@ async def handle_reset_config(
         return
 
     view = ConfigResetConfirmView(
-        db=db,
-        author_id=context.author.id,
+        view_ctx=ViewContext.from_command(
+            context=context,
+            db=db,
+            embed_color=config.embed_color.hex_value,
+        ),
         config=config,
-        guild=context.guild,
     )
     view.message = await send_non_pinging_reply(
         context=context,

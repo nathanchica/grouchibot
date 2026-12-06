@@ -7,6 +7,7 @@ import pytest
 from db.errors import DatabaseUnavailableError
 from db.fame import FameBoardEntry, FameBoardPage
 from utils.constants import GENERIC_ERROR
+from views.common import ViewContext
 from views.fame import board_view as board_view_module
 from views.fame.board_view import FameBoardView
 
@@ -41,18 +42,14 @@ async def test_fame_board_view_validates_page_size_and_renders_embed() -> None:
     db = MagicMock()
     with pytest.raises(ValueError, match="page_size must be positive"):
         FameBoardView(
-            db=db,
-            author_id=10,
+            view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
             board_page=FameBoardPage(entries=(), page=0, page_size=0, total_count=0, total_pages=1),
-            embed_color=0x112233,
         )
 
     view = FameBoardView(
-        db=db,
-        author_id=10,
+        view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
         board_page=_make_board_page(page=0, page_size=2, total_count=3),
         display_names={"100": "Alice"},
-        embed_color=0x112233,
     )
     assert view.prev_button.disabled is True
     assert view.next_button.disabled is False
@@ -67,11 +64,9 @@ async def test_fame_board_pagination_requires_caller_and_loads_next_page(
     page0 = _make_board_page(page=0, page_size=2, total_count=4)
     page1 = _make_board_page(page=1, page_size=2, total_count=4)
     view = FameBoardView(
-        db=db,
-        author_id=10,
+        view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
         board_page=page0,
         display_names={"100": "Alice", "101": "Bob"},
-        embed_color=0x112233,
     )
 
     monkeypatch.setattr(board_view_module, "authorize_caller_interaction", AsyncMock(return_value=False))
@@ -111,7 +106,10 @@ async def test_fame_board_pagination_handles_db_error_and_timeout(
 ) -> None:
     db = MagicMock()
     page0 = _make_board_page(page=0, page_size=2, total_count=4)
-    view = FameBoardView(db=db, author_id=10, board_page=page0, embed_color=0x112233)
+    view = FameBoardView(
+        view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
+        board_page=page0,
+    )
 
     monkeypatch.setattr(board_view_module, "authorize_caller_interaction", AsyncMock(return_value=True))
     monkeypatch.setattr(

@@ -8,7 +8,9 @@ from pymongo.errors import ServerSelectionTimeoutError
 from db.constants import EmbedColor
 from db.models import ServerConfig
 from services.config.errors import ConfigError
+from services.context import GuildContext
 from utils.constants import GENERIC_ERROR
+from views.common import ViewContext
 from views.config import reset as reset_module
 from views.config.formatting import CONFIG_SAVE_ERROR, SELF_LOCKOUT_ERROR
 from views.config.reset import ConfigResetConfirmView
@@ -32,7 +34,11 @@ async def test_confirm_reset_button_handles_unauthorized_and_config_errors(
     db = MagicMock()
     config = ServerConfig(server_id="1", embed_color=EmbedColor.RED)
     on_confirmed = AsyncMock()
-    view = ConfigResetConfirmView(db=db, author_id=10, config=config, on_confirmed=on_confirmed)
+    view = ConfigResetConfirmView(
+        view_ctx=ViewContext(db=db, author_id=10, embed_color=config.embed_color.hex_value),
+        config=config,
+        on_confirmed=on_confirmed,
+    )
 
     monkeypatch.setattr(reset_module, "authorize_admin_interaction", AsyncMock(return_value=False))
     reset_mock = AsyncMock()
@@ -98,7 +104,11 @@ async def test_confirm_reset_button_resets_stops_view_and_invokes_callback(
     config = ServerConfig(server_id="1", embed_color=EmbedColor.RED, admin_role_ids=["111"], fame_emoji_id="⭐")
     updated = ServerConfig(server_id="1")
     on_confirmed = AsyncMock()
-    view = ConfigResetConfirmView(db=db, author_id=10, config=config, on_confirmed=on_confirmed)
+    view = ConfigResetConfirmView(
+        view_ctx=ViewContext(db=db, author_id=10, embed_color=config.embed_color.hex_value),
+        config=config,
+        on_confirmed=on_confirmed,
+    )
 
     monkeypatch.setattr(reset_module, "authorize_admin_interaction", AsyncMock(return_value=True))
     reset_mock = AsyncMock(return_value=updated)
@@ -107,7 +117,10 @@ async def test_confirm_reset_button_resets_stops_view_and_invokes_callback(
     interaction = _make_interaction()
     await view.confirm_button.callback(interaction)  # type: ignore[arg-type]
 
-    reset_mock.assert_awaited_once_with(db=db, guild_id=1, actor=interaction.user)
+    reset_mock.assert_awaited_once_with(
+        ctx=GuildContext.from_interaction(db=db, interaction=interaction),
+        actor=interaction.user,
+    )
     assert view.confirm_button.disabled is True
     assert view.cancel_button.disabled is True
     assert view.is_finished() is True
@@ -122,7 +135,10 @@ async def test_cancel_reset_button_requires_caller_then_cancels_and_stops(
 ) -> None:
     db = MagicMock()
     config = ServerConfig(server_id="1", embed_color=EmbedColor.GREEN)
-    view = ConfigResetConfirmView(db=db, author_id=10, config=config)
+    view = ConfigResetConfirmView(
+        view_ctx=ViewContext(db=db, author_id=10, embed_color=config.embed_color.hex_value),
+        config=config,
+    )
 
     monkeypatch.setattr(reset_module, "authorize_caller_interaction", AsyncMock(return_value=False))
     denied = _make_interaction()
@@ -145,14 +161,20 @@ async def test_cancel_reset_button_requires_caller_then_cancels_and_stops(
 async def test_reset_view_on_timeout_edits_message_and_ignores_discord_errors() -> None:
     db = MagicMock()
     config = ServerConfig(server_id="1", embed_color=EmbedColor.PURPLE)
-    view = ConfigResetConfirmView(db=db, author_id=10, config=config)
+    view = ConfigResetConfirmView(
+        view_ctx=ViewContext(db=db, author_id=10, embed_color=config.embed_color.hex_value),
+        config=config,
+    )
 
     await view.on_timeout()
     assert view.confirm_button.disabled is True
     assert view.cancel_button.disabled is True
 
     message = SimpleNamespace(id=999, edit=AsyncMock())
-    view2 = ConfigResetConfirmView(db=db, author_id=10, config=config)
+    view2 = ConfigResetConfirmView(
+        view_ctx=ViewContext(db=db, author_id=10, embed_color=config.embed_color.hex_value),
+        config=config,
+    )
     view2.message = message  # type: ignore[assignment]
     await view2.on_timeout()
 

@@ -1,17 +1,60 @@
 import asyncio
 import logging
 from dataclasses import dataclass
-from typing import assert_never
+from typing import Final, Literal, assert_never
 
-from motor.motor_asyncio import AsyncIOMotorDatabase
-
+from db.constants import FameSource
 from db.fame import create_fame_card_record, get_user_fame_profile
 from services.common import get_embed_color
+from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.fame.errors import FameError
 from utils.constants import MAX_FAME_MESSAGE_LENGTH
 from utils.text import InvalidUserMessageError, normalize_user_message
 
 logger = logging.getLogger(__name__)
+
+FameAction = Literal["raise", "drop"]
+
+
+@dataclass(frozen=True, slots=True)
+class FameActionSpec:
+    """Immutable configuration bundling the action verb, past tense, delta, and audit source."""
+
+    action: FameAction
+    action_past: str
+    delta: int
+    source: FameSource
+    include_join_in_button: bool = False
+
+
+SLASH_RAISE_FAME: Final[FameActionSpec] = FameActionSpec(
+    action="raise",
+    action_past="raised",
+    delta=1,
+    source=FameSource.FAME_RAISE_COMMAND,
+    include_join_in_button=True,
+)
+SLASH_DROP_FAME: Final[FameActionSpec] = FameActionSpec(
+    action="drop",
+    action_past="dropped",
+    delta=-1,
+    source=FameSource.FAME_DROP_COMMAND,
+    include_join_in_button=False,
+)
+MENTION_RAISE_FAME: Final[FameActionSpec] = FameActionSpec(
+    action="raise",
+    action_past="raised",
+    delta=1,
+    source=FameSource.FAME_MENTION_COMMAND,
+    include_join_in_button=True,
+)
+MENTION_DROP_FAME: Final[FameActionSpec] = FameActionSpec(
+    action="drop",
+    action_past="dropped",
+    delta=-1,
+    source=FameSource.DEFAME_MENTION_COMMAND,
+    include_join_in_button=False,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,16 +105,15 @@ def validate_fame_message(
 
 async def create_fame_card_safely(
     *,
-    db: AsyncIOMotorDatabase,
-    server_id: str,
+    ctx: GuildContext,
     actor_id: str,
     target_ids: list[str],
 ) -> str | None:
     """Persists a raise FameCard, returning None without failing the command on DB errors."""
     try:
         card = await create_fame_card_record(
-            db=db,
-            server_id=server_id,
+            db=ctx.db,
+            server_id=ctx.server_id,
             actor_id=actor_id,
             target_ids=target_ids,
             action="raise",
@@ -81,25 +123,25 @@ async def create_fame_card_safely(
         logger.exception(
             "Failed to create fame card for targets %s in server %s; posting without Give fame button",
             target_ids,
-            server_id,
+            ctx.server_id,
         )
         return None
 
 
 async def get_user_fame_summary(
     *,
-    db: AsyncIOMotorDatabase,
-    guild_id: int,
-    user_id: int,
+    ctx: GuildContext,
+    user: UserTarget,
 ) -> FameProfileSummary:
     """Concurrently loads a member's fame profile and the server's embed color."""
+    user_id = resolve_user_target_id(target=user)
     profile, embed_color = await asyncio.gather(
         get_user_fame_profile(
-            db=db,
-            server_id=str(guild_id),
+            db=ctx.db,
+            server_id=ctx.server_id,
             user_id=str(user_id),
         ),
-        get_embed_color(db=db, guild_id=guild_id),
+        get_embed_color(db=ctx.db, guild_id=ctx.guild_id),
     )
     return FameProfileSummary(
         total_fame=profile.total_fame,

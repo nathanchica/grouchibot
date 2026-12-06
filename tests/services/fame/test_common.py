@@ -4,9 +4,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from db.constants import EmbedColor
+from db.constants import EmbedColor, FameSource
 from db.models import FameCard, UserFameTotal
+from services.context import GuildContext
 from services.fame.common import (
+    MENTION_DROP_FAME,
+    MENTION_RAISE_FAME,
+    SLASH_DROP_FAME,
+    SLASH_RAISE_FAME,
     FameProfileSummary,
     create_fame_card_safely,
     get_user_fame_summary,
@@ -68,6 +73,7 @@ def test_validate_fame_message():
 
 async def test_create_fame_card_safely_success_and_error_fallback(caplog: pytest.LogCaptureFixture):
     db = MagicMock()
+    ctx = GuildContext(db=db, guild_id=111)
     now = datetime.now(UTC)
     card = FameCard(
         card_id="0123456789abcdef0123456789abcdef",
@@ -81,8 +87,7 @@ async def test_create_fame_card_safely_success_and_error_fallback(caplog: pytest
 
     with patch("services.fame.common.create_fame_card_record", new=AsyncMock(return_value=card)) as mock_create:
         card_id = await create_fame_card_safely(
-            db=db,
-            server_id="111",
+            ctx=ctx,
             actor_id="222",
             target_ids=["333", "444"],
         )
@@ -101,8 +106,7 @@ async def test_create_fame_card_safely_success_and_error_fallback(caplog: pytest
         patch("services.fame.common.create_fame_card_record", new=AsyncMock(side_effect=RuntimeError("db error"))),
     ):
         fallback = await create_fame_card_safely(
-            db=db,
-            server_id="111",
+            ctx=ctx,
             actor_id="222",
             target_ids=["333"],
         )
@@ -113,6 +117,7 @@ async def test_create_fame_card_safely_success_and_error_fallback(caplog: pytest
 
 async def test_get_user_fame_summary_loads_profile_and_embed_color():
     db = MagicMock()
+    ctx = GuildContext(db=db, guild_id=111)
     profile = UserFameTotal(server_id="111", user_id="333", total_fame=42)
 
     with (
@@ -122,8 +127,30 @@ async def test_get_user_fame_summary_loads_profile_and_embed_color():
             new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
         ) as mock_color,
     ):
-        summary = await get_user_fame_summary(db=db, guild_id=111, user_id=333)
+        summary = await get_user_fame_summary(ctx=ctx, user=333)
 
     assert summary == FameProfileSummary(total_fame=42, embed_color=EmbedColor.BLURPLE.hex_value)
     mock_profile.assert_awaited_once_with(db=db, server_id="111", user_id="333")
     mock_color.assert_awaited_once_with(db=db, guild_id=111)
+
+
+def test_fame_action_spec_presets():
+    assert SLASH_RAISE_FAME.action == "raise"
+    assert SLASH_RAISE_FAME.action_past == "raised"
+    assert SLASH_RAISE_FAME.delta == 1
+    assert SLASH_RAISE_FAME.source == FameSource.FAME_RAISE_COMMAND
+    assert SLASH_RAISE_FAME.include_join_in_button is True
+
+    assert SLASH_DROP_FAME.action == "drop"
+    assert SLASH_DROP_FAME.action_past == "dropped"
+    assert SLASH_DROP_FAME.delta == -1
+    assert SLASH_DROP_FAME.source == FameSource.FAME_DROP_COMMAND
+    assert SLASH_DROP_FAME.include_join_in_button is False
+
+    assert MENTION_RAISE_FAME.action == "raise"
+    assert MENTION_RAISE_FAME.source == FameSource.FAME_MENTION_COMMAND
+    assert MENTION_RAISE_FAME.include_join_in_button is True
+
+    assert MENTION_DROP_FAME.action == "drop"
+    assert MENTION_DROP_FAME.source == FameSource.DEFAME_MENTION_COMMAND
+    assert MENTION_DROP_FAME.include_join_in_button is False

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Literal
 
 import discord
@@ -89,15 +90,15 @@ class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
         ):
             return
 
+        ctx = view.sync_guild_context(interaction=interaction)
         selected_value = self.values[0]
         try:
             updated_config = await update_embed_color(
-                db=view.db,
-                guild_id=interaction.guild.id,
+                ctx=ctx,
                 embed_color=selected_value,
             )
         except Exception as err:
-            logger.exception("Failed to save embed color for server %s", interaction.guild.id)
+            logger.exception("Failed to save embed color for server %s", ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
@@ -106,7 +107,7 @@ class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
 
         view.sync_from_config(
             config=updated_config,
-            guild=interaction.guild,
+            guild=ctx.guild,
             note=f"Updated embed color to `{updated_config.embed_color.value}`.",
         )
         await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
@@ -137,14 +138,14 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
         ):
             return
 
+        ctx = view.sync_guild_context(interaction=interaction)
         proposed_role_ids = extract_custom_admin_role_ids(
             roles=self.values,
-            guild_id=interaction.guild.id,
+            guild_id=ctx.guild_id,
         )
         try:
             updated_config = await update_admin_roles(
-                db=view.db,
-                guild_id=interaction.guild.id,
+                ctx=ctx,
                 actor=interaction.user,
                 proposed_role_ids=proposed_role_ids,
             )
@@ -155,7 +156,7 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
             )
             return
         except Exception as err:
-            logger.exception("Failed to save admin roles for server %s", interaction.guild.id)
+            logger.exception("Failed to save admin roles for server %s", ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
@@ -164,7 +165,7 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
 
         view.sync_from_config(
             config=updated_config,
-            guild=interaction.guild,
+            guild=ctx.guild,
             note="Updated admin roles.",
         )
         await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
@@ -195,11 +196,11 @@ class PartyDividerRoleSelect(discord.ui.RoleSelect["ConfigEditView"]):
         ):
             return
 
+        ctx = view.sync_guild_context(interaction=interaction)
         selected_role = self.values[0] if self.values else None
         try:
             updated_config = await update_party_divider_role(
-                db=view.db,
-                guild=interaction.guild,
+                ctx=ctx,
                 role=selected_role,
             )
         except ConfigError as err:
@@ -209,7 +210,7 @@ class PartyDividerRoleSelect(discord.ui.RoleSelect["ConfigEditView"]):
             )
             return
         except Exception as err:
-            logger.exception("Failed to save party divider role for server %s", interaction.guild.id)
+            logger.exception("Failed to save party divider role for server %s", ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
@@ -223,7 +224,7 @@ class PartyDividerRoleSelect(discord.ui.RoleSelect["ConfigEditView"]):
         )
         view.sync_from_config(
             config=updated_config,
-            guild=interaction.guild,
+            guild=ctx.guild,
             note=note,
         )
         await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
@@ -275,10 +276,10 @@ class ClearPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
         if latest_config is None:
             return
 
+        ctx = view.sync_guild_context(interaction=interaction)
         try:
             updated_config = await clear_fame_emoji(
-                db=view.db,
-                guild_id=interaction.guild.id,
+                ctx=ctx,
                 config=latest_config,
                 field=field,
             )
@@ -289,17 +290,17 @@ class ClearPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
             )
             return
         except Exception as err:
-            logger.exception("Failed to clear %s fame emoji for server %s", field, interaction.guild.id)
+            logger.exception("Failed to clear %s fame emoji for server %s", field, ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
             )
             return
 
-        view.exit_emoji_picker(guild=interaction.guild, rebuild=False)
+        view.exit_emoji_picker(guild=ctx.guild, rebuild=False)
         view.sync_from_config(
             config=updated_config,
-            guild=interaction.guild,
+            guild=ctx.guild,
             note=f"Cleared the **{field}** reaction emoji.",
         )
         await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
@@ -353,11 +354,13 @@ class ResetAllButton(discord.ui.Button["ConfigEditView"]):
             )
             return
 
+        view.view_ctx = view.view_ctx.with_interaction(interaction=interaction)
         confirm_view = ConfigResetConfirmView(
-            db=view.db,
-            author_id=view.author_id,
+            view_ctx=replace(
+                view.view_ctx,
+                embed_color=latest_config.embed_color.hex_value,
+            ),
             config=latest_config,
-            guild=interaction.guild,
             on_confirmed=view.handle_reset_confirmed,
         )
         await interaction.response.send_message(

@@ -1,11 +1,11 @@
 import re
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final
 
 import discord
 from discord.ext import commands
 
-from services.fame.common import validate_fame_message
+from services.fame.common import FameAction, validate_fame_message
 from services.fame.errors import FameError, FameErrorCode
 from utils.constants import MAX_FAME_MESSAGE_LENGTH
 from utils.user import (
@@ -17,7 +17,6 @@ from utils.user import (
 )
 
 MAX_FAME_TARGETS: Final[int] = 50
-FameAction = Literal["raise", "drop"]
 
 _VALID_ACTIONS: Final[frozenset[str]] = frozenset({"raise", "drop"})
 _MESSAGE_MENTION_RE: Final[re.Pattern[str]] = re.compile(r"<(@[!&]?|#)([0-9]{15,22})>")
