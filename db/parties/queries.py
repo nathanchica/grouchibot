@@ -10,13 +10,20 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import COLLECTION_PARTIES, PartyAccess, PartyCategory
 from db.models import Party, PartyMember
-from db.parties.common import delete_expired_members_in_doc, normalize_party_object_id, resolve_now
+from db.parties.common import (
+    PruneExpiredPartyDocResult,
+    build_expired_party_members,
+    delete_expired_members_in_doc,
+    normalize_party_object_id,
+    resolve_now,
+)
 from db.parties.types import (
     ALIAS_PREFIX_RE,
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     DEFAULT_PARTY_PAGE_SIZE,
     MAX_PARTY_AUTOCOMPLETE_RESULTS,
     PARTY_LIST_PROJECTION,
+    ExpiredPartyMembers,
     PartyAutocompleteScope,
     PartyInfoSummary,
     PartyListEntry,
@@ -74,6 +81,7 @@ async def get_party_by_id(
     server_id: str | None = None,
     delete_expired: bool = True,
     now: datetime | None = None,
+    expired_out: list[ExpiredPartyMembers] | None = None,
 ) -> Party | None:
     """Fetches a party by its internal ObjectId, deleting expired temporary members by default."""
     party_oid = normalize_party_object_id(party_id)
@@ -99,7 +107,11 @@ async def get_party_by_id(
         initial_doc=doc,
         now=current_now,
     )
-    return None if cleaned is None else cleaned[0]
+    if cleaned is None:
+        return None
+    if cleaned.expired_count > 0 and expired_out is not None:
+        expired_out.append(build_expired_party_members(party=cleaned.party, expired_user_ids=cleaned.expired_user_ids))
+    return cleaned.party
 
 
 async def get_party_by_alias(
@@ -109,6 +121,7 @@ async def get_party_by_alias(
     alias: str,
     delete_expired: bool = True,
     now: datetime | None = None,
+    expired_out: list[ExpiredPartyMembers] | None = None,
 ) -> Party | None:
     """Fetches a party by `(server_id, alias)`, deleting expired temporary members by default."""
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
@@ -133,7 +146,11 @@ async def get_party_by_alias(
         initial_doc=doc,
         now=current_now,
     )
-    return None if cleaned is None else cleaned[0]
+    if cleaned is None:
+        return None
+    if cleaned.expired_count > 0 and expired_out is not None:
+        expired_out.append(build_expired_party_members(party=cleaned.party, expired_user_ids=cleaned.expired_user_ids))
+    return cleaned.party
 
 
 def _build_active_member_elem_match(*, user_id: str, now: datetime) -> dict[str, Any]:
@@ -302,6 +319,7 @@ async def _fetch_party_projected_doc(
         "category": 1,
         "access": 1,
         "description": 1,
+        "role_id": 1,
         "leader_ids": 1,
         "total_members": {"$size": "$members"},
         "has_expired": {
@@ -352,6 +370,7 @@ def build_party_info_summary(*, party: Party) -> PartyInfoSummary:
         description=party.description,
         leader_ids=order_leader_ids_by_join_date(members=party.members, leader_ids=party.leader_ids),
         member_count=len(party.members),
+        role_id=party.role_id,
     )
 
 
@@ -369,6 +388,7 @@ def _build_party_info_summary_from_doc(*, doc: Mapping[str, Any], party_oid: Obj
         description=doc.get("description"),
         leader_ids=order_leader_ids_by_join_date(members=leader_members, leader_ids=raw_leader_ids),
         member_count=int(doc.get("total_members", 0)),
+        role_id=doc.get("role_id"),
     )
 
 
@@ -396,6 +416,7 @@ def _build_members_page_from_party(
             page_size=page_size,
             total_count=0,
             total_pages=1,
+            role_id=party.role_id,
         )
 
     total_pages = math.ceil(total_count / page_size)
@@ -415,6 +436,7 @@ def _build_members_page_from_party(
         page_size=page_size,
         total_count=total_count,
         total_pages=total_pages,
+        role_id=party.role_id,
     )
 
 
@@ -443,6 +465,7 @@ def _build_members_page_from_doc(
         page_size=page_size,
         total_count=total_count,
         total_pages=total_pages,
+        role_id=doc.get("role_id"),
     )
 
 
@@ -454,7 +477,7 @@ async def _cleanup_expired_under_lock(
     now: datetime | None,
     fallback_now: datetime,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None,
-) -> tuple[Party, int] | None:
+) -> PruneExpiredPartyDocResult | None:
     lookup_filter = {"_id": party_oid, "server_id": server_id}
     if party_locks is None:
         return await delete_expired_members_in_doc(
@@ -496,6 +519,7 @@ async def _cleanup_expired_party_doc(
     now: datetime | None,
     fallback_now: datetime,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None,
+    expired_out: list[ExpiredPartyMembers] | None = None,
 ) -> Party | None:
     resolved_oid = doc.get("_id") if isinstance(doc.get("_id"), ObjectId) else party_oid
     if resolved_oid is None:
@@ -508,9 +532,13 @@ async def _cleanup_expired_party_doc(
         fallback_now=fallback_now,
         party_locks=party_locks,
     )
-    if cleaned is None or (normalized_alias is not None and cleaned[0].alias != normalized_alias):
+    if cleaned is None:
         return None
-    return cleaned[0]
+    if cleaned.expired_count > 0 and expired_out is not None:
+        expired_out.append(build_expired_party_members(party=cleaned.party, expired_user_ids=cleaned.expired_user_ids))
+    if normalized_alias is not None and cleaned.party.alias != normalized_alias:
+        return None
+    return cleaned.party
 
 
 async def get_party_info(
@@ -521,6 +549,7 @@ async def get_party_info(
     alias: str | None = None,
     now: datetime | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
+    expired_out: list[ExpiredPartyMembers] | None = None,
 ) -> PartyInfoSummary | None:
     """Loads party metadata, leader IDs, and `$size` member count after deleting expired members."""
     server_id_str, party_oid, normalized_alias, match_filter = _resolve_party_match_filter(
@@ -548,6 +577,7 @@ async def get_party_info(
             now=now,
             fallback_now=current_now,
             party_locks=party_locks,
+            expired_out=expired_out,
         )
         return None if cleaned_party is None else build_party_info_summary(party=cleaned_party)
 
@@ -567,6 +597,7 @@ async def get_party_members_page(
     page_size: int = DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     now: datetime | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
+    expired_out: list[ExpiredPartyMembers] | None = None,
 ) -> PartyMembersPage | None:
     """Loads one member page (leaders first) using `$size` and `$slice` after cleaning expired members."""
     if isinstance(page_size, bool) or page_size <= 0:
@@ -606,6 +637,7 @@ async def get_party_members_page(
                 now=now,
                 fallback_now=current_now,
                 party_locks=party_locks,
+                expired_out=expired_out,
             )
             if cleaned_party is None:
                 return None

@@ -1,6 +1,5 @@
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass
 from typing import Final
 
 import discord
@@ -36,7 +35,6 @@ from services.party.actions import (
 from services.party.errors import (
     AlreadyPartyMemberError,
     InvalidPartyAliasError,
-    InvalidPartyAnnouncementError,
     InvalidPartyBioError,
     InvalidPartyDescriptionError,
     InvalidPartyDurationError,
@@ -56,6 +54,7 @@ from services.party.errors import (
     PartyTemporaryLeaderError,
     PrivatePartyJoinError,
 )
+from services.party.roles import PartyRoleWarningCode
 from utils.constants import GUILD_ONLY_ERROR
 from utils.text import (
     escape_discord_text,
@@ -74,9 +73,6 @@ PARTY_MEMBERS_PAGE_SIZE: Final[int] = DEFAULT_PARTY_MEMBERS_PAGE_SIZE
 MAX_PARTY_MEMBER_NAME_LENGTH: Final[int] = 16
 MAX_PARTY_SELF_NAME_LENGTH: Final[int] = 32
 PARTY_SELF_PASSPORT_MIN_WIDTH_CHARS: Final[int] = 32
-MAX_DISCORD_MESSAGE_LENGTH: Final[int] = 2000
-MAX_DISCORD_ALLOWED_USER_MENTIONS: Final[int] = 100
-MAX_ANNOUNCEMENT_USERS_PER_CHUNK: Final[int] = 80
 
 PARTY_NO_LONGER_EXISTS_ERROR: Final[str] = "This party no longer exists."
 LEADERLESS_PARTY_NOTICE: Final[str] = "This party currently has no leaders."
@@ -96,22 +92,54 @@ CATEGORY_DISPLAY_NAMES: Final[dict[PartyCategory, str]] = {
     PartyCategory.OTHER: "Other",
 }
 
+_ROLE_WARNING_MESSAGES: Final[dict[PartyRoleWarningCode, str]] = {
+    "role_create_missing_permissions": (
+        "Could not create a Discord role for this party because I am missing the **Manage Roles** permission."
+    ),
+    "role_create_failed": "Could not create a Discord role for this party due to a Discord API error.",
+    "divider_role_missing": (
+        "Created the party role at the default position because the configured party divider role no longer exists."
+    ),
+    "divider_role_above_bot": (
+        "Created the party role at the default position because the configured party divider role is at or above "
+        "my highest role."
+    ),
+    "role_position_failed": (
+        "Created the party role, but could not position it under the configured party divider role."
+    ),
+    "role_assign_missing_permissions": (
+        "Could not assign the party role because I am missing **Manage Roles** or the role is at/above my highest role."
+    ),
+    "role_assign_failed": "Could not assign the party role due to a Discord API error.",
+    "role_unassign_missing_permissions": (
+        "Could not remove the party role because I am missing **Manage Roles** or the role is at/above my highest role."
+    ),
+    "role_unassign_failed": "Could not remove the party role due to a Discord API error.",
+    "role_rename_missing_permissions": (
+        "Could not rename the party role because I am missing **Manage Roles** or the role is at/above my highest role."
+    ),
+    "role_rename_failed": "Could not rename the party role due to a Discord API error.",
+    "role_delete_missing_permissions": (
+        "Could not delete the party role because I am missing **Manage Roles** or the role is at/above my highest role."
+    ),
+    "role_delete_failed": "Could not delete the party role due to a Discord API error.",
+    "role_missing": "This party's Discord role no longer exists in the server.",
+}
 
-@dataclass(frozen=True, slots=True)
-class PartyAnnouncementChunk:
-    """Single Discord message payload and scoped user mentions for a party announcement."""
 
-    content: str
-    user_ids: tuple[int, ...]
+def format_party_role_warnings(*, warnings: Sequence[PartyRoleWarningCode]) -> str | None:
+    """Formats deduplicated user-facing warning lines for party role sync failures."""
+    deduped = tuple(dict.fromkeys(warnings))
+    if not deduped:
+        return None
+    return "\n".join(f"⚠️ {_ROLE_WARNING_MESSAGES[code]}" for code in deduped)
 
-    @property
-    def allowed_mentions(self) -> discord.AllowedMentions:
-        """Builds an explicit `AllowedMentions` scoped strictly to this chunk's member IDs."""
-        return discord.AllowedMentions(
-            users=[discord.Object(id=user_id) for user_id in self.user_ids],
-            roles=False,
-            everyone=False,
-        )
+
+def _append_role_warnings(*, text: str, warnings: Sequence[PartyRoleWarningCode]) -> str:
+    formatted_warnings = format_party_role_warnings(warnings=warnings)
+    if formatted_warnings is None:
+        return text
+    return f"{text}\n{formatted_warnings}"
 
 
 def format_party_category_label(*, category: PartyCategory) -> str:
@@ -192,17 +220,35 @@ def format_party_title(*, alias: str, name: str) -> str:
     return f"## [{escaped_alias}] {escaped_name}"
 
 
-def format_party_info_header(*, party: PartyInfoSummary | PartyMembersPage) -> str:
-    """Formats the title, metadata, and optional description header for `PartyInfoView`."""
+def format_party_info_header(
+    *,
+    party: PartyInfoSummary | PartyMembersPage,
+    guild: discord.Guild | None = None,
+    known_role_id: str | None = None,
+) -> str:
+    """Formats the title, optional role + member count metadata, and description header for `PartyInfoView`."""
     category_label = format_party_category_label(category=party.category)
     access_suffix = (
         f" *({format_party_access_label(access=party.access)})*" if party.access == PartyAccess.PRIVATE else ""
     )
+    show_role = False
+    if party.role_id is not None:
+        if known_role_id is not None and party.role_id == known_role_id:
+            show_role = True
+        else:
+            get_role = getattr(guild, "get_role", None) if guild is not None else None
+            show_role = (
+                get_role(int(party.role_id)) is not None if callable(get_role) and party.role_id.isdigit() else True
+            )
+    role_prefix = f"<@&{party.role_id}> • " if show_role and party.role_id is not None else ""
     member_count = party.member_count if isinstance(party, PartyInfoSummary) else party.total_count
     member_noun = "member" if member_count == 1 else "members"
     party_title = format_party_title(alias=party.alias, name=party.name)
 
-    lines: list[str] = [f"{party_title} `{category_label}`", f"-# {member_count} {member_noun} {access_suffix}"]
+    lines: list[str] = [
+        f"{party_title} `{category_label}`",
+        f"-# {role_prefix}{member_count} {member_noun}{access_suffix}",
+    ]
     if party.description:
         party_description = escape_discord_text(text=party.description, escape_brackets=True)
         lines.append(f"\n{party_description}")
@@ -346,10 +392,17 @@ def format_party_self_body(
     return f"{header}\n{passport_header}\n{details}"
 
 
-def format_party_created_message(*, party: Party) -> str:
+def format_party_created_message(
+    *,
+    party: Party,
+    role_warnings: Sequence[PartyRoleWarningCode] = (),
+) -> str:
     """Formats confirmation text after creating a party."""
     escaped_name = escape_discord_text(text=party.name, escape_brackets=True)
-    return f"Created party **{escaped_name}** (`{party.alias}`)."
+    return _append_role_warnings(
+        text=f"Created party **{escaped_name}** (`{party.alias}`).",
+        warnings=role_warnings,
+    )
 
 
 def format_party_display_update_failed_message(*, confirmation: str, changed: bool = True) -> str:
@@ -379,7 +432,10 @@ def format_party_joined_message(
     bio_suffix = (
         f"\n**Bio:** {escape_discord_text(text=result.member.bio, escape_brackets=True)}" if result.member.bio else ""
     )
-    return f"{subject} **{escaped_name}** (`{result.party.alias}`) {mode_text}.{bio_suffix}"
+    return _append_role_warnings(
+        text=f"{subject} **{escaped_name}** (`{result.party.alias}`) {mode_text}.{bio_suffix}",
+        warnings=result.role_warnings,
+    )
 
 
 def format_party_edited_message(*, result: EditPartyResult) -> str:
@@ -395,9 +451,12 @@ def format_party_edited_message(*, result: EditPartyResult) -> str:
         if party.description
         else ""
     )
-    return (
-        f"Updated party **{escaped_name}** (`{party.alias}`){alias_note} — "
-        f"{category_label} • {access_label}.{desc_line}"
+    return _append_role_warnings(
+        text=(
+            f"Updated party **{escaped_name}** (`{party.alias}`){alias_note} — "
+            f"{category_label} • {access_label}.{desc_line}"
+        ),
+        warnings=result.role_warnings,
     )
 
 
@@ -427,7 +486,7 @@ def format_party_left_message(
             parts.append(PRIVATE_EMPTY_PARTY_NOTICE)
     elif result.became_leaderless:
         parts.append(PARTY_BECAME_LEADERLESS_NOTICE)
-    return " ".join(parts)
+    return _append_role_warnings(text=" ".join(parts), warnings=result.role_warnings)
 
 
 def format_party_members_added_message(*, outcome: AddPartyMembersOutcome) -> str:
@@ -445,7 +504,7 @@ def format_party_members_added_message(*, outcome: AddPartyMembersOutcome) -> st
     if outcome.skipped_user_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_user_ids])
         parts.append(f"(Skipped already-joined: {skipped_mentions}.)")
-    return " ".join(parts)
+    return _append_role_warnings(text=" ".join(parts), warnings=outcome.role_warnings)
 
 
 def format_party_member_removed_message(*, result: RemovePartyMemberResult) -> str:
@@ -458,7 +517,7 @@ def format_party_member_removed_message(*, result: RemovePartyMemberResult) -> s
             parts.append(PRIVATE_EMPTY_PARTY_NOTICE)
     elif result.became_leaderless:
         parts.append(PARTY_BECAME_LEADERLESS_NOTICE)
-    return " ".join(parts)
+    return _append_role_warnings(text=" ".join(parts), warnings=result.role_warnings)
 
 
 def format_party_leaders_promoted_message(*, outcome: PromotePartyLeadersOutcome) -> str:
@@ -497,10 +556,17 @@ def format_party_leaders_demoted_message(*, outcome: DemotePartyLeadersOutcome) 
     return " ".join(parts)
 
 
-def format_party_deleted_message(*, party: Party) -> str:
+def format_party_deleted_message(
+    *,
+    party: Party,
+    role_warnings: Sequence[PartyRoleWarningCode] = (),
+) -> str:
     """Formats confirmation text after deleting a party."""
     escaped_name = escape_discord_text(text=party.name, escape_brackets=True)
-    return f"Party **{escaped_name}** (`{party.alias}`) was deleted."
+    return _append_role_warnings(
+        text=f"Party **{escaped_name}** (`{party.alias}`) was deleted.",
+        warnings=role_warnings,
+    )
 
 
 def build_party_notice_embed(
@@ -545,8 +611,6 @@ def _format_party_parse_error(*, error: PartyParseError) -> str:
         if error.action == "remove":
             verb = error.token or "remove"
             return f"Usage: `party <alias> {verb} @user`"
-        if error.action == "announce":
-            return "Usage: `party <alias> announce <message>`"
         return f"Usage: `party <alias> {error.action}`"
     if error.reason == "unexpected_args":
         if error.alias is not None:
@@ -580,8 +644,6 @@ def _format_party_parse_error(*, error: PartyParseError) -> str:
         if error.action in {"add", "promote", "demote"}:
             return f"Only `@user` mentions are allowed (Usage: `party {alias_placeholder} {error.action} @user...`)."
         return f"Only a single `@user` mention is allowed (Usage: `party {alias_placeholder} {error.action} @user`)."
-    if error.reason == "missing_announcement":
-        return f"Please provide an announcement message (Usage: `party {alias_placeholder} announce <message>`)."
     raise ValueError(f"Unsupported party parse error reason: {error.reason!r}")
 
 
@@ -614,10 +676,6 @@ def format_party_error_message(*, error: PartyServiceError) -> str:
         return f"Member bio must be {error.max_length} characters or fewer."
     if isinstance(error, InvalidPartyDurationError):
         return _format_party_duration_error(error=error)
-    if isinstance(error, InvalidPartyAnnouncementError):
-        if error.reason == "missing":
-            return "Announcement message cannot be empty."
-        return f"Announcement message must be {error.max_length} characters or fewer."
     if isinstance(error, PartyParseError):
         return _format_party_parse_error(error=error)
     if isinstance(error, PartyMemberNotFoundError):
@@ -660,74 +718,3 @@ def format_party_error_message(*, error: PartyServiceError) -> str:
     if isinstance(error, PartyLeaderCapacityReachedError):
         return f"This party cannot exceed {error.max_leaders} leaders."
     raise TypeError(f"Unsupported party error type: {type(error).__name__}")
-
-
-def build_party_announcement_chunks(
-    *,
-    alias: str,
-    actor_id: str | int,
-    message: str,
-    member_user_ids: Sequence[str | int],
-    max_length: int = MAX_DISCORD_MESSAGE_LENGTH,
-    max_users_per_chunk: int = MAX_ANNOUNCEMENT_USERS_PER_CHUNK,
-) -> list[PartyAnnouncementChunk]:
-    """Splits a party announcement and member mentions into `<=2000`-char, `<=80`-user chunks."""
-    if max_length <= 0:
-        raise ValueError("max_length must be positive")
-    if max_users_per_chunk <= 0 or max_users_per_chunk > MAX_DISCORD_ALLOWED_USER_MENTIONS:
-        raise ValueError(f"max_users_per_chunk must be between 1 and {MAX_DISCORD_ALLOWED_USER_MENTIONS}")
-
-    actor_id_int = int(actor_id)
-    deduped_ids = list(dict.fromkeys(int(uid) for uid in member_user_ids))
-    escaped_alias = escape_discord_text(text=alias, escape_brackets=True)
-    base_content = f"**[{escaped_alias}] Announcement by <@{actor_id_int}>:**\n{message}"
-    if len(base_content) > max_length:
-        raise ValueError("Announcement header and message exceed max_length")
-
-    if not deduped_ids:
-        return [PartyAnnouncementChunk(content=base_content, user_ids=())]
-
-    chunks: list[PartyAnnouncementChunk] = []
-    index = 0
-    first_ids: list[int] = []
-    first_mentions: list[str] = []
-    first_len = len(base_content)
-
-    while index < len(deduped_ids) and len(first_ids) < max_users_per_chunk:
-        uid = deduped_ids[index]
-        mention = f"<@{uid}>"
-        sep_len = 1 if first_mentions else len("\n-# ")
-        if first_len + sep_len + len(mention) > max_length:
-            break
-        first_ids.append(uid)
-        first_mentions.append(mention)
-        first_len += sep_len + len(mention)
-        index += 1
-
-    first_content = f"{base_content}\n-# {' '.join(first_mentions)}" if first_mentions else base_content
-    chunks.append(PartyAnnouncementChunk(content=first_content, user_ids=tuple(first_ids)))
-
-    while index < len(deduped_ids):
-        overflow_ids: list[int] = []
-        overflow_mentions: list[str] = []
-        overflow_len = len("^ ")
-        while index < len(deduped_ids) and len(overflow_ids) < max_users_per_chunk:
-            uid = deduped_ids[index]
-            mention = f"<@{uid}>"
-            sep_len = 1 if overflow_mentions else 0
-            if overflow_mentions and overflow_len + sep_len + len(mention) > max_length:
-                break
-            if not overflow_mentions and overflow_len + len(mention) > max_length:
-                raise ValueError("max_length is too small to fit a single overflow user mention")
-            overflow_ids.append(uid)
-            overflow_mentions.append(mention)
-            overflow_len += sep_len + len(mention)
-            index += 1
-        chunks.append(
-            PartyAnnouncementChunk(
-                content=f"^ {' '.join(overflow_mentions)}",
-                user_ids=tuple(overflow_ids),
-            )
-        )
-
-    return chunks

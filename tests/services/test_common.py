@@ -6,7 +6,7 @@ import pytest
 
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from db.models import ServerConfig
-from services.common import authorize_server_admin, get_embed_color
+from services.common import authorize_server_admin, get_embed_color, is_role_at_or_above
 from services.errors import AdminPermissionError
 
 
@@ -77,3 +77,14 @@ async def test_authorize_server_admin_checks_roles_fallback_and_propagates_load_
         pytest.raises(RuntimeError, match="db timeout"),
     ):
         await authorize_server_admin(db=db, guild_id=111, user=admin_member)
+
+
+def test_is_role_at_or_above_supports_mocks_and_real_role_comparison():
+    low = MagicMock(spec=discord.Role, position=2, id=10)
+    mid = MagicMock(spec=discord.Role, position=5, id=20)
+    low.__ge__ = lambda self, other: self.position >= other.position
+    mid.__ge__ = lambda self, other: self.position >= other.position
+
+    assert is_role_at_or_above(role=mid, other=low) is True
+    assert is_role_at_or_above(role=mid, other=mid) is True
+    assert is_role_at_or_above(role=low, other=mid) is False

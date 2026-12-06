@@ -6,7 +6,7 @@ import pytest
 
 from db.constants import EmbedColor
 from db.models import ServerConfig
-from services.config.errors import ConfigSaveError, SelfLockoutError
+from services.config.errors import ConfigSaveError, InvalidPartyDividerRoleError, SelfLockoutError
 from views.config import controls as controls_module
 from views.config.controls import _build_default_role_values
 from views.config.editor import ConfigEditView
@@ -97,7 +97,9 @@ async def test_embed_color_select_updates_config_or_surfaces_errors(
     assert view.config is updated
     assert [opt.value for opt in view.color_select.options if opt.default] == ["red"]
     assert any("Updated embed color to `red`." in text for text in _collect_text(view.container))
-    interaction.response.edit_message.assert_awaited_once_with(view=view)
+    interaction.response.edit_message.assert_awaited_once()
+    assert interaction.response.edit_message.call_args.kwargs["view"] is view
+    assert interaction.response.edit_message.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
 
 
 async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockout(
@@ -135,7 +137,57 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
     )
     assert [dv.id for dv in view.roles_select.default_values] == [222]
     assert any("Updated admin roles." in text for text in _collect_text(view.container))
-    interaction.response.edit_message.assert_awaited_once_with(view=view)
+    interaction.response.edit_message.assert_awaited_once()
+    assert interaction.response.edit_message.call_args.kwargs["view"] is view
+    assert interaction.response.edit_message.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
+
+
+async def test_party_divider_role_select_updates_clears_and_surfaces_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = MagicMock()
+    guild = _make_guild(guild_id=1, valid_role_ids={555})
+    view = ConfigEditView(
+        db=db,
+        author_id=10,
+        config=ServerConfig(server_id="1", party_divider_role_id="555"),
+        guild=guild,
+    )
+    assert [dv.id for dv in view.party_divider_role_select.default_values] == [555]
+
+    monkeypatch.setattr(controls_module, "authorize_admin_interaction", AsyncMock(return_value=True))
+    notice_mock = AsyncMock()
+    monkeypatch.setattr(controls_module, "send_ephemeral_notice", notice_mock)
+    monkeypatch.setattr(
+        controls_module,
+        "update_party_divider_role",
+        AsyncMock(side_effect=InvalidPartyDividerRoleError(reason="everyone_role", role_id="1")),
+    )
+    view.party_divider_role_select._values = [SimpleNamespace(id=1)]  # type: ignore[assignment]
+    await view.party_divider_role_select.callback(_make_interaction(guild=guild))  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once()
+
+    updated = ServerConfig(server_id="1", party_divider_role_id="555")
+    update_divider_mock = AsyncMock(return_value=updated)
+    monkeypatch.setattr(controls_module, "update_party_divider_role", update_divider_mock)
+    role_555 = SimpleNamespace(id=555)
+    view.party_divider_role_select._values = [role_555]  # type: ignore[assignment]
+    set_ix = _make_interaction(guild=guild)
+    await view.party_divider_role_select.callback(set_ix)  # type: ignore[arg-type]
+    update_divider_mock.assert_awaited_once_with(db=db, guild=guild, role=role_555)
+    assert any("Updated party divider role." in text for text in _collect_text(view.container))
+    assert set_ix.response.edit_message.call_args.kwargs["view"] is view
+    assert set_ix.response.edit_message.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
+
+    cleared = ServerConfig(server_id="1", party_divider_role_id=None)
+    clear_divider_mock = AsyncMock(return_value=cleared)
+    monkeypatch.setattr(controls_module, "update_party_divider_role", clear_divider_mock)
+    view.party_divider_role_select._values = []
+    clear_ix = _make_interaction(guild=guild)
+    await view.party_divider_role_select.callback(clear_ix)  # type: ignore[arg-type]
+    clear_divider_mock.assert_awaited_once_with(db=db, guild=guild, role=None)
+    assert view.party_divider_role_select.default_values == []
+    assert any("Cleared party divider role." in text for text in _collect_text(view.container))
 
 
 async def test_pick_clear_and_cancel_emoji_buttons_drive_picker_lifecycle(
@@ -172,7 +224,8 @@ async def test_pick_clear_and_cancel_emoji_buttons_drive_picker_lifecycle(
     assert view.pending_emoji_field is None
     assert view.config.fame_emoji_id is None
     assert any("Cleared the **fame** reaction emoji." in text for text in _collect_text(view.container))
-    clear_interaction.response.edit_message.assert_awaited_once_with(view=view)
+    assert clear_interaction.response.edit_message.call_args.kwargs["view"] is view
+    assert clear_interaction.response.edit_message.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
 
     view.pending_emoji_field = "defame"
     view.render_picker_layout(field="defame", guild=None)
@@ -182,7 +235,8 @@ async def test_pick_clear_and_cancel_emoji_buttons_drive_picker_lifecycle(
 
     assert view.pending_emoji_field is None
     assert any("Cancelled emoji selection." in text for text in _collect_text(view.container))
-    cancel_interaction.response.edit_message.assert_awaited_once_with(view=view)
+    assert cancel_interaction.response.edit_message.call_args.kwargs["view"] is view
+    assert cancel_interaction.response.edit_message.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
 
 
 async def test_reset_all_and_done_editing_buttons(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -216,7 +270,9 @@ async def test_reset_all_and_done_editing_buttons(monkeypatch: pytest.MonkeyPatc
     assert view.is_finished() is True
     assert view.done_button.disabled is True
     assert view.color_select.disabled is True
+    assert view.party_divider_role_select.disabled is True
     texts = _collect_text(view.container)
     assert any("Server Configuration (Closed)" in text for text in texts)
     assert any("Finished editing server configuration." in text for text in texts)
-    done_interaction.response.edit_message.assert_awaited_once_with(view=view)
+    assert done_interaction.response.edit_message.call_args.kwargs["view"] is view
+    assert done_interaction.response.edit_message.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}

@@ -16,7 +16,6 @@ from services.party.actions import (
     AddPartyMembersOutcome,
     DemotePartyLeadersOutcome,
     LeavePartyResult,
-    PartyAnnounceResult,
     PartyDeleteContext,
     PartyEditContext,
     PartyInfoCardData,
@@ -406,6 +405,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
         actor=remove_ctx.author,
         target_user_id=departed_id,
         alias="zak",
+        guild=remove_ctx.guild,
     )
     assert f"Removed <@{departed_id}>" in remove_ctx.reply.await_args.kwargs["embed"].description
     assert is_mention_command_succeeded(context=remove_ctx) is True
@@ -463,6 +463,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
         actor=demote_ctx.author,
         target_user_ids=(departed_id,),
         alias="zak",
+        guild=demote_ctx.guild,
     )
     assert f"Demoted <@{departed_id}> from leader" in demote_ctx.reply.await_args.kwargs["embed"].description
     assert is_mention_command_succeeded(context=demote_ctx) is True
@@ -481,65 +482,6 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     ):
         await handle_mention_party(bot=bot, context=demote_noop_ctx, args=f"zak demote <@{departed_id}>")
     assert is_mention_command_succeeded(context=demote_noop_ctx) is False
-
-
-async def test_handle_mention_party_announce_chunks_and_delivery_idempotency():
-    bot = _make_bot()
-    party = _make_party()
-    role = MagicMock(spec=discord.Role)
-    role.id = 777777777777777777
-    role.name = "Raiders"
-
-    # Multi-chunk (>80 members) delivery succeeds and marks succeeded.
-    ctx = _make_context(role_mentions=(role,))
-    member_ids = tuple(str(1000 + i) for i in range(85))
-    announce_res = PartyAnnounceResult(
-        party=party,
-        actor_id="222",
-        message="Starting in 5m @Raiders!",
-        member_user_ids=member_ids,
-    )
-    with patch("handlers.party.mention.prepare_party_announce", new=AsyncMock(return_value=announce_res)) as mock_prep:
-        await handle_mention_party(
-            bot=bot,
-            context=ctx,
-            args=f"zak announce Starting in 5m <@&{role.id}>!",
-        )
-
-    mock_prep.assert_awaited_once_with(
-        db=bot.db,
-        guild_id=111,
-        actor_id=222,
-        alias="zak",
-        message="Starting in 5m @Raiders!",
-        guild=ctx.guild,
-        role_mentions=[role],
-    )
-    ctx.reply.assert_awaited_once()
-    chunk0_allowed = ctx.reply.await_args.kwargs["allowed_mentions"]
-    assert chunk0_allowed.everyone is False
-    assert chunk0_allowed.roles is False
-    assert len(chunk0_allowed.users) == 80
-    ctx.channel.send.assert_awaited_once()
-    chunk1_allowed = ctx.channel.send.await_args.kwargs["allowed_mentions"]
-    assert len(chunk1_allowed.users) == 5
-    assert ctx.channel.send.await_args.args[0].startswith("^ ")
-    assert is_mention_command_succeeded(context=ctx) is True
-
-    # Chunk 0 HTTPException leaves command unmarked so edit can retry.
-    fail0_ctx = _make_context()
-    fail0_ctx.reply = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "discord err"))
-    with patch("handlers.party.mention.prepare_party_announce", new=AsyncMock(return_value=announce_res)):
-        await handle_mention_party(bot=bot, context=fail0_ctx, args="zak announce hello")
-    fail0_ctx.channel.send.assert_not_awaited()
-    assert is_mention_command_succeeded(context=fail0_ctx) is False
-
-    # Overflow HTTPException still marks succeeded because chunk 0 already pinged members.
-    fail_overflow_ctx = _make_context()
-    fail_overflow_ctx.channel.send = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "overflow err"))
-    with patch("handlers.party.mention.prepare_party_announce", new=AsyncMock(return_value=announce_res)):
-        await handle_mention_party(bot=bot, context=fail_overflow_ctx, args="zak announce hello")
-    assert is_mention_command_succeeded(context=fail_overflow_ctx) is True
 
 
 async def test_handle_mention_party_service_errors_stay_unmarked_and_unexpected_errors_propagate():

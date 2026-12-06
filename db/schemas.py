@@ -121,6 +121,10 @@ SERVER_CONFIGS_VALIDATOR: dict[str, Any] = {
                 },
                 "description": "List of Discord role ID strings granted admin permissions",
             },
+            "party_divider_role_id": {
+                "bsonType": ["string", "null"],
+                "description": "Optional Discord role ID under which newly created party roles are positioned",
+            },
             "fame_emoji_id": {
                 "bsonType": ["string", "null"],
                 "description": "Optional custom emoji ID or Unicode emoji used to raise fame via reaction",
@@ -367,6 +371,10 @@ PARTIES_VALIDATOR: dict[str, Any] = {
                 "bsonType": ["string", "null"],
                 "maxLength": PARTY_DESCRIPTION_MAX_LENGTH,
                 "description": "Optional single-line party description (max 50 characters)",
+            },
+            "role_id": {
+                "bsonType": ["string", "null"],
+                "description": "Optional Discord role ID managed for this party",
             },
             "leader_ids": {
                 "bsonType": "array",

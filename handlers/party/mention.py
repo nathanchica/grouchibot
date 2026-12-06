@@ -1,3 +1,4 @@
+import discord
 from discord.ext import commands
 
 from command_docs.party import PARTY_COMMAND_DOCS
@@ -6,7 +7,6 @@ from handlers.common import (
     reply_mention_usage,
     validate_mention_guild,
 )
-from handlers.party.common import send_mention_announcement_chunks
 from services.common import get_embed_color
 from services.party.actions import (
     add_members_to_party,
@@ -15,7 +15,6 @@ from services.party.actions import (
     leave_server_party,
     load_party_info_card,
     load_server_parties_page,
-    prepare_party_announce,
     prepare_party_delete,
     prepare_party_edit,
     prepare_party_join,
@@ -28,7 +27,6 @@ from utils.interactions import send_non_pinging_reply
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.formatting import (
     PARTY_PAGE_SIZE,
-    build_party_announcement_chunks,
     build_party_notice_embed,
     format_party_error_message,
     format_party_leaders_demoted_message,
@@ -135,6 +133,7 @@ async def _dispatch_mention_party_view_or_action(
             guild_id=guild.id,
             actor=context.author,
             alias=command.alias,
+            guild=guild,
         )
         embed_color = await get_embed_color(db=db, guild_id=guild.id)
         view = PartyLauncherView.for_join(
@@ -154,6 +153,8 @@ async def _dispatch_mention_party_view_or_action(
             guild_id=guild.id,
             actor_id=context.author.id,
             alias=command.alias,
+            guild=guild,
+            actor=context.author if isinstance(context.author, discord.Member) else None,
         )
         mark_mention_command_succeeded(context=context)
         embed_color = await get_embed_color(db=db, guild_id=guild.id)
@@ -170,6 +171,7 @@ async def _dispatch_mention_party_view_or_action(
             guild_id=guild.id,
             actor_id=context.author.id,
             alias=command.alias,
+            guild=guild,
         )
         embed_color = await get_embed_color(db=db, guild_id=guild.id)
         view = PartySelfView(
@@ -190,6 +192,7 @@ async def _dispatch_mention_party_view_or_action(
             actor=context.author,
             targets=command.targets,
             alias=command.alias,
+            guild=guild,
         )
         if outcome.added_user_ids:
             mark_mention_command_succeeded(context=context)
@@ -210,6 +213,7 @@ async def _dispatch_mention_party_view_or_action(
             actor=context.author,
             target_user_id=command.target_user_id,
             alias=command.alias,
+            guild=guild,
         )
         mark_mention_command_succeeded(context=context)
         embed_color = await get_embed_color(db=db, guild_id=guild.id)
@@ -226,6 +230,7 @@ async def _dispatch_mention_party_view_or_action(
             guild_id=guild.id,
             actor=context.author,
             alias=command.alias,
+            guild=guild,
         )
         embed_color = await get_embed_color(db=db, guild_id=guild.id)
         view = PartyLauncherView.for_edit(
@@ -246,6 +251,7 @@ async def _dispatch_mention_party_view_or_action(
             actor=context.author,
             targets=command.targets,
             alias=command.alias,
+            guild=guild,
         )
         if outcome.promoted_user_ids:
             mark_mention_command_succeeded(context=context)
@@ -266,6 +272,7 @@ async def _dispatch_mention_party_view_or_action(
             actor=context.author,
             target_user_ids=command.target_user_ids,
             alias=command.alias,
+            guild=guild,
         )
         if outcome.demoted_user_ids:
             mark_mention_command_succeeded(context=context)
@@ -285,6 +292,7 @@ async def _dispatch_mention_party_view_or_action(
             guild_id=guild.id,
             actor=context.author,
             alias=command.alias,
+            guild=guild,
         )
         embed_color = await get_embed_color(db=db, guild_id=guild.id)
         view = PartyDeleteConfirmView(
@@ -297,28 +305,6 @@ async def _dispatch_mention_party_view_or_action(
         await _send_party_view_reply(context=context, view=view)
         return
 
-    if action == "announce":
-        role_mentions = getattr(getattr(context, "message", None), "role_mentions", ()) or ()
-        result = await prepare_party_announce(
-            db=db,
-            guild_id=guild.id,
-            actor_id=context.author.id,
-            alias=command.alias or "",
-            message=command.announcement,
-            guild=guild,
-            role_mentions=role_mentions,
-        )
-        chunks = build_party_announcement_chunks(
-            alias=result.party.alias,
-            actor_id=result.actor_id,
-            message=result.message,
-            member_user_ids=result.member_user_ids,
-        )
-        delivered = await send_mention_announcement_chunks(context=context, chunks=chunks)
-        if delivered:
-            mark_mention_command_succeeded(context=context)
-        return
-
     raise ValueError(f"Unsupported party mention action: {action!r}")
 
 
@@ -328,7 +314,7 @@ async def handle_mention_party(
     context: commands.Context,
     args: str | None = None,
 ) -> None:
-    """Handles `@grouchibot party ...` mention commands for creating, managing, and announcing parties."""
+    """Handles `@grouchibot party ...` mention commands for creating and managing parties."""
     if not await validate_mention_guild(context=context):
         return
 

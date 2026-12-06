@@ -9,16 +9,24 @@ from services.config.common import (
     ensure_not_self_lockout,
     extract_custom_admin_role_ids,
     validate_emoji_input,
+    validate_party_divider_role,
     would_lock_out_admin,
 )
-from services.config.errors import InvalidEmojiInputError, SameFameEmojiError, SelfLockoutError
+from services.config.errors import (
+    InvalidEmojiInputError,
+    InvalidPartyDividerRoleError,
+    SameFameEmojiError,
+    SelfLockoutError,
+)
 
 
-def _make_role(role_id: int, name: str, *, is_default: bool = False) -> MagicMock:
+def _make_role(role_id: int, name: str, *, is_default: bool = False, position: int = 1) -> MagicMock:
     role = MagicMock(spec=discord.Role)
     role.id = role_id
     role.name = name
+    role.position = position
     role.is_default = MagicMock(return_value=is_default)
+    role.__ge__ = lambda self, other: self.position >= other.position
     return role
 
 
@@ -122,3 +130,42 @@ def test_build_updated_fame_emojis_updates_field_and_enforces_distinctness():
         build_updated_fame_emojis(config=cfg, field="defame", emoji_value="⭐️")
     with pytest.raises(SameFameEmojiError):
         build_updated_fame_emojis(config=cfg, field="fame", emoji_value="👎")
+
+
+def test_validate_party_divider_role_checks_default_bot_presence_and_hierarchy():
+    guild = _make_guild()
+    bot_top = _make_role(777, "GrouchiBot", position=5)
+    guild.me = MagicMock(spec=discord.Member, top_role=bot_top)
+
+    assert validate_party_divider_role(role=None, guild=guild) is None
+
+    lower_role = _make_role(500, "--- Parties ---", position=3)
+    assert validate_party_divider_role(role=lower_role, guild=guild) == "500"
+
+    everyone = _make_role(111, "@everyone", is_default=True, position=0)
+    with pytest.raises(InvalidPartyDividerRoleError) as everyone_exc:
+        validate_party_divider_role(role=everyone, guild=guild)
+    assert everyone_exc.value.reason == "everyone_role"
+
+    equal_role = _make_role(777, "Same", position=5)
+    with pytest.raises(InvalidPartyDividerRoleError) as equal_exc:
+        validate_party_divider_role(role=equal_role, guild=guild)
+    assert equal_exc.value.reason == "above_bot_role"
+    assert equal_exc.value.bot_top_role_id == "777"
+    assert equal_exc.value.bot_top_role_is_default is False
+
+    higher_role = _make_role(888, "Admin", position=9)
+    with pytest.raises(InvalidPartyDividerRoleError) as higher_exc:
+        validate_party_divider_role(role=higher_role, guild=guild)
+    assert higher_exc.value.reason == "above_bot_role"
+
+    guild.me = MagicMock(spec=discord.Member, top_role=_make_role(111, "@everyone", is_default=True, position=0))
+    with pytest.raises(InvalidPartyDividerRoleError) as default_top_exc:
+        validate_party_divider_role(role=lower_role, guild=guild)
+    assert default_top_exc.value.reason == "above_bot_role"
+    assert default_top_exc.value.bot_top_role_is_default is True
+
+    guild.me = None
+    with pytest.raises(InvalidPartyDividerRoleError) as missing_me_exc:
+        validate_party_divider_role(role=lower_role, guild=guild)
+    assert missing_me_exc.value.reason == "bot_member_missing"

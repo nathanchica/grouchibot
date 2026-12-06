@@ -14,7 +14,7 @@ from services.party.errors import (
     PartyParseReason,
     PartyServiceError,
 )
-from services.party.validation import validate_party_alias, validate_party_announcement
+from services.party.validation import validate_party_alias
 from utils.user import (
     UserMentionErrorReason,
     UserMentionParseError,
@@ -37,7 +37,6 @@ PartyMentionAction = Literal[
     "promote",
     "demote",
     "delete",
-    "announce",
 ]
 
 _HEAD_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"^(\S+)(?:\s+([\s\S]*))?$")
@@ -53,7 +52,7 @@ _PARTY_USER_MENTION_ERROR_REASONS: Final[dict[UserMentionErrorReason, PartyParse
 
 _ALIAS_REQUIRED_PREFIX_ACTIONS: Final[frozenset[str]] = frozenset({"view", "join", "leave"})
 _ALIAS_FIRST_ACTIONS: Final[frozenset[str]] = frozenset(
-    {"self", "add", "remove", "kick", "edit", "promote", "demote", "delete", "announce"}
+    {"self", "add", "remove", "kick", "edit", "promote", "demote", "delete"}
 )
 _NO_EXTRA_ALIAS_SUBACTIONS: Final[frozenset[str]] = frozenset({"view", "join", "leave", "self", "edit", "delete"})
 
@@ -65,7 +64,6 @@ class ParsedPartySyntax:
     action: PartyMentionAction
     alias: str | None = None
     target_user_ids: tuple[int, ...] = ()
-    raw_announcement: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +75,6 @@ class ParsedPartyMentionCommand:
     targets: tuple[discord.Member, ...] = ()
     target_user_id: int | None = None
     target_user_ids: tuple[int, ...] = ()
-    announcement: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,11 +214,6 @@ def parse_party_command_syntax(*, args: str | None) -> ParsedPartySyntax:
         )
         return ParsedPartySyntax(action=cmd1, alias=alias, target_user_ids=tuple(target_ids))
 
-    if cmd1 == "announce":
-        if not rest1.strip():
-            raise PartyParseError(reason="missing_announcement", action="announce", alias=alias)
-        return ParsedPartySyntax(action="announce", alias=alias, raw_announcement=rest1)
-
     raise PartyParseError(reason="unknown_action", action=cmd1, alias=alias, token=second_token)
 
 
@@ -262,7 +254,7 @@ async def parse_party_mention_args(
     context: commands.Context,
     args: str | None,
 ) -> PartyMentionParseResult:
-    """Parses `@grouchibot party ...` mention arguments and resolves target members/announcements."""
+    """Parses `@grouchibot party ...` mention arguments and resolves target members."""
     guild = getattr(context, "guild", None)
     if guild is None:
         return PartyMentionParseResult(error=PartyGuildOnlyError())
@@ -316,24 +308,6 @@ async def parse_party_mention_args(
                 action="remove",
                 alias=syntax.alias,
                 target_user_id=target_id,
-            )
-        )
-
-    if syntax.action == "announce":
-        role_mentions = getattr(getattr(context, "message", None), "role_mentions", ()) or ()
-        try:
-            sanitized = validate_party_announcement(
-                message=syntax.raw_announcement,
-                guild=guild,
-                role_mentions=role_mentions,
-            )
-        except PartyServiceError as err:
-            return PartyMentionParseResult(error=err)
-        return PartyMentionParseResult(
-            command=ParsedPartyMentionCommand(
-                action="announce",
-                alias=syntax.alias,
-                announcement=sanitized,
             )
         )
 

@@ -117,39 +117,6 @@ def escape_discord_mentions(
     return _MASS_MENTION_RE.sub("@\u200b\\1", escaped)
 
 
-def escape_non_user_mentions(
-    *,
-    text: str,
-    guild: discord.Guild | None = None,
-    role_mentions: Sequence[discord.Role] = (),
-) -> str:
-    """Resolves guild role mentions to `@Role` text and neutralizes `@everyone`, `@here`, and `<@&role_id>`."""
-
-    def _replace_role_mention(match: re.Match[str]) -> str:
-        raw_id = match.group(1)
-        if 15 <= len(raw_id) <= 22:
-            role_id = int(raw_id)
-            role_obj = guild.get_role(role_id) if guild is not None else None
-            if role_obj is None and role_mentions:
-                role_obj = discord.utils.get(role_mentions, id=role_id)
-            role_name = getattr(role_obj, "name", None)
-            if isinstance(role_name, str):
-                cleaned_role_name = normalize_single_line(text=role_name)
-                if cleaned_role_name is not None:
-                    safe_role_name = escape_discord_mentions(
-                        text=cleaned_role_name,
-                        include_user_mentions=True,
-                    )
-                    return escape_discord_mentions(
-                        text=f"@{safe_role_name}",
-                        include_user_mentions=False,
-                    )
-        return f"<@\u200b&{raw_id}>"
-
-    resolved_roles = _ROLE_MENTION_RE.sub(_replace_role_mention, text)
-    return escape_discord_mentions(text=resolved_roles, include_user_mentions=False)
-
-
 def escape_discord_text(*, text: str, escape_brackets: bool = False) -> str:
     """Escapes Discord markdown and mentions while preserving valid custom emojis.
 

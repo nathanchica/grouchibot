@@ -9,6 +9,7 @@ from db.constants import COLLECTION_SERVER_CONFIGS, DEFAULT_EMBED_COLOR, EmbedCo
 from db.models import ServerConfig
 from db.validators import (
     normalize_discord_id,
+    normalize_optional_discord_id,
     normalize_role_ids,
     validate_embed_color,
     validate_fame_emoji_ids,
@@ -158,6 +159,25 @@ async def set_admin_roles(
     )
 
 
+async def set_party_divider_role(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+    role_id: str | None,
+) -> ServerConfig:
+    """Sets or clears the divider role ID under which newly created party roles are placed."""
+    normalized_role_id = normalize_optional_discord_id(role_id, field_name="party_divider_role_id")
+    return await _upsert_server_config(
+        db=db,
+        server_id=server_id,
+        update_ops={"$set": {"party_divider_role_id": normalized_role_id}},
+        set_on_insert={
+            "embed_color": DEFAULT_EMBED_COLOR.value,
+            "admin_role_ids": [],
+        },
+    )
+
+
 async def set_fame_emojis(
     *,
     db: AsyncIOMotorDatabase,
@@ -192,12 +212,14 @@ async def upsert_server_config(
     server_id: str,
     embed_color: EmbedColor | str = DEFAULT_EMBED_COLOR,
     admin_role_ids: Iterable[str] = (),
+    party_divider_role_id: str | None = None,
     fame_emoji_id: str | None = None,
     defame_emoji_id: str | None = None,
 ) -> ServerConfig:
     """Creates or updates a server's configuration, replacing all configurable fields."""
     validated_color = validate_embed_color(embed_color)
     normalized_roles = normalize_role_ids(admin_role_ids)
+    normalized_divider = normalize_optional_discord_id(party_divider_role_id, field_name="party_divider_role_id")
     normalized_fame, normalized_defame = validate_fame_emoji_ids(
         fame_emoji_id=fame_emoji_id,
         defame_emoji_id=defame_emoji_id,
@@ -209,6 +231,7 @@ async def upsert_server_config(
             "$set": {
                 "embed_color": validated_color.value,
                 "admin_role_ids": normalized_roles,
+                "party_divider_role_id": normalized_divider,
                 "fame_emoji_id": normalized_fame,
                 "defame_emoji_id": normalized_defame,
             }

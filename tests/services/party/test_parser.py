@@ -7,7 +7,6 @@ from discord.ext import commands
 from db.constants import PARTY_MAX_LEADERS, PARTY_MAX_MEMBERS, PARTY_RESERVED_ALIASES
 from services.party.errors import (
     InvalidPartyAliasError,
-    InvalidPartyAnnouncementError,
     PartyBotTargetError,
     PartyGuildOnlyError,
     PartyMemberNotFoundError,
@@ -154,10 +153,6 @@ def test_parse_result_success_property():
             f"lucid DEMOTE <@{TARGET_1_ID}> <@{TARGET_2_ID}>",
             ParsedPartySyntax(action="demote", alias="lucid", target_user_ids=(TARGET_1_ID, TARGET_2_ID)),
         ),
-        (
-            "lucid announce   Hello raiders!\nBring potions  ",
-            ParsedPartySyntax(action="announce", alias="lucid", raw_announcement="Hello raiders!\nBring potions  "),
-        ),
     ],
 )
 def test_parse_party_command_syntax_valid_routing(args: str | None, expected: ParsedPartySyntax):
@@ -190,9 +185,7 @@ def test_parse_party_command_syntax_valid_routing(args: str | None, expected: Pa
         ("promote @user", "alias_first_usage", "promote"),
         ("demote @user", "alias_first_usage", "demote"),
         ("delete lucid", "alias_first_usage", "delete"),
-        ("announce hi", "alias_first_usage", "announce"),
         ("lucid unknown", "unknown_action", "unknown"),
-        ("lucid announce   \n\t ", "missing_announcement", "announce"),
     ],
 )
 def test_parse_party_command_syntax_rejects_invalid_routing(
@@ -314,20 +307,18 @@ async def test_parse_party_mention_args_guards_dm_and_author():
         await parse_party_mention_args(context=no_author_ctx, args="list")
 
 
-async def test_parse_party_mention_args_resolves_add_promote_demote_remove_and_announce():
+async def test_parse_party_mention_args_resolves_add_promote_demote_and_remove():
     actor = _make_member(user_id=ACTOR_ID, display_name="Alice")
     bob = _make_member(user_id=TARGET_1_ID, display_name="Bob")
     fetched_carol = _make_member(user_id=TARGET_2_ID, display_name="Carol")
     bot_member = _make_member(user_id=BOT_ID, display_name="HelperBot", bot=True)
     system_member = _make_member(user_id=SYSTEM_ID, display_name="System", system=True)
-    raiders_role = _make_role(role_id=ROLE_ID, name="Raiders")
 
     ctx = _make_context(
         actor=actor,
         guild_members=[bob],
         message_mentions=[bot_member, system_member],
         fetched_members={TARGET_2_ID: fetched_carol},
-        roles=[raiders_role],
     )
 
     add_res = await parse_party_mention_args(
@@ -405,19 +396,3 @@ async def test_parse_party_mention_args_resolves_add_promote_demote_remove_and_a
     bot_remove = await parse_party_mention_args(context=ctx, args=f"Lucid remove <@{BOT_ID}>")
     assert not bot_remove.success
     assert isinstance(bot_remove.error, PartyBotTargetError)
-
-    announce_res = await parse_party_mention_args(
-        context=ctx,
-        args=f"Lucid announce Hey <@&{ROLE_ID}> @everyone!",
-    )
-    assert announce_res.success is True
-    assert announce_res.command == ParsedPartyMentionCommand(
-        action="announce",
-        alias="lucid",
-        announcement="Hey @Raiders @\u200beveryone!",
-    )
-
-    invisible_announce = await parse_party_mention_args(context=ctx, args="Lucid announce \u200b")
-    assert not invisible_announce.success
-    assert isinstance(invisible_announce.error, InvalidPartyAnnouncementError)
-    assert invisible_announce.error.reason == "missing"

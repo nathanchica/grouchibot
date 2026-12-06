@@ -1,9 +1,6 @@
 import re
-from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Final
-
-import discord
 
 from db.constants import (
     DEFAULT_TEMP_PARTY_DURATION,
@@ -18,16 +15,14 @@ from db.constants import (
 )
 from db.validators import ensure_utc_datetime
 from services.party.errors import (
-    PARTY_ANNOUNCE_MAX_LENGTH,
     InvalidPartyAliasError,
-    InvalidPartyAnnouncementError,
     InvalidPartyBioError,
     InvalidPartyDescriptionError,
     InvalidPartyDurationError,
     InvalidPartyNameError,
 )
 from utils.duration import InvalidDurationError, parse_duration
-from utils.text import escape_non_user_mentions, normalize_multiline, normalize_single_line
+from utils.text import normalize_single_line
 
 _PARTY_ALIAS_RE: Final[re.Pattern[str]] = re.compile(PARTY_ALIAS_PATTERN)
 
@@ -133,25 +128,3 @@ def compute_temp_member_expires_at(
     """Computes a whole-second UTC expiration timestamp for a temporary party member."""
     base = datetime.now(UTC) if now is None else ensure_utc_datetime(now)
     return base.replace(microsecond=0) + duration
-
-
-def validate_party_announcement(
-    *,
-    message: object,
-    guild: discord.Guild | None = None,
-    role_mentions: Sequence[discord.Role] = (),
-) -> str:
-    """Validates, normalizes, and sanitizes mass/role mentions in an announcement message (1-1000 chars)."""
-    if not isinstance(message, str):
-        raise InvalidPartyAnnouncementError(reason="missing", max_length=PARTY_ANNOUNCE_MAX_LENGTH)
-    normalized = normalize_multiline(text=message)
-    if normalized is None:
-        raise InvalidPartyAnnouncementError(reason="missing", max_length=PARTY_ANNOUNCE_MAX_LENGTH)
-    sanitized = escape_non_user_mentions(
-        text=normalized,
-        guild=guild,
-        role_mentions=role_mentions,
-    )
-    if len(sanitized) > PARTY_ANNOUNCE_MAX_LENGTH:
-        raise InvalidPartyAnnouncementError(reason="too_long", max_length=PARTY_ANNOUNCE_MAX_LENGTH)
-    return sanitized

@@ -131,6 +131,10 @@ class ServerConfig(_MongoModel):
     server_id: Annotated[str, BeforeValidator(lambda v: normalize_discord_id(v, field_name="server_id"))]
     embed_color: Annotated[EmbedColor, BeforeValidator(validate_embed_color)] = DEFAULT_EMBED_COLOR
     admin_role_ids: list[str] = Field(default_factory=list)
+    party_divider_role_id: Annotated[
+        str | None,
+        BeforeValidator(lambda v: normalize_optional_discord_id(v, field_name="party_divider_role_id")),
+    ] = None
     fame_emoji_id: Annotated[
         str | None,
         BeforeValidator(lambda v: normalize_optional_emoji(v, field_name="fame_emoji_id")),
@@ -283,6 +287,10 @@ class Party(_MongoModel):
     category: Annotated[PartyCategory, BeforeValidator(validate_party_category)]
     access: Annotated[PartyAccess, BeforeValidator(validate_party_access)] = PartyAccess.PUBLIC
     description: Annotated[str | None, BeforeValidator(validate_party_description)] = None
+    role_id: Annotated[
+        str | None,
+        BeforeValidator(lambda v: normalize_optional_discord_id(v, field_name="role_id")),
+    ] = None
     leader_ids: list[str] = Field(default_factory=list)
     members: list[PartyMember] = Field(default_factory=list)
     created_by: Annotated[str, BeforeValidator(lambda v: normalize_discord_id(v, field_name="created_by"))]

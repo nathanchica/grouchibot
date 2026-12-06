@@ -132,10 +132,11 @@ async def test_handle_show_config_replies_with_formatted_config_embed():
     assert embed.title == "Server Configuration"
     assert embed.color is not None and embed.color.value == EmbedColor.GOLD.hex_value
     fields = {field.name: field.value for field in embed.fields}
-    assert list(fields) == ["Embed Color", "Admin Roles", "Fame Emoji (+1)", "Defame Emoji (-1)"]
+    assert list(fields) == ["Embed Color", "Admin Roles", "Party Divider Role", "Fame Emoji (+1)", "Defame Emoji (-1)"]
     assert "`gold` (`#F1C40F`)" in fields["Embed Color"]
     assert "<@&999>" in fields["Admin Roles"]
     assert "Deleted role (`404404`)" in fields["Admin Roles"]
+    assert "Not set" in fields["Party Divider Role"]
     assert "<:customstar:555001>" in fields["Fame Emoji (+1)"]
     assert "unavailable in this server" in fields["Defame Emoji (-1)"]
     assert is_mention_command_succeeded(context=context) is True

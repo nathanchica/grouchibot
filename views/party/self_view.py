@@ -73,6 +73,7 @@ class _EditSelfButton(discord.ui.Button["PartySelfView"]):
                 guild_id=interaction.guild.id,
                 actor_id=interaction.user.id,
                 party_id=view.party_id,
+                guild=interaction.guild,
             )
         except PartyNotFoundError:
             await view.handle_party_missing(interaction)

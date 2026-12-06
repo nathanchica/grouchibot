@@ -32,11 +32,17 @@ async def edit_view_from_interaction(
     interaction: discord.Interaction,
     view: discord.ui.LayoutView,
 ) -> None:
-    """Updates the source message of a component or modal interaction with `view`."""
+    """Updates the source message of a component or modal interaction with `view` without pinging."""
     if interaction.response.is_done() is True:
-        await interaction.edit_original_response(view=view)
+        await interaction.edit_original_response(
+            view=view,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
     else:
-        await interaction.response.edit_message(view=view)
+        await interaction.response.edit_message(
+            view=view,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
 
 async def safe_edit_layout_view(
@@ -50,7 +56,7 @@ async def safe_edit_layout_view(
     """Updates a public message or ephemeral original interaction response, ignoring Discord HTTP errors."""
     if not is_ephemeral and message is not None:
         try:
-            await message.edit(view=view)
+            await message.edit(view=view, allowed_mentions=discord.AllowedMentions.none())
         except (discord.NotFound, discord.HTTPException):
             logger.debug("Could not edit %s message %s", context_label, getattr(message, "id", None))
         return
@@ -58,7 +64,7 @@ async def safe_edit_layout_view(
     if interaction is None:
         return
     try:
-        await interaction.edit_original_response(view=view)
+        await interaction.edit_original_response(view=view, allowed_mentions=discord.AllowedMentions.none())
     except (discord.NotFound, discord.HTTPException):
         logger.debug("Could not edit %s original response", context_label)
 
@@ -88,6 +94,7 @@ class _ConfirmDeleteButton(discord.ui.Button["PartyDeleteConfirmView"]):
                 guild_id=interaction.guild.id,
                 actor=interaction.user,
                 party_id=view.party_id,
+                guild=interaction.guild,
             )
         except PartyNotFoundError:
             view.disable_all()
@@ -119,7 +126,7 @@ class _ConfirmDeleteButton(discord.ui.Button["PartyDeleteConfirmView"]):
         view.stop()
         view.render_status_layout(
             title="Party Deleted",
-            body=format_party_deleted_message(party=result.party),
+            body=format_party_deleted_message(party=result.party, role_warnings=result.role_warnings),
         )
         await edit_view_from_interaction(interaction=interaction, view=view)
         if view.on_confirmed is not None:

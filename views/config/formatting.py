@@ -8,6 +8,7 @@ from services.config.errors import (
     ConfigError,
     ConfigSaveError,
     InvalidEmojiInputError,
+    InvalidPartyDividerRoleError,
     SameFameEmojiError,
     SelfLockoutError,
 )
@@ -50,6 +51,15 @@ def format_admin_roles_display(*, role_ids: Sequence[str], guild: discord.Guild 
     return ", ".join(formatted)
 
 
+def format_party_divider_role_display(*, role_id: str | None, guild: discord.Guild | None) -> str:
+    """Formats the configured party divider role ID for display in config embeds and views."""
+    if role_id is None:
+        return "Not set *(new party roles use default position)*"
+    if guild is not None and role_id.isdigit() and guild.get_role(int(role_id)) is None:
+        return f"Deleted role (`{role_id}`)"
+    return f"<@&{role_id}>"
+
+
 def format_config_error_message(*, error: ConfigError) -> str:
     """Formats a user-facing error message for expected server configuration rejections and failures."""
     if isinstance(error, SelfLockoutError):
@@ -74,6 +84,20 @@ def format_config_error_message(*, error: ConfigError) -> str:
             )
     if isinstance(error, SameFameEmojiError):
         return "fame_emoji_id and defame_emoji_id must be different"
+    if isinstance(error, InvalidPartyDividerRoleError):
+        if error.reason == "everyone_role":
+            return "Cannot use `@everyone` as the party divider role. Please select a custom role instead."
+        if error.reason == "bot_member_missing":
+            return "Could not verify my role hierarchy in this server. Please try again."
+        if error.bot_top_role_is_default:
+            return (
+                f"Cannot set <@&{error.role_id}> as the party divider role because my highest role is `@everyone`. "
+                f"Give me a role positioned above <@&{error.role_id}> in Server Settings → Roles, then try again."
+            )
+        return (
+            f"Cannot set <@&{error.role_id}> as the party divider role because it is at or above my highest role "
+            f"(<@&{error.bot_top_role_id}>). Move my role above it in Server Settings → Roles, then try again."
+        )
     if isinstance(error, ConfigSaveError):
         return GENERIC_ERROR if error.is_db_error else CONFIG_SAVE_ERROR
     raise TypeError(f"Unsupported config error type: {type(error).__name__}")
@@ -103,6 +127,11 @@ def build_config_embed(
         inline=False,
     )
     embed.add_field(
+        name="Party Divider Role",
+        value=format_party_divider_role_display(role_id=config.party_divider_role_id, guild=guild),
+        inline=False,
+    )
+    embed.add_field(
         name="Fame Emoji (+1)",
         value=format_emoji_display(emoji_value=config.fame_emoji_id, guild=guild),
         inline=False,
@@ -129,6 +158,9 @@ def build_reset_prompt_embed(
             f"- **Embed Color:** `{config.embed_color.value}` → `{default_config.embed_color.value}`\n"
             f"- **Admin Roles:** {format_admin_roles_display(role_ids=config.admin_role_ids, guild=guild)} "
             "→ `None`\n"
+            f"- **Party Divider Role:** "
+            f"{format_party_divider_role_display(role_id=config.party_divider_role_id, guild=guild)} "
+            "→ `Not set`\n"
             f"- **Fame Emoji (+1):** {format_emoji_display(emoji_value=config.fame_emoji_id, guild=guild)} "
             "→ `Not set`\n"
             f"- **Defame Emoji (-1):** {format_emoji_display(emoji_value=config.defame_emoji_id, guild=guild)} "

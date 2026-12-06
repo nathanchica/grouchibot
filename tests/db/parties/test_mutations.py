@@ -35,6 +35,7 @@ async def test_create_update_and_delete_party():
         access="private",
         description="  Min 260+ ",
         creator_bio=" Bishop ",
+        role_id=" 777888 ",
         now=t0,
     )
     assert created.id is not None
@@ -44,6 +45,7 @@ async def test_create_update_and_delete_party():
     assert created.category == PartyCategory.BOSS
     assert created.access == PartyAccess.PRIVATE
     assert created.description == "Min 260+"
+    assert created.role_id == "777888"
     assert created.leader_ids == ["222"]
     assert created.created_by == "222"
     assert len(created.members) == 1
@@ -92,6 +94,7 @@ async def test_create_update_and_delete_party():
         category="training",
         access="public",
         description="   ",
+        role_id=" 999000 ",
         now=t1,
     )
     assert updated is not None
@@ -100,6 +103,7 @@ async def test_create_update_and_delete_party():
     assert updated.category == PartyCategory.TRAINING
     assert updated.access == PartyAccess.PUBLIC
     assert updated.description is None
+    assert updated.role_id == "999000"
     assert updated.updated_at == t1
 
     unchanged = await update_party(db=db, party_id=created.id, server_id="111", now=t1 + timedelta(seconds=5))
@@ -243,6 +247,7 @@ async def test_party_cas_detects_same_millisecond_metadata_edit_and_merges():
         "category": "boss",
         "access": "public",
         "description": "New Desc",
+        "role_id": None,
         "leader_ids": ["u1"],
         "members": base_doc["members"],
         "updated_at": t0,

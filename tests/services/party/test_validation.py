@@ -1,7 +1,5 @@
 from datetime import UTC, datetime, timedelta, timezone
-from unittest.mock import MagicMock
 
-import discord
 import pytest
 
 from db.constants import (
@@ -15,9 +13,7 @@ from db.constants import (
     PARTY_RESERVED_ALIASES,
 )
 from services.party.errors import (
-    PARTY_ANNOUNCE_MAX_LENGTH,
     InvalidPartyAliasError,
-    InvalidPartyAnnouncementError,
     InvalidPartyBioError,
     InvalidPartyDescriptionError,
     InvalidPartyDurationError,
@@ -27,7 +23,6 @@ from services.party.errors import (
 from services.party.validation import (
     compute_temp_member_expires_at,
     validate_party_alias,
-    validate_party_announcement,
     validate_party_bio,
     validate_party_description,
     validate_party_duration,
@@ -67,9 +62,11 @@ def test_validate_party_alias():
         assert exc_info.value.reason == "invalid_format"
         assert exc_info.value.max_length == PARTY_ALIAS_MAX_LENGTH
 
-    assert len(PARTY_RESERVED_ALIASES) == 15
+    assert len(PARTY_RESERVED_ALIASES) == 14
     assert {"promote", "demote"} <= PARTY_RESERVED_ALIASES
     assert "host" not in PARTY_RESERVED_ALIASES
+    assert "announce" not in PARTY_RESERVED_ALIASES
+    assert validate_party_alias(alias=" Announce ") == "announce"
     for reserved in PARTY_RESERVED_ALIASES:
         with pytest.raises(InvalidPartyAliasError) as exc_info:
             validate_party_alias(alias=f" {reserved.upper()} ")
@@ -136,95 +133,3 @@ def test_validate_party_duration_and_compute_expires_at():
     assert compute_temp_member_expires_at(duration=timedelta(minutes=30), now=now_pst) == datetime(
         2026, 12, 4, 11, 0, 15, tzinfo=UTC
     )
-
-
-def test_validate_party_announcement_and_sanitization():
-    for missing in (None, 123, "", "   \n\t ", "\u200b"):
-        with pytest.raises(InvalidPartyAnnouncementError) as exc_info:
-            validate_party_announcement(message=missing)
-        assert exc_info.value.reason == "missing"
-
-    with pytest.raises(InvalidPartyAnnouncementError) as long_exc:
-        validate_party_announcement(message="x" * (PARTY_ANNOUNCE_MAX_LENGTH + 1))
-    assert long_exc.value.reason == "too_long"
-    assert long_exc.value.max_length == PARTY_ANNOUNCE_MAX_LENGTH
-
-    assert validate_party_announcement(message="x" * PARTY_ANNOUNCE_MAX_LENGTH) == "x" * PARTY_ANNOUNCE_MAX_LENGTH
-    assert validate_party_announcement(message="  Line 1\r\nLine 2  ") == "Line 1\nLine 2"
-
-    role_id = 400000000000000001
-    everyone_role_id = 400000000000000002
-    missing_role_id = 400000000000000099
-
-    raiders_role = MagicMock(spec=discord.Role, name="Raiders")
-    raiders_role.id = role_id
-    raiders_role.name = "Raiders"
-
-    sneaky_role = MagicMock(spec=discord.Role)
-    sneaky_role.id = everyone_role_id
-    sneaky_role.name = "everyone"
-
-    guild = MagicMock(spec=discord.Guild)
-    guild.get_role = MagicMock(side_effect=lambda rid: raiders_role if rid == role_id else None)
-
-    sanitized = validate_party_announcement(
-        message=(
-            f"Ping @everyone @HERE \u200b@everyone <@&{role_id}> <@&{everyone_role_id}> "
-            f"<@&{missing_role_id}> and <@123456789012345678>"
-        ),
-        guild=guild,
-        role_mentions=[sneaky_role],
-    )
-    assert "@everyone" not in sanitized
-    assert "@HERE" not in sanitized
-    assert f"<@&{missing_role_id}>" not in sanitized
-    assert "@Raiders" in sanitized
-    assert "@\u200beveryone" in sanitized
-    assert "@\u200bHERE" in sanitized
-    assert f"<@\u200b&{missing_role_id}>" in sanitized
-    assert "<@123456789012345678>" in sanitized
-
-    # Length limit is enforced after sanitization (mass mentions, unresolvable roles, and long role names).
-    with pytest.raises(InvalidPartyAnnouncementError) as mass_over:
-        validate_party_announcement(message=("x" * (PARTY_ANNOUNCE_MAX_LENGTH - 9)) + "@everyone")
-    assert mass_over.value.reason == "too_long"
-
-    with pytest.raises(InvalidPartyAnnouncementError) as role_escape_over:
-        validate_party_announcement(
-            message=("x" * (PARTY_ANNOUNCE_MAX_LENGTH - len(f"<@&{missing_role_id}>"))) + f"<@&{missing_role_id}>",
-            guild=guild,
-        )
-    assert role_escape_over.value.reason == "too_long"
-
-    long_role_id = 400000000000000003
-    long_role = MagicMock(spec=discord.Role)
-    long_role.id = long_role_id
-    long_role.name = "A" * 50
-    with pytest.raises(InvalidPartyAnnouncementError) as long_role_over:
-        validate_party_announcement(
-            message=("x" * (PARTY_ANNOUNCE_MAX_LENGTH - len(f"<@&{long_role_id}>"))) + f"<@&{long_role_id}>",
-            role_mentions=[long_role],
-        )
-    assert long_role_over.value.reason == "too_long"
-
-    shrunk = validate_party_announcement(
-        message=("x" * (PARTY_ANNOUNCE_MAX_LENGTH - len("@Raiders"))) + f"<@&{role_id}>",
-        guild=guild,
-    )
-    assert len(shrunk) == PARTY_ANNOUNCE_MAX_LENGTH
-    assert shrunk.endswith("@Raiders")
-
-    nested_mention_role_id = 400000000000000004
-    nested_mention_role = MagicMock(spec=discord.Role)
-    nested_mention_role.id = nested_mention_role_id
-    nested_mention_role.name = "Ops <@&123456789012345678> <@987654321098765432> @everyone"
-    nested_sanitized = validate_party_announcement(
-        message=f"Ping <@&{nested_mention_role_id}> now",
-        role_mentions=[nested_mention_role],
-    )
-    assert "<@&123456789012345678>" not in nested_sanitized
-    assert "<@987654321098765432>" not in nested_sanitized
-    assert "@everyone" not in nested_sanitized
-    assert "<@\u200b&123456789012345678>" in nested_sanitized
-    assert "<@\u200b987654321098765432>" in nested_sanitized
-    assert "@\u200beveryone" in nested_sanitized

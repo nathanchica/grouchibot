@@ -40,6 +40,7 @@ from views.party.formatting import (
     format_party_info_leaders,
     format_party_members_roster,
     format_party_pagination_footer,
+    format_party_role_warnings,
 )
 from views.party.modals import JoinPartyModal, PartySelfModal
 
@@ -67,6 +68,7 @@ class _PartyJoinButton(discord.ui.Button["PartyInfoView"]):
                 guild_id=interaction.guild.id,
                 actor=interaction.user,
                 party_id=view.party_id,
+                guild=interaction.guild,
             )
         except PartyNotFoundError:
             await view.handle_party_missing(interaction)
@@ -161,6 +163,7 @@ class _PartyMyInfoButton(discord.ui.Button["PartyInfoView"]):
                 guild_id=interaction.guild.id,
                 actor_id=interaction.user.id,
                 party_id=view.party_id,
+                guild=interaction.guild,
             )
         except PartyNotFoundError:
             await view.handle_party_missing(interaction)
@@ -209,6 +212,8 @@ class _PartyLeaveButton(discord.ui.Button["PartyInfoView"]):
                 guild_id=interaction.guild.id,
                 actor_id=interaction.user.id,
                 party_id=view.party_id,
+                guild=interaction.guild,
+                actor=interaction.user if isinstance(interaction.user, discord.Member) else None,
             )
         except PartyNotFoundError:
             await view.handle_party_missing(interaction)
@@ -228,16 +233,20 @@ class _PartyLeaveButton(discord.ui.Button["PartyInfoView"]):
             return
 
         refreshed = await view.refresh_from_interaction(interaction=interaction)
-        if refreshed and result.became_empty and result.is_private:
-            await send_ephemeral_notice(
-                interaction=interaction,
-                message=PRIVATE_EMPTY_PARTY_NOTICE,
-            )
-        elif refreshed and result.became_leaderless:
-            await send_ephemeral_notice(
-                interaction=interaction,
-                message=PARTY_BECAME_LEADERLESS_NOTICE,
-            )
+        if refreshed:
+            notices: list[str] = []
+            if result.became_empty and result.is_private:
+                notices.append(PRIVATE_EMPTY_PARTY_NOTICE)
+            elif result.became_leaderless:
+                notices.append(PARTY_BECAME_LEADERLESS_NOTICE)
+            warning_text = format_party_role_warnings(warnings=result.role_warnings)
+            if warning_text is not None:
+                notices.append(warning_text)
+            if notices:
+                await send_ephemeral_notice(
+                    interaction=interaction,
+                    message="\n".join(notices),
+                )
 
 
 class _PartyMembersPaginationButton(discord.ui.Button["PartyInfoView"]):
@@ -332,6 +341,7 @@ class PartyInfoView(discord.ui.LayoutView):
         embed_color: int = PARTY_EMBED_COLOR,
         guild: discord.Guild | None = None,
         bot: discord.Client | None = None,
+        known_role_id: str | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> None:
         if summary.party_id is None:
@@ -351,6 +361,7 @@ class PartyInfoView(discord.ui.LayoutView):
         self.embed_color = embed_color
         self.guild = guild
         self.bot = bot
+        self._known_role_id = known_role_id
         self.page_size = members_page.page_size if members_page is not None else page_size
         self.total_pages = members_page.total_pages if members_page is not None else 1
         self.page = members_page.page if members_page is not None else 0
@@ -405,6 +416,7 @@ class PartyInfoView(discord.ui.LayoutView):
             embed_color=embed_color,
             guild=guild,
             bot=bot,
+            known_role_id=party.role_id,
             timeout=timeout,
         )
 
@@ -459,6 +471,7 @@ class PartyInfoView(discord.ui.LayoutView):
 
     def set_summary_data(self, *, summary: PartyInfoSummary) -> None:
         self.mode = "info"
+        self._known_role_id = None
         self.summary = summary
         self.members_page = None
         self.total_pages = 1
@@ -468,6 +481,7 @@ class PartyInfoView(discord.ui.LayoutView):
 
     def set_members_page_data(self, *, members_page: PartyMembersPage) -> None:
         self.mode = "members"
+        self._known_role_id = None
         self.members_page = members_page
         self.summary = PartyInfoSummary(
             party_id=members_page.party_id,
@@ -479,6 +493,7 @@ class PartyInfoView(discord.ui.LayoutView):
             description=members_page.description,
             leader_ids=members_page.leader_ids,
             member_count=members_page.total_count,
+            role_id=members_page.role_id,
         )
         self.page_size = members_page.page_size
         self.total_pages = members_page.total_pages
@@ -493,7 +508,11 @@ class PartyInfoView(discord.ui.LayoutView):
         self.render_info_layout()
 
     def render_info_layout(self) -> None:
-        header_text = format_party_info_header(party=self.summary)
+        header_text = format_party_info_header(
+            party=self.summary,
+            guild=self.guild,
+            known_role_id=self._known_role_id,
+        )
         leaders_text = format_party_info_leaders(
             leader_ids=self.summary.leader_ids,
             display_names=self.display_names,
@@ -512,7 +531,11 @@ class PartyInfoView(discord.ui.LayoutView):
     def render_members_layout(self) -> None:
         if self.members_page is None:
             raise RuntimeError("members_page is required to render members layout")
-        header_text = format_party_info_header(party=self.members_page)
+        header_text = format_party_info_header(
+            party=self.members_page,
+            guild=self.guild,
+            known_role_id=self._known_role_id,
+        )
         roster_text = format_party_members_roster(
             page=self.members_page,
             display_names=self.display_names,
@@ -605,12 +628,19 @@ class PartyInfoView(discord.ui.LayoutView):
     async def handle_modal_mutation_refresh(
         self,
         interaction: discord.Interaction,
-        _result: JoinPartyResult | UpdatePartySelfResult,
+        result: JoinPartyResult | UpdatePartySelfResult,
     ) -> None:
-        await self.refresh_from_interaction(
+        refreshed = await self.refresh_from_interaction(
             interaction=interaction,
             reraise_on_error=True,
         )
+        if refreshed and isinstance(result, JoinPartyResult) and result.role_warnings:
+            warning_text = format_party_role_warnings(warnings=result.role_warnings)
+            if warning_text is not None:
+                await send_ephemeral_notice(
+                    interaction=interaction,
+                    message=warning_text,
+                )
 
     async def handle_party_missing(self, interaction: discord.Interaction) -> None:
         self._capture_message(interaction=interaction)
@@ -626,7 +656,7 @@ class PartyInfoView(discord.ui.LayoutView):
         if self.message is None:
             return
         try:
-            await self.message.edit(view=self)
+            await self.message.edit(view=self, allowed_mentions=discord.AllowedMentions.none())
         except (discord.NotFound, discord.HTTPException):
             logger.debug("Could not edit party info message %s", getattr(self.message, "id", None))
 

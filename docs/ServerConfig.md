@@ -36,6 +36,7 @@ Mention the bot followed by `config` (or its alias `settings`). Commands are cas
 | :--- | :--- | :--- |
 | **Embed Color** | `aqua` (`#00FFFF`) | Accent color used on the bot's embeds, cards, leaderboards, and config panels. |
 | **Admin Roles** | None *(uses Discord perms)* | Roles allowed to run admin commands (up to 25 roles). |
+| **Party Divider Role** | Not set *(default position)* | Optional divider role under which newly created `Party-<alias>` roles are positioned (must sit below the bot's highest role). |
 | **Fame Emoji (+1)** | Not set *(disabled)* | Emoji that silently gives `+1` fame when someone reacts to a message sent within the last 24 hours. |
 | **Defame Emoji (-1)** | Not set *(disabled)* | Emoji that silently gives `-1` fame when someone reacts to a message sent within the last 24 hours. |
 
@@ -67,13 +68,17 @@ Running `@grouchibot config edit` (or `@grouchibot config ui`) posts a vertical 
    - Selecting roles here **never pings** anyone in the server and works even if a role is not mentionable.
    - Deselecting all roles clears the custom list and falls back to Discord's `Moderate Members` / `Administrator` permission.
    - If a previously saved role was later deleted from Discord, `config show` labels it as `Deleted role (<id>)` and it is automatically excluded from the dropdown.
-3. **Edit Fame Emoji / Edit Defame Emoji buttons:**
+3. **Party Divider Role dropdown:** Search and select a single server role under which **newly created** `Party-<alias>` roles will be placed.
+   - Clearing the selection resets the setting to `Not set` (new party roles use Discord's default position).
+   - `@everyone` and roles at or above the bot's highest role are rejected because Discord does not allow positioning roles there.
+   - Existing party roles are not repositioned when this setting changes.
+4. **Edit Fame Emoji / Edit Defame Emoji buttons:**
    - Clicking either button switches the card to **emoji-picking mode**, showing only the emoji field you are editing.
    - Click Discord's **Add Reaction** button on that card and pick any standard Unicode emoji or custom emoji from **this server** using Discord's full emoji picker.
    - Once you react, the bot saves the emoji, tries to remove your reaction from the card (if it has **Manage Messages** permission; if not, your setting still saves), and returns to the full editor.
    - Click **Clear Emoji** to unset that emoji (`Not set`), or **Cancel** to go back without making changes. *(**Clear Emoji** is disabled when the emoji is already unset.)*
-4. **Reset All button:** Opens a private confirmation prompt (`Confirm Reset` / `Cancel`). Confirming resets all four settings to defaults and refreshes the editor card.
-5. **Done button:** Closes the editor and disables all buttons and dropdowns.
+5. **Reset All button:** Opens a private confirmation prompt (`Confirm Reset` / `Cancel`). Confirming resets all five settings to defaults and refreshes the editor card.
+6. **Done button:** Closes the editor and disables all buttons and dropdowns.
 
 ---
 
@@ -81,7 +86,7 @@ Running `@grouchibot config edit` (or `@grouchibot config ui`) posts a vertical 
 
 Running `@grouchibot config reset` shows a summary of your current settings alongside the defaults they will revert to:
 
-- Click **Confirm Reset** to reset Embed Color to `aqua`, Admin Roles to `None`, and both Fame/Defame Emojis to `Not set`.
+- Click **Confirm Reset** to reset Embed Color to `aqua`, Admin Roles to `None`, Party Divider Role to `Not set`, and both Fame/Defame Emojis to `Not set`.
 - Click **Cancel** to abort without changing anything.
 
 ---
@@ -101,6 +106,9 @@ The bot will block any **Admin Roles** change or **Reset** that would immediatel
 - Clearing all roles or running **Reset** when you only had access through a custom Admin Role and do not have Discord `Moderate Members` / `Administrator` permission.
 
 > **Tip:** Make sure you hold at least one of the Admin Roles you are adding (or grant yourself that role first) before saving!
+
+### Party Divider Role Hierarchy
+- The selected divider role cannot be `@everyone` and must sit strictly **below** the bot's highest role in **Server Settings → Roles** so the bot can position newly created party roles underneath it.
 
 ### Emoji Rules
 - **This server only:** Custom emojis must belong to the current server (external custom emojis from other servers, even with Discord Nitro, are rejected so all server members can react with them).
@@ -127,6 +135,8 @@ The bot will block any **Admin Roles** change or **Reset** that would immediatel
 | `You do not have permission to use this command.` | You need a configured Admin Role, or (if none are set) Discord's `Moderate Members` or `Administrator` permission. |
 | `Only the admin who ran this command can use these controls.` | You clicked someone else's editor or reset prompt. Run `@grouchibot config edit` or `@grouchibot config reset` yourself. |
 | `Cannot apply this change because it would remove your own admin access...` | Ensure you hold at least one role in the new Admin Roles list (or have `Moderate Members` / `Administrator` when clearing roles or resetting). |
+| `Cannot use @everyone as the party divider role...` | Pick a custom divider role instead of `@everyone`. |
+| `Cannot set <role> as the party divider role because it is at or above my highest role...` | Move the bot's highest role above the divider role in **Server Settings → Roles**, then select the divider role again. |
 | `Custom emoji ... is not from this server.` | Pick a standard Unicode emoji or a custom emoji uploaded to this server. |
 | `fame_emoji_id and defame_emoji_id must be different` | Choose a different emoji than the one already used for Fame or Defame. |
 | `Unable to start the reaction picker here. Please run config edit again in a server text channel.` | The editor could not attach a reaction listener to the message. Run `@grouchibot config edit` again in a regular server text channel where reactions are enabled. |

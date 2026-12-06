@@ -11,6 +11,7 @@ from db.parties import (
     DeleteExpiredMembersResult,
     DeletePartyMemberResult,
     DemotePartyLeadersResult,
+    ExpiredPartyMembers,
     PromotePartyLeadersResult,
     UpdatePartyMemberResult,
     add_party_members,
@@ -384,6 +385,7 @@ async def test_delete_expired_members_on_read_and_bulk_cleanup():
         alias="p1",
         category=PartyCategory.OTHER,
         creator_id="u1",
+        role_id="9111",
         now=t0,
     )
     assert p1.id is not None
@@ -449,6 +451,7 @@ async def test_delete_expired_members_on_read_and_bulk_cleanup():
         alias="p2",
         category=PartyCategory.MOVIE,
         creator_id="x1",
+        role_id="9222",
         now=t0,
     )
     assert p2.id is not None
@@ -463,7 +466,14 @@ async def test_delete_expired_members_on_read_and_bulk_cleanup():
     )
 
     cleanup = await delete_expired_members(db=db, now=t0 + timedelta(minutes=20))
-    assert cleanup == DeleteExpiredMembersResult(parties_updated=2, members_deleted=2)
+    assert cleanup == DeleteExpiredMembersResult(
+        parties_updated=2,
+        members_deleted=2,
+        expired_by_party=(
+            ExpiredPartyMembers(server_id="111", party_id=p1.id, alias="p1", role_id="9111", user_ids=("u3",)),
+            ExpiredPartyMembers(server_id="222", party_id=p2.id, alias="p2", role_id="9222", user_ids=("x2",)),
+        ),
+    )
     assert col.find_queries[-1] == {"members.expires_at": {"$type": "date", "$lte": t0 + timedelta(minutes=20)}}
 
     p1_after = await get_party_by_id(db=db, party_id=p1.id, server_id="111", delete_expired=False)
@@ -471,12 +481,39 @@ async def test_delete_expired_members_on_read_and_bulk_cleanup():
 
     # Cleanup at t0 + 40m empties p1 completely
     cleanup2 = await delete_expired_members(db=db, now=t0 + timedelta(minutes=40))
-    assert cleanup2 == DeleteExpiredMembersResult(parties_updated=1, members_deleted=1)
+    assert cleanup2 == DeleteExpiredMembersResult(
+        parties_updated=1,
+        members_deleted=1,
+        expired_by_party=(
+            ExpiredPartyMembers(server_id="111", party_id=p1.id, alias="p1", role_id="9111", user_ids=("u2",)),
+        ),
+    )
     p1_empty = await get_party_by_id(db=db, party_id=p1.id, server_id="111", delete_expired=False)
     assert p1_empty is not None and p1_empty.leader_ids == [] and p1_empty.members == []
 
-    # Explicit single-party cleanup returns None if party missing
+    # Explicit single-party cleanup returns None if party missing, and populates expired_out when present
     assert await delete_party_expired_members(db=db, party_id=ObjectId(), server_id="111", now=t0) is None
+    await create_party_member(
+        db=db,
+        party_id=p1.id,
+        server_id="111",
+        user_id="u9",
+        membership_type=PartyMembershipType.TEMPORARY,
+        expires_at=t0 + timedelta(minutes=45),
+        now=t0 + timedelta(minutes=41),
+    )
+    single_expired: list[ExpiredPartyMembers] = []
+    cleaned_single = await delete_party_expired_members(
+        db=db,
+        party_id=p1.id,
+        server_id="111",
+        now=t0 + timedelta(minutes=50),
+        expired_out=single_expired,
+    )
+    assert cleaned_single is not None and cleaned_single.members == []
+    assert single_expired == [
+        ExpiredPartyMembers(server_id="111", party_id=p1.id, alias="p1", role_id="9111", user_ids=("u9",))
+    ]
 
     # Lock-aware cleanup acquires per-party (server_id, str(party_id)) locks
     p3 = await create_party(
@@ -512,7 +549,13 @@ async def test_delete_expired_members_on_read_and_bulk_cleanup():
         now=t0 + timedelta(minutes=10),
         party_locks=_SpyLock(),  # type: ignore[arg-type]
     )
-    assert locked_cleanup == DeleteExpiredMembersResult(parties_updated=1, members_deleted=1)
+    assert locked_cleanup == DeleteExpiredMembersResult(
+        parties_updated=1,
+        members_deleted=1,
+        expired_by_party=(
+            ExpiredPartyMembers(server_id="333", party_id=p3.id, alias="p3", role_id=None, user_ids=("z2",)),
+        ),
+    )
     assert locked_keys == [("333", str(p3.id))]
     assert len(locks) == 0
 

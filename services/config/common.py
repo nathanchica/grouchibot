@@ -5,7 +5,13 @@ import discord
 
 from db.models import ServerConfig
 from db.validators import validate_fame_emoji_ids
-from services.config.errors import InvalidEmojiInputError, SameFameEmojiError, SelfLockoutError
+from services.common import is_role_at_or_above
+from services.config.errors import (
+    InvalidEmojiInputError,
+    InvalidPartyDividerRoleError,
+    SameFameEmojiError,
+    SelfLockoutError,
+)
 from utils.emoji import normalize_emoji
 from utils.perms import is_server_admin
 
@@ -33,6 +39,34 @@ def extract_custom_admin_role_ids(*, roles: Iterable[discord.Role], guild_id: in
     """Filters out `@everyone` / default roles and returns custom role ID strings."""
     guild_id_str = str(guild_id)
     return [str(role.id) for role in roles if not role.is_default() and str(role.id) != guild_id_str]
+
+
+def validate_party_divider_role(
+    *,
+    role: discord.Role | None,
+    guild: discord.Guild,
+) -> str | None:
+    """Validates an optional party divider role against `@everyone` and bot role hierarchy."""
+    if role is None:
+        return None
+    role_id_str = str(role.id)
+    if getattr(role, "is_default", lambda: False)() or role_id_str == str(guild.id):
+        raise InvalidPartyDividerRoleError(reason="everyone_role", role_id=role_id_str)
+
+    bot_member = getattr(guild, "me", None)
+    bot_top = getattr(bot_member, "top_role", None) if bot_member is not None else None
+    if bot_top is None:
+        raise InvalidPartyDividerRoleError(reason="bot_member_missing", role_id=role_id_str)
+
+    if is_role_at_or_above(role=role, other=bot_top):
+        bot_top_is_default = getattr(bot_top, "is_default", lambda: False)() or str(bot_top.id) == str(guild.id)
+        raise InvalidPartyDividerRoleError(
+            reason="above_bot_role",
+            role_id=role_id_str,
+            bot_top_role_id=str(bot_top.id),
+            bot_top_role_is_default=bot_top_is_default,
+        )
+    return role_id_str
 
 
 def validate_emoji_input(

@@ -300,6 +300,13 @@ async def test_party_list_view_enforces_caller_only_pagination_and_clamps_shrink
     err_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
 
 
+def _assert_non_pinging_view_edit(mock_edit: AsyncMock, expected_view: object) -> None:
+    mock_edit.assert_awaited_once()
+    kwargs = mock_edit.await_args.kwargs
+    assert kwargs["view"] is expected_view
+    assert kwargs["allowed_mentions"].to_dict() == {"parse": []}
+
+
 async def test_party_list_view_filtering_pagination_and_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -446,7 +453,7 @@ async def test_party_list_view_filtering_pagination_and_timeout(
     assert view.create_button.disabled is True
     assert view.prev_button.disabled is True
     assert view.next_button.disabled is True
-    list_msg.edit.assert_awaited_once_with(view=view)
+    _assert_non_pinging_view_edit(list_msg.edit, view)
 
 
 async def test_party_list_view_create_button_opens_modal_and_transforms_to_info_view(
@@ -483,7 +490,13 @@ async def test_party_list_view_create_button_opens_modal_and_transforms_to_info_
 
     # Successful submission transforms the list card in-place into PartyInfoView and stops PartyListView.
     submit_ix = _make_interaction(user_id=100, message=list_msg)
-    await view.handle_create_submitted(submit_ix, CreatePartyResult(party=party))  # type: ignore[arg-type]
+    submit_ix.response.edit_message = AsyncMock(
+        side_effect=lambda **_k: submit_ix.response.is_done.configure_mock(return_value=True)
+    )
+    await view.handle_create_submitted(
+        submit_ix,  # type: ignore[arg-type]
+        CreatePartyResult(party=party, role_warnings=("divider_role_missing",)),
+    )
     assert view.is_finished() is True
     assert view.filter_select.disabled is True
     assert view.create_button.disabled is True
@@ -493,6 +506,9 @@ async def test_party_list_view_create_button_opens_modal_and_transforms_to_info_
     assert transformed_view.party_id == party.id
     assert transformed_view.message is list_msg
     assert "## [zak] Zakum Run" in _collect_text(transformed_view.container)
+    submit_ix.followup.send.assert_awaited_once()
+    assert "divider role no longer exists" in submit_ix.followup.send.call_args.args[0]
+    assert submit_ix.followup.send.call_args.kwargs["ephemeral"] is True
     transformed_view.stop()
 
     # If editing the message fails after creation, the new PartyInfoView is stopped and modal reports fallback.
@@ -656,6 +672,43 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
     assert LEADERLESS_PARTY_NOTICE in _collect_text(view.container)
     leave_leaderless_ix.followup.send.assert_awaited_once_with(PARTY_BECAME_LEADERLESS_NOTICE, ephemeral=True)
 
+    # Leave button with role warning includes warning in ephemeral notice.
+    monkeypatch.setattr(
+        info_module,
+        "leave_server_party",
+        AsyncMock(
+            return_value=LeavePartyResult(
+                party=two_member_party,
+                was_leader=False,
+                became_leaderless=False,
+                became_empty=False,
+                is_private=False,
+                role_warnings=("role_unassign_failed",),
+            )
+        ),
+    )
+    leave_warn_ix = _make_interaction(user_id=100, message=card_msg)
+    leave_warn_ix.response.edit_message = AsyncMock(
+        side_effect=lambda **_k: leave_warn_ix.response.is_done.configure_mock(return_value=True)
+    )
+    await view.leave_button.callback(leave_warn_ix)  # type: ignore[arg-type]
+    leave_warn_ix.followup.send.assert_awaited_once()
+    assert "Could not remove the party role" in leave_warn_ix.followup.send.call_args.args[0]
+    assert leave_warn_ix.followup.send.call_args.kwargs["ephemeral"] is True
+
+    # Handle modal mutation refresh sends ephemeral role warning for JoinPartyResult.
+    join_warn_ix = _make_interaction(user_id=200, message=card_msg)
+    join_warn_ix.response.edit_message = AsyncMock(
+        side_effect=lambda **_k: join_warn_ix.response.is_done.configure_mock(return_value=True)
+    )
+    await view.handle_modal_mutation_refresh(
+        join_warn_ix,  # type: ignore[arg-type]
+        JoinPartyResult(party=party, member=party.members[0], role_warnings=("role_assign_missing_permissions",)),
+    )
+    join_warn_ix.followup.send.assert_awaited_once()
+    assert "Could not assign the party role" in join_warn_ix.followup.send.call_args.args[0]
+    assert join_warn_ix.followup.send.call_args.kwargs["ephemeral"] is True
+
     # Leave button on private party becoming empty refreshes card AND sends ephemeral private recovery notice.
     empty_private = party.model_copy(update={"access": PartyAccess.PRIVATE, "leader_ids": [], "members": []})
     empty_summary = build_party_info_summary(party=empty_private)
@@ -684,13 +737,13 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
 
     leave_ix.response.edit_message = AsyncMock(side_effect=_mark_done_on_edit)
     await view.leave_button.callback(leave_ix)  # type: ignore[arg-type]
-    leave_ix.response.edit_message.assert_awaited_once_with(view=view)
+    _assert_non_pinging_view_edit(leave_ix.response.edit_message, view)
     leave_ix.followup.send.assert_awaited_once_with(PRIVATE_EMPTY_PARTY_NOTICE, ephemeral=True)
 
     # Timeout disables all Info buttons and re-renders.
     await view.on_timeout()
     assert all(btn.disabled for btn in _collect_action_buttons(view.container))
-    card_msg.edit.assert_awaited_once_with(view=view)
+    _assert_non_pinging_view_edit(card_msg.edit, view)
 
 
 async def test_party_info_view_members_mode_switching_caller_only_pagination_and_external_deletion(
@@ -791,7 +844,7 @@ async def test_party_info_view_members_mode_switching_caller_only_pagination_and
     assert "**Leader**" not in rendered_single
     assert "Permanent" not in rendered_single
     assert "Temp" not in rendered_single
-    vm_ix.edit_original_response.assert_awaited_once_with(view=view)
+    _assert_non_pinging_view_edit(vm_ix.edit_original_response, view)
 
     # Switch back to Party info via caller-only Party info button (non-caller blocked).
     monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=False))
@@ -816,7 +869,7 @@ async def test_party_info_view_members_mode_switching_caller_only_pagination_and
         "My info",
         "Leave",
     ]
-    back_ix.edit_original_response.assert_awaited_once_with(view=view)
+    _assert_non_pinging_view_edit(back_ix.edit_original_response, view)
 
     # Multi-page Members mode mounts [◀ Previous, Party info, Next ▶] and blocks non-callers.
     view.set_members_page_data(members_page=page0)
@@ -843,7 +896,7 @@ async def test_party_info_view_members_mode_switching_caller_only_pagination_and
     await view.next_button.callback(next_ix)  # type: ignore[arg-type]
     assert view.page == 1
     assert "[Bob](https://discord.com/users/200)" in _collect_text(view.container)
-    next_ix.edit_original_response.assert_awaited_once_with(view=view)
+    _assert_non_pinging_view_edit(next_ix.edit_original_response, view)
 
     # External party deletion in Members mode disables active mode controls and sends PARTY_NO_LONGER_EXISTS_ERROR.
     monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=True))
@@ -860,7 +913,7 @@ async def test_party_info_view_members_mode_switching_caller_only_pagination_and
     gone_ix.response.defer = AsyncMock(side_effect=_mark_done_on_defer)
     await view.prev_button.callback(gone_ix)  # type: ignore[arg-type]
     gone_ix.followup.send.assert_awaited_once_with(PARTY_NO_LONGER_EXISTS_ERROR, ephemeral=True)
-    card_msg.edit.assert_awaited_once_with(view=view)
+    _assert_non_pinging_view_edit(card_msg.edit, view)
     assert view.party_info_button.disabled is True
     assert view.prev_button.disabled is True
     assert view.next_button.disabled is True
@@ -883,8 +936,60 @@ async def test_party_info_view_members_mode_switching_caller_only_pagination_and
     gone_info_ix = _make_interaction(user_id=200, message=info_gone_msg)
     await info_gone_view.join_button.callback(gone_info_ix)  # type: ignore[arg-type]
     gone_info_ix.response.send_message.assert_awaited_once_with(PARTY_NO_LONGER_EXISTS_ERROR, ephemeral=True)
-    info_gone_msg.edit.assert_awaited_once_with(view=info_gone_view)
+    _assert_non_pinging_view_edit(info_gone_msg.edit, info_gone_view)
     assert all(btn.disabled for btn in _collect_action_buttons(info_gone_view.container))
+
+
+async def test_party_info_view_renders_non_pinging_role_pill_and_handles_deleted_role() -> None:
+    db = MagicMock()
+    role_party = _make_party().model_copy(update={"role_id": "555000"})
+    uncached_guild = SimpleNamespace(
+        id=1, get_member=MagicMock(return_value=None), get_role=MagicMock(return_value=None)
+    )
+
+    # from_party sets known_role_id so newly created uncached role still renders immediately.
+    fresh_view = await PartyInfoView.from_party(
+        db=db,
+        author_id=100,
+        party=role_party,
+        guild=uncached_guild,  # type: ignore[arg-type]
+        fallback_user=SimpleNamespace(id=100, display_name="Alice"),  # type: ignore[arg-type]
+    )
+    assert "-# <@&555000> • 1 member" in _collect_text(fresh_view.container)
+
+    # Switching to members mode clears _known_role_id and checks guild.get_role.
+    assert role_party.id is not None
+    cached_guild = SimpleNamespace(
+        id=1,
+        get_member=MagicMock(return_value=None),
+        get_role=MagicMock(return_value=SimpleNamespace(id=555000)),
+    )
+    fresh_view.guild = cached_guild  # type: ignore[assignment]
+    members_page = PartyMembersPage(
+        party_id=role_party.id,
+        server_id="1",
+        name=role_party.name,
+        alias=role_party.alias,
+        category=role_party.category,
+        access=role_party.access,
+        description=role_party.description,
+        leader_ids=("100",),
+        members=tuple(role_party.members),
+        page=0,
+        page_size=15,
+        total_count=1,
+        total_pages=1,
+        role_id="555000",
+    )
+    fresh_view.set_members_page_data(members_page=members_page)
+    assert "-# <@&555000> • 1 member" in _collect_text(fresh_view.container)
+
+    # Once role is deleted from guild, refreshing hides the role pill cleanly.
+    fresh_view.guild = uncached_guild  # type: ignore[assignment]
+    fresh_view.set_summary_data(summary=build_party_info_summary(party=role_party))
+    rendered = _collect_text(fresh_view.container)
+    assert "<@&555000>" not in rendered
+    assert "-# 1 member" in rendered
 
 
 async def test_party_info_view_modal_refresh_failure_reports_post_commit_display_error(

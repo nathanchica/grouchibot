@@ -1,6 +1,8 @@
 from dataclasses import replace
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from bson import ObjectId
@@ -22,7 +24,6 @@ from services.party.actions import (
 from services.party.errors import (
     AlreadyPartyMemberError,
     InvalidPartyAliasError,
-    InvalidPartyAnnouncementError,
     InvalidPartyBioError,
     InvalidPartyDescriptionError,
     InvalidPartyDurationError,
@@ -44,13 +45,10 @@ from services.party.errors import (
 from utils.constants import GUILD_ONLY_ERROR
 from views.party.formatting import (
     LEADERLESS_PARTY_NOTICE,
-    MAX_ANNOUNCEMENT_USERS_PER_CHUNK,
-    MAX_DISCORD_MESSAGE_LENGTH,
     MAX_PARTY_MEMBER_NAME_LENGTH,
     PARTY_BECAME_LEADERLESS_NOTICE,
     PARTY_NO_LONGER_EXISTS_ERROR,
     PRIVATE_EMPTY_PARTY_NOTICE,
-    build_party_announcement_chunks,
     build_party_notice_embed,
     format_party_access_label,
     format_party_category_label,
@@ -74,6 +72,7 @@ from views.party.formatting import (
     format_party_members_roster,
     format_party_pagination_footer,
     format_party_profile_link,
+    format_party_role_warnings,
     format_party_self_body,
     format_party_self_details,
     format_party_self_header,
@@ -182,7 +181,7 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
     )
     assert (
         format_party_info_header(party=summary)
-        == "## [zak] Zakum Run `Boss`\n-# 2 members  *(Invite-only)*\n\nBring potions"
+        == "## [zak] Zakum Run `Boss`\n-# 2 members *(Invite-only)*\n\nBring potions"
     )
     assert (
         format_party_info_leaders(leader_ids=("100",), display_names={"100": "Alice"})
@@ -207,7 +206,28 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
     )
     assert (
         format_party_info_header(party=page)
-        == "## [zak] Zakum Run `Boss`\n-# 2 members  *(Invite-only)*\n\nBring potions"
+        == "## [zak] Zakum Run `Boss`\n-# 2 members *(Invite-only)*\n\nBring potions"
+    )
+
+    # Role pill appears to the left of member count when present (or known_role_id matches) and hides when deleted.
+    role_summary = replace(summary, role_id="555")
+    guild_with_role = SimpleNamespace(get_role=MagicMock(return_value=SimpleNamespace(id=555)))
+    assert (
+        format_party_info_header(party=role_summary, guild=guild_with_role)  # type: ignore[arg-type]
+        == "## [zak] Zakum Run `Boss`\n-# <@&555> • 2 members *(Invite-only)*\n\nBring potions"
+    )
+    guild_missing_role = SimpleNamespace(get_role=MagicMock(return_value=None))
+    assert (
+        format_party_info_header(party=role_summary, guild=guild_missing_role)  # type: ignore[arg-type]
+        == "## [zak] Zakum Run `Boss`\n-# 2 members *(Invite-only)*\n\nBring potions"
+    )
+    assert (
+        format_party_info_header(
+            party=replace(role_summary, access=PartyAccess.PUBLIC, description=None, member_count=1),
+            guild=guild_missing_role,  # type: ignore[arg-type]
+            known_role_id="555",
+        )
+        == "## [zak] Zakum Run `Boss`\n-# <@&555> • 1 member"
     )
 
     roster = format_party_members_roster(page=page, display_names={"100": "Alice", "200": "Bob"})
@@ -233,10 +253,10 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
         total_count=0,
         total_pages=1,
     )
-    assert format_party_info_header(party=empty_page) == "## [emp] Empty `Other`\n-# 0 members "
+    assert format_party_info_header(party=empty_page) == "## [emp] Empty `Other`\n-# 0 members"
     assert (
         format_party_info_header(party=replace(empty_page, alias="__foo__", total_count=1))
-        == "## [\\_\\_foo\\_\\_] Empty `Other`\n-# 1 member "
+        == "## [\\_\\_foo\\_\\_] Empty `Other`\n-# 1 member"
     )
     assert format_party_members_roster(page=empty_page) == "### Members\n*No active members in this party.*"
 
@@ -505,6 +525,79 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
 
     assert format_party_deleted_message(party=party) == "Party **Zakum Run** (`zak`) was deleted."
 
+    assert format_party_role_warnings(warnings=()) is None
+    formatted_warnings = format_party_role_warnings(
+        warnings=("role_missing", "divider_role_missing", "role_missing"),
+    )
+    assert formatted_warnings == (
+        "⚠️ This party's Discord role no longer exists in the server.\n"
+        "⚠️ Created the party role at the default position because the configured party divider role no longer exists."
+    )
+    all_warning_codes = (
+        "role_create_missing_permissions",
+        "role_create_failed",
+        "divider_role_missing",
+        "divider_role_above_bot",
+        "role_position_failed",
+        "role_assign_missing_permissions",
+        "role_assign_failed",
+        "role_unassign_missing_permissions",
+        "role_unassign_failed",
+        "role_rename_missing_permissions",
+        "role_rename_failed",
+        "role_delete_missing_permissions",
+        "role_delete_failed",
+        "role_missing",
+    )
+    all_formatted = format_party_role_warnings(warnings=all_warning_codes)
+    assert all_formatted is not None
+    assert len(all_formatted.splitlines()) == len(all_warning_codes)
+
+    assert "Manage Roles" in format_party_created_message(
+        party=party,
+        role_warnings=("role_create_missing_permissions",),
+    )
+    assert "role no longer exists" in format_party_joined_message(
+        result=JoinPartyResult(party=party, member=temp_member, role_warnings=("role_missing",)),
+    )
+    assert "role no longer exists" in format_party_edited_message(
+        result=EditPartyResult(previous=party, party=renamed, role_warnings=("role_missing",)),
+    )
+    assert "Could not remove the party role" in format_party_left_message(
+        result=LeavePartyResult(
+            party=party,
+            was_leader=False,
+            became_leaderless=False,
+            became_empty=False,
+            is_private=False,
+            role_warnings=("role_unassign_failed",),
+        )
+    )
+    assert "Could not assign the party role" in format_party_members_added_message(
+        outcome=AddPartyMembersOutcome(
+            party=party,
+            added_user_ids=("200",),
+            skipped_user_ids=(),
+            role_warnings=("role_assign_failed",),
+        )
+    )
+    assert "Could not remove the party role" in format_party_member_removed_message(
+        result=RemovePartyMemberResult(
+            party=party,
+            removed_user_id="200",
+            self_removed=False,
+            was_leader=False,
+            became_leaderless=False,
+            became_empty=False,
+            is_private=False,
+            role_warnings=("role_unassign_missing_permissions",),
+        )
+    )
+    assert "Could not delete the party role" in format_party_deleted_message(
+        party=party,
+        role_warnings=("role_delete_failed",),
+    )
+
     embed = build_party_notice_embed(description="Done", embed_color=0x123456, title="Success")
     assert embed.title == "Success"
     assert embed.description == "Done"
@@ -528,14 +621,11 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         (InvalidPartyDurationError(reason="non_positive"), "greater than zero"),
         (InvalidPartyDurationError(reason="too_short"), "at least 1 minute"),
         (InvalidPartyDurationError(reason="too_long"), "cannot exceed 5 years"),
-        (InvalidPartyAnnouncementError(reason="missing"), "cannot be empty"),
-        (InvalidPartyAnnouncementError(reason="too_long"), "1000 characters or fewer"),
         (PartyParseError(reason="missing_alias", action="join"), "Usage: `party join <alias>`"),
         (PartyParseError(reason="alias_first_usage", action="add"), "Usage: `party <alias> add @user...`"),
         (PartyParseError(reason="alias_first_usage", action="remove", token="kick"), "party <alias> kick @user"),
         (PartyParseError(reason="alias_first_usage", action="promote"), "Usage: `party <alias> promote @user...`"),
         (PartyParseError(reason="alias_first_usage", action="demote"), "Usage: `party <alias> demote @user...`"),
-        (PartyParseError(reason="alias_first_usage", action="announce"), "Usage: `party <alias> announce <message>`"),
         (PartyParseError(reason="alias_first_usage", action="edit"), "Usage: `party <alias> edit`"),
         (PartyParseError(reason="unexpected_args", action="edit", alias="zak"), "Usage: `party zak edit`"),
         (PartyParseError(reason="unexpected_args", action="join"), "Usage: `party join <alias>`"),
@@ -550,7 +640,6 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         (PartyParseError(reason="mass_mention_target", action="remove"), "`@everyone` or `@here`"),
         (PartyParseError(reason="invalid_target_usage", action="add", alias="zak"), "Only `@user` mentions"),
         (PartyParseError(reason="invalid_target_usage", action="remove", alias="zak"), "Only a single `@user` mention"),
-        (PartyParseError(reason="missing_announcement", alias="zak"), "party zak announce <message>"),
         (PartyMemberNotFoundError(user_id=999), "<@999>"),
         (PartyBotTargetError(action="add", is_system=False), "a bot"),
         (PartyBotTargetError(action="add", is_system=True), "a system account"),
@@ -575,53 +664,3 @@ def test_format_party_error_message_covers_all_domain_errors(
     expected_substring: str,
 ) -> None:
     assert expected_substring in format_party_error_message(error=error)
-
-
-def test_build_party_announcement_chunks_handles_small_and_1000_member_parties() -> None:
-    small_chunks = build_party_announcement_chunks(
-        alias="zak",
-        actor_id=100,
-        message="Starting in 5 minutes!",
-        member_user_ids=["100", "200", "100"],
-    )
-    assert len(small_chunks) == 1
-    assert small_chunks[0].content == ("**[zak] Announcement by <@100>:**\nStarting in 5 minutes!\n-# <@100> <@200>")
-    escaped_chunks = build_party_announcement_chunks(
-        alias="__foo__",
-        actor_id=100,
-        message="Hi",
-        member_user_ids=["100"],
-    )
-    assert escaped_chunks[0].content == "**[\\_\\_foo\\_\\_] Announcement by <@100>:**\nHi\n-# <@100>"
-    assert small_chunks[0].user_ids == (100, 200)
-    allowed = small_chunks[0].allowed_mentions
-    assert allowed.everyone is False
-    assert allowed.roles is False
-    assert [u.id for u in allowed.users] == [100, 200]
-
-    member_ids = [str(100_000_000_000_000_000 + idx) for idx in range(1000)]
-    long_message = "X" * 1000
-    large_chunks = build_party_announcement_chunks(
-        alias="zakumrun",
-        actor_id=member_ids[-1],
-        message=long_message,
-        member_user_ids=member_ids,
-    )
-    assert len(large_chunks) > 1
-    expected_prefix = f"**[zakumrun] Announcement by <@{member_ids[-1]}>:**\n{long_message}\n-# "
-    assert large_chunks[0].content.startswith(expected_prefix)
-    for chunk in large_chunks:
-        assert len(chunk.content) <= MAX_DISCORD_MESSAGE_LENGTH
-        assert 1 <= len(chunk.user_ids) <= MAX_ANNOUNCEMENT_USERS_PER_CHUNK
-    for overflow_chunk in large_chunks[1:]:
-        assert overflow_chunk.content.startswith("^ <@")
-
-    flattened_ids = [str(uid) for chunk in large_chunks for uid in chunk.user_ids]
-    assert flattened_ids == member_ids
-
-    with pytest.raises(ValueError, match="max_length must be positive"):
-        build_party_announcement_chunks(alias="zak", actor_id=1, message="hi", member_user_ids=[1], max_length=0)
-    with pytest.raises(ValueError, match="max_users_per_chunk"):
-        build_party_announcement_chunks(
-            alias="zak", actor_id=1, message="hi", member_user_ids=[1], max_users_per_chunk=101
-        )

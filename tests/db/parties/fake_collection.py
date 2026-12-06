@@ -215,6 +215,7 @@ class InMemoryPartiesCollection:
                 "category": doc["category"],
                 "access": doc["access"],
                 "description": doc.get("description"),
+                "role_id": doc.get("role_id"),
                 "leader_ids": copy.deepcopy(doc.get("leader_ids", [])),
                 "total_members": len(members),
                 "has_expired": has_expired,

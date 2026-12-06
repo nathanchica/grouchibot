@@ -22,6 +22,7 @@ from db.parties import (
     DEFAULT_PARTY_PAGE_SIZE,
     MAX_PARTY_AUTOCOMPLETE_RESULTS,
     DeleteExpiredMembersResult,
+    ExpiredPartyMembers,
     PartyAutocompleteScope,
     PartyInfoSummary,
     PartyListEntry,
@@ -46,6 +47,7 @@ from db.parties import (
 )
 from db.parties.common import normalize_party_object_id, resolve_now
 from db.parties.types import UNSET, UnsetType
+from db.server_config import get_server_config
 from db.validators import (
     validate_party_access,
     validate_party_category,
@@ -67,10 +69,19 @@ from services.party.errors import (
     PartyTemporaryLeaderError,
     PrivatePartyJoinError,
 )
+from services.party.roles import (
+    PartyRoleWarningCode,
+    assign_party_role_to_members,
+    create_party_role,
+    delete_party_role,
+    rename_party_role,
+    unassign_expired_party_roles,
+    unassign_expired_party_roles_for_bot,
+    unassign_party_role_from_members,
+)
 from services.party.validation import (
     compute_temp_member_expires_at,
     validate_party_alias,
-    validate_party_announcement,
     validate_party_bio,
     validate_party_description,
     validate_party_duration,
@@ -91,6 +102,7 @@ class CreatePartyResult:
     """Outcome of creating a new server party."""
 
     party: Party
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +118,7 @@ class EditPartyResult:
 
     previous: Party
     party: Party
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +134,7 @@ class JoinPartyResult:
 
     party: Party
     member: PartyMember
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +166,7 @@ class LeavePartyResult:
     became_leaderless: bool
     became_empty: bool
     is_private: bool
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,6 +176,7 @@ class AddPartyMembersOutcome:
     party: Party
     added_user_ids: tuple[str, ...]
     skipped_user_ids: tuple[str, ...]
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,6 +190,7 @@ class RemovePartyMemberResult:
     became_leaderless: bool
     became_empty: bool
     is_private: bool
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,16 +224,7 @@ class DeletePartyResult:
     """Outcome of deleting a party document."""
 
     party: Party
-
-
-@dataclass(frozen=True, slots=True)
-class PartyAnnounceResult:
-    """Validated announcement payload and target member user IDs."""
-
-    party: Party
-    actor_id: str
-    message: str
-    member_user_ids: tuple[str, ...]
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,6 +322,7 @@ async def _load_party_by_id_or_alias(
     server_id: str,
     party_id: ObjectId | str | None = None,
     alias: str | None = None,
+    guild: discord.Guild | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> Party:
@@ -340,6 +349,7 @@ async def _load_party_by_id_or_alias(
     current_now = resolve_now(now=now)
     if any(member.expires_at is not None and member.expires_at <= current_now for member in party.members):
         locks = _resolve_locks(party_locks)
+        expired_out: list[ExpiredPartyMembers] = []
         async with locks.acquire((server_id, str(party_oid))):
             cleaned = await get_party_by_id(
                 db=db,
@@ -347,7 +357,9 @@ async def _load_party_by_id_or_alias(
                 server_id=server_id,
                 delete_expired=True,
                 now=resolve_now(now=now),
+                expired_out=expired_out,
             )
+        await unassign_expired_party_roles(guild=guild, expired_entries=expired_out)
         if cleaned is None or (expected_alias is not None and cleaned.alias != expected_alias):
             raise PartyNotFoundError(
                 alias=expected_alias,
@@ -365,6 +377,7 @@ async def _acquire_locked_party(
     server_id: str,
     party_id: ObjectId | str | None = None,
     alias: str | None = None,
+    guild: discord.Guild | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> AsyncIterator[tuple[ObjectId, str | None, Party, datetime]]:
@@ -377,6 +390,7 @@ async def _acquire_locked_party(
         now=now,
     )
     locks = _resolve_locks(party_locks)
+    expired_out: list[ExpiredPartyMembers] = []
     async with locks.acquire((server_id, str(party_oid))):
         locked_now = resolve_now(now=now)
         party = await get_party_by_id(
@@ -385,7 +399,9 @@ async def _acquire_locked_party(
             server_id=server_id,
             delete_expired=True,
             now=locked_now,
+            expired_out=expired_out,
         )
+        await unassign_expired_party_roles(guild=guild, expired_entries=expired_out)
         if party is None or (expected_alias is not None and party.alias != expected_alias):
             raise PartyNotFoundError(
                 alias=expected_alias,
@@ -409,10 +425,12 @@ async def create_server_party(
     access: PartyAccess | str = PartyAccess.PUBLIC,
     description: str | None = None,
     creator_bio: str | None = None,
+    guild: discord.Guild | None = None,
+    creator: discord.Member | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> CreatePartyResult:
-    """Validates inputs and creates a new server party with `creator_id` as initial leader."""
+    """Validates inputs, creates a new server party, and provisions its Discord role when `guild` is provided."""
     validated_name = validate_party_name(name=name)
     validated_alias = validate_party_alias(alias=alias)
     validated_category = validate_party_category(category)
@@ -439,7 +457,65 @@ async def create_server_party(
         except DuplicateRecordError as err:
             raise PartyAlreadyExistsError(alias=validated_alias) from err
 
-    return CreatePartyResult(party=party)
+    warnings: list[PartyRoleWarningCode] = []
+    if guild is not None:
+        divider_role_id: str | None = None
+        try:
+            config = await get_server_config(db=db, server_id=server_id)
+            divider_role_id = config.party_divider_role_id
+        except Exception:
+            logger.warning(
+                "Failed to load server config divider role for server %s; creating party role at default position",
+                guild_id,
+                exc_info=True,
+            )
+
+        role_result = await create_party_role(
+            guild=guild,
+            alias=party.alias,
+            divider_role_id=divider_role_id,
+            reason=f"Created party '{party.alias}'",
+        )
+        warnings.extend(role_result.warnings)
+        if role_result.role_id is not None and party.id is not None:
+            try:
+                async with locks.acquire((server_id, str(party.id))):
+                    updated = await update_party(
+                        db=db,
+                        party_id=party.id,
+                        server_id=server_id,
+                        role_id=role_result.role_id,
+                        now=party.updated_at,
+                    )
+            except Exception:
+                await delete_party_role(
+                    guild=guild,
+                    role_id=role_result.role_id,
+                    role=role_result.role,
+                    reason=f"Rollback after failed role_id save for party '{party.alias}'",
+                )
+                raise
+            if updated is None:
+                await delete_party_role(
+                    guild=guild,
+                    role_id=role_result.role_id,
+                    role=role_result.role,
+                    reason=f"Cleanup role for deleted party '{party.alias}'",
+                )
+            else:
+                party = updated
+                creator_id_str = str(creator_id)
+                assign_warnings = await assign_party_role_to_members(
+                    guild=guild,
+                    role_id=role_result.role_id,
+                    role=role_result.role,
+                    user_ids=(creator_id_str,),
+                    members_by_id={str(creator.id): creator} if creator is not None else None,
+                    reason=f"Created party '{party.alias}'",
+                )
+                warnings.extend(assign_warnings)
+
+    return CreatePartyResult(party=party, role_warnings=tuple(warnings))
 
 
 async def prepare_party_edit(
@@ -449,6 +525,7 @@ async def prepare_party_edit(
     actor: discord.User | discord.Member,
     alias: str | None = None,
     party_id: ObjectId | str | None = None,
+    guild: discord.Guild | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> PartyEditContext:
@@ -458,6 +535,7 @@ async def prepare_party_edit(
         server_id=str(guild_id),
         party_id=party_id,
         alias=alias,
+        guild=guild,
         party_locks=party_locks,
         now=now,
     )
@@ -476,10 +554,11 @@ async def edit_server_party(
     category: PartyCategory | str | UnsetType = UNSET,
     access: PartyAccess | str | UnsetType = UNSET,
     description: str | UnsetType | None = UNSET,
+    guild: discord.Guild | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> EditPartyResult:
-    """Validates updated metadata, enforces leader/admin access, and atomically updates the party."""
+    """Validates updated metadata, enforces leader/admin access, updates the party, and renames its role if needed."""
     validated_name = UNSET if isinstance(name, UnsetType) else validate_party_name(name=name)
     validated_alias = UNSET if isinstance(alias, UnsetType) else validate_party_alias(alias=alias)
     validated_category = UNSET if isinstance(category, UnsetType) else validate_party_category(category)
@@ -493,6 +572,7 @@ async def edit_server_party(
         db=db,
         server_id=server_id,
         party_id=party_id,
+        guild=guild,
         party_locks=party_locks,
         now=now,
     ) as (party_oid, _, previous, locked_now):
@@ -516,7 +596,15 @@ async def edit_server_party(
         if updated is None:
             raise PartyNotFoundError(party_id=str(party_oid))
 
-    return EditPartyResult(previous=previous, party=updated)
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+    if guild is not None and updated.alias != previous.alias and updated.role_id is not None:
+        role_warnings = await rename_party_role(
+            guild=guild,
+            role_id=updated.role_id,
+            new_alias=updated.alias,
+        )
+
+    return EditPartyResult(previous=previous, party=updated, role_warnings=role_warnings)
 
 
 async def prepare_party_join(
@@ -526,6 +614,7 @@ async def prepare_party_join(
     actor: discord.User | discord.Member,
     alias: str | None = None,
     party_id: ObjectId | str | None = None,
+    guild: discord.Guild | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> PartyJoinContext:
@@ -535,6 +624,7 @@ async def prepare_party_join(
         server_id=str(guild_id),
         party_id=party_id,
         alias=alias,
+        guild=guild,
         party_locks=party_locks,
         now=now,
     )
@@ -566,10 +656,11 @@ async def join_server_party(
     membership_type: PartyMembershipType | str = PartyMembershipType.PERMANENT,
     raw_duration: str | None = None,
     bio: str | None = None,
+    guild: discord.Guild | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> JoinPartyResult:
-    """Validates join parameters and adds the caller to a party."""
+    """Validates join parameters, adds the caller to a party, and assigns the party role if present."""
     validated_type = validate_party_membership_type(membership_type)
     validated_bio = validate_party_bio(bio=bio)
     duration = (
@@ -583,6 +674,7 @@ async def join_server_party(
         server_id=server_id,
         party_id=party_id,
         alias=alias,
+        guild=guild,
         party_locks=party_locks,
         now=now,
     ) as (party_oid, expected_alias, party, locked_now):
@@ -622,9 +714,21 @@ async def join_server_party(
     joined_member = _find_member(party=updated, user_id=actor_id_str)
     if joined_member is None:
         raise RuntimeError(f"Joined member '{actor_id_str}' missing from updated party '{updated.alias}'")
+
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+    if guild is not None and updated.role_id is not None:
+        role_warnings = await assign_party_role_to_members(
+            guild=guild,
+            role_id=updated.role_id,
+            user_ids=(actor_id_str,),
+            members_by_id={actor_id_str: actor} if isinstance(actor, discord.Member) else None,
+            reason=f"Joined party '{updated.alias}'",
+        )
+
     return JoinPartyResult(
         party=updated,
         member=joined_member,
+        role_warnings=role_warnings,
     )
 
 
@@ -635,6 +739,7 @@ async def get_party_self_info(
     actor_id: int,
     alias: str | None = None,
     party_id: ObjectId | str | None = None,
+    guild: discord.Guild | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> PartySelfInfoResult:
@@ -644,6 +749,7 @@ async def get_party_self_info(
         server_id=str(guild_id),
         party_id=party_id,
         alias=alias,
+        guild=guild,
         party_locks=party_locks,
         now=now,
     )
@@ -666,6 +772,7 @@ async def update_party_self_info(
     party_id: ObjectId | str,
     bio: str | UnsetType | None = UNSET,
     upgrade_to_permanent: bool = False,
+    guild: discord.Guild | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> UpdatePartySelfResult:
@@ -678,6 +785,7 @@ async def update_party_self_info(
         db=db,
         server_id=server_id,
         party_id=party_id,
+        guild=guild,
         party_locks=party_locks,
         now=now,
     ) as (party_oid, _, party, locked_now):
@@ -719,10 +827,12 @@ async def leave_server_party(
     actor_id: int,
     alias: str | None = None,
     party_id: ObjectId | str | None = None,
+    guild: discord.Guild | None = None,
+    actor: discord.Member | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> LeavePartyResult:
-    """Removes caller from a party, updating leader status if they were a leader."""
+    """Removes caller from a party, updating leader status and unassigning the party role."""
     server_id = str(guild_id)
     actor_id_str = str(actor_id)
 
@@ -731,6 +841,7 @@ async def leave_server_party(
         server_id=server_id,
         party_id=party_id,
         alias=alias,
+        guild=guild,
         party_locks=party_locks,
         now=now,
     ) as (party_oid, expected_alias, party, locked_now):
@@ -749,12 +860,23 @@ async def leave_server_party(
         if not result.deleted:
             raise NotPartyMemberError(alias=result.party.alias, user_id=actor_id_str, action="leave")
 
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+    if guild is not None and result.party.role_id is not None:
+        role_warnings = await unassign_party_role_from_members(
+            guild=guild,
+            role_id=result.party.role_id,
+            user_ids=(actor_id_str,),
+            members_by_id={actor_id_str: actor} if actor is not None else None,
+            reason=f"Left party '{result.party.alias}'",
+        )
+
     return LeavePartyResult(
         party=result.party,
         was_leader=result.was_leader,
         became_leaderless=result.became_leaderless,
         became_empty=len(result.party.members) == 0,
         is_private=(result.party.access == PartyAccess.PRIVATE),
+        role_warnings=role_warnings,
     )
 
 
@@ -779,14 +901,16 @@ async def add_members_to_party(
     targets: Sequence[discord.Member],
     alias: str | None = None,
     party_id: ObjectId | str | None = None,
+    guild: discord.Guild | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> AddPartyMembersOutcome:
-    """Adds one or more guild members as permanent members (leader or server admin only)."""
+    """Adds one or more guild members as permanent members and assigns the party role (leader/admin only)."""
     if not targets:
         raise ValueError("targets must contain at least one target")
 
     deduped_ids: list[str] = []
+    targets_by_id: dict[str, discord.Member] = {}
     seen_ids: set[str] = set()
     for target in targets:
         target_id = _ensure_guild_member_target(target=target, guild_id=guild_id)
@@ -796,6 +920,7 @@ async def add_members_to_party(
         if target_id_str not in seen_ids:
             seen_ids.add(target_id_str)
             deduped_ids.append(target_id_str)
+            targets_by_id[target_id_str] = target
 
     server_id = str(guild_id)
     async with _acquire_locked_party(
@@ -803,6 +928,7 @@ async def add_members_to_party(
         server_id=server_id,
         party_id=party_id,
         alias=alias,
+        guild=guild,
         party_locks=party_locks,
         now=now,
     ) as (party_oid, expected_alias, party, locked_now):
@@ -825,10 +951,21 @@ async def add_members_to_party(
         if result is None:
             raise PartyNotFoundError(alias=expected_alias, party_id=str(party_oid))
 
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+    if guild is not None and result.party.role_id is not None and result.added_user_ids:
+        role_warnings = await assign_party_role_to_members(
+            guild=guild,
+            role_id=result.party.role_id,
+            user_ids=result.added_user_ids,
+            members_by_id=targets_by_id,
+            reason=f"Added to party '{result.party.alias}'",
+        )
+
     return AddPartyMembersOutcome(
         party=result.party,
         added_user_ids=result.added_user_ids,
         skipped_user_ids=result.skipped_user_ids,
+        role_warnings=role_warnings,
     )
 
 
@@ -841,10 +978,11 @@ async def remove_member_from_party(
     target_user_id: int | None = None,
     alias: str | None = None,
     party_id: ObjectId | str | None = None,
+    guild: discord.Guild | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> RemovePartyMemberResult:
-    """Removes a member (including departed guild members) from a party (leader or server admin only)."""
+    """Removes a member from a party and unassigns the party role (leader/admin only)."""
     if target is not None:
         if is_bot_or_system_user(target):
             raise PartyBotTargetError.from_user(user=target, action="remove")
@@ -861,6 +999,7 @@ async def remove_member_from_party(
         server_id=server_id,
         party_id=party_id,
         alias=alias,
+        guild=guild,
         party_locks=party_locks,
         now=now,
     ) as (party_oid, expected_alias, party, locked_now):
@@ -880,6 +1019,16 @@ async def remove_member_from_party(
         if not result.deleted:
             raise PartyTargetNotMemberError(alias=result.party.alias, user_id=target_id_str, action="remove")
 
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+    if guild is not None and result.party.role_id is not None:
+        role_warnings = await unassign_party_role_from_members(
+            guild=guild,
+            role_id=result.party.role_id,
+            user_ids=(target_id_str,),
+            members_by_id={target_id_str: target} if isinstance(target, discord.Member) else None,
+            reason=f"Removed from party '{result.party.alias}'",
+        )
+
     return RemovePartyMemberResult(
         party=result.party,
         removed_user_id=target_id_str,
@@ -888,6 +1037,7 @@ async def remove_member_from_party(
         became_leaderless=result.became_leaderless,
         became_empty=len(result.party.members) == 0,
         is_private=(result.party.access == PartyAccess.PRIVATE),
+        role_warnings=role_warnings,
     )
 
 
@@ -899,6 +1049,7 @@ async def promote_members_to_leaders(
     targets: Sequence[discord.Member],
     alias: str | None = None,
     party_id: ObjectId | str | None = None,
+    guild: discord.Guild | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> PromotePartyLeadersOutcome:
@@ -923,6 +1074,7 @@ async def promote_members_to_leaders(
         server_id=server_id,
         party_id=party_id,
         alias=alias,
+        guild=guild,
         party_locks=party_locks,
         now=now,
     ) as (party_oid, expected_alias, party, locked_now):
@@ -972,6 +1124,7 @@ async def demote_leaders_from_party(
     target_user_ids: Sequence[int] = (),
     alias: str | None = None,
     party_id: ObjectId | str | None = None,
+    guild: discord.Guild | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> DemotePartyLeadersOutcome:
@@ -1000,6 +1153,7 @@ async def demote_leaders_from_party(
         server_id=server_id,
         party_id=party_id,
         alias=alias,
+        guild=guild,
         party_locks=party_locks,
         now=now,
     ) as (party_oid, expected_alias, party, locked_now):
@@ -1035,6 +1189,7 @@ async def prepare_party_delete(
     actor: discord.User | discord.Member,
     alias: str | None = None,
     party_id: ObjectId | str | None = None,
+    guild: discord.Guild | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> PartyDeleteContext:
@@ -1044,6 +1199,7 @@ async def prepare_party_delete(
         server_id=str(guild_id),
         party_id=party_id,
         alias=alias,
+        guild=guild,
         party_locks=party_locks,
         now=now,
     )
@@ -1058,16 +1214,18 @@ async def delete_server_party(
     actor: discord.User | discord.Member,
     alias: str | None = None,
     party_id: ObjectId | str | None = None,
+    guild: discord.Guild | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> DeletePartyResult:
-    """Verifies leader/admin access and deletes a party document."""
+    """Verifies leader/admin access, deletes a party document, and deletes its Discord role."""
     server_id = str(guild_id)
     async with _acquire_locked_party(
         db=db,
         server_id=server_id,
         party_id=party_id,
         alias=alias,
+        guild=guild,
         party_locks=party_locks,
         now=now,
     ) as (party_oid, expected_alias, party, _):
@@ -1076,46 +1234,15 @@ async def delete_server_party(
         if deleted is None:
             raise PartyNotFoundError(alias=expected_alias, party_id=str(party_oid))
 
-    return DeletePartyResult(party=deleted)
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+    if guild is not None and deleted.role_id is not None:
+        role_warnings = await delete_party_role(
+            guild=guild,
+            role_id=deleted.role_id,
+            reason=f"Deleted party '{deleted.alias}'",
+        )
 
-
-async def prepare_party_announce(
-    *,
-    db: AsyncIOMotorDatabase,
-    guild_id: int,
-    actor_id: int,
-    alias: str,
-    message: str | None,
-    guild: discord.Guild | None = None,
-    role_mentions: Sequence[discord.Role] = (),
-    party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
-    now: datetime | None = None,
-) -> PartyAnnounceResult:
-    """Validates member authorization and announcement message, returning member IDs to ping."""
-    normalized_alias = validate_party_alias(alias=alias)
-    sanitized_message = validate_party_announcement(
-        message=message,
-        guild=guild,
-        role_mentions=role_mentions,
-    )
-    actor_id_str = str(actor_id)
-    async with _acquire_locked_party(
-        db=db,
-        server_id=str(guild_id),
-        alias=normalized_alias,
-        party_locks=party_locks,
-        now=now,
-    ) as (_, _, party, _):
-        if _find_member(party=party, user_id=actor_id_str) is None:
-            raise NotPartyMemberError(alias=party.alias, user_id=actor_id_str, action="announce")
-        member_user_ids = tuple(member.user_id for member in party.members)
-
-    return PartyAnnounceResult(
-        party=party,
-        actor_id=actor_id_str,
-        message=sanitized_message,
-        member_user_ids=member_user_ids,
-    )
+    return DeletePartyResult(party=deleted, role_warnings=role_warnings)
 
 
 async def load_server_parties_page(
@@ -1170,6 +1297,7 @@ async def load_party_info_card(
     normalized_oid, validated_alias = _normalize_party_lookup_args(party_id=party_id, alias=alias)
     locks = _resolve_locks(party_locks)
 
+    expired_out: list[ExpiredPartyMembers] = []
     summary = await get_party_info(
         db=db,
         server_id=server_id,
@@ -1177,7 +1305,9 @@ async def load_party_info_card(
         alias=validated_alias,
         now=now,
         party_locks=locks,
+        expired_out=expired_out,
     )
+    await unassign_expired_party_roles(guild=guild, expired_entries=expired_out)
     if summary is None:
         raise PartyNotFoundError(
             alias=validated_alias,
@@ -1217,6 +1347,7 @@ async def load_party_members_page(
     server_id = str(guild_id)
     normalized_oid, validated_alias = _normalize_party_lookup_args(party_id=party_id, alias=alias)
     locks = _resolve_locks(party_locks)
+    expired_out: list[ExpiredPartyMembers] = []
     members_page = await get_party_members_page(
         db=db,
         server_id=server_id,
@@ -1226,7 +1357,9 @@ async def load_party_members_page(
         page_size=page_size,
         now=now,
         party_locks=locks,
+        expired_out=expired_out,
     )
+    await unassign_expired_party_roles(guild=guild, expired_entries=expired_out)
     if members_page is None:
         raise PartyNotFoundError(
             alias=validated_alias,
@@ -1279,12 +1412,15 @@ async def load_party_autocomplete_candidates(
 async def sweep_expired_party_members(
     *,
     db: AsyncIOMotorDatabase,
+    bot: discord.Client | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
 ) -> DeleteExpiredMembersResult:
-    """Silently prunes expired temporary party members across all servers under per-party locks."""
+    """Silently prunes expired temporary party members across all servers and unassigns their roles."""
     locks = _resolve_locks(party_locks)
     result = await delete_expired_members(db=db, now=now, party_locks=locks)
+    if result.expired_by_party:
+        await unassign_expired_party_roles_for_bot(bot=bot, expired_entries=result.expired_by_party)
     if result.members_deleted > 0:
         logger.info(
             "Silently pruned %s expired temporary party member(s) across %s party(s)",

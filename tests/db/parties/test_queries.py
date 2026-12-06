@@ -7,6 +7,7 @@ from db.constants import PartyAccess, PartyCategory, PartyMembershipType
 from db.parties import (
     DEFAULT_PARTY_PAGE_SIZE,
     MAX_PARTY_AUTOCOMPLETE_RESULTS,
+    ExpiredPartyMembers,
     PartyInfoSummary,
     PartyListEntry,
     PartyListPage,
@@ -273,6 +274,7 @@ async def test_get_party_info_uses_size_and_cleans_expired_members():
         category=PartyCategory.BOSS,
         creator_id="m00",
         description="Bring pots",
+        role_id="555000",
         now=t0,
     )
     assert party.id is not None
@@ -303,12 +305,13 @@ async def test_get_party_info_uses_size_and_cleans_expired_members():
         description="Bring pots",
         leader_ids=("m00", "m02"),
         member_count=3,
+        role_id="555000",
     )
     last_project = col.aggregate_pipelines[-1][1]["$project"]
     assert last_project["total_members"] == {"$size": "$members"}
     assert "members" not in last_project
 
-    # Add expiring temp member, advance time past expiry, and verify expired-member cleanup triggers
+    # Add expiring temp member, advance time past expiry, and verify expired-member cleanup triggers + reports IDs
     await create_party_member(
         db=db,
         party_id=party.id,
@@ -318,10 +321,27 @@ async def test_get_party_info_uses_size_and_cleans_expired_members():
         expires_at=t0 + timedelta(minutes=10),
         now=t0 + timedelta(minutes=3),
     )
-    cleaned_summary = await get_party_info(db=db, party_id=party.id, server_id="111", now=t0 + timedelta(minutes=15))
+    expired_info: list[ExpiredPartyMembers] = []
+    cleaned_summary = await get_party_info(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        now=t0 + timedelta(minutes=15),
+        expired_out=expired_info,
+    )
     assert cleaned_summary is not None
     assert cleaned_summary.member_count == 3
+    assert cleaned_summary.role_id == "555000"
     assert cleaned_summary.leader_ids == ("m00", "m02")
+    assert expired_info == [
+        ExpiredPartyMembers(
+            server_id="111",
+            party_id=party.id,
+            alias="raid",
+            role_id="555000",
+            user_ids=("temp_last",),
+        )
+    ]
 
     # Empty / leaderless party returns member_count=0 and leader_ids=()
     empty_p = await create_party(
@@ -366,6 +386,7 @@ async def test_get_party_members_page_uses_size_and_slice_leaders_first_and_clea
         alias="raid",
         category=PartyCategory.BOSS,
         creator_id="m00",
+        role_id="555000",
         now=t0,
     )
     assert party.id is not None
@@ -395,6 +416,7 @@ async def test_get_party_members_page_uses_size_and_slice_leaders_first_and_clea
         now=t0 + timedelta(minutes=2),
     )
     assert isinstance(p0, PartyMembersPage)
+    assert p0.role_id == "555000"
     assert p0.page == 0
     assert p0.page_size == 15
     assert p0.total_count == 30
@@ -439,6 +461,7 @@ async def test_get_party_members_page_uses_size_and_slice_leaders_first_and_clea
         expires_at=t0 + timedelta(minutes=10),
         now=t0 + timedelta(minutes=3),
     )
+    expired_page: list[ExpiredPartyMembers] = []
     cleaned_page = await get_party_members_page(
         db=db,
         server_id="111",
@@ -446,10 +469,21 @@ async def test_get_party_members_page_uses_size_and_slice_leaders_first_and_clea
         page=1,
         page_size=15,
         now=t0 + timedelta(minutes=15),
+        expired_out=expired_page,
     )
     assert cleaned_page is not None
     assert cleaned_page.total_count == 30
+    assert cleaned_page.role_id == "555000"
     assert all(m.user_id != "temp_last" for m in cleaned_page.members)
+    assert expired_page == [
+        ExpiredPartyMembers(
+            server_id="111",
+            party_id=party.id,
+            alias="raid",
+            role_id="555000",
+            user_ids=("temp_last",),
+        )
+    ]
 
     # Empty party returns 0 members, 1 page.
     empty_p = await create_party(
