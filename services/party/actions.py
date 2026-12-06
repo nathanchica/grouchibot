@@ -60,20 +60,7 @@ from db.validators import (
 )
 from services.common import authorize_server_admin
 from services.errors import AdminPermissionError
-from services.party.errors import (
-    AlreadyPartyMemberError,
-    NotPartyMemberError,
-    PartyAlreadyExistsError,
-    PartyBotTargetError,
-    PartyCapacityReachedError,
-    PartyLeaderCapacityReachedError,
-    PartyMemberNotFoundError,
-    PartyNotFoundError,
-    PartyPermissionError,
-    PartyTargetNotMemberError,
-    PartyTemporaryLeaderError,
-    PrivatePartyJoinError,
-)
+from services.party.errors import PartyError
 from services.party.roles import (
     PARTY_ROLE_SYNC_CONCURRENCY,
     PartyRoleWarningCode,
@@ -491,7 +478,7 @@ async def _ensure_leader_or_admin(
         return
     if await _is_actor_server_admin(db=db, guild_id=guild_id, actor=actor):
         return
-    raise PartyPermissionError(
+    raise PartyError.permission_denied(
         action=action,
         alias=party.alias,
         is_leaderless=(len(party.leader_ids) == 0),
@@ -520,7 +507,7 @@ async def _resolve_party_id(
         now=now,
     )
     if party is None:
-        raise PartyNotFoundError(alias=normalized_alias)
+        raise PartyError.not_found(alias=normalized_alias)
     if party.id is None:
         raise RuntimeError(f"Party '{normalized_alias}' is missing _id")
     return party.id, normalized_alias, party
@@ -554,7 +541,7 @@ async def _load_party_by_id_or_alias(
             now=now,
         )
     if party is None:
-        raise PartyNotFoundError(alias=expected_alias, party_id=str(party_oid))
+        raise PartyError.not_found(alias=expected_alias, party_id=str(party_oid))
 
     current_now = resolve_now(now=now)
     if any(member.expires_at is not None and member.expires_at <= current_now for member in party.members):
@@ -584,10 +571,8 @@ async def _load_party_by_id_or_alias(
                 ", ".join(prune_warnings),
             )
         if cleaned is None or (expected_alias is not None and cleaned.alias != expected_alias):
-            raise PartyNotFoundError(
-                alias=expected_alias,
-                party_id=None if expected_alias is not None else str(party_oid),
-            )
+            resolved_party_id = None if expected_alias is not None else str(party_oid)
+            raise PartyError.not_found(alias=expected_alias, party_id=resolved_party_id)
         return cleaned
 
     return party
@@ -628,10 +613,8 @@ async def _acquire_locked_party(
                 expired_out=expired_out,
             )
             if party is None or (expected_alias is not None and party.alias != expected_alias):
-                raise PartyNotFoundError(
-                    alias=expected_alias,
-                    party_id=None if expected_alias is not None else str(party_oid),
-                )
+                resolved_party_id = None if expected_alias is not None else str(party_oid)
+                raise PartyError.not_found(alias=expected_alias, party_id=resolved_party_id)
             yield party_oid, expected_alias, party, locked_now
     except BaseException:
         raised = True
@@ -702,7 +685,7 @@ async def create_server_party(
                 now=now,
             )
         except DuplicateRecordError as err:
-            raise PartyAlreadyExistsError(alias=validated_alias) from err
+            raise PartyError.already_exists(alias=validated_alias) from err
 
     warnings: list[PartyRoleWarningCode] = []
     if guild is not None:
@@ -749,7 +732,7 @@ async def create_server_party(
                     role=role_result.role,
                     reason=f"Cleanup role for deleted party '{party.alias}'",
                 )
-                raise PartyNotFoundError(party_id=str(party.id))
+                raise PartyError.not_found(party_id=str(party.id))
             else:
                 initial_alias = party.alias
                 party = updated
@@ -859,10 +842,10 @@ async def edit_server_party(
             )
         except DuplicateRecordError as err:
             target_alias = previous.alias if isinstance(validated_alias, UnsetType) else validated_alias
-            raise PartyAlreadyExistsError(alias=target_alias) from err
+            raise PartyError.already_exists(alias=target_alias) from err
 
         if updated is None:
-            raise PartyNotFoundError(party_id=str(party_oid))
+            raise PartyError.not_found(party_id=str(party_oid))
 
     rename_warnings: tuple[PartyRoleWarningCode, ...] = ()
     if guild is not None and updated.alias != previous.alias and updated.role_id is not None:
@@ -904,15 +887,15 @@ async def prepare_party_join(
     )
     actor_id_str = str(actor.id)
     if _find_member(party=party, user_id=actor_id_str) is not None:
-        raise AlreadyPartyMemberError(alias=party.alias, user_id=actor_id_str)
+        raise PartyError.already_member(alias=party.alias, user_id=actor_id_str)
     if party.access == PartyAccess.PRIVATE and not await _is_actor_server_admin(
         db=db,
         guild_id=guild_id,
         actor=actor,
     ):
-        raise PrivatePartyJoinError(alias=party.alias)
+        raise PartyError.private_join(alias=party.alias)
     if len(party.members) >= PARTY_MAX_MEMBERS:
-        raise PartyCapacityReachedError(
+        raise PartyError.capacity_reached(
             max_members=PARTY_MAX_MEMBERS,
             current_count=len(party.members),
             requested_count=1,
@@ -956,13 +939,13 @@ async def join_server_party(
         expired_warnings_out=expired_warnings,
     ) as (party_oid, expected_alias, party, locked_now):
         if _find_member(party=party, user_id=actor_id_str) is not None:
-            raise AlreadyPartyMemberError(alias=party.alias, user_id=actor_id_str)
+            raise PartyError.already_member(alias=party.alias, user_id=actor_id_str)
         if party.access == PartyAccess.PRIVATE and not await _is_actor_server_admin(
             db=db,
             guild_id=guild_id,
             actor=actor,
         ):
-            raise PrivatePartyJoinError(alias=party.alias)
+            raise PartyError.private_join(alias=party.alias)
 
         expires_at = compute_temp_member_expires_at(duration=duration, now=locked_now) if duration is not None else None
         try:
@@ -977,16 +960,16 @@ async def join_server_party(
                 now=locked_now,
             )
         except DuplicateRecordError as err:
-            raise AlreadyPartyMemberError(alias=party.alias, user_id=actor_id_str) from err
+            raise PartyError.already_member(alias=party.alias, user_id=actor_id_str) from err
         except PartyCapacityError as err:
-            raise PartyCapacityReachedError(
+            raise PartyError.capacity_reached(
                 max_members=err.max_members,
                 current_count=err.current_count,
                 requested_count=err.requested_count,
             ) from err
 
         if updated is None:
-            raise PartyNotFoundError(alias=expected_alias, party_id=str(party_oid))
+            raise PartyError.not_found(alias=expected_alias, party_id=str(party_oid))
 
     joined_member = _find_member(party=updated, user_id=actor_id_str)
     if joined_member is None:
@@ -1039,7 +1022,7 @@ async def get_party_self_info(
     actor_id_str = str(actor_id)
     member = _find_member(party=party, user_id=actor_id_str)
     if member is None:
-        raise NotPartyMemberError(alias=party.alias, user_id=actor_id_str, action="self")
+        raise PartyError.not_member(alias=party.alias, user_id=actor_id_str, action="self")
     return PartySelfInfoResult(
         party=party,
         member=member,
@@ -1076,7 +1059,7 @@ async def update_party_self_info(
     ) as (party_oid, _, party, locked_now):
         existing_member = _find_member(party=party, user_id=actor_id_str)
         if existing_member is None:
-            raise NotPartyMemberError(alias=party.alias, user_id=actor_id_str, action="self")
+            raise PartyError.not_member(alias=party.alias, user_id=actor_id_str, action="self")
 
         result = await update_party_member(
             db=db,
@@ -1088,9 +1071,9 @@ async def update_party_self_info(
             now=locked_now,
         )
         if result is None:
-            raise PartyNotFoundError(party_id=str(party_oid))
+            raise PartyError.not_found(party_id=str(party_oid))
         if not result.found:
-            raise NotPartyMemberError(alias=result.party.alias, user_id=actor_id_str, action="self")
+            raise PartyError.not_member(alias=result.party.alias, user_id=actor_id_str, action="self")
 
     updated_member = _find_member(party=result.party, user_id=actor_id_str)
     if updated_member is None:
@@ -1135,7 +1118,7 @@ async def leave_server_party(
         expired_warnings_out=expired_warnings,
     ) as (party_oid, expected_alias, party, locked_now):
         if _find_member(party=party, user_id=actor_id_str) is None:
-            raise NotPartyMemberError(alias=party.alias, user_id=actor_id_str, action="leave")
+            raise PartyError.not_member(alias=party.alias, user_id=actor_id_str, action="leave")
 
         result = await delete_party_member(
             db=db,
@@ -1145,9 +1128,9 @@ async def leave_server_party(
             now=locked_now,
         )
         if result is None:
-            raise PartyNotFoundError(alias=expected_alias, party_id=str(party_oid))
+            raise PartyError.not_found(alias=expected_alias, party_id=str(party_oid))
         if not result.deleted:
-            raise NotPartyMemberError(alias=result.party.alias, user_id=actor_id_str, action="leave")
+            raise PartyError.not_member(alias=result.party.alias, user_id=actor_id_str, action="leave")
 
     unassign_warnings: tuple[PartyRoleWarningCode, ...] = ()
     if guild is not None and result.party.role_id is not None:
@@ -1180,11 +1163,11 @@ def _ensure_guild_member_target(*, target: object, guild_id: int) -> int:
     if not isinstance(target, discord.Member):
         raw_id = getattr(target, "id", None)
         if isinstance(raw_id, int) and not isinstance(raw_id, bool):
-            raise PartyMemberNotFoundError(user_id=raw_id)
+            raise PartyError.member_not_found(user_id=raw_id)
         raise TypeError("targets must contain discord.Member instances")
     target_guild_id = getattr(getattr(target, "guild", None), "id", None)
     if isinstance(target_guild_id, int) and not isinstance(target_guild_id, bool) and target_guild_id != guild_id:
-        raise PartyMemberNotFoundError(user_id=target.id)
+        raise PartyError.member_not_found(user_id=target.id)
     return target.id
 
 
@@ -1210,7 +1193,7 @@ async def add_members_to_party(
     for target in targets:
         target_id = _ensure_guild_member_target(target=target, guild_id=guild_id)
         if is_bot_or_system_user(target):
-            raise PartyBotTargetError.from_user(user=target, action="add")
+            raise PartyError.bot_target(user=target, action="add")
         target_id_str = str(target_id)
         if target_id_str not in seen_ids:
             seen_ids.add(target_id_str)
@@ -1240,14 +1223,14 @@ async def add_members_to_party(
                 now=locked_now,
             )
         except PartyCapacityError as err:
-            raise PartyCapacityReachedError(
+            raise PartyError.capacity_reached(
                 max_members=err.max_members,
                 current_count=err.current_count,
                 requested_count=err.requested_count,
             ) from err
 
         if result is None:
-            raise PartyNotFoundError(alias=expected_alias, party_id=str(party_oid))
+            raise PartyError.not_found(alias=expected_alias, party_id=str(party_oid))
 
     assign_warnings: tuple[PartyRoleWarningCode, ...] = ()
     if guild is not None and result.party.role_id is not None and result.added_user_ids:
@@ -1289,7 +1272,7 @@ async def remove_member_from_party(
     """Removes a member from a party and unassigns the party role (leader/admin only)."""
     if target is not None:
         if is_bot_or_system_user(target):
-            raise PartyBotTargetError.from_user(user=target, action="remove")
+            raise PartyError.bot_target(user=target, action="remove")
         resolved_target_id = target.id
     elif target_user_id is not None:
         resolved_target_id = target_user_id
@@ -1312,7 +1295,11 @@ async def remove_member_from_party(
     ) as (party_oid, expected_alias, party, locked_now):
         await _ensure_leader_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="remove")
         if _find_member(party=party, user_id=target_id_str) is None:
-            raise PartyTargetNotMemberError(alias=party.alias, user_id=target_id_str, action="remove")
+            raise PartyError.target_not_member(
+                alias=party.alias,
+                action="remove",
+                user_ids=(target_id_str,),
+            )
 
         result = await delete_party_member(
             db=db,
@@ -1322,9 +1309,13 @@ async def remove_member_from_party(
             now=locked_now,
         )
         if result is None:
-            raise PartyNotFoundError(alias=expected_alias, party_id=str(party_oid))
+            raise PartyError.not_found(alias=expected_alias, party_id=str(party_oid))
         if not result.deleted:
-            raise PartyTargetNotMemberError(alias=result.party.alias, user_id=target_id_str, action="remove")
+            raise PartyError.target_not_member(
+                alias=result.party.alias,
+                action="remove",
+                user_ids=(target_id_str,),
+            )
 
     unassign_warnings: tuple[PartyRoleWarningCode, ...] = ()
     if guild is not None and result.party.role_id is not None:
@@ -1375,7 +1366,7 @@ async def promote_members_to_leaders(
     for target in targets:
         target_id = _ensure_guild_member_target(target=target, guild_id=guild_id)
         if is_bot_or_system_user(target):
-            raise PartyBotTargetError.from_user(user=target, action="promote")
+            raise PartyError.bot_target(user=target, action="promote")
         target_id_str = str(target_id)
         if target_id_str not in seen_ids:
             seen_ids.add(target_id_str)
@@ -1403,22 +1394,22 @@ async def promote_members_to_leaders(
                 now=locked_now,
             )
         except PartyLeaderCapacityError as err:
-            raise PartyLeaderCapacityReachedError(
+            raise PartyError.leader_capacity_reached(
                 max_leaders=err.max_leaders,
                 current_count=err.current_count,
                 requested_count=err.requested_count,
             ) from err
 
         if result is None:
-            raise PartyNotFoundError(alias=expected_alias, party_id=str(party_oid))
+            raise PartyError.not_found(alias=expected_alias, party_id=str(party_oid))
         if result.not_member_user_ids:
-            raise PartyTargetNotMemberError(
+            raise PartyError.target_not_member(
                 alias=result.party.alias,
-                user_ids=result.not_member_user_ids,
                 action="promote",
+                user_ids=result.not_member_user_ids,
             )
         if result.temporary_member_user_ids:
-            raise PartyTemporaryLeaderError(
+            raise PartyError.temporary_leader(
                 alias=result.party.alias,
                 user_ids=result.temporary_member_user_ids,
             )
@@ -1452,7 +1443,7 @@ async def demote_leaders_from_party(
     seen_ids: set[str] = set()
     for target in targets:
         if is_bot_or_system_user(target):
-            raise PartyBotTargetError.from_user(user=target, action="demote")
+            raise PartyError.bot_target(user=target, action="demote")
         uid_str = str(target.id)
         if uid_str not in seen_ids:
             seen_ids.add(uid_str)
@@ -1484,12 +1475,12 @@ async def demote_leaders_from_party(
             now=locked_now,
         )
         if result is None:
-            raise PartyNotFoundError(alias=expected_alias, party_id=str(party_oid))
+            raise PartyError.not_found(alias=expected_alias, party_id=str(party_oid))
         if result.not_member_user_ids:
-            raise PartyTargetNotMemberError(
+            raise PartyError.target_not_member(
                 alias=result.party.alias,
-                user_ids=result.not_member_user_ids,
                 action="demote",
+                user_ids=result.not_member_user_ids,
             )
 
     return DemotePartyLeadersOutcome(
@@ -1554,7 +1545,7 @@ async def delete_server_party(
         await _ensure_leader_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="delete")
         deleted = await delete_party(db=db, party_id=party_oid, server_id=server_id)
         if deleted is None:
-            raise PartyNotFoundError(alias=expected_alias, party_id=str(party_oid))
+            raise PartyError.not_found(alias=expected_alias, party_id=str(party_oid))
 
     delete_warnings = await _sync_party_role_delete(
         guild=guild,
@@ -1648,10 +1639,8 @@ async def load_party_info_card(
                 server_id,
                 ", ".join(role_warnings),
             )
-        raise PartyNotFoundError(
-            alias=validated_alias,
-            party_id=None if validated_alias is not None else str(normalized_oid),
-        )
+        resolved_party_id = None if validated_alias is not None else str(normalized_oid)
+        raise PartyError.not_found(alias=validated_alias, party_id=resolved_party_id)
 
     display_names = await resolve_display_names(
         guild=guild,
@@ -1714,10 +1703,8 @@ async def load_party_members_page(
                 server_id,
                 ", ".join(role_warnings),
             )
-        raise PartyNotFoundError(
-            alias=validated_alias,
-            party_id=None if validated_alias is not None else str(normalized_oid),
-        )
+        resolved_party_id = None if validated_alias is not None else str(normalized_oid)
+        raise PartyError.not_found(alias=validated_alias, party_id=resolved_party_id)
 
     target_user_ids = [member.user_id for member in members_page.members]
     display_names = await resolve_display_names(

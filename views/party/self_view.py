@@ -9,7 +9,7 @@ from services.party.actions import (
     UpdatePartySelfResult,
     get_party_self_info,
 )
-from services.party.errors import NotPartyMemberError, PartyNotFoundError, PartyServiceError
+from services.party.errors import PartyError, PartyErrorCode
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from views.common import (
@@ -75,16 +75,16 @@ class _EditSelfButton(discord.ui.Button["PartySelfView"]):
                 party_id=view.party_id,
                 guild=interaction.guild,
             )
-        except PartyNotFoundError:
-            await view.handle_party_missing(interaction)
-            return
-        except NotPartyMemberError as err:
-            await view._terminate_with_notice(
-                interaction=interaction,
-                message=format_party_error_message(error=err),
-            )
-            return
-        except PartyServiceError as err:
+        except PartyError as err:
+            if err.code is PartyErrorCode.PARTY_NOT_FOUND:
+                await view.handle_party_missing(interaction)
+                return
+            if err.code is PartyErrorCode.NOT_MEMBER:
+                await view._terminate_with_notice(
+                    interaction=interaction,
+                    message=format_party_error_message(error=err),
+                )
+                return
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_party_error_message(error=err),

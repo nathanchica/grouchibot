@@ -19,12 +19,7 @@ from services.party.actions import (
     PartySelfInfoResult,
     UpdatePartySelfResult,
 )
-from services.party.errors import (
-    NotPartyMemberError,
-    PartyNotFoundError,
-    PartyPermissionError,
-    PrivatePartyJoinError,
-)
+from services.party.errors import PartyError
 from views.party import delete_view as delete_module
 from views.party import launcher_view as launcher_module
 from views.party import self_view as self_module
@@ -189,7 +184,7 @@ async def test_party_edit_and_join_launchers_handle_permissions_missing_cancel_a
     monkeypatch.setattr(
         launcher_module,
         "prepare_party_edit",
-        AsyncMock(side_effect=PartyPermissionError(action="edit", alias="zak")),
+        AsyncMock(side_effect=PartyError.permission_denied(action="edit", alias="zak")),
     )
     perm_ix = _make_interaction()
     await edit_launcher.primary_button.callback(perm_ix)  # type: ignore[arg-type]
@@ -262,7 +257,7 @@ async def test_party_edit_and_join_launchers_handle_permissions_missing_cancel_a
     monkeypatch.setattr(
         launcher_module,
         "prepare_party_join",
-        AsyncMock(side_effect=PrivatePartyJoinError(alias="zak")),
+        AsyncMock(side_effect=PartyError.private_join(alias="zak")),
     )
     priv_ix = _make_interaction(user_id=200)
     await join_launcher.primary_button.callback(priv_ix)  # type: ignore[arg-type]
@@ -297,7 +292,7 @@ async def test_party_edit_and_join_launchers_handle_permissions_missing_cancel_a
     monkeypatch.setattr(
         launcher_module,
         "prepare_party_join",
-        AsyncMock(side_effect=PartyNotFoundError(party_id=str(party.id))),
+        AsyncMock(side_effect=PartyError.not_found(party_id=str(party.id))),
     )
     missing_ix = _make_interaction(user_id=200, message=missing_msg)
     await missing_launcher.primary_button.callback(missing_ix)  # type: ignore[arg-type]
@@ -414,7 +409,7 @@ async def test_party_self_view_opens_modal_refreshes_and_handles_missing_and_eph
     monkeypatch.setattr(
         self_module,
         "get_party_self_info",
-        AsyncMock(side_effect=NotPartyMemberError(alias="zak", user_id="100")),
+        AsyncMock(side_effect=PartyError.not_member(alias="zak", user_id="100", action="self")),
     )
     not_member_click_ix = _make_interaction()
     await eph_not_member_view.edit_button.callback(not_member_click_ix)  # type: ignore[arg-type]
@@ -436,7 +431,7 @@ async def test_party_self_view_opens_modal_refreshes_and_handles_missing_and_eph
     monkeypatch.setattr(
         self_module,
         "get_party_self_info",
-        AsyncMock(side_effect=PartyNotFoundError(party_id=str(temp_party.id))),
+        AsyncMock(side_effect=PartyError.not_found(party_id=str(temp_party.id))),
     )
     missing_click_ix = _make_interaction()
     await eph_missing_view.edit_button.callback(missing_click_ix)  # type: ignore[arg-type]
@@ -464,13 +459,13 @@ async def test_party_self_view_opens_modal_refreshes_and_handles_missing_and_eph
     modal_missing_ix.response.send_message.assert_awaited_once_with(PARTY_NO_LONGER_EXISTS_ERROR, ephemeral=True)
     _assert_non_pinging_view_edit(gone_card_ix.edit_original_response, eph_modal_missing_view)
 
-    # Non-ephemeral view handles NotPartyMemberError and PartyNotFoundError.
+    # Non-ephemeral view handles NOT_MEMBER and PARTY_NOT_FOUND.
     pub_msg = SimpleNamespace(id=124, edit=AsyncMock())
     pub_view = PartySelfView(db=db, author_id=100, self_info=self_info, is_ephemeral=False)
     monkeypatch.setattr(
         self_module,
         "get_party_self_info",
-        AsyncMock(side_effect=NotPartyMemberError(alias="zak", user_id="100")),
+        AsyncMock(side_effect=PartyError.not_member(alias="zak", user_id="100", action="self")),
     )
     not_member_ix = _make_interaction(message=pub_msg)
     await pub_view.edit_button.callback(not_member_ix)  # type: ignore[arg-type]
@@ -534,7 +529,7 @@ async def test_party_delete_confirm_view_confirms_cancels_and_handles_missing_pa
     monkeypatch.setattr(
         delete_module,
         "delete_server_party",
-        AsyncMock(side_effect=PartyNotFoundError(party_id=str(party.id))),
+        AsyncMock(side_effect=PartyError.not_found(party_id=str(party.id))),
     )
     missing_ix = _make_interaction()
     await missing_view.confirm_button.callback(missing_ix)  # type: ignore[arg-type]

@@ -9,18 +9,16 @@ from bson import ObjectId
 from db.constants import PartyAccess, PartyCategory, PartyMembershipType
 from db.errors import DatabaseUnavailableError
 from db.models import Party, PartyMember
+from services.errors import AdminPermissionError
 from services.party.actions import (
     CreatePartyResult,
     EditPartyResult,
     JoinPartyResult,
     UpdatePartySelfResult,
 )
-from services.party.errors import (
-    InvalidPartyDurationError,
-    PartyAlreadyExistsError,
-    PartyNotFoundError,
-)
+from services.party.errors import PartyError
 from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
+from utils.duration import DurationErrorCode
 from views import common as common_views
 from views.common import format_timeout_notice
 from views.party import modals as modals_module
@@ -165,11 +163,22 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     monkeypatch.setattr(
         modals_module,
         "create_server_party",
-        AsyncMock(side_effect=PartyAlreadyExistsError(alias="zak")),
+        AsyncMock(side_effect=PartyError.already_exists(alias="zak")),
     )
     dup_ix = _make_interaction()
     await create_modal.on_submit(dup_ix)  # type: ignore[arg-type]
     assert "already exists" in dup_ix.response.send_message.call_args.args[0]
+    on_created.assert_not_awaited()
+
+    # Leaked non-PartyError falls through `except PartyError` to generic ephemeral error.
+    monkeypatch.setattr(
+        modals_module,
+        "create_server_party",
+        AsyncMock(side_effect=AdminPermissionError()),
+    )
+    foreign_ix = _make_interaction()
+    await create_modal.on_submit(foreign_ix)  # type: ignore[arg-type]
+    foreign_ix.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
     on_created.assert_not_awaited()
 
     # Successful create calls on_success.
@@ -233,11 +242,11 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     )
     on_edited.assert_awaited_once_with(edit_ix, edit_result)
 
-    # External deletion (PartyNotFoundError without alias) triggers on_party_deleted.
+    # External deletion (PartyError PARTY_NOT_FOUND without alias) triggers on_party_deleted.
     monkeypatch.setattr(
         modals_module,
         "edit_server_party",
-        AsyncMock(side_effect=PartyNotFoundError(party_id=str(party.id))),
+        AsyncMock(side_effect=PartyError.not_found(party_id=str(party.id))),
     )
     gone_ix = _make_interaction()
     await edit_modal.on_submit(gone_ix)  # type: ignore[arg-type]
@@ -269,7 +278,7 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     monkeypatch.setattr(
         modals_module,
         "join_server_party",
-        AsyncMock(side_effect=InvalidPartyDurationError(reason="unparseable", raw_value="bad")),
+        AsyncMock(side_effect=PartyError.duration(code=DurationErrorCode.UNPARSEABLE, raw_value="bad")),
     )
     bad_join_ix = _make_interaction()
     await join_modal.on_submit(bad_join_ix)  # type: ignore[arg-type]
@@ -407,7 +416,7 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
         ephemeral=True,
     )
 
-    # 2. EditPartyModal: post-commit PartyNotFoundError does NOT invoke on_party_deleted or report missing party.
+    # 2. EditPartyModal: post-commit PARTY_NOT_FOUND does NOT invoke on_party_deleted or report missing party.
     on_deleted = AsyncMock()
     monkeypatch.setattr(
         modals_module,
@@ -417,7 +426,7 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
     edit_modal = EditPartyModal(
         db=db,
         party=party,
-        on_success=AsyncMock(side_effect=PartyNotFoundError(party_id=str(party.id))),
+        on_success=AsyncMock(side_effect=PartyError.not_found(party_id=str(party.id))),
         on_party_deleted=on_deleted,
     )
     edit_ix = _make_interaction()

@@ -1,0 +1,69 @@
+from dataclasses import dataclass
+from enum import StrEnum
+
+import pytest
+
+from services.config.errors import ConfigError
+from services.errors import (
+    EMPTY_ERROR_CONTEXT,
+    AdminPermissionError,
+    CommonErrorCode,
+    EmptyErrorContext,
+    ServiceError,
+)
+from services.fame.errors import FameError
+from services.party.errors import PartyError
+from services.profile.errors import ProfileError
+from services.timeout.errors import TimeoutServiceError
+
+
+class _SampleCode(StrEnum):
+    EXAMPLE = "example"
+
+
+@dataclass(frozen=True, slots=True)
+class _SampleContext:
+    alias: str | None = None
+    count: int = 0
+    user_ids: tuple[str, ...] = ()
+    active: bool = False
+
+
+def test_service_error_requires_code_and_context_and_formats_debug_string() -> None:
+    empty_err = ServiceError(code=_SampleCode.EXAMPLE, context=EMPTY_ERROR_CONTEXT)
+    assert empty_err.code is _SampleCode.EXAMPLE
+    assert empty_err.context == EmptyErrorContext()
+    assert str(empty_err) == "example"
+
+    default_ctx_err = ServiceError(code=_SampleCode.EXAMPLE, context=_SampleContext())
+    assert str(default_ctx_err) == "example"
+
+    populated_err = ServiceError(
+        code=_SampleCode.EXAMPLE,
+        context=_SampleContext(alias="zak", count=3, user_ids=("10",), active=True),
+    )
+    assert str(populated_err) == "example(alias='zak', count=3, user_ids=('10',), active=True)"
+
+    with pytest.raises(TypeError):
+        ServiceError("legacy positional message")  # type: ignore[call-arg,misc]
+
+    with pytest.raises(TypeError):
+        ServiceError(code=_SampleCode.EXAMPLE, context=EMPTY_ERROR_CONTEXT, message="nope")  # type: ignore[call-arg]
+
+
+def test_admin_permission_error_uses_common_code_and_empty_context() -> None:
+    err = AdminPermissionError()
+    assert isinstance(err, ServiceError)
+    assert err.code is CommonErrorCode.ADMIN_PERMISSION_REQUIRED
+    assert err.context is EMPTY_ERROR_CONTEXT
+    assert str(err) == "admin_permission_required"
+
+
+def test_domain_error_classes_inherit_service_error_and_are_disjoint() -> None:
+    domain_classes = (PartyError, FameError, TimeoutServiceError, ConfigError, ProfileError, AdminPermissionError)
+    for cls in domain_classes:
+        assert issubclass(cls, ServiceError)
+
+    party_err = PartyError.name_missing()
+    for other_cls in (FameError, TimeoutServiceError, ConfigError, ProfileError, AdminPermissionError):
+        assert not isinstance(party_err, other_cls)

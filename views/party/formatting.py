@@ -1,13 +1,17 @@
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from typing import Final
+from typing import Final, assert_never
 
 import discord
 
 from db.constants import (
     DEFAULT_EMBED_COLOR,
+    PARTY_ALIAS_MAX_LENGTH,
+    PARTY_BIO_MAX_LENGTH,
+    PARTY_DESCRIPTION_MAX_LENGTH,
     PARTY_MAX_LEADERS,
     PARTY_MAX_MEMBERS,
+    PARTY_NAME_MAX_LENGTH,
     PartyAccess,
     PartyCategory,
     PartyMembershipType,
@@ -21,6 +25,7 @@ from db.parties.types import (
     PartyListPage,
     PartyMembersPage,
 )
+from services.errors import CommonErrorCode, EmptyErrorContext
 from services.party.actions import (
     AddPartyMembersOutcome,
     DemotePartyLeadersOutcome,
@@ -32,30 +37,10 @@ from services.party.actions import (
     RemovePartyMemberResult,
     UpdatePartySelfResult,
 )
-from services.party.errors import (
-    AlreadyPartyMemberError,
-    InvalidPartyAliasError,
-    InvalidPartyBioError,
-    InvalidPartyDescriptionError,
-    InvalidPartyDurationError,
-    InvalidPartyNameError,
-    NotPartyMemberError,
-    PartyAlreadyExistsError,
-    PartyBotTargetError,
-    PartyCapacityReachedError,
-    PartyGuildOnlyError,
-    PartyLeaderCapacityReachedError,
-    PartyMemberNotFoundError,
-    PartyNotFoundError,
-    PartyParseError,
-    PartyPermissionError,
-    PartyServiceError,
-    PartyTargetNotMemberError,
-    PartyTemporaryLeaderError,
-    PrivatePartyJoinError,
-)
+from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
 from services.party.roles import PartyRoleWarningCode
 from utils.constants import GUILD_ONLY_ERROR
+from utils.duration import DurationErrorCode, DurationErrorContext
 from utils.text import (
     escape_discord_text,
     format_code_preview,
@@ -63,6 +48,7 @@ from utils.text import (
     format_english_list,
     normalize_single_line,
 )
+from views.common import format_duration_error
 
 PARTY_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
 PARTY_VIEW_TIMEOUT_SECONDS: Final[float] = 300.0
@@ -602,138 +588,137 @@ def build_party_notice_embed(
     )
 
 
-def _format_party_duration_error(*, error: InvalidPartyDurationError) -> str:
-    if error.reason == "missing":
-        return "Please specify a temporary duration (e.g. `30m`, `1h 30m`, or `2d`)."
-    if error.reason == "missing_unit":
-        safe_preview = format_code_preview(text=error.raw_value or "")
-        return f"Please include a time unit with `{safe_preview}` (e.g. `30m`, `1h 30m`, or `2d`)."
-    if error.reason == "unparseable":
-        safe_preview = format_code_preview(text=error.raw_value or "")
-        return f"Could not understand duration `{safe_preview}`. Try something like `30m`, `1h 30m`, or `2d`."
-    if error.reason == "non_positive":
-        return "Temporary duration must be greater than zero."
-    if error.reason == "too_short":
-        return "Temporary duration must be at least 1 minute."
-    if error.reason == "too_long":
-        return "Temporary duration cannot exceed 5 years."
-    raise ValueError(f"Unsupported party duration error reason: {error.reason!r}")
-
-
-def _format_party_parse_error(*, error: PartyParseError) -> str:
-    alias_placeholder = error.alias or "<alias>"
-    if error.reason == "missing_alias":
-        return f"Please provide a party alias (Usage: `party {error.action} <alias>`)."
-    if error.reason == "alias_first_usage":
-        if error.action in {"add", "promote", "demote"}:
-            return f"Usage: `party <alias> {error.action} @user...`"
-        if error.action == "remove":
-            verb = error.token or "remove"
-            return f"Usage: `party <alias> {verb} @user`"
-        return f"Usage: `party <alias> {error.action}`"
-    if error.reason == "unexpected_args":
-        if error.alias is not None:
-            return f"Usage: `party {error.alias} {error.action}`"
-        if error.action in {"view", "join", "leave"}:
-            return f"Usage: `party {error.action} <alias>`"
-        return f"Usage: `party {error.action}`"
-    if error.reason == "unknown_action":
-        safe_token = format_code_preview(text=error.token or "")
-        return f"Unknown party action `{safe_token}` for `{alias_placeholder}`. Run `party help` for usage."
-    if error.reason == "missing_targets":
-        if error.action in {"add", "promote", "demote"}:
-            return (
-                f"Please mention at least one user to {error.action} "
-                f"(Usage: `party {alias_placeholder} {error.action} @user...`)."
-            )
-        return f"Please mention a user (Usage: `party {alias_placeholder} {error.action} @user`)."
-    if error.reason == "multiple_targets":
-        return f"Please mention only one user (Usage: `party {alias_placeholder} {error.action} @user`)."
-    if error.reason == "too_many_targets":
-        default_max = PARTY_MAX_LEADERS if error.action in {"promote", "demote"} else PARTY_MAX_MEMBERS
-        max_targets = error.max_targets or default_max
-        return f"You can only {error.action} up to {max_targets} users at once."
-    if error.reason == "role_target":
-        target_phrase = "individual users" if error.action in {"add", "promote", "demote"} else "a user"
-        return f"You cannot {error.action} a role! Please mention {target_phrase} instead."
-    if error.reason == "mass_mention_target":
-        target_phrase = "individual users" if error.action in {"add", "promote", "demote"} else "a user"
-        return f"You cannot {error.action} `@everyone` or `@here`! Please mention {target_phrase} instead."
-    if error.reason == "invalid_target_usage":
-        if error.action in {"add", "promote", "demote"}:
-            return f"Only `@user` mentions are allowed (Usage: `party {alias_placeholder} {error.action} @user...`)."
-        return f"Only a single `@user` mention is allowed (Usage: `party {alias_placeholder} {error.action} @user`)."
-    raise ValueError(f"Unsupported party parse error reason: {error.reason!r}")
-
-
-def format_party_error_message(*, error: PartyServiceError) -> str:
+def format_party_error_message(*, error: PartyError) -> str:
     """Formats a user-facing error message for expected party domain, validation, and permission rejections."""
-    if isinstance(error, PartyGuildOnlyError):
+    if not isinstance(error, PartyError):
+        raise TypeError(f"Unsupported party error: {type(error).__name__}")
+
+    if error.code is CommonErrorCode.GUILD_ONLY:
+        if not isinstance(error.context, EmptyErrorContext):
+            raise TypeError(f"Unsupported party error: {type(error).__name__} ({error.code!r})")
         return GUILD_ONLY_ERROR
-    if isinstance(error, InvalidPartyNameError):
-        if error.reason == "missing":
+
+    if isinstance(error.code, DurationErrorCode):
+        if not isinstance(error.context, DurationErrorContext):
+            raise TypeError(f"Unsupported party error: {type(error).__name__} ({error.code!r})")
+        return format_duration_error(
+            code=error.code,
+            context=error.context,
+            label="Temporary",
+            examples="`30m`, `1h 30m`, or `2d`",
+        )
+
+    if not isinstance(error.code, PartyErrorCode) or not isinstance(error.context, PartyErrorContext):
+        raise TypeError(f"Unsupported party error: {type(error).__name__} ({error.code!r})")
+
+    ctx = error.context
+    alias_placeholder = ctx.alias or "<alias>"
+    match error.code:
+        case PartyErrorCode.NAME_MISSING:
             return "Party name cannot be empty."
-        if error.reason == "too_long":
-            return f"Party name must be {error.max_length} characters or fewer."
-        raise ValueError(f"Unsupported party name error reason: {error.reason!r}")
-    if isinstance(error, InvalidPartyAliasError):
-        if error.reason == "missing":
-            return f"Please provide a party alias (1-{error.max_length} characters: letters, numbers, `-`, or `_`)."
-        if error.reason == "invalid_format":
-            safe_alias = format_code_preview(text=error.alias or "")
+        case PartyErrorCode.NAME_TOO_LONG:
+            max_len = ctx.limit if ctx.limit is not None else PARTY_NAME_MAX_LENGTH
+            return f"Party name must be {max_len} characters or fewer."
+        case PartyErrorCode.ALIAS_MISSING:
+            max_len = ctx.limit if ctx.limit is not None else PARTY_ALIAS_MAX_LENGTH
+            return f"Please provide a party alias (1-{max_len} characters: letters, numbers, `-`, or `_`)."
+        case PartyErrorCode.ALIAS_INVALID_FORMAT:
+            max_len = ctx.limit if ctx.limit is not None else PARTY_ALIAS_MAX_LENGTH
+            safe_alias = format_code_preview(text=ctx.alias or "")
             return (
-                f"Invalid party alias `{safe_alias}`. Aliases must be 1-{error.max_length} characters "
+                f"Invalid party alias `{safe_alias}`. Aliases must be 1-{max_len} characters "
                 "using only letters, numbers, `-`, or `_`."
             )
-        if error.reason == "reserved":
-            safe_alias = format_code_preview(text=error.alias or "")
+        case PartyErrorCode.ALIAS_RESERVED:
+            safe_alias = format_code_preview(text=ctx.alias or "")
             return f"`{safe_alias}` is a reserved party command keyword and cannot be used as an alias."
-        raise ValueError(f"Unsupported party alias error reason: {error.reason!r}")
-    if isinstance(error, InvalidPartyDescriptionError):
-        return f"Party description must be {error.max_length} characters or fewer."
-    if isinstance(error, InvalidPartyBioError):
-        return f"Member bio must be {error.max_length} characters or fewer."
-    if isinstance(error, InvalidPartyDurationError):
-        return _format_party_duration_error(error=error)
-    if isinstance(error, PartyParseError):
-        return _format_party_parse_error(error=error)
-    if isinstance(error, PartyMemberNotFoundError):
-        return f"Could not find server member <@{error.user_id}>."
-    if isinstance(error, PartyBotTargetError):
-        target_label = "a system account" if error.is_system else "a bot"
-        return f"You cannot {error.action} {target_label} in a party."
-    if isinstance(error, PartyNotFoundError):
-        if error.alias is not None:
-            safe_alias = format_code_preview(text=error.alias)
-            return f"Could not find a party with alias `{safe_alias}`."
-        return PARTY_NO_LONGER_EXISTS_ERROR
-    if isinstance(error, PartyAlreadyExistsError):
-        safe_alias = format_code_preview(text=error.alias)
-        return f"A party with alias `{safe_alias}` already exists in this server."
-    if isinstance(error, PartyPermissionError):
-        if error.is_leaderless and error.alias is not None:
-            return f"Party `{error.alias}` currently has no leaders — only a server admin can {error.action} it."
-        if error.alias is not None:
-            return f"Only a party leader or a server admin can {error.action} `{error.alias}`."
-        return f"Only a party leader or a server admin can {error.action} this party."
-    if isinstance(error, PrivatePartyJoinError):
-        return f"Party `{error.alias}` is private. Ask a party leader or a server admin to add you."
-    if isinstance(error, AlreadyPartyMemberError):
-        return f"You are already a member of `{error.alias}`."
-    if isinstance(error, NotPartyMemberError):
-        return f"You are not a member of `{error.alias}`."
-    if isinstance(error, PartyTargetNotMemberError):
-        mentions = format_english_list(items=[f"<@{uid}>" for uid in error.user_ids])
-        if error.action == "promote":
-            return f"{mentions} must already be a member of `{error.alias}` to be promoted to leader."
-        verb = "is" if len(error.user_ids) == 1 else "are"
-        return f"{mentions} {verb} not a member of `{error.alias}`."
-    if isinstance(error, PartyTemporaryLeaderError):
-        mentions = format_english_list(items=[f"<@{uid}>" for uid in error.user_ids])
-        noun = "a temporary member" if len(error.user_ids) == 1 else "temporary members"
-        return f"{mentions} cannot be promoted to leader of `{error.alias}` because {noun} cannot lead a party."
-    if isinstance(error, PartyCapacityReachedError):
-        return f"This party cannot exceed {error.max_members} members."
-    if isinstance(error, PartyLeaderCapacityReachedError):
-        return f"This party cannot exceed {error.max_leaders} leaders."
-    raise TypeError(f"Unsupported party error type: {type(error).__name__}")
+        case PartyErrorCode.DESCRIPTION_TOO_LONG:
+            max_len = ctx.limit if ctx.limit is not None else PARTY_DESCRIPTION_MAX_LENGTH
+            return f"Party description must be {max_len} characters or fewer."
+        case PartyErrorCode.BIO_TOO_LONG:
+            max_len = ctx.limit if ctx.limit is not None else PARTY_BIO_MAX_LENGTH
+            return f"Member bio must be {max_len} characters or fewer."
+        case PartyErrorCode.PARSE_MISSING_ALIAS:
+            return f"Please provide a party alias (Usage: `party {ctx.action} <alias>`)."
+        case PartyErrorCode.PARSE_ALIAS_FIRST_USAGE:
+            if ctx.action in {"add", "promote", "demote"}:
+                return f"Usage: `party <alias> {ctx.action} @user...`"
+            if ctx.action == "remove":
+                verb = ctx.token or "remove"
+                return f"Usage: `party <alias> {verb} @user`"
+            return f"Usage: `party <alias> {ctx.action}`"
+        case PartyErrorCode.PARSE_UNEXPECTED_ARGS:
+            if ctx.alias is not None:
+                return f"Usage: `party {ctx.alias} {ctx.action}`"
+            if ctx.action in {"view", "join", "leave"}:
+                return f"Usage: `party {ctx.action} <alias>`"
+            return f"Usage: `party {ctx.action}`"
+        case PartyErrorCode.PARSE_UNKNOWN_ACTION:
+            safe_token = format_code_preview(text=ctx.token or "")
+            return f"Unknown party action `{safe_token}` for `{alias_placeholder}`. Run `party help` for usage."
+        case PartyErrorCode.PARSE_MISSING_TARGETS:
+            if ctx.action in {"add", "promote", "demote"}:
+                return (
+                    f"Please mention at least one user to {ctx.action} "
+                    f"(Usage: `party {alias_placeholder} {ctx.action} @user...`)."
+                )
+            return f"Please mention a user (Usage: `party {alias_placeholder} {ctx.action} @user`)."
+        case PartyErrorCode.PARSE_MULTIPLE_TARGETS:
+            return f"Please mention only one user (Usage: `party {alias_placeholder} {ctx.action} @user`)."
+        case PartyErrorCode.PARSE_TOO_MANY_TARGETS:
+            default_max = PARTY_MAX_LEADERS if ctx.action in {"promote", "demote"} else PARTY_MAX_MEMBERS
+            max_targets = ctx.limit or default_max
+            return f"You can only {ctx.action} up to {max_targets} users at once."
+        case PartyErrorCode.PARSE_ROLE_TARGET:
+            target_phrase = "individual users" if ctx.action in {"add", "promote", "demote"} else "a user"
+            return f"You cannot {ctx.action} a role! Please mention {target_phrase} instead."
+        case PartyErrorCode.PARSE_MASS_MENTION_TARGET:
+            target_phrase = "individual users" if ctx.action in {"add", "promote", "demote"} else "a user"
+            return f"You cannot {ctx.action} `@everyone` or `@here`! Please mention {target_phrase} instead."
+        case PartyErrorCode.PARSE_INVALID_TARGET_USAGE:
+            if ctx.action in {"add", "promote", "demote"}:
+                return f"Only `@user` mentions are allowed (Usage: `party {alias_placeholder} {ctx.action} @user...`)."
+            return f"Only a single `@user` mention is allowed (Usage: `party {alias_placeholder} {ctx.action} @user`)."
+        case PartyErrorCode.MEMBER_NOT_FOUND:
+            return f"Could not find server member <@{ctx.user_id}>."
+        case PartyErrorCode.BOT_TARGET:
+            target_label = "a system account" if ctx.is_system else "a bot"
+            return f"You cannot {ctx.action} {target_label} in a party."
+        case PartyErrorCode.PARTY_NOT_FOUND:
+            if ctx.alias is not None:
+                safe_alias = format_code_preview(text=ctx.alias)
+                return f"Could not find a party with alias `{safe_alias}`."
+            return PARTY_NO_LONGER_EXISTS_ERROR
+        case PartyErrorCode.ALREADY_EXISTS:
+            safe_alias = format_code_preview(text=ctx.alias or "")
+            return f"A party with alias `{safe_alias}` already exists in this server."
+        case PartyErrorCode.PERMISSION_DENIED:
+            if ctx.is_leaderless and ctx.alias is not None:
+                return f"Party `{ctx.alias}` currently has no leaders — only a server admin can {ctx.action} it."
+            if ctx.alias is not None:
+                return f"Only a party leader or a server admin can {ctx.action} `{ctx.alias}`."
+            return f"Only a party leader or a server admin can {ctx.action} this party."
+        case PartyErrorCode.PRIVATE_JOIN:
+            return f"Party `{ctx.alias}` is private. Ask a party leader or a server admin to add you."
+        case PartyErrorCode.ALREADY_MEMBER:
+            return f"You are already a member of `{ctx.alias}`."
+        case PartyErrorCode.NOT_MEMBER:
+            return f"You are not a member of `{ctx.alias}`."
+        case PartyErrorCode.TARGET_NOT_MEMBER:
+            mentions = format_english_list(items=[f"<@{uid}>" for uid in ctx.user_ids])
+            if ctx.action == "promote":
+                return f"{mentions} must already be a member of `{ctx.alias}` to be promoted to leader."
+            verb = "is" if len(ctx.user_ids) == 1 else "are"
+            return f"{mentions} {verb} not a member of `{ctx.alias}`."
+        case PartyErrorCode.TEMPORARY_LEADER:
+            mentions = format_english_list(items=[f"<@{uid}>" for uid in ctx.user_ids])
+            noun = "a temporary member" if len(ctx.user_ids) == 1 else "temporary members"
+            return f"{mentions} cannot be promoted to leader of `{ctx.alias}` because {noun} cannot lead a party."
+        case PartyErrorCode.CAPACITY_REACHED:
+            max_members = ctx.limit if ctx.limit is not None else PARTY_MAX_MEMBERS
+            return f"This party cannot exceed {max_members} members."
+        case PartyErrorCode.LEADER_CAPACITY_REACHED:
+            max_leaders = ctx.limit if ctx.limit is not None else PARTY_MAX_LEADERS
+            return f"This party cannot exceed {max_leaders} leaders."
+        case _:
+            assert_never(error.code)

@@ -11,15 +11,7 @@ from db.timeouts import (
     list_active_timeouts,
     set_user_timeout,
 )
-from services.timeout.errors import (
-    BotTimeoutTargetError,
-    MissingCancelTargetError,
-    SelfTimeoutCancelError,
-    SelfTimeoutError,
-    TimeoutMemberNotFoundError,
-    TimeoutUsageError,
-    TimeoutUserNotFoundError,
-)
+from services.timeout.errors import TimeoutServiceError
 from services.timeout.parser import parse_timeout_duration, split_first_token
 from utils.user import is_bot_or_system_user, resolve_guild_member, resolve_user_id
 
@@ -66,10 +58,10 @@ async def apply_user_timeout(
 ) -> ApplyTimeoutResult:
     """Validates target and duration rules and persists a server bot timeout."""
     if target_is_bot or target_is_system:
-        raise BotTimeoutTargetError(is_system=target_is_system and not target_is_bot)
+        raise TimeoutServiceError.bot_target(is_system=target_is_system and not target_is_bot)
 
     if target_id == moderator_id:
-        raise SelfTimeoutError()
+        raise TimeoutServiceError.self_timeout()
 
     duration = parse_timeout_duration(raw_duration=raw_duration)
     expires_at = get_expires_at(duration=duration)
@@ -96,7 +88,7 @@ async def apply_mention_timeout(
     target_token, duration_str = split_first_token(raw_text=args)
     target_member = await resolve_guild_member(context=context, token=target_token)
     if target_member is None:
-        raise TimeoutMemberNotFoundError(token=target_token, has_duration=bool(duration_str))
+        raise TimeoutServiceError.member_not_found(token=target_token, has_duration=bool(duration_str))
 
     is_bot_or_system = is_bot_or_system_user(target_member)
     is_bot = getattr(target_member, "bot", False) is True
@@ -121,7 +113,7 @@ async def cancel_timeout_for_user(
 ) -> CancelTimeoutResult:
     """Validates non-self cancellation and deletes any active timeout for `target_user_id`."""
     if target_user_id == moderator_id:
-        raise SelfTimeoutCancelError()
+        raise TimeoutServiceError.self_cancel()
 
     target_id_str = str(target_user_id)
     removed = await cancel_user_timeout(
@@ -147,15 +139,15 @@ async def cancel_mention_timeout(
         raise ValueError("context.guild is required")
 
     if target is None or not target.strip():
-        raise MissingCancelTargetError()
+        raise TimeoutServiceError.missing_cancel_target()
 
     target_token, remainder = split_first_token(raw_text=target)
     if remainder:
-        raise TimeoutUsageError(subcommand="cancel")
+        raise TimeoutServiceError.invalid_usage(subcommand="cancel")
 
     resolved_user_id = await resolve_user_id(context=context, token=target_token)
     if resolved_user_id is None:
-        raise TimeoutUserNotFoundError()
+        raise TimeoutServiceError.user_not_found()
 
     return await cancel_timeout_for_user(
         db=db,
@@ -173,7 +165,7 @@ async def list_server_timeouts(
 ) -> list[UserTimeout]:
     """Validates `timeout list` arguments and returns active server timeouts ordered by expiration."""
     if extra is not None and extra.strip():
-        raise TimeoutUsageError(subcommand="list")
+        raise TimeoutServiceError.invalid_usage(subcommand="list")
 
     return await list_active_timeouts(
         db=db,

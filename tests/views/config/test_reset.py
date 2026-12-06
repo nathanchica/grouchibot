@@ -6,7 +6,7 @@ import pytest
 
 from db.constants import EmbedColor
 from db.models import ServerConfig
-from services.config.errors import ConfigSaveError
+from services.config.errors import ConfigError
 from views.config import reset as reset_module
 from views.config.reset import ConfigResetConfirmView
 
@@ -43,7 +43,7 @@ async def test_confirm_reset_button_handles_unauthorized_and_config_errors(
     monkeypatch.setattr(
         reset_module,
         "reset_server_config",
-        AsyncMock(side_effect=ConfigSaveError(action="reset", is_db_error=False)),
+        AsyncMock(side_effect=ConfigError.save_failed(action="reset", is_db_error=False)),
     )
     notice_mock = AsyncMock()
     monkeypatch.setattr(reset_module, "send_ephemeral_notice", notice_mock)

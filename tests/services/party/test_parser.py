@@ -5,13 +5,8 @@ import pytest
 from discord.ext import commands
 
 from db.constants import PARTY_MAX_LEADERS, PARTY_MAX_MEMBERS, PARTY_RESERVED_ALIASES
-from services.party.errors import (
-    InvalidPartyAliasError,
-    PartyBotTargetError,
-    PartyGuildOnlyError,
-    PartyMemberNotFoundError,
-    PartyParseError,
-)
+from services.errors import CommonErrorCode
+from services.party.errors import PartyError, PartyErrorCode
 from services.party.parser import (
     ParsedPartyMentionCommand,
     ParsedPartySyntax,
@@ -108,7 +103,13 @@ def test_parse_result_success_property():
     cmd = ParsedPartyMentionCommand(action="list")
     assert PartyMentionParseResult(command=cmd).success is True
     assert PartyMentionParseResult(command=None).success is False
-    assert PartyMentionParseResult(command=cmd, error=PartyGuildOnlyError()).success is False
+    assert (
+        PartyMentionParseResult(
+            command=cmd,
+            error=PartyError.guild_only(),
+        ).success
+        is False
+    )
 
 
 @pytest.mark.parametrize(
@@ -160,146 +161,147 @@ def test_parse_party_command_syntax_valid_routing(args: str | None, expected: Pa
 
 
 @pytest.mark.parametrize(
-    ("args", "expected_reason", "expected_action"),
+    ("args", "expected_code", "expected_action"),
     [
-        ("view", "missing_alias", "view"),
-        ("join", "missing_alias", "join"),
-        ("leave", "missing_alias", "leave"),
-        ("help extra", "unexpected_args", "help"),
-        ("create my party", "unexpected_args", "create"),
-        ("list all", "unexpected_args", "list"),
-        ("join lucid extra", "unexpected_args", "join"),
-        ("leave lucid extra", "unexpected_args", "leave"),
-        ("view lucid extra", "unexpected_args", "view"),
-        ("lucid view extra", "unexpected_args", "view"),
-        ("lucid join extra", "unexpected_args", "join"),
-        ("lucid leave extra", "unexpected_args", "leave"),
-        ("lucid self extra", "unexpected_args", "self"),
-        ("lucid edit extra", "unexpected_args", "edit"),
-        ("lucid delete extra", "unexpected_args", "delete"),
-        ("self", "alias_first_usage", "self"),
-        ("add @user", "alias_first_usage", "add"),
-        ("remove @user", "alias_first_usage", "remove"),
-        ("kick @user", "alias_first_usage", "remove"),
-        ("edit lucid", "alias_first_usage", "edit"),
-        ("promote @user", "alias_first_usage", "promote"),
-        ("demote @user", "alias_first_usage", "demote"),
-        ("delete lucid", "alias_first_usage", "delete"),
-        ("lucid unknown", "unknown_action", "unknown"),
+        ("view", PartyErrorCode.PARSE_MISSING_ALIAS, "view"),
+        ("join", PartyErrorCode.PARSE_MISSING_ALIAS, "join"),
+        ("leave", PartyErrorCode.PARSE_MISSING_ALIAS, "leave"),
+        ("help extra", PartyErrorCode.PARSE_UNEXPECTED_ARGS, "help"),
+        ("create my party", PartyErrorCode.PARSE_UNEXPECTED_ARGS, "create"),
+        ("list all", PartyErrorCode.PARSE_UNEXPECTED_ARGS, "list"),
+        ("join lucid extra", PartyErrorCode.PARSE_UNEXPECTED_ARGS, "join"),
+        ("leave lucid extra", PartyErrorCode.PARSE_UNEXPECTED_ARGS, "leave"),
+        ("view lucid extra", PartyErrorCode.PARSE_UNEXPECTED_ARGS, "view"),
+        ("lucid view extra", PartyErrorCode.PARSE_UNEXPECTED_ARGS, "view"),
+        ("lucid join extra", PartyErrorCode.PARSE_UNEXPECTED_ARGS, "join"),
+        ("lucid leave extra", PartyErrorCode.PARSE_UNEXPECTED_ARGS, "leave"),
+        ("lucid self extra", PartyErrorCode.PARSE_UNEXPECTED_ARGS, "self"),
+        ("lucid edit extra", PartyErrorCode.PARSE_UNEXPECTED_ARGS, "edit"),
+        ("lucid delete extra", PartyErrorCode.PARSE_UNEXPECTED_ARGS, "delete"),
+        ("self", PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, "self"),
+        ("add @user", PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, "add"),
+        ("remove @user", PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, "remove"),
+        ("kick @user", PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, "remove"),
+        ("edit lucid", PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, "edit"),
+        ("promote @user", PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, "promote"),
+        ("demote @user", PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, "demote"),
+        ("delete lucid", PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, "delete"),
+        ("lucid unknown", PartyErrorCode.PARSE_UNKNOWN_ACTION, "unknown"),
     ],
 )
 def test_parse_party_command_syntax_rejects_invalid_routing(
     args: str,
-    expected_reason: str,
+    expected_code: PartyErrorCode,
     expected_action: str,
 ):
-    with pytest.raises(PartyParseError) as exc_info:
+    with pytest.raises(PartyError) as exc_info:
         parse_party_command_syntax(args=args)
-    assert exc_info.value.reason == expected_reason
-    assert exc_info.value.action == expected_action
+    assert exc_info.value.code is expected_code
+    assert exc_info.value.context.action == expected_action
 
 
 def test_parse_party_command_syntax_rejects_reserved_and_invalid_aliases():
     for reserved in PARTY_RESERVED_ALIASES:
-        with pytest.raises(InvalidPartyAliasError) as exc_info:
+        with pytest.raises(PartyError) as exc_info:
             parse_party_command_syntax(args=f"join {reserved}")
-        assert exc_info.value.reason == "reserved"
+        assert exc_info.value.code is PartyErrorCode.ALIAS_RESERVED
 
     for bad_alias in ("too_long_9", "bad!alias", f"<@{TARGET_1_ID}>"):
-        with pytest.raises(InvalidPartyAliasError) as exc_info:
+        with pytest.raises(PartyError) as exc_info:
             parse_party_command_syntax(args=bad_alias)
-        assert exc_info.value.reason == "invalid_format"
+        assert exc_info.value.code is PartyErrorCode.ALIAS_INVALID_FORMAT
 
 
 @pytest.mark.parametrize(
-    ("args", "expected_reason"),
+    ("args", "expected_code"),
     [
-        (None, "missing_targets"),
-        ("", "missing_targets"),
-        ("   ", "missing_targets"),
-        ("Alice", "missing_targets"),
-        (str(TARGET_1_ID), "missing_targets"),
-        ("<@12345>", "missing_targets"),
-        (f", <@{TARGET_1_ID}>", "missing_targets"),
-        (f"<@&{ROLE_ID}>", "role_target"),
-        (f"<@{TARGET_1_ID}> <@&{ROLE_ID}>", "role_target"),
-        ("@everyone", "mass_mention_target"),
-        (f"<@{TARGET_1_ID}>, @here", "mass_mention_target"),
-        (f"<@{TARGET_1_ID}> extra", "invalid_target_usage"),
-        (f"<@{TARGET_1_ID}>,", "invalid_target_usage"),
-        (f"<@{TARGET_1_ID}>, <@{TARGET_2_ID}>,", "invalid_target_usage"),
-        (f"<@{TARGET_1_ID}>,, <@{TARGET_2_ID}>", "invalid_target_usage"),
+        (None, PartyErrorCode.PARSE_MISSING_TARGETS),
+        ("", PartyErrorCode.PARSE_MISSING_TARGETS),
+        ("   ", PartyErrorCode.PARSE_MISSING_TARGETS),
+        ("Alice", PartyErrorCode.PARSE_MISSING_TARGETS),
+        (str(TARGET_1_ID), PartyErrorCode.PARSE_MISSING_TARGETS),
+        ("<@12345>", PartyErrorCode.PARSE_MISSING_TARGETS),
+        (f", <@{TARGET_1_ID}>", PartyErrorCode.PARSE_MISSING_TARGETS),
+        (f"<@&{ROLE_ID}>", PartyErrorCode.PARSE_ROLE_TARGET),
+        (f"<@{TARGET_1_ID}> <@&{ROLE_ID}>", PartyErrorCode.PARSE_ROLE_TARGET),
+        ("@everyone", PartyErrorCode.PARSE_MASS_MENTION_TARGET),
+        (f"<@{TARGET_1_ID}>, @here", PartyErrorCode.PARSE_MASS_MENTION_TARGET),
+        (f"<@{TARGET_1_ID}> extra", PartyErrorCode.PARSE_INVALID_TARGET_USAGE),
+        (f"<@{TARGET_1_ID}>,", PartyErrorCode.PARSE_INVALID_TARGET_USAGE),
+        (f"<@{TARGET_1_ID}>, <@{TARGET_2_ID}>,", PartyErrorCode.PARSE_INVALID_TARGET_USAGE),
+        (f"<@{TARGET_1_ID}>,, <@{TARGET_2_ID}>", PartyErrorCode.PARSE_INVALID_TARGET_USAGE),
     ],
 )
-def test_extract_party_add_target_ids_rejects_invalid_mentions(args: str | None, expected_reason: str):
-    with pytest.raises(PartyParseError) as exc_info:
+def test_extract_party_add_target_ids_rejects_invalid_mentions(args: str | None, expected_code: PartyErrorCode):
+    with pytest.raises(PartyError) as exc_info:
         extract_party_add_target_ids(args=args, alias="boss")
-    assert exc_info.value.reason == expected_reason
-    assert exc_info.value.action == "add"
+    assert exc_info.value.code is expected_code
+    assert exc_info.value.context.action == "add"
 
 
 def test_extract_party_add_target_ids_enforces_max_members():
     base = 700000000000000000
     too_many = " ".join(f"<@{base + i}>" for i in range(PARTY_MAX_MEMBERS + 1))
-    with pytest.raises(PartyParseError) as exc_info:
+    with pytest.raises(PartyError) as exc_info:
         extract_party_add_target_ids(args=too_many, alias="boss")
-    assert exc_info.value.reason == "too_many_targets"
-    assert exc_info.value.max_targets == PARTY_MAX_MEMBERS
+    assert exc_info.value.code is PartyErrorCode.PARSE_TOO_MANY_TARGETS
+    assert exc_info.value.context.limit == PARTY_MAX_MEMBERS
 
 
 @pytest.mark.parametrize("action", ["promote", "demote"])
 def test_extract_party_leader_target_ids_enforces_max_leaders(action: str):
     base = 700000000000000000
     too_many = " ".join(f"<@{base + i}>" for i in range(PARTY_MAX_LEADERS + 1))
-    with pytest.raises(PartyParseError) as exc_info:
+    with pytest.raises(PartyError) as exc_info:
         extract_party_target_ids(
             args=too_many,
             action=action,  # type: ignore[arg-type]
             alias="boss",
             max_targets=PARTY_MAX_LEADERS,
         )
-    assert exc_info.value.reason == "too_many_targets"
-    assert exc_info.value.action == action
-    assert exc_info.value.max_targets == PARTY_MAX_LEADERS
+    assert exc_info.value.code is PartyErrorCode.PARSE_TOO_MANY_TARGETS
+    assert exc_info.value.context.action == action
+    assert exc_info.value.context.limit == PARTY_MAX_LEADERS
 
 
 @pytest.mark.parametrize("action", ["remove"])
 @pytest.mark.parametrize(
-    ("args", "expected_reason"),
+    ("args", "expected_code"),
     [
-        (None, "missing_targets"),
-        ("", "missing_targets"),
-        ("Bob", "missing_targets"),
-        (str(TARGET_1_ID), "missing_targets"),
-        ("<@12345>", "missing_targets"),
-        (f"<@&{ROLE_ID}>", "role_target"),
-        ("@everyone", "mass_mention_target"),
-        ("@here", "mass_mention_target"),
-        (f"<@{TARGET_1_ID}> <@{TARGET_2_ID}>", "multiple_targets"),
-        (f"<@{TARGET_1_ID}><@{TARGET_2_ID}>", "multiple_targets"),
-        (f"<@{TARGET_1_ID}>, <@{TARGET_1_ID}>", "multiple_targets"),
-        (f"<@{TARGET_1_ID}> <@&{ROLE_ID}>", "role_target"),
-        (f"<@{TARGET_1_ID}> @everyone", "mass_mention_target"),
-        (f"<@{TARGET_1_ID}> extra", "invalid_target_usage"),
-        (f"<@{TARGET_1_ID}>,", "invalid_target_usage"),
+        (None, PartyErrorCode.PARSE_MISSING_TARGETS),
+        ("", PartyErrorCode.PARSE_MISSING_TARGETS),
+        ("Bob", PartyErrorCode.PARSE_MISSING_TARGETS),
+        (str(TARGET_1_ID), PartyErrorCode.PARSE_MISSING_TARGETS),
+        ("<@12345>", PartyErrorCode.PARSE_MISSING_TARGETS),
+        (f"<@&{ROLE_ID}>", PartyErrorCode.PARSE_ROLE_TARGET),
+        ("@everyone", PartyErrorCode.PARSE_MASS_MENTION_TARGET),
+        ("@here", PartyErrorCode.PARSE_MASS_MENTION_TARGET),
+        (f"<@{TARGET_1_ID}> <@{TARGET_2_ID}>", PartyErrorCode.PARSE_MULTIPLE_TARGETS),
+        (f"<@{TARGET_1_ID}><@{TARGET_2_ID}>", PartyErrorCode.PARSE_MULTIPLE_TARGETS),
+        (f"<@{TARGET_1_ID}>, <@{TARGET_1_ID}>", PartyErrorCode.PARSE_MULTIPLE_TARGETS),
+        (f"<@{TARGET_1_ID}> <@&{ROLE_ID}>", PartyErrorCode.PARSE_ROLE_TARGET),
+        (f"<@{TARGET_1_ID}> @everyone", PartyErrorCode.PARSE_MASS_MENTION_TARGET),
+        (f"<@{TARGET_1_ID}> extra", PartyErrorCode.PARSE_INVALID_TARGET_USAGE),
+        (f"<@{TARGET_1_ID}>,", PartyErrorCode.PARSE_INVALID_TARGET_USAGE),
     ],
 )
 def test_extract_single_party_target_id_rejects_invalid_mentions(
     action: str,
     args: str | None,
-    expected_reason: str,
+    expected_code: PartyErrorCode,
 ):
-    with pytest.raises(PartyParseError) as exc_info:
+    with pytest.raises(PartyError) as exc_info:
         extract_single_party_target_id(args=args, action=action, alias="boss")  # type: ignore[arg-type]
-    assert exc_info.value.reason == expected_reason
-    assert exc_info.value.action == action
+    assert exc_info.value.code is expected_code
+    assert exc_info.value.context.action == action
 
 
 async def test_parse_party_mention_args_guards_dm_and_author():
     dm_ctx = _make_context(in_dm=True)
     dm_res = await parse_party_mention_args(context=dm_ctx, args="list")
     assert not dm_res.success
-    assert isinstance(dm_res.error, PartyGuildOnlyError)
+    assert isinstance(dm_res.error, PartyError)
+    assert dm_res.error.code is CommonErrorCode.GUILD_ONLY
 
     no_author_ctx = _make_context()
     no_author_ctx.author = None
@@ -334,22 +336,26 @@ async def test_parse_party_mention_args_resolves_add_promote_demote_and_remove()
 
     missing_add = await parse_party_mention_args(context=ctx, args=f"Lucid add <@{DEPARTED_ID}>")
     assert not missing_add.success
-    assert isinstance(missing_add.error, PartyMemberNotFoundError)
-    assert missing_add.error.user_id == DEPARTED_ID
+    assert isinstance(missing_add.error, PartyError)
+    assert missing_add.error.code is PartyErrorCode.MEMBER_NOT_FOUND
+    assert missing_add.error.context.user_id == str(DEPARTED_ID)
 
     bot_add = await parse_party_mention_args(context=ctx, args=f"Lucid add <@{BOT_ID}>")
     assert not bot_add.success
-    assert isinstance(bot_add.error, PartyBotTargetError)
-    assert bot_add.error.is_system is False
+    assert isinstance(bot_add.error, PartyError)
+    assert bot_add.error.code is PartyErrorCode.BOT_TARGET
+    assert bot_add.error.context.is_system is False
 
     sys_promote = await parse_party_mention_args(context=ctx, args=f"Lucid promote <@{SYSTEM_ID}>")
     assert not sys_promote.success
-    assert isinstance(sys_promote.error, PartyBotTargetError)
-    assert sys_promote.error.is_system is True
+    assert isinstance(sys_promote.error, PartyError)
+    assert sys_promote.error.code is PartyErrorCode.BOT_TARGET
+    assert sys_promote.error.context.is_system is True
 
     missing_promote = await parse_party_mention_args(context=ctx, args=f"Lucid promote <@{DEPARTED_ID}>")
     assert not missing_promote.success
-    assert isinstance(missing_promote.error, PartyMemberNotFoundError)
+    assert isinstance(missing_promote.error, PartyError)
+    assert missing_promote.error.code is PartyErrorCode.MEMBER_NOT_FOUND
 
     ok_promote = await parse_party_mention_args(
         context=ctx,
@@ -379,7 +385,8 @@ async def test_parse_party_mention_args_resolves_add_promote_demote_and_remove()
 
     bot_demote = await parse_party_mention_args(context=ctx, args=f"Lucid demote <@{BOT_ID}>")
     assert not bot_demote.success
-    assert isinstance(bot_demote.error, PartyBotTargetError)
+    assert isinstance(bot_demote.error, PartyError)
+    assert bot_demote.error.code is PartyErrorCode.BOT_TARGET
 
     # Remove allows departed uncached users without calling fetch_member or fetch_user.
     ctx.guild.fetch_member.reset_mock()
@@ -395,4 +402,5 @@ async def test_parse_party_mention_args_resolves_add_promote_demote_and_remove()
 
     bot_remove = await parse_party_mention_args(context=ctx, args=f"Lucid remove <@{BOT_ID}>")
     assert not bot_remove.success
-    assert isinstance(bot_remove.error, PartyBotTargetError)
+    assert isinstance(bot_remove.error, PartyError)
+    assert bot_remove.error.code is PartyErrorCode.BOT_TARGET

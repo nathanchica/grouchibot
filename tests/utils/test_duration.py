@@ -5,7 +5,7 @@ import pytest
 from utils.duration import (
     DEFAULT_MAX_DURATION_SECONDS,
     DEFAULT_MIN_DURATION_SECONDS,
-    DurationReason,
+    DurationErrorCode,
     InvalidDurationError,
     is_unitless_number,
     parse_duration,
@@ -67,49 +67,51 @@ def test_parse_duration_custom_and_unbounded_limits():
 
     with pytest.raises(InvalidDurationError) as short_exc:
         parse_duration(raw_duration="4s", min_seconds=5, max_seconds=30)
-    assert short_exc.value.reason == "too_short"
-    assert short_exc.value.min_seconds == 5
-    assert short_exc.value.max_seconds == 30
+    assert short_exc.value.code is DurationErrorCode.TOO_SHORT
+    assert short_exc.value.context.min_seconds == 5
+    assert short_exc.value.context.max_seconds == 30
 
     with pytest.raises(InvalidDurationError) as long_exc:
         parse_duration(raw_duration="31s", min_seconds=5, max_seconds=30)
-    assert long_exc.value.reason == "too_long"
-    assert long_exc.value.min_seconds == 5
-    assert long_exc.value.max_seconds == 30
+    assert long_exc.value.code is DurationErrorCode.TOO_LONG
+    assert long_exc.value.context.min_seconds == 5
+    assert long_exc.value.context.max_seconds == 30
 
     with pytest.raises(InvalidDurationError) as subsecond_exc:
         parse_duration(raw_duration="0.2s", min_seconds=None, max_seconds=None)
-    assert subsecond_exc.value.reason == "too_short"
+    assert subsecond_exc.value.code is DurationErrorCode.TOO_SHORT
+    assert subsecond_exc.value.context.min_seconds == 1
+    assert subsecond_exc.value.context.max_seconds is None
 
 
 @pytest.mark.parametrize(
-    ("raw_duration", "expected_reason", "expected_raw_value"),
+    ("raw_duration", "expected_code", "expected_raw_value"),
     [
-        (None, "missing", None),
-        ("", "missing", None),
-        ("   ", "missing", None),
-        ("59s", "too_short", None),
-        ("59.6s", "too_short", None),
-        ("0s", "non_positive", None),
-        ("-5m", "non_positive", None),
-        ("5 years 1 second", "too_long", None),
-        ("not a duration", "unparseable", "not a duration"),
-        ("inf", "unparseable", "inf"),
-        ("nan", "unparseable", "nan"),
-        ("15", "missing_unit", "15"),
-        ("0", "missing_unit", "0"),
+        (None, DurationErrorCode.MISSING, None),
+        ("", DurationErrorCode.MISSING, None),
+        ("   ", DurationErrorCode.MISSING, None),
+        ("59s", DurationErrorCode.TOO_SHORT, None),
+        ("59.6s", DurationErrorCode.TOO_SHORT, None),
+        ("0s", DurationErrorCode.NON_POSITIVE, None),
+        ("-5m", DurationErrorCode.NON_POSITIVE, None),
+        ("5 years 1 second", DurationErrorCode.TOO_LONG, None),
+        ("not a duration", DurationErrorCode.UNPARSEABLE, "not a duration"),
+        ("inf", DurationErrorCode.UNPARSEABLE, "inf"),
+        ("nan", DurationErrorCode.UNPARSEABLE, "nan"),
+        ("15", DurationErrorCode.MISSING_UNIT, "15"),
+        ("0", DurationErrorCode.MISSING_UNIT, "0"),
     ],
 )
 def test_parse_duration_rejects_invalid_inputs(
     raw_duration: str | None,
-    expected_reason: DurationReason,
+    expected_code: DurationErrorCode,
     expected_raw_value: str | None,
 ):
     with pytest.raises(InvalidDurationError) as exc_info:
         parse_duration(raw_duration=raw_duration)
 
-    assert exc_info.value.reason == expected_reason
-    assert exc_info.value.raw_value == expected_raw_value
+    assert exc_info.value.code is expected_code
+    assert exc_info.value.context.raw_value == expected_raw_value
 
 
 def test_parse_duration_validates_bound_arguments():

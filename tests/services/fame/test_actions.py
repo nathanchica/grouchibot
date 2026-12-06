@@ -19,11 +19,7 @@ from services.fame.actions import (
     prepare_give_fame_button_click,
     set_user_fame_as_admin,
 )
-from services.fame.errors import (
-    AlreadyGaveFameButtonError,
-    DuplicateFameActionError,
-    SelfFameError,
-)
+from services.fame.errors import FameError, FameErrorCode
 
 TEST_CARD_ID = "0123456789abcdef0123456789abcdef"
 
@@ -51,7 +47,7 @@ async def test_adjust_user_fame_raise_drop_self_and_duplicate():
 
     with (
         patch("services.fame.actions.modify_user_fame", new=AsyncMock()) as mock_modify,
-        pytest.raises(SelfFameError) as self_exc,
+        pytest.raises(FameError) as self_exc,
     ):
         await adjust_user_fame(
             db=db,
@@ -62,12 +58,13 @@ async def test_adjust_user_fame_raise_drop_self_and_duplicate():
             action="raise",
             source=FameSource.FAME_RAISE_COMMAND,
         )
-    assert self_exc.value.action == "raise"
+    assert self_exc.value.code is FameErrorCode.SELF_FAME
+    assert self_exc.value.context.action == "raise"
     mock_modify.assert_not_awaited()
 
     with (
         patch("services.fame.actions.modify_user_fame", new=AsyncMock(side_effect=DuplicateRecordError("dup"))),
-        pytest.raises(DuplicateFameActionError) as dup_exc,
+        pytest.raises(FameError) as dup_exc,
     ):
         await adjust_user_fame(
             db=db,
@@ -78,8 +75,9 @@ async def test_adjust_user_fame_raise_drop_self_and_duplicate():
             action="raise",
             source=FameSource.FAME_RAISE_COMMAND,
         )
-    assert dup_exc.value.source == FameSource.FAME_RAISE_COMMAND
-    assert dup_exc.value.target_ids == ("333",)
+    assert dup_exc.value.code is FameErrorCode.DUPLICATE_ACTION
+    assert dup_exc.value.context.source == FameSource.FAME_RAISE_COMMAND
+    assert dup_exc.value.context.target_ids == ("333",)
 
     with (
         patch("services.fame.actions.modify_user_fame", new=AsyncMock(return_value={"333": 7})) as mock_modify,
@@ -256,9 +254,11 @@ async def test_prepare_give_fame_button_click_eligibility_and_ready_context():
         )
 
     assert actor_prep.status == "rejected"
-    assert isinstance(actor_prep.error, AlreadyGaveFameButtonError)
+    assert isinstance(actor_prep.error, FameError)
+    assert actor_prep.error.code is FameErrorCode.ALREADY_GAVE_BUTTON
     assert self_prep.status == "rejected"
-    assert isinstance(self_prep.error, SelfFameError)
+    assert isinstance(self_prep.error, FameError)
+    assert self_prep.error.code is FameErrorCode.SELF_FAME
 
     with (
         patch("services.fame.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
@@ -300,9 +300,10 @@ async def test_execute_give_fame_button_click_guards_self_translates_duplicate_a
     )
     with (
         patch("services.fame.actions.modify_users_fame", new=AsyncMock()) as mock_modify,
-        pytest.raises(SelfFameError),
+        pytest.raises(FameError) as self_exc,
     ):
         await execute_give_fame_button_click(db=db, click=self_click)
+    assert self_exc.value.code is FameErrorCode.SELF_FAME
     mock_modify.assert_not_awaited()
 
     click = GiveFameClickContext(
@@ -316,11 +317,12 @@ async def test_execute_give_fame_button_click_guards_self_translates_duplicate_a
     )
     with (
         patch("services.fame.actions.modify_users_fame", new=AsyncMock(side_effect=DuplicateRecordError("dup"))),
-        pytest.raises(DuplicateFameActionError) as dup_exc,
+        pytest.raises(FameError) as dup_exc,
     ):
         await execute_give_fame_button_click(db=db, click=click)
-    assert dup_exc.value.source == FameSource.GIVE_FAME_BUTTON
-    assert dup_exc.value.target_ids == ("333", "444")
+    assert dup_exc.value.code is FameErrorCode.DUPLICATE_ACTION
+    assert dup_exc.value.context.source == FameSource.GIVE_FAME_BUTTON
+    assert dup_exc.value.context.target_ids == ("333", "444")
 
     with patch("services.fame.actions.modify_users_fame", new=AsyncMock(return_value={"333": 2, "444": 3})) as mock_mod:
         res = await execute_give_fame_button_click(db=db, click=click)

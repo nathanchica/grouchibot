@@ -19,12 +19,7 @@ from db.fame import (
 from db.timeouts import fetch_active_timeout
 from services.common import authorize_server_admin, get_embed_color
 from services.fame.common import create_fame_card_safely
-from services.fame.errors import (
-    AlreadyGaveFameButtonError,
-    DuplicateFameActionError,
-    FameError,
-    SelfFameError,
-)
+from services.fame.errors import FameError
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +88,7 @@ async def adjust_user_fame(
 ) -> FameActionResult:
     """Applies a single-target fame adjustment and prepares reply presentation assets."""
     if actor_id == target_id:
-        raise SelfFameError(action=action)
+        raise FameError.self_fame(action=action)
 
     server_id = str(guild_id)
     actor_id_str = str(actor_id)
@@ -109,7 +104,7 @@ async def adjust_user_fame(
             source=source,
         )
     except DuplicateRecordError as err:
-        raise DuplicateFameActionError(source=source, target_ids=[target_id_str]) from err
+        raise FameError.duplicate_action(source=source, target_ids=[target_id_str]) from err
 
     embed_color = await get_embed_color(db=db, guild_id=guild_id)
     card_id = (
@@ -210,7 +205,7 @@ async def prepare_give_fame_button_click(
     if user_id == actor_id:
         return GiveFameButtonPreparation(
             status="rejected",
-            error=AlreadyGaveFameButtonError(),
+            error=FameError.already_gave_button(),
         )
 
     user_id_str = str(user_id)
@@ -218,7 +213,7 @@ async def prepare_give_fame_button_click(
     if not eligible_target_ids:
         return GiveFameButtonPreparation(
             status="rejected",
-            error=SelfFameError(action=card.action),
+            error=FameError.self_fame(action=card.action),
         )
 
     delta, source = button_spec
@@ -243,7 +238,7 @@ async def execute_give_fame_button_click(
 ) -> GiveFameButtonResult:
     """Persists the fame adjustment for a validated Give fame button click."""
     if click.giver_id in click.eligible_target_ids:
-        raise SelfFameError(action=click.action)
+        raise FameError.self_fame(action=click.action)
 
     try:
         await modify_users_fame(
@@ -256,7 +251,7 @@ async def execute_give_fame_button_click(
             source_id=click.source_id,
         )
     except DuplicateRecordError as err:
-        raise DuplicateFameActionError(
+        raise FameError.duplicate_action(
             source=click.source,
             target_ids=click.eligible_target_ids,
         ) from err

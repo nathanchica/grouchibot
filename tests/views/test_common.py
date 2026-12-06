@@ -8,6 +8,7 @@ from db.errors import DatabaseUnavailableError, TimeoutLookupError
 from db.models import ServerConfig
 from services.errors import AdminPermissionError
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
+from utils.duration import DurationErrorCode, DurationErrorContext
 from views import common as common_views
 from views.common import (
     CALLER_ONLY_CONTROL_ERROR,
@@ -15,6 +16,7 @@ from views.common import (
     authorize_admin_interaction,
     authorize_caller_interaction,
     authorize_guild_user_interaction,
+    format_duration_error,
     format_timeout_notice,
     sanitize_db_error_message,
 )
@@ -198,3 +200,77 @@ async def test_authorize_admin_config_and_interaction_handle_caller_perms_db_and
     monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(return_value=expected_config))
     assert await authorize_admin_config(interaction=interaction, author_id=10, db=db) is expected_config  # type: ignore[arg-type]
     assert await authorize_admin_interaction(interaction=interaction, author_id=10, db=db) is True  # type: ignore[arg-type]
+
+
+_DURATION_ERROR_FORMAT_CASES: list[tuple[DurationErrorCode, DurationErrorContext | None, str]] = [
+    (
+        DurationErrorCode.MISSING,
+        None,
+        "Please specify a temporary duration (e.g. `30m`, `1h 30m`, or `2d`).",
+    ),
+    (
+        DurationErrorCode.MISSING_UNIT,
+        DurationErrorContext(raw_value="15"),
+        "Please include a time unit with `15` (e.g. `30m`, `1h 30m`, or `2d`).",
+    ),
+    (
+        DurationErrorCode.UNPARSEABLE,
+        DurationErrorContext(raw_value="soon"),
+        "Could not understand duration `soon`. Try something like `30m`, `1h 30m`, or `2d`.",
+    ),
+    (
+        DurationErrorCode.NON_POSITIVE,
+        DurationErrorContext(),
+        "Temporary duration must be greater than zero.",
+    ),
+    (
+        DurationErrorCode.TOO_SHORT,
+        DurationErrorContext(),
+        "Temporary duration must be at least 1 minute.",
+    ),
+    (
+        DurationErrorCode.TOO_LONG,
+        DurationErrorContext(),
+        "Temporary duration cannot exceed 5 years.",
+    ),
+    (
+        DurationErrorCode.TOO_SHORT,
+        DurationErrorContext(min_seconds=1, max_seconds=None),
+        "Temporary duration must be at least 1 second.",
+    ),
+    (
+        DurationErrorCode.TOO_SHORT,
+        DurationErrorContext(min_seconds=30, max_seconds=7200),
+        "Temporary duration must be at least 30 seconds.",
+    ),
+    (
+        DurationErrorCode.TOO_LONG,
+        DurationErrorContext(min_seconds=30, max_seconds=7200),
+        "Temporary duration cannot exceed 2 hours.",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("code", "context", "expected"),
+    _DURATION_ERROR_FORMAT_CASES,
+)
+def test_format_duration_error_handles_all_codes(
+    code: DurationErrorCode,
+    context: DurationErrorContext | None,
+    expected: str,
+) -> None:
+    assert (
+        format_duration_error(
+            code=code,
+            context=context,
+            label="Temporary",
+            examples="`30m`, `1h 30m`, or `2d`",
+        )
+        == expected
+    )
+
+
+def test_format_duration_error_covers_every_enum_code() -> None:
+    covered = {code for code, _, _ in _DURATION_ERROR_FORMAT_CASES}
+    assert covered == set(DurationErrorCode)

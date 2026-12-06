@@ -6,7 +6,7 @@ import pytest
 
 from db.constants import EmbedColor
 from db.models import ServerConfig
-from services.config.errors import ConfigSaveError, InvalidPartyDividerRoleError, SelfLockoutError
+from services.config.errors import ConfigError
 from views.config import controls as controls_module
 from views.config.controls import _build_default_role_values
 from views.config.editor import ConfigEditView
@@ -84,7 +84,7 @@ async def test_embed_color_select_updates_config_or_surfaces_errors(
     monkeypatch.setattr(
         controls_module,
         "update_embed_color",
-        AsyncMock(side_effect=ConfigSaveError(action="embed_color", is_db_error=False)),
+        AsyncMock(side_effect=ConfigError.save_failed(action="embed_color", is_db_error=False)),
     )
     await view.color_select.callback(_make_interaction())  # type: ignore[arg-type]
     notice_mock.assert_awaited_once()
@@ -112,7 +112,7 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
     monkeypatch.setattr(controls_module, "authorize_admin_interaction", AsyncMock(return_value=True))
     notice_mock = AsyncMock()
     monkeypatch.setattr(controls_module, "send_ephemeral_notice", notice_mock)
-    monkeypatch.setattr(controls_module, "update_admin_roles", AsyncMock(side_effect=SelfLockoutError()))
+    monkeypatch.setattr(controls_module, "update_admin_roles", AsyncMock(side_effect=ConfigError.self_lockout()))
 
     # Guild ID 1 (@everyone) should be stripped before passing proposed_role_ids.
     view.roles_select._values = [  # type: ignore[assignment]
@@ -161,7 +161,7 @@ async def test_party_divider_role_select_updates_clears_and_surfaces_errors(
     monkeypatch.setattr(
         controls_module,
         "update_party_divider_role",
-        AsyncMock(side_effect=InvalidPartyDividerRoleError(reason="everyone_role", role_id="1")),
+        AsyncMock(side_effect=ConfigError.divider_everyone_role(role_id="1")),
     )
     view.party_divider_role_select._values = [SimpleNamespace(id=1)]  # type: ignore[assignment]
     await view.party_divider_role_select.callback(_make_interaction(guild=guild))  # type: ignore[arg-type]
@@ -245,7 +245,7 @@ async def test_reset_all_and_done_editing_buttons(monkeypatch: pytest.MonkeyPatc
     view = ConfigEditView(db=db, author_id=10, config=config)
 
     monkeypatch.setattr(controls_module, "authorize_admin_config", AsyncMock(return_value=config))
-    monkeypatch.setattr(controls_module, "ensure_not_self_lockout", MagicMock(side_effect=SelfLockoutError()))
+    monkeypatch.setattr(controls_module, "ensure_not_self_lockout", MagicMock(side_effect=ConfigError.self_lockout()))
     notice_mock = AsyncMock()
     monkeypatch.setattr(controls_module, "send_ephemeral_notice", notice_mock)
 

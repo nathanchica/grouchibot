@@ -10,6 +10,12 @@ from bson import ObjectId
 from db.constants import PartyAccess, PartyCategory, PartyMembershipType
 from db.models import Party, PartyMember
 from db.parties.types import PartyInfoSummary, PartyListEntry, PartyListPage, PartyMembersPage
+from services.errors import (
+    EMPTY_ERROR_CONTEXT,
+    AdminPermissionError,
+    CommonErrorCode,
+    ServiceError,
+)
 from services.party.actions import (
     AddPartyMembersOutcome,
     DemotePartyLeadersOutcome,
@@ -21,28 +27,9 @@ from services.party.actions import (
     RemovePartyMemberResult,
     UpdatePartySelfResult,
 )
-from services.party.errors import (
-    AlreadyPartyMemberError,
-    InvalidPartyAliasError,
-    InvalidPartyBioError,
-    InvalidPartyDescriptionError,
-    InvalidPartyDurationError,
-    InvalidPartyNameError,
-    NotPartyMemberError,
-    PartyAlreadyExistsError,
-    PartyBotTargetError,
-    PartyCapacityReachedError,
-    PartyGuildOnlyError,
-    PartyLeaderCapacityReachedError,
-    PartyMemberNotFoundError,
-    PartyNotFoundError,
-    PartyParseError,
-    PartyPermissionError,
-    PartyTargetNotMemberError,
-    PartyTemporaryLeaderError,
-    PrivatePartyJoinError,
-)
+from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
 from utils.constants import GUILD_ONLY_ERROR
+from utils.duration import DurationErrorCode
 from views.party.formatting import (
     LEADERLESS_PARTY_NOTICE,
     MAX_PARTY_MEMBER_NAME_LENGTH,
@@ -641,63 +628,161 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     assert embed.color.value == 0x123456
 
 
-@pytest.mark.parametrize(
-    ("error", "expected_substring"),
-    [
-        (PartyGuildOnlyError(), GUILD_ONLY_ERROR),
-        (InvalidPartyNameError(reason="missing"), "cannot be empty"),
-        (InvalidPartyNameError(reason="too_long"), "50 characters or fewer"),
-        (InvalidPartyAliasError(reason="missing"), "provide a party alias"),
-        (InvalidPartyAliasError(reason="invalid_format", alias="bad!"), "Invalid party alias `bad!`"),
-        (InvalidPartyAliasError(reason="reserved", alias="create"), "`create` is a reserved"),
-        (InvalidPartyDescriptionError(), "50 characters or fewer"),
-        (InvalidPartyBioError(), "50 characters or fewer"),
-        (InvalidPartyDurationError(reason="missing"), "specify a temporary duration"),
-        (InvalidPartyDurationError(reason="missing_unit", raw_value="30"), "include a time unit with `30`"),
-        (InvalidPartyDurationError(reason="unparseable", raw_value="abc"), "Could not understand duration `abc`"),
-        (InvalidPartyDurationError(reason="non_positive"), "greater than zero"),
-        (InvalidPartyDurationError(reason="too_short"), "at least 1 minute"),
-        (InvalidPartyDurationError(reason="too_long"), "cannot exceed 5 years"),
-        (PartyParseError(reason="missing_alias", action="join"), "Usage: `party join <alias>`"),
-        (PartyParseError(reason="alias_first_usage", action="add"), "Usage: `party <alias> add @user...`"),
-        (PartyParseError(reason="alias_first_usage", action="remove", token="kick"), "party <alias> kick @user"),
-        (PartyParseError(reason="alias_first_usage", action="promote"), "Usage: `party <alias> promote @user...`"),
-        (PartyParseError(reason="alias_first_usage", action="demote"), "Usage: `party <alias> demote @user...`"),
-        (PartyParseError(reason="alias_first_usage", action="edit"), "Usage: `party <alias> edit`"),
-        (PartyParseError(reason="unexpected_args", action="edit", alias="zak"), "Usage: `party zak edit`"),
-        (PartyParseError(reason="unexpected_args", action="join"), "Usage: `party join <alias>`"),
-        (PartyParseError(reason="unexpected_args", action="list"), "Usage: `party list`"),
-        (PartyParseError(reason="unknown_action", alias="zak", token="dance"), "Unknown party action `dance`"),
-        (PartyParseError(reason="missing_targets", action="add", alias="zak"), "party zak add @user..."),
-        (PartyParseError(reason="missing_targets", action="promote", alias="zak"), "party zak promote @user..."),
-        (PartyParseError(reason="multiple_targets", action="remove", alias="zak"), "mention only one user"),
-        (PartyParseError(reason="too_many_targets", action="add", max_targets=1000), "up to 1000 users"),
-        (PartyParseError(reason="too_many_targets", action="promote", max_targets=25), "only promote up to 25 users"),
-        (PartyParseError(reason="role_target", action="add"), "cannot add a role"),
-        (PartyParseError(reason="mass_mention_target", action="remove"), "`@everyone` or `@here`"),
-        (PartyParseError(reason="invalid_target_usage", action="add", alias="zak"), "Only `@user` mentions"),
-        (PartyParseError(reason="invalid_target_usage", action="remove", alias="zak"), "Only a single `@user` mention"),
-        (PartyMemberNotFoundError(user_id=999), "<@999>"),
-        (PartyBotTargetError(action="add", is_system=False), "a bot"),
-        (PartyBotTargetError(action="add", is_system=True), "a system account"),
-        (PartyNotFoundError(alias="zak"), "Could not find a party with alias `zak`"),
-        (PartyNotFoundError(party_id="abc"), PARTY_NO_LONGER_EXISTS_ERROR),
-        (PartyAlreadyExistsError(alias="zak"), "already exists"),
-        (PartyPermissionError(action="edit", alias="zak", is_leaderless=True), "currently has no leaders"),
-        (PartyPermissionError(action="edit", alias="zak"), "Only a party leader or a server admin can edit `zak`"),
-        (PrivatePartyJoinError(alias="zak"), "is private"),
-        (AlreadyPartyMemberError(alias="zak", user_id="100"), "already a member of `zak`"),
-        (NotPartyMemberError(alias="zak", user_id="100"), "not a member of `zak`"),
-        (PartyTargetNotMemberError(alias="zak", user_id="200", action="promote"), "must already be a member"),
-        (PartyTargetNotMemberError(alias="zak", user_ids=["200", "300"], action="demote"), "<@200> and <@300> are not"),
-        (PartyTargetNotMemberError(alias="zak", user_id="200", action="remove"), "<@200> is not a member"),
-        (PartyTemporaryLeaderError(alias="zak", user_ids=["200"]), "temporary member cannot lead a party"),
-        (PartyCapacityReachedError(), "cannot exceed 1000 members"),
-        (PartyLeaderCapacityReachedError(), "cannot exceed 25 leaders"),
-    ],
-)
+_PARTY_ERROR_FORMAT_CASES: list[tuple[Any, str]] = [
+    (PartyError.guild_only(), GUILD_ONLY_ERROR),
+    (PartyError.name_missing(), "cannot be empty"),
+    (PartyError.name_too_long(), "50 characters or fewer"),
+    (PartyError.alias_missing(), "provide a party alias"),
+    (PartyError.alias_invalid_format(alias="bad!"), "Invalid party alias `bad!`"),
+    (PartyError.alias_reserved(alias="create"), "`create` is a reserved"),
+    (PartyError.description_too_long(), "50 characters or fewer"),
+    (PartyError.bio_too_long(), "50 characters or fewer"),
+    (PartyError.duration(code=DurationErrorCode.MISSING), "specify a temporary duration"),
+    (PartyError.duration(code=DurationErrorCode.MISSING_UNIT, raw_value="30"), "include a time unit with `30`"),
+    (
+        PartyError.duration(code=DurationErrorCode.UNPARSEABLE, raw_value="abc"),
+        "Could not understand duration `abc`",
+    ),
+    (PartyError.duration(code=DurationErrorCode.NON_POSITIVE), "greater than zero"),
+    (PartyError.duration(code=DurationErrorCode.TOO_SHORT), "at least 1 minute"),
+    (PartyError.duration(code=DurationErrorCode.TOO_LONG), "cannot exceed 5 years"),
+    (PartyError.parse(code=PartyErrorCode.PARSE_MISSING_ALIAS, action="join"), "Usage: `party join <alias>`"),
+    (
+        PartyError.parse(code=PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, action="add"),
+        "Usage: `party <alias> add @user...`",
+    ),
+    (
+        PartyError.parse(code=PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, action="remove", token="kick"),
+        "party <alias> kick @user",
+    ),
+    (
+        PartyError.parse(code=PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, action="promote"),
+        "Usage: `party <alias> promote @user...`",
+    ),
+    (
+        PartyError.parse(code=PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, action="demote"),
+        "Usage: `party <alias> demote @user...`",
+    ),
+    (
+        PartyError.parse(code=PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, action="edit"),
+        "Usage: `party <alias> edit`",
+    ),
+    (
+        PartyError.parse(code=PartyErrorCode.PARSE_UNEXPECTED_ARGS, action="edit", alias="zak"),
+        "Usage: `party zak edit`",
+    ),
+    (PartyError.parse(code=PartyErrorCode.PARSE_UNEXPECTED_ARGS, action="join"), "Usage: `party join <alias>`"),
+    (PartyError.parse(code=PartyErrorCode.PARSE_UNEXPECTED_ARGS, action="list"), "Usage: `party list`"),
+    (
+        PartyError.parse(
+            code=PartyErrorCode.PARSE_UNKNOWN_ACTION,
+            action="unknown",
+            alias="zak",
+            token="dance",
+        ),
+        "Unknown party action `dance`",
+    ),
+    (
+        PartyError.parse(code=PartyErrorCode.PARSE_MISSING_TARGETS, action="add", alias="zak"),
+        "party zak add @user...",
+    ),
+    (
+        PartyError.parse(code=PartyErrorCode.PARSE_MISSING_TARGETS, action="promote", alias="zak"),
+        "party zak promote @user...",
+    ),
+    (
+        PartyError.parse(code=PartyErrorCode.PARSE_MULTIPLE_TARGETS, action="remove", alias="zak"),
+        "mention only one user",
+    ),
+    (
+        PartyError.parse(code=PartyErrorCode.PARSE_TOO_MANY_TARGETS, action="add", max_targets=1000),
+        "up to 1000 users",
+    ),
+    (
+        PartyError.parse(code=PartyErrorCode.PARSE_TOO_MANY_TARGETS, action="promote", max_targets=25),
+        "only promote up to 25 users",
+    ),
+    (PartyError.parse(code=PartyErrorCode.PARSE_ROLE_TARGET, action="add"), "cannot add a role"),
+    (
+        PartyError.parse(code=PartyErrorCode.PARSE_MASS_MENTION_TARGET, action="remove"),
+        "`@everyone` or `@here`",
+    ),
+    (
+        PartyError.parse(code=PartyErrorCode.PARSE_INVALID_TARGET_USAGE, action="add", alias="zak"),
+        "Only `@user` mentions",
+    ),
+    (
+        PartyError.parse(code=PartyErrorCode.PARSE_INVALID_TARGET_USAGE, action="remove", alias="zak"),
+        "Only a single `@user` mention",
+    ),
+    (PartyError.member_not_found(user_id="999"), "<@999>"),
+    (PartyError.bot_target(action="add", is_system=False), "a bot"),
+    (PartyError.bot_target(action="add", is_system=True), "a system account"),
+    (PartyError.not_found(alias="zak"), "Could not find a party with alias `zak`"),
+    (PartyError.not_found(party_id="abc"), PARTY_NO_LONGER_EXISTS_ERROR),
+    (PartyError.already_exists(alias="zak"), "already exists"),
+    (PartyError.permission_denied(action="edit", alias="zak", is_leaderless=True), "currently has no leaders"),
+    (
+        PartyError.permission_denied(action="edit", alias="zak"),
+        "Only a party leader or a server admin can edit `zak`",
+    ),
+    (PartyError.private_join(alias="zak"), "is private"),
+    (PartyError.already_member(alias="zak", user_id="100"), "already a member of `zak`"),
+    (PartyError.not_member(alias="zak", user_id="100", action="leave"), "not a member of `zak`"),
+    (PartyError.target_not_member(alias="zak", user_ids=("200",), action="promote"), "must already be a member"),
+    (
+        PartyError.target_not_member(alias="zak", user_ids=("200", "300"), action="demote"),
+        "<@200> and <@300> are not",
+    ),
+    (PartyError.target_not_member(alias="zak", user_ids=("200",), action="remove"), "<@200> is not a member"),
+    (PartyError.temporary_leader(alias="zak", user_ids=("200",)), "temporary member cannot lead a party"),
+    (PartyError.capacity_reached(), "cannot exceed 1000 members"),
+    (PartyError.leader_capacity_reached(), "cannot exceed 25 leaders"),
+]
+
+
+@pytest.mark.parametrize(("error", "expected_substring"), _PARTY_ERROR_FORMAT_CASES)
 def test_format_party_error_message_covers_all_domain_errors(
     error: Any,
     expected_substring: str,
 ) -> None:
     assert expected_substring in format_party_error_message(error=error)
+
+
+def test_format_party_error_message_covers_every_enum_code() -> None:
+    covered = {error.code for error, _ in _PARTY_ERROR_FORMAT_CASES}
+    assert covered == set(PartyErrorCode) | set(DurationErrorCode) | {CommonErrorCode.GUILD_ONLY}
+
+
+def test_format_party_error_message_rejects_unsupported_errors() -> None:
+    with pytest.raises(TypeError, match="Unsupported party error"):
+        format_party_error_message(error=ServiceError(code=CommonErrorCode.GUILD_ONLY, context=EMPTY_ERROR_CONTEXT))  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError, match="Unsupported party error"):
+        format_party_error_message(error=AdminPermissionError())  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError, match="Unsupported party error"):
+        format_party_error_message(error=PartyError(code=CommonErrorCode.GUILD_ONLY, context=PartyErrorContext()))
+
+    with pytest.raises(TypeError, match="Unsupported party error"):
+        format_party_error_message(error=PartyError(code=DurationErrorCode.MISSING, context=EMPTY_ERROR_CONTEXT))
+
+
+def test_party_error_factories_enforce_invariants_and_deduplicate() -> None:
+    with pytest.raises(ValueError, match="Either alias or party_id must be provided"):
+        PartyError.not_found()
+
+    with pytest.raises(ValueError, match="user_ids must contain at least one user ID"):
+        PartyError.target_not_member(alias="zak", action="promote", user_ids=[])
+
+    with pytest.raises(ValueError, match="user_ids must contain at least one user ID"):
+        PartyError.temporary_leader(alias="zak", user_ids=[])
+
+    with pytest.raises(ValueError, match="Unsupported party parse error code"):
+        PartyError.parse(code=PartyErrorCode.NOT_MEMBER, action="join")
+
+    dedup_target = PartyError.target_not_member(alias="zak", action="demote", user_ids=["2", "1", "2"])
+    assert dedup_target.context.user_ids == ("2", "1")
+
+    dedup_temp = PartyError.temporary_leader(alias="zak", user_ids=["3", "1", "3"])
+    assert dedup_temp.context.user_ids == ("3", "1")

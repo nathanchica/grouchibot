@@ -20,8 +20,8 @@ This guide outlines how **grouchibot** is structured, how commands and events fl
 | **`cogs/`** | Thin Discord entrypoints (`@app_commands.command`, `@commands.group`, `@commands.Cog.listener()`), argument descriptors, `cog_load` registration, and cog-scoped state; delegates immediately to `handlers/`. |
 | **`command_docs/`** | Immutable `CommandDoc` metadata trees used for mention usage embeds. |
 | **`handlers/`** | Discord orchestration (`handle_*`): guild/context checks, admin mention authorization, `defer()`, calling `services/`, mapping errors/outcomes to embeds or `views/`, and sending replies. |
-| **`services/`** | Argument parsing, input validation, domain invariants and permissions (`ServiceError` subclasses), and database orchestration returning typed dataclasses. Never imports `cogs/`, `handlers/`, or `views/`, and never sends Discord messages. |
-| **`views/`** | Embed builders, formatters, and `discord.ui` views/components whose interactive callbacks verify callers via `views/common.py` and delegate mutations to `services/`. |
+| **`services/`** | Argument parsing, input validation, domain invariants and permissions (`ServiceError` subclasses — `PartyError`, `FameError`, `TimeoutServiceError`, `ConfigError`, `ProfileError`, and `AdminPermissionError` — carrying `StrEnum` error codes, frozen context dataclasses, and typed `@classmethod` constructors with zero user-facing message formatting), and database orchestration returning typed dataclasses. Never imports `cogs/`, `handlers/`, or `views/`, and never sends Discord messages. |
+| **`views/`** | Embed builders, exhaustive `match` + `assert_never` error formatters (`views/*/formatting.py`, shared helpers in `views/common.py`), and `discord.ui` views/components whose interactive callbacks verify callers via `views/common.py` and delegate mutations to `services/`. |
 | **`db/`** | Motor async persistence, Pydantic models, JSON schemas, indexes, atomic transactions, and TTL-cached server config/timeout lookups. |
 | **`utils/`** | Shared reply helpers (`utils/interactions.py`), formatting, text/emoji utilities, locks, TTL idempotency cache/guards (`utils/idempotency.py`), avatar compositing, and Discord user/name resolution. |
 
@@ -62,8 +62,8 @@ Component interactions (`GiveFameButton`, `FameBoardView`, `ConfigEditView`, `Ti
 ## Adding New Features
 
 1. Add persistence models and queries under `db/`.
-2. Add `ServiceError` subclasses, parsers, domain validation, and DB orchestration under `services/<feature>/`.
-3. Add embeds, formatters, and interactive views under `views/<feature>/`.
+2. Add domain `StrEnum` error codes, frozen context dataclasses, and a domain `ServiceError` subclass with typed `@classmethod` constructors in `services/<feature>/errors.py` (never formatting user-facing error messages in `services/`), plus parsers, domain validation, and DB orchestration under `services/<feature>/`.
+3. Add embeds, exhaustive `format_<feature>_error_message` formatters, and interactive views under `views/<feature>/`.
 4. Add `CommandDoc` definitions in `command_docs/<feature>.py` and `handle_*` orchestrators in `handlers/<feature>.py` (or `handlers/<feature>/`).
 5. Expose decorators and single-call delegations in `cogs/<feature>.py`.
 6. Follow `pyproject.toml` conventions: keyword-only parameters (`*`) when a function takes more than 2 arguments (`PLR0917`), top-level packages listed in `known-first-party`, and verify with `.venv/bin/pytest`, `.venv/bin/ruff check .`, and `.venv/bin/ruff format --check .`.

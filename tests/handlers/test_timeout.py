@@ -11,18 +11,8 @@ from db.models import ServerConfig, UserTimeout
 from handlers.common import is_mention_command_succeeded
 from handlers.timeout import handle_cancel_timeout, handle_list_timeouts, handle_timeout
 from services.timeout.actions import ApplyTimeoutResult, CancelTimeoutResult
-from services.timeout.errors import (
-    BotTimeoutTargetError,
-    InvalidTimeoutDurationError,
-    MissingCancelTargetError,
-    SelfTimeoutCancelError,
-    SelfTimeoutError,
-    TimeoutMemberNotFoundError,
-    TimeoutQuoteError,
-    TimeoutServiceError,
-    TimeoutUsageError,
-    TimeoutUserNotFoundError,
-)
+from services.timeout.errors import TimeoutServiceError
+from utils.duration import DurationErrorCode
 from views.timeout.formatting import TIMEOUT_LIST_PAGE_SIZE, format_timeout_error_message
 from views.timeout.list_view import TimeoutListView
 
@@ -129,11 +119,11 @@ async def test_handle_timeout_success_formats_applied_message():
 @pytest.mark.parametrize(
     "service_error",
     [
-        TimeoutQuoteError(),
-        InvalidTimeoutDurationError(reason="too_short"),
-        TimeoutMemberNotFoundError(token="lsit", has_duration=False),
-        BotTimeoutTargetError(),
-        SelfTimeoutError(),
+        TimeoutServiceError.invalid_quotes(),
+        TimeoutServiceError.duration(code=DurationErrorCode.TOO_SHORT),
+        TimeoutServiceError.member_not_found(token="lsit", has_duration=False),
+        TimeoutServiceError.bot_target(),
+        TimeoutServiceError.self_timeout(),
     ],
 )
 async def test_handle_timeout_formats_service_errors(service_error: TimeoutServiceError):
@@ -220,10 +210,10 @@ async def test_handle_cancel_timeout_success_and_not_active(canceled: bool, expe
 @pytest.mark.parametrize(
     "service_error",
     [
-        MissingCancelTargetError(),
-        TimeoutUserNotFoundError(),
-        SelfTimeoutCancelError(),
-        TimeoutUsageError(subcommand="cancel"),
+        TimeoutServiceError.missing_cancel_target(),
+        TimeoutServiceError.user_not_found(),
+        TimeoutServiceError.self_cancel(),
+        TimeoutServiceError.invalid_usage(subcommand="cancel"),
     ],
 )
 async def test_handle_cancel_timeout_formats_service_errors(service_error: TimeoutServiceError):
@@ -281,7 +271,7 @@ async def test_handle_list_timeouts_formats_service_error_and_propagates_unexpec
         patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
         patch(
             "handlers.timeout.list_server_timeouts",
-            new=AsyncMock(side_effect=TimeoutUsageError(subcommand="list")),
+            new=AsyncMock(side_effect=TimeoutServiceError.invalid_usage(subcommand="list")),
         ) as mock_list,
     ):
         await handle_list_timeouts(db=db, context=context, extra="unexpected")

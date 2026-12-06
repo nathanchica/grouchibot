@@ -21,7 +21,7 @@ from services.party.actions import (
     promote_members_to_leaders,
     remove_member_from_party,
 )
-from services.party.errors import PartyServiceError
+from services.party.errors import PartyError
 from services.party.parser import ParsedPartyMentionCommand, parse_party_mention_args
 from utils.interactions import send_non_pinging_reply
 from views.party.delete_view import PartyDeleteConfirmView
@@ -339,7 +339,7 @@ async def handle_mention_party(
             command=parsed.command,
             raw_args=args,
         )
-    except PartyServiceError as err:
+    except PartyError as err:
         await send_non_pinging_reply(
             context=context,
             message=format_party_error_message(error=err),

@@ -13,18 +13,19 @@ from services.fame.common import (
     validate_fame_message,
     validate_fame_target,
 )
-from services.fame.errors import BotTargetError, InvalidFameMessageError, SelfFameError
+from services.fame.errors import FameError, FameErrorCode
 
 
 def test_validate_fame_target():
     validate_fame_target(actor_id=1, target_id=2, target_is_bot=False)
     validate_fame_target(actor_id=1, target_id=1, target_is_bot=False, allow_self=True, action="set")
 
-    with pytest.raises(SelfFameError) as self_exc:
+    with pytest.raises(FameError) as self_exc:
         validate_fame_target(actor_id=1, target_id=1, target_is_bot=False, action="drop")
-    assert self_exc.value.action == "drop"
+    assert self_exc.value.code is FameErrorCode.SELF_FAME
+    assert self_exc.value.context.action == "drop"
 
-    with pytest.raises(BotTargetError) as bot_exc:
+    with pytest.raises(FameError) as bot_exc:
         validate_fame_target(
             actor_id=1,
             target_id=2,
@@ -32,10 +33,11 @@ def test_validate_fame_target():
             target_is_system=True,
             action="raise",
         )
-    assert bot_exc.value.action == "raise"
-    assert bot_exc.value.is_system is False
+    assert bot_exc.value.code is FameErrorCode.BOT_TARGET
+    assert bot_exc.value.context.action == "raise"
+    assert bot_exc.value.context.is_system is False
 
-    with pytest.raises(BotTargetError) as sys_exc:
+    with pytest.raises(FameError) as sys_exc:
         validate_fame_target(
             actor_id=1,
             target_id=2,
@@ -43,8 +45,9 @@ def test_validate_fame_target():
             target_is_system=True,
             action="set",
         )
-    assert sys_exc.value.action == "set"
-    assert sys_exc.value.is_system is True
+    assert sys_exc.value.code is FameErrorCode.BOT_TARGET
+    assert sys_exc.value.context.action == "set"
+    assert sys_exc.value.context.is_system is True
 
 
 def test_validate_fame_message():
@@ -52,15 +55,15 @@ def test_validate_fame_message():
     assert validate_fame_message(message="   \u200b  ") is None
     assert validate_fame_message(message="  nice   carry!  ", max_length=140) == "nice carry!"
 
-    with pytest.raises(InvalidFameMessageError) as long_exc:
+    with pytest.raises(FameError) as long_exc:
         validate_fame_message(message="x" * 10, max_length=5)
-    assert long_exc.value.reason == "too_long"
-    assert long_exc.value.max_length == 5
+    assert long_exc.value.code is FameErrorCode.MESSAGE_TOO_LONG
+    assert long_exc.value.context.max_length == 5
 
-    with pytest.raises(InvalidFameMessageError) as url_exc:
+    with pytest.raises(FameError) as url_exc:
         validate_fame_message(message="join discord.gg/abc", max_length=140)
-    assert url_exc.value.reason == "contains_url_or_invite"
-    assert url_exc.value.max_length == 140
+    assert url_exc.value.code is FameErrorCode.MESSAGE_CONTAINS_URL_OR_INVITE
+    assert url_exc.value.context.max_length is None
 
 
 async def test_create_fame_card_safely_success_and_error_fallback(caplog: pytest.LogCaptureFixture):

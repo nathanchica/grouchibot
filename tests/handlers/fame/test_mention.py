@@ -15,7 +15,7 @@ from handlers.fame.mention import (
     handle_mention_fame_check,
 )
 from services.fame.common import FameProfileSummary
-from services.fame.errors import FameParseError, SelfFameError
+from services.fame.errors import FameError, FameErrorCode
 from services.fame.mentions import (
     MentionFameBoardResult,
     MentionFameCheckResult,
@@ -170,11 +170,14 @@ async def test_handle_mention_fame_show_usage_delegates_to_reply_mention_usage()
     ("outcome", "expected_message"),
     [
         (
-            MentionFameResult(status="rejected", error=FameParseError(reason="missing_targets", action="raise")),
+            MentionFameResult(
+                status="rejected",
+                error=FameError.parse(code=FameErrorCode.PARSE_MISSING_TARGETS, action="raise"),
+            ),
             "Please mention at least one user (e.g. `@user`).",
         ),
         (
-            MentionFameResult(status="rejected", error=SelfFameError(action="drop")),
+            MentionFameResult(status="rejected", error=FameError.self_fame(action="drop")),
             "You cannot drop your own fame!",
         ),
         (
@@ -405,7 +408,7 @@ async def test_handle_mention_fame_check_returns_early_outside_guild():
         (
             MentionFameCheckResult(
                 status="rejected",
-                error=FameParseError(reason="missing_check_target", action="check"),
+                error=FameError.parse(code=FameErrorCode.PARSE_MISSING_CHECK_TARGET, action="check"),
             ),
             "Please mention a user to check (Usage: `fame check @user`).",
         ),
@@ -501,7 +504,7 @@ async def test_handle_mention_fame_board_returns_early_outside_guild():
         (
             MentionFameBoardResult(
                 status="rejected",
-                error=FameParseError(reason="invalid_board_usage", action="board"),
+                error=FameError.parse(code=FameErrorCode.PARSE_INVALID_BOARD_USAGE, action="board"),
             ),
             "Usage: `fame board`",
         ),

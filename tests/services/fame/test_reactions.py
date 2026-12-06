@@ -7,7 +7,7 @@ import pytest
 from db.constants import FameSource
 from db.errors import DuplicateRecordError, TimeoutLookupError
 from db.models import ServerConfig, UserTimeout
-from services.fame.errors import SelfFameError
+from services.fame.errors import FameError
 from services.fame.reactions import (
     REACTION_FAME_MAX_AGE,
     get_reaction_fame_delta,
@@ -115,7 +115,7 @@ async def test_record_reaction_fame_persists_with_expected_source(delta: int, ex
 async def test_record_reaction_fame_ignores_expected_errors_and_logs_unexpected(caplog: pytest.LogCaptureFixture):
     db = MagicMock()
 
-    for expected_err in (DuplicateRecordError("dup"), SelfFameError(action="raise")):
+    for expected_err in (DuplicateRecordError("dup"), FameError.self_fame(action="raise")):
         with (
             caplog.at_level(logging.ERROR),
             patch("services.fame.reactions.modify_user_fame", new=AsyncMock(side_effect=expected_err)),

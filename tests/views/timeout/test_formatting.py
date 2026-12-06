@@ -3,18 +3,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from db.models import UserTimeout
-from services.timeout.errors import (
-    BotTimeoutTargetError,
-    InvalidTimeoutDurationError,
-    MissingCancelTargetError,
-    SelfTimeoutCancelError,
-    SelfTimeoutError,
-    TimeoutMemberNotFoundError,
-    TimeoutQuoteError,
-    TimeoutServiceError,
-    TimeoutUsageError,
-    TimeoutUserNotFoundError,
-)
+from services.errors import EMPTY_ERROR_CONTEXT, AdminPermissionError
+from services.timeout.errors import TimeoutCode, TimeoutErrorCode, TimeoutErrorContext, TimeoutServiceError
+from utils.duration import DurationErrorCode, DurationErrorContext
 from views.timeout.formatting import (
     build_timeout_list_embed,
     format_timeout_applied_message,
@@ -36,45 +27,60 @@ def test_timeout_status_messages() -> None:
 
 
 def test_format_timeout_error_message_covers_all_supported_errors() -> None:
-    assert "quote" in format_timeout_error_message(error=TimeoutQuoteError()).lower()
+    seen_codes: set[TimeoutCode] = set()
 
-    assert "specify a timeout duration" in format_timeout_error_message(
-        error=InvalidTimeoutDurationError(reason="missing")
-    )
-    missing_unit_msg = format_timeout_error_message(
-        error=InvalidTimeoutDurationError(reason="missing_unit", raw_value="`15` @everyone")
+    def _format(error: TimeoutServiceError) -> str:
+        seen_codes.add(error.code)
+        return format_timeout_error_message(error=error)
+
+    assert "quote" in _format(TimeoutServiceError.invalid_quotes()).lower()
+
+    assert "specify a timeout duration" in _format(TimeoutServiceError.duration(code=DurationErrorCode.MISSING))
+    missing_unit_msg = _format(
+        TimeoutServiceError.duration(code=DurationErrorCode.MISSING_UNIT, raw_value="`15` @everyone")
     )
     assert missing_unit_msg == ("Please include a time unit with `'15' @\u200beveryone` (e.g. `15mins` or `3 days`).")
     assert "@everyone" not in missing_unit_msg
 
-    assert "Could not understand duration" in format_timeout_error_message(
-        error=InvalidTimeoutDurationError(reason="unparseable", raw_value="forever")
+    assert "Could not understand duration" in _format(
+        TimeoutServiceError.duration(code=DurationErrorCode.UNPARSEABLE, raw_value="forever")
     )
-    assert "greater than zero" in format_timeout_error_message(error=InvalidTimeoutDurationError(reason="non_positive"))
-    assert "at least 1 minute" in format_timeout_error_message(error=InvalidTimeoutDurationError(reason="too_short"))
-    assert "5 years" in format_timeout_error_message(error=InvalidTimeoutDurationError(reason="too_long"))
+    assert "greater than zero" in _format(TimeoutServiceError.duration(code=DurationErrorCode.NON_POSITIVE))
+    assert "at least 1 minute" in _format(TimeoutServiceError.duration(code=DurationErrorCode.TOO_SHORT))
+    assert "5 years" in _format(TimeoutServiceError.duration(code=DurationErrorCode.TOO_LONG))
 
-    with pytest.raises(ValueError, match="Unsupported timeout duration error reason"):
-        format_timeout_error_message(error=InvalidTimeoutDurationError(reason="other"))  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="Unsupported timeout error"):
+        format_timeout_error_message(
+            error=TimeoutServiceError(code=DurationErrorCode.MISSING, context=EMPTY_ERROR_CONTEXT)  # type: ignore[arg-type]
+        )
 
-    no_dur_msg = format_timeout_error_message(error=TimeoutMemberNotFoundError(token="ghost", has_duration=False))
+    no_dur_msg = _format(TimeoutServiceError.member_not_found(token="ghost", has_duration=False))
     assert "Unknown timeout subcommand or member `ghost`" in no_dur_msg
-    with_dur_msg = format_timeout_error_message(error=TimeoutMemberNotFoundError(token="ghost", has_duration=True))
+    with_dur_msg = _format(TimeoutServiceError.member_not_found(token="ghost", has_duration=True))
     assert with_dur_msg == "Could not find server member `ghost`."
 
-    assert "bot" in format_timeout_error_message(error=BotTimeoutTargetError()).lower()
-    assert "yourself" in format_timeout_error_message(error=SelfTimeoutError()).lower()
-    assert "cancel" in format_timeout_error_message(error=MissingCancelTargetError()).lower()
-    assert "find that user" in format_timeout_error_message(error=TimeoutUserNotFoundError()).lower()
-    assert "own timeout" in format_timeout_error_message(error=SelfTimeoutCancelError()).lower()
-    assert format_timeout_error_message(error=TimeoutUsageError(subcommand="cancel")) == "Usage: `timeout cancel @user`"
-    assert format_timeout_error_message(error=TimeoutUsageError(subcommand="list")) == "Usage: `timeout list`"
+    assert _format(TimeoutServiceError.bot_target()) == "You cannot time out a bot."
+    assert _format(TimeoutServiceError.bot_target(is_system=True)) == "You cannot time out a system account."
+    assert "yourself" in _format(TimeoutServiceError.self_timeout()).lower()
+    assert "cancel" in _format(TimeoutServiceError.missing_cancel_target()).lower()
+    assert "find that user" in _format(TimeoutServiceError.user_not_found()).lower()
+    assert "own timeout" in _format(TimeoutServiceError.self_cancel()).lower()
+    assert _format(TimeoutServiceError.invalid_usage(subcommand="cancel")) == "Usage: `timeout cancel @user`"
+    assert _format(TimeoutServiceError.invalid_usage(subcommand="list")) == "Usage: `timeout list`"
+    assert seen_codes == set(TimeoutErrorCode) | set(DurationErrorCode)
 
-    class _UnknownTimeoutError(TimeoutServiceError):
-        pass
+    with pytest.raises(ValueError, match="Unsupported timeout usage subcommand"):
+        format_timeout_error_message(
+            error=TimeoutServiceError(code=TimeoutErrorCode.INVALID_USAGE, context=TimeoutErrorContext())
+        )
 
-    with pytest.raises(TypeError, match="Unsupported timeout error type"):
-        format_timeout_error_message(error=_UnknownTimeoutError())
+    with pytest.raises(TypeError, match="Unsupported timeout error"):
+        format_timeout_error_message(error=AdminPermissionError())  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError, match="Unsupported timeout error"):
+        format_timeout_error_message(
+            error=TimeoutServiceError(code=TimeoutErrorCode.INVALID_QUOTES, context=DurationErrorContext())
+        )
 
 
 def test_build_timeout_list_embed_empty_singular_and_paginated() -> None:

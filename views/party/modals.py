@@ -28,7 +28,7 @@ from services.party.actions import (
     join_server_party,
     update_party_self_info,
 )
-from services.party.errors import PartyNotFoundError, PartyServiceError
+from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from views.common import (
@@ -177,16 +177,15 @@ class _BasePartyModal(discord.ui.Modal):
 
         try:
             post_commit = await self._execute_submission(interaction=interaction)
-        except PartyNotFoundError as err:
-            if err.alias is None and self.on_party_deleted is not None:
+        except PartyError as err:
+            if (
+                err.code is PartyErrorCode.PARTY_NOT_FOUND
+                and isinstance(err.context, PartyErrorContext)
+                and err.context.alias is None
+                and self.on_party_deleted is not None
+            ):
                 await self.on_party_deleted(interaction)
                 return
-            await send_ephemeral_notice(
-                interaction=interaction,
-                message=format_party_error_message(error=err),
-            )
-            return
-        except PartyServiceError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_party_error_message(error=err),

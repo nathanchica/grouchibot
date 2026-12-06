@@ -6,14 +6,7 @@ import discord
 from discord.ext import commands
 
 from db.constants import PARTY_MAX_LEADERS, PARTY_MAX_MEMBERS
-from services.party.errors import (
-    PartyBotTargetError,
-    PartyGuildOnlyError,
-    PartyMemberNotFoundError,
-    PartyParseError,
-    PartyParseReason,
-    PartyServiceError,
-)
+from services.party.errors import PartyError, PartyErrorCode
 from services.party.validation import validate_party_alias
 from utils.user import (
     UserMentionErrorReason,
@@ -41,13 +34,13 @@ PartyMentionAction = Literal[
 
 _HEAD_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"^(\S+)(?:\s+([\s\S]*))?$")
 
-_PARTY_USER_MENTION_ERROR_REASONS: Final[dict[UserMentionErrorReason, PartyParseReason]] = {
-    "missing": "missing_targets",
-    "role": "role_target",
-    "mass_mention": "mass_mention_target",
-    "multiple": "multiple_targets",
-    "too_many": "too_many_targets",
-    "invalid_trailing": "invalid_target_usage",
+_PARTY_USER_MENTION_ERROR_CODES: Final[dict[UserMentionErrorReason, PartyErrorCode]] = {
+    "missing": PartyErrorCode.PARSE_MISSING_TARGETS,
+    "role": PartyErrorCode.PARSE_ROLE_TARGET,
+    "mass_mention": PartyErrorCode.PARSE_MASS_MENTION_TARGET,
+    "multiple": PartyErrorCode.PARSE_MULTIPLE_TARGETS,
+    "too_many": PartyErrorCode.PARSE_TOO_MANY_TARGETS,
+    "invalid_trailing": PartyErrorCode.PARSE_INVALID_TARGET_USAGE,
 }
 
 _ALIAS_REQUIRED_PREFIX_ACTIONS: Final[frozenset[str]] = frozenset({"view", "join", "leave"})
@@ -82,7 +75,7 @@ class PartyMentionParseResult:
     """Outcome of parsing and resolving a `@grouchibot party ...` mention command."""
 
     command: ParsedPartyMentionCommand | None = None
-    error: PartyServiceError | None = None
+    error: PartyError | None = None
 
     @property
     def success(self) -> bool:
@@ -113,8 +106,8 @@ def extract_party_target_ids(
             allow_trailing=False,
         )
     except UserMentionParseError as err:
-        raise PartyParseError(
-            reason=_PARTY_USER_MENTION_ERROR_REASONS[err.reason],
+        raise PartyError.parse(
+            code=_PARTY_USER_MENTION_ERROR_CODES[err.reason],
             action=action,
             alias=alias,
             max_targets=err.max_targets,
@@ -146,8 +139,8 @@ def extract_single_party_target_id(
             allow_trailing=False,
         )
     except UserMentionParseError as err:
-        raise PartyParseError(
-            reason=_PARTY_USER_MENTION_ERROR_REASONS[err.reason],
+        raise PartyError.parse(
+            code=_PARTY_USER_MENTION_ERROR_CODES[err.reason],
             action=action,
             alias=alias,
         ) from err
@@ -164,21 +157,25 @@ def parse_party_command_syntax(*, args: str | None) -> ParsedPartySyntax:
 
     if cmd0 in {"help", "create", "list"}:
         if rest0.strip():
-            raise PartyParseError(reason="unexpected_args", action=cmd0)
+            raise PartyError.parse(code=PartyErrorCode.PARSE_UNEXPECTED_ARGS, action=cmd0)
         return ParsedPartySyntax(action=cmd0)
 
     if cmd0 in _ALIAS_REQUIRED_PREFIX_ACTIONS:
         if not rest0.strip():
-            raise PartyParseError(reason="missing_alias", action=cmd0)
+            raise PartyError.parse(code=PartyErrorCode.PARSE_MISSING_ALIAS, action=cmd0)
         alias_token, rest1 = _split_head(text=rest0)
         if rest1.strip():
-            raise PartyParseError(reason="unexpected_args", action=cmd0)
+            raise PartyError.parse(code=PartyErrorCode.PARSE_UNEXPECTED_ARGS, action=cmd0)
         alias = validate_party_alias(alias=alias_token)
         return ParsedPartySyntax(action=cmd0, alias=alias)
 
     if cmd0 in _ALIAS_FIRST_ACTIONS:
         normalized_verb = "remove" if cmd0 == "kick" else cmd0
-        raise PartyParseError(reason="alias_first_usage", action=normalized_verb, token=cmd0)
+        raise PartyError.parse(
+            code=PartyErrorCode.PARSE_ALIAS_FIRST_USAGE,
+            action=normalized_verb,
+            token=cmd0,
+        )
 
     alias = validate_party_alias(alias=first_token)
     if not rest0.strip():
@@ -189,7 +186,11 @@ def parse_party_command_syntax(*, args: str | None) -> ParsedPartySyntax:
 
     if cmd1 in _NO_EXTRA_ALIAS_SUBACTIONS:
         if rest1.strip():
-            raise PartyParseError(reason="unexpected_args", action=cmd1, alias=alias)
+            raise PartyError.parse(
+                code=PartyErrorCode.PARSE_UNEXPECTED_ARGS,
+                action=cmd1,
+                alias=alias,
+            )
         return ParsedPartySyntax(action=cmd1, alias=alias)
 
     if cmd1 == "add":
@@ -214,7 +215,12 @@ def parse_party_command_syntax(*, args: str | None) -> ParsedPartySyntax:
         )
         return ParsedPartySyntax(action=cmd1, alias=alias, target_user_ids=tuple(target_ids))
 
-    raise PartyParseError(reason="unknown_action", action=cmd1, alias=alias, token=second_token)
+    raise PartyError.parse(
+        code=PartyErrorCode.PARSE_UNKNOWN_ACTION,
+        action=cmd1,
+        alias=alias,
+        token=second_token,
+    )
 
 
 async def _resolve_target_member(
@@ -257,7 +263,7 @@ async def parse_party_mention_args(
     """Parses `@grouchibot party ...` mention arguments and resolves target members."""
     guild = getattr(context, "guild", None)
     if guild is None:
-        return PartyMentionParseResult(error=PartyGuildOnlyError())
+        return PartyMentionParseResult(error=PartyError.guild_only())
 
     actor = getattr(context, "author", None)
     if actor is None:
@@ -265,7 +271,7 @@ async def parse_party_mention_args(
 
     try:
         syntax = parse_party_command_syntax(args=args)
-    except PartyServiceError as err:
+    except PartyError as err:
         return PartyMentionParseResult(error=err)
 
     if syntax.action in {"add", "promote"}:
@@ -273,9 +279,9 @@ async def parse_party_mention_args(
         for user_id in syntax.target_user_ids:
             member = await _resolve_target_member(context=context, actor=actor, user_id=user_id)
             if member is None:
-                return PartyMentionParseResult(error=PartyMemberNotFoundError(user_id=user_id))
+                return PartyMentionParseResult(error=PartyError.member_not_found(user_id=user_id))
             if is_bot_or_system_user(member):
-                return PartyMentionParseResult(error=PartyBotTargetError.from_user(user=member, action=syntax.action))
+                return PartyMentionParseResult(error=PartyError.bot_target(user=member, action=syntax.action))
             resolved_members.append(member)
         return PartyMentionParseResult(
             command=ParsedPartyMentionCommand(
@@ -289,7 +295,7 @@ async def parse_party_mention_args(
         for user_id in syntax.target_user_ids:
             local_user = _find_local_user_object(context=context, user_id=user_id)
             if local_user is not None and is_bot_or_system_user(local_user):
-                return PartyMentionParseResult(error=PartyBotTargetError.from_user(user=local_user, action="demote"))
+                return PartyMentionParseResult(error=PartyError.bot_target(user=local_user, action="demote"))
         return PartyMentionParseResult(
             command=ParsedPartyMentionCommand(
                 action="demote",
@@ -302,7 +308,7 @@ async def parse_party_mention_args(
         target_id = syntax.target_user_ids[0]
         local_user = _find_local_user_object(context=context, user_id=target_id)
         if local_user is not None and is_bot_or_system_user(local_user):
-            return PartyMentionParseResult(error=PartyBotTargetError.from_user(user=local_user, action="remove"))
+            return PartyMentionParseResult(error=PartyError.bot_target(user=local_user, action="remove"))
         return PartyMentionParseResult(
             command=ParsedPartyMentionCommand(
                 action="remove",

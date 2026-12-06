@@ -2,7 +2,7 @@ import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Final, Literal
 
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -26,15 +26,19 @@ from services.config.common import (
     validate_emoji_input,
     validate_party_divider_role,
 )
-from services.config.errors import (
-    ConfigError,
-    ConfigSaveError,
-    InvalidEmojiInputError,
-    SameFameEmojiError,
-)
+from services.config.errors import ConfigError, ConfigErrorCode
 from services.errors import AdminPermissionError
 
 logger = logging.getLogger(__name__)
+
+_EMOJI_RETRY_ERROR_CODES: Final[frozenset[ConfigErrorCode]] = frozenset(
+    {
+        ConfigErrorCode.EMOJI_UNREADABLE,
+        ConfigErrorCode.EMOJI_INVALID_FORMAT,
+        ConfigErrorCode.EMOJI_EXTERNAL,
+        ConfigErrorCode.SAME_FAME_EMOJI,
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,7 +58,7 @@ async def update_embed_color(
     guild_id: int,
     embed_color: EmbedColor | str,
 ) -> ServerConfig:
-    """Persists a new embed color for `guild_id`, raising `ConfigSaveError` on failure."""
+    """Persists a new embed color for `guild_id`, raising `ConfigError` (`ConfigErrorCode.SAVE_FAILED`) on failure."""
     try:
         return await set_embed_color(
             db=db,
@@ -63,7 +67,7 @@ async def update_embed_color(
         )
     except Exception as err:
         logger.exception("Failed to save embed color for server %s", guild_id)
-        raise ConfigSaveError(action="embed_color", is_db_error=is_database_error(exc=err)) from err
+        raise ConfigError.save_failed(action="embed_color", is_db_error=is_database_error(exc=err)) from err
 
 
 async def update_admin_roles(
@@ -84,7 +88,7 @@ async def update_admin_roles(
         )
     except Exception as err:
         logger.exception("Failed to save admin roles for server %s", guild_id)
-        raise ConfigSaveError(action="admin_roles", is_db_error=is_database_error(exc=err)) from err
+        raise ConfigError.save_failed(action="admin_roles", is_db_error=is_database_error(exc=err)) from err
 
 
 async def update_party_divider_role(
@@ -103,7 +107,7 @@ async def update_party_divider_role(
         )
     except Exception as err:
         logger.exception("Failed to save party divider role for server %s", guild.id)
-        raise ConfigSaveError(action="party_divider_role", is_db_error=is_database_error(exc=err)) from err
+        raise ConfigError.save_failed(action="party_divider_role", is_db_error=is_database_error(exc=err)) from err
 
 
 async def update_fame_emojis(
@@ -120,7 +124,7 @@ async def update_fame_emojis(
             defame_emoji_id=defame_emoji_id,
         )
     except ValueError as err:
-        raise SameFameEmojiError() from err
+        raise ConfigError.same_fame_emoji() from err
 
     try:
         return await set_fame_emojis(
@@ -131,7 +135,7 @@ async def update_fame_emojis(
         )
     except Exception as err:
         logger.exception("Failed to save fame emojis for server %s", guild_id)
-        raise ConfigSaveError(action="fame_emojis", is_db_error=is_database_error(exc=err)) from err
+        raise ConfigError.save_failed(action="fame_emojis", is_db_error=is_database_error(exc=err)) from err
 
 
 async def clear_fame_emoji(
@@ -166,7 +170,7 @@ async def reset_server_config(
         )
     except Exception as err:
         logger.exception("Failed to reset server config for server %s", guild_id)
-        raise ConfigSaveError(action="reset", is_db_error=is_database_error(exc=err)) from err
+        raise ConfigError.save_failed(action="reset", is_db_error=is_database_error(exc=err)) from err
 
 
 async def process_emoji_picker_reaction(
@@ -216,18 +220,20 @@ async def process_emoji_picker_reaction(
             field_name=field_name,
         )
         if parsed_emoji is None:
-            raise InvalidEmojiInputError(reason="unreadable")
+            raise ConfigError.emoji_unreadable()
         new_fame, new_defame = build_updated_fame_emojis(
             config=latest_config,
             field=field,
             emoji_value=parsed_emoji,
         )
-    except (InvalidEmojiInputError, SameFameEmojiError) as err:
-        return EmojiPickerReactionOutcome(
-            status="retry",
-            config=latest_config,
-            error=err,
-        )
+    except ConfigError as err:
+        if err.code in _EMOJI_RETRY_ERROR_CODES:
+            return EmojiPickerReactionOutcome(
+                status="retry",
+                config=latest_config,
+                error=err,
+            )
+        raise
 
     try:
         updated_config = await update_fame_emojis(
@@ -236,7 +242,9 @@ async def process_emoji_picker_reaction(
             fame_emoji_id=new_fame,
             defame_emoji_id=new_defame,
         )
-    except ConfigSaveError as err:
-        return EmojiPickerReactionOutcome(status="save_error", is_db_error=err.is_db_error)
+    except ConfigError as err:
+        if err.code is ConfigErrorCode.SAVE_FAILED:
+            return EmojiPickerReactionOutcome(status="save_error", is_db_error=err.context.is_db_error)
+        raise
 
     return EmojiPickerReactionOutcome(status="saved", config=updated_config)

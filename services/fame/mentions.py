@@ -17,13 +17,7 @@ from db.fame import (
 )
 from services.common import get_embed_color
 from services.fame.common import FameProfileSummary, create_fame_card_safely, get_user_fame_summary
-from services.fame.errors import (
-    DuplicateFameActionError,
-    FameError,
-    FameGuildOnlyError,
-    FameParseError,
-    SelfFameError,
-)
+from services.fame.errors import FameError, FameErrorCode
 from services.fame.parser import (
     FameAction,
     FameMentionParseResult,
@@ -140,7 +134,7 @@ async def execute_mention_fame(
         actor_id = str(context.author.id)
         receiver_ids = [str(member.id) for member in parsed.targets]
         if actor_id in receiver_ids:
-            return MentionFameResult(status="rejected", error=SelfFameError(action=action))
+            return MentionFameResult(status="rejected", error=FameError.self_fame(action=action))
 
         try:
             await modify_users_fame(
@@ -152,9 +146,11 @@ async def execute_mention_fame(
                 source=source,
                 source_id=source_message_id,
             )
-        except (DuplicateRecordError, DuplicateFameActionError):
+        except DuplicateRecordError:
             return MentionFameResult(status="already_executed")
         except FameError as err:
+            if err.code is FameErrorCode.DUPLICATE_ACTION:
+                return MentionFameResult(status="already_executed")
             return MentionFameResult(status="rejected", error=err)
         except Exception as err:
             if is_database_error(exc=err):
@@ -221,12 +217,12 @@ async def execute_mention_fame_board(
 
     guild = getattr(context, "guild", None)
     if guild is None:
-        return MentionFameBoardResult(status="rejected", error=FameGuildOnlyError())
+        return MentionFameBoardResult(status="rejected", error=FameError.guild_only())
 
     if extra is not None and extra.strip():
         return MentionFameBoardResult(
             status="rejected",
-            error=FameParseError(reason="invalid_board_usage", action="board"),
+            error=FameError.parse(code=FameErrorCode.PARSE_INVALID_BOARD_USAGE, action="board"),
         )
 
     try:

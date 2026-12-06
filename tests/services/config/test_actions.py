@@ -17,13 +17,7 @@ from services.config.actions import (
     update_fame_emojis,
     update_party_divider_role,
 )
-from services.config.errors import (
-    ConfigSaveError,
-    InvalidEmojiInputError,
-    InvalidPartyDividerRoleError,
-    SameFameEmojiError,
-    SelfLockoutError,
-)
+from services.config.errors import ConfigError, ConfigErrorCode
 from services.errors import AdminPermissionError
 
 
@@ -64,19 +58,21 @@ async def test_update_embed_color_success_and_error_classification():
         patch(
             "services.config.actions.set_embed_color", new=AsyncMock(side_effect=ServerSelectionTimeoutError("down"))
         ),
-        pytest.raises(ConfigSaveError) as db_exc,
+        pytest.raises(ConfigError) as db_exc,
     ):
         await update_embed_color(db=db, guild_id=111, embed_color="gold")
-    assert db_exc.value.action == "embed_color"
-    assert db_exc.value.is_db_error is True
+    assert db_exc.value.code is ConfigErrorCode.SAVE_FAILED
+    assert db_exc.value.context.action == "embed_color"
+    assert db_exc.value.context.is_db_error is True
 
     with (
         patch("services.config.actions.set_embed_color", new=AsyncMock(side_effect=ValueError("bad"))),
-        pytest.raises(ConfigSaveError) as non_db_exc,
+        pytest.raises(ConfigError) as non_db_exc,
     ):
         await update_embed_color(db=db, guild_id=111, embed_color="bad")
-    assert non_db_exc.value.action == "embed_color"
-    assert non_db_exc.value.is_db_error is False
+    assert non_db_exc.value.code is ConfigErrorCode.SAVE_FAILED
+    assert non_db_exc.value.context.action == "embed_color"
+    assert non_db_exc.value.context.is_db_error is False
 
 
 async def test_update_admin_roles_enforces_lockout_saves_and_wraps_errors():
@@ -86,9 +82,10 @@ async def test_update_admin_roles_enforces_lockout_saves_and_wraps_errors():
 
     with (
         patch("services.config.actions.set_admin_roles", new=AsyncMock()) as mock_set,
-        pytest.raises(SelfLockoutError),
+        pytest.raises(ConfigError) as lockout_exc,
     ):
         await update_admin_roles(db=db, guild_id=111, actor=non_mod_admin, proposed_role_ids=["888"])
+    assert lockout_exc.value.code is ConfigErrorCode.SELF_LOCKOUT
     mock_set.assert_not_awaited()
 
     with patch("services.config.actions.set_admin_roles", new=AsyncMock(return_value=updated)) as mock_set:
@@ -105,11 +102,12 @@ async def test_update_admin_roles_enforces_lockout_saves_and_wraps_errors():
         patch(
             "services.config.actions.set_admin_roles", new=AsyncMock(side_effect=ServerSelectionTimeoutError("down"))
         ),
-        pytest.raises(ConfigSaveError) as db_exc,
+        pytest.raises(ConfigError) as db_exc,
     ):
         await update_admin_roles(db=db, guild_id=111, actor=non_mod_admin, proposed_role_ids=["999"])
-    assert db_exc.value.action == "admin_roles"
-    assert db_exc.value.is_db_error is True
+    assert db_exc.value.code is ConfigErrorCode.SAVE_FAILED
+    assert db_exc.value.context.action == "admin_roles"
+    assert db_exc.value.context.is_db_error is True
 
 
 async def test_update_party_divider_role_validates_saves_and_wraps_errors():
@@ -126,9 +124,10 @@ async def test_update_party_divider_role_validates_saves_and_wraps_errors():
 
     with (
         patch("services.config.actions.set_party_divider_role", new=AsyncMock()) as mock_set,
-        pytest.raises(InvalidPartyDividerRoleError),
+        pytest.raises(ConfigError) as divider_exc,
     ):
         await update_party_divider_role(db=db, guild=guild, role=bad_role)
+    assert divider_exc.value.code is ConfigErrorCode.DIVIDER_ABOVE_BOT_ROLE
     mock_set.assert_not_awaited()
 
     valid_role = MagicMock(spec=discord.Role, id=500, position=3)
@@ -149,11 +148,12 @@ async def test_update_party_divider_role_validates_saves_and_wraps_errors():
             "services.config.actions.set_party_divider_role",
             new=AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
         ),
-        pytest.raises(ConfigSaveError) as db_exc,
+        pytest.raises(ConfigError) as db_exc,
     ):
         await update_party_divider_role(db=db, guild=guild, role=valid_role)
-    assert db_exc.value.action == "party_divider_role"
-    assert db_exc.value.is_db_error is True
+    assert db_exc.value.code is ConfigErrorCode.SAVE_FAILED
+    assert db_exc.value.context.action == "party_divider_role"
+    assert db_exc.value.context.is_db_error is True
 
 
 async def test_update_and_clear_fame_emojis_and_reset_server_config():
@@ -163,9 +163,10 @@ async def test_update_and_clear_fame_emojis_and_reset_server_config():
 
     with (
         patch("services.config.actions.set_fame_emojis", new=AsyncMock()) as mock_set,
-        pytest.raises(SameFameEmojiError),
+        pytest.raises(ConfigError) as same_exc,
     ):
         await update_fame_emojis(db=db, guild_id=111, fame_emoji_id="⭐", defame_emoji_id="⭐️")
+    assert same_exc.value.code is ConfigErrorCode.SAME_FAME_EMOJI
     mock_set.assert_not_awaited()
 
     with patch("services.config.actions.set_fame_emojis", new=AsyncMock(return_value=cleared_cfg)) as mock_set:
@@ -175,11 +176,12 @@ async def test_update_and_clear_fame_emojis_and_reset_server_config():
 
     with (
         patch("services.config.actions.set_fame_emojis", new=AsyncMock(side_effect=RuntimeError("write fail"))),
-        pytest.raises(ConfigSaveError) as emoji_err,
+        pytest.raises(ConfigError) as emoji_err,
     ):
         await update_fame_emojis(db=db, guild_id=111, fame_emoji_id="⭐", defame_emoji_id="👎")
-    assert emoji_err.value.action == "fame_emojis"
-    assert emoji_err.value.is_db_error is False
+    assert emoji_err.value.code is ConfigErrorCode.SAVE_FAILED
+    assert emoji_err.value.context.action == "fame_emojis"
+    assert emoji_err.value.context.is_db_error is False
 
     non_mod_admin = _make_member(roles=[999], moderate_members=False)
     mod_admin = _make_member(roles=[999], moderate_members=True)
@@ -187,9 +189,10 @@ async def test_update_and_clear_fame_emojis_and_reset_server_config():
 
     with (
         patch("services.config.actions.upsert_server_config", new=AsyncMock()) as mock_upsert,
-        pytest.raises(SelfLockoutError),
+        pytest.raises(ConfigError) as lockout_exc,
     ):
         await reset_server_config(db=db, guild_id=111, actor=non_mod_admin)
+    assert lockout_exc.value.code is ConfigErrorCode.SELF_LOCKOUT
     mock_upsert.assert_not_awaited()
 
     with patch("services.config.actions.upsert_server_config", new=AsyncMock(return_value=default_cfg)) as mock_upsert:
@@ -198,11 +201,12 @@ async def test_update_and_clear_fame_emojis_and_reset_server_config():
 
     with (
         patch("services.config.actions.upsert_server_config", new=AsyncMock(side_effect=TimeoutError("timeout"))),
-        pytest.raises(ConfigSaveError) as reset_err,
+        pytest.raises(ConfigError) as reset_err,
     ):
         await reset_server_config(db=db, guild_id=111, actor=mod_admin)
-    assert reset_err.value.action == "reset"
-    assert reset_err.value.is_db_error is True
+    assert reset_err.value.code is ConfigErrorCode.SAVE_FAILED
+    assert reset_err.value.context.action == "reset"
+    assert reset_err.value.context.is_db_error is True
 
 
 async def test_process_emoji_picker_reaction_timeout_auth_and_load_errors():
@@ -293,18 +297,18 @@ async def test_process_emoji_picker_reaction_retry_save_error_and_saved():
     mock_update.assert_not_awaited()
     assert unreadable.status == "retry"
     assert unreadable.config == initial
-    assert isinstance(unreadable.error, InvalidEmojiInputError) and unreadable.error.reason == "unreadable"
+    assert isinstance(unreadable.error, ConfigError) and unreadable.error.code is ConfigErrorCode.EMOJI_UNREADABLE
     assert external.status == "retry"
-    assert isinstance(external.error, InvalidEmojiInputError) and external.error.reason == "external_emoji"
+    assert isinstance(external.error, ConfigError) and external.error.code is ConfigErrorCode.EMOJI_EXTERNAL
     assert collision.status == "retry"
-    assert isinstance(collision.error, SameFameEmojiError)
+    assert isinstance(collision.error, ConfigError) and collision.error.code is ConfigErrorCode.SAME_FAME_EMOJI
 
     with (
         patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
         patch("services.config.actions.authorize_server_admin", new=AsyncMock(return_value=initial)),
         patch(
             "services.config.actions.update_fame_emojis",
-            new=AsyncMock(side_effect=ConfigSaveError(action="fame_emojis", is_db_error=True)),
+            new=AsyncMock(side_effect=ConfigError.save_failed(action="fame_emojis", is_db_error=True)),
         ),
     ):
         save_err = await process_emoji_picker_reaction(

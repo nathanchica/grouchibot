@@ -5,14 +5,8 @@ import pytest
 
 from db.constants import EmbedColor
 from db.models import ServerConfig
-from services.config.errors import (
-    ConfigError,
-    ConfigSaveError,
-    InvalidEmojiInputError,
-    InvalidPartyDividerRoleError,
-    SameFameEmojiError,
-    SelfLockoutError,
-)
+from services.config.errors import ConfigError, ConfigErrorCode
+from services.errors import AdminPermissionError
 from utils.constants import GENERIC_ERROR
 from views.config.formatting import (
     CONFIG_SAVE_ERROR,
@@ -79,59 +73,48 @@ def test_format_party_divider_role_display() -> None:
 
 
 def test_format_config_error_message_covers_all_supported_errors() -> None:
-    assert format_config_error_message(error=SelfLockoutError()) == SELF_LOCKOUT_ERROR
-    assert (
-        format_config_error_message(error=SameFameEmojiError()) == "fame_emoji_id and defame_emoji_id must be different"
-    )
-    assert format_config_error_message(error=ConfigSaveError(action="fame_emoji", is_db_error=True)) == GENERIC_ERROR
-    assert (
-        format_config_error_message(error=ConfigSaveError(action="fame_emoji", is_db_error=False)) == CONFIG_SAVE_ERROR
-    )
+    seen_codes: set[ConfigErrorCode] = set()
 
-    assert "Could not read that reaction emoji" in format_config_error_message(
-        error=InvalidEmojiInputError(reason="unreadable")
-    )
-    shortcode_msg = format_config_error_message(
-        error=InvalidEmojiInputError(reason="invalid_format", raw_value=":star:", is_shortcode=True)
-    )
+    def _format(error: ConfigError) -> str:
+        seen_codes.add(error.code)
+        return format_config_error_message(error=error)
+
+    assert _format(ConfigError.self_lockout()) == SELF_LOCKOUT_ERROR
+    assert _format(ConfigError.same_fame_emoji()) == "fame_emoji_id and defame_emoji_id must be different"
+    assert _format(ConfigError.save_failed(action="fame_emoji", is_db_error=True)) == GENERIC_ERROR
+    assert _format(ConfigError.save_failed(action="fame_emoji", is_db_error=False)) == CONFIG_SAVE_ERROR
+
+    assert "Could not read that reaction emoji" in _format(ConfigError.emoji_unreadable())
+    shortcode_msg = _format(ConfigError.emoji_invalid_format(raw_value=":star:", is_shortcode=True))
     assert "Shortcodes like `:star:` are not supported" in shortcode_msg
-    plain_invalid_msg = format_config_error_message(
-        error=InvalidEmojiInputError(reason="invalid_format", raw_value="abc", is_shortcode=False)
-    )
+    plain_invalid_msg = _format(ConfigError.emoji_invalid_format(raw_value="abc", is_shortcode=False))
     assert "Invalid emoji `abc`" in plain_invalid_msg
     assert "Shortcodes" not in plain_invalid_msg
-    assert "not from this server" in format_config_error_message(
-        error=InvalidEmojiInputError(reason="external_emoji", raw_value="999")
-    )
-    assert "Cannot use `@everyone`" in format_config_error_message(
-        error=InvalidPartyDividerRoleError(reason="everyone_role", role_id="1")
-    )
-    assert "Could not verify my role hierarchy" in format_config_error_message(
-        error=InvalidPartyDividerRoleError(reason="bot_member_missing", role_id="555")
-    )
-    assert "highest role is `@everyone`" in format_config_error_message(
-        error=InvalidPartyDividerRoleError(
-            reason="above_bot_role",
+    assert "not from this server" in _format(ConfigError.emoji_external(raw_value="999"))
+    assert "Cannot use `@everyone`" in _format(ConfigError.divider_everyone_role(role_id="1"))
+    assert "Could not verify my role hierarchy" in _format(ConfigError.divider_bot_member_missing(role_id="555"))
+    assert "highest role is `@everyone`" in _format(
+        ConfigError.divider_above_bot_role(
             role_id="555",
             bot_top_role_id="1",
             bot_top_role_is_default=True,
         )
     )
-    above_msg = format_config_error_message(
-        error=InvalidPartyDividerRoleError(
-            reason="above_bot_role",
+    above_msg = _format(
+        ConfigError.divider_above_bot_role(
             role_id="555",
             bot_top_role_id="777",
             bot_top_role_is_default=False,
         )
     )
     assert "<@&555>" in above_msg and "<@&777>" in above_msg
+    assert seen_codes == set(ConfigErrorCode)
 
-    class _UnknownConfigError(ConfigError):
-        pass
+    with pytest.raises(TypeError, match="Unsupported config error"):
+        format_config_error_message(error=AdminPermissionError())  # type: ignore[arg-type]
 
-    with pytest.raises(TypeError, match="Unsupported config error type"):
-        format_config_error_message(error=_UnknownConfigError())
+    with pytest.raises(TypeError, match="Unsupported config error"):
+        format_config_error_message(error=ConfigError(code="other", context=None))  # type: ignore[arg-type]
 
 
 def test_build_config_and_reset_prompt_embeds() -> None:

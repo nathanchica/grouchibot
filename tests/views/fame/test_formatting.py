@@ -4,17 +4,8 @@ import pytest
 
 from db.constants import FameSource
 from db.fame import FameBoardEntry
-from services.fame.errors import (
-    AlreadyGaveFameButtonError,
-    BotTargetError,
-    DuplicateFameActionError,
-    FameError,
-    FameGuildOnlyError,
-    FameMemberNotFoundError,
-    FameParseError,
-    InvalidFameMessageError,
-    SelfFameError,
-)
+from services.errors import AdminPermissionError, CommonErrorCode
+from services.fame.errors import FameCode, FameError, FameErrorCode, FameErrorContext
 from utils.constants import GUILD_ONLY_ERROR
 from views.fame.formatting import (
     FAME_ACTION_PROMPT,
@@ -74,80 +65,91 @@ def test_action_headline_prompt_message_and_button_success_helpers() -> None:
 
 
 def test_format_fame_error_message_covers_all_error_variants() -> None:
-    assert format_fame_error_message(error=FameGuildOnlyError()) == GUILD_ONLY_ERROR
-    assert format_fame_error_message(error=FameMemberNotFoundError(user_id=42)) == "Could not find server member <@42>."
-    assert format_fame_error_message(error=SelfFameError(action="drop")) == "You cannot drop your own fame!"
-    assert format_fame_error_message(error=BotTargetError(action="raise", is_system=False)) == (
-        "You cannot raise fame for a bot!"
+    seen_codes: set[FameCode] = set()
+
+    def _format(error: FameError) -> str:
+        seen_codes.add(error.code)
+        return format_fame_error_message(error=error)
+
+    assert _format(FameError.guild_only()) == GUILD_ONLY_ERROR
+    assert _format(FameError.member_not_found(user_id=42)) == "Could not find server member <@42>."
+    assert _format(FameError.self_fame(action="drop")) == "You cannot drop your own fame!"
+    assert _format(FameError.bot_target(action="raise", is_system=False)) == "You cannot raise fame for a bot!"
+    assert (
+        _format(FameError.bot_target(action="raise", is_system=True)) == "You cannot raise fame for a system account!"
     )
-    assert format_fame_error_message(error=BotTargetError(action="raise", is_system=True)) == (
-        "You cannot raise fame for a system account!"
-    )
-    assert "already gave fame" in format_fame_error_message(error=AlreadyGaveFameButtonError()).lower()
+    assert "already gave fame" in _format(FameError.already_gave_button()).lower()
 
     assert (
-        format_fame_error_message(
-            error=DuplicateFameActionError(source=FameSource.GIVE_FAME_BUTTON, target_ids=["123"])
-        )
+        _format(FameError.duplicate_action(source=FameSource.GIVE_FAME_BUTTON, target_ids=["123"]))
         == "You have already used this button to give fame to <@123>!"
     )
     assert (
-        format_fame_error_message(
-            error=DuplicateFameActionError(source=FameSource.GIVE_FAME_BUTTON, target_ids=["123", "456"])
-        )
+        _format(FameError.duplicate_action(source=FameSource.GIVE_FAME_BUTTON, target_ids=["123", "456"]))
         == "You have already used this button to give fame!"
     )
     assert (
-        format_fame_error_message(
-            error=DuplicateFameActionError(source=FameSource.FAME_MENTION_COMMAND, target_ids=["123"])
-        )
+        _format(FameError.duplicate_action(source=FameSource.FAME_MENTION_COMMAND, target_ids=["123"]))
         == "You have already performed this fame action for <@123>!"
     )
     assert (
-        format_fame_error_message(error=DuplicateFameActionError(source=FameSource.FAME_MENTION_COMMAND, target_ids=[]))
+        _format(FameError.duplicate_action(source=FameSource.FAME_MENTION_COMMAND, target_ids=[]))
         == "You have already performed this fame action!"
     )
 
-    assert format_fame_error_message(error=InvalidFameMessageError(reason="too_long", max_length=80)) == (
-        "Message must be 80 characters or fewer."
-    )
-    assert "links or server invites" in format_fame_error_message(
-        error=InvalidFameMessageError(reason="contains_url_or_invite", max_length=80)
-    )
-    with pytest.raises(ValueError, match="Unsupported fame message error reason"):
-        format_fame_error_message(error=InvalidFameMessageError(reason="other", max_length=10))  # type: ignore[arg-type]
+    assert _format(FameError.message_too_long(max_length=80)) == "Message must be 80 characters or fewer."
+    assert "links or server invites" in _format(FameError.message_contains_url_or_invite())
 
-    assert "mention at least one user" in format_fame_error_message(
-        error=FameParseError(reason="missing_targets", action="raise")
+    assert "mention at least one user" in _format(
+        FameError.parse(code=FameErrorCode.PARSE_MISSING_TARGETS, action="raise")
     )
-    assert "up to 5 users" in format_fame_error_message(
-        error=FameParseError(reason="too_many_targets", action="raise", max_targets=5)
+    assert "up to 5 users" in _format(
+        FameError.parse(code=FameErrorCode.PARSE_TOO_MANY_TARGETS, action="raise", max_targets=5)
     )
     with pytest.raises(ValueError, match="max_targets is required"):
-        format_fame_error_message(error=FameParseError(reason="too_many_targets", action="raise", max_targets=None))
+        format_fame_error_message(
+            error=FameError(
+                code=FameErrorCode.PARSE_TOO_MANY_TARGETS,
+                context=FameErrorContext(action="raise", max_targets=None),
+            )
+        )
 
-    assert "Please mention a user instead." in format_fame_error_message(
-        error=FameParseError(reason="role_target", action="check")
+    assert "Please mention a user instead." in _format(
+        FameError.parse(code=FameErrorCode.PARSE_ROLE_TARGET, action="check")
     )
-    assert "individual users instead." in format_fame_error_message(
-        error=FameParseError(reason="mass_mention_target", action="drop")
+    assert "individual users instead." in _format(
+        FameError.parse(code=FameErrorCode.PARSE_MASS_MENTION_TARGET, action="drop")
     )
-    assert format_fame_error_message(error=FameParseError(reason="invalid_check_usage")) == "Usage: `fame check @user`"
-    assert format_fame_error_message(error=FameParseError(reason="invalid_board_usage")) == "Usage: `fame board`"
-    assert "mention only one user" in format_fame_error_message(
-        error=FameParseError(reason="multiple_check_targets", action="check")
+    assert _format(FameError.parse(code=FameErrorCode.PARSE_INVALID_CHECK_USAGE, action="check")) == (
+        "Usage: `fame check @user`"
     )
-    assert "mention a user to check" in format_fame_error_message(
-        error=FameParseError(reason="missing_check_target", action="check")
+    assert _format(FameError.parse(code=FameErrorCode.PARSE_INVALID_BOARD_USAGE, action="board")) == (
+        "Usage: `fame board`"
     )
-    with pytest.raises(ValueError, match="Unsupported fame parse error reason"):
-        format_fame_error_message(error=FameParseError(reason="other"))  # type: ignore[arg-type]
+    assert "mention only one user" in _format(
+        FameError.parse(code=FameErrorCode.PARSE_MULTIPLE_CHECK_TARGETS, action="check")
+    )
+    assert "mention a user to check" in _format(
+        FameError.parse(code=FameErrorCode.PARSE_MISSING_CHECK_TARGET, action="check")
+    )
+    assert seen_codes == set(FameErrorCode) | {CommonErrorCode.GUILD_ONLY}
 
-    class _UnknownFameError(FameError):
-        pass
+    with pytest.raises(TypeError, match="Unsupported fame error"):
+        format_fame_error_message(error=AdminPermissionError())  # type: ignore[arg-type]
 
-    with pytest.raises(TypeError, match="Unsupported fame error type"):
-        format_fame_error_message(error=_UnknownFameError())
+    with pytest.raises(TypeError, match="Unsupported fame error"):
+        format_fame_error_message(error=FameError(code=CommonErrorCode.GUILD_ONLY, context=FameErrorContext()))
+
+    with pytest.raises(TypeError, match="Unsupported fame error"):
+        format_fame_error_message(error=FameError(code="other", context=None))  # type: ignore[arg-type]
+
+
+def test_fame_error_parse_guards() -> None:
+    with pytest.raises(ValueError, match="Unsupported fame parse error code"):
+        FameError.parse(code=FameErrorCode.SELF_FAME)
+
+    with pytest.raises(ValueError, match="max_targets is required for PARSE_TOO_MANY_TARGETS"):
+        FameError.parse(code=FameErrorCode.PARSE_TOO_MANY_TARGETS)
 
 
 def test_build_fame_embeds_and_profile_link_formatting() -> None:
