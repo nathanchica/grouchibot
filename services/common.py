@@ -34,22 +34,32 @@ class UserAccessRestriction:
             raise ValueError("expires_at must be None when reason is 'blocked_role'")
 
 
+def has_live_member_cache(*, guild: discord.Guild | None) -> bool:
+    """Returns True only when `guild`'s connection has the Server Members intent enabled."""
+    if guild is None:
+        return False
+    state = getattr(guild, "_state", None)
+    intents = getattr(state, "intents", None)
+    return getattr(intents, "members", False) is True
+
+
 async def resolve_guild_member_for_access_check(
     *,
     guild: discord.Guild | None,
     user_id: int | str,
     timeout_seconds: float | None = DEFAULT_TIMEOUT_LOOKUP_SECONDS,
 ) -> discord.Member | None:
-    """Resolves a guild member from cache or REST for blocked-role checks when role data is absent."""
+    """Resolves a guild member from cache (when `intents.members` is on) or REST for blocked-role checks."""
     if guild is None or isinstance(user_id, bool):
         return None
     try:
         numeric_user_id = int(user_id)
     except (TypeError, ValueError):
         return None
-    member = guild.get_member(numeric_user_id)
-    if member is not None:
-        return member
+    if has_live_member_cache(guild=guild):
+        member = guild.get_member(numeric_user_id)
+        if member is not None:
+            return member
     if timeout_seconds is not None and timeout_seconds <= 0:
         raise TimeoutError("Access check timed out before resolving guild member")
     fetch = guild.fetch_member(numeric_user_id)

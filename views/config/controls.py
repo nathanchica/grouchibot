@@ -9,12 +9,13 @@ import discord
 from db.constants import EmbedColor
 from services.config.actions import (
     clear_fame_emoji,
+    load_server_config,
     update_admin_roles,
     update_blocked_roles,
     update_embed_color,
 )
 from services.config.common import ensure_not_self_lockout, extract_custom_role_ids
-from services.config.errors import ConfigError
+from services.config.errors import AdminBlockedRoleOverlapError, ConfigError
 from utils.interactions import send_ephemeral_notice
 from views.common import (
     authorize_admin_config,
@@ -100,7 +101,7 @@ class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
         except ConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=format_config_error_message(error=err),
+                message=format_config_error_message(error=err, guild=interaction.guild),
             )
             return
 
@@ -171,9 +172,19 @@ class _ConfigRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
         except ConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=format_config_error_message(error=err),
+                message=format_config_error_message(error=err, guild=interaction.guild),
             )
-            view.sync_from_config(config=latest_config, guild=interaction.guild, note=None)
+            refreshed_config = latest_config
+            if isinstance(err, AdminBlockedRoleOverlapError):
+                try:
+                    refreshed_config = await load_server_config(db=view.db, guild_id=interaction.guild.id)
+                except Exception:
+                    logger.debug(
+                        "Failed to reload server config after overlap error in server %s",
+                        interaction.guild.id,
+                        exc_info=True,
+                    )
+            view.sync_from_config(config=refreshed_config, guild=interaction.guild, note=None)
             if view.message is None and interaction.message is not None:
                 view.message = interaction.message
             await view.refresh_message()
@@ -302,7 +313,7 @@ class ClearPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
         except ConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=format_config_error_message(error=err),
+                message=format_config_error_message(error=err, guild=interaction.guild),
             )
             return
 
@@ -359,7 +370,7 @@ class ResetAllButton(discord.ui.Button["ConfigEditView"]):
         except ConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=format_config_error_message(error=err),
+                message=format_config_error_message(error=err, guild=interaction.guild),
             )
             return
 

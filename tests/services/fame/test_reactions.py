@@ -9,6 +9,7 @@ import pytest
 from db.constants import FameSource
 from db.errors import AccessCheckLookupError, DuplicateRecordError
 from db.models import ServerConfig
+from db.timeouts import DEFAULT_TIMEOUT_LOOKUP_SECONDS
 from services.common import UserAccessRestriction
 from services.fame.errors import SelfFameError
 from services.fame.reactions import (
@@ -184,9 +185,13 @@ async def test_resolve_reaction_fame_delta_blocked_roles_member_resolution_and_f
         config=open_cfg,
     )
 
-    # Non-empty blocked_role_ids resolves uncached member via guild.get_member and blocks via real restriction check.
+    # Without Server Members intent, stale guild.get_member cache is ignored and REST fetch_member runs.
+    stale_clean = _make_member(user_id=222, role_ids=[123])
     cached_blocked = _make_member(user_id=222, role_ids=[999])
-    guild.get_member.return_value = cached_blocked
+    guild._state = MagicMock()
+    guild._state.intents = discord.Intents.default()
+    guild.get_member.return_value = stale_clean
+    guild.fetch_member = AsyncMock(return_value=cached_blocked)
     with (
         patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
         patch("services.common.fetch_active_timeout", new=AsyncMock(return_value=None)) as mock_fetch_to,
@@ -202,6 +207,30 @@ async def test_resolve_reaction_fame_delta_blocked_roles_member_resolution_and_f
             )
             is None
         )
+    guild.get_member.assert_not_called()
+    guild.fetch_member.assert_awaited_once_with(222)
+    mock_fetch_to.assert_not_awaited()
+
+    # With Server Members intent enabled, uncached payload resolves via live guild.get_member without REST fetch.
+    guild._state.intents = discord.Intents(members=True)
+    guild.get_member.return_value = cached_blocked
+    guild.fetch_member = AsyncMock()
+    with (
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
+        patch("services.common.fetch_active_timeout", new=AsyncMock(return_value=None)) as mock_fetch_to,
+    ):
+        assert (
+            await resolve_reaction_fame_delta(
+                db=db,
+                server_id="111",
+                user_id=222,
+                reaction_emoji="777",
+                reactor=None,
+                guild=guild,
+            )
+            is None
+        )
+    guild.get_member.assert_called_once_with(222)
     guild.fetch_member.assert_not_awaited()
     mock_fetch_to.assert_not_awaited()
 
@@ -225,7 +254,7 @@ async def test_resolve_reaction_fame_delta_blocked_roles_member_resolution_and_f
         )
     mock_access.assert_not_awaited()
 
-    # Allowed uncached member resolved via fetch_member passes through.
+    # Allowed uncached member resolved via fetch_member passes through with remaining timeout budget.
     fetched_clean = _make_member(user_id=222, role_ids=[123])
     guild.fetch_member = AsyncMock(return_value=fetched_clean)
     with (
@@ -240,14 +269,42 @@ async def test_resolve_reaction_fame_delta_blocked_roles_member_resolution_and_f
             reactor=None,
             guild=guild,
         ) == ReactionFameResolution(delta=1, reactor_verified=True)
-    mock_access.assert_awaited_once_with(
-        db=db,
-        guild_id="111",
-        guild=guild,
-        user=fetched_clean,
-        user_id=222,
-        config=blocked_cfg,
-    )
+    mock_access.assert_awaited_once()
+    access_kwargs = mock_access.call_args.kwargs
+    assert access_kwargs["db"] is db
+    assert access_kwargs["guild_id"] == "111"
+    assert access_kwargs["guild"] is guild
+    assert access_kwargs["user"] is fetched_clean
+    assert access_kwargs["user_id"] == 222
+    assert access_kwargs["config"] == blocked_cfg
+    assert 0 < access_kwargs["timeout_seconds"] <= DEFAULT_TIMEOUT_LOOKUP_SECONDS
+
+    # Member resolution consuming the entire shared budget fails closed without invoking access lookup.
+    async def budget_consuming_resolve(**_kwargs: object) -> discord.Member:
+        await asyncio.sleep(0.02)
+        return fetched_clean
+
+    caplog.clear()
+    with (
+        caplog.at_level(logging.WARNING),
+        patch("services.fame.reactions.DEFAULT_TIMEOUT_LOOKUP_SECONDS", 0.01),
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
+        patch("services.fame.reactions.get_user_access_restriction", new=AsyncMock()) as mock_access,
+        patch("services.fame.reactions._resolve_reaction_member", new=budget_consuming_resolve),
+    ):
+        assert (
+            await resolve_reaction_fame_delta(
+                db=db,
+                server_id="111",
+                user_id=222,
+                reaction_emoji="777",
+                reactor=None,
+                guild=guild,
+            )
+            is None
+        )
+    mock_access.assert_not_awaited()
+    assert "Reaction access check timed out after resolving member 222 in server 111" in caplog.text
 
     # Plain discord.User passed as reactor when blocked_role_ids is non-empty also resolves member and fails closed.
     plain_user = MagicMock(spec=discord.User)

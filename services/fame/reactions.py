@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import timedelta
@@ -98,18 +99,31 @@ async def resolve_reaction_fame_delta(
         return None
 
     effective_reactor: discord.User | discord.Member | None = reactor
-    if config.blocked_role_ids and not has_member_role_data(user=effective_reactor):
+    remaining_timeout: float | None = None
+    needs_member_resolve = bool(config.blocked_role_ids) and not has_member_role_data(user=effective_reactor)
+    if needs_member_resolve:
+        timeout_budget = DEFAULT_TIMEOUT_LOOKUP_SECONDS
+        deadline = asyncio.get_running_loop().time() + timeout_budget
         effective_reactor = await _resolve_reaction_member(
             guild=guild,
             user_id=user_id,
-            timeout_seconds=DEFAULT_TIMEOUT_LOOKUP_SECONDS,
+            timeout_seconds=timeout_budget,
         )
         if effective_reactor is None:
+            return None
+        remaining_timeout = deadline - asyncio.get_running_loop().time()
+        if remaining_timeout <= 0:
+            logger.warning(
+                "Reaction access check timed out after resolving member %s in server %s",
+                user_id,
+                server_id,
+            )
             return None
 
     if effective_reactor is not None and is_bot_or_system_user(effective_reactor):
         return None
 
+    timeout_kwargs: dict[str, float] = {"timeout_seconds": remaining_timeout} if remaining_timeout is not None else {}
     try:
         restriction = await get_user_access_restriction(
             db=db,
@@ -118,6 +132,7 @@ async def resolve_reaction_fame_delta(
             user=effective_reactor,
             user_id=user_id,
             config=config,
+            **timeout_kwargs,
         )
     except AccessCheckLookupError:
         return None

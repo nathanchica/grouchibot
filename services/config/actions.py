@@ -7,9 +7,10 @@ import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import EmbedColor
-from db.errors import AccessCheckLookupError, is_database_error
+from db.errors import AccessCheckLookupError, RoleOverlapError, is_database_error
 from db.models import ServerConfig
 from db.server_config import (
+    get_server_config,
     set_admin_roles,
     set_blocked_roles,
     set_embed_color,
@@ -25,6 +26,7 @@ from services.config.common import (
     validate_emoji_input,
 )
 from services.config.errors import (
+    AdminBlockedRoleOverlapError,
     ConfigError,
     ConfigSaveError,
     InvalidEmojiInputError,
@@ -44,6 +46,15 @@ class EmojiPickerReactionOutcome:
     restriction: UserAccessRestriction | None = None
     error: ConfigError | None = None
     is_db_error: bool = False
+
+
+async def load_server_config(
+    *,
+    db: AsyncIOMotorDatabase,
+    guild_id: int,
+) -> ServerConfig:
+    """Loads the server's current configuration (using the server config cache)."""
+    return await get_server_config(db=db, server_id=str(guild_id))
 
 
 async def update_embed_color(
@@ -71,7 +82,7 @@ async def update_admin_roles(
     actor: discord.User | discord.Member,
     proposed_role_ids: Iterable[str],
 ) -> ServerConfig:
-    """Validates non-self-lockout and persists updated admin role IDs for `guild_id`."""
+    """Validates non-self-lockout and disjointness, then persists updated admin role IDs for `guild_id`."""
     try:
         role_ids = normalize_role_ids(proposed_role_ids)
     except Exception as err:
@@ -83,6 +94,8 @@ async def update_admin_roles(
             server_id=str(guild_id),
             role_ids=role_ids,
         )
+    except RoleOverlapError as err:
+        raise AdminBlockedRoleOverlapError(overlapping_role_ids=err.overlapping_role_ids) from err
     except Exception as err:
         logger.exception("Failed to save admin roles for server %s", guild_id)
         raise ConfigSaveError(action="admin_roles", is_db_error=is_database_error(exc=err)) from err
@@ -95,7 +108,7 @@ async def update_blocked_roles(
     actor: discord.User | discord.Member,
     proposed_role_ids: Iterable[str],
 ) -> ServerConfig:
-    """Validates non-self-blocking and persists updated blocked role IDs for `guild_id`."""
+    """Validates non-self-blocking and disjointness, then persists updated blocked role IDs for `guild_id`."""
     try:
         role_ids = normalize_role_ids(proposed_role_ids)
     except Exception as err:
@@ -107,6 +120,8 @@ async def update_blocked_roles(
             server_id=str(guild_id),
             role_ids=role_ids,
         )
+    except RoleOverlapError as err:
+        raise AdminBlockedRoleOverlapError(overlapping_role_ids=err.overlapping_role_ids) from err
     except Exception as err:
         logger.exception("Failed to save blocked roles for server %s", guild_id)
         raise ConfigSaveError(action="blocked_roles", is_db_error=is_database_error(exc=err)) from err

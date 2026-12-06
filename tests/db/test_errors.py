@@ -6,6 +6,7 @@ from db.errors import (
     DatabaseUnavailableError,
     DuplicateRecordError,
     PartyCapacityError,
+    RoleOverlapError,
     TimeoutLookupError,
     is_database_error,
     is_duplicate_key_error,
@@ -21,6 +22,16 @@ def test_error_hierarchy():
     assert not issubclass(DuplicateRecordError, DatabaseUnavailableError)
     assert issubclass(PartyCapacityError, ValueError)
     assert not issubclass(PartyCapacityError, DatabaseUnavailableError)
+    assert issubclass(RoleOverlapError, ValueError)
+    assert not issubclass(RoleOverlapError, DatabaseUnavailableError)
+
+    overlap_err = RoleOverlapError(overlapping_role_ids=["111", "222"])
+    assert overlap_err.overlapping_role_ids == ("111", "222")
+    assert "111, 222" in str(overlap_err)
+
+    empty_overlap_err = RoleOverlapError(overlapping_role_ids=[])
+    assert empty_overlap_err.overlapping_role_ids == ()
+    assert str(empty_overlap_err) == "admin_role_ids and blocked_role_ids cannot overlap"
 
 
 @pytest.mark.parametrize(
@@ -35,6 +46,7 @@ def test_error_hierarchy():
         (ConnectionError("reset"), True),
         (DuplicateRecordError("dup"), False),
         (PartyCapacityError(max_members=1000, current_count=1000, requested_count=1), False),
+        (RoleOverlapError(overlapping_role_ids=["111"]), False),
         (ValueError("bad input"), False),
         (RuntimeError("other"), False),
     ],

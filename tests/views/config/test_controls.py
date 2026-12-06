@@ -6,11 +6,16 @@ import pytest
 
 from db.constants import EmbedColor
 from db.models import ServerConfig
-from services.config.errors import BlockedRoleSelfLockoutError, ConfigSaveError, SelfLockoutError
+from services.config.errors import (
+    AdminBlockedRoleOverlapError,
+    BlockedRoleSelfLockoutError,
+    ConfigSaveError,
+    SelfLockoutError,
+)
 from views.config import controls as controls_module
 from views.config.controls import _build_default_role_values
 from views.config.editor import ConfigEditView
-from views.config.formatting import MAX_ROLE_SELECT_VALUES
+from views.config.formatting import MAX_ROLE_SELECT_VALUES, ROLE_OVERLAP_ERROR_PREFIX
 
 
 def _make_guild(*, guild_id: int = 1, valid_role_ids: set[int] | None = None) -> MagicMock:
@@ -119,6 +124,8 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
     monkeypatch.setattr(controls_module, "authorize_admin_config", AsyncMock(return_value=fresh_config))
     notice_mock = AsyncMock()
     monkeypatch.setattr(controls_module, "send_ephemeral_notice", notice_mock)
+    load_config_mock = AsyncMock()
+    monkeypatch.setattr(controls_module, "load_server_config", load_config_mock)
     monkeypatch.setattr(controls_module, "update_admin_roles", AsyncMock(side_effect=SelfLockoutError()))
 
     # Guild ID 1 (@everyone) should be stripped before passing proposed_role_ids, and lockout syncs & refreshes.
@@ -129,14 +136,49 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
     ]
     await view.roles_select.callback(_make_interaction(guild=guild, message=msg))  # type: ignore[arg-type]
     notice_mock.assert_awaited_once()
+    load_config_mock.assert_not_awaited()
     assert view.config is fresh_config
     assert [dv.id for dv in view.roles_select.default_values] == [222]
     assert not any("Previous note." in text for text in _collect_text(view.container))
     msg.edit.assert_awaited_once_with(view=view)
 
-    # ConfigSaveError also reverts UI state via sync_from_config + refresh_message.
+    # AdminBlockedRoleOverlapError reloads latest config so concurrent changes in Blocked Roles appear in the card.
     msg.edit.reset_mock()
     notice_mock.reset_mock()
+    reloaded_after_overlap = ServerConfig(server_id="1", admin_role_ids=["222"], blocked_role_ids=["333"])
+    load_config_mock = AsyncMock(return_value=reloaded_after_overlap)
+    monkeypatch.setattr(controls_module, "load_server_config", load_config_mock)
+    monkeypatch.setattr(
+        controls_module,
+        "update_admin_roles",
+        AsyncMock(side_effect=AdminBlockedRoleOverlapError(overlapping_role_ids=["333"])),
+    )
+    await view.roles_select.callback(_make_interaction(guild=guild, message=msg))  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once()
+    assert notice_mock.call_args.kwargs["message"] == f"{ROLE_OVERLAP_ERROR_PREFIX}: Deleted role (`333`)."
+    load_config_mock.assert_awaited_once_with(db=db, guild_id=1)
+    assert view.config is reloaded_after_overlap
+    assert [dv.id for dv in view.roles_select.default_values] == [222]
+    assert any("Deleted role (`333`)" in text for text in _collect_text(view.container))
+    msg.edit.assert_awaited_once_with(view=view)
+
+    # Failed reload on AdminBlockedRoleOverlapError falls back cleanly to latest_config.
+    msg.edit.reset_mock()
+    notice_mock.reset_mock()
+    load_config_mock = AsyncMock(side_effect=RuntimeError("db down"))
+    monkeypatch.setattr(controls_module, "load_server_config", load_config_mock)
+    await view.roles_select.callback(_make_interaction(guild=guild, message=msg))  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once()
+    load_config_mock.assert_awaited_once_with(db=db, guild_id=1)
+    assert view.config is fresh_config
+    assert [dv.id for dv in view.roles_select.default_values] == [222]
+    msg.edit.assert_awaited_once_with(view=view)
+
+    # ConfigSaveError also reverts UI state via sync_from_config + refresh_message without reloading.
+    msg.edit.reset_mock()
+    notice_mock.reset_mock()
+    load_config_mock = AsyncMock()
+    monkeypatch.setattr(controls_module, "load_server_config", load_config_mock)
     monkeypatch.setattr(
         controls_module,
         "update_admin_roles",
@@ -144,6 +186,7 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
     )
     await view.roles_select.callback(_make_interaction(guild=guild, message=msg))  # type: ignore[arg-type]
     notice_mock.assert_awaited_once()
+    load_config_mock.assert_not_awaited()
     assert view.config is fresh_config
     assert [dv.id for dv in view.roles_select.default_values] == [222]
     msg.edit.assert_awaited_once_with(view=view)
@@ -191,6 +234,8 @@ async def test_blocked_roles_select_filters_everyone_and_updates_or_handles_self
     monkeypatch.setattr(controls_module, "authorize_admin_config", AsyncMock(return_value=fresh_config))
     notice_mock = AsyncMock()
     monkeypatch.setattr(controls_module, "send_ephemeral_notice", notice_mock)
+    load_config_mock = AsyncMock()
+    monkeypatch.setattr(controls_module, "load_server_config", load_config_mock)
     monkeypatch.setattr(
         controls_module,
         "update_blocked_roles",
@@ -204,14 +249,49 @@ async def test_blocked_roles_select_filters_everyone_and_updates_or_handles_self
     ]
     await view.blocked_roles_select.callback(_make_interaction(guild=guild, message=msg))  # type: ignore[arg-type]
     notice_mock.assert_awaited_once()
+    load_config_mock.assert_not_awaited()
     assert view.config is fresh_config
     assert [dv.id for dv in view.blocked_roles_select.default_values] == [333]
     assert not any("Previous note." in text for text in _collect_text(view.container))
     msg.edit.assert_awaited_once_with(view=view)
 
-    # ConfigSaveError also reverts UI state via sync_from_config + refresh_message.
+    # AdminBlockedRoleOverlapError reloads latest config so concurrent changes in Admin Roles appear in the card.
     msg.edit.reset_mock()
     notice_mock.reset_mock()
+    reloaded_after_overlap = ServerConfig(server_id="1", admin_role_ids=["333"], blocked_role_ids=["444"])
+    load_config_mock = AsyncMock(return_value=reloaded_after_overlap)
+    monkeypatch.setattr(controls_module, "load_server_config", load_config_mock)
+    monkeypatch.setattr(
+        controls_module,
+        "update_blocked_roles",
+        AsyncMock(side_effect=AdminBlockedRoleOverlapError(overlapping_role_ids=["333"])),
+    )
+    await view.blocked_roles_select.callback(_make_interaction(guild=guild, message=msg))  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once()
+    assert notice_mock.call_args.kwargs["message"] == f"{ROLE_OVERLAP_ERROR_PREFIX}: <@&333>."
+    load_config_mock.assert_awaited_once_with(db=db, guild_id=1)
+    assert view.config is reloaded_after_overlap
+    assert [dv.id for dv in view.blocked_roles_select.default_values] == []
+    assert any("**Admin Roles**\n<@&333>" in text for text in _collect_text(view.container))
+    msg.edit.assert_awaited_once_with(view=view)
+
+    # Failed reload on AdminBlockedRoleOverlapError falls back cleanly to latest_config.
+    msg.edit.reset_mock()
+    notice_mock.reset_mock()
+    load_config_mock = AsyncMock(side_effect=RuntimeError("db down"))
+    monkeypatch.setattr(controls_module, "load_server_config", load_config_mock)
+    await view.blocked_roles_select.callback(_make_interaction(guild=guild, message=msg))  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once()
+    load_config_mock.assert_awaited_once_with(db=db, guild_id=1)
+    assert view.config is fresh_config
+    assert [dv.id for dv in view.blocked_roles_select.default_values] == [333]
+    msg.edit.assert_awaited_once_with(view=view)
+
+    # ConfigSaveError also reverts UI state via sync_from_config + refresh_message without reloading.
+    msg.edit.reset_mock()
+    notice_mock.reset_mock()
+    load_config_mock = AsyncMock()
+    monkeypatch.setattr(controls_module, "load_server_config", load_config_mock)
     monkeypatch.setattr(
         controls_module,
         "update_blocked_roles",
@@ -219,6 +299,7 @@ async def test_blocked_roles_select_filters_everyone_and_updates_or_handles_self
     )
     await view.blocked_roles_select.callback(_make_interaction(guild=guild, message=msg))  # type: ignore[arg-type]
     notice_mock.assert_awaited_once()
+    load_config_mock.assert_not_awaited()
     assert view.config is fresh_config
     assert [dv.id for dv in view.blocked_roles_select.default_values] == [333]
     msg.edit.assert_awaited_once_with(view=view)

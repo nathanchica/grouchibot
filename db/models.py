@@ -29,6 +29,7 @@ from db.constants import (
 )
 from db.validators import (
     coerce_id_str,
+    ensure_disjoint_role_ids,
     ensure_distinct_fame_emojis,
     ensure_utc_datetime,
     normalize_discord_id,
@@ -154,6 +155,11 @@ class ServerConfig(_MongoModel):
     @model_validator(mode="after")
     def _validate_distinct_emojis(self) -> Self:
         ensure_distinct_fame_emojis(fame_emoji_id=self.fame_emoji_id, defame_emoji_id=self.defame_emoji_id)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_disjoint_roles(self) -> Self:
+        ensure_disjoint_role_ids(admin_role_ids=self.admin_role_ids, blocked_role_ids=self.blocked_role_ids)
         return self
 
     @field_serializer("embed_color")

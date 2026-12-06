@@ -27,7 +27,7 @@ A simple Python Discord bot with various features
   - `@grouchibot timeout cancel @user` *(Admin only)*: Ends a user's active bot timeout early (admins cannot cancel their own timeout).
   - `@grouchibot timeout list` *(Admin only)*: Lists all currently timed-out users and when their timeouts expire. See the [Timeout Guide](docs/Timeout.md) for details.
 - **Reaction-Based Fame**:
-  - Reacting to a message sent within the last 24 hours using a server's configured fame or defame emoji (standard Unicode emoji like `⭐` or custom server emoji) silently raises (+1) or drops (-1) the author's fame once per user per message, ignoring self-reactions, bots, system accounts, and webhooks.
+  - Reacting to a message sent within the last 24 hours using a server's configured fame or defame emoji (standard Unicode emoji like `⭐` or custom server emoji) silently raises (+1) or drops (-1) the author's fame once per user per message, ignoring self-reactions, bots, system accounts, webhooks, and timed-out or blocked-role users.
 
 ### Technical Features
 

@@ -6,6 +6,7 @@ import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.models import ServerConfig
+from services.common import has_live_member_cache
 from services.config.actions import process_emoji_picker_reaction
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
 from utils.emoji import extract_reaction_emoji
@@ -231,9 +232,10 @@ class ConfigEditView(discord.ui.LayoutView):
     ) -> discord.Member | None:
         if payload.member is not None:
             return payload.member
-        member = guild.get_member(payload.user_id)
-        if member is not None:
-            return member
+        if has_live_member_cache(guild=guild):
+            member = guild.get_member(payload.user_id)
+            if member is not None:
+                return member
         try:
             return await guild.fetch_member(payload.user_id)
         except (discord.NotFound, discord.HTTPException):
@@ -321,7 +323,7 @@ class ConfigEditView(discord.ui.LayoutView):
                     self.render_picker_layout(
                         field=field,
                         guild=guild,
-                        error_note=format_config_error_message(error=outcome.error),
+                        error_note=format_config_error_message(error=outcome.error, guild=guild),
                     )
                     await self._safe_edit_view()
                     continue

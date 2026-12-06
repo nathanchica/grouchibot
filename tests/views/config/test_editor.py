@@ -198,10 +198,13 @@ async def test_emoji_picker_handles_timeout_and_resolves_member_fallbacks() -> N
     db = MagicMock()
     guild = MagicMock(spec=discord.Guild)
     guild.id = 1
+    guild._state = MagicMock()
+    guild._state.intents = discord.Intents.default()
     guild.get_role.return_value = None
     guild.get_emoji.return_value = None
+    stale_member = SimpleNamespace(id=10)
     fetched_member = SimpleNamespace(id=10)
-    guild.get_member.return_value = None
+    guild.get_member.return_value = stale_member
     guild.fetch_member = AsyncMock(return_value=fetched_member)
 
     message = SimpleNamespace(id=500, guild=guild, edit=AsyncMock())
@@ -209,8 +212,19 @@ async def test_emoji_picker_handles_timeout_and_resolves_member_fallbacks() -> N
     view = ConfigEditView(db=db, author_id=10, config=ServerConfig(server_id="1"), guild=guild, bot=bot)  # type: ignore[arg-type]
     view.message = message  # type: ignore[assignment]
 
+    # Without Server Members intent, ignores stale guild.get_member cache and fetches fresh member.
     resolved = await view._resolve_reaction_member(guild=guild, payload=_make_payload(member=None))  # type: ignore[arg-type]
     assert resolved is fetched_member
+    guild.get_member.assert_not_called()
+    guild.fetch_member.assert_awaited_once_with(10)
+
+    # With Server Members intent enabled, uses live guild.get_member without REST fetch.
+    guild._state.intents = discord.Intents(members=True)
+    guild.fetch_member.reset_mock()
+    resolved_cached = await view._resolve_reaction_member(guild=guild, payload=_make_payload(member=None))  # type: ignore[arg-type]
+    assert resolved_cached is stale_member
+    guild.get_member.assert_called_once_with(10)
+    guild.fetch_member.assert_not_awaited()
 
     await view.enter_emoji_picker(field="fame", interaction=_make_interaction(guild=guild, client=bot))  # type: ignore[arg-type]
     assert view._reaction_task is not None

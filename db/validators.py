@@ -17,6 +17,7 @@ from db.constants import (
     PartyCategory,
     PartyMembershipType,
 )
+from db.errors import RoleOverlapError
 from utils.emoji import emoji_comparison_key, normalize_optional_emoji
 from utils.text import normalize_single_line
 
@@ -67,6 +68,31 @@ def normalize_discord_ids(
 def normalize_role_ids(role_ids: Iterable[str]) -> list[str]:
     """Validates and deduplicates an iterable of Discord role ID strings."""
     return normalize_discord_ids(role_ids, field_name="role_id", param_name="role_ids")
+
+
+def find_overlapping_role_ids(
+    *,
+    admin_role_ids: Iterable[str],
+    blocked_role_ids: Iterable[str],
+) -> list[str]:
+    """Returns deduplicated role IDs present in both `admin_role_ids` and `blocked_role_ids`, preserving admin order."""
+    normalized_admin = normalize_role_ids(admin_role_ids)
+    normalized_blocked_set = set(normalize_role_ids(blocked_role_ids))
+    return [role_id for role_id in normalized_admin if role_id in normalized_blocked_set]
+
+
+def ensure_disjoint_role_ids(
+    *,
+    admin_role_ids: Iterable[str],
+    blocked_role_ids: Iterable[str],
+) -> None:
+    """Raises `RoleOverlapError` if `admin_role_ids` and `blocked_role_ids` share any role IDs."""
+    overlapping = find_overlapping_role_ids(
+        admin_role_ids=admin_role_ids,
+        blocked_role_ids=blocked_role_ids,
+    )
+    if overlapping:
+        raise RoleOverlapError(overlapping_role_ids=overlapping)
 
 
 def validate_fame_source(value: object) -> FameSource:

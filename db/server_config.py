@@ -1,13 +1,16 @@
 from collections.abc import Iterable
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from async_lru import alru_cache
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 from db.constants import COLLECTION_SERVER_CONFIGS, DEFAULT_EMBED_COLOR, EmbedColor
+from db.errors import RoleOverlapError, is_duplicate_key_error
 from db.models import ServerConfig
 from db.validators import (
+    ensure_disjoint_role_ids,
     normalize_discord_id,
     normalize_role_ids,
     validate_embed_color,
@@ -107,19 +110,77 @@ async def set_embed_color(
     )
 
 
+async def _upsert_disjoint_role_field(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+    target_field: Literal["admin_role_ids", "blocked_role_ids"],
+    other_field: Literal["admin_role_ids", "blocked_role_ids"],
+    proposed_role_ids: list[str],
+    update_ops: dict[str, Any],
+    max_attempts: int = 3,
+) -> ServerConfig:
+    """Atomically updates a role list field only if it does not overlap with `other_field`."""
+    server_id_str = normalize_discord_id(server_id, field_name="server_id")
+    collection = db[COLLECTION_SERVER_CONFIGS]
+    for _ in range(max_attempts):
+        doc = await collection.find_one_and_update(
+            {"server_id": server_id_str, other_field: {"$nin": proposed_role_ids}},
+            update_ops,
+            return_document=ReturnDocument.AFTER,
+        )
+        if doc is not None:
+            invalidate_server_config_cache(db=db, server_id=server_id_str)
+            return ServerConfig.from_dict(doc)
+
+        existing = await collection.find_one({"server_id": server_id_str})
+        if existing is not None:
+            raw_other = existing.get(other_field)
+            other_role_ids = normalize_role_ids(raw_other) if raw_other is not None else []
+            admin_roles = proposed_role_ids if target_field == "admin_role_ids" else other_role_ids
+            blocked_roles = proposed_role_ids if target_field == "blocked_role_ids" else other_role_ids
+            try:
+                ensure_disjoint_role_ids(admin_role_ids=admin_roles, blocked_role_ids=blocked_roles)
+            except RoleOverlapError:
+                invalidate_server_config_cache(db=db, server_id=server_id_str)
+                raise
+            continue
+
+        new_doc: dict[str, Any] = {
+            "server_id": server_id_str,
+            "embed_color": DEFAULT_EMBED_COLOR.value,
+            target_field: list(proposed_role_ids),
+            other_field: [],
+        }
+        doc_to_insert = dict(new_doc)
+        try:
+            result = await collection.insert_one(doc_to_insert)
+        except DuplicateKeyError as err:
+            if is_duplicate_key_error(exc=err):
+                continue
+            raise
+        config_doc = {**new_doc, "_id": result.inserted_id} if result.inserted_id is not None else new_doc
+        invalidate_server_config_cache(db=db, server_id=server_id_str)
+        return ServerConfig.from_dict(config_doc)
+
+    raise RuntimeError(f"Failed to update {target_field} for server '{server_id_str}' due to concurrent modifications")
+
+
 async def add_admin_role(
     *,
     db: AsyncIOMotorDatabase,
     server_id: str,
     role_id: str,
 ) -> ServerConfig:
-    """Adds a role ID to the server's admin role list without duplicates."""
+    """Adds a role ID to the server's admin role list without duplicates or blocked-role overlap."""
     normalized_role_id = normalize_discord_id(role_id, field_name="role_id")
-    return await _upsert_server_config(
+    return await _upsert_disjoint_role_field(
         db=db,
         server_id=server_id,
+        target_field="admin_role_ids",
+        other_field="blocked_role_ids",
+        proposed_role_ids=[normalized_role_id],
         update_ops={"$addToSet": {"admin_role_ids": normalized_role_id}},
-        set_on_insert={"embed_color": DEFAULT_EMBED_COLOR.value, "blocked_role_ids": []},
     )
 
 
@@ -149,13 +210,22 @@ async def set_admin_roles(
     server_id: str,
     role_ids: Iterable[str],
 ) -> ServerConfig:
-    """Replaces the server's admin role ID list with the deduplicated role IDs."""
+    """Replaces the server's admin role ID list with deduplicated role IDs that do not overlap blocked roles."""
     normalized_roles = normalize_role_ids(role_ids)
-    return await _upsert_server_config(
+    if not normalized_roles:
+        return await _upsert_server_config(
+            db=db,
+            server_id=server_id,
+            update_ops={"$set": {"admin_role_ids": []}},
+            set_on_insert={"embed_color": DEFAULT_EMBED_COLOR.value, "blocked_role_ids": []},
+        )
+    return await _upsert_disjoint_role_field(
         db=db,
         server_id=server_id,
+        target_field="admin_role_ids",
+        other_field="blocked_role_ids",
+        proposed_role_ids=normalized_roles,
         update_ops={"$set": {"admin_role_ids": normalized_roles}},
-        set_on_insert={"embed_color": DEFAULT_EMBED_COLOR.value, "blocked_role_ids": []},
     )
 
 
@@ -165,13 +235,22 @@ async def set_blocked_roles(
     server_id: str,
     role_ids: Iterable[str],
 ) -> ServerConfig:
-    """Replaces the server's blocked role ID list with the deduplicated role IDs."""
+    """Replaces the server's blocked role ID list with deduplicated role IDs that do not overlap admin roles."""
     normalized_roles = normalize_role_ids(role_ids)
-    return await _upsert_server_config(
+    if not normalized_roles:
+        return await _upsert_server_config(
+            db=db,
+            server_id=server_id,
+            update_ops={"$set": {"blocked_role_ids": []}},
+            set_on_insert={"embed_color": DEFAULT_EMBED_COLOR.value, "admin_role_ids": []},
+        )
+    return await _upsert_disjoint_role_field(
         db=db,
         server_id=server_id,
+        target_field="blocked_role_ids",
+        other_field="admin_role_ids",
+        proposed_role_ids=normalized_roles,
         update_ops={"$set": {"blocked_role_ids": normalized_roles}},
-        set_on_insert={"embed_color": DEFAULT_EMBED_COLOR.value, "admin_role_ids": []},
     )
 
 
@@ -218,6 +297,7 @@ async def upsert_server_config(
     validated_color = validate_embed_color(embed_color)
     normalized_roles = normalize_role_ids(admin_role_ids)
     normalized_blocked_roles = normalize_role_ids(blocked_role_ids)
+    ensure_disjoint_role_ids(admin_role_ids=normalized_roles, blocked_role_ids=normalized_blocked_roles)
     normalized_fame, normalized_defame = validate_fame_emoji_ids(
         fame_emoji_id=fame_emoji_id,
         defame_emoji_id=defame_emoji_id,

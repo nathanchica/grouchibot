@@ -1,11 +1,15 @@
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from bson import ObjectId
 from pydantic import ValidationError
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 from db.constants import COLLECTION_SERVER_CONFIGS, DEFAULT_EMBED_COLOR, EmbedColor
+from db.errors import RoleOverlapError
 from db.server_config import (
     SERVER_CONFIG_CACHE_TTL_SECONDS,
     add_admin_role,
@@ -115,12 +119,8 @@ async def test_add_remove_and_set_admin_roles():
     added = await add_admin_role(db=mock_db, server_id="guild_1", role_id=" role_1 ")
     assert added.admin_role_ids == ["role_1"]
     col.find_one_and_update.assert_awaited_with(
-        {"server_id": "guild_1"},
-        {
-            "$addToSet": {"admin_role_ids": "role_1"},
-            "$setOnInsert": {"server_id": "guild_1", "embed_color": "aqua", "blocked_role_ids": []},
-        },
-        upsert=True,
+        {"server_id": "guild_1", "blocked_role_ids": {"$nin": ["role_1"]}},
+        {"$addToSet": {"admin_role_ids": "role_1"}},
         return_document=ReturnDocument.AFTER,
     )
 
@@ -150,9 +150,22 @@ async def test_add_remove_and_set_admin_roles():
     replaced = await set_admin_roles(db=mock_db, server_id="guild_1", role_ids=["role_1", "role_2", "role_1"])
     assert replaced.admin_role_ids == ["role_1", "role_2"]
     col.find_one_and_update.assert_awaited_with(
+        {"server_id": "guild_1", "blocked_role_ids": {"$nin": ["role_1", "role_2"]}},
+        {"$set": {"admin_role_ids": ["role_1", "role_2"]}},
+        return_document=ReturnDocument.AFTER,
+    )
+
+    col.find_one_and_update.return_value = {
+        "server_id": "guild_1",
+        "embed_color": "aqua",
+        "admin_role_ids": [],
+    }
+    cleared = await set_admin_roles(db=mock_db, server_id="guild_1", role_ids=[])
+    assert cleared.admin_role_ids == []
+    col.find_one_and_update.assert_awaited_with(
         {"server_id": "guild_1"},
         {
-            "$set": {"admin_role_ids": ["role_1", "role_2"]},
+            "$set": {"admin_role_ids": []},
             "$setOnInsert": {"server_id": "guild_1", "embed_color": "aqua", "blocked_role_ids": []},
         },
         upsert=True,
@@ -179,9 +192,23 @@ async def test_set_blocked_roles():
     )
     assert replaced.blocked_role_ids == ["role_3", "role_4"]
     col.find_one_and_update.assert_awaited_with(
+        {"server_id": "guild_1", "admin_role_ids": {"$nin": ["role_3", "role_4"]}},
+        {"$set": {"blocked_role_ids": ["role_3", "role_4"]}},
+        return_document=ReturnDocument.AFTER,
+    )
+
+    col.find_one_and_update.return_value = {
+        "server_id": "guild_1",
+        "embed_color": "aqua",
+        "admin_role_ids": [],
+        "blocked_role_ids": [],
+    }
+    cleared = await set_blocked_roles(db=mock_db, server_id="guild_1", role_ids=[])
+    assert cleared.blocked_role_ids == []
+    col.find_one_and_update.assert_awaited_with(
         {"server_id": "guild_1"},
         {
-            "$set": {"blocked_role_ids": ["role_3", "role_4"]},
+            "$set": {"blocked_role_ids": []},
             "$setOnInsert": {"server_id": "guild_1", "embed_color": "aqua", "admin_role_ids": []},
         },
         upsert=True,
@@ -294,11 +321,125 @@ async def test_set_fame_emojis_and_upsert_validate_and_guard_none_doc():
         await set_fame_emojis(db=mock_db, server_id="guild_1", fame_emoji_id="⭐", defame_emoji_id="⭐️")
     with pytest.raises(ValueError, match="embed_color"):
         await upsert_server_config(db=mock_db, server_id="guild_1", embed_color="invalid")
+    with pytest.raises(RoleOverlapError) as overlap_exc:
+        await upsert_server_config(
+            db=mock_db,
+            server_id="guild_1",
+            admin_role_ids=["111", "222"],
+            blocked_role_ids=["222", "333"],
+        )
+    assert overlap_exc.value.overlapping_role_ids == ("222",)
     col.find_one_and_update.assert_not_called()
 
     col.find_one_and_update.return_value = None
     with pytest.raises(RuntimeError, match="Failed to upsert server config"):
         await set_embed_color(db=mock_db, server_id="guild_1", embed_color=EmbedColor.RED)
+
+
+async def test_disjoint_role_insert_overlap_rejection_and_concurrency_retries():
+    col = MagicMock()
+    mock_db = _mock_server_configs_db(col)
+    inserted_id = ObjectId()
+
+    # Missing document inserts cleanly and invalidates cache.
+    col.find_one = AsyncMock(side_effect=[{"server_id": "guild_1", "embed_color": "aqua"}, None])
+    await get_server_config(db=mock_db, server_id="guild_1")
+    col.find_one_and_update = AsyncMock(return_value=None)
+    col.insert_one = AsyncMock(return_value=SimpleNamespace(inserted_id=inserted_id))
+
+    created = await set_admin_roles(db=mock_db, server_id="guild_1", role_ids=["111", "222"])
+    assert created._id == inserted_id
+    assert created.admin_role_ids == ["111", "222"]
+    assert created.blocked_role_ids == []
+    col.insert_one.assert_awaited_once_with(
+        {
+            "server_id": "guild_1",
+            "embed_color": "aqua",
+            "admin_role_ids": ["111", "222"],
+            "blocked_role_ids": [],
+        }
+    )
+    assert invalidate_server_config_cache(db=mock_db, server_id="guild_1") is False
+
+    # Overlap rejection for add_admin_role, set_admin_roles, and set_blocked_roles invalidates cache without insert.
+    for fn, existing_doc, expected_overlap in (
+        (
+            lambda: add_admin_role(db=mock_db, server_id="guild_1", role_id="222"),
+            {"server_id": "guild_1", "admin_role_ids": ["111"], "blocked_role_ids": ["222"]},
+            ("222",),
+        ),
+        (
+            lambda: set_admin_roles(db=mock_db, server_id="guild_1", role_ids=["111", "222", "333"]),
+            {"server_id": "guild_1", "admin_role_ids": [], "blocked_role_ids": ["333", "222"]},
+            ("222", "333"),
+        ),
+        (
+            lambda: set_blocked_roles(db=mock_db, server_id="guild_1", role_ids=["111", "444"]),
+            {"server_id": "guild_1", "admin_role_ids": ["444", "111"], "blocked_role_ids": []},
+            ("444", "111"),
+        ),
+    ):
+        col.find_one = AsyncMock(return_value={"server_id": "guild_1", "embed_color": "aqua"})
+        await get_server_config(db=mock_db, server_id="guild_1")
+        col.find_one_and_update = AsyncMock(return_value=None)
+        col.find_one = AsyncMock(return_value=existing_doc)
+        col.insert_one = AsyncMock()
+        with pytest.raises(RoleOverlapError) as exc_info:
+            await fn()
+        assert exc_info.value.overlapping_role_ids == expected_overlap
+        col.insert_one.assert_not_awaited()
+        assert invalidate_server_config_cache(db=mock_db, server_id="guild_1") is False
+
+    # Concurrent DuplicateKeyError on insert retries cleanly and succeeds on second attempt.
+    async def mutating_dup_insert(doc: dict) -> SimpleNamespace:
+        doc["_id"] = ObjectId()
+        raise DuplicateKeyError("E11000 duplicate key error")
+
+    col.find_one_and_update = AsyncMock(
+        side_effect=[
+            None,
+            {"server_id": "guild_1", "embed_color": "aqua", "admin_role_ids": [], "blocked_role_ids": ["999"]},
+        ]
+    )
+    col.find_one = AsyncMock(return_value=None)
+    col.insert_one = AsyncMock(side_effect=mutating_dup_insert)
+    retried = await set_blocked_roles(db=mock_db, server_id="guild_1", role_ids=["999"])
+    assert retried.blocked_role_ids == ["999"]
+    assert col.find_one_and_update.await_count == 2
+
+    # TransientTransactionError DuplicateKeyError is not retried.
+    col.find_one_and_update = AsyncMock(return_value=None)
+    col.find_one = AsyncMock(return_value=None)
+    col.insert_one = AsyncMock(
+        side_effect=DuplicateKeyError(
+            "E11000 duplicate key error",
+            11000,
+            {"code": 11000, "errorLabels": ["TransientTransactionError"]},
+        )
+    )
+    with pytest.raises(DuplicateKeyError):
+        await set_admin_roles(db=mock_db, server_id="guild_1", role_ids=["111"])
+    assert col.insert_one.await_count == 1
+
+    # Concurrent overlap cleared between find_one_and_update and find_one retries and succeeds.
+    col.find_one_and_update = AsyncMock(
+        side_effect=[
+            None,
+            {"server_id": "guild_1", "embed_color": "aqua", "admin_role_ids": ["111"], "blocked_role_ids": []},
+        ]
+    )
+    col.find_one = AsyncMock(return_value={"server_id": "guild_1", "admin_role_ids": [], "blocked_role_ids": []})
+    col.insert_one = AsyncMock()
+    recovered = await set_admin_roles(db=mock_db, server_id="guild_1", role_ids=["111"])
+    assert recovered.admin_role_ids == ["111"]
+    col.insert_one.assert_not_awaited()
+    assert col.find_one_and_update.await_count == 2
+
+    # Exhausted retries raise RuntimeError.
+    col.find_one_and_update = AsyncMock(return_value=None)
+    col.find_one = AsyncMock(return_value={"server_id": "guild_1", "admin_role_ids": [], "blocked_role_ids": []})
+    with pytest.raises(RuntimeError, match="concurrent modifications"):
+        await set_admin_roles(db=mock_db, server_id="guild_1", role_ids=["111"])
 
 
 @pytest.mark.parametrize(

@@ -42,7 +42,7 @@ class _ConfirmResetButton(discord.ui.Button["ConfigResetConfirmView"]):
         except ConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=format_config_error_message(error=err),
+                message=format_config_error_message(error=err, guild=interaction.guild),
             )
             return
 

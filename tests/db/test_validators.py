@@ -14,10 +14,13 @@ from db.constants import (
     PartyCategory,
     PartyMembershipType,
 )
+from db.errors import RoleOverlapError
 from db.validators import (
     coerce_id_str,
+    ensure_disjoint_role_ids,
     ensure_distinct_fame_emojis,
     ensure_utc_datetime,
+    find_overlapping_role_ids,
     normalize_discord_id,
     normalize_discord_ids,
     normalize_optional_discord_id,
@@ -109,6 +112,31 @@ def test_normalize_role_ids():
 
     with pytest.raises(ValueError, match="role_id"):
         normalize_role_ids(["10", "   "])
+
+
+def test_find_overlapping_and_ensure_disjoint_role_ids():
+    assert find_overlapping_role_ids(admin_role_ids=[], blocked_role_ids=[]) == []
+    assert find_overlapping_role_ids(admin_role_ids=["10", "20"], blocked_role_ids=["30", "40"]) == []
+    assert find_overlapping_role_ids(
+        admin_role_ids=[" 20 ", "10", "20", "30"],
+        blocked_role_ids=["30", " 20 ", "30"],
+    ) == ["20", "30"]
+
+    ensure_disjoint_role_ids(admin_role_ids=[], blocked_role_ids=[])
+    ensure_disjoint_role_ids(admin_role_ids=["10"], blocked_role_ids=["20"])
+
+    with pytest.raises(RoleOverlapError) as exc_info:
+        ensure_disjoint_role_ids(
+            admin_role_ids=["10", " 20 ", "30"],
+            blocked_role_ids=["30", "20", "30"],
+        )
+    assert exc_info.value.overlapping_role_ids == ("20", "30")
+
+    with pytest.raises(TypeError, match="role_ids"):
+        find_overlapping_role_ids(admin_role_ids="10", blocked_role_ids=["10"])  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError, match="role_ids"):
+        ensure_disjoint_role_ids(admin_role_ids=["10"], blocked_role_ids="10")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

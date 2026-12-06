@@ -111,6 +111,8 @@ The bot will block any **Admin Roles** change or **Reset** that would immediatel
 
 ### Blocked Role Self-Lockout & Enforcement
 - **No self-blocking:** The bot blocks any **Blocked Roles** update that includes a role you currently hold. `@everyone` is automatically ignored if selected.
+- **No Admin/Blocked overlap:** A role cannot be in both **Admin Roles** and **Blocked Roles** at the same time; remove it from one list before adding it to the other.
+- **Blocked roles take precedence over admin access:** If a member holds a configured blocked role alongside a separate Admin Role (or Discord's `Moderate Members` / `Administrator` permission), the blocked role takes precedence and blocks them from all bot interactions until the blocked role is removed (or another admin updates Blocked Roles), matching [Bot Timeout](Timeout.md) enforcement.
 - **Global enforcement:** Members holding any configured blocked role receive *"You do not have permission to interact with the bot."* (ephemerally on slash commands, buttons, and modals; auto-deleted after 10 seconds on mention commands; empty choices on autocomplete; and silently ignored on reaction fame).
 
 ### Emoji Rules
@@ -139,6 +141,7 @@ The bot will block any **Admin Roles** change or **Reset** that would immediatel
 | `Only the admin who ran this command can use these controls.` | You clicked someone else's editor or reset prompt. Run `@grouchibot config edit` or `@grouchibot config reset` yourself. |
 | `Cannot apply this change because it would remove your own admin access...` | Ensure you hold at least one role in the new Admin Roles list (or have `Moderate Members` / `Administrator` when clearing roles or resetting). |
 | `Cannot apply this change because you currently hold one or more of the selected blocked roles...` | Remove yourself from the selected blocked role (or exclude that role from Blocked Roles) before saving. |
+| `Cannot apply this change because a role cannot be in both Admin Roles and Blocked Roles...` | Remove the overlapping role(s) from Admin Roles or Blocked Roles first before adding them to the other list. |
 | `You do not have permission to interact with the bot.` | You currently hold a role configured in this server's **Blocked Roles** list. Ask a server admin or complete server verification to remove the role. |
 | `Custom emoji ... is not from this server.` | Pick a standard Unicode emoji or a custom emoji uploaded to this server. |
 | `fame_emoji_id and defame_emoji_id must be different` | Choose a different emoji than the one already used for Fame or Defame. |

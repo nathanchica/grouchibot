@@ -259,16 +259,32 @@ async def test_get_user_access_restriction_resolves_missing_member_role_data_and
 
     guild = MagicMock(spec=discord.Guild)
     guild.id = 111
-    guild.get_member = MagicMock(return_value=blocked_member)
-    guild.fetch_member = AsyncMock()
+    guild._state = MagicMock()
+    guild._state.intents = discord.Intents.default()
+    guild.get_member = MagicMock(return_value=clean_member)
+    guild.fetch_member = AsyncMock(return_value=blocked_member)
 
-    # Plain discord.User with non-empty blocked_role_ids resolves via guild.get_member and blocks.
+    # Without Server Members intent, stale guild.get_member cache (e.g., voice cache) is ignored and REST fetch runs.
     with (
         patch("services.common.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
         patch("services.common.get_active_user_timeout", new=AsyncMock(return_value=None)),
     ):
         res = await get_user_access_restriction(db=db, guild_id=111, guild=guild, user=plain_user)
     assert res == UserAccessRestriction(reason="blocked_role")
+    guild.get_member.assert_not_called()
+    guild.fetch_member.assert_awaited_once_with(222)
+
+    # With Server Members intent enabled, plain discord.User resolves via live guild.get_member without REST fetch.
+    guild._state.intents = discord.Intents(members=True)
+    guild.get_member = MagicMock(return_value=blocked_member)
+    guild.fetch_member = AsyncMock()
+    with (
+        patch("services.common.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
+        patch("services.common.get_active_user_timeout", new=AsyncMock(return_value=None)),
+    ):
+        res = await get_user_access_restriction(db=db, guild_id=111, guild=guild, user=plain_user)
+    assert res == UserAccessRestriction(reason="blocked_role")
+    guild.get_member.assert_called_once_with(222)
     guild.fetch_member.assert_not_awaited()
 
     # Pre-loaded config + user=None resolves via guild.fetch_member and returns clean/timeout when allowed.

@@ -79,7 +79,7 @@ async def handle_reset_config(
     except ConfigError as err:
         await send_non_pinging_reply(
             context=context,
-            message=format_config_error_message(error=err),
+            message=format_config_error_message(error=err, guild=context.guild),
         )
         return
 

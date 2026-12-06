@@ -203,6 +203,18 @@ def test_server_config_from_dict_null_defaults_copy_isolation_and_errors():
     with pytest.raises(ValueError, match="must be different"):
         ServerConfig(server_id="123", fame_emoji_id="⭐", defame_emoji_id="⭐️")
 
+    with pytest.raises(ValidationError, match="cannot overlap"):
+        ServerConfig(server_id="123", admin_role_ids=["111", " 222 "], blocked_role_ids=["222", "333"])
+
+    with pytest.raises(ValidationError, match="cannot overlap"):
+        ServerConfig.from_dict(
+            {
+                "server_id": "123",
+                "admin_role_ids": ["111"],
+                "blocked_role_ids": [" 111 "],
+            }
+        )
+
     oid = ObjectId()
     config = ServerConfig(
         server_id="123",

@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from typing import Literal
 
 from services.errors import ServiceError
@@ -19,6 +20,19 @@ class BlockedRoleSelfLockoutError(ConfigError):
 
     def __init__(self) -> None:
         super().__init__("Proposed blocked roles would block caller's own access")
+
+
+class AdminBlockedRoleOverlapError(ConfigError):
+    """Raised when proposed admin and blocked roles share one or more role IDs."""
+
+    def __init__(self, *, overlapping_role_ids: Sequence[str]) -> None:
+        self.overlapping_role_ids: tuple[str, ...] = tuple(overlapping_role_ids)
+        if self.overlapping_role_ids:
+            joined = ", ".join(self.overlapping_role_ids)
+            message = f"Admin roles and blocked roles cannot overlap ({joined})"
+        else:
+            message = "Admin roles and blocked roles cannot overlap"
+        super().__init__(message)
 
 
 class InvalidEmojiInputError(ConfigError):

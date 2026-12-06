@@ -6,6 +6,7 @@ import pytest
 from db.constants import EmbedColor
 from db.models import ServerConfig
 from services.config.errors import (
+    AdminBlockedRoleOverlapError,
     BlockedRoleSelfLockoutError,
     ConfigError,
     ConfigSaveError,
@@ -17,6 +18,7 @@ from utils.constants import GENERIC_ERROR
 from views.config.formatting import (
     BLOCKED_ROLE_SELF_LOCKOUT_ERROR,
     CONFIG_SAVE_ERROR,
+    ROLE_OVERLAP_ERROR_PREFIX,
     SELF_LOCKOUT_ERROR,
     build_config_embed,
     build_reset_prompt_embed,
@@ -73,6 +75,23 @@ def test_format_admin_and_blocked_roles_display() -> None:
 def test_format_config_error_message_covers_all_supported_errors() -> None:
     assert format_config_error_message(error=SelfLockoutError()) == SELF_LOCKOUT_ERROR
     assert format_config_error_message(error=BlockedRoleSelfLockoutError()) == BLOCKED_ROLE_SELF_LOCKOUT_ERROR
+    assert (
+        format_config_error_message(error=AdminBlockedRoleOverlapError(overlapping_role_ids=["111", "222"]))
+        == f"{ROLE_OVERLAP_ERROR_PREFIX}: <@&111>, <@&222>."
+    )
+    guild = MagicMock()
+    guild.get_role.side_effect = lambda rid: SimpleNamespace(id=rid) if rid == 111 else None
+    assert (
+        format_config_error_message(
+            error=AdminBlockedRoleOverlapError(overlapping_role_ids=["111", "222"]),
+            guild=guild,
+        )
+        == f"{ROLE_OVERLAP_ERROR_PREFIX}: <@&111>, Deleted role (`222`)."
+    )
+    assert (
+        format_config_error_message(error=AdminBlockedRoleOverlapError(overlapping_role_ids=[]))
+        == f"{ROLE_OVERLAP_ERROR_PREFIX}."
+    )
     assert (
         format_config_error_message(error=SameFameEmojiError()) == "fame_emoji_id and defame_emoji_id must be different"
     )

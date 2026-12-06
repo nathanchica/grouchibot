@@ -54,6 +54,19 @@ class PartyLeaderCapacityError(ValueError):
         super().__init__(f"Party cannot exceed {max_leaders} leaders")
 
 
+class RoleOverlapError(ValueError):
+    """Raised when one or more role IDs appear in both `admin_role_ids` and `blocked_role_ids`."""
+
+    def __init__(self, *, overlapping_role_ids: Sequence[str]) -> None:
+        self.overlapping_role_ids: tuple[str, ...] = tuple(overlapping_role_ids)
+        if self.overlapping_role_ids:
+            joined = ", ".join(self.overlapping_role_ids)
+            message = f"admin_role_ids and blocked_role_ids cannot overlap (overlapping role IDs: {joined})"
+        else:
+            message = "admin_role_ids and blocked_role_ids cannot overlap"
+        super().__init__(message)
+
+
 def is_database_error(*, exc: BaseException) -> bool:
     """Returns True when `exc` indicates database unavailability, connectivity loss, or query failure."""
     return isinstance(exc, DatabaseUnavailableError | PyMongoError | TimeoutError | ConnectionError)

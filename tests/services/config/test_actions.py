@@ -6,11 +6,12 @@ import pytest
 from pymongo.errors import ServerSelectionTimeoutError
 
 from db.constants import EmbedColor
-from db.errors import AccessCheckLookupError
+from db.errors import AccessCheckLookupError, RoleOverlapError
 from db.models import ServerConfig
 from services.common import UserAccessRestriction
 from services.config.actions import (
     clear_fame_emoji,
+    load_server_config,
     process_emoji_picker_reaction,
     reset_server_config,
     update_admin_roles,
@@ -19,6 +20,7 @@ from services.config.actions import (
     update_fame_emojis,
 )
 from services.config.errors import (
+    AdminBlockedRoleOverlapError,
     BlockedRoleSelfLockoutError,
     ConfigSaveError,
     InvalidEmojiInputError,
@@ -51,6 +53,15 @@ def _make_guild(*, emoji_ids: list[int] | None = None) -> MagicMock:
     emoji_map = {eid: MagicMock(spec=discord.Emoji, id=eid) for eid in (emoji_ids or [555001])}
     guild.get_emoji = MagicMock(side_effect=lambda eid: emoji_map.get(eid))
     return guild
+
+
+async def test_load_server_config_delegates_to_db():
+    db = MagicMock()
+    expected = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD)
+
+    with patch("services.config.actions.get_server_config", new=AsyncMock(return_value=expected)) as mock_get:
+        assert await load_server_config(db=db, guild_id=111) == expected
+    mock_get.assert_awaited_once_with(db=db, server_id="111")
 
 
 async def test_update_embed_color_success_and_error_classification():
@@ -120,6 +131,16 @@ async def test_update_admin_roles_enforces_lockout_saves_and_wraps_errors():
 
     with (
         patch(
+            "services.config.actions.set_admin_roles",
+            new=AsyncMock(side_effect=RoleOverlapError(overlapping_role_ids=["888"])),
+        ),
+        pytest.raises(AdminBlockedRoleOverlapError) as overlap_exc,
+    ):
+        await update_admin_roles(db=db, guild_id=111, actor=non_mod_admin, proposed_role_ids=["999", "888"])
+    assert overlap_exc.value.overlapping_role_ids == ("888",)
+
+    with (
+        patch(
             "services.config.actions.set_admin_roles", new=AsyncMock(side_effect=ServerSelectionTimeoutError("down"))
         ),
         pytest.raises(ConfigSaveError) as db_exc,
@@ -166,6 +187,16 @@ async def test_update_blocked_roles_enforces_self_block_saves_and_wraps_errors()
         )
     assert res == updated
     mock_set.assert_awaited_once_with(db=db, server_id="111", role_ids=["777", "888"])
+
+    with (
+        patch(
+            "services.config.actions.set_blocked_roles",
+            new=AsyncMock(side_effect=RoleOverlapError(overlapping_role_ids=["777", "888"])),
+        ),
+        pytest.raises(AdminBlockedRoleOverlapError) as overlap_exc,
+    ):
+        await update_blocked_roles(db=db, guild_id=111, actor=actor, proposed_role_ids=["777", "888"])
+    assert overlap_exc.value.overlapping_role_ids == ("777", "888")
 
     with (
         patch(

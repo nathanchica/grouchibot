@@ -5,6 +5,7 @@ import discord
 
 from db.models import ServerConfig
 from services.config.errors import (
+    AdminBlockedRoleOverlapError,
     BlockedRoleSelfLockoutError,
     ConfigError,
     ConfigSaveError,
@@ -26,6 +27,9 @@ SELF_LOCKOUT_ERROR: Final[str] = (
 BLOCKED_ROLE_SELF_LOCKOUT_ERROR: Final[str] = (
     "Cannot apply this change because you currently hold one or more of the selected blocked roles, "
     "which would block your own access to the bot."
+)
+ROLE_OVERLAP_ERROR_PREFIX: Final[str] = (
+    "Cannot apply this change because a role cannot be in both Admin Roles and Blocked Roles"
 )
 CONFIG_SAVE_ERROR: Final[str] = "Failed to save server configuration. Please try again later."
 
@@ -66,12 +70,17 @@ def format_blocked_roles_display(*, role_ids: Sequence[str], guild: discord.Guil
     return _format_role_mentions(role_ids=role_ids, guild=guild)
 
 
-def format_config_error_message(*, error: ConfigError) -> str:
+def format_config_error_message(*, error: ConfigError, guild: discord.Guild | None = None) -> str:
     """Formats a user-facing error message for expected server configuration rejections and failures."""
     if isinstance(error, SelfLockoutError):
         return SELF_LOCKOUT_ERROR
     if isinstance(error, BlockedRoleSelfLockoutError):
         return BLOCKED_ROLE_SELF_LOCKOUT_ERROR
+    if isinstance(error, AdminBlockedRoleOverlapError):
+        if error.overlapping_role_ids:
+            roles_display = _format_role_mentions(role_ids=error.overlapping_role_ids, guild=guild)
+            return f"{ROLE_OVERLAP_ERROR_PREFIX}: {roles_display}."
+        return f"{ROLE_OVERLAP_ERROR_PREFIX}."
     if isinstance(error, InvalidEmojiInputError):
         if error.reason == "unreadable":
             return "Could not read that reaction emoji. Please try another."
