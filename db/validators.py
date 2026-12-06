@@ -17,6 +17,7 @@ from db.constants import (
     PartyCategory,
     PartyMembershipType,
 )
+from db.errors import RoleOverlapError
 from utils.emoji import emoji_comparison_key, normalize_optional_emoji
 from utils.text import normalize_single_line
 
@@ -67,6 +68,20 @@ def normalize_discord_ids(
 def normalize_role_ids(role_ids: Iterable[str]) -> list[str]:
     """Validates and deduplicates an iterable of Discord role ID strings."""
     return normalize_discord_ids(role_ids, field_name="role_id", param_name="role_ids")
+
+
+def ensure_disjoint_admin_and_blocked_roles(
+    *,
+    admin_role_ids: Iterable[str],
+    blocked_role_ids: Iterable[str],
+) -> None:
+    """Raises ValueError if any role ID appears in both admin_role_ids and blocked_role_ids."""
+    if isinstance(admin_role_ids, str | bytes) or isinstance(blocked_role_ids, str | bytes):
+        raise TypeError("role_ids must be an iterable of role ID strings, not a single string or bytes")
+    admin_set = set(admin_role_ids)
+    blocked_set = set(blocked_role_ids)
+    if admin_set & blocked_set:
+        raise RoleOverlapError("admin_role_ids and blocked_role_ids cannot overlap")
 
 
 def validate_fame_source(value: object) -> FameSource:

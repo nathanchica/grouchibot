@@ -137,6 +137,8 @@ async def test_handle_fame_reaction_skips_when_delta_is_none():
         server_id="111",
         user_id=222,
         reaction_emoji="777",
+        reactor=payload.member,
+        guild=None,
     )
     mock_bot_check.assert_not_awaited()
     mock_author.assert_not_awaited()
@@ -221,6 +223,8 @@ async def test_handle_fame_reaction_records_fame_with_and_without_bot_user(
         server_id="111",
         user_id=222,
         reaction_emoji=expected_emoji_str,
+        reactor=payload.member,
+        guild=guild,
     )
     mock_bot_check.assert_not_awaited()
     mock_author.assert_awaited_once_with(bot=bot, payload=payload, guild=guild)

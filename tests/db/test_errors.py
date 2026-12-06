@@ -5,6 +5,8 @@ from db.errors import (
     DatabaseUnavailableError,
     DuplicateRecordError,
     PartyCapacityError,
+    RoleOverlapError,
+    ServerConfigLookupError,
     TimeoutLookupError,
     is_database_error,
     is_duplicate_key_error,
@@ -14,10 +16,13 @@ from db.errors import (
 def test_error_hierarchy():
     assert issubclass(DatabaseUnavailableError, RuntimeError)
     assert issubclass(TimeoutLookupError, DatabaseUnavailableError)
+    assert issubclass(ServerConfigLookupError, DatabaseUnavailableError)
     assert issubclass(DuplicateRecordError, Exception)
     assert not issubclass(DuplicateRecordError, DatabaseUnavailableError)
     assert issubclass(PartyCapacityError, ValueError)
     assert not issubclass(PartyCapacityError, DatabaseUnavailableError)
+    assert issubclass(RoleOverlapError, ValueError)
+    assert not issubclass(RoleOverlapError, DatabaseUnavailableError)
 
 
 @pytest.mark.parametrize(
@@ -25,12 +30,14 @@ def test_error_hierarchy():
     [
         (DatabaseUnavailableError("down"), True),
         (TimeoutLookupError("timed out"), True),
+        (ServerConfigLookupError("config fail"), True),
         (PyMongoError("mongo failure"), True),
         (ServerSelectionTimeoutError("unreachable"), True),
         (TimeoutError("timeout"), True),
         (ConnectionError("reset"), True),
         (DuplicateRecordError("dup"), False),
         (PartyCapacityError(max_members=1000, current_count=1000, requested_count=1), False),
+        (RoleOverlapError("overlap"), False),
         (ValueError("bad input"), False),
         (RuntimeError("other"), False),
     ],

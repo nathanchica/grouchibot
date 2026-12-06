@@ -30,10 +30,15 @@ def format_emoji_display(*, emoji_value: str | None, guild: discord.Guild | None
     return emoji_value
 
 
-def format_admin_roles_display(*, role_ids: Sequence[str], guild: discord.Guild | None) -> str:
-    """Formats configured admin role IDs for display in config embeds."""
+def _format_role_ids_display(
+    *,
+    role_ids: Sequence[str],
+    guild: discord.Guild | None,
+    empty_display: str,
+) -> str:
+    """Formats configured role IDs for display in config embeds and views."""
     if not role_ids:
-        return "None *(defaults to Moderate Members / Administrator)*"
+        return empty_display
     formatted: list[str] = []
     for role_id in role_ids:
         if guild is not None and role_id.isdigit() and guild.get_role(int(role_id)) is None:
@@ -41,6 +46,28 @@ def format_admin_roles_display(*, role_ids: Sequence[str], guild: discord.Guild 
         else:
             formatted.append(f"<@&{role_id}>")
     return ", ".join(formatted)
+
+
+def format_admin_roles_display(*, role_ids: Sequence[str], guild: discord.Guild | None) -> str:
+    """Formats configured admin role IDs for display in config embeds."""
+    return _format_role_ids_display(
+        role_ids=role_ids,
+        guild=guild,
+        empty_display="None *(defaults to Moderate Members / Administrator)*",
+    )
+
+
+def format_blocked_roles_display(*, role_ids: Sequence[str], guild: discord.Guild | None) -> str:
+    """Formats configured blocked role IDs for display in config embeds and views."""
+    return _format_role_ids_display(
+        role_ids=role_ids,
+        guild=guild,
+        empty_display="None",
+    )
+
+
+def _format_role_mentions(*, role_ids: Sequence[str]) -> str:
+    return ", ".join(f"<@&{role_id}>" for role_id in role_ids)
 
 
 def format_party_divider_role_display(*, role_id: str | None, guild: discord.Guild | None) -> str:
@@ -65,6 +92,35 @@ def format_config_error_message(*, error: ConfigError) -> str:
     match error.code:
         case ConfigErrorCode.SELF_LOCKOUT:
             return SELF_LOCKOUT_ERROR
+        case ConfigErrorCode.ADMIN_BLOCKED_ROLE_OVERLAP:
+            mentions = _format_role_mentions(role_ids=ctx.role_ids)
+            is_single = len(ctx.role_ids) == 1
+            if ctx.overlap_target == "admin":
+                return (
+                    f"Cannot add {mentions} to admin roles because {'it is' if is_single else 'they are'} "
+                    f"in the role blocklist. Remove {'it' if is_single else 'them'} from Blocked Roles first."
+                )
+            return (
+                f"Cannot add {mentions} to blocked roles because {'it is' if is_single else 'they are'} "
+                f"configured as {'an admin role' if is_single else 'admin roles'}. "
+                f"Remove {'it' if is_single else 'them'} from Admin Roles first."
+            )
+        case ConfigErrorCode.BLOCKED_EVERYONE_ROLE:
+            return "Cannot add `@everyone` to blocked roles. Please select custom roles instead."
+        case ConfigErrorCode.BLOCKED_SELF_ROLE:
+            mentions = _format_role_mentions(role_ids=ctx.role_ids)
+            pronoun = "it" if len(ctx.role_ids) == 1 else "them"
+            return (
+                f"Cannot add {mentions} to blocked roles because you currently hold {pronoun}, "
+                "which would block your own access to the bot."
+            )
+        case ConfigErrorCode.BLOCKED_PARTY_ROLE:
+            mentions = _format_role_mentions(role_ids=ctx.role_ids)
+            is_single = len(ctx.role_ids) == 1
+            return (
+                f"Cannot add {mentions} to blocked roles because {'it is' if is_single else 'they are'} "
+                f"managed by {'a server party' if is_single else 'server parties'}."
+            )
         case ConfigErrorCode.EMOJI_UNREADABLE:
             return "Could not read that reaction emoji. Please try another."
         case ConfigErrorCode.EMOJI_INVALID_FORMAT:
@@ -126,6 +182,11 @@ def build_config_embed(
         inline=False,
     )
     embed.add_field(
+        name="Blocked Roles",
+        value=format_blocked_roles_display(role_ids=config.blocked_role_ids, guild=guild),
+        inline=False,
+    )
+    embed.add_field(
         name="Party Divider Role",
         value=format_party_divider_role_display(role_id=config.party_divider_role_id, guild=guild),
         inline=False,
@@ -156,6 +217,8 @@ def build_reset_prompt_embed(
             "This will reset all server settings back to their defaults.\n\n"
             f"- **Embed Color:** `{config.embed_color.value}` → `{default_config.embed_color.value}`\n"
             f"- **Admin Roles:** {format_admin_roles_display(role_ids=config.admin_role_ids, guild=guild)} "
+            "→ `None`\n"
+            f"- **Blocked Roles:** {format_blocked_roles_display(role_ids=config.blocked_role_ids, guild=guild)} "
             "→ `None`\n"
             f"- **Party Divider Role:** "
             f"{format_party_divider_role_display(role_id=config.party_divider_role_id, guild=guild)} "

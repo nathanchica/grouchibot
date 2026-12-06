@@ -9,6 +9,7 @@ from bson import ObjectId
 from db.constants import PartyAccess, PartyCategory, PartyMembershipType
 from db.errors import DatabaseUnavailableError
 from db.models import Party, PartyMember
+from services.common import UserRestriction
 from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.party.errors import PartyError
@@ -22,7 +23,7 @@ from services.party.types import (
     PartyRef,
     UpdatePartySelfResult,
 )
-from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
+from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
 from utils.duration import DurationErrorCode
 from views import common as common_views
 from views.common import format_timeout_notice
@@ -80,9 +81,9 @@ async def test_modal_timeout_and_guild_checks_block_timed_out_users_and_deduplic
     create_mock = AsyncMock()
     monkeypatch.setattr(modals_module, "create_server_party", create_mock)
 
-    # 1. Active timeout blocks both interaction_check and direct on_submit.
-    timeout_lookup = AsyncMock(return_value=SimpleNamespace(expires_at=expires_at))
-    monkeypatch.setattr(common_views, "fetch_active_timeout", timeout_lookup)
+    # 1. Active timeout and blocked role block both interaction_check and direct on_submit.
+    timeout_lookup = AsyncMock(return_value=UserRestriction.timeout(expires_at=expires_at))
+    monkeypatch.setattr(common_views, "check_user_restriction", timeout_lookup)
 
     modal = CreatePartyModal(db=db)
     timed_out_ix = _make_interaction(guild_id=1, user_id=100)
@@ -100,14 +101,26 @@ async def test_modal_timeout_and_guild_checks_block_timed_out_users_and_deduplic
         ephemeral=True,
     )
 
+    monkeypatch.setattr(
+        common_views,
+        "check_user_restriction",
+        AsyncMock(return_value=UserRestriction.blocked_role()),
+    )
+    blocked_ix = _make_interaction(guild_id=1, user_id=100)
+    assert await modal.interaction_check(blocked_ix) is False  # type: ignore[arg-type]
+    blocked_ix.response.send_message.assert_awaited_once_with(
+        BOT_ACCESS_DENIED_ERROR,
+        ephemeral=True,
+    )
+
     # 2. Guild-only check on DM modal submission.
     dm_ix = _make_interaction(guild_id=None, user_id=100)
     await modal.on_submit(dm_ix)  # type: ignore[arg-type]
     dm_ix.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
 
-    # 3. Caller-only modal blocks mismatched author_id, and deduplicates timeout lookup on valid submit.
+    # 3. Caller-only modal blocks mismatched author_id, and deduplicates restriction lookup on valid submit.
     clear_lookup = AsyncMock(return_value=None)
-    monkeypatch.setattr(common_views, "fetch_active_timeout", clear_lookup)
+    monkeypatch.setattr(common_views, "check_user_restriction", clear_lookup)
 
     caller_modal = CreatePartyModal(db=db, author_id=100)
     wrong_caller_ix = _make_interaction(guild_id=1, user_id=999)
@@ -150,7 +163,7 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     assert len(payload) == 5
     assert [row["label"] for row in payload] == ["Name", "Alias", "Category", "Access", "Description"]
 
-    monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
     missing_cat_ix = _make_interaction()
     await create_modal.on_submit(missing_cat_ix)  # type: ignore[arg-type]
     missing_cat_ix.response.send_message.assert_awaited_once_with(
@@ -261,7 +274,7 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = MagicMock()
-    monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
     party = _make_party()
     assert party.id is not None
 
@@ -381,7 +394,7 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = MagicMock()
-    monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
     party = _make_party()
     assert party.id is not None
     http_err = discord.HTTPException(MagicMock(status=500, reason="Error"), "edit failed")

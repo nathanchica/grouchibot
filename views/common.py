@@ -8,14 +8,14 @@ from discord.ext import commands
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import DEFAULT_EMBED_COLOR
-from db.errors import TimeoutLookupError, is_database_error
+from db.errors import DatabaseUnavailableError, is_database_error
 from db.models import ServerConfig
-from db.timeouts import fetch_active_timeout
-from services.common import authorize_server_admin
+from services.common import UserRestriction, UserRestrictionKind, authorize_server_admin, check_user_restriction
 from services.context import GuildContext
-from services.errors import AdminPermissionError
+from services.errors import AdminPermissionError, RestrictionVerificationError
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
+    BOT_ACCESS_DENIED_ERROR,
     CONFIG_LOAD_ERROR,
     GENERIC_ERROR,
     GUILD_ONLY_ERROR,
@@ -163,6 +163,19 @@ def format_timeout_notice(*, expires_at: datetime) -> str:
     return f"You are timed out from using bot commands until {format_discord_timestamp(timestamp=expires_at)}."
 
 
+def format_user_restriction_notice(*, restriction: UserRestriction) -> str:
+    """Formats the user-facing message shown when a restricted user attempts an action."""
+    match restriction.kind:
+        case UserRestrictionKind.BLOCKED_ROLE:
+            return BOT_ACCESS_DENIED_ERROR
+        case UserRestrictionKind.TIMEOUT:
+            if restriction.expires_at is None:
+                raise ValueError("Timeout restriction requires expires_at")
+            return format_timeout_notice(expires_at=restriction.expires_at)
+        case _:
+            assert_never(restriction.kind)
+
+
 def _format_duration_bound(*, seconds: int) -> str:
     """Formats a positive whole-second duration bound using its largest exact unit."""
     units = (
@@ -219,25 +232,26 @@ def sanitize_db_error_message(*, err: BaseException, fallback: str) -> str:
     return GENERIC_ERROR if is_database_error(exc=err) else fallback
 
 
-async def _authorize_not_timed_out(
+async def _authorize_not_restricted(
     *,
     interaction: discord.Interaction,
     db: AsyncIOMotorDatabase,
     guild_id: int,
 ) -> bool:
     try:
-        timeout = await fetch_active_timeout(
+        restriction = await check_user_restriction(
             db=db,
             guild_id=guild_id,
-            user_id=interaction.user.id,
+            user=interaction.user,
+            guild=interaction.guild,
         )
-    except TimeoutLookupError:
+    except (DatabaseUnavailableError, RestrictionVerificationError):
         await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
         return False
-    if timeout is not None:
+    if restriction is not None:
         await send_ephemeral_notice(
             interaction=interaction,
-            message=format_timeout_notice(expires_at=timeout.expires_at),
+            message=format_user_restriction_notice(restriction=restriction),
         )
         return False
 
@@ -249,12 +263,12 @@ async def authorize_guild_user_interaction(
     interaction: discord.Interaction,
     db: AsyncIOMotorDatabase,
 ) -> bool:
-    """Verifies guild presence and active timeout status for shared interactive controls and modals."""
+    """Verifies guild presence and restriction status for shared interactive controls and modals."""
     if interaction.guild is None:
         await send_ephemeral_notice(interaction=interaction, message=GUILD_ONLY_ERROR)
         return False
 
-    return await _authorize_not_timed_out(
+    return await _authorize_not_restricted(
         interaction=interaction,
         db=db,
         guild_id=interaction.guild.id,
@@ -268,7 +282,7 @@ async def authorize_caller_interaction(
     db: AsyncIOMotorDatabase,
     caller_error: str = CALLER_ONLY_CONTROL_ERROR,
 ) -> bool:
-    """Verifies guild, caller identity, and active timeout status without checking admin permissions."""
+    """Verifies guild, caller identity, and restriction status without checking admin permissions."""
     if interaction.guild is None:
         await send_ephemeral_notice(interaction=interaction, message=GUILD_ONLY_ERROR)
         return False
@@ -277,7 +291,7 @@ async def authorize_caller_interaction(
         await send_ephemeral_notice(interaction=interaction, message=caller_error)
         return False
 
-    return await _authorize_not_timed_out(
+    return await _authorize_not_restricted(
         interaction=interaction,
         db=db,
         guild_id=interaction.guild.id,
@@ -290,7 +304,7 @@ async def authorize_admin_config(
     author_id: int,
     db: AsyncIOMotorDatabase,
 ) -> ServerConfig | None:
-    """Verifies caller, timeout, and current admin permission, returning the latest ServerConfig or None."""
+    """Verifies caller, restriction status, and current admin permission, returning the latest ServerConfig or None."""
     if not await authorize_caller_interaction(
         interaction=interaction,
         author_id=author_id,
@@ -322,7 +336,7 @@ async def authorize_admin_interaction(
     author_id: int,
     db: AsyncIOMotorDatabase,
 ) -> bool:
-    """Verifies guild, caller identity, timeout status, and current admin permission."""
+    """Verifies guild, caller identity, restriction status, and current admin permission."""
     return (
         await authorize_admin_config(
             interaction=interaction,

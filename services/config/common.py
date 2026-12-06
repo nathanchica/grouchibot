@@ -4,11 +4,11 @@ from typing import Literal
 import discord
 
 from db.models import ServerConfig
-from db.validators import validate_fame_emoji_ids
+from db.validators import normalize_role_ids, validate_fame_emoji_ids
 from services.common import is_role_at_or_above
 from services.config.errors import ConfigError
 from utils.emoji import normalize_emoji
-from utils.perms import is_server_admin
+from utils.perms import has_any_role, is_server_admin
 
 
 def would_lock_out_admin(
@@ -34,6 +34,29 @@ def extract_custom_admin_role_ids(*, roles: Iterable[discord.Role], guild_id: in
     """Filters out `@everyone` / default roles and returns custom role ID strings."""
     guild_id_str = str(guild_id)
     return [str(role.id) for role in roles if not role.is_default() and str(role.id) != guild_id_str]
+
+
+def extract_blocked_role_ids(*, roles: Iterable[discord.Role], guild_id: int) -> list[str]:
+    """Validates selected blocked roles (rejecting `@everyone`) and returns deduplicated role ID strings."""
+    guild_id_str = str(guild_id)
+    raw_ids: list[str] = []
+    for role in roles:
+        role_id_str = str(role.id)
+        if getattr(role, "is_default", lambda: False)() or role_id_str == guild_id_str:
+            raise ConfigError.blocked_everyone_role(role_id=role_id_str)
+        raw_ids.append(role_id_str)
+    return normalize_role_ids(raw_ids)
+
+
+def ensure_not_blocking_self(
+    *,
+    user: discord.User | discord.Member,
+    proposed_role_ids: Iterable[str],
+) -> None:
+    """Raises `ConfigError` (`BLOCKED_SELF_ROLE`) if `proposed_role_ids` includes any role held by `user`."""
+    held_ids = [rid for rid in normalize_role_ids(proposed_role_ids) if has_any_role(user=user, role_ids=(rid,))]
+    if held_ids:
+        raise ConfigError.blocked_self_role(role_ids=held_ids)
 
 
 def validate_party_divider_role(

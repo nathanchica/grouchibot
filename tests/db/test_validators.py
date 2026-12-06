@@ -14,8 +14,10 @@ from db.constants import (
     PartyCategory,
     PartyMembershipType,
 )
+from db.errors import RoleOverlapError
 from db.validators import (
     coerce_id_str,
+    ensure_disjoint_admin_and_blocked_roles,
     ensure_distinct_fame_emojis,
     ensure_utc_datetime,
     normalize_discord_id,
@@ -109,6 +111,17 @@ def test_normalize_role_ids():
 
     with pytest.raises(ValueError, match="role_id"):
         normalize_role_ids(["10", "   "])
+
+
+def test_ensure_disjoint_admin_and_blocked_roles():
+    ensure_disjoint_admin_and_blocked_roles(admin_role_ids=[], blocked_role_ids=[])
+    ensure_disjoint_admin_and_blocked_roles(admin_role_ids=["10", "20"], blocked_role_ids=["30", "40"])
+
+    with pytest.raises(RoleOverlapError, match="cannot overlap"):
+        ensure_disjoint_admin_and_blocked_roles(admin_role_ids=["10", "20"], blocked_role_ids=["20", "30"])
+
+    with pytest.raises(TypeError, match="role_ids"):
+        ensure_disjoint_admin_and_blocked_roles(admin_role_ids="10", blocked_role_ids=["20"])
 
 
 @pytest.mark.parametrize(

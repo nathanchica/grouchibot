@@ -5,10 +5,17 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from db.constants import DEFAULT_EMBED_COLOR
-from db.errors import DatabaseUnavailableError, TimeoutLookupError
+from db.errors import DatabaseUnavailableError, ServerConfigLookupError, TimeoutLookupError
 from db.models import ServerConfig
-from services.errors import AdminPermissionError
-from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
+from services.common import UserRestriction
+from services.errors import AdminPermissionError, RestrictionVerificationError
+from utils.constants import (
+    ADMIN_PERMISSION_ERROR,
+    BOT_ACCESS_DENIED_ERROR,
+    CONFIG_LOAD_ERROR,
+    GENERIC_ERROR,
+    GUILD_ONLY_ERROR,
+)
 from utils.duration import DurationErrorCode, DurationErrorContext
 from views import common as common_views
 from views.common import (
@@ -21,6 +28,7 @@ from views.common import (
     authorize_guild_user_interaction,
     format_duration_error,
     format_timeout_notice,
+    format_user_restriction_notice,
     sanitize_db_error_message,
 )
 
@@ -41,13 +49,17 @@ def test_format_timeout_notice_and_sanitize_db_error_message() -> None:
     assert format_timeout_notice(expires_at=expires_at) == (
         f"You are timed out from using bot commands until <t:{int(expires_at.timestamp())}:F>."
     )
+    assert format_user_restriction_notice(restriction=UserRestriction.blocked_role()) == BOT_ACCESS_DENIED_ERROR
+    assert format_user_restriction_notice(restriction=UserRestriction.timeout(expires_at=expires_at)) == (
+        format_timeout_notice(expires_at=expires_at)
+    )
 
     assert sanitize_db_error_message(err=DatabaseUnavailableError("down"), fallback="custom") == GENERIC_ERROR
     assert sanitize_db_error_message(err=TimeoutError("timed out"), fallback="custom") == GENERIC_ERROR
     assert sanitize_db_error_message(err=ValueError("bad"), fallback="custom") == "custom"
 
 
-async def test_authorize_caller_interaction_rejects_dm_wrong_caller_lookup_error_and_active_timeout(
+async def test_authorize_caller_interaction_rejects_dm_wrong_caller_lookup_error_and_restrictions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = MagicMock()
@@ -75,7 +87,25 @@ async def test_authorize_caller_interaction_rejects_dm_wrong_caller_lookup_error
         caller_error="Custom caller error.",
     )
 
-    monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(side_effect=TimeoutLookupError("db err")))
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(side_effect=TimeoutLookupError("db err")))
+    assert not await authorize_caller_interaction(
+        interaction=_make_interaction(guild_id=1, user_id=10),  # type: ignore[arg-type]
+        author_id=10,
+        db=db,
+    )
+
+    monkeypatch.setattr(
+        common_views, "check_user_restriction", AsyncMock(side_effect=ServerConfigLookupError("cfg err"))
+    )
+    assert not await authorize_caller_interaction(
+        interaction=_make_interaction(guild_id=1, user_id=10),  # type: ignore[arg-type]
+        author_id=10,
+        db=db,
+    )
+
+    monkeypatch.setattr(
+        common_views, "check_user_restriction", AsyncMock(side_effect=RestrictionVerificationError("fetch failed"))
+    )
     assert not await authorize_caller_interaction(
         interaction=_make_interaction(guild_id=1, user_id=10),  # type: ignore[arg-type]
         author_id=10,
@@ -84,7 +114,20 @@ async def test_authorize_caller_interaction_rejects_dm_wrong_caller_lookup_error
 
     expires_at = datetime(2025, 6, 1, 12, 0, tzinfo=UTC)
     monkeypatch.setattr(
-        common_views, "fetch_active_timeout", AsyncMock(return_value=SimpleNamespace(expires_at=expires_at))
+        common_views,
+        "check_user_restriction",
+        AsyncMock(return_value=UserRestriction.timeout(expires_at=expires_at)),
+    )
+    assert not await authorize_caller_interaction(
+        interaction=_make_interaction(guild_id=1, user_id=10),  # type: ignore[arg-type]
+        author_id=10,
+        db=db,
+    )
+
+    monkeypatch.setattr(
+        common_views,
+        "check_user_restriction",
+        AsyncMock(return_value=UserRestriction.blocked_role()),
     )
     assert not await authorize_caller_interaction(
         interaction=_make_interaction(guild_id=1, user_id=10),  # type: ignore[arg-type]
@@ -97,11 +140,14 @@ async def test_authorize_caller_interaction_rejects_dm_wrong_caller_lookup_error
         CALLER_ONLY_CONTROL_ERROR,
         "Custom caller error.",
         GENERIC_ERROR,
+        GENERIC_ERROR,
+        GENERIC_ERROR,
         format_timeout_notice(expires_at=expires_at),
+        BOT_ACCESS_DENIED_ERROR,
     ]
 
 
-async def test_authorize_guild_user_interaction_allows_any_non_timed_out_guild_user(
+async def test_authorize_guild_user_interaction_allows_any_unrestricted_guild_user(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = MagicMock()
@@ -117,7 +163,15 @@ async def test_authorize_guild_user_interaction_allows_any_non_timed_out_guild_u
         db=db,
     )
 
-    monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(side_effect=TimeoutLookupError("db err")))
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(side_effect=TimeoutLookupError("db err")))
+    assert not await authorize_guild_user_interaction(
+        interaction=_make_interaction(guild_id=1, user_id=42),  # type: ignore[arg-type]
+        db=db,
+    )
+
+    monkeypatch.setattr(
+        common_views, "check_user_restriction", AsyncMock(side_effect=RestrictionVerificationError("fetch failed"))
+    )
     assert not await authorize_guild_user_interaction(
         interaction=_make_interaction(guild_id=1, user_id=42),  # type: ignore[arg-type]
         db=db,
@@ -126,15 +180,25 @@ async def test_authorize_guild_user_interaction_allows_any_non_timed_out_guild_u
     expires_at = datetime(2025, 6, 1, 12, 0, tzinfo=UTC)
     monkeypatch.setattr(
         common_views,
-        "fetch_active_timeout",
-        AsyncMock(return_value=SimpleNamespace(expires_at=expires_at)),
+        "check_user_restriction",
+        AsyncMock(return_value=UserRestriction.timeout(expires_at=expires_at)),
     )
     assert not await authorize_guild_user_interaction(
         interaction=_make_interaction(guild_id=1, user_id=42),  # type: ignore[arg-type]
         db=db,
     )
 
-    monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        common_views,
+        "check_user_restriction",
+        AsyncMock(return_value=UserRestriction.blocked_role()),
+    )
+    assert not await authorize_guild_user_interaction(
+        interaction=_make_interaction(guild_id=1, user_id=42),  # type: ignore[arg-type]
+        db=db,
+    )
+
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
     assert await authorize_guild_user_interaction(
         interaction=_make_interaction(guild_id=1, user_id=999),  # type: ignore[arg-type]
         db=db,
@@ -143,7 +207,9 @@ async def test_authorize_guild_user_interaction_allows_any_non_timed_out_guild_u
     assert notices == [
         GUILD_ONLY_ERROR,
         GENERIC_ERROR,
+        GENERIC_ERROR,
         format_timeout_notice(expires_at=expires_at),
+        BOT_ACCESS_DENIED_ERROR,
     ]
 
 
@@ -151,7 +217,7 @@ async def test_authorize_caller_interaction_allows_valid_caller(monkeypatch: pyt
     db = MagicMock()
     send_notice = AsyncMock()
     monkeypatch.setattr(common_views, "send_ephemeral_notice", send_notice)
-    monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
 
     allowed = await authorize_caller_interaction(
         interaction=_make_interaction(guild_id=1, user_id=10),  # type: ignore[arg-type]
@@ -174,7 +240,7 @@ async def test_authorize_admin_config_and_interaction_handle_caller_perms_db_and
         notices.append(message)
 
     monkeypatch.setattr(common_views, "send_ephemeral_notice", fake_send_notice)
-    monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
 
     wrong_user_config = await authorize_admin_config(
         interaction=_make_interaction(guild_id=123, user_id=99),  # type: ignore[arg-type]

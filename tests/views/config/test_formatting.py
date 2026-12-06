@@ -12,6 +12,7 @@ from views.config.formatting import (
     build_config_embed,
     build_reset_prompt_embed,
     format_admin_roles_display,
+    format_blocked_roles_display,
     format_config_error_message,
     format_emoji_display,
     format_party_divider_role_display,
@@ -56,6 +57,16 @@ def test_format_admin_roles_display() -> None:
 
     assert format_admin_roles_display(role_ids=["111", "222"], guild=guild) == ("<@&111>, Deleted role (`222`)")
     assert format_admin_roles_display(role_ids=["111", "222"], guild=None) == "<@&111>, <@&222>"
+
+
+def test_format_blocked_roles_display() -> None:
+    assert format_blocked_roles_display(role_ids=[], guild=None) == "None"
+
+    guild = MagicMock()
+    guild.get_role.side_effect = lambda rid: SimpleNamespace(id=rid) if rid == 333 else None
+
+    assert format_blocked_roles_display(role_ids=["333", "444"], guild=guild) == ("<@&333>, Deleted role (`444`)")
+    assert format_blocked_roles_display(role_ids=["333", "444"], guild=None) == "<@&333>, <@&444>"
 
 
 def test_format_party_divider_role_display() -> None:
@@ -104,6 +115,21 @@ def test_format_config_error_message_covers_all_supported_errors() -> None:
         )
     )
     assert "<@&555>" in above_msg and "<@&777>" in above_msg
+    assert "Cannot add `@everyone` to blocked roles" in _format(ConfigError.blocked_everyone_role(role_id="1"))
+    self_single = _format(ConfigError.blocked_self_role(role_ids=("777",)))
+    assert "<@&777>" in self_single and "hold it" in self_single
+    self_multi = _format(ConfigError.blocked_self_role(role_ids=("777", "888")))
+    assert "<@&777>, <@&888>" in self_multi and "hold them" in self_multi
+
+    overlap_admin = _format(ConfigError.admin_blocked_role_overlap(role_ids=("777",), overlap_target="admin"))
+    assert "to admin roles" in overlap_admin and "Blocked Roles" in overlap_admin
+    overlap_blocked = _format(ConfigError.admin_blocked_role_overlap(role_ids=("111", "222"), overlap_target="blocked"))
+    assert "to blocked roles" in overlap_blocked and "Admin Roles" in overlap_blocked
+
+    party_single = _format(ConfigError.blocked_party_role(role_ids=("555",)))
+    assert "managed by a server party" in party_single
+    party_multi = _format(ConfigError.blocked_party_role(role_ids=("555", "666")))
+    assert "managed by server parties" in party_multi
     assert seen_codes == set(ConfigErrorCode)
 
     with pytest.raises(TypeError, match="Unsupported config error"):
@@ -115,13 +141,14 @@ def test_format_config_error_message_covers_all_supported_errors() -> None:
 
 def test_build_config_and_reset_prompt_embeds() -> None:
     guild = MagicMock()
-    guild.get_role.side_effect = lambda rid: SimpleNamespace(id=rid) if rid in {111, 555} else None
+    guild.get_role.side_effect = lambda rid: SimpleNamespace(id=rid) if rid in {111, 333, 555} else None
     guild.get_emoji.return_value = None
 
     config = ServerConfig(
         server_id="1",
         embed_color=EmbedColor.RED,
         admin_role_ids=["111"],
+        blocked_role_ids=["333"],
         party_divider_role_id="555",
         fame_emoji_id="⭐",
         defame_emoji_id="999",
@@ -135,6 +162,7 @@ def test_build_config_and_reset_prompt_embeds() -> None:
     assert [(field.name, field.value) for field in summary.fields] == [
         ("Embed Color", f"`red` (`#{EmbedColor.RED.hex_value:06X}`)"),
         ("Admin Roles", "<@&111>"),
+        ("Blocked Roles", "<@&333>"),
         ("Party Divider Role", "<@&555>"),
         ("Fame Emoji (+1)", "⭐"),
         ("Defame Emoji (-1)", "Custom emoji (`999`) — unavailable in this server"),
@@ -147,6 +175,7 @@ def test_build_config_and_reset_prompt_embeds() -> None:
     assert reset_embed.description is not None
     assert f"`red` → `{EmbedColor.AQUA.value}`" in reset_embed.description
     assert "<@&111> → `None`" in reset_embed.description
+    assert "<@&333> → `None`" in reset_embed.description
     assert "<@&555> → `Not set`" in reset_embed.description
     assert "⭐ → `Not set`" in reset_embed.description
     assert "Custom emoji (`999`) — unavailable in this server → `Not set`" in reset_embed.description

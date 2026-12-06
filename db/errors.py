@@ -14,8 +14,16 @@ class TimeoutLookupError(DatabaseUnavailableError):
     """Raised when active timeout verification fails or times out."""
 
 
+class ServerConfigLookupError(DatabaseUnavailableError):
+    """Raised when server configuration verification fails or times out."""
+
+
 class DuplicateRecordError(Exception):
     """Raised when a database write violates a unique key or idempotency constraint."""
+
+
+class RoleOverlapError(ValueError):
+    """Raised when admin_role_ids and blocked_role_ids contain overlapping role IDs."""
 
 
 class PartyCapacityError(ValueError):

@@ -1,33 +1,35 @@
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Final, Literal
+from typing import Final, Literal, NoReturn
 
 import discord
 
 from db.constants import EmbedColor
-from db.errors import TimeoutLookupError, is_database_error
+from db.errors import DatabaseUnavailableError, RoleOverlapError, is_database_error
 from db.models import ServerConfig
+from db.parties.queries import get_party_role_ids_in
 from db.server_config import (
+    get_server_config,
     set_admin_roles,
+    set_blocked_roles,
     set_embed_color,
     set_fame_emojis,
     set_party_divider_role,
     upsert_server_config,
 )
-from db.timeouts import fetch_active_timeout
-from db.validators import validate_fame_emoji_ids
-from services.common import authorize_server_admin
+from db.validators import normalize_role_ids, validate_fame_emoji_ids
+from services.common import UserRestriction, authorize_server_admin, check_user_restriction
 from services.config.common import (
     build_updated_fame_emojis,
+    ensure_not_blocking_self,
     ensure_not_self_lockout,
     validate_emoji_input,
     validate_party_divider_role,
 )
 from services.config.errors import ConfigError, ConfigErrorCode
 from services.context import GuildContext
-from services.errors import AdminPermissionError
+from services.errors import AdminPermissionError, RestrictionVerificationError
 
 logger = logging.getLogger(__name__)
 
@@ -45,11 +47,29 @@ _EMOJI_RETRY_ERROR_CODES: Final[frozenset[ConfigErrorCode]] = frozenset(
 class EmojiPickerReactionOutcome:
     """Outcome of validating and persisting a reaction-picker emoji update."""
 
-    status: Literal["saved", "retry", "timeout", "unauthorized", "load_error", "save_error"]
+    status: Literal["saved", "retry", "restricted", "unauthorized", "load_error", "save_error"]
     config: ServerConfig | None = None
-    expires_at: datetime | None = None
+    restriction: UserRestriction | None = None
     error: ConfigError | None = None
     is_db_error: bool = False
+
+
+async def _raise_overlap_from_latest_config(
+    *,
+    ctx: GuildContext,
+    proposed_role_ids: list[str],
+    overlap_target: Literal["admin", "blocked"],
+    err: RoleOverlapError,
+) -> NoReturn:
+    latest = await get_server_config(db=ctx.db, server_id=ctx.server_id, use_cache=False)
+    existing_ids = set(latest.blocked_role_ids if overlap_target == "admin" else latest.admin_role_ids)
+    overlap = [rid for rid in proposed_role_ids if rid in existing_ids]
+    if not overlap and not proposed_role_ids:
+        raise err
+    raise ConfigError.admin_blocked_role_overlap(
+        role_ids=overlap or proposed_role_ids,
+        overlap_target=overlap_target,
+    ) from err
 
 
 async def update_embed_color(
@@ -71,14 +91,71 @@ async def update_admin_roles(
     actor: discord.User | discord.Member,
     proposed_role_ids: Iterable[str],
 ) -> ServerConfig:
-    """Validates non-self-lockout and persists updated admin role IDs for the server."""
-    role_ids = list(proposed_role_ids)
+    """Validates non-self-lockout and blocklist disjointness, then persists updated admin role IDs."""
+    role_ids = normalize_role_ids(proposed_role_ids)
     ensure_not_self_lockout(user=actor, proposed_role_ids=role_ids)
-    return await set_admin_roles(
-        db=ctx.db,
-        server_id=ctx.server_id,
-        role_ids=role_ids,
-    )
+    if role_ids:
+        current_config = await get_server_config(db=ctx.db, server_id=ctx.server_id, use_cache=False)
+        blocked_set = set(current_config.blocked_role_ids)
+        overlap = [rid for rid in role_ids if rid in blocked_set]
+        if overlap:
+            raise ConfigError.admin_blocked_role_overlap(role_ids=overlap, overlap_target="admin")
+
+    try:
+        return await set_admin_roles(
+            db=ctx.db,
+            server_id=ctx.server_id,
+            role_ids=role_ids,
+        )
+    except RoleOverlapError as err:
+        await _raise_overlap_from_latest_config(
+            ctx=ctx,
+            proposed_role_ids=role_ids,
+            overlap_target="admin",
+            err=err,
+        )
+
+
+async def update_blocked_roles(
+    *,
+    ctx: GuildContext,
+    actor: discord.User | discord.Member,
+    proposed_role_ids: Iterable[str],
+) -> ServerConfig:
+    """Validates role blocklist constraints and persists updated blocked role IDs for the server."""
+    role_ids = normalize_role_ids(proposed_role_ids)
+    if ctx.server_id in role_ids:
+        raise ConfigError.blocked_everyone_role(role_id=ctx.server_id)
+
+    ensure_not_blocking_self(user=actor, proposed_role_ids=role_ids)
+    if role_ids:
+        current_config = await get_server_config(db=ctx.db, server_id=ctx.server_id, use_cache=False)
+        admin_set = set(current_config.admin_role_ids)
+        overlap = [rid for rid in role_ids if rid in admin_set]
+        if overlap:
+            raise ConfigError.admin_blocked_role_overlap(role_ids=overlap, overlap_target="blocked")
+
+        party_role_ids = await get_party_role_ids_in(
+            db=ctx.db,
+            server_id=ctx.server_id,
+            role_ids=role_ids,
+        )
+        if party_role_ids:
+            raise ConfigError.blocked_party_role(role_ids=party_role_ids)
+
+    try:
+        return await set_blocked_roles(
+            db=ctx.db,
+            server_id=ctx.server_id,
+            role_ids=role_ids,
+        )
+    except RoleOverlapError as err:
+        await _raise_overlap_from_latest_config(
+            ctx=ctx,
+            proposed_role_ids=role_ids,
+            overlap_target="blocked",
+            err=err,
+        )
 
 
 async def update_party_divider_role(
@@ -156,20 +233,21 @@ async def process_emoji_picker_reaction(
     field: Literal["fame", "defame"],
     raw_emoji: str | None,
 ) -> EmojiPickerReactionOutcome:
-    """Validates timeout/admin permissions, validates the reacted emoji, and persists it."""
+    """Validates restriction/admin permissions, validates the reacted emoji, and persists it."""
     if ctx.guild is None:
         raise ValueError("GuildContext.guild is required to process emoji picker reaction")
 
     try:
-        timeout = await fetch_active_timeout(
+        restriction = await check_user_restriction(
             db=ctx.db,
             guild_id=ctx.guild_id,
-            user_id=user_id,
+            user=actor if actor is not None else user_id,
+            guild=ctx.guild,
         )
-    except TimeoutLookupError:
+    except (DatabaseUnavailableError, RestrictionVerificationError):
         return EmojiPickerReactionOutcome(status="load_error", is_db_error=True)
-    if timeout is not None:
-        return EmojiPickerReactionOutcome(status="timeout", expires_at=timeout.expires_at)
+    if restriction is not None:
+        return EmojiPickerReactionOutcome(status="restricted", restriction=restriction)
 
     if actor is None:
         return EmojiPickerReactionOutcome(status="unauthorized")

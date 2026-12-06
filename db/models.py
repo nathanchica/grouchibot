@@ -28,6 +28,7 @@ from db.constants import (
 )
 from db.validators import (
     coerce_id_str,
+    ensure_disjoint_admin_and_blocked_roles,
     ensure_distinct_fame_emojis,
     ensure_utc_datetime,
     normalize_discord_id,
@@ -131,6 +132,7 @@ class ServerConfig(_MongoModel):
     server_id: Annotated[str, BeforeValidator(lambda v: normalize_discord_id(v, field_name="server_id"))]
     embed_color: Annotated[EmbedColor, BeforeValidator(validate_embed_color)] = DEFAULT_EMBED_COLOR
     admin_role_ids: list[str] = Field(default_factory=list)
+    blocked_role_ids: list[str] = Field(default_factory=list)
     party_divider_role_id: Annotated[
         str | None,
         BeforeValidator(lambda v: normalize_optional_discord_id(v, field_name="party_divider_role_id")),
@@ -153,9 +155,22 @@ class ServerConfig(_MongoModel):
             raise TypeError("admin_role_ids must be an iterable of role ID strings")
         return normalize_role_ids(value)
 
+    @field_validator("blocked_role_ids", mode="before")
+    @classmethod
+    def _normalize_blocked_role_ids(cls, value: object) -> list[str]:
+        if value is None:
+            return []
+        if not isinstance(value, Iterable):
+            raise TypeError("blocked_role_ids must be an iterable of role ID strings")
+        return normalize_role_ids(value)
+
     @model_validator(mode="after")
-    def _validate_distinct_emojis(self) -> Self:
+    def _validate_config_invariants(self) -> Self:
         ensure_distinct_fame_emojis(fame_emoji_id=self.fame_emoji_id, defame_emoji_id=self.defame_emoji_id)
+        ensure_disjoint_admin_and_blocked_roles(
+            admin_role_ids=self.admin_role_ids,
+            blocked_role_ids=self.blocked_role_ids,
+        )
         return self
 
     @field_serializer("embed_color")
@@ -169,6 +184,8 @@ class ServerConfig(_MongoModel):
             normalized["embed_color"] = DEFAULT_EMBED_COLOR
         if normalized.get("admin_role_ids") is None:
             normalized["admin_role_ids"] = []
+        if normalized.get("blocked_role_ids") is None:
+            normalized["blocked_role_ids"] = []
         return cls.model_validate(normalized)
 
 
