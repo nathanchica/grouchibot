@@ -565,6 +565,29 @@ async def test_get_party_autocomplete_candidates_scopes_prefix_and_cap():
     assert len(all_ra) == MAX_PARTY_AUTOCOMPLETE_RESULTS == 25
     assert [c.alias for c in all_ra] == [f"ra{i:02d}" for i in range(1, 26)]
 
+    # exclude_alias filters before applying the 25-item cap so 25 eligible aliases are still returned.
+    excluded_ra01 = await get_party_autocomplete_candidates(
+        db=db,
+        server_id="111",
+        prefix="  RA ",
+        scope="all",
+        limit=100,
+        exclude_alias="  RA01  ",
+        now=now_after_exp,
+    )
+    assert len(excluded_ra01) == MAX_PARTY_AUTOCOMPLETE_RESULTS == 25
+    assert [c.alias for c in excluded_ra01] == [f"ra{i:02d}" for i in range(2, 27)]
+
+    blank_excluded = await get_party_autocomplete_candidates(
+        db=db,
+        server_id="111",
+        prefix="ra",
+        scope="all",
+        exclude_alias="   ",
+        now=now_after_exp,
+    )
+    assert [c.alias for c in blank_excluded] == [f"ra{i:02d}" for i in range(1, 26)]
+
     member_ra = await get_party_autocomplete_candidates(
         db=db,
         server_id="111",
@@ -584,6 +607,17 @@ async def test_get_party_autocomplete_candidates_scopes_prefix_and_cap():
         now=now_after_exp,
     )
     assert [c.alias for c in leader_all] == ["movie1", "ra02", "ra04"]
+
+    leader_excluded = await get_party_autocomplete_candidates(
+        db=db,
+        server_id="111",
+        prefix="",
+        scope="leader",
+        user_id="u2",
+        exclude_alias="ra02",
+        now=now_after_exp,
+    )
+    assert [c.alias for c in leader_excluded] == ["movie1", "ra04"]
 
     # Invalid prefix characters short-circuit without touching MongoDB
     query_count_before = len(col.find_queries)

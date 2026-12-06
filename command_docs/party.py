@@ -45,6 +45,12 @@ PARTY_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
             summary="(Leader/Admin) Remove a mentioned member from the party.",
         ),
         CommandDoc(
+            name="move",
+            args="@user <from_alias> <to_alias>",
+            aliases=("mv",),
+            summary="(Leader/Admin) Move a member from one party to another as a permanent member.",
+        ),
+        CommandDoc(
             name="<alias> edit",
             summary="(Leader/Admin) Open controls to edit the party's settings or delete the party.",
         ),

@@ -189,8 +189,15 @@ async def load_party_autocomplete_candidates(
     scope: PartyCommandScope = "all",
     prefix: str = "",
     limit: int = MAX_PARTY_AUTOCOMPLETE_RESULTS,
+    member_user_id: int | None = None,
+    exclude_alias: str | None = None,
 ) -> list[PartyListEntry]:
-    """Returns up to 25 matching parties filtered by command permission scope."""
+    """Returns up to 25 matching parties filtered by command permission scope.
+
+    `member_user_id` is only supported when `scope == "member"` and overrides `user.id`.
+    """
+    if member_user_id is not None and scope != "member":
+        raise ValueError("member_user_id is only supported when scope is 'member'")
     if scope == "leader_or_admin":
         is_admin = await is_actor_server_admin(ctx=ctx, actor=user)
         db_scope: PartyAutocompleteScope = "all" if is_admin else "leader"
@@ -199,12 +206,14 @@ async def load_party_autocomplete_candidates(
     else:
         raise ValueError(f"Unsupported autocomplete scope {scope!r}")
 
+    target_user_id = str(member_user_id) if member_user_id is not None else str(user.id)
     return await get_party_autocomplete_candidates(
         db=ctx.db,
         server_id=ctx.server_id,
         prefix=prefix,
         scope=db_scope,
-        user_id=str(user.id),
+        user_id=target_user_id,
         limit=limit,
+        exclude_alias=exclude_alias,
         now=ctx.now,
     )

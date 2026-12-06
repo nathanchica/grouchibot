@@ -19,6 +19,7 @@ from services.party.types import (
     AddPartyMembersOutcome,
     DemotePartyLeadersOutcome,
     LeavePartyResult,
+    MovePartyMemberOutcome,
     PartyDeleteContext,
     PartyEditContext,
     PartyInfoCardData,
@@ -487,6 +488,112 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     ):
         await handle_mention_party(bot=bot, context=demote_noop_ctx, args=f"zak demote <@{departed_id}>")
     assert is_mention_command_succeeded(context=demote_noop_ctx) is False
+
+    # move / mv changed vs noop + PartyError
+    src_party = party
+    dst_party = Party(
+        _id=ObjectId(),
+        server_id="111",
+        name="Horntail Run",
+        alias="ht",
+        category=PartyCategory.BOSS,
+        access=PartyAccess.PUBLIC,
+        description=None,
+        leader_ids=["222"],
+        members=[party.members[0]],
+        created_by="222",
+        created_at=party.created_at,
+        updated_at=party.updated_at,
+    )
+
+    move_ctx = _make_context()
+    move_ctx.guild.get_member = MagicMock(return_value=target_member)
+    move_changed = MovePartyMemberOutcome(
+        from_party=src_party,
+        to_party=dst_party,
+        target_user_id=str(target_id),
+        removed_from_source=True,
+        added_to_destination=True,
+        was_source_leader=False,
+        source_became_leaderless=False,
+        source_became_empty=False,
+        source_is_private=False,
+    )
+    with (
+        patch(
+            "handlers.party.mention.move_member_between_parties", new=AsyncMock(return_value=move_changed)
+        ) as mock_mv,
+        patch("handlers.party.mention.get_embed_color", new=AsyncMock(return_value=0x112233)),
+        patch("handlers.party.mention.send_non_pinging_reply", new=AsyncMock(return_value=MagicMock())) as mock_reply,
+    ):
+        await handle_mention_party(bot=bot, context=move_ctx, args=f"move <@{target_id}> zak ht")
+    mock_mv.assert_awaited_once_with(
+        ctx=GuildContext(db=bot.db, guild_id=111, guild=move_ctx.guild, bot=bot),
+        actor=move_ctx.author,
+        from_party=PartyRef.by_alias("zak"),
+        to_party=PartyRef.by_alias("ht"),
+        target=target_member,
+    )
+    assert f"Moved <@{target_id}> from **Zakum Run** (`zak`) to **Horntail Run** (`ht`)" in (
+        mock_reply.await_args.kwargs["embed"].description
+    )
+    assert is_mention_command_succeeded(context=move_ctx) is True
+
+    # Changed move marks succeeded immediately even if reply returns None
+    mv_fail_reply_ctx = _make_context()
+    mv_fail_reply_ctx.guild.get_member = MagicMock(return_value=target_member)
+    with (
+        patch("handlers.party.mention.move_member_between_parties", new=AsyncMock(return_value=move_changed)),
+        patch("handlers.party.mention.get_embed_color", new=AsyncMock(return_value=0x112233)),
+        patch("handlers.party.mention.send_non_pinging_reply", new=AsyncMock(return_value=None)),
+    ):
+        await handle_mention_party(bot=bot, context=mv_fail_reply_ctx, args=f"mv <@{target_id}> zak ht")
+    assert is_mention_command_succeeded(context=mv_fail_reply_ctx) is True
+
+    # No-op move stays unmarked when reply fails and marks succeeded when reply succeeds
+    move_noop = MovePartyMemberOutcome(
+        from_party=src_party,
+        to_party=dst_party,
+        target_user_id=str(target_id),
+        removed_from_source=False,
+        added_to_destination=False,
+        was_source_leader=False,
+        source_became_leaderless=False,
+        source_became_empty=False,
+        source_is_private=False,
+    )
+    mv_noop_fail_ctx = _make_context()
+    mv_noop_fail_ctx.guild.get_member = MagicMock(return_value=target_member)
+    with (
+        patch("handlers.party.mention.move_member_between_parties", new=AsyncMock(return_value=move_noop)),
+        patch("handlers.party.mention.get_embed_color", new=AsyncMock(return_value=0x112233)),
+        patch("handlers.party.mention.send_non_pinging_reply", new=AsyncMock(return_value=None)),
+    ):
+        await handle_mention_party(bot=bot, context=mv_noop_fail_ctx, args=f"mv <@{target_id}> zak ht")
+    assert is_mention_command_succeeded(context=mv_noop_fail_ctx) is False
+
+    mv_noop_ok_ctx = _make_context()
+    mv_noop_ok_ctx.guild.get_member = MagicMock(return_value=target_member)
+    with (
+        patch("handlers.party.mention.move_member_between_parties", new=AsyncMock(return_value=move_noop)),
+        patch("handlers.party.mention.get_embed_color", new=AsyncMock(return_value=0x112233)),
+    ):
+        await handle_mention_party(bot=bot, context=mv_noop_ok_ctx, args=f"mv <@{target_id}> zak ht")
+    assert f"<@{target_id}> is already in **Horntail Run** (`ht`)." in (
+        mv_noop_ok_ctx.reply.await_args.kwargs["embed"].description
+    )
+    assert is_mention_command_succeeded(context=mv_noop_ok_ctx) is True
+
+    # move PartyError sends non-pinging plain error reply and stays unmarked
+    mv_err_ctx = _make_context()
+    mv_err_ctx.guild.get_member = MagicMock(return_value=target_member)
+    with patch(
+        "handlers.party.mention.move_member_between_parties",
+        new=AsyncMock(side_effect=PartyError.same_party(alias="zak")),
+    ):
+        await handle_mention_party(bot=bot, context=mv_err_ctx, args=f"move <@{target_id}> zak zak")
+    assert "must be different (`zak`)" in mv_err_ctx.reply.await_args.args[0]
+    assert is_mention_command_succeeded(context=mv_err_ctx) is False
 
 
 async def test_handle_mention_party_service_errors_stay_unmarked_and_unexpected_errors_propagate():

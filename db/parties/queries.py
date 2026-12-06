@@ -682,6 +682,7 @@ async def get_party_autocomplete_candidates(
     scope: PartyAutocompleteScope = "all",
     user_id: str | None = None,
     limit: int = MAX_PARTY_AUTOCOMPLETE_RESULTS,
+    exclude_alias: str | None = None,
     now: datetime | None = None,
 ) -> list[PartyListEntry]:
     """Queries up to 25 matching server parties sorted by `alias` ascending for slash autocomplete."""
@@ -694,11 +695,19 @@ async def get_party_autocomplete_candidates(
     current_now = resolve_now(now=now)
     query: dict[str, Any] = {"server_id": server_id_str}
 
+    alias_filter: dict[str, Any] = {}
     normalized_prefix = prefix.strip().lower()
     if normalized_prefix:
         if not ALIAS_PREFIX_RE.fullmatch(normalized_prefix):
             return []
-        query["alias"] = {"$regex": f"^{re.escape(normalized_prefix)}"}
+        alias_filter["$regex"] = f"^{re.escape(normalized_prefix)}"
+
+    normalized_exclude = exclude_alias.strip().lower() if exclude_alias is not None else ""
+    if normalized_exclude:
+        alias_filter["$ne"] = normalized_exclude
+
+    if alias_filter:
+        query["alias"] = alias_filter
 
     if scope in {"member", "leader"}:
         if user_id is None:

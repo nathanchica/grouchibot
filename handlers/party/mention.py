@@ -18,6 +18,7 @@ from services.party.members import (
     promote_members_to_leaders,
     remove_member_from_party,
 )
+from services.party.move import move_member_between_parties
 from services.party.mutations import prepare_party_delete, prepare_party_edit
 from services.party.parser import ParsedPartyMentionCommand, parse_party_mention_args
 from services.party.queries import load_party_info_card, load_server_parties_page
@@ -32,6 +33,7 @@ from views.party.formatting import (
     format_party_leaders_demoted_message,
     format_party_leaders_promoted_message,
     format_party_left_message,
+    format_party_member_moved_message,
     format_party_member_removed_message,
     format_party_members_added_message,
     format_party_role_warnings,
@@ -202,6 +204,29 @@ async def _dispatch_mention_party_view_or_action(
             embed_color=embed_color,
         )
         await send_non_pinging_reply(context=context, embed=embed)
+        return
+
+    if action == "move":
+        if command.from_alias is None or command.to_alias is None or not command.targets:
+            raise ValueError("from_alias, to_alias, and target are required for mention action 'move'")
+        outcome = await move_member_between_parties(
+            ctx=ctx,
+            actor=context.author,
+            from_party=PartyRef.by_alias(command.from_alias),
+            to_party=PartyRef.by_alias(command.to_alias),
+            target=command.targets[0],
+        )
+        changed = outcome.removed_from_source or outcome.added_to_destination
+        if changed:
+            mark_mention_command_succeeded(context=context)
+        embed_color = await get_embed_color(db=ctx.db, guild_id=ctx.guild_id)
+        embed = build_party_notice_embed(
+            description=format_party_member_moved_message(outcome=outcome),
+            embed_color=embed_color,
+        )
+        sent = await send_non_pinging_reply(context=context, embed=embed)
+        if not changed and sent is not None:
+            mark_mention_command_succeeded(context=context)
         return
 
     if action == "edit":

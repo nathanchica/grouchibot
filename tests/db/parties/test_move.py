@@ -83,6 +83,17 @@ async def test_move_party_member_validation_and_missing_parties():
             user_id="   ",
             now=t0,
         )
+    for bad_attempts in (0, -1, True):
+        with pytest.raises(ValueError, match="max_attempts"):
+            await move_party_member(
+                db=db,
+                from_party_id=p1.id,
+                to_party_id=p2.id,
+                server_id="111",
+                user_id="u1",
+                now=t0,
+                max_attempts=bad_attempts,
+            )
     db.client.start_session.assert_not_called()
 
     col.find_queries.clear()
@@ -603,7 +614,7 @@ async def test_move_party_member_lazy_expiration_on_target_and_other_members():
     )
 
 
-async def test_move_party_member_rolls_back_on_second_write_failure():
+async def test_move_party_member_retries_transient_cas_conflict_and_rolls_back_on_exhaustion():
     col = InMemoryPartiesCollection()
     db = mock_parties_db(col)
     t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
@@ -639,14 +650,14 @@ async def test_move_party_member_rolls_back_on_second_write_failure():
     original_update = col.find_one_and_update
     update_calls = 0
 
-    async def fail_on_second_update(filt, update, *, return_document=None, session=None):
+    async def fail_every_second_update(filt, update, *, return_document=None, session=None):
         nonlocal update_calls
         update_calls += 1
-        if update_calls == 2:
+        if update_calls % 2 == 0:
             return None
         return await original_update(filt, update, return_document=return_document, session=session)
 
-    col.find_one_and_update = fail_on_second_update  # type: ignore[method-assign]
+    col.find_one_and_update = fail_every_second_update  # type: ignore[method-assign]
 
     with pytest.raises(RuntimeError, match="concurrent modifications"):
         await move_party_member(
@@ -656,16 +667,44 @@ async def test_move_party_member_rolls_back_on_second_write_failure():
             server_id="111",
             user_id="u2",
             now=t0 + timedelta(minutes=5),
+            max_attempts=3,
         )
 
-    assert update_calls == 2
+    assert update_calls == 6
     col.find_one_and_update = original_update  # type: ignore[method-assign]
 
-    # First party's write was rolled back cleanly
+    # All failed attempts rolled back cleanly
     src_after = await get_party_by_alias(db=db, server_id="111", alias="src", now=t0 + timedelta(minutes=5))
     dst_after = await get_party_by_alias(db=db, server_id="111", alias="dst", now=t0 + timedelta(minutes=5))
     assert src_after is not None and [m.user_id for m in src_after.members] == ["u1", "u2"]
     assert dst_after is not None and [m.user_id for m in dst_after.members] == ["u9"]
+
+    # Transient CAS conflict on the 2nd write of attempt 1 rolls back and succeeds on retry
+    update_calls = 0
+
+    async def fail_once_on_second_update(filt, update, *, return_document=None, session=None):
+        nonlocal update_calls
+        update_calls += 1
+        if update_calls == 2:
+            return None
+        return await original_update(filt, update, return_document=return_document, session=session)
+
+    col.find_one_and_update = fail_once_on_second_update  # type: ignore[method-assign]
+    retried = await move_party_member(
+        db=db,
+        from_party_id=from_party.id,
+        to_party_id=to_party.id,
+        server_id="111",
+        user_id="u2",
+        now=t0 + timedelta(minutes=6),
+    )
+    col.find_one_and_update = original_update  # type: ignore[method-assign]
+    assert update_calls == 4
+    assert retried is not None
+    assert retried.removed_from_source is True
+    assert retried.added_to_destination is True
+    assert [m.user_id for m in retried.from_party.members] == ["u1"]
+    assert [m.user_id for m in retried.to_party.members] == ["u9", "u2"]
 
 
 async def test_move_party_member_reverse_oid_order_leader_in_dest_and_expired_source():

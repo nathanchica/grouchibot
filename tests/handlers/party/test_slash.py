@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
@@ -19,6 +20,9 @@ from handlers.party.slash import (
     handle_slash_party_join,
     handle_slash_party_leave,
     handle_slash_party_list,
+    handle_slash_party_move,
+    handle_slash_party_move_from_autocomplete,
+    handle_slash_party_move_to_autocomplete,
     handle_slash_party_promote,
     handle_slash_party_remove,
     handle_slash_party_self,
@@ -35,6 +39,7 @@ from services.party.types import (
     EditPartyResult,
     JoinPartyResult,
     LeavePartyResult,
+    MovePartyMemberOutcome,
     PartyDeleteContext,
     PartyEditContext,
     PartyInfoCardData,
@@ -188,6 +193,8 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
         user=uncached_ix.user,
         scope="leader_or_admin",
         prefix="p",
+        member_user_id=None,
+        exclude_alias=None,
     )
     assert len(choices) == 25
     assert all(isinstance(c, app_commands.Choice) for c in choices)
@@ -213,6 +220,134 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
             == []
         )
 
+    # exclude_alias is normalized and forwarded to load_party_autocomplete_candidates before capping.
+    with patch(
+        "handlers.party.slash.load_party_autocomplete_candidates",
+        new=AsyncMock(return_value=entries[1:3]),
+    ) as mock_load_excl:
+        excluded_choices = await handle_slash_party_alias_autocomplete(
+            db=db,
+            interaction=_make_interaction(),
+            current="",
+            scope="all",
+            exclude_alias="  PRIV1  ",
+        )
+    mock_load_excl.assert_awaited_once_with(
+        ctx=GuildContext(
+            db=db,
+            guild_id=111,
+            guild=mock_load_excl.await_args.kwargs["ctx"].guild,
+            bot=mock_load_excl.await_args.kwargs["ctx"].bot,
+        ),
+        user=mock_load_excl.await_args.kwargs["user"],
+        scope="all",
+        prefix="",
+        member_user_id=None,
+        exclude_alias="priv1",
+    )
+    assert [c.value for c in excluded_choices] == ["p00", "p01"]
+
+    # /party move from_party autocomplete filters to namespace user when selected, or falls back to "all",
+    # and forwards namespace.to_party as exclude_alias.
+    target_member = _make_member(333, display_name="Bob")
+    move_member_ix = _make_interaction()
+    move_member_ix.namespace = SimpleNamespace(user=target_member, to_party="  PRIV1  ")
+    with patch(
+        "handlers.party.slash.load_party_autocomplete_candidates",
+        new=AsyncMock(return_value=entries[1:2]),
+    ) as mock_load_move_from:
+        move_choices = await handle_slash_party_move_from_autocomplete(
+            db=db,
+            interaction=move_member_ix,
+            current="pr",
+        )
+    mock_load_move_from.assert_awaited_once_with(
+        ctx=GuildContext(db=db, guild_id=111, guild=move_member_ix.guild, bot=move_member_ix.client),
+        user=move_member_ix.user,
+        scope="member",
+        prefix="pr",
+        member_user_id=333,
+        exclude_alias="priv1",
+    )
+    assert [c.value for c in move_choices] == ["p00"]
+
+    for raw_user, expected_id in [
+        (discord.Object(id=555), 555),
+        (555, 555),
+        ("444", 444),
+    ]:
+        move_user_ix = _make_interaction()
+        move_user_ix.namespace = SimpleNamespace(user=raw_user)
+        with patch(
+            "handlers.party.slash.load_party_autocomplete_candidates",
+            new=AsyncMock(return_value=[]),
+        ) as mock_load_user:
+            await handle_slash_party_move_from_autocomplete(db=db, interaction=move_user_ix, current="")
+        mock_load_user.assert_awaited_once_with(
+            ctx=GuildContext(db=db, guild_id=111, guild=move_user_ix.guild, bot=move_user_ix.client),
+            user=move_user_ix.user,
+            scope="member",
+            prefix="",
+            member_user_id=expected_id,
+            exclude_alias=None,
+        )
+
+    for fallback_user in (None, True, "not-an-id"):
+        move_fallback_ix = _make_interaction()
+        move_fallback_ix.namespace = SimpleNamespace(user=fallback_user)
+        with patch(
+            "handlers.party.slash.load_party_autocomplete_candidates",
+            new=AsyncMock(return_value=[]),
+        ) as mock_load_fallback:
+            await handle_slash_party_move_from_autocomplete(db=db, interaction=move_fallback_ix, current="z")
+        mock_load_fallback.assert_awaited_once_with(
+            ctx=GuildContext(db=db, guild_id=111, guild=move_fallback_ix.guild, bot=move_fallback_ix.client),
+            user=move_fallback_ix.user,
+            scope="all",
+            prefix="z",
+            member_user_id=None,
+            exclude_alias=None,
+        )
+
+    # /party move to_party autocomplete uses leader_or_admin scope and forwards namespace.from_party.
+    move_to_ix = _make_interaction()
+    move_to_ix.namespace = SimpleNamespace(from_party="  PRIV1  ")
+    with patch(
+        "handlers.party.slash.load_party_autocomplete_candidates",
+        new=AsyncMock(return_value=entries[1:2]),
+    ) as mock_load_to:
+        to_choices = await handle_slash_party_move_to_autocomplete(db=db, interaction=move_to_ix, current="p")
+    mock_load_to.assert_awaited_once_with(
+        ctx=GuildContext(db=db, guild_id=111, guild=move_to_ix.guild, bot=move_to_ix.client),
+        user=move_to_ix.user,
+        scope="leader_or_admin",
+        prefix="p",
+        member_user_id=None,
+        exclude_alias="priv1",
+    )
+    assert [c.value for c in to_choices] == ["p00"]
+
+    move_to_blank_ix = _make_interaction()
+    move_to_blank_ix.namespace = SimpleNamespace(from_party="   ")
+    with patch(
+        "handlers.party.slash.load_party_autocomplete_candidates",
+        new=AsyncMock(return_value=entries[:2]),
+    ) as mock_load_blank:
+        to_choices_all = await handle_slash_party_move_to_autocomplete(
+            db=db,
+            interaction=move_to_blank_ix,
+            current="",
+        )
+    mock_load_blank.assert_awaited_once_with(
+        ctx=GuildContext(db=db, guild_id=111, guild=move_to_blank_ix.guild, bot=move_to_blank_ix.client),
+        user=move_to_blank_ix.user,
+        scope="leader_or_admin",
+        prefix="",
+        member_user_id=None,
+        exclude_alias=None,
+    )
+    assert [c.value for c in to_choices_all] == ["priv1", "p00"]
+
 
 async def test_slash_handlers_reject_outside_guild():
     bot = _make_bot()
@@ -229,6 +364,13 @@ async def test_slash_handlers_reject_outside_guild():
         handle_slash_party_self(db=db, interaction=_make_interaction(guild_id=None), alias="zak"),
         handle_slash_party_add(db=db, interaction=_make_interaction(guild_id=None), alias="zak", user=member),
         handle_slash_party_remove(db=db, interaction=_make_interaction(guild_id=None), alias="zak", user=user),
+        handle_slash_party_move(
+            db=db,
+            interaction=_make_interaction(guild_id=None),
+            user=member,
+            from_party="src",
+            to_party="dst",
+        ),
         handle_slash_party_edit(db=db, interaction=_make_interaction(guild_id=None), alias="zak"),
         handle_slash_party_promote(db=db, interaction=_make_interaction(guild_id=None), alias="zak", user=member),
         handle_slash_party_demote(db=db, interaction=_make_interaction(guild_id=None), alias="zak", user=user),
@@ -520,6 +662,72 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
         await handle_slash_party_promote(db=db, interaction=err_promote_ix, alias="zak", user=target_member)
     err_promote_ix.delete_original_response.assert_awaited_once()
     err_promote_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+
+    # /party move success + PartyError + unexpected error
+    dst_party = _make_party(alias="ht")
+    move_ix = _make_interaction()
+    move_res = MovePartyMemberOutcome(
+        from_party=party,
+        to_party=dst_party,
+        target_user_id="333",
+        removed_from_source=True,
+        added_to_destination=True,
+        was_source_leader=False,
+        source_became_leaderless=False,
+        source_became_empty=False,
+        source_is_private=False,
+    )
+    with (
+        patch("handlers.party.slash.move_member_between_parties", new=AsyncMock(return_value=move_res)) as mock_mv,
+        patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x112233)),
+    ):
+        await handle_slash_party_move(
+            db=db,
+            interaction=move_ix,
+            user=target_member,
+            from_party="zak",
+            to_party="ht",
+        )
+    move_ix.response.defer.assert_awaited_once_with()
+    mock_mv.assert_awaited_once_with(
+        ctx=GuildContext(db=db, guild_id=111, guild=move_ix.guild, bot=move_ix.client),
+        actor=move_ix.user,
+        from_party=PartyRef.by_alias("zak"),
+        to_party=PartyRef.by_alias("ht"),
+        target=target_member,
+    )
+    move_embed = move_ix.followup.send.await_args.kwargs["embed"]
+    assert "Moved <@333> from **Zakum Run** (`zak`) to **Zakum Run** (`ht`)" in move_embed.description
+    move_allowed = move_ix.followup.send.await_args.kwargs["allowed_mentions"]
+    assert not move_allowed.users and not move_allowed.roles and not move_allowed.everyone
+
+    party_err_move_ix = _make_interaction()
+    with patch(
+        "handlers.party.slash.move_member_between_parties",
+        new=AsyncMock(side_effect=PartyError.permission_denied(action="move", alias="ht")),
+    ):
+        await handle_slash_party_move(
+            db=db,
+            interaction=party_err_move_ix,
+            user=target_member,
+            from_party="zak",
+            to_party="ht",
+        )
+    party_err_move_ix.delete_original_response.assert_awaited_once()
+    assert party_err_move_ix.followup.send.await_args.kwargs["ephemeral"] is True
+    assert "move members into `ht`" in party_err_move_ix.followup.send.await_args.args[0]
+
+    exc_move_ix = _make_interaction()
+    with patch("handlers.party.slash.move_member_between_parties", new=AsyncMock(side_effect=RuntimeError("db err"))):
+        await handle_slash_party_move(
+            db=db,
+            interaction=exc_move_ix,
+            user=target_member,
+            from_party="zak",
+            to_party="ht",
+        )
+    exc_move_ix.delete_original_response.assert_awaited_once()
+    exc_move_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
 
 
 async def test_slash_ephemeral_self_and_delete_handlers():

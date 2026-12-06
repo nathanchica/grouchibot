@@ -29,7 +29,7 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
     assert cog.sweep_expired_members.seconds == PARTY_EXPIRATION_SWEEP_INTERVAL_SECONDS
     assert cog.sweep_expired_members.is_running() is False
 
-    # Slash group & all 12 subcommands
+    # Slash group & all 13 subcommands
     slash_group = bot.tree.get_command("party")
     assert isinstance(slash_group, app_commands.Group)
     assert slash_group.guild_only is True
@@ -42,6 +42,7 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
         "self",
         "add",
         "remove",
+        "move",
         "edit",
         "promote",
         "demote",
@@ -88,6 +89,17 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
         ]
         assert isinstance(user_cmd._params["user"]._annotation, app_commands.transformers.IdentityTransformer)
 
+    move_cmd = slash_group.get_command("move")
+    assert isinstance(move_cmd, app_commands.Command)
+    assert [(p.name, p.required, p.type) for p in move_cmd.parameters] == [
+        ("user", True, discord.AppCommandOptionType.user),
+        ("from_party", True, discord.AppCommandOptionType.string),
+        ("to_party", True, discord.AppCommandOptionType.string),
+    ]
+    assert isinstance(move_cmd._params["user"]._annotation, app_commands.transformers.MemberTransformer)
+    assert move_cmd._params["from_party"].autocomplete is cog._autocomplete_move_from_parties.__func__
+    assert move_cmd._params["to_party"].autocomplete is cog._autocomplete_move_to_parties.__func__
+
     # Mention command group
     party_cmd = bot.get_command("party")
     assert isinstance(party_cmd, commands.Group)
@@ -121,6 +133,46 @@ async def test_autocomplete_callbacks_delegate_to_handler(method_name: str, expe
         interaction=interaction,
         current="za",
         scope=expected_scope,
+    )
+
+
+async def test_move_from_autocomplete_callback_delegates_to_handler():
+    bot = _make_bot()
+    cog = PartyCog(bot)
+    interaction = MagicMock(spec=discord.Interaction)
+    sentinel = [app_commands.Choice(name="zak — Zakum", value="zak")]
+
+    with patch(
+        "cogs.party.handle_slash_party_move_from_autocomplete",
+        new=AsyncMock(return_value=sentinel),
+    ) as mock_ac:
+        result = await cog._autocomplete_move_from_parties(interaction, "za")
+
+    assert result == sentinel
+    mock_ac.assert_awaited_once_with(
+        db=bot.db,
+        interaction=interaction,
+        current="za",
+    )
+
+
+async def test_move_to_autocomplete_callback_delegates_to_handler():
+    bot = _make_bot()
+    cog = PartyCog(bot)
+    interaction = MagicMock(spec=discord.Interaction)
+    sentinel = [app_commands.Choice(name="ht — Horntail", value="ht")]
+
+    with patch(
+        "cogs.party.handle_slash_party_move_to_autocomplete",
+        new=AsyncMock(return_value=sentinel),
+    ) as mock_ac:
+        result = await cog._autocomplete_move_to_parties(interaction, "ht")
+
+    assert result == sentinel
+    mock_ac.assert_awaited_once_with(
+        db=bot.db,
+        interaction=interaction,
+        current="ht",
     )
 
 
@@ -162,6 +214,16 @@ async def test_slash_and_mention_callbacks_delegate_to_handlers():
     with patch("cogs.party.handle_slash_party_remove", new=AsyncMock()) as mock_h:
         await cog.remove_party_member_slash.callback(cog, interaction, alias="zak", user=user)
     mock_h.assert_awaited_once_with(db=bot.db, interaction=interaction, alias="zak", user=user)
+
+    with patch("cogs.party.handle_slash_party_move", new=AsyncMock()) as mock_h:
+        await cog.move_party_member_slash.callback(cog, interaction, user=member, from_party="src", to_party="dst")
+    mock_h.assert_awaited_once_with(
+        db=bot.db,
+        interaction=interaction,
+        user=member,
+        from_party="src",
+        to_party="dst",
+    )
 
     with patch("cogs.party.handle_slash_party_edit", new=AsyncMock()) as mock_h:
         await cog.edit_party_slash.callback(cog, interaction, alias="zak")
