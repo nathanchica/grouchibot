@@ -1,13 +1,35 @@
 from dataclasses import dataclass
-from typing import Final, Self
+from typing import Final, Literal, Self
 
 from bson import ObjectId
 
 from db.constants import PartyAccess, PartyCategory, PartyMembershipType
+from db.models import Party, PartyMember
 from db.parties.common import normalize_party_object_id
-from db.parties.types import UNSET, UnsetType
+from db.parties.types import UNSET, PartyInfoSummary, PartyListPage, PartyMembersPage, UnsetType
 from services.context import GuildContext
 from utils.lock import KeyedAsyncLock
+
+PartyCommandScope = Literal["all", "member", "leader_or_admin"]
+
+PartyRoleWarningCode = Literal[
+    "role_create_missing_permissions",
+    "role_create_failed",
+    "divider_role_missing",
+    "divider_role_above_bot",
+    "role_position_failed",
+    "role_assign_missing_permissions",
+    "role_assign_failed",
+    "role_unassign_missing_permissions",
+    "role_unassign_failed",
+    "expired_role_unassign_missing_permissions",
+    "expired_role_unassign_failed",
+    "role_rename_missing_permissions",
+    "role_rename_failed",
+    "role_delete_missing_permissions",
+    "role_delete_failed",
+    "role_missing",
+]
 
 DEFAULT_PARTY_LOCKS: Final[KeyedAsyncLock[tuple[str, str]]] = KeyedAsyncLock()
 
@@ -76,3 +98,161 @@ class JoinPartyInput:
 
 
 DEFAULT_JOIN_PARTY_INPUT: Final[JoinPartyInput] = JoinPartyInput()
+
+
+@dataclass(frozen=True, slots=True)
+class CreatePartyResult:
+    """Outcome of creating a new server party."""
+
+    party: Party
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PartyEditContext:
+    """Validated pre-modal snapshot for editing a party."""
+
+    party: Party
+
+
+@dataclass(frozen=True, slots=True)
+class EditPartyResult:
+    """Outcome of editing party metadata."""
+
+    previous: Party
+    party: Party
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PartyJoinContext:
+    """Validated pre-modal snapshot for joining a party."""
+
+    party: Party
+
+
+@dataclass(frozen=True, slots=True)
+class JoinPartyResult:
+    """Outcome of joining a party as a permanent or temporary member."""
+
+    party: Party
+    member: PartyMember
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PartySelfInfoResult:
+    """Active caller membership details for `@bot party <alias> self` / `/party self`."""
+
+    party: Party
+    member: PartyMember
+    is_leader: bool
+
+
+@dataclass(frozen=True, slots=True)
+class UpdatePartySelfResult:
+    """Outcome of updating caller's bio and/or upgrading `temporary` -> `permanent`."""
+
+    party: Party
+    member: PartyMember
+    upgraded: bool
+    bio_changed: bool
+    changed: bool
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class LeavePartyResult:
+    """Outcome of a member leaving a party."""
+
+    party: Party
+    was_leader: bool
+    became_leaderless: bool
+    became_empty: bool
+    is_private: bool
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class AddPartyMembersOutcome:
+    """Outcome of a leader/admin adding one or more permanent members to a party."""
+
+    party: Party
+    added_user_ids: tuple[str, ...]
+    skipped_user_ids: tuple[str, ...]
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class RemovePartyMemberResult:
+    """Outcome of a leader/admin removing a member from a party."""
+
+    party: Party
+    removed_user_id: str
+    self_removed: bool
+    was_leader: bool
+    became_leaderless: bool
+    became_empty: bool
+    is_private: bool
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PromotePartyLeadersOutcome:
+    """Outcome of promoting one or more permanent members to party leader."""
+
+    party: Party
+    promoted_user_ids: tuple[str, ...]
+    skipped_leader_ids: tuple[str, ...]
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class DemotePartyLeadersOutcome:
+    """Outcome of demoting one or more party leaders back to regular members."""
+
+    party: Party
+    demoted_user_ids: tuple[str, ...]
+    skipped_non_leader_ids: tuple[str, ...]
+    became_leaderless: bool
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PartyDeleteContext:
+    """Validated confirmation prompt context prior to deleting a party."""
+
+    party: Party
+
+
+@dataclass(frozen=True, slots=True)
+class DeletePartyResult:
+    """Outcome of deleting a party document."""
+
+    party: Party
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PartyListViewData:
+    """Loaded server party list page."""
+
+    page: PartyListPage
+
+
+@dataclass(frozen=True, slots=True)
+class PartyInfoCardData:
+    """Loaded party summary card data and resolved leader display names."""
+
+    summary: PartyInfoSummary
+    display_names: dict[str, str]
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PartyMembersViewData:
+    """Loaded party member page and resolved display names."""
+
+    page: PartyMembersPage
+    display_names: dict[str, str]
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()

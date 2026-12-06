@@ -5,9 +5,9 @@ import discord
 from bson import ObjectId
 
 from db.models import Party
-from services.party.actions import DeletePartyResult, delete_server_party
 from services.party.errors import PartyError, PartyErrorCode
-from services.party.types import PartyRef
+from services.party.mutations import delete_server_party
+from services.party.types import DeletePartyResult, PartyRef
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from utils.text import escape_discord_text

@@ -31,11 +31,11 @@ VALID_WEBHOOK_URL = "https://discord.com/api/webhooks/123456789012345678/AbCdEfG
 
 def _make_record(
     *,
-    name: str = "services.party.actions",
+    name: str = "services.party.mutations",
     level: int = logging.ERROR,
     msg: str = "Something failed for server %s",
     args: tuple[object, ...] = ("111",),
-    pathname: str = "/app/services/party/actions.py",
+    pathname: str = "/app/services/party/mutations.py",
     lineno: int = 42,
     exc: BaseException | None = None,
 ) -> logging.LogRecord:
@@ -315,7 +315,7 @@ def test_redact_sensitive_text_and_build_alert_embed_payload():
     assert "```breakout" not in embed["description"]
 
     field_map = {field["name"]: field["value"] for field in embed["fields"]}
-    assert field_map["Logger"] == "`services.party.actions`"
+    assert field_map["Logger"] == "`services.party.mutations`"
     assert field_map["Exception"] == "`RuntimeError`"
     assert "4 repeat(s)" in field_map["Suppressed"]
 

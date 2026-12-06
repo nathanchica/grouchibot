@@ -1,0 +1,12 @@
+from collections.abc import Iterator
+
+import pytest
+
+from db.server_config import clear_server_config_cache
+
+
+@pytest.fixture(autouse=True)
+def _clear_caches() -> Iterator[None]:
+    clear_server_config_cache()
+    yield
+    clear_server_config_cache()

@@ -21,7 +21,7 @@ from handlers.party.slash import (
     handle_slash_party_self,
     handle_slash_party_view,
 )
-from services.party.actions import sweep_expired_party_members
+from services.party.members import sweep_expired_party_members
 
 logger = logging.getLogger(__name__)
 

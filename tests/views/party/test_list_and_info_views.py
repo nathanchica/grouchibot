@@ -12,7 +12,8 @@ from db.errors import DatabaseUnavailableError
 from db.models import Party, PartyMember
 from db.parties.types import PartyInfoSummary, PartyListEntry, PartyListPage, PartyMembersPage
 from services.context import GuildContext
-from services.party.actions import (
+from services.party.errors import PartyError
+from services.party.types import (
     CreatePartyResult,
     JoinPartyResult,
     LeavePartyResult,
@@ -23,7 +24,6 @@ from services.party.actions import (
     PartySelfInfoResult,
     UpdatePartySelfResult,
 )
-from services.party.errors import PartyError
 from utils.constants import GENERIC_ERROR
 from views import common as common_views
 from views.common import ViewContext, format_timeout_notice
