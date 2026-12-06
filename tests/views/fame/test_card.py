@@ -7,10 +7,11 @@ import discord
 import pytest
 
 from db.constants import FameSource
+from services.common import UserAccessRestriction
 from services.fame.actions import GiveFameButtonPreparation, GiveFameButtonResult, GiveFameClickContext
 from services.fame.errors import AlreadyGaveFameButtonError, DuplicateFameActionError
 from utils.constants import GENERIC_ERROR
-from views.common import format_timeout_notice
+from views.common import BLOCKED_ROLE_NOTICE, format_timeout_notice
 from views.fame import card as card_module
 from views.fame.card import FameActionView, GiveFameButton, _get_message_created_at
 from views.fame.formatting import FAME_ACTION_PROMPT
@@ -146,16 +147,35 @@ async def test_give_fame_button_callback_handles_guards_and_prep_states(
     await button.callback(err_interaction)  # type: ignore[arg-type]
     notice_mock.assert_awaited_with(interaction=err_interaction, message=GENERIC_ERROR)
 
-    # Active timeout -> timeout notice.
+    # Active timeout or blocked role -> restriction notice.
     expires_at = datetime(2025, 6, 1, 12, 0, tzinfo=UTC)
     monkeypatch.setattr(
         card_module,
         "prepare_give_fame_button_click",
-        AsyncMock(return_value=GiveFameButtonPreparation(status="timeout", expires_at=expires_at)),
+        AsyncMock(
+            return_value=GiveFameButtonPreparation(
+                status="restricted",
+                restriction=UserAccessRestriction(reason="timeout", expires_at=expires_at),
+            )
+        ),
     )
     to_interaction = _make_interaction(message=msg)
     await button.callback(to_interaction)  # type: ignore[arg-type]
     notice_mock.assert_awaited_with(interaction=to_interaction, message=format_timeout_notice(expires_at=expires_at))
+
+    monkeypatch.setattr(
+        card_module,
+        "prepare_give_fame_button_click",
+        AsyncMock(
+            return_value=GiveFameButtonPreparation(
+                status="restricted",
+                restriction=UserAccessRestriction(reason="blocked_role"),
+            )
+        ),
+    )
+    blocked_interaction = _make_interaction(message=msg)
+    await button.callback(blocked_interaction)  # type: ignore[arg-type]
+    notice_mock.assert_awaited_with(interaction=blocked_interaction, message=BLOCKED_ROLE_NOTICE)
 
     # Rejected -> formatted error message.
     monkeypatch.setattr(

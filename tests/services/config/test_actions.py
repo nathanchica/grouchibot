@@ -6,17 +6,20 @@ import pytest
 from pymongo.errors import ServerSelectionTimeoutError
 
 from db.constants import EmbedColor
-from db.errors import TimeoutLookupError
-from db.models import ServerConfig, UserTimeout
+from db.errors import AccessCheckLookupError
+from db.models import ServerConfig
+from services.common import UserAccessRestriction
 from services.config.actions import (
     clear_fame_emoji,
     process_emoji_picker_reaction,
     reset_server_config,
     update_admin_roles,
+    update_blocked_roles,
     update_embed_color,
     update_fame_emojis,
 )
 from services.config.errors import (
+    BlockedRoleSelfLockoutError,
     ConfigSaveError,
     InvalidEmojiInputError,
     SameFameEmojiError,
@@ -89,6 +92,22 @@ async def test_update_admin_roles_enforces_lockout_saves_and_wraps_errors():
         await update_admin_roles(db=db, guild_id=111, actor=non_mod_admin, proposed_role_ids=["888"])
     mock_set.assert_not_awaited()
 
+    with (
+        patch("services.config.actions.set_admin_roles", new=AsyncMock()) as mock_set,
+        pytest.raises(SelfLockoutError),
+    ):
+        await update_admin_roles(db=db, guild_id=111, actor=non_mod_admin, proposed_role_ids=[" 888 "])
+    mock_set.assert_not_awaited()
+
+    with (
+        patch("services.config.actions.set_admin_roles", new=AsyncMock()) as mock_set,
+        pytest.raises(ConfigSaveError) as invalid_exc,
+    ):
+        await update_admin_roles(db=db, guild_id=111, actor=non_mod_admin, proposed_role_ids=[""])
+    assert invalid_exc.value.action == "admin_roles"
+    assert invalid_exc.value.is_db_error is False
+    mock_set.assert_not_awaited()
+
     with patch("services.config.actions.set_admin_roles", new=AsyncMock(return_value=updated)) as mock_set:
         res = await update_admin_roles(
             db=db,
@@ -107,6 +126,56 @@ async def test_update_admin_roles_enforces_lockout_saves_and_wraps_errors():
     ):
         await update_admin_roles(db=db, guild_id=111, actor=non_mod_admin, proposed_role_ids=["999"])
     assert db_exc.value.action == "admin_roles"
+    assert db_exc.value.is_db_error is True
+
+
+async def test_update_blocked_roles_enforces_self_block_saves_and_wraps_errors():
+    db = MagicMock()
+    actor = _make_member(roles=[999], moderate_members=True)
+    updated = ServerConfig(server_id="111", blocked_role_ids=["777", "888"])
+
+    with (
+        patch("services.config.actions.set_blocked_roles", new=AsyncMock()) as mock_set,
+        pytest.raises(BlockedRoleSelfLockoutError),
+    ):
+        await update_blocked_roles(db=db, guild_id=111, actor=actor, proposed_role_ids=["999"])
+    mock_set.assert_not_awaited()
+
+    with (
+        patch("services.config.actions.set_blocked_roles", new=AsyncMock()) as mock_set,
+        pytest.raises(BlockedRoleSelfLockoutError),
+    ):
+        await update_blocked_roles(db=db, guild_id=111, actor=actor, proposed_role_ids=[" 999 "])
+    mock_set.assert_not_awaited()
+
+    with (
+        patch("services.config.actions.set_blocked_roles", new=AsyncMock()) as mock_set,
+        pytest.raises(ConfigSaveError) as invalid_exc,
+    ):
+        await update_blocked_roles(db=db, guild_id=111, actor=actor, proposed_role_ids=[""])
+    assert invalid_exc.value.action == "blocked_roles"
+    assert invalid_exc.value.is_db_error is False
+    mock_set.assert_not_awaited()
+
+    with patch("services.config.actions.set_blocked_roles", new=AsyncMock(return_value=updated)) as mock_set:
+        res = await update_blocked_roles(
+            db=db,
+            guild_id=111,
+            actor=actor,
+            proposed_role_ids=(rid for rid in ("777", "888")),
+        )
+    assert res == updated
+    mock_set.assert_awaited_once_with(db=db, server_id="111", role_ids=["777", "888"])
+
+    with (
+        patch(
+            "services.config.actions.set_blocked_roles",
+            new=AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
+        ),
+        pytest.raises(ConfigSaveError) as db_exc,
+    ):
+        await update_blocked_roles(db=db, guild_id=111, actor=actor, proposed_role_ids=["777"])
+    assert db_exc.value.action == "blocked_roles"
     assert db_exc.value.is_db_error is True
 
 
@@ -159,39 +228,65 @@ async def test_update_and_clear_fame_emojis_and_reset_server_config():
     assert reset_err.value.is_db_error is True
 
 
-async def test_process_emoji_picker_reaction_timeout_auth_and_load_errors():
+async def test_process_emoji_picker_reaction_restriction_auth_and_load_errors():
     db = MagicMock()
     guild = _make_guild()
     admin = _make_member(roles=[999])
     expires = datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC)
-    timeout = UserTimeout(server_id="111", user_id="222", moderator_id="333", expires_at=expires)
+    timeout_restriction = UserAccessRestriction(reason="timeout", expires_at=expires)
+    blocked_restriction = UserAccessRestriction(reason="blocked_role")
 
-    with patch("services.config.actions.fetch_active_timeout", new=AsyncMock(side_effect=TimeoutLookupError("err"))):
+    with patch(
+        "services.config.actions.get_user_access_restriction",
+        new=AsyncMock(side_effect=AccessCheckLookupError("err")),
+    ):
         out = await process_emoji_picker_reaction(
             db=db, guild=guild, user_id=222, actor=admin, field="fame", raw_emoji="⭐"
         )
     assert out.status == "load_error"
     assert out.is_db_error is True
 
-    with patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=timeout)):
+    with patch("services.config.actions.get_user_access_restriction", new=AsyncMock(return_value=timeout_restriction)):
         out = await process_emoji_picker_reaction(
             db=db, guild=guild, user_id=222, actor=admin, field="fame", raw_emoji="⭐"
         )
-    assert out.status == "timeout"
-    assert out.expires_at == expires
+    assert out.status == "restricted"
+    assert out.restriction == timeout_restriction
+
+    with patch("services.config.actions.get_user_access_restriction", new=AsyncMock(return_value=blocked_restriction)):
+        out = await process_emoji_picker_reaction(
+            db=db, guild=guild, user_id=222, actor=admin, field="fame", raw_emoji="⭐"
+        )
+    assert out.status == "restricted"
+    assert out.restriction == blocked_restriction
 
     with (
-        patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.config.actions.get_user_access_restriction", new=AsyncMock(return_value=None)) as mock_access,
         patch("services.config.actions.authorize_server_admin", new=AsyncMock()) as mock_auth,
     ):
         out = await process_emoji_picker_reaction(
             db=db, guild=guild, user_id=222, actor=None, field="fame", raw_emoji="⭐"
         )
     assert out.status == "unauthorized"
+    mock_access.assert_not_awaited()
     mock_auth.assert_not_awaited()
 
+    # Unmocked access check with non-empty blocked_role_ids does not re-fetch when actor is None.
+    blocked_cfg = ServerConfig(server_id="111", blocked_role_ids=["777"])
+    guild.fetch_member = AsyncMock()
     with (
-        patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=blocked_cfg)) as mock_cfg,
+        patch("services.common.get_active_user_timeout", new=AsyncMock(return_value=None)),
+    ):
+        out = await process_emoji_picker_reaction(
+            db=db, guild=guild, user_id=222, actor=None, field="fame", raw_emoji="⭐"
+        )
+    assert out.status == "unauthorized"
+    mock_cfg.assert_not_awaited()
+    guild.fetch_member.assert_not_awaited()
+
+    with (
+        patch("services.config.actions.get_user_access_restriction", new=AsyncMock(return_value=None)),
         patch("services.config.actions.authorize_server_admin", new=AsyncMock(side_effect=AdminPermissionError())),
     ):
         out = await process_emoji_picker_reaction(
@@ -200,7 +295,7 @@ async def test_process_emoji_picker_reaction_timeout_auth_and_load_errors():
     assert out.status == "unauthorized"
 
     with (
-        patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.config.actions.get_user_access_restriction", new=AsyncMock(return_value=None)),
         patch(
             "services.config.actions.authorize_server_admin",
             new=AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
@@ -213,7 +308,7 @@ async def test_process_emoji_picker_reaction_timeout_auth_and_load_errors():
     assert db_load_err.is_db_error is True
 
     with (
-        patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.config.actions.get_user_access_restriction", new=AsyncMock(return_value=None)),
         patch("services.config.actions.authorize_server_admin", new=AsyncMock(side_effect=RuntimeError("corrupt"))),
     ):
         other_load_err = await process_emoji_picker_reaction(
@@ -231,7 +326,7 @@ async def test_process_emoji_picker_reaction_retry_save_error_and_saved():
     saved = ServerConfig(server_id="111", admin_role_ids=["999"], fame_emoji_id="555001", defame_emoji_id="👎")
 
     with (
-        patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.config.actions.get_user_access_restriction", new=AsyncMock(return_value=None)),
         patch("services.config.actions.authorize_server_admin", new=AsyncMock(return_value=initial)),
         patch("services.config.actions.update_fame_emojis", new=AsyncMock()) as mock_update,
     ):
@@ -254,7 +349,7 @@ async def test_process_emoji_picker_reaction_retry_save_error_and_saved():
     assert isinstance(collision.error, SameFameEmojiError)
 
     with (
-        patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.config.actions.get_user_access_restriction", new=AsyncMock(return_value=None)),
         patch("services.config.actions.authorize_server_admin", new=AsyncMock(return_value=initial)),
         patch(
             "services.config.actions.update_fame_emojis",
@@ -268,7 +363,7 @@ async def test_process_emoji_picker_reaction_retry_save_error_and_saved():
     assert save_err.is_db_error is True
 
     with (
-        patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.config.actions.get_user_access_restriction", new=AsyncMock(return_value=None)),
         patch("services.config.actions.authorize_server_admin", new=AsyncMock(return_value=initial)),
         patch("services.config.actions.update_fame_emojis", new=AsyncMock(return_value=saved)) as mock_update,
     ):

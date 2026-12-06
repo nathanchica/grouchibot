@@ -1,8 +1,10 @@
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
+import discord
 import pytest
 
-from utils.perms import has_any_role, has_moderate_members_permission, is_server_admin
+from utils.perms import has_any_role, has_member_role_data, has_moderate_members_permission, is_server_admin
 
 
 def _make_member(
@@ -20,15 +22,33 @@ def test_has_any_role_matches_member_role_ids() -> None:
     member = _make_member(role_ids=[111, 222])
 
     assert has_any_role(user=member, role_ids=("999", "222")) is True
+    assert has_any_role(user=member, role_ids=(" 222 ",)) is True
     assert has_any_role(user=member, role_ids=(str(id_) for id_ in [111])) is True
     assert has_any_role(user=member, role_ids=["333", "444"]) is False
     assert has_any_role(user=member, role_ids=[]) is False
 
 
-def test_has_any_role_handles_user_without_roles_attribute() -> None:
-    user = SimpleNamespace(id=100)
+def test_has_member_role_data_distinguishes_members_users_and_test_doubles() -> None:
+    assert has_member_role_data(user=None) is False
+    assert has_member_role_data(user=MagicMock(spec=discord.Member)) is True
+    assert has_member_role_data(user=MagicMock(spec=discord.User)) is False
+    assert has_member_role_data(user=SimpleNamespace(roles=[])) is True
+    assert has_member_role_data(user=SimpleNamespace(_roles=discord.utils.SnowflakeList([111]))) is True
+    assert has_member_role_data(user=SimpleNamespace(id=100)) is False
 
+
+def test_has_any_role_handles_user_without_roles_attribute_and_snowflakelist_fallback() -> None:
+    user = SimpleNamespace(id=100)
     assert has_any_role(user=user, role_ids=["111"]) is False
+
+    partial_member = SimpleNamespace(
+        roles=[],
+        _roles=discord.utils.SnowflakeList([555, 777]),
+        guild_permissions=discord.Permissions.none(),
+    )
+    assert has_any_role(user=partial_member, role_ids=["777"]) is True  # type: ignore[arg-type]
+    assert has_any_role(user=partial_member, role_ids=["999"]) is False  # type: ignore[arg-type]
+    assert is_server_admin(user=partial_member, admin_role_ids=["555"]) is True  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("bad_role_ids", ["111", b"111"])

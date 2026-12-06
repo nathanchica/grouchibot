@@ -10,7 +10,11 @@ class DatabaseUnavailableError(RuntimeError):
     """Raised when a required database operation cannot complete because the database is unreachable or unconfigured."""
 
 
-class TimeoutLookupError(DatabaseUnavailableError):
+class AccessCheckLookupError(DatabaseUnavailableError):
+    """Raised when user bot access restriction verification fails or times out."""
+
+
+class TimeoutLookupError(AccessCheckLookupError):
     """Raised when active timeout verification fails or times out."""
 
 

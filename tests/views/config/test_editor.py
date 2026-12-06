@@ -8,10 +8,11 @@ import pytest
 
 from db.constants import EmbedColor
 from db.models import ServerConfig
+from services.common import UserAccessRestriction
 from services.config.actions import EmojiPickerReactionOutcome
 from services.config.errors import ConfigSaveError, InvalidEmojiInputError
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
-from views.common import format_timeout_notice
+from views.common import BLOCKED_ROLE_NOTICE, format_timeout_notice
 from views.config import editor as editor_module
 from views.config.editor import ConfigEditView
 from views.config.formatting import CONFIG_SAVE_ERROR
@@ -126,8 +127,18 @@ async def test_emoji_picker_handles_retry_then_saved_reaction_and_cleans_up_reac
         (EmojiPickerReactionOutcome(status="load_error", is_db_error=True), GENERIC_ERROR),
         (EmojiPickerReactionOutcome(status="load_error", is_db_error=False), CONFIG_LOAD_ERROR),
         (
-            EmojiPickerReactionOutcome(status="timeout", expires_at=datetime(2025, 8, 1, 12, 0, tzinfo=UTC)),
+            EmojiPickerReactionOutcome(
+                status="restricted",
+                restriction=UserAccessRestriction(reason="timeout", expires_at=datetime(2025, 8, 1, 12, 0, tzinfo=UTC)),
+            ),
             format_timeout_notice(expires_at=datetime(2025, 8, 1, 12, 0, tzinfo=UTC)),
+        ),
+        (
+            EmojiPickerReactionOutcome(
+                status="restricted",
+                restriction=UserAccessRestriction(reason="blocked_role"),
+            ),
+            BLOCKED_ROLE_NOTICE,
         ),
         (EmojiPickerReactionOutcome(status="unauthorized"), ADMIN_PERMISSION_ERROR),
         (
@@ -219,13 +230,22 @@ async def test_handle_reset_confirmed_and_on_timeout_clean_up_and_edit_message()
     message = SimpleNamespace(id=500, guild=guild, edit=AsyncMock())
     bot = SimpleNamespace(wait_for=AsyncMock(side_effect=lambda *args, **kwargs: asyncio.Future()))
 
-    initial = ServerConfig(server_id="1", embed_color=EmbedColor.RED, fame_emoji_id="⭐")
+    initial = ServerConfig(
+        server_id="1",
+        embed_color=EmbedColor.RED,
+        admin_role_ids=["111"],
+        blocked_role_ids=["222"],
+        fame_emoji_id="⭐",
+    )
     view = ConfigEditView(db=db, author_id=10, config=initial, guild=guild, bot=bot)  # type: ignore[arg-type]
+    assert view.total_children_count <= 40
+    assert any("**Blocked Roles**" in text for text in _collect_text(view.container))
     view.message = message  # type: ignore[assignment]
 
     defaults = ServerConfig(server_id="1")
     await view.handle_reset_confirmed(defaults)
     assert view.config is defaults
+    assert view.blocked_roles_select.default_values == []
     assert any("All settings reset to defaults." in text for text in _collect_text(view.container))
     message.edit.assert_awaited_once_with(view=view)
 
@@ -240,6 +260,7 @@ async def test_handle_reset_confirmed_and_on_timeout_clean_up_and_edit_message()
     assert view.is_picking_emoji is False
     assert view.color_select.disabled is True
     assert view.roles_select.disabled is True
+    assert view.blocked_roles_select.disabled is True
     assert view.done_button.disabled is True
     assert view.cancel_emoji_button.disabled is True
     assert any("Server Configuration Editor (Timed Out)" in text for text in _collect_text(view.container))

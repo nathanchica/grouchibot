@@ -5,9 +5,14 @@ import discord
 
 from db.models import ServerConfig
 from db.validators import validate_fame_emoji_ids
-from services.config.errors import InvalidEmojiInputError, SameFameEmojiError, SelfLockoutError
+from services.config.errors import (
+    BlockedRoleSelfLockoutError,
+    InvalidEmojiInputError,
+    SameFameEmojiError,
+    SelfLockoutError,
+)
 from utils.emoji import normalize_emoji
-from utils.perms import is_server_admin
+from utils.perms import has_any_role, has_member_role_data, is_server_admin
 
 
 def would_lock_out_admin(
@@ -29,7 +34,33 @@ def ensure_not_self_lockout(
         raise SelfLockoutError()
 
 
-def extract_custom_admin_role_ids(*, roles: Iterable[discord.Role], guild_id: int) -> list[str]:
+def would_block_caller(
+    *,
+    user: discord.User | discord.Member,
+    proposed_blocked_role_ids: Iterable[str],
+) -> bool:
+    """Returns True if `user` holds any role in `proposed_blocked_role_ids`, failing closed if role data is missing."""
+    if isinstance(proposed_blocked_role_ids, str | bytes):
+        raise TypeError("role_ids must be an iterable of role ID strings, not a single string or bytes")
+    role_ids = list(proposed_blocked_role_ids)
+    if not role_ids:
+        return False
+    if not has_member_role_data(user=user):
+        return True
+    return has_any_role(user=user, role_ids=role_ids)
+
+
+def ensure_not_self_blocked(
+    *,
+    user: discord.User | discord.Member,
+    proposed_blocked_role_ids: Iterable[str],
+) -> None:
+    """Raises `BlockedRoleSelfLockoutError` if `user` holds any role in `proposed_blocked_role_ids`."""
+    if would_block_caller(user=user, proposed_blocked_role_ids=proposed_blocked_role_ids):
+        raise BlockedRoleSelfLockoutError()
+
+
+def extract_custom_role_ids(*, roles: Iterable[discord.Role], guild_id: int) -> list[str]:
     """Filters out `@everyone` / default roles and returns custom role ID strings."""
     guild_id_str = str(guild_id)
     return [str(role.id) for role in roles if not role.is_default() and str(role.id) != guild_id_str]

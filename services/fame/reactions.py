@@ -1,20 +1,66 @@
 import logging
+from dataclasses import dataclass
 from datetime import timedelta
 
+import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import FameSource
-from db.errors import DuplicateRecordError, TimeoutLookupError
+from db.errors import AccessCheckLookupError, DuplicateRecordError
 from db.fame import modify_user_fame
 from db.models import ServerConfig
 from db.server_config import get_server_config
-from db.timeouts import fetch_active_timeout
+from db.timeouts import DEFAULT_TIMEOUT_LOOKUP_SECONDS
+from services.common import get_user_access_restriction, resolve_guild_member_for_access_check
 from services.fame.errors import FameError
 from utils.emoji import emoji_comparison_key
+from utils.perms import has_member_role_data
+from utils.user import is_bot_or_system_user
 
 logger = logging.getLogger(__name__)
 
 REACTION_FAME_MAX_AGE = timedelta(hours=24)
+
+
+@dataclass(frozen=True, slots=True)
+class ReactionFameResolution:
+    """Authorized reaction fame delta and whether the reactor was verified as a non-bot member."""
+
+    delta: int
+    reactor_verified: bool = False
+
+
+async def _resolve_reaction_member(
+    *,
+    guild: discord.Guild | None,
+    user_id: int,
+    timeout_seconds: float | None = DEFAULT_TIMEOUT_LOOKUP_SECONDS,
+) -> discord.Member | None:
+    """Resolves a guild member for blocked-role checking on uncached reaction payloads."""
+    if guild is None:
+        return None
+    try:
+        return await resolve_guild_member_for_access_check(
+            guild=guild,
+            user_id=user_id,
+            timeout_seconds=timeout_seconds,
+        )
+    except discord.HTTPException as err:
+        logger.warning(
+            "Failed to fetch member %s in server %s for reaction access check (status=%s)",
+            user_id,
+            guild.id,
+            err.status,
+        )
+        return None
+    except Exception:
+        logger.warning(
+            "Failed to fetch member %s in server %s for reaction access check",
+            user_id,
+            guild.id,
+            exc_info=True,
+        )
+        return None
 
 
 def get_reaction_fame_delta(*, config: ServerConfig, reaction_emoji: str) -> int | None:
@@ -33,8 +79,10 @@ async def resolve_reaction_fame_delta(
     server_id: str,
     user_id: int,
     reaction_emoji: str,
-) -> int | None:
-    """Loads server config, matches configured reaction emoji, and verifies no active user timeout."""
+    reactor: discord.Member | None = None,
+    guild: discord.Guild | None = None,
+) -> ReactionFameResolution | None:
+    """Loads server config, matches configured reaction emoji, and verifies no user access restriction."""
     try:
         config = await get_server_config(db=db, server_id=server_id)
     except Exception:
@@ -49,18 +97,34 @@ async def resolve_reaction_fame_delta(
     if delta is None:
         return None
 
-    try:
-        active_timeout = await fetch_active_timeout(
-            db=db,
-            guild_id=server_id,
-            user_id=str(user_id),
+    effective_reactor: discord.User | discord.Member | None = reactor
+    if config.blocked_role_ids and not has_member_role_data(user=effective_reactor):
+        effective_reactor = await _resolve_reaction_member(
+            guild=guild,
+            user_id=user_id,
+            timeout_seconds=DEFAULT_TIMEOUT_LOOKUP_SECONDS,
         )
-    except TimeoutLookupError:
-        return None
-    if active_timeout is not None:
+        if effective_reactor is None:
+            return None
+
+    if effective_reactor is not None and is_bot_or_system_user(effective_reactor):
         return None
 
-    return delta
+    try:
+        restriction = await get_user_access_restriction(
+            db=db,
+            guild_id=server_id,
+            guild=guild,
+            user=effective_reactor,
+            user_id=user_id,
+            config=config,
+        )
+    except AccessCheckLookupError:
+        return None
+    if restriction is not None:
+        return None
+
+    return ReactionFameResolution(delta=delta, reactor_verified=effective_reactor is not None)
 
 
 async def record_reaction_fame(

@@ -7,14 +7,33 @@ def _materialize_role_ids(role_ids: Iterable[str]) -> set[str]:
     """Converts an iterable of role IDs into a set of strings, rejecting raw strings/bytes."""
     if isinstance(role_ids, str | bytes):
         raise TypeError("role_ids must be an iterable of role ID strings, not a single string or bytes")
-    return {str(role_id) for role_id in role_ids}
+    return {str(role_id).strip() for role_id in role_ids}
+
+
+def has_member_role_data(*, user: object) -> bool:
+    """Returns True when `user` carries guild role data, False for plain `discord.User` or None."""
+    if user is None:
+        return False
+    if isinstance(user, discord.Member):
+        return True
+    if isinstance(user, discord.User):
+        return False
+    return getattr(user, "roles", None) is not None or isinstance(
+        getattr(user, "_roles", None),
+        discord.utils.SnowflakeList,
+    )
 
 
 def _user_has_role_id(*, user: discord.User | discord.Member, role_id_set: set[str]) -> bool:
     if not role_id_set:
         return False
     roles = getattr(user, "roles", None) or ()
-    return any(str(role.id) in role_id_set for role in roles)
+    if any(str(role.id) in role_id_set for role in roles):
+        return True
+    raw_role_ids = getattr(user, "_roles", None)
+    if isinstance(raw_role_ids, discord.utils.SnowflakeList):
+        return any(str(role_id) in role_id_set for role_id in raw_role_ids)
+    return False
 
 
 def has_any_role(*, user: discord.User | discord.Member, role_ids: Iterable[str]) -> bool:

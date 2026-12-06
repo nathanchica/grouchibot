@@ -6,7 +6,7 @@ This guide outlines how **grouchibot** is structured, how commands and events fl
 
 ## Entrypoints & Lifecycle
 
-- **`bot.py`**: Connects and initializes MongoDB (`init_db`), loads all extensions in `cogs/` (excluding files starting with `_`), enforces server-scoped user timeouts globally (`interaction_check` and `_check_user_not_timed_out`), re-runs edited mention commands within 15 minutes (`on_message_edit`) while deduplicating already-succeeded messages for 20 minutes via `IdempotencyGuard`, and handles top-level timeout, database, and unknown-command errors.
+- **`bot.py`**: Connects and initializes MongoDB (`init_db`), loads all extensions in `cogs/` (excluding files starting with `_`), enforces server-scoped user access restrictions (active timeouts and configured blocked roles via `services/common.py`) globally (`interaction_check` and `_check_user_access`), re-runs edited mention commands within 15 minutes (`on_message_edit`) while deduplicating already-succeeded messages for 20 minutes via `IdempotencyGuard`, and handles top-level restriction, database, and unknown-command errors.
 - **`sync.py`**: Boots `GrouchiBot(connect_db=False)` to sync or clear slash commands (`--guild`, `--global`, `--clear`) on demand.
 - **`dev.py`**: Runs `bot.py` under `watchfiles` for local hot reloading.
 - **`setup_db.py`**: Runs `db.setup.cli_main` to verify MongoDB connectivity and create collections and indexes.
@@ -49,13 +49,13 @@ Trivial commands with a single static embed and no service logic or branching (s
 Reaction fame interleaves cheap gateway checks with service calls to avoid unnecessary MongoDB reads and Discord REST lookups:
 
 1. **Payload fast-path (`handlers/fame/reactions.py`)**: Reject DMs, messages older than 24 hours, invalid emojis, bot/system reactors in `payload.member`, and obvious self/bot reactions.
-2. **Service authorization (`services/fame/reactions.py`)**: Load cached `ServerConfig`, match configured fame/defame emoji, and verify the reactor is not timed out (`resolve_reaction_fame_delta`).
+2. **Service authorization (`services/fame/reactions.py`)**: Load cached `ServerConfig`, match configured fame/defame emoji, and verify the reactor is not restricted by blocked role or active timeout (`resolve_reaction_fame_delta`).
 3. **Discord author lookup (`handlers/fame/reactions.py`)**: Resolve uncached reactor/author info via cache or REST and reject bots, webhooks, or self-reactions.
 4. **Service persistence (`services/fame/reactions.py`)**: Record the fame transaction (`record_reaction_fame`), silently ignoring expected duplicates or domain rejections.
 
 ### Interactive Views (`views/`)
 
-Component interactions (`GiveFameButton`, `FameBoardView`, `ConfigEditView`, `TimeoutListView`) run directly inside `views/` callbacks: verify caller/admin/timeout status via `views/common.py`, call `services/` for validation and persistence (except `FameBoardView` pagination, which calls `db.fame.get_server_fame_board_page`), and update the message or reply ephemerally.
+Component interactions (`GiveFameButton`, `FameBoardView`, `ConfigEditView`, `TimeoutListView`) run directly inside `views/` callbacks: verify caller/admin/access restriction status via `views/common.py`, call `services/` for validation and persistence (except `FameBoardView` pagination, which calls `db.fame.get_server_fame_board_page`), and update the message or reply ephemerally.
 
 ---
 

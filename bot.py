@@ -10,15 +10,15 @@ from dotenv import load_dotenv
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.client import close_mongo_client, get_database, is_configured_mongo_uri, ping_database
-from db.errors import TimeoutLookupError, is_database_error
+from db.errors import AccessCheckLookupError, is_database_error
 from db.setup import init_db
-from db.timeouts import fetch_active_timeout
 from handlers.common import is_mention_command_succeeded
+from services.common import UserAccessRestriction, get_user_access_restriction
 from utils.constants import GENERIC_ERROR
 from utils.idempotency import IdempotencyGuard, extract_message_idempotency_key
 from utils.interactions import send_ephemeral_notice, send_non_pinging_reply
 from utils.text import escape_discord_text
-from views.common import format_timeout_notice
+from views.common import format_restriction_notice
 
 # Load environment variables from .env file
 load_dotenv()
@@ -36,23 +36,23 @@ logger = logging.getLogger("grouchibot")
 
 MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH = 64
 COMMAND_EDIT_MAX_AGE = timedelta(minutes=15)
-TIMED_OUT_REPLY_DELETE_AFTER_SECONDS = 10.0
+RESTRICTED_REPLY_DELETE_AFTER_SECONDS = 10.0
 
 
-class UserTimedOutCommandError(commands.CheckFailure):
-    """Raised when a timed-out user attempts to invoke a mention command."""
+class UserRestrictedCommandError(commands.CheckFailure):
+    """Raised when a restricted user attempts to invoke a mention command."""
 
-    def __init__(self, *, expires_at: datetime):
-        self.expires_at = expires_at
-        super().__init__(f"User is timed out until {expires_at.isoformat()}")
+    def __init__(self, *, restriction: UserAccessRestriction):
+        self.restriction = restriction
+        super().__init__(f"User is restricted ({restriction.reason})")
 
 
-class UserTimedOutAppError(app_commands.CheckFailure):
-    """Raised when a timed-out user attempts to invoke an application command."""
+class UserRestrictedAppError(app_commands.CheckFailure):
+    """Raised when a restricted user attempts to invoke an application command."""
 
-    def __init__(self, *, expires_at: datetime):
-        self.expires_at = expires_at
-        super().__init__(f"User is timed out until {expires_at.isoformat()}")
+    def __init__(self, *, restriction: UserAccessRestriction):
+        self.restriction = restriction
+        super().__init__(f"User is restricted ({restriction.reason})")
 
 
 class DatabaseUnavailableCommandError(commands.CheckFailure):
@@ -64,7 +64,7 @@ class DatabaseUnavailableAppError(app_commands.CheckFailure):
 
 
 class GrouchiCommandTree(app_commands.CommandTree):
-    """Application command tree enforcing per-server user timeouts and global DB error handling."""
+    """Application command tree enforcing per-server user access restrictions and global DB error handling."""
 
     @staticmethod
     def _resolve_guild_id(interaction: discord.Interaction) -> int | None:
@@ -87,24 +87,30 @@ class GrouchiCommandTree(app_commands.CommandTree):
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
         db = getattr(interaction.client, "db", None)
         is_autocomplete = interaction.type is discord.InteractionType.autocomplete
+        guild_id = self._resolve_guild_id(interaction)
+        guild = getattr(interaction, "guild", None)
+        if guild is None and guild_id is not None:
+            get_guild = getattr(interaction.client, "get_guild", None)
+            guild = get_guild(guild_id) if callable(get_guild) else None
 
         try:
-            timeout = await fetch_active_timeout(
+            restriction = await get_user_access_restriction(
                 db=db,
-                guild_id=self._resolve_guild_id(interaction),
-                user_id=interaction.user.id,
+                guild_id=guild_id,
+                guild=guild,
+                user=interaction.user,
             )
-        except TimeoutLookupError as err:
+        except AccessCheckLookupError as err:
             if is_autocomplete:
                 await self._send_empty_autocomplete(interaction=interaction)
                 return False
-            raise DatabaseUnavailableAppError("Failed to verify timeout status.") from err
+            raise DatabaseUnavailableAppError("Failed to verify user access status.") from err
 
-        if timeout is not None:
+        if restriction is not None:
             if is_autocomplete:
                 await self._send_empty_autocomplete(interaction=interaction)
                 return False
-            raise UserTimedOutAppError(expires_at=timeout.expires_at)
+            raise UserRestrictedAppError(restriction=restriction)
 
         return True
 
@@ -114,10 +120,10 @@ class GrouchiCommandTree(app_commands.CommandTree):
         error: app_commands.AppCommandError,
         /,
     ) -> None:
-        if isinstance(error, UserTimedOutAppError):
+        if isinstance(error, UserRestrictedAppError):
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=format_timeout_notice(expires_at=error.expires_at),
+                message=format_restriction_notice(restriction=error.restriction),
             )
             return
 
@@ -150,24 +156,25 @@ class GrouchiBot(commands.Bot):
         self.db: AsyncIOMotorDatabase | None = None
         self.connect_db = connect_db
         self.mention_idempotency: IdempotencyGuard[tuple[str, str]] = IdempotencyGuard()
-        self.add_check(self._check_user_not_timed_out)
+        self.add_check(self._check_user_access)
 
-    async def _check_user_not_timed_out(self, context: commands.Context) -> bool:
-        """Global mention command check blocking users with an active server timeout."""
+    async def _check_user_access(self, context: commands.Context) -> bool:
+        """Global mention command check blocking users with a blocked role or active server timeout."""
         guild = getattr(context, "guild", None)
         author = getattr(context, "author", None)
         if guild is None or author is None:
             return True
         try:
-            timeout = await fetch_active_timeout(
+            restriction = await get_user_access_restriction(
                 db=self.db,
                 guild_id=guild.id,
-                user_id=author.id,
+                guild=guild,
+                user=author,
             )
-        except TimeoutLookupError as err:
-            raise DatabaseUnavailableCommandError("Failed to verify timeout status.") from err
-        if timeout is not None:
-            raise UserTimedOutCommandError(expires_at=timeout.expires_at)
+        except AccessCheckLookupError as err:
+            raise DatabaseUnavailableCommandError("Failed to verify user access status.") from err
+        if restriction is not None:
+            raise UserRestrictedCommandError(restriction=restriction)
         return True
 
     async def setup_hook(self):
@@ -244,17 +251,22 @@ class GrouchiBot(commands.Bot):
 
         await self.process_commands(after)
 
-    async def _send_timeout_reply(self, *, context: commands.Context, expires_at: datetime) -> None:
-        """Sends a non-pinging auto-deleting timeout notice in response to a mention command."""
+    async def _send_restriction_reply(
+        self,
+        *,
+        context: commands.Context,
+        restriction: UserAccessRestriction,
+    ) -> None:
+        """Sends a non-pinging auto-deleting restriction notice in response to a mention command."""
         await send_non_pinging_reply(
             context=context,
-            message=format_timeout_notice(expires_at=expires_at),
-            delete_after=TIMED_OUT_REPLY_DELETE_AFTER_SECONDS,
+            message=format_restriction_notice(restriction=restriction),
+            delete_after=RESTRICTED_REPLY_DELETE_AFTER_SECONDS,
         )
 
     async def on_command_error(self, context: commands.Context, exception: commands.CommandError, /) -> None:
-        if isinstance(exception, UserTimedOutCommandError):
-            await self._send_timeout_reply(context=context, expires_at=exception.expires_at)
+        if isinstance(exception, UserRestrictedCommandError):
+            await self._send_restriction_reply(context=context, restriction=exception.restriction)
             return
 
         original = getattr(exception, "original", exception)
@@ -278,16 +290,17 @@ class GrouchiBot(commands.Bot):
             author = getattr(context, "author", None)
             if guild is not None and author is not None:
                 try:
-                    timeout = await fetch_active_timeout(
+                    restriction = await get_user_access_restriction(
                         db=self.db,
                         guild_id=guild.id,
-                        user_id=author.id,
+                        guild=guild,
+                        user=author,
                     )
-                except TimeoutLookupError:
+                except AccessCheckLookupError:
                     await send_non_pinging_reply(context=context, message=GENERIC_ERROR)
                     return
-                if timeout is not None:
-                    await self._send_timeout_reply(context=context, expires_at=timeout.expires_at)
+                if restriction is not None:
+                    await self._send_restriction_reply(context=context, restriction=restriction)
                     return
             truncated_command = (
                 f"{raw_command[:MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH]}..."

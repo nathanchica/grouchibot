@@ -2,6 +2,7 @@ import pytest
 from pymongo.errors import BulkWriteError, DuplicateKeyError, PyMongoError, ServerSelectionTimeoutError
 
 from db.errors import (
+    AccessCheckLookupError,
     DatabaseUnavailableError,
     DuplicateRecordError,
     PartyCapacityError,
@@ -13,6 +14,8 @@ from db.errors import (
 
 def test_error_hierarchy():
     assert issubclass(DatabaseUnavailableError, RuntimeError)
+    assert issubclass(AccessCheckLookupError, DatabaseUnavailableError)
+    assert issubclass(TimeoutLookupError, AccessCheckLookupError)
     assert issubclass(TimeoutLookupError, DatabaseUnavailableError)
     assert issubclass(DuplicateRecordError, Exception)
     assert not issubclass(DuplicateRecordError, DatabaseUnavailableError)
@@ -24,6 +27,7 @@ def test_error_hierarchy():
     ("exc", "expected"),
     [
         (DatabaseUnavailableError("down"), True),
+        (AccessCheckLookupError("access failed"), True),
         (TimeoutLookupError("timed out"), True),
         (PyMongoError("mongo failure"), True),
         (ServerSelectionTimeoutError("unreachable"), True),

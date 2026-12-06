@@ -61,7 +61,13 @@ async def test_confirm_reset_button_resets_stops_view_and_invokes_callback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     db = MagicMock()
-    config = ServerConfig(server_id="1", embed_color=EmbedColor.RED, admin_role_ids=["111"], fame_emoji_id="⭐")
+    config = ServerConfig(
+        server_id="1",
+        embed_color=EmbedColor.RED,
+        admin_role_ids=["111"],
+        blocked_role_ids=["222"],
+        fame_emoji_id="⭐",
+    )
     updated = ServerConfig(server_id="1")
     on_confirmed = AsyncMock()
     view = ConfigResetConfirmView(db=db, author_id=10, config=config, on_confirmed=on_confirmed)

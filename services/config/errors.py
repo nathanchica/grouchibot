@@ -14,6 +14,13 @@ class SelfLockoutError(ConfigError):
         super().__init__("Proposed config change would remove caller's own admin access")
 
 
+class BlockedRoleSelfLockoutError(ConfigError):
+    """Raised when proposed blocked roles include a role currently held by the caller."""
+
+    def __init__(self) -> None:
+        super().__init__("Proposed blocked roles would block caller's own access")
+
+
 class InvalidEmojiInputError(ConfigError):
     """Raised when an emoji input cannot be parsed or is not from the target server."""
 

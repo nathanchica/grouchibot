@@ -6,7 +6,7 @@ import pytest
 
 from db.constants import EmbedColor
 from db.models import ServerConfig
-from services.config.errors import ConfigSaveError, SelfLockoutError
+from services.config.errors import BlockedRoleSelfLockoutError, ConfigSaveError, SelfLockoutError
 from views.config import controls as controls_module
 from views.config.controls import _build_default_role_values
 from views.config.editor import ConfigEditView
@@ -105,20 +105,48 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
 ) -> None:
     db = MagicMock()
     guild = _make_guild(guild_id=1, valid_role_ids={222})
-    view = ConfigEditView(db=db, author_id=10, config=ServerConfig(server_id="1"), guild=guild)
+    initial = ServerConfig(server_id="1", admin_role_ids=["222"])
+    view = ConfigEditView(db=db, author_id=10, config=initial, guild=guild)
+    view.render_editor_layout(guild=guild, note="Previous note.")
 
-    monkeypatch.setattr(controls_module, "authorize_admin_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(controls_module, "authorize_admin_config", AsyncMock(return_value=None))
+    admin_mock = AsyncMock()
+    monkeypatch.setattr(controls_module, "update_admin_roles", admin_mock)
+    await view.roles_select.callback(_make_interaction(guild=guild))  # type: ignore[arg-type]
+    admin_mock.assert_not_awaited()
+
+    fresh_config = ServerConfig(server_id="1", admin_role_ids=["222"])
+    monkeypatch.setattr(controls_module, "authorize_admin_config", AsyncMock(return_value=fresh_config))
     notice_mock = AsyncMock()
     monkeypatch.setattr(controls_module, "send_ephemeral_notice", notice_mock)
     monkeypatch.setattr(controls_module, "update_admin_roles", AsyncMock(side_effect=SelfLockoutError()))
 
-    # Guild ID 1 (@everyone) should be stripped before passing proposed_role_ids.
+    # Guild ID 1 (@everyone) should be stripped before passing proposed_role_ids, and lockout syncs & refreshes.
+    msg = SimpleNamespace(id=900, edit=AsyncMock())
     view.roles_select._values = [  # type: ignore[assignment]
         SimpleNamespace(id=1, is_default=lambda: True),
         SimpleNamespace(id=222, is_default=lambda: False),
     ]
-    await view.roles_select.callback(_make_interaction(guild=guild))  # type: ignore[arg-type]
+    await view.roles_select.callback(_make_interaction(guild=guild, message=msg))  # type: ignore[arg-type]
     notice_mock.assert_awaited_once()
+    assert view.config is fresh_config
+    assert [dv.id for dv in view.roles_select.default_values] == [222]
+    assert not any("Previous note." in text for text in _collect_text(view.container))
+    msg.edit.assert_awaited_once_with(view=view)
+
+    # ConfigSaveError also reverts UI state via sync_from_config + refresh_message.
+    msg.edit.reset_mock()
+    notice_mock.reset_mock()
+    monkeypatch.setattr(
+        controls_module,
+        "update_admin_roles",
+        AsyncMock(side_effect=ConfigSaveError(action="admin_roles", is_db_error=True)),
+    )
+    await view.roles_select.callback(_make_interaction(guild=guild, message=msg))  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once()
+    assert view.config is fresh_config
+    assert [dv.id for dv in view.roles_select.default_values] == [222]
+    msg.edit.assert_awaited_once_with(view=view)
 
     updated = ServerConfig(server_id="1", admin_role_ids=["222"])
     update_roles_mock = AsyncMock(return_value=updated)
@@ -134,8 +162,89 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
         proposed_role_ids=["222"],
     )
     assert [dv.id for dv in view.roles_select.default_values] == [222]
-    assert any("Updated admin roles." in text for text in _collect_text(view.container))
+    assert any("Updated admin roles. (`@everyone` was ignored.)" in text for text in _collect_text(view.container))
     interaction.response.edit_message.assert_awaited_once_with(view=view)
+
+    view.roles_select._values = [SimpleNamespace(id=222, is_default=lambda: False)]  # type: ignore[assignment]
+    clean_interaction = _make_interaction(guild=guild)
+    await view.roles_select.callback(clean_interaction)  # type: ignore[arg-type]
+    assert any("Updated admin roles." in text for text in _collect_text(view.container))
+    assert not any("`@everyone` was ignored" in text for text in _collect_text(view.container))
+
+
+async def test_blocked_roles_select_filters_everyone_and_updates_or_handles_self_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = MagicMock()
+    guild = _make_guild(guild_id=1, valid_role_ids={333})
+    initial = ServerConfig(server_id="1", blocked_role_ids=["333"])
+    view = ConfigEditView(db=db, author_id=10, config=initial, guild=guild)
+    view.render_editor_layout(guild=guild, note="Previous note.")
+
+    monkeypatch.setattr(controls_module, "authorize_admin_config", AsyncMock(return_value=None))
+    blocked_mock = AsyncMock()
+    monkeypatch.setattr(controls_module, "update_blocked_roles", blocked_mock)
+    await view.blocked_roles_select.callback(_make_interaction(guild=guild))  # type: ignore[arg-type]
+    blocked_mock.assert_not_awaited()
+
+    fresh_config = ServerConfig(server_id="1", blocked_role_ids=["333"])
+    monkeypatch.setattr(controls_module, "authorize_admin_config", AsyncMock(return_value=fresh_config))
+    notice_mock = AsyncMock()
+    monkeypatch.setattr(controls_module, "send_ephemeral_notice", notice_mock)
+    monkeypatch.setattr(
+        controls_module,
+        "update_blocked_roles",
+        AsyncMock(side_effect=BlockedRoleSelfLockoutError()),
+    )
+
+    msg = SimpleNamespace(id=901, edit=AsyncMock())
+    view.blocked_roles_select._values = [  # type: ignore[assignment]
+        SimpleNamespace(id=1, is_default=lambda: True),
+        SimpleNamespace(id=333, is_default=lambda: False),
+    ]
+    await view.blocked_roles_select.callback(_make_interaction(guild=guild, message=msg))  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once()
+    assert view.config is fresh_config
+    assert [dv.id for dv in view.blocked_roles_select.default_values] == [333]
+    assert not any("Previous note." in text for text in _collect_text(view.container))
+    msg.edit.assert_awaited_once_with(view=view)
+
+    # ConfigSaveError also reverts UI state via sync_from_config + refresh_message.
+    msg.edit.reset_mock()
+    notice_mock.reset_mock()
+    monkeypatch.setattr(
+        controls_module,
+        "update_blocked_roles",
+        AsyncMock(side_effect=ConfigSaveError(action="blocked_roles", is_db_error=True)),
+    )
+    await view.blocked_roles_select.callback(_make_interaction(guild=guild, message=msg))  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once()
+    assert view.config is fresh_config
+    assert [dv.id for dv in view.blocked_roles_select.default_values] == [333]
+    msg.edit.assert_awaited_once_with(view=view)
+
+    updated = ServerConfig(server_id="1", blocked_role_ids=["333"])
+    update_blocked_mock = AsyncMock(return_value=updated)
+    monkeypatch.setattr(controls_module, "update_blocked_roles", update_blocked_mock)
+
+    interaction = _make_interaction(guild=guild)
+    await view.blocked_roles_select.callback(interaction)  # type: ignore[arg-type]
+
+    update_blocked_mock.assert_awaited_once_with(
+        db=db,
+        guild_id=1,
+        actor=interaction.user,
+        proposed_role_ids=["333"],
+    )
+    assert [dv.id for dv in view.blocked_roles_select.default_values] == [333]
+    assert any("Updated blocked roles. (`@everyone` was ignored.)" in text for text in _collect_text(view.container))
+    interaction.response.edit_message.assert_awaited_once_with(view=view)
+
+    view.blocked_roles_select._values = [SimpleNamespace(id=333, is_default=lambda: False)]  # type: ignore[assignment]
+    clean_interaction = _make_interaction(guild=guild)
+    await view.blocked_roles_select.callback(clean_interaction)  # type: ignore[arg-type]
+    assert any("Updated blocked roles." in text for text in _collect_text(view.container))
+    assert not any("`@everyone` was ignored" in text for text in _collect_text(view.container))
 
 
 async def test_pick_clear_and_cancel_emoji_buttons_drive_picker_lifecycle(

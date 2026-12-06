@@ -7,8 +7,13 @@ from typing import TYPE_CHECKING, Literal
 import discord
 
 from db.constants import EmbedColor
-from services.config.actions import clear_fame_emoji, update_admin_roles, update_embed_color
-from services.config.common import ensure_not_self_lockout, extract_custom_admin_role_ids
+from services.config.actions import (
+    clear_fame_emoji,
+    update_admin_roles,
+    update_blocked_roles,
+    update_embed_color,
+)
+from services.config.common import ensure_not_self_lockout, extract_custom_role_ids
 from services.config.errors import ConfigError
 from utils.interactions import send_ephemeral_notice
 from views.common import (
@@ -24,6 +29,9 @@ from views.config.formatting import (
 from views.config.reset import ConfigResetConfirmView
 
 if TYPE_CHECKING:
+    from motor.motor_asyncio import AsyncIOMotorDatabase
+
+    from db.models import ServerConfig
     from views.config.editor import ConfigEditView
 
 logger = logging.getLogger(__name__)
@@ -104,12 +112,20 @@ class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
         await interaction.response.edit_message(view=view)
 
 
-class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
-    """Multi-role picker for configuring custom bot admin roles without pinging."""
+class _ConfigRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
+    """Shared multi-role picker base class for server configuration role lists."""
 
-    def __init__(self, *, role_ids: Sequence[str], guild: discord.Guild | None) -> None:
+    def __init__(
+        self,
+        *,
+        placeholder: str,
+        role_label: str,
+        role_ids: Sequence[str],
+        guild: discord.Guild | None,
+    ) -> None:
+        self._role_label = role_label
         super().__init__(
-            placeholder="Select admin roles (clear all for default perms)...",
+            placeholder=placeholder,
             min_values=0,
             max_values=MAX_ROLE_SELECT_VALUES,
             default_values=_build_default_role_values(role_ids=role_ids, guild=guild),
@@ -118,23 +134,35 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
     def sync_selected(self, *, role_ids: Sequence[str], guild: discord.Guild | None) -> None:
         self.default_values = _build_default_role_values(role_ids=role_ids, guild=guild)
 
+    async def _save_roles(
+        self,
+        *,
+        db: AsyncIOMotorDatabase,
+        guild_id: int,
+        actor: discord.User | discord.Member,
+        proposed_role_ids: list[str],
+    ) -> ServerConfig:
+        raise NotImplementedError
+
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ConfigEditView | None = self.view
         if view is None:
             return
-        if not await authorize_admin_interaction(
+        latest_config = await authorize_admin_config(
             interaction=interaction,
             author_id=view.author_id,
             db=view.db,
-        ):
+        )
+        if latest_config is None:
             return
 
-        proposed_role_ids = extract_custom_admin_role_ids(
+        proposed_role_ids = extract_custom_role_ids(
             roles=self.values,
             guild_id=interaction.guild.id,
         )
+        ignored_everyone = len(proposed_role_ids) < len(self.values)
         try:
-            updated_config = await update_admin_roles(
+            updated_config = await self._save_roles(
                 db=view.db,
                 guild_id=interaction.guild.id,
                 actor=interaction.user,
@@ -145,14 +173,77 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
                 interaction=interaction,
                 message=format_config_error_message(error=err),
             )
+            view.sync_from_config(config=latest_config, guild=interaction.guild, note=None)
+            if view.message is None and interaction.message is not None:
+                view.message = interaction.message
+            await view.refresh_message()
             return
 
+        note = (
+            f"Updated {self._role_label}. (`@everyone` was ignored.)"
+            if ignored_everyone
+            else f"Updated {self._role_label}."
+        )
         view.sync_from_config(
             config=updated_config,
             guild=interaction.guild,
-            note="Updated admin roles.",
+            note=note,
         )
         await interaction.response.edit_message(view=view)
+
+
+class AdminRolesSelect(_ConfigRolesSelect):
+    """Multi-role picker for configuring custom bot admin roles without pinging."""
+
+    def __init__(self, *, role_ids: Sequence[str], guild: discord.Guild | None) -> None:
+        super().__init__(
+            placeholder="Select admin roles (clear all for default perms)...",
+            role_label="admin roles",
+            role_ids=role_ids,
+            guild=guild,
+        )
+
+    async def _save_roles(
+        self,
+        *,
+        db: AsyncIOMotorDatabase,
+        guild_id: int,
+        actor: discord.User | discord.Member,
+        proposed_role_ids: list[str],
+    ) -> ServerConfig:
+        return await update_admin_roles(
+            db=db,
+            guild_id=guild_id,
+            actor=actor,
+            proposed_role_ids=proposed_role_ids,
+        )
+
+
+class BlockedRolesSelect(_ConfigRolesSelect):
+    """Multi-role picker for configuring roles blocked from interacting with the bot."""
+
+    def __init__(self, *, role_ids: Sequence[str], guild: discord.Guild | None) -> None:
+        super().__init__(
+            placeholder="Select blocked roles (clear all for none)...",
+            role_label="blocked roles",
+            role_ids=role_ids,
+            guild=guild,
+        )
+
+    async def _save_roles(
+        self,
+        *,
+        db: AsyncIOMotorDatabase,
+        guild_id: int,
+        actor: discord.User | discord.Member,
+        proposed_role_ids: list[str],
+    ) -> ServerConfig:
+        return await update_blocked_roles(
+            db=db,
+            guild_id=guild_id,
+            actor=actor,
+            proposed_role_ids=proposed_role_ids,
+        )
 
 
 class PickEmojiButton(discord.ui.Button["ConfigEditView"]):

@@ -32,7 +32,7 @@ This document defines the complete specification, Discord UI architecture, lifec
   - **Server admins** (`is_server_admin`) always retain full management privileges (`join` private parties, `add`, `remove`, `edit`, `promote`, `demote`, `delete`) regardless of whether they are in `leader_ids`. Server admins who are permanent members can still be promoted/demoted for the leader display title.
   - **No automatic leader reassignment or auto-promotion:** When a leader leaves or is removed, they are simply removed from `leader_ids`. A party can remain **leaderless** (`leader_ids = []`) even while regular members remain, and empty parties are **not** deleted when all members leave. Joining or being added to an empty or leaderless party does **not** auto-promote anyone; a server admin must promote a permanent member to assign a new leader (or manage/delete the party).
 - **Server theme styling:** All party `LayoutView` containers (`accent_color`) and embeds honor the server's configured `ServerConfig.embed_color` via `get_embed_color` (matching `fame`, `config`, and `timeout`).
-- **Global timeout enforcement:** Timed-out users (via `@grouchibot timeout`) are blocked from all mention commands (`GrouchiBot._check_user_not_timed_out`), slash commands and autocomplete (`GrouchiCommandTree.interaction_check`), and interactive component clicks and `Modal` submissions (`Modal.interaction_check` / `on_submit` via `views/common.py`, including a non-caller-restricted guild + timeout check for shared buttons and modals).
+- **Global access restriction enforcement:** Restricted users (active timeouts via `@grouchibot timeout` or configured `Blocked Roles` via `@grouchibot config edit`) are blocked from all mention commands (`GrouchiBot._check_user_access`), slash commands and autocomplete (`GrouchiCommandTree.interaction_check`), and interactive component clicks and `Modal` submissions (`Modal.interaction_check` / `on_submit` via `views/common.py`, including a non-caller-restricted guild + access restriction check for shared buttons and modals).
 
 ---
 
@@ -133,7 +133,7 @@ Consistent with `services/fame/parser.py`:
 
 ### Modals (`discord.ui.Modal` + `discord.ui.Label`)
 
-Discord prohibits `TextInput` on message views, and mention commands have no `Interaction` token to open modals directly. Using **`discord.py` 2.7.1**'s `Label` modal layout (max 5 items per modal, instantiating a fresh `Modal` per button click since `discord.py` stops a `Modal` instance on submit, and verifying guild + active timeout in `Modal.interaction_check` / `on_submit`):
+Discord prohibits `TextInput` on message views, and mention commands have no `Interaction` token to open modals directly. Using **`discord.py` 2.7.1**'s `Label` modal layout (max 5 items per modal, instantiating a fresh `Modal` per button click since `discord.py` stops a `Modal` instance on submit, and verifying guild + access restriction in `Modal.interaction_check` / `on_submit`):
 
 1. **Create / Edit Party Modal (5 items — Discord's per-modal max):**
    - **Name** (`TextInput`, required, `max_length=50`, placeholder `e.g. Kerning City Party Quest`, pre-filled on `edit`)

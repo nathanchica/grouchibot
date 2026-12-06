@@ -2,7 +2,7 @@
 
 Server admins can temporarily block specific members from using **grouchibot**'s commands, buttons, and reaction fame directly inside Discord.
 
-> **Note:** A **grouchibot timeout** only restricts interaction with **grouchibot**. It does **not** mute or time out the user in your Discord server itself — they can still chat in channels normally.
+> **Note:** A **grouchibot timeout** only restricts interaction with **grouchibot**. It does **not** mute or time out the user in your Discord server itself — they can still chat in channels normally. To block everyone holding a specific role (such as an `Unverified` role), configure **Blocked Roles** in `@grouchibot config edit` instead (see the [Server Configuration Guide](ServerConfig.md)).
 
 ---
 

@@ -39,20 +39,26 @@ async def handle_fame_reaction(
         return
 
     server_id = str(payload.guild_id)
-    delta = await resolve_reaction_fame_delta(
+    guild = bot.get_guild(payload.guild_id)
+    resolution = await resolve_reaction_fame_delta(
         db=db,
         server_id=server_id,
         user_id=payload.user_id,
         reaction_emoji=reaction_emoji,
+        reactor=payload.member,
+        guild=guild,
     )
-    if delta is None:
+    if resolution is None:
         return
 
-    guild = bot.get_guild(payload.guild_id)
-    if payload.member is None and await is_bot_or_unresolvable(
-        bot=bot,
-        guild=guild,
-        user_id=payload.user_id,
+    if (
+        payload.member is None
+        and not resolution.reactor_verified
+        and await is_bot_or_unresolvable(
+            bot=bot,
+            guild=guild,
+            user_id=payload.user_id,
+        )
     ):
         return
 
@@ -70,5 +76,5 @@ async def handle_fame_reaction(
         giver_id=payload.user_id,
         receiver_id=receiver_id,
         message_id=payload.message_id,
-        delta=delta,
+        delta=resolution.delta,
     )

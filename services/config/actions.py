@@ -1,26 +1,26 @@
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Literal
 
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import EmbedColor
-from db.errors import TimeoutLookupError, is_database_error
+from db.errors import AccessCheckLookupError, is_database_error
 from db.models import ServerConfig
 from db.server_config import (
     set_admin_roles,
+    set_blocked_roles,
     set_embed_color,
     set_fame_emojis,
     upsert_server_config,
 )
-from db.timeouts import fetch_active_timeout
-from db.validators import validate_fame_emoji_ids
-from services.common import authorize_server_admin
+from db.validators import normalize_role_ids, validate_fame_emoji_ids
+from services.common import UserAccessRestriction, authorize_server_admin, get_user_access_restriction
 from services.config.common import (
     build_updated_fame_emojis,
+    ensure_not_self_blocked,
     ensure_not_self_lockout,
     validate_emoji_input,
 )
@@ -39,9 +39,9 @@ logger = logging.getLogger(__name__)
 class EmojiPickerReactionOutcome:
     """Outcome of validating and persisting a reaction-picker emoji update."""
 
-    status: Literal["saved", "retry", "timeout", "unauthorized", "load_error", "save_error"]
+    status: Literal["saved", "retry", "restricted", "unauthorized", "load_error", "save_error"]
     config: ServerConfig | None = None
-    expires_at: datetime | None = None
+    restriction: UserAccessRestriction | None = None
     error: ConfigError | None = None
     is_db_error: bool = False
 
@@ -72,7 +72,10 @@ async def update_admin_roles(
     proposed_role_ids: Iterable[str],
 ) -> ServerConfig:
     """Validates non-self-lockout and persists updated admin role IDs for `guild_id`."""
-    role_ids = list(proposed_role_ids)
+    try:
+        role_ids = normalize_role_ids(proposed_role_ids)
+    except Exception as err:
+        raise ConfigSaveError(action="admin_roles", is_db_error=False) from err
     ensure_not_self_lockout(user=actor, proposed_role_ids=role_ids)
     try:
         return await set_admin_roles(
@@ -83,6 +86,30 @@ async def update_admin_roles(
     except Exception as err:
         logger.exception("Failed to save admin roles for server %s", guild_id)
         raise ConfigSaveError(action="admin_roles", is_db_error=is_database_error(exc=err)) from err
+
+
+async def update_blocked_roles(
+    *,
+    db: AsyncIOMotorDatabase,
+    guild_id: int,
+    actor: discord.User | discord.Member,
+    proposed_role_ids: Iterable[str],
+) -> ServerConfig:
+    """Validates non-self-blocking and persists updated blocked role IDs for `guild_id`."""
+    try:
+        role_ids = normalize_role_ids(proposed_role_ids)
+    except Exception as err:
+        raise ConfigSaveError(action="blocked_roles", is_db_error=False) from err
+    ensure_not_self_blocked(user=actor, proposed_blocked_role_ids=role_ids)
+    try:
+        return await set_blocked_roles(
+            db=db,
+            server_id=str(guild_id),
+            role_ids=role_ids,
+        )
+    except Exception as err:
+        logger.exception("Failed to save blocked roles for server %s", guild_id)
+        raise ConfigSaveError(action="blocked_roles", is_db_error=is_database_error(exc=err)) from err
 
 
 async def update_fame_emojis(
@@ -157,20 +184,22 @@ async def process_emoji_picker_reaction(
     field: Literal["fame", "defame"],
     raw_emoji: str | None,
 ) -> EmojiPickerReactionOutcome:
-    """Validates timeout/admin permissions, validates the reacted emoji, and persists it."""
-    try:
-        timeout = await fetch_active_timeout(
-            db=db,
-            guild_id=guild.id,
-            user_id=user_id,
-        )
-    except TimeoutLookupError:
-        return EmojiPickerReactionOutcome(status="load_error", is_db_error=True)
-    if timeout is not None:
-        return EmojiPickerReactionOutcome(status="timeout", expires_at=timeout.expires_at)
-
+    """Validates access/admin permissions, validates the reacted emoji, and persists it."""
     if actor is None:
         return EmojiPickerReactionOutcome(status="unauthorized")
+
+    try:
+        restriction = await get_user_access_restriction(
+            db=db,
+            guild_id=guild.id,
+            guild=guild,
+            user=actor,
+            user_id=user_id,
+        )
+    except AccessCheckLookupError:
+        return EmojiPickerReactionOutcome(status="load_error", is_db_error=True)
+    if restriction is not None:
+        return EmojiPickerReactionOutcome(status="restricted", restriction=restriction)
 
     try:
         latest_config = await authorize_server_admin(

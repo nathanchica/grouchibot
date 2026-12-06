@@ -81,7 +81,8 @@ async def get_server_config(
 
     Uses an in-memory TTL cache by default (`use_cache=True`). If the server has no
     record in server_configs, returns a default ServerConfig with embed_color =
-    DEFAULT_EMBED_COLOR, admin_role_ids = [], and no reaction emojis configured.
+    DEFAULT_EMBED_COLOR, admin_role_ids = [], blocked_role_ids = [], and no reaction
+    emojis configured.
     """
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
     if not use_cache:
@@ -102,7 +103,7 @@ async def set_embed_color(
         db=db,
         server_id=server_id,
         update_ops={"$set": {"embed_color": validated_color.value}},
-        set_on_insert={"admin_role_ids": []},
+        set_on_insert={"admin_role_ids": [], "blocked_role_ids": []},
     )
 
 
@@ -118,7 +119,7 @@ async def add_admin_role(
         db=db,
         server_id=server_id,
         update_ops={"$addToSet": {"admin_role_ids": normalized_role_id}},
-        set_on_insert={"embed_color": DEFAULT_EMBED_COLOR.value},
+        set_on_insert={"embed_color": DEFAULT_EMBED_COLOR.value, "blocked_role_ids": []},
     )
 
 
@@ -154,7 +155,23 @@ async def set_admin_roles(
         db=db,
         server_id=server_id,
         update_ops={"$set": {"admin_role_ids": normalized_roles}},
-        set_on_insert={"embed_color": DEFAULT_EMBED_COLOR.value},
+        set_on_insert={"embed_color": DEFAULT_EMBED_COLOR.value, "blocked_role_ids": []},
+    )
+
+
+async def set_blocked_roles(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+    role_ids: Iterable[str],
+) -> ServerConfig:
+    """Replaces the server's blocked role ID list with the deduplicated role IDs."""
+    normalized_roles = normalize_role_ids(role_ids)
+    return await _upsert_server_config(
+        db=db,
+        server_id=server_id,
+        update_ops={"$set": {"blocked_role_ids": normalized_roles}},
+        set_on_insert={"embed_color": DEFAULT_EMBED_COLOR.value, "admin_role_ids": []},
     )
 
 
@@ -182,6 +199,7 @@ async def set_fame_emojis(
         set_on_insert={
             "embed_color": DEFAULT_EMBED_COLOR.value,
             "admin_role_ids": [],
+            "blocked_role_ids": [],
         },
     )
 
@@ -192,12 +210,14 @@ async def upsert_server_config(
     server_id: str,
     embed_color: EmbedColor | str = DEFAULT_EMBED_COLOR,
     admin_role_ids: Iterable[str] = (),
+    blocked_role_ids: Iterable[str] = (),
     fame_emoji_id: str | None = None,
     defame_emoji_id: str | None = None,
 ) -> ServerConfig:
     """Creates or updates a server's configuration, replacing all configurable fields."""
     validated_color = validate_embed_color(embed_color)
     normalized_roles = normalize_role_ids(admin_role_ids)
+    normalized_blocked_roles = normalize_role_ids(blocked_role_ids)
     normalized_fame, normalized_defame = validate_fame_emoji_ids(
         fame_emoji_id=fame_emoji_id,
         defame_emoji_id=defame_emoji_id,
@@ -209,6 +229,7 @@ async def upsert_server_config(
             "$set": {
                 "embed_color": validated_color.value,
                 "admin_role_ids": normalized_roles,
+                "blocked_role_ids": normalized_blocked_roles,
                 "fame_emoji_id": normalized_fame,
                 "defame_emoji_id": normalized_defame,
             }

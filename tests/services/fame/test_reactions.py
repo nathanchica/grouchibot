@@ -1,19 +1,32 @@
+import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import discord
 import pytest
 
 from db.constants import FameSource
-from db.errors import DuplicateRecordError, TimeoutLookupError
-from db.models import ServerConfig, UserTimeout
+from db.errors import AccessCheckLookupError, DuplicateRecordError
+from db.models import ServerConfig
+from services.common import UserAccessRestriction
 from services.fame.errors import SelfFameError
 from services.fame.reactions import (
     REACTION_FAME_MAX_AGE,
+    ReactionFameResolution,
     get_reaction_fame_delta,
     record_reaction_fame,
     resolve_reaction_fame_delta,
 )
+
+
+def _make_member(*, user_id: int = 222, role_ids: list[int] | None = None, bot: bool = False) -> MagicMock:
+    member = MagicMock(spec=discord.Member)
+    member.id = user_id
+    member.bot = bot
+    member.system = False
+    member.roles = [MagicMock(id=rid) for rid in (role_ids or [])]
+    return member
 
 
 def test_get_reaction_fame_delta_matches_and_misses():
@@ -34,51 +47,321 @@ def test_get_reaction_fame_delta_matches_and_misses():
     assert get_reaction_fame_delta(config=heart_cfg, reaction_emoji="777") is None
 
 
-async def test_resolve_reaction_fame_delta_handles_errors_timeouts_and_matches(caplog: pytest.LogCaptureFixture):
+async def test_resolve_reaction_fame_delta_handles_errors_restrictions_and_matches(caplog: pytest.LogCaptureFixture):
     db = MagicMock()
     config = ServerConfig(server_id="111", fame_emoji_id="777", defame_emoji_id="👎")
+    reactor = _make_member(user_id=222)
 
     with (
         caplog.at_level(logging.WARNING),
         patch("services.fame.reactions.get_server_config", new=AsyncMock(side_effect=RuntimeError("mongo down"))),
-        patch("services.fame.reactions.fetch_active_timeout", new=AsyncMock()) as mock_timeout,
+        patch("services.fame.reactions.get_user_access_restriction", new=AsyncMock()) as mock_access,
     ):
         assert await resolve_reaction_fame_delta(db=db, server_id="111", user_id=222, reaction_emoji="777") is None
-    mock_timeout.assert_not_awaited()
+    mock_access.assert_not_awaited()
     assert "Failed to load server config for reaction fame in server 111" in caplog.text
 
     with (
         patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
-        patch("services.fame.reactions.fetch_active_timeout", new=AsyncMock()) as mock_timeout,
+        patch("services.fame.reactions.get_user_access_restriction", new=AsyncMock()) as mock_access,
     ):
         assert await resolve_reaction_fame_delta(db=db, server_id="111", user_id=222, reaction_emoji="🔥") is None
-    mock_timeout.assert_not_awaited()
+    mock_access.assert_not_awaited()
 
     with (
         patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
-        patch("services.fame.reactions.fetch_active_timeout", new=AsyncMock(side_effect=TimeoutLookupError("err"))),
+        patch(
+            "services.fame.reactions.get_user_access_restriction",
+            new=AsyncMock(side_effect=AccessCheckLookupError("err")),
+        ),
     ):
-        assert await resolve_reaction_fame_delta(db=db, server_id="111", user_id=222, reaction_emoji="777") is None
+        assert (
+            await resolve_reaction_fame_delta(
+                db=db,
+                server_id="111",
+                user_id=222,
+                reaction_emoji="777",
+                reactor=reactor,
+            )
+            is None
+        )
 
-    active_timeout = UserTimeout(
-        server_id="111",
-        user_id="222",
-        moderator_id="999",
+    active_timeout = UserAccessRestriction(
+        reason="timeout",
         expires_at=datetime.now(UTC) + timedelta(minutes=10),
     )
     with (
         patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
-        patch("services.fame.reactions.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)),
+        patch("services.fame.reactions.get_user_access_restriction", new=AsyncMock(return_value=active_timeout)),
     ):
-        assert await resolve_reaction_fame_delta(db=db, server_id="111", user_id=222, reaction_emoji="777") is None
+        assert (
+            await resolve_reaction_fame_delta(
+                db=db,
+                server_id="111",
+                user_id=222,
+                reaction_emoji="777",
+                reactor=reactor,
+            )
+            is None
+        )
+
+    blocked_restriction = UserAccessRestriction(reason="blocked_role")
+    with (
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
+        patch("services.fame.reactions.get_user_access_restriction", new=AsyncMock(return_value=blocked_restriction)),
+    ):
+        assert (
+            await resolve_reaction_fame_delta(
+                db=db,
+                server_id="111",
+                user_id=222,
+                reaction_emoji="777",
+                reactor=reactor,
+            )
+            is None
+        )
 
     with (
         patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=config)),
-        patch("services.fame.reactions.fetch_active_timeout", new=AsyncMock(return_value=None)) as mock_timeout,
+        patch("services.fame.reactions.get_user_access_restriction", new=AsyncMock(return_value=None)) as mock_access,
     ):
-        assert await resolve_reaction_fame_delta(db=db, server_id="111", user_id=222, reaction_emoji="777") == 1
-        assert await resolve_reaction_fame_delta(db=db, server_id="111", user_id=222, reaction_emoji="👎") == -1
-    mock_timeout.assert_awaited_with(db=db, guild_id="111", user_id="222")
+        assert await resolve_reaction_fame_delta(
+            db=db,
+            server_id="111",
+            user_id=222,
+            reaction_emoji="777",
+            reactor=reactor,
+        ) == ReactionFameResolution(delta=1, reactor_verified=True)
+        assert await resolve_reaction_fame_delta(
+            db=db,
+            server_id="111",
+            user_id=222,
+            reaction_emoji="👎",
+            reactor=reactor,
+        ) == ReactionFameResolution(delta=-1, reactor_verified=True)
+    mock_access.assert_awaited_with(
+        db=db,
+        guild_id="111",
+        guild=None,
+        user=reactor,
+        user_id=222,
+        config=config,
+    )
+
+
+async def test_resolve_reaction_fame_delta_blocked_roles_member_resolution_and_fail_closed(
+    caplog: pytest.LogCaptureFixture,
+):
+    db = MagicMock()
+    blocked_cfg = ServerConfig(server_id="111", fame_emoji_id="777", blocked_role_ids=["999"])
+    open_cfg = ServerConfig(server_id="111", fame_emoji_id="777", blocked_role_ids=[])
+
+    # Empty blocked_role_ids + reactor=None does NOT call guild.get_member / fetch_member.
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 111
+    guild.get_member = MagicMock()
+    guild.fetch_member = AsyncMock()
+    with (
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=open_cfg)),
+        patch("services.fame.reactions.get_user_access_restriction", new=AsyncMock(return_value=None)) as mock_access,
+    ):
+        assert await resolve_reaction_fame_delta(
+            db=db,
+            server_id="111",
+            user_id=222,
+            reaction_emoji="777",
+            reactor=None,
+            guild=guild,
+        ) == ReactionFameResolution(delta=1, reactor_verified=False)
+    guild.get_member.assert_not_called()
+    guild.fetch_member.assert_not_awaited()
+    mock_access.assert_awaited_once_with(
+        db=db,
+        guild_id="111",
+        guild=guild,
+        user=None,
+        user_id=222,
+        config=open_cfg,
+    )
+
+    # Non-empty blocked_role_ids resolves uncached member via guild.get_member and blocks via real restriction check.
+    cached_blocked = _make_member(user_id=222, role_ids=[999])
+    guild.get_member.return_value = cached_blocked
+    with (
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
+        patch("services.common.fetch_active_timeout", new=AsyncMock(return_value=None)) as mock_fetch_to,
+    ):
+        assert (
+            await resolve_reaction_fame_delta(
+                db=db,
+                server_id="111",
+                user_id=222,
+                reaction_emoji="777",
+                reactor=None,
+                guild=guild,
+            )
+            is None
+        )
+    guild.fetch_member.assert_not_awaited()
+    mock_fetch_to.assert_not_awaited()
+
+    # Bot member resolved via fetch_member is rejected before DB timeout lookup.
+    guild.get_member.return_value = None
+    guild.fetch_member = AsyncMock(return_value=_make_member(user_id=222, bot=True))
+    with (
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
+        patch("services.fame.reactions.get_user_access_restriction", new=AsyncMock()) as mock_access,
+    ):
+        assert (
+            await resolve_reaction_fame_delta(
+                db=db,
+                server_id="111",
+                user_id=222,
+                reaction_emoji="777",
+                reactor=None,
+                guild=guild,
+            )
+            is None
+        )
+    mock_access.assert_not_awaited()
+
+    # Allowed uncached member resolved via fetch_member passes through.
+    fetched_clean = _make_member(user_id=222, role_ids=[123])
+    guild.fetch_member = AsyncMock(return_value=fetched_clean)
+    with (
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
+        patch("services.fame.reactions.get_user_access_restriction", new=AsyncMock(return_value=None)) as mock_access,
+    ):
+        assert await resolve_reaction_fame_delta(
+            db=db,
+            server_id="111",
+            user_id=222,
+            reaction_emoji="777",
+            reactor=None,
+            guild=guild,
+        ) == ReactionFameResolution(delta=1, reactor_verified=True)
+    mock_access.assert_awaited_once_with(
+        db=db,
+        guild_id="111",
+        guild=guild,
+        user=fetched_clean,
+        user_id=222,
+        config=blocked_cfg,
+    )
+
+    # Plain discord.User passed as reactor when blocked_role_ids is non-empty also resolves member and fails closed.
+    plain_user = MagicMock(spec=discord.User)
+    plain_user.id = 222
+    guild.get_member.return_value = None
+    guild.fetch_member = AsyncMock(return_value=cached_blocked)
+    with (
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
+        patch("services.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+    ):
+        assert (
+            await resolve_reaction_fame_delta(
+                db=db,
+                server_id="111",
+                user_id=222,
+                reaction_emoji="777",
+                reactor=plain_user,  # type: ignore[arg-type]
+                guild=guild,
+            )
+            is None
+        )
+    guild.fetch_member.assert_awaited_once_with(222)
+
+    # Unresolvable member (guild=None, NotFound, or HTTPException) fails closed when blocked_role_ids is non-empty.
+    with patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=blocked_cfg)):
+        assert (
+            await resolve_reaction_fame_delta(
+                db=db,
+                server_id="111",
+                user_id=222,
+                reaction_emoji="777",
+                reactor=None,
+                guild=None,
+            )
+            is None
+        )
+
+    guild.fetch_member = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404, reason="Not Found"), "missing"))
+    with patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=blocked_cfg)):
+        assert (
+            await resolve_reaction_fame_delta(
+                db=db,
+                server_id="111",
+                user_id=222,
+                reaction_emoji="777",
+                reactor=None,
+                guild=guild,
+            )
+            is None
+        )
+
+    guild.fetch_member = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=500, reason="Server Error"), "fail")
+    )
+    with (
+        caplog.at_level(logging.WARNING),
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
+    ):
+        assert (
+            await resolve_reaction_fame_delta(
+                db=db,
+                server_id="111",
+                user_id=222,
+                reaction_emoji="777",
+                reactor=None,
+                guild=guild,
+            )
+            is None
+        )
+    assert "Failed to fetch member 222 in server 111 for reaction access check" in caplog.text
+
+    # Slow fetch_member exceeding timeout and unexpected transport errors also fail closed silently.
+    async def slow_fetch(_uid: int) -> discord.Member:
+        await asyncio.sleep(0.1)
+        return fetched_clean
+
+    caplog.clear()
+    guild.fetch_member = slow_fetch
+    with (
+        caplog.at_level(logging.WARNING),
+        patch("services.fame.reactions.DEFAULT_TIMEOUT_LOOKUP_SECONDS", 0.01),
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
+    ):
+        assert (
+            await resolve_reaction_fame_delta(
+                db=db,
+                server_id="111",
+                user_id=222,
+                reaction_emoji="777",
+                reactor=None,
+                guild=guild,
+            )
+            is None
+        )
+    assert "Failed to fetch member 222 in server 111 for reaction access check" in caplog.text
+
+    caplog.clear()
+    guild.fetch_member = AsyncMock(side_effect=OSError("connection reset"))
+    with (
+        caplog.at_level(logging.WARNING),
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
+    ):
+        assert (
+            await resolve_reaction_fame_delta(
+                db=db,
+                server_id="111",
+                user_id=222,
+                reaction_emoji="777",
+                reactor=None,
+                guild=guild,
+            )
+            is None
+        )
+    assert "Failed to fetch member 222 in server 111 for reaction access check" in caplog.text
 
 
 @pytest.mark.parametrize(

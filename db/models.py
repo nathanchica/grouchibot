@@ -9,6 +9,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    ValidationInfo,
     field_serializer,
     field_validator,
     model_validator,
@@ -131,6 +132,7 @@ class ServerConfig(_MongoModel):
     server_id: Annotated[str, BeforeValidator(lambda v: normalize_discord_id(v, field_name="server_id"))]
     embed_color: Annotated[EmbedColor, BeforeValidator(validate_embed_color)] = DEFAULT_EMBED_COLOR
     admin_role_ids: list[str] = Field(default_factory=list)
+    blocked_role_ids: list[str] = Field(default_factory=list)
     fame_emoji_id: Annotated[
         str | None,
         BeforeValidator(lambda v: normalize_optional_emoji(v, field_name="fame_emoji_id")),
@@ -140,13 +142,13 @@ class ServerConfig(_MongoModel):
         BeforeValidator(lambda v: normalize_optional_emoji(v, field_name="defame_emoji_id")),
     ] = None
 
-    @field_validator("admin_role_ids", mode="before")
+    @field_validator("admin_role_ids", "blocked_role_ids", mode="before")
     @classmethod
-    def _normalize_admin_role_ids(cls, value: object) -> list[str]:
+    def _normalize_role_id_list(cls, value: object, info: ValidationInfo) -> list[str]:
         if value is None:
             return []
         if not isinstance(value, Iterable):
-            raise TypeError("admin_role_ids must be an iterable of role ID strings")
+            raise TypeError(f"{info.field_name} must be an iterable of role ID strings")
         return normalize_role_ids(value)
 
     @model_validator(mode="after")
@@ -165,6 +167,8 @@ class ServerConfig(_MongoModel):
             normalized["embed_color"] = DEFAULT_EMBED_COLOR
         if normalized.get("admin_role_ids") is None:
             normalized["admin_role_ids"] = []
+        if normalized.get("blocked_role_ids") is None:
+            normalized["blocked_role_ids"] = []
         return cls.model_validate(normalized)
 
 

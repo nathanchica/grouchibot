@@ -89,7 +89,7 @@ async def test_process_commands_dispatches_help_for_non_admin_user():
     message._state = bot._connection
 
     with (
-        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("bot.get_user_access_restriction", new=AsyncMock(return_value=None)),
         patch("handlers.common.get_embed_color", new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value)),
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):

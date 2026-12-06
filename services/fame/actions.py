@@ -7,7 +7,7 @@ import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import DEFAULT_FAME_CARD_TTL, FameSource
-from db.errors import DuplicateRecordError, TimeoutLookupError
+from db.errors import AccessCheckLookupError, DuplicateRecordError
 from db.fame import (
     get_fame_card_record,
     modify_user_fame,
@@ -16,8 +16,12 @@ from db.fame import (
 from db.fame import (
     set_user_fame_as_admin as execute_set_user_fame_as_admin,
 )
-from db.timeouts import fetch_active_timeout
-from services.common import authorize_server_admin, get_embed_color
+from services.common import (
+    UserAccessRestriction,
+    authorize_server_admin,
+    get_embed_color,
+    get_user_access_restriction,
+)
 from services.fame.common import create_fame_card_safely
 from services.fame.errors import (
     AlreadyGaveFameButtonError,
@@ -67,9 +71,9 @@ class GiveFameClickContext:
 class GiveFameButtonPreparation:
     """Pre-defer validation outcome for a Give fame button click."""
 
-    status: Literal["ready", "expired", "rejected", "timeout", "error"]
+    status: Literal["ready", "expired", "rejected", "restricted", "error"]
     error: FameError | None = None
-    expires_at: datetime | None = None
+    restriction: UserAccessRestriction | None = None
     context: GiveFameClickContext | None = None
 
 
@@ -163,22 +167,26 @@ async def prepare_give_fame_button_click(
     db: AsyncIOMotorDatabase,
     card_id: str,
     guild_id: int,
-    user_id: int,
+    guild: discord.Guild | None = None,
+    user: discord.User | discord.Member,
     message_id: int,
     message_created_at: datetime | None,
     ttl: timedelta = DEFAULT_FAME_CARD_TTL,
 ) -> GiveFameButtonPreparation:
-    """Performs pre-defer timeout, TTL, card validity, and target eligibility checks for Give fame clicks."""
+    """Performs pre-defer access, TTL, card validity, and target eligibility checks for Give fame clicks."""
     try:
-        timeout = await fetch_active_timeout(
+        restriction = await get_user_access_restriction(
             db=db,
             guild_id=guild_id,
-            user_id=user_id,
+            guild=guild,
+            user=user,
         )
-    except TimeoutLookupError:
+    except AccessCheckLookupError:
         return GiveFameButtonPreparation(status="error")
-    if timeout is not None:
-        return GiveFameButtonPreparation(status="timeout", expires_at=timeout.expires_at)
+    if restriction is not None:
+        return GiveFameButtonPreparation(status="restricted", restriction=restriction)
+
+    user_id = user.id
 
     if message_created_at is not None and datetime.now(UTC) - message_created_at >= ttl:
         return GiveFameButtonPreparation(status="expired")

@@ -14,6 +14,7 @@ from db.server_config import (
     invalidate_server_config_cache,
     remove_admin_role,
     set_admin_roles,
+    set_blocked_roles,
     set_embed_color,
     set_fame_emojis,
     upsert_server_config,
@@ -45,6 +46,7 @@ async def test_get_server_config_missing_and_existing():
     assert default_config.embed_color == DEFAULT_EMBED_COLOR
     assert default_config.embed_color.hex_value == 0x00FFFF
     assert default_config.admin_role_ids == []
+    assert default_config.blocked_role_ids == []
     assert default_config.fame_emoji_id is None
     assert default_config.defame_emoji_id is None
     col.find_one.assert_awaited_once_with({"server_id": "guild_1"})
@@ -56,6 +58,7 @@ async def test_get_server_config_missing_and_existing():
             "server_id": "guild_2",
             "embed_color": "blurple",
             "admin_role_ids": ["role_1", "role_2"],
+            "blocked_role_ids": ["role_3"],
             "fame_emoji_id": "⭐",
             "defame_emoji_id": "👎",
         }
@@ -64,6 +67,7 @@ async def test_get_server_config_missing_and_existing():
     assert existing.embed_color == EmbedColor.BLURPLE
     assert existing.embed_color.hex_value == 0x5865F2
     assert existing.admin_role_ids == ["role_1", "role_2"]
+    assert existing.blocked_role_ids == ["role_3"]
     assert existing.fame_emoji_id == "⭐"
     assert existing.defame_emoji_id == "👎"
 
@@ -83,7 +87,7 @@ async def test_set_embed_color_upserts_and_returns_config(color_input: EmbedColo
         {"server_id": "guild_1"},
         {
             "$set": {"embed_color": "orange"},
-            "$setOnInsert": {"server_id": "guild_1", "admin_role_ids": []},
+            "$setOnInsert": {"server_id": "guild_1", "admin_role_ids": [], "blocked_role_ids": []},
         },
         upsert=True,
         return_document=ReturnDocument.AFTER,
@@ -114,7 +118,7 @@ async def test_add_remove_and_set_admin_roles():
         {"server_id": "guild_1"},
         {
             "$addToSet": {"admin_role_ids": "role_1"},
-            "$setOnInsert": {"server_id": "guild_1", "embed_color": "aqua"},
+            "$setOnInsert": {"server_id": "guild_1", "embed_color": "aqua", "blocked_role_ids": []},
         },
         upsert=True,
         return_document=ReturnDocument.AFTER,
@@ -149,14 +153,43 @@ async def test_add_remove_and_set_admin_roles():
         {"server_id": "guild_1"},
         {
             "$set": {"admin_role_ids": ["role_1", "role_2"]},
-            "$setOnInsert": {"server_id": "guild_1", "embed_color": "aqua"},
+            "$setOnInsert": {"server_id": "guild_1", "embed_color": "aqua", "blocked_role_ids": []},
         },
         upsert=True,
         return_document=ReturnDocument.AFTER,
     )
 
 
-async def test_admin_role_mutations_reject_bad_inputs_without_db_write():
+async def test_set_blocked_roles():
+    col = MagicMock()
+    col.find_one_and_update = AsyncMock(
+        return_value={
+            "server_id": "guild_1",
+            "embed_color": "aqua",
+            "admin_role_ids": [],
+            "blocked_role_ids": ["role_3", "role_4"],
+        }
+    )
+    mock_db = _mock_server_configs_db(col)
+
+    replaced = await set_blocked_roles(
+        db=mock_db,
+        server_id="guild_1",
+        role_ids=["role_3", "role_4", "role_3"],
+    )
+    assert replaced.blocked_role_ids == ["role_3", "role_4"]
+    col.find_one_and_update.assert_awaited_with(
+        {"server_id": "guild_1"},
+        {
+            "$set": {"blocked_role_ids": ["role_3", "role_4"]},
+            "$setOnInsert": {"server_id": "guild_1", "embed_color": "aqua", "admin_role_ids": []},
+        },
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+
+
+async def test_admin_and_blocked_role_mutations_reject_bad_inputs_without_db_write():
     col = MagicMock()
     col.find_one_and_update = AsyncMock()
     mock_db = _mock_server_configs_db(col)
@@ -169,6 +202,10 @@ async def test_admin_role_mutations_reject_bad_inputs_without_db_write():
         await set_admin_roles(db=mock_db, server_id="guild_1", role_ids=["role_1", ""])
     with pytest.raises(TypeError, match="role_ids"):
         await set_admin_roles(db=mock_db, server_id="guild_1", role_ids="role_1")
+    with pytest.raises(ValueError, match="role_id"):
+        await set_blocked_roles(db=mock_db, server_id="guild_1", role_ids=["role_1", ""])
+    with pytest.raises(TypeError, match="role_ids"):
+        await set_blocked_roles(db=mock_db, server_id="guild_1", role_ids="role_1")
 
     col.find_one_and_update.assert_not_called()
 
@@ -198,7 +235,12 @@ async def test_set_fame_emojis_and_upsert_server_config():
         {"server_id": "guild_1"},
         {
             "$set": {"fame_emoji_id": "⭐", "defame_emoji_id": "999888777"},
-            "$setOnInsert": {"server_id": "guild_1", "embed_color": "aqua", "admin_role_ids": []},
+            "$setOnInsert": {
+                "server_id": "guild_1",
+                "embed_color": "aqua",
+                "admin_role_ids": [],
+                "blocked_role_ids": [],
+            },
         },
         upsert=True,
         return_document=ReturnDocument.AFTER,
@@ -208,6 +250,7 @@ async def test_set_fame_emojis_and_upsert_server_config():
         "server_id": "guild_1",
         "embed_color": "red",
         "admin_role_ids": ["111", "222"],
+        "blocked_role_ids": ["333", "444"],
         "fame_emoji_id": "333",
         "defame_emoji_id": None,
     }
@@ -216,11 +259,13 @@ async def test_set_fame_emojis_and_upsert_server_config():
         server_id="guild_1",
         embed_color="RED",
         admin_role_ids=["111", "222", "111"],
+        blocked_role_ids=["333", "444", "333"],
         fame_emoji_id=" 333 ",
         defame_emoji_id=None,
     )
     assert full_cfg.embed_color == EmbedColor.RED
     assert full_cfg.admin_role_ids == ["111", "222"]
+    assert full_cfg.blocked_role_ids == ["333", "444"]
     assert full_cfg.fame_emoji_id == "333"
     assert full_cfg.defame_emoji_id is None
     col.find_one_and_update.assert_awaited_with(
@@ -229,6 +274,7 @@ async def test_set_fame_emojis_and_upsert_server_config():
             "$set": {
                 "embed_color": "red",
                 "admin_role_ids": ["111", "222"],
+                "blocked_role_ids": ["333", "444"],
                 "fame_emoji_id": "333",
                 "defame_emoji_id": None,
             },
@@ -365,6 +411,7 @@ async def test_get_server_config_use_cache_false_and_ttl_expiry(monkeypatch: pyt
         lambda db: add_admin_role(db=db, server_id="guild_1", role_id="999"),
         lambda db: remove_admin_role(db=db, server_id="guild_1", role_id="999"),
         lambda db: set_admin_roles(db=db, server_id="guild_1", role_ids=["999"]),
+        lambda db: set_blocked_roles(db=db, server_id="guild_1", role_ids=["888"]),
         lambda db: set_fame_emojis(db=db, server_id="guild_1", fame_emoji_id="777"),
         lambda db: upsert_server_config(db=db, server_id="guild_1", embed_color=EmbedColor.RED),
     ],

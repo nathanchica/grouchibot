@@ -9,9 +9,10 @@ from db.models import ServerConfig
 from services.config.actions import process_emoji_picker_reaction
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
 from utils.emoji import extract_reaction_emoji
-from views.common import format_timeout_notice
+from views.common import format_restriction_notice
 from views.config.controls import (
     AdminRolesSelect,
+    BlockedRolesSelect,
     CancelPendingEmojiButton,
     ClearPendingEmojiButton,
     DoneEditingButton,
@@ -24,6 +25,7 @@ from views.config.formatting import (
     CONFIG_SAVE_ERROR,
     EMOJI_REACTION_TIMEOUT_SECONDS,
     format_admin_roles_display,
+    format_blocked_roles_display,
     format_config_error_message,
     format_emoji_display,
 )
@@ -60,6 +62,7 @@ class ConfigEditView(discord.ui.LayoutView):
 
         self.color_select = EmbedColorSelect(selected_color=config.embed_color)
         self.roles_select = AdminRolesSelect(role_ids=config.admin_role_ids, guild=guild)
+        self.blocked_roles_select = BlockedRolesSelect(role_ids=config.blocked_role_ids, guild=guild)
         self.fame_emoji_button = PickEmojiButton(field="fame")
         self.defame_emoji_button = PickEmojiButton(field="defame")
         self.reset_button = ResetAllButton()
@@ -85,7 +88,7 @@ class ConfigEditView(discord.ui.LayoutView):
     ) -> None:
         """Builds the vertical Components V2 editor container and mounts it on this LayoutView."""
         heading = f"## {title}"
-        hint = "Use the controls below to update embed color, admin roles, or reaction emojis."
+        hint = "Use the controls below to update embed color, admin roles, blocked roles, or reaction emojis."
         if note and include_hint:
             header_text = f"{heading}\n{note}\n\n{hint}"
         elif note:
@@ -97,6 +100,7 @@ class ConfigEditView(discord.ui.LayoutView):
 
         color_display = f"`{self.config.embed_color.value}` (`#{self.config.embed_color.hex_value:06X}`)"
         roles_display = format_admin_roles_display(role_ids=self.config.admin_role_ids, guild=guild)
+        blocked_roles_display = format_blocked_roles_display(role_ids=self.config.blocked_role_ids, guild=guild)
         fame_display = format_emoji_display(emoji_value=self.config.fame_emoji_id, guild=guild)
         defame_display = format_emoji_display(emoji_value=self.config.defame_emoji_id, guild=guild)
 
@@ -108,6 +112,9 @@ class ConfigEditView(discord.ui.LayoutView):
             discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.small),
             discord.ui.TextDisplay(f"**Admin Roles**\n{roles_display}"),
             discord.ui.ActionRow(self.roles_select),
+            discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.small),
+            discord.ui.TextDisplay(f"**Blocked Roles**\n{blocked_roles_display}"),
+            discord.ui.ActionRow(self.blocked_roles_select),
             discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.small),
             discord.ui.Section(
                 discord.ui.TextDisplay(f"**Fame Emoji (+1)**\n{fame_display}"),
@@ -298,10 +305,10 @@ class ConfigEditView(discord.ui.LayoutView):
                     )
                     await self._safe_edit_view()
                     return
-                if outcome.status == "timeout" and outcome.expires_at is not None:
+                if outcome.status == "restricted" and outcome.restriction is not None:
                     self.exit_emoji_picker(
                         guild=guild,
-                        note=format_timeout_notice(expires_at=outcome.expires_at),
+                        note=format_restriction_notice(restriction=outcome.restriction),
                     )
                     await self._safe_edit_view()
                     return
@@ -357,6 +364,10 @@ class ConfigEditView(discord.ui.LayoutView):
         except (discord.NotFound, discord.HTTPException):
             logger.debug("Could not edit config editor message %s", getattr(self.message, "id", None))
 
+    async def refresh_message(self) -> None:
+        """Re-renders the stored message with the current view state (e.g., reverting rejected select inputs)."""
+        await self._safe_edit_view()
+
     def sync_from_config(
         self,
         *,
@@ -369,6 +380,7 @@ class ConfigEditView(discord.ui.LayoutView):
         self.guild = guild
         self.color_select.sync_selected(selected_color=config.embed_color)
         self.roles_select.sync_selected(role_ids=config.admin_role_ids, guild=guild)
+        self.blocked_roles_select.sync_selected(role_ids=config.blocked_role_ids, guild=guild)
         if rebuild and not self.is_picking_emoji:
             self.render_editor_layout(guild=guild, note=note)
 
@@ -385,6 +397,7 @@ class ConfigEditView(discord.ui.LayoutView):
         for item in (
             self.color_select,
             self.roles_select,
+            self.blocked_roles_select,
             self.fame_emoji_button,
             self.defame_emoji_button,
             self.reset_button,

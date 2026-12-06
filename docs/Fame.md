@@ -2,7 +2,7 @@
 
 Server members can raise (`+1`) or drop (`-1`) fame for one another using **slash commands**, **mention commands**, **Give fame** card buttons, and **message reactions**.
 
-All fame commands must be run in a **server channel** (they cannot be used in Direct Messages). See the [Server Configuration Guide](ServerConfig.md) to customize Embed Color, Admin Roles, and Fame/Defame reaction emojis, and the [Bot Timeout Guide](Timeout.md) for timeout rules.
+All fame commands must be run in a **server channel** (they cannot be used in Direct Messages). See the [Server Configuration Guide](ServerConfig.md) to customize Embed Color, Admin Roles, Blocked Roles, and Fame/Defame reaction emojis, and the [Bot Timeout Guide](Timeout.md) for timeout rules.
 
 > **Tip:** If you changed the bot's server nickname (via `@grouchibot profile set nick`), mention it by its current server name when running mention commands. Also, if you make a typo on a mention command that failed validation, editing your message within **15 minutes** automatically re-runs it.
 
@@ -108,7 +108,7 @@ Every `/fame raise` and `@grouchibot fame` reply includes a green **Give fame** 
 Servers can optionally configure a **Fame Emoji (`+1`)** and/or **Defame Emoji (`-1`)** using `@grouchibot config edit` (see the [Server Configuration Guide](ServerConfig.md)):
 
 - Reacting to any message sent within the last **24 hours** silently raises (`+1`) or drops (`-1`) that message author's fame once per reactor per message.
-- Self-reactions, reactions by bots/system accounts, reactions on bot/webhook messages, and reactions from timed-out users are silently ignored.
+- Self-reactions, reactions by bots/system accounts, reactions on bot/webhook messages, and reactions from timed-out or blocked-role users are silently ignored.
 
 ---
 
@@ -132,4 +132,5 @@ Servers can optionally configure a **Fame Emoji (`+1`)** and/or **Defame Emoji (
 | `This fame button has expired.` | The 24-hour window on that **Give fame** card has ended. |
 | `You have already used this button to give fame!` | You can only click **Give fame** once per card. |
 | `You are timed out from using bot commands until ...` | You currently have an active bot timeout. Wait until it expires or ask an admin to cancel it. |
+| `You do not have permission to interact with the bot.` | You currently hold a role configured in this server's **Blocked Roles** list. |
 | `Something went wrong. Please try again later.` | A temporary backend error occurred. Wait a moment and try again. |

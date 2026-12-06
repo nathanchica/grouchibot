@@ -5,7 +5,7 @@ import discord
 import pytest
 
 from handlers.fame.reactions import handle_fame_reaction
-from services.fame.reactions import REACTION_FAME_MAX_AGE
+from services.fame.reactions import REACTION_FAME_MAX_AGE, ReactionFameResolution
 
 _UNSET = object()
 
@@ -103,7 +103,10 @@ async def test_handle_fame_reaction_accepts_message_at_exact_24h_boundary():
 
     with (
         patch("handlers.fame.reactions.datetime", mock_datetime),
-        patch("handlers.fame.reactions.resolve_reaction_fame_delta", new=AsyncMock(return_value=1)),
+        patch(
+            "handlers.fame.reactions.resolve_reaction_fame_delta",
+            new=AsyncMock(return_value=ReactionFameResolution(delta=1, reactor_verified=True)),
+        ),
         patch("handlers.fame.reactions.resolve_reaction_author_id", new=AsyncMock(return_value=333)),
         patch("handlers.fame.reactions.record_reaction_fame", new=AsyncMock()) as mock_record,
     ):
@@ -120,7 +123,8 @@ async def test_handle_fame_reaction_accepts_message_at_exact_24h_boundary():
 
 
 async def test_handle_fame_reaction_skips_when_delta_is_none():
-    bot = _make_bot()
+    guild = MagicMock(spec=discord.Guild)
+    bot = _make_bot(guild=guild)
     db = MagicMock()
     payload = _make_payload()
 
@@ -137,6 +141,8 @@ async def test_handle_fame_reaction_skips_when_delta_is_none():
         server_id="111",
         user_id=222,
         reaction_emoji="777",
+        reactor=payload.member,
+        guild=guild,
     )
     mock_bot_check.assert_not_awaited()
     mock_author.assert_not_awaited()
@@ -150,7 +156,10 @@ async def test_handle_fame_reaction_checks_uncached_reactor_only_when_member_mis
     payload = _make_payload(member_bot=None)
 
     with (
-        patch("handlers.fame.reactions.resolve_reaction_fame_delta", new=AsyncMock(return_value=1)),
+        patch(
+            "handlers.fame.reactions.resolve_reaction_fame_delta",
+            new=AsyncMock(return_value=ReactionFameResolution(delta=1, reactor_verified=False)),
+        ),
         patch("handlers.fame.reactions.is_bot_or_unresolvable", new=AsyncMock(return_value=True)) as mock_bot_check,
         patch("handlers.fame.reactions.resolve_reaction_author_id", new=AsyncMock()) as mock_author,
         patch("handlers.fame.reactions.record_reaction_fame", new=AsyncMock()) as mock_record,
@@ -162,7 +171,10 @@ async def test_handle_fame_reaction_checks_uncached_reactor_only_when_member_mis
     mock_record.assert_not_awaited()
 
     with (
-        patch("handlers.fame.reactions.resolve_reaction_fame_delta", new=AsyncMock(return_value=1)),
+        patch(
+            "handlers.fame.reactions.resolve_reaction_fame_delta",
+            new=AsyncMock(return_value=ReactionFameResolution(delta=1, reactor_verified=False)),
+        ),
         patch("handlers.fame.reactions.is_bot_or_unresolvable", new=AsyncMock(return_value=False)) as mock_bot_check,
         patch("handlers.fame.reactions.resolve_reaction_author_id", new=AsyncMock(return_value=333)),
         patch("handlers.fame.reactions.record_reaction_fame", new=AsyncMock()) as mock_record,
@@ -170,6 +182,21 @@ async def test_handle_fame_reaction_checks_uncached_reactor_only_when_member_mis
         await handle_fame_reaction(bot=bot, db=db, payload=payload)
 
     mock_bot_check.assert_awaited_once_with(bot=bot, guild=guild, user_id=222)
+    mock_record.assert_awaited_once()
+
+    # When resolve_reaction_fame_delta already verified the reactor, skip redundant is_bot_or_unresolvable call.
+    with (
+        patch(
+            "handlers.fame.reactions.resolve_reaction_fame_delta",
+            new=AsyncMock(return_value=ReactionFameResolution(delta=1, reactor_verified=True)),
+        ),
+        patch("handlers.fame.reactions.is_bot_or_unresolvable", new=AsyncMock()) as mock_bot_check,
+        patch("handlers.fame.reactions.resolve_reaction_author_id", new=AsyncMock(return_value=333)),
+        patch("handlers.fame.reactions.record_reaction_fame", new=AsyncMock()) as mock_record,
+    ):
+        await handle_fame_reaction(bot=bot, db=db, payload=payload)
+
+    mock_bot_check.assert_not_awaited()
     mock_record.assert_awaited_once()
 
 
@@ -181,7 +208,10 @@ async def test_handle_fame_reaction_skips_when_author_missing_or_self(resolved_a
     payload = _make_payload(user_id=222, message_author_id=None)
 
     with (
-        patch("handlers.fame.reactions.resolve_reaction_fame_delta", new=AsyncMock(return_value=1)),
+        patch(
+            "handlers.fame.reactions.resolve_reaction_fame_delta",
+            new=AsyncMock(return_value=ReactionFameResolution(delta=1, reactor_verified=True)),
+        ),
         patch("handlers.fame.reactions.resolve_reaction_author_id", new=AsyncMock(return_value=resolved_author_id)),
         patch("handlers.fame.reactions.record_reaction_fame", new=AsyncMock()) as mock_record,
     ):
@@ -209,7 +239,10 @@ async def test_handle_fame_reaction_records_fame_with_and_without_bot_user(
     payload = _make_payload(emoji=emoji)
 
     with (
-        patch("handlers.fame.reactions.resolve_reaction_fame_delta", new=AsyncMock(return_value=delta)) as mock_delta,
+        patch(
+            "handlers.fame.reactions.resolve_reaction_fame_delta",
+            new=AsyncMock(return_value=ReactionFameResolution(delta=delta, reactor_verified=True)),
+        ) as mock_delta,
         patch("handlers.fame.reactions.is_bot_or_unresolvable", new=AsyncMock()) as mock_bot_check,
         patch("handlers.fame.reactions.resolve_reaction_author_id", new=AsyncMock(return_value=333)) as mock_author,
         patch("handlers.fame.reactions.record_reaction_fame", new=AsyncMock()) as mock_record,
@@ -221,6 +254,8 @@ async def test_handle_fame_reaction_records_fame_with_and_without_bot_user(
         server_id="111",
         user_id=222,
         reaction_emoji=expected_emoji_str,
+        reactor=payload.member,
+        guild=guild,
     )
     mock_bot_check.assert_not_awaited()
     mock_author.assert_awaited_once_with(bot=bot, payload=payload, guild=guild)

@@ -108,7 +108,7 @@ python dev.py
 
 ### 6. Configure a Discord Server (Optional)
 
-Once the bot is running in your server, server admins can configure the server's embed color, admin roles, and fame/defame reaction emojis directly inside Discord:
+Once the bot is running in your server, server admins can configure the server's embed color, admin roles, blocked roles, and fame/defame reaction emojis directly inside Discord:
 
 ```text
 @grouchibot config edit

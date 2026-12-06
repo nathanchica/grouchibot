@@ -6,6 +6,7 @@ import pytest
 from db.constants import EmbedColor
 from db.models import ServerConfig
 from services.config.errors import (
+    BlockedRoleSelfLockoutError,
     ConfigError,
     ConfigSaveError,
     InvalidEmojiInputError,
@@ -14,11 +15,13 @@ from services.config.errors import (
 )
 from utils.constants import GENERIC_ERROR
 from views.config.formatting import (
+    BLOCKED_ROLE_SELF_LOCKOUT_ERROR,
     CONFIG_SAVE_ERROR,
     SELF_LOCKOUT_ERROR,
     build_config_embed,
     build_reset_prompt_embed,
     format_admin_roles_display,
+    format_blocked_roles_display,
     format_config_error_message,
     format_emoji_display,
 )
@@ -52,20 +55,24 @@ def test_format_emoji_display_handles_none_guild_emoji_missing_and_unicode() -> 
     )
 
 
-def test_format_admin_roles_display() -> None:
+def test_format_admin_and_blocked_roles_display() -> None:
     assert format_admin_roles_display(role_ids=[], guild=None) == (
         "None *(defaults to Moderate Members / Administrator)*"
     )
+    assert format_blocked_roles_display(role_ids=[], guild=None) == "None"
 
     guild = MagicMock()
     guild.get_role.side_effect = lambda rid: SimpleNamespace(id=rid) if rid == 111 else None
 
     assert format_admin_roles_display(role_ids=["111", "222"], guild=guild) == ("<@&111>, Deleted role (`222`)")
     assert format_admin_roles_display(role_ids=["111", "222"], guild=None) == "<@&111>, <@&222>"
+    assert format_blocked_roles_display(role_ids=["111", "222"], guild=guild) == ("<@&111>, Deleted role (`222`)")
+    assert format_blocked_roles_display(role_ids=["111", "222"], guild=None) == "<@&111>, <@&222>"
 
 
 def test_format_config_error_message_covers_all_supported_errors() -> None:
     assert format_config_error_message(error=SelfLockoutError()) == SELF_LOCKOUT_ERROR
+    assert format_config_error_message(error=BlockedRoleSelfLockoutError()) == BLOCKED_ROLE_SELF_LOCKOUT_ERROR
     assert (
         format_config_error_message(error=SameFameEmojiError()) == "fame_emoji_id and defame_emoji_id must be different"
     )
@@ -99,13 +106,14 @@ def test_format_config_error_message_covers_all_supported_errors() -> None:
 
 def test_build_config_and_reset_prompt_embeds() -> None:
     guild = MagicMock()
-    guild.get_role.return_value = SimpleNamespace(id=111)
+    guild.get_role.side_effect = lambda rid: SimpleNamespace(id=rid) if rid in (111, 222) else None
     guild.get_emoji.return_value = None
 
     config = ServerConfig(
         server_id="1",
         embed_color=EmbedColor.RED,
         admin_role_ids=["111"],
+        blocked_role_ids=["222"],
         fame_emoji_id="⭐",
         defame_emoji_id="999",
     )
@@ -118,6 +126,7 @@ def test_build_config_and_reset_prompt_embeds() -> None:
     assert [(field.name, field.value) for field in summary.fields] == [
         ("Embed Color", f"`red` (`#{EmbedColor.RED.hex_value:06X}`)"),
         ("Admin Roles", "<@&111>"),
+        ("Blocked Roles", "<@&222>"),
         ("Fame Emoji (+1)", "⭐"),
         ("Defame Emoji (-1)", "Custom emoji (`999`) — unavailable in this server"),
     ]
@@ -128,6 +137,7 @@ def test_build_config_and_reset_prompt_embeds() -> None:
     assert reset_embed.color.value == EmbedColor.RED.hex_value
     assert reset_embed.description is not None
     assert f"`red` → `{EmbedColor.AQUA.value}`" in reset_embed.description
-    assert "<@&111> → `None`" in reset_embed.description
+    assert "**Admin Roles:** <@&111> → `None`" in reset_embed.description
+    assert "**Blocked Roles:** <@&222> → `None`" in reset_embed.description
     assert "⭐ → `Not set`" in reset_embed.description
     assert "Custom emoji (`999`) — unavailable in this server → `Not set`" in reset_embed.description

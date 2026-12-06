@@ -13,22 +13,23 @@ import bot as bot_module
 from bot import (
     COMMAND_EDIT_MAX_AGE,
     MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH,
-    TIMED_OUT_REPLY_DELETE_AFTER_SECONDS,
+    RESTRICTED_REPLY_DELETE_AFTER_SECONDS,
     DatabaseUnavailableAppError,
     DatabaseUnavailableCommandError,
     GrouchiBot,
     GrouchiCommandTree,
-    UserTimedOutAppError,
-    UserTimedOutCommandError,
+    UserRestrictedAppError,
+    UserRestrictedCommandError,
 )
 from cogs.config import ConfigCog
 from cogs.help import HelpCog
-from db.errors import TimeoutLookupError
-from db.models import UserTimeout
+from db.errors import AccessCheckLookupError
+from db.models import ServerConfig
 from handlers.common import mark_mention_command_succeeded
+from services.common import UserAccessRestriction
 from utils.constants import GENERIC_ERROR
 from utils.idempotency import IdempotencyGuard
-from views.common import format_timeout_notice
+from views.common import BLOCKED_ROLE_NOTICE, format_restriction_notice, format_timeout_notice
 
 
 def _make_interaction(
@@ -58,13 +59,15 @@ def _make_interaction(
     return interaction
 
 
-def _make_timeout(*, expires_at: datetime | None = None) -> UserTimeout:
-    return UserTimeout(
-        server_id="111",
-        user_id="222",
-        moderator_id="333",
+def _make_timeout_restriction(*, expires_at: datetime | None = None) -> UserAccessRestriction:
+    return UserAccessRestriction(
+        reason="timeout",
         expires_at=expires_at or datetime(2026, 12, 1, 15, 30, 0, tzinfo=UTC),
     )
+
+
+def _make_blocked_role_restriction() -> UserAccessRestriction:
+    return UserAccessRestriction(reason="blocked_role")
 
 
 def _make_guild(*, guild_id: int = 111) -> MagicMock:
@@ -105,7 +108,7 @@ def test_grouchibot_initialization_configures_tree_and_global_check():
     assert bot.db is None
     assert bot.connect_db is False
     assert isinstance(bot.mention_idempotency, IdempotencyGuard)
-    assert bot._check_user_not_timed_out in bot._checks
+    assert bot._check_user_access in bot._checks
 
 
 @pytest.mark.parametrize(
@@ -134,50 +137,70 @@ async def test_command_tree_interaction_check_allows_blocks_and_handles_autocomp
     bot = GrouchiBot(connect_db=False)
     bot.db = MagicMock()
     guild = _make_guild()
-    active_timeout = _make_timeout()
+    timeout_restriction = _make_timeout_restriction()
+    blocked_restriction = _make_blocked_role_restriction()
 
-    # Allowed when not timed out
+    # Allowed when unrestricted
     app_interaction = _make_interaction(bot=bot, guild=guild, user_id=222)
-    with patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)) as mock_fetch:
+    with patch("bot.get_user_access_restriction", new=AsyncMock(return_value=None)) as mock_fetch:
         assert await bot.tree.interaction_check(app_interaction) is True
-    mock_fetch.assert_awaited_once_with(db=bot.db, guild_id=111, user_id=222)
+    mock_fetch.assert_awaited_once_with(db=bot.db, guild_id=111, guild=guild, user=app_interaction.user)
 
     # Uncached guild falls back to guild_id; DM passes guild_id=None
     dm_interaction = _make_interaction(bot=bot, guild=None, guild_id=None, user_id=222)
-    with patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)) as mock_fetch:
+    with patch("bot.get_user_access_restriction", new=AsyncMock(return_value=None)) as mock_fetch:
         assert await bot.tree.interaction_check(dm_interaction) is True
-    mock_fetch.assert_awaited_once_with(db=bot.db, guild_id=None, user_id=222)
+    mock_fetch.assert_awaited_once_with(db=bot.db, guild_id=None, guild=None, user=dm_interaction.user)
 
-    # Timed out application command raises UserTimedOutAppError
+    # Timed out application command raises UserRestrictedAppError (also resolves guild via bot.get_guild when uncached)
+    uncached_guild = _make_guild(guild_id=333)
     uncached_interaction = _make_interaction(bot=bot, guild=None, guild_id=333, user_id=222)
     with (
-        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)) as mock_fetch,
-        pytest.raises(UserTimedOutAppError) as exc_info,
+        patch.object(bot, "get_guild", return_value=uncached_guild),
+        patch("bot.get_user_access_restriction", new=AsyncMock(return_value=timeout_restriction)) as mock_fetch,
+        pytest.raises(UserRestrictedAppError) as exc_info,
     ):
         await bot.tree.interaction_check(uncached_interaction)
-    assert exc_info.value.expires_at == active_timeout.expires_at
-    mock_fetch.assert_awaited_once_with(db=bot.db, guild_id=333, user_id=222)
+    assert exc_info.value.restriction == timeout_restriction
+    mock_fetch.assert_awaited_once_with(
+        db=bot.db,
+        guild_id=333,
+        guild=uncached_guild,
+        user=uncached_interaction.user,
+    )
 
-    # Timed out autocomplete responds with empty list and returns False (swallowing HTTPException)
-    ac_interaction = _make_interaction(
+    # Blocked-role application command raises UserRestrictedAppError
+    with (
+        patch("bot.get_user_access_restriction", new=AsyncMock(return_value=blocked_restriction)),
+        pytest.raises(UserRestrictedAppError) as blocked_exc_info,
+    ):
+        await bot.tree.interaction_check(app_interaction)
+    assert blocked_exc_info.value.restriction == blocked_restriction
+
+    # Restricted autocomplete (timeout or blocked role) responds with empty list and returns False
+    for restriction in (timeout_restriction, blocked_restriction):
+        ac_interaction = _make_interaction(
+            bot=bot,
+            guild=guild,
+            interaction_type=discord.InteractionType.autocomplete,
+        )
+        with patch("bot.get_user_access_restriction", new=AsyncMock(return_value=restriction)):
+            assert await bot.tree.interaction_check(ac_interaction) is False
+        ac_interaction.response.autocomplete.assert_awaited_once_with([])
+
+    ac_http_err = _make_interaction(
         bot=bot,
         guild=guild,
         interaction_type=discord.InteractionType.autocomplete,
     )
-    with patch("bot.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
-        assert await bot.tree.interaction_check(ac_interaction) is False
-    ac_interaction.response.autocomplete.assert_awaited_once_with([])
-
-    ac_interaction.response.autocomplete = AsyncMock(
-        side_effect=discord.HTTPException(MagicMock(status=400), "expired")
-    )
-    with patch("bot.fetch_active_timeout", new=AsyncMock(return_value=active_timeout)):
-        assert await bot.tree.interaction_check(ac_interaction) is False
+    ac_http_err.response.autocomplete = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=400), "expired"))
+    with patch("bot.get_user_access_restriction", new=AsyncMock(return_value=timeout_restriction)):
+        assert await bot.tree.interaction_check(ac_http_err) is False
 
     # Lookup error fails closed: DatabaseUnavailableAppError for commands, empty list for autocomplete
-    lookup_err = TimeoutLookupError("db down")
+    lookup_err = AccessCheckLookupError("db down")
     with (
-        patch("bot.fetch_active_timeout", new=AsyncMock(side_effect=lookup_err)),
+        patch("bot.get_user_access_restriction", new=AsyncMock(side_effect=lookup_err)),
         pytest.raises(DatabaseUnavailableAppError),
     ):
         await bot.tree.interaction_check(app_interaction)
@@ -187,27 +210,37 @@ async def test_command_tree_interaction_check_allows_blocks_and_handles_autocomp
         guild=guild,
         interaction_type=discord.InteractionType.autocomplete,
     )
-    with patch("bot.fetch_active_timeout", new=AsyncMock(side_effect=lookup_err)):
+    with patch("bot.get_user_access_restriction", new=AsyncMock(side_effect=lookup_err)):
         assert await bot.tree.interaction_check(ac_err_interaction) is False
     ac_err_interaction.response.autocomplete.assert_awaited_once_with([])
 
 
-async def test_command_tree_on_error_routes_timeouts_db_errors_and_other_errors(caplog: pytest.LogCaptureFixture):
+async def test_command_tree_on_error_routes_restrictions_db_errors_and_other_errors(caplog: pytest.LogCaptureFixture):
     bot = GrouchiBot(connect_db=False)
     guild = _make_guild()
     expires_at = datetime(2026, 12, 1, 15, 30, 0, tzinfo=UTC)
+    timeout_restriction = _make_timeout_restriction(expires_at=expires_at)
+    blocked_restriction = _make_blocked_role_restriction()
 
     # Timeout error before response.is_done() -> ephemeral response
     interaction = _make_interaction(bot=bot, guild=guild, response_done=False)
-    await bot.tree.on_error(interaction, UserTimedOutAppError(expires_at=expires_at))
+    await bot.tree.on_error(interaction, UserRestrictedAppError(restriction=timeout_restriction))
     interaction.response.send_message.assert_awaited_once_with(
         format_timeout_notice(expires_at=expires_at),
         ephemeral=True,
     )
 
-    # Timeout error after response.is_done() -> followup
+    # Blocked role error before response.is_done() -> ephemeral blocked-role notice
+    blocked_interaction = _make_interaction(bot=bot, guild=guild, response_done=False)
+    await bot.tree.on_error(blocked_interaction, UserRestrictedAppError(restriction=blocked_restriction))
+    blocked_interaction.response.send_message.assert_awaited_once_with(
+        BLOCKED_ROLE_NOTICE,
+        ephemeral=True,
+    )
+
+    # Restriction error after response.is_done() -> followup
     done_interaction = _make_interaction(bot=bot, guild=guild, response_done=True)
-    await bot.tree.on_error(done_interaction, UserTimedOutAppError(expires_at=expires_at))
+    await bot.tree.on_error(done_interaction, UserRestrictedAppError(restriction=timeout_restriction))
     done_interaction.followup.send.assert_awaited_once_with(
         format_timeout_notice(expires_at=expires_at),
         ephemeral=True,
@@ -239,36 +272,44 @@ async def test_command_tree_on_error_routes_timeouts_db_errors_and_other_errors(
     mock_super.assert_awaited_once_with(other_interaction, other_err)
 
 
-async def test_check_user_not_timed_out_paths():
+async def test_check_user_access_paths():
     bot = GrouchiBot(connect_db=False)
     bot.db = MagicMock()
 
     # Missing guild or author skips DB lookup
-    with patch("bot.fetch_active_timeout", new=AsyncMock()) as mock_fetch:
-        assert await bot._check_user_not_timed_out(_make_context(guild=None, author_id=222)) is True
-        assert await bot._check_user_not_timed_out(_make_context(guild=_make_guild(), author_id=None)) is True
+    with patch("bot.get_user_access_restriction", new=AsyncMock()) as mock_fetch:
+        assert await bot._check_user_access(_make_context(guild=None, author_id=222)) is True
+        assert await bot._check_user_access(_make_context(guild=_make_guild(), author_id=None)) is True
     mock_fetch.assert_not_awaited()
 
     guild = _make_guild()
     ctx = _make_context(guild=guild, author_id=222)
 
-    with patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)) as mock_fetch:
-        assert await bot._check_user_not_timed_out(ctx) is True
-    mock_fetch.assert_awaited_once_with(db=bot.db, guild_id=111, user_id=222)
+    with patch("bot.get_user_access_restriction", new=AsyncMock(return_value=None)) as mock_fetch:
+        assert await bot._check_user_access(ctx) is True
+    mock_fetch.assert_awaited_once_with(db=bot.db, guild_id=111, guild=guild, user=ctx.author)
 
-    timeout = _make_timeout()
+    timeout_restriction = _make_timeout_restriction()
     with (
-        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=timeout)),
-        pytest.raises(UserTimedOutCommandError) as exc_info,
+        patch("bot.get_user_access_restriction", new=AsyncMock(return_value=timeout_restriction)),
+        pytest.raises(UserRestrictedCommandError) as exc_info,
     ):
-        await bot._check_user_not_timed_out(ctx)
-    assert exc_info.value.expires_at == timeout.expires_at
+        await bot._check_user_access(ctx)
+    assert exc_info.value.restriction == timeout_restriction
+
+    blocked_restriction = _make_blocked_role_restriction()
+    with (
+        patch("bot.get_user_access_restriction", new=AsyncMock(return_value=blocked_restriction)),
+        pytest.raises(UserRestrictedCommandError) as blocked_exc,
+    ):
+        await bot._check_user_access(ctx)
+    assert blocked_exc.value.restriction == blocked_restriction
 
     with (
-        patch("bot.fetch_active_timeout", new=AsyncMock(side_effect=TimeoutLookupError("db down"))),
+        patch("bot.get_user_access_restriction", new=AsyncMock(side_effect=AccessCheckLookupError("db down"))),
         pytest.raises(DatabaseUnavailableCommandError),
     ):
-        await bot._check_user_not_timed_out(ctx)
+        await bot._check_user_access(ctx)
 
 
 async def test_setup_hook_connect_db_false_loads_only_non_private_py_cogs():
@@ -437,13 +478,21 @@ async def test_on_command_error_handles_timeouts_db_errors_command_not_found_and
     guild = _make_guild()
     expires_at = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
 
-    # UserTimedOutCommandError -> non-pinging auto-deleting notice
+    # UserRestrictedCommandError -> non-pinging auto-deleting notice (timeout & blocked role)
+    timeout_restriction = _make_timeout_restriction(expires_at=expires_at)
     timeout_ctx = _make_context(guild=guild)
-    await bot.on_command_error(timeout_ctx, UserTimedOutCommandError(expires_at=expires_at))
+    await bot.on_command_error(timeout_ctx, UserRestrictedCommandError(restriction=timeout_restriction))
     timeout_ctx.reply.assert_awaited_once()
     assert timeout_ctx.reply.await_args.args == (format_timeout_notice(expires_at=expires_at),)
     assert timeout_ctx.reply.await_args.kwargs["mention_author"] is False
-    assert timeout_ctx.reply.await_args.kwargs["delete_after"] == TIMED_OUT_REPLY_DELETE_AFTER_SECONDS
+    assert timeout_ctx.reply.await_args.kwargs["delete_after"] == RESTRICTED_REPLY_DELETE_AFTER_SECONDS
+
+    blocked_restriction = _make_blocked_role_restriction()
+    blocked_ctx = _make_context(guild=guild)
+    await bot.on_command_error(blocked_ctx, UserRestrictedCommandError(restriction=blocked_restriction))
+    assert blocked_ctx.reply.await_args.args == (BLOCKED_ROLE_NOTICE,)
+    assert blocked_ctx.reply.await_args.kwargs["mention_author"] is False
+    assert blocked_ctx.reply.await_args.kwargs["delete_after"] == RESTRICTED_REPLY_DELETE_AFTER_SECONDS
 
     # DatabaseUnavailableCommandError -> generic error without extra traceback log
     db_unavail_ctx = _make_context(guild=guild)
@@ -467,34 +516,40 @@ async def test_on_command_error_handles_timeouts_db_errors_command_not_found_and
         await bot.on_command_error(blank_ctx, commands.CommandNotFound("blank"))
         blank_ctx.reply.assert_not_awaited()
 
-    # CommandNotFound for timed-out user -> timeout reply instead of unknown command
+    # CommandNotFound for restricted user (timeout or blocked role) -> restriction reply instead of unknown command
     timed_out_nf_ctx = _make_context(guild=guild, invoked_with="unknowncmd")
-    with patch("bot.fetch_active_timeout", new=AsyncMock(return_value=_make_timeout(expires_at=expires_at))):
+    with patch("bot.get_user_access_restriction", new=AsyncMock(return_value=timeout_restriction)):
         await bot.on_command_error(timed_out_nf_ctx, commands.CommandNotFound("unknowncmd"))
     assert timed_out_nf_ctx.reply.await_args.args == (format_timeout_notice(expires_at=expires_at),)
-    assert timed_out_nf_ctx.reply.await_args.kwargs["delete_after"] == TIMED_OUT_REPLY_DELETE_AFTER_SECONDS
+    assert timed_out_nf_ctx.reply.await_args.kwargs["delete_after"] == RESTRICTED_REPLY_DELETE_AFTER_SECONDS
 
-    # CommandNotFound when timeout lookup fails -> fails closed with GENERIC_ERROR
+    blocked_nf_ctx = _make_context(guild=guild, invoked_with="unknowncmd")
+    with patch("bot.get_user_access_restriction", new=AsyncMock(return_value=blocked_restriction)):
+        await bot.on_command_error(blocked_nf_ctx, commands.CommandNotFound("unknowncmd"))
+    assert blocked_nf_ctx.reply.await_args.args == (format_restriction_notice(restriction=blocked_restriction),)
+    assert blocked_nf_ctx.reply.await_args.kwargs["delete_after"] == RESTRICTED_REPLY_DELETE_AFTER_SECONDS
+
+    # CommandNotFound when restriction lookup fails -> fails closed with GENERIC_ERROR
     err_nf_ctx = _make_context(guild=guild, invoked_with="unknowncmd")
-    with patch("bot.fetch_active_timeout", new=AsyncMock(side_effect=TimeoutLookupError("db err"))):
+    with patch("bot.get_user_access_restriction", new=AsyncMock(side_effect=AccessCheckLookupError("db err"))):
         await bot.on_command_error(err_nf_ctx, commands.CommandNotFound("unknowncmd"))
     assert err_nf_ctx.reply.await_args.args == (GENERIC_ERROR,)
 
-    # CommandNotFound when not timed out -> escapes & truncates command name
+    # CommandNotFound when unrestricted -> escapes & truncates command name
     long_cmd = "a" * (MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH + 10)
     for raw_cmd, expected_display in (
         ("  @everyone  ", "@\u200beveryone"),
         (long_cmd, f"{'a' * MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH}..."),
     ):
         nf_ctx = _make_context(guild=guild, invoked_with=raw_cmd)
-        with patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)):
+        with patch("bot.get_user_access_restriction", new=AsyncMock(return_value=None)):
             await bot.on_command_error(nf_ctx, commands.CommandNotFound(raw_cmd))
         assert nf_ctx.reply.await_args.args == (f'No command called "{expected_display}" found.',)
         assert nf_ctx.reply.await_args.kwargs["mention_author"] is False
 
-    # CommandNotFound in DM skips timeout lookup and replies directly
+    # CommandNotFound in DM skips restriction lookup and replies directly
     dm_nf_ctx = _make_context(guild=None, invoked_with="test")
-    with patch("bot.fetch_active_timeout", new=AsyncMock()) as mock_fetch:
+    with patch("bot.get_user_access_restriction", new=AsyncMock()) as mock_fetch:
         await bot.on_command_error(dm_nf_ctx, commands.CommandNotFound("test"))
     mock_fetch.assert_not_awaited()
     assert dm_nf_ctx.reply.await_args.args == ('No command called "test" found.',)
@@ -534,10 +589,10 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
         return msg
 
     expires_at = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
-    timeout = _make_timeout(expires_at=expires_at)
+    timeout = _make_timeout_restriction(expires_at=expires_at)
 
     with (
-        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=timeout)),
+        patch("bot.get_user_access_restriction", new=AsyncMock(return_value=timeout)),
         patch("cogs.config.handle_show_config", new=AsyncMock()) as mock_show,
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
@@ -554,8 +609,19 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
         assert mock_reply.await_args.args == (format_timeout_notice(expires_at=expires_at),)
     mock_show.assert_not_awaited()
 
+    blocked = _make_blocked_role_restriction()
     with (
-        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("bot.get_user_access_restriction", new=AsyncMock(return_value=blocked)),
+        patch("cogs.config.handle_show_config", new=AsyncMock()) as mock_show,
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> config show"))
+        await asyncio.sleep(0)
+        assert mock_reply.await_args.args == (BLOCKED_ROLE_NOTICE,)
+    mock_show.assert_not_awaited()
+
+    with (
+        patch("bot.get_user_access_restriction", new=AsyncMock(return_value=None)),
         patch("cogs.config.handle_show_config", new=AsyncMock()) as mock_show,
     ):
         await bot.on_message_edit(
@@ -564,6 +630,72 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
         )
         await asyncio.sleep(0)
     mock_show.assert_awaited_once()
+
+
+async def test_on_message_edit_with_plain_user_author_enforces_blocked_role_and_fails_closed():
+    bot = GrouchiBot(connect_db=False)
+    bot.db = MagicMock()
+    bot.loop = asyncio.get_running_loop()
+    await bot.add_cog(ConfigCog(bot))
+
+    fake_bot_user = MagicMock(id=777777777777777777)
+    bot._connection.user = fake_bot_user
+    guild = _make_guild()
+    guild.get_member.return_value = None
+
+    # Simulate Discord MESSAGE_UPDATE omitting `member`: author is a plain discord.User without roles.
+    plain_user_author = MagicMock(spec=discord.User)
+    plain_user_author.id = 222
+    plain_user_author.bot = False
+
+    blocked_member = MagicMock(spec=discord.Member)
+    blocked_member.id = 222
+    blocked_member.roles = [MagicMock(id=999)]
+
+    def make_msg(content: str) -> MagicMock:
+        msg = MagicMock(spec=discord.Message)
+        msg.id = 9500
+        msg.content = content
+        msg.author = plain_user_author
+        msg.guild = guild
+        msg.channel = MagicMock(spec=discord.TextChannel)
+        msg.attachments = []
+        msg.created_at = datetime.now(UTC)
+        msg._state = bot._connection
+        return msg
+
+    blocked_cfg = ServerConfig(server_id="111", blocked_role_ids=["999"])
+
+    guild.fetch_member = AsyncMock(return_value=blocked_member)
+    with (
+        patch("services.common.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
+        patch("services.common.get_active_user_timeout", new=AsyncMock(return_value=None)),
+        patch("cogs.config.handle_show_config", new=AsyncMock()) as mock_show,
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        await bot.on_message_edit(
+            make_msg(f"<@{fake_bot_user.id}> config"),
+            make_msg(f"<@{fake_bot_user.id}> config show"),
+        )
+        await asyncio.sleep(0)
+    mock_show.assert_not_awaited()
+    assert mock_reply.await_args.args == (BLOCKED_ROLE_NOTICE,)
+
+    # Unresolvable member during edit fails closed with GENERIC_ERROR rather than running the command.
+    guild.fetch_member = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404, reason="Missing"), "missing"))
+    with (
+        patch("services.common.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
+        patch("services.common.get_active_user_timeout", new=AsyncMock(return_value=None)),
+        patch("cogs.config.handle_show_config", new=AsyncMock()) as mock_show,
+        patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
+    ):
+        await bot.on_message_edit(
+            make_msg(f"<@{fake_bot_user.id}> config"),
+            make_msg(f"<@{fake_bot_user.id}> config show"),
+        )
+        await asyncio.sleep(0)
+    mock_show.assert_not_awaited()
+    assert mock_reply.await_args.args == (GENERIC_ERROR,)
 
 
 async def test_mention_idempotency_allows_retries_until_success_then_deduplicates_edits():
@@ -601,7 +733,7 @@ async def test_mention_idempotency_allows_retries_until_success_then_deduplicate
         mark_mention_command_succeeded(context=context)
 
     with (
-        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)) as mock_timeout,
+        patch("bot.get_user_access_restriction", new=AsyncMock(return_value=None)) as mock_timeout,
         patch("cogs.config.handle_config_usage", new=AsyncMock()) as mock_usage,
         patch("cogs.config.handle_show_config", new=AsyncMock(side_effect=succeed_show)) as mock_show,
         patch("cogs.help.handle_help", new=AsyncMock()) as mock_help,
@@ -655,7 +787,7 @@ async def test_mention_idempotency_allows_retries_until_success_then_deduplicate
         mark_mention_command_succeeded(context=context)
 
     with (
-        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("bot.get_user_access_restriction", new=AsyncMock(return_value=None)),
         patch("cogs.help.handle_help", new=AsyncMock(side_effect=succeed_help)) as mock_help,
     ):
         await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> help", message_id=9003, msg_guild=None))
@@ -697,7 +829,7 @@ async def test_mention_idempotency_serializes_concurrent_invocations_and_leaves_
 
     # Unhandled DB error leaves message unmarked so editing can retry.
     with (
-        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("bot.get_user_access_restriction", new=AsyncMock(return_value=None)),
         patch(
             "cogs.config.handle_show_config",
             new=AsyncMock(side_effect=ServerSelectionTimeoutError("db down")),
@@ -718,7 +850,7 @@ async def test_mention_idempotency_serializes_concurrent_invocations_and_leaves_
         mark_mention_command_succeeded(context=context)
 
     with (
-        patch("bot.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("bot.get_user_access_restriction", new=AsyncMock(return_value=None)),
         patch("cogs.config.handle_show_config", new=AsyncMock(side_effect=slow_show)) as mock_show,
     ):
         t1 = asyncio.create_task(bot.process_commands(make_msg(f"<@{fake_bot_user.id}> config show", message_id=9101)))

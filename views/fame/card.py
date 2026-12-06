@@ -18,7 +18,7 @@ from services.fame.errors import FameError
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from utils.text import normalize_single_line
-from views.common import format_timeout_notice
+from views.common import format_restriction_notice
 from views.fame.formatting import (
     FAME_EMBED_COLOR,
     format_action_headline,
@@ -169,7 +169,8 @@ class GiveFameButton(
             db=self.db,
             card_id=self.card_id,
             guild_id=interaction.guild.id,
-            user_id=interaction.user.id,
+            guild=interaction.guild,
+            user=interaction.user,
             message_id=interaction.message.id,
             message_created_at=_get_message_created_at(interaction.message),
             ttl=self.ttl,
@@ -177,10 +178,10 @@ class GiveFameButton(
         if prep.status == "error":
             await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
             return
-        if prep.status == "timeout":
+        if prep.status == "restricted" and prep.restriction is not None:
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=format_timeout_notice(expires_at=prep.expires_at),
+                message=format_restriction_notice(restriction=prep.restriction),
             )
             return
         if prep.status == "expired":

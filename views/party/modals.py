@@ -105,7 +105,7 @@ def _build_access_options(*, selected: PartyAccess = PartyAccess.PUBLIC) -> list
 
 
 class _BasePartyModal(discord.ui.Modal):
-    """Shared base modal enforcing server presence, active timeout checks, and domain error handling."""
+    """Shared base modal enforcing server presence, access restriction checks, and domain error handling."""
 
     def __init__(
         self,

@@ -6,12 +6,19 @@ import pytest
 from db.models import ServerConfig
 from services.config.common import (
     build_updated_fame_emojis,
+    ensure_not_self_blocked,
     ensure_not_self_lockout,
-    extract_custom_admin_role_ids,
+    extract_custom_role_ids,
     validate_emoji_input,
+    would_block_caller,
     would_lock_out_admin,
 )
-from services.config.errors import InvalidEmojiInputError, SameFameEmojiError, SelfLockoutError
+from services.config.errors import (
+    BlockedRoleSelfLockoutError,
+    InvalidEmojiInputError,
+    SameFameEmojiError,
+    SelfLockoutError,
+)
 
 
 def _make_role(role_id: int, name: str, *, is_default: bool = False) -> MagicMock:
@@ -64,15 +71,38 @@ def test_would_lock_out_admin_and_ensure_not_self_lockout():
         ensure_not_self_lockout(user=role_admin, proposed_role_ids=[])
 
 
-def test_extract_custom_admin_role_ids_filters_default_and_guild_id_roles():
+def test_would_block_caller_and_ensure_not_self_blocked():
+    member = _make_member(roles=[999, 777])
+
+    assert would_block_caller(user=member, proposed_blocked_role_ids=[]) is False
+    assert would_block_caller(user=member, proposed_blocked_role_ids=["888"]) is False
+    assert would_block_caller(user=member, proposed_blocked_role_ids=["777"]) is True
+
+    ensure_not_self_blocked(user=member, proposed_blocked_role_ids=[])
+    ensure_not_self_blocked(user=member, proposed_blocked_role_ids=["888"])
+
+    with pytest.raises(BlockedRoleSelfLockoutError):
+        ensure_not_self_blocked(user=member, proposed_blocked_role_ids=["999"])
+
+    plain_user = MagicMock(spec=discord.User)
+    assert would_block_caller(user=plain_user, proposed_blocked_role_ids=[]) is False
+    assert would_block_caller(user=plain_user, proposed_blocked_role_ids=["888"]) is True
+    with pytest.raises(BlockedRoleSelfLockoutError):
+        ensure_not_self_blocked(user=plain_user, proposed_blocked_role_ids=["888"])
+
+    with pytest.raises(TypeError, match="iterable of role ID strings"):
+        would_block_caller(user=member, proposed_blocked_role_ids="888")  # type: ignore[arg-type]
+
+
+def test_extract_custom_role_ids_filters_default_and_guild_id_roles():
     roles = [
         _make_role(111, "@everyone", is_default=True),
         _make_role(111, "GuildIdRole", is_default=False),
         _make_role(999, "Mods", is_default=False),
         _make_role(888, "Admins", is_default=False),
     ]
-    assert extract_custom_admin_role_ids(roles=roles, guild_id=111) == ["999", "888"]
-    assert extract_custom_admin_role_ids(roles=[], guild_id=111) == []
+    assert extract_custom_role_ids(roles=roles, guild_id=111) == ["999", "888"]
+    assert extract_custom_role_ids(roles=[], guild_id=111) == []
 
 
 def test_validate_emoji_input_accepts_empty_unicode_and_guild_emojis():
