@@ -7,7 +7,6 @@ from discord import app_commands
 from discord.ext import commands
 
 from cogs.party import PARTY_EXPIRATION_SWEEP_INTERVAL_SECONDS, PartyCog, setup
-from services.party.errors import PARTY_ANNOUNCE_MAX_LENGTH
 
 
 def _make_bot(*, connect_db: bool = False) -> MagicMock:
@@ -30,7 +29,7 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
     assert cog.sweep_expired_members.seconds == PARTY_EXPIRATION_SWEEP_INTERVAL_SECONDS
     assert cog.sweep_expired_members.is_running() is False
 
-    # Slash group & all 13 subcommands
+    # Slash group & all 12 subcommands
     slash_group = bot.tree.get_command("party")
     assert isinstance(slash_group, app_commands.Group)
     assert slash_group.guild_only is True
@@ -47,7 +46,6 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
         "promote",
         "demote",
         "delete",
-        "announce",
     }
     assert {cmd.name for cmd in slash_group.commands} == expected_subcommands
 
@@ -61,7 +59,6 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
         "join": cog._autocomplete_all_parties.__func__,
         "leave": cog._autocomplete_member_parties.__func__,
         "self": cog._autocomplete_member_parties.__func__,
-        "announce": cog._autocomplete_member_parties.__func__,
         "add": cog._autocomplete_leader_or_admin_parties.__func__,
         "remove": cog._autocomplete_leader_or_admin_parties.__func__,
         "edit": cog._autocomplete_leader_or_admin_parties.__func__,
@@ -90,11 +87,6 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
             ("user", True, discord.AppCommandOptionType.user),
         ]
         assert isinstance(user_cmd._params["user"]._annotation, app_commands.transformers.IdentityTransformer)
-
-    announce_cmd = slash_group.get_command("announce")
-    assert [(p.name, p.required) for p in announce_cmd.parameters] == [("alias", True), ("message", True)]
-    assert announce_cmd._params["message"].min_value == 1
-    assert announce_cmd._params["message"].max_value == PARTY_ANNOUNCE_MAX_LENGTH
 
     # Mention command group
     party_cmd = bot.get_command("party")
@@ -187,10 +179,6 @@ async def test_slash_and_mention_callbacks_delegate_to_handlers():
         await cog.delete_party_slash.callback(cog, interaction, alias="zak")
     mock_h.assert_awaited_once_with(db=bot.db, interaction=interaction, alias="zak")
 
-    with patch("cogs.party.handle_slash_party_announce", new=AsyncMock()) as mock_h:
-        await cog.announce_party_slash.callback(cog, interaction, alias="zak", message="go!")
-    mock_h.assert_awaited_once_with(db=bot.db, interaction=interaction, alias="zak", message="go!")
-
     context = MagicMock(spec=commands.Context)
     with patch("cogs.party.handle_mention_party", new=AsyncMock()) as mock_m:
         await cog.party_group.callback(cog, context, args="list")
@@ -234,11 +222,11 @@ async def test_background_sweep_lifecycle_and_error_handling(caplog: pytest.LogC
         await cog.sweep_expired_members.coro(cog)
     mock_sweep.assert_not_awaited()
 
-    # Calls sweep_expired_party_members with bot.db
+    # Calls sweep_expired_party_members with bot.db and bot
     bot_with_db.db = MagicMock()
     with patch("cogs.party.sweep_expired_party_members", new=AsyncMock()) as mock_sweep:
         await cog.sweep_expired_members.coro(cog)
-    mock_sweep.assert_awaited_once_with(db=bot_with_db.db)
+    mock_sweep.assert_awaited_once_with(db=bot_with_db.db, bot=bot_with_db)
 
     # Logs and suppresses exceptions so the background loop never dies
     with (

@@ -33,6 +33,7 @@ from views.party.formatting import (
     format_party_edited_message,
     format_party_error_message,
     format_party_joined_message,
+    format_party_role_warnings,
 )
 from views.party.info_view import PartyInfoView
 from views.party.modals import CreatePartyModal, EditPartyModal, JoinPartyModal
@@ -87,6 +88,7 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
                     guild_id=interaction.guild.id,
                     actor=interaction.user,
                     party_id=view.party_id,
+                    guild=interaction.guild,
                 )
             except PartyNotFoundError:
                 await view.handle_party_missing(interaction)
@@ -122,6 +124,7 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
                 guild_id=interaction.guild.id,
                 actor=interaction.user,
                 party_id=view.party_id,
+                guild=interaction.guild,
             )
         except PartyNotFoundError:
             await view.handle_party_missing(interaction)
@@ -181,6 +184,7 @@ class _DeleteLauncherButton(discord.ui.Button["PartyLauncherView"]):
                 guild_id=interaction.guild.id,
                 actor=interaction.user,
                 party_id=view.party_id,
+                guild=interaction.guild,
             )
         except PartyNotFoundError:
             await view.handle_party_missing(interaction)
@@ -408,6 +412,9 @@ class PartyLauncherView(discord.ui.LayoutView):
         )
         info_view.message = interaction.message or self.message
         await edit_view_from_interaction(interaction=interaction, view=info_view)
+        warning_text = format_party_role_warnings(warnings=result.role_warnings)
+        if warning_text is not None:
+            await send_ephemeral_notice(interaction=interaction, message=warning_text)
 
     async def handle_edit_submitted(
         self,
@@ -468,7 +475,7 @@ class PartyLauncherView(discord.ui.LayoutView):
         self.stop()
         self.render_status_layout(
             title="Party Deleted",
-            body=format_party_deleted_message(party=result.party),
+            body=format_party_deleted_message(party=result.party, role_warnings=result.role_warnings),
         )
         await self._safe_edit_view()
 
@@ -476,7 +483,7 @@ class PartyLauncherView(discord.ui.LayoutView):
         if self.message is None:
             return
         try:
-            await self.message.edit(view=self)
+            await self.message.edit(view=self, allowed_mentions=discord.AllowedMentions.none())
         except (discord.NotFound, discord.HTTPException):
             logger.debug("Could not edit party launcher message %s", getattr(self.message, "id", None))
 

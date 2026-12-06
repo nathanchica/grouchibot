@@ -180,7 +180,9 @@ async def test_emoji_picker_exits_with_expected_note_for_terminal_outcomes(
 
     assert view.is_picking_emoji is False
     assert any(expected_note in text for text in _collect_text(view.container))
-    message.edit.assert_awaited_once_with(view=view)
+    assert message.edit.await_count == 1
+    assert message.edit.call_args.kwargs["view"] is view
+    assert message.edit.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
 
 
 async def test_emoji_picker_handles_timeout_and_resolves_member_fallbacks() -> None:
@@ -207,7 +209,9 @@ async def test_emoji_picker_handles_timeout_and_resolves_member_fallbacks() -> N
 
     assert view.is_picking_emoji is False
     assert any("Timed out waiting for a reaction." in text for text in _collect_text(view.container))
-    message.edit.assert_awaited_once_with(view=view)
+    assert message.edit.await_count == 1
+    assert message.edit.call_args.kwargs["view"] is view
+    assert message.edit.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
 
 
 async def test_handle_reset_confirmed_and_on_timeout_clean_up_and_edit_message() -> None:
@@ -227,7 +231,9 @@ async def test_handle_reset_confirmed_and_on_timeout_clean_up_and_edit_message()
     await view.handle_reset_confirmed(defaults)
     assert view.config is defaults
     assert any("All settings reset to defaults." in text for text in _collect_text(view.container))
-    message.edit.assert_awaited_once_with(view=view)
+    assert message.edit.await_count == 1
+    assert message.edit.call_args.kwargs["view"] is view
+    assert message.edit.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
 
     await view.enter_emoji_picker(field="defame", interaction=_make_interaction(guild=guild, client=bot))  # type: ignore[arg-type]
     reaction_task = view._reaction_task
@@ -240,6 +246,7 @@ async def test_handle_reset_confirmed_and_on_timeout_clean_up_and_edit_message()
     assert view.is_picking_emoji is False
     assert view.color_select.disabled is True
     assert view.roles_select.disabled is True
+    assert view.party_divider_role_select.disabled is True
     assert view.done_button.disabled is True
     assert view.cancel_emoji_button.disabled is True
     assert any("Server Configuration Editor (Timed Out)" in text for text in _collect_text(view.container))

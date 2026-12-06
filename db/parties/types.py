@@ -71,6 +71,7 @@ class PartyInfoSummary:
     description: str | None
     leader_ids: tuple[str, ...]
     member_count: int
+    role_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +91,7 @@ class PartyMembersPage:
     page_size: int
     total_count: int
     total_pages: int
+    role_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,8 +145,29 @@ class DemotePartyLeadersResult:
 
 
 @dataclass(frozen=True, slots=True)
+class ExpiredPartyMembers:
+    """Expired temporary member user IDs pruned from a single party."""
+
+    server_id: str
+    party_id: ObjectId | None
+    alias: str
+    role_id: str | None
+    user_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class DeleteExpiredMembersResult:
-    """Counts of parties updated and expired temporary members deleted."""
+    """Counts of parties updated, expired temporary members deleted, and per-party expired IDs."""
 
     parties_updated: int
     members_deleted: int
+    expired_by_party: tuple[ExpiredPartyMembers, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PartyRoleSyncState:
+    """Minimal authoritative DB snapshot for reconciling a party's Discord role."""
+
+    alias: str
+    role_id: str | None
+    active_member_ids: frozenset[str] = frozenset()

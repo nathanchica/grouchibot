@@ -14,6 +14,7 @@ from db.server_config import (
     set_admin_roles,
     set_embed_color,
     set_fame_emojis,
+    set_party_divider_role,
     upsert_server_config,
 )
 from db.timeouts import fetch_active_timeout
@@ -23,6 +24,7 @@ from services.config.common import (
     build_updated_fame_emojis,
     ensure_not_self_lockout,
     validate_emoji_input,
+    validate_party_divider_role,
 )
 from services.config.errors import (
     ConfigError,
@@ -83,6 +85,25 @@ async def update_admin_roles(
     except Exception as err:
         logger.exception("Failed to save admin roles for server %s", guild_id)
         raise ConfigSaveError(action="admin_roles", is_db_error=is_database_error(exc=err)) from err
+
+
+async def update_party_divider_role(
+    *,
+    db: AsyncIOMotorDatabase,
+    guild: discord.Guild,
+    role: discord.Role | None,
+) -> ServerConfig:
+    """Validates hierarchy and persists the party divider role ID for `guild`."""
+    validated_role_id = validate_party_divider_role(role=role, guild=guild)
+    try:
+        return await set_party_divider_role(
+            db=db,
+            server_id=str(guild.id),
+            role_id=validated_role_id,
+        )
+    except Exception as err:
+        logger.exception("Failed to save party divider role for server %s", guild.id)
+        raise ConfigSaveError(action="party_divider_role", is_db_error=is_database_error(exc=err)) from err
 
 
 async def update_fame_emojis(

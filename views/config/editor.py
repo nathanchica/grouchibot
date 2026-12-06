@@ -16,6 +16,7 @@ from views.config.controls import (
     ClearPendingEmojiButton,
     DoneEditingButton,
     EmbedColorSelect,
+    PartyDividerRoleSelect,
     PickEmojiButton,
     ResetAllButton,
 )
@@ -26,6 +27,7 @@ from views.config.formatting import (
     format_admin_roles_display,
     format_config_error_message,
     format_emoji_display,
+    format_party_divider_role_display,
 )
 
 logger = logging.getLogger(__name__)
@@ -60,6 +62,10 @@ class ConfigEditView(discord.ui.LayoutView):
 
         self.color_select = EmbedColorSelect(selected_color=config.embed_color)
         self.roles_select = AdminRolesSelect(role_ids=config.admin_role_ids, guild=guild)
+        self.party_divider_role_select = PartyDividerRoleSelect(
+            role_id=config.party_divider_role_id,
+            guild=guild,
+        )
         self.fame_emoji_button = PickEmojiButton(field="fame")
         self.defame_emoji_button = PickEmojiButton(field="defame")
         self.reset_button = ResetAllButton()
@@ -85,7 +91,7 @@ class ConfigEditView(discord.ui.LayoutView):
     ) -> None:
         """Builds the vertical Components V2 editor container and mounts it on this LayoutView."""
         heading = f"## {title}"
-        hint = "Use the controls below to update embed color, admin roles, or reaction emojis."
+        hint = "Use the controls below to update embed color, admin roles, party divider role, or reaction emojis."
         if note and include_hint:
             header_text = f"{heading}\n{note}\n\n{hint}"
         elif note:
@@ -97,6 +103,10 @@ class ConfigEditView(discord.ui.LayoutView):
 
         color_display = f"`{self.config.embed_color.value}` (`#{self.config.embed_color.hex_value:06X}`)"
         roles_display = format_admin_roles_display(role_ids=self.config.admin_role_ids, guild=guild)
+        party_divider_display = format_party_divider_role_display(
+            role_id=self.config.party_divider_role_id,
+            guild=guild,
+        )
         fame_display = format_emoji_display(emoji_value=self.config.fame_emoji_id, guild=guild)
         defame_display = format_emoji_display(emoji_value=self.config.defame_emoji_id, guild=guild)
 
@@ -108,6 +118,9 @@ class ConfigEditView(discord.ui.LayoutView):
             discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.small),
             discord.ui.TextDisplay(f"**Admin Roles**\n{roles_display}"),
             discord.ui.ActionRow(self.roles_select),
+            discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.small),
+            discord.ui.TextDisplay(f"**Party Divider Role**\n{party_divider_display}"),
+            discord.ui.ActionRow(self.party_divider_role_select),
             discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.small),
             discord.ui.Section(
                 discord.ui.TextDisplay(f"**Fame Emoji (+1)**\n{fame_display}"),
@@ -207,7 +220,7 @@ class ConfigEditView(discord.ui.LayoutView):
         self.pending_emoji_field = field
         session_id = self._reaction_session_id
         self.render_picker_layout(field=field, guild=interaction.guild)
-        await interaction.response.edit_message(view=self)
+        await interaction.response.edit_message(view=self, allowed_mentions=discord.AllowedMentions.none())
         self._reaction_task = asyncio.create_task(
             self._wait_for_emoji_reaction(
                 bot=bot,
@@ -353,7 +366,7 @@ class ConfigEditView(discord.ui.LayoutView):
         if self.message is None:
             return
         try:
-            await self.message.edit(view=self)
+            await self.message.edit(view=self, allowed_mentions=discord.AllowedMentions.none())
         except (discord.NotFound, discord.HTTPException):
             logger.debug("Could not edit config editor message %s", getattr(self.message, "id", None))
 
@@ -369,6 +382,7 @@ class ConfigEditView(discord.ui.LayoutView):
         self.guild = guild
         self.color_select.sync_selected(selected_color=config.embed_color)
         self.roles_select.sync_selected(role_ids=config.admin_role_ids, guild=guild)
+        self.party_divider_role_select.sync_selected(role_id=config.party_divider_role_id, guild=guild)
         if rebuild and not self.is_picking_emoji:
             self.render_editor_layout(guild=guild, note=note)
 
@@ -385,6 +399,7 @@ class ConfigEditView(discord.ui.LayoutView):
         for item in (
             self.color_select,
             self.roles_select,
+            self.party_divider_role_select,
             self.fame_emoji_button,
             self.defame_emoji_button,
             self.reset_button,

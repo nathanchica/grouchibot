@@ -18,6 +18,7 @@ from db.parties.common import (
 from db.parties.types import UNSET, UnsetType
 from db.validators import (
     normalize_discord_id,
+    normalize_optional_discord_id,
     validate_party_access,
     validate_party_alias,
     validate_party_category,
@@ -37,6 +38,7 @@ async def create_party(
     access: PartyAccess | str = PartyAccess.PUBLIC,
     description: str | None = None,
     creator_bio: str | None = None,
+    role_id: str | None = None,
     now: datetime | None = None,
 ) -> Party:
     """Creates a new server party with `creator_id` as its initial leader and permanent member.
@@ -58,6 +60,7 @@ async def create_party(
         category=category,
         access=access,
         description=description,
+        role_id=role_id,
         leader_ids=[creator.user_id],
         members=[creator],
         created_by=creator.user_id,
@@ -85,6 +88,7 @@ async def update_party(
     category: PartyCategory | str | UnsetType = UNSET,
     access: PartyAccess | str | UnsetType = UNSET,
     description: str | UnsetType | None = UNSET,
+    role_id: str | UnsetType | None = UNSET,
     now: datetime | None = None,
 ) -> Party | None:
     """Atomically updates editable party metadata while deleting expired members.
@@ -99,6 +103,9 @@ async def update_party(
     validated_category = validate_party_category(category) if not isinstance(category, UnsetType) else UNSET
     validated_access = validate_party_access(access) if not isinstance(access, UnsetType) else UNSET
     validated_description = UNSET if isinstance(description, UnsetType) else validate_party_description(description)
+    validated_role_id = (
+        UNSET if isinstance(role_id, UnsetType) else normalize_optional_discord_id(role_id, field_name="role_id")
+    )
     has_metadata_args = any(
         not isinstance(val, UnsetType)
         for val in (
@@ -107,6 +114,7 @@ async def update_party(
             validated_category,
             validated_access,
             validated_description,
+            validated_role_id,
         )
     )
 
@@ -121,6 +129,7 @@ async def update_party(
         next_description = (
             ctx.party.description if isinstance(validated_description, UnsetType) else validated_description
         )
+        next_role_id = ctx.party.role_id if isinstance(validated_role_id, UnsetType) else validated_role_id
         next_leader_ids = filter_active_leader_ids(
             leader_ids=ctx.party.leader_ids,
             active_members=ctx.active_members,
@@ -132,6 +141,7 @@ async def update_party(
                 "category": next_category.value,
                 "access": next_access.value,
                 "description": next_description,
+                "role_id": next_role_id,
                 "members": [member.to_dict() for member in ctx.active_members],
                 "leader_ids": next_leader_ids,
                 "updated_at": ctx.now,

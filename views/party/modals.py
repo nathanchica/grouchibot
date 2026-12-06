@@ -340,12 +340,14 @@ class CreatePartyModal(_PartyMetadataModalBase):
             category=category_value,
             access=access_value,
             description=self.description_input.value or None,
+            guild=interaction.guild,
+            creator=interaction.user if isinstance(interaction.user, discord.Member) else None,
         )
         return self._build_post_commit_action(
             interaction=interaction,
             result=result,
             on_success=self.on_success,
-            confirmation=format_party_created_message(party=result.party),
+            confirmation=format_party_created_message(party=result.party, role_warnings=result.role_warnings),
         )
 
 
@@ -403,6 +405,7 @@ class EditPartyModal(_PartyMetadataModalBase):
             category=category_value,
             access=access_value,
             description=self.description_input.value or None,
+            guild=interaction.guild,
         )
         return self._build_post_commit_action(
             interaction=interaction,
@@ -484,6 +487,7 @@ class JoinPartyModal(_BasePartyModal):
             membership_type=membership_value,
             raw_duration=self.duration_input.value or None,
             bio=self.bio_input.value or None,
+            guild=interaction.guild,
         )
         return self._build_post_commit_action(
             interaction=interaction,
@@ -556,6 +560,7 @@ class PartySelfModal(_BasePartyModal):
             party_id=self.party_id,
             bio=self.bio_input.value or None,
             upgrade_to_permanent=upgrade,
+            guild=interaction.guild,
         )
         return self._build_post_commit_action(
             interaction=interaction,

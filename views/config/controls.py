@@ -7,7 +7,12 @@ from typing import TYPE_CHECKING, Literal
 import discord
 
 from db.constants import EmbedColor
-from services.config.actions import clear_fame_emoji, update_admin_roles, update_embed_color
+from services.config.actions import (
+    clear_fame_emoji,
+    update_admin_roles,
+    update_embed_color,
+    update_party_divider_role,
+)
 from services.config.common import ensure_not_self_lockout, extract_custom_admin_role_ids
 from services.config.errors import ConfigError
 from utils.interactions import send_ephemeral_notice
@@ -101,7 +106,7 @@ class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
             guild=interaction.guild,
             note=f"Updated embed color to `{updated_config.embed_color.value}`.",
         )
-        await interaction.response.edit_message(view=view)
+        await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
 
 
 class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
@@ -152,7 +157,59 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
             guild=interaction.guild,
             note="Updated admin roles.",
         )
-        await interaction.response.edit_message(view=view)
+        await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
+
+
+class PartyDividerRoleSelect(discord.ui.RoleSelect["ConfigEditView"]):
+    """Single-role picker for configuring the divider role under which party roles are placed."""
+
+    def __init__(self, *, role_id: str | None, guild: discord.Guild | None) -> None:
+        super().__init__(
+            placeholder="Select party divider role (clear to unset)...",
+            min_values=0,
+            max_values=1,
+            default_values=_build_default_role_values(role_ids=[role_id] if role_id else [], guild=guild),
+        )
+
+    def sync_selected(self, *, role_id: str | None, guild: discord.Guild | None) -> None:
+        self.default_values = _build_default_role_values(role_ids=[role_id] if role_id else [], guild=guild)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: ConfigEditView | None = self.view
+        if view is None:
+            return
+        if not await authorize_admin_interaction(
+            interaction=interaction,
+            author_id=view.author_id,
+            db=view.db,
+        ):
+            return
+
+        selected_role = self.values[0] if self.values else None
+        try:
+            updated_config = await update_party_divider_role(
+                db=view.db,
+                guild=interaction.guild,
+                role=selected_role,
+            )
+        except ConfigError as err:
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=format_config_error_message(error=err),
+            )
+            return
+
+        note = (
+            "Updated party divider role."
+            if updated_config.party_divider_role_id is not None
+            else "Cleared party divider role."
+        )
+        view.sync_from_config(
+            config=updated_config,
+            guild=interaction.guild,
+            note=note,
+        )
+        await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
 
 
 class PickEmojiButton(discord.ui.Button["ConfigEditView"]):
@@ -221,7 +278,7 @@ class ClearPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
             guild=interaction.guild,
             note=f"Cleared the **{field}** reaction emoji.",
         )
-        await interaction.response.edit_message(view=view)
+        await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
 
 
 class CancelPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
@@ -242,7 +299,7 @@ class CancelPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
             return
 
         view.exit_emoji_picker(guild=interaction.guild, note="Cancelled emoji selection.")
-        await interaction.response.edit_message(view=view)
+        await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
 
 
 class ResetAllButton(discord.ui.Button["ConfigEditView"]):
@@ -317,4 +374,4 @@ class DoneEditingButton(discord.ui.Button["ConfigEditView"]):
             note="Finished editing server configuration.",
             include_hint=False,
         )
-        await interaction.response.edit_message(view=view)
+        await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())

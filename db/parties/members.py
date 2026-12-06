@@ -11,6 +11,7 @@ from db.models import Party, PartyMember
 from db.parties.common import (
     CasContext,
     CasPlan,
+    build_expired_party_members,
     delete_expired_members_in_doc,
     filter_active_leader_ids,
     normalize_party_object_id,
@@ -23,6 +24,7 @@ from db.parties.types import (
     DeleteExpiredMembersResult,
     DeletePartyMemberResult,
     DemotePartyLeadersResult,
+    ExpiredPartyMembers,
     PromotePartyLeadersResult,
     UnsetType,
     UpdatePartyMemberResult,
@@ -532,6 +534,7 @@ async def delete_party_expired_members(
     server_id: str,
     now: datetime | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
+    expired_out: list[ExpiredPartyMembers] | None = None,
 ) -> Party | None:
     """Deletes expired temporary members for a single party while preserving active leaders."""
     party_oid = normalize_party_object_id(party_id)
@@ -550,7 +553,11 @@ async def delete_party_expired_members(
                 lookup_filter=lookup_filter,
                 now=resolve_now(now=now),
             )
-    return None if cleaned is None else cleaned[0]
+    if cleaned is None:
+        return None
+    if cleaned.expired_count > 0 and expired_out is not None:
+        expired_out.append(build_expired_party_members(party=cleaned.party, expired_user_ids=cleaned.expired_user_ids))
+    return cleaned.party
 
 
 async def delete_expired_members(
@@ -569,6 +576,7 @@ async def delete_expired_members(
     }
     parties_updated = 0
     members_deleted = 0
+    expired_entries: list[ExpiredPartyMembers] = []
 
     if party_locks is None:
         cursor = db[COLLECTION_PARTIES].find(query)
@@ -583,10 +591,17 @@ async def delete_expired_members(
                 initial_doc=doc,
                 now=current_now,
             )
-            if cleaned is not None and cleaned[1] > 0:
+            if cleaned is not None and cleaned.expired_count > 0:
                 parties_updated += 1
-                members_deleted += cleaned[1]
-        return DeleteExpiredMembersResult(parties_updated=parties_updated, members_deleted=members_deleted)
+                members_deleted += cleaned.expired_count
+                expired_entries.append(
+                    build_expired_party_members(party=cleaned.party, expired_user_ids=cleaned.expired_user_ids)
+                )
+        return DeleteExpiredMembersResult(
+            parties_updated=parties_updated,
+            members_deleted=members_deleted,
+            expired_by_party=tuple(expired_entries),
+        )
 
     cursor = db[COLLECTION_PARTIES].find(query, projection={"_id": 1, "server_id": 1})
     targets: list[tuple[Any, str]] = []
@@ -605,8 +620,15 @@ async def delete_expired_members(
                 initial_doc=None,
                 now=resolve_now(now=now),
             )
-        if cleaned is not None and cleaned[1] > 0:
+        if cleaned is not None and cleaned.expired_count > 0:
             parties_updated += 1
-            members_deleted += cleaned[1]
+            members_deleted += cleaned.expired_count
+            expired_entries.append(
+                build_expired_party_members(party=cleaned.party, expired_user_ids=cleaned.expired_user_ids)
+            )
 
-    return DeleteExpiredMembersResult(parties_updated=parties_updated, members_deleted=members_deleted)
+    return DeleteExpiredMembersResult(
+        parties_updated=parties_updated,
+        members_deleted=members_deleted,
+        expired_by_party=tuple(expired_entries),
+    )

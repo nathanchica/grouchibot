@@ -8,11 +8,10 @@ from discord.ext import commands
 
 from db.constants import PartyAccess, PartyCategory, PartyMembershipType
 from db.models import Party, PartyMember
-from db.parties import PartyInfoSummary, PartyListEntry, PartyListPage
+from db.parties.types import PartyInfoSummary, PartyListEntry, PartyListPage
 from handlers.party.slash import (
     handle_slash_party_add,
     handle_slash_party_alias_autocomplete,
-    handle_slash_party_announce,
     handle_slash_party_create,
     handle_slash_party_delete,
     handle_slash_party_demote,
@@ -33,7 +32,6 @@ from services.party.actions import (
     EditPartyResult,
     JoinPartyResult,
     LeavePartyResult,
-    PartyAnnounceResult,
     PartyDeleteContext,
     PartyEditContext,
     PartyInfoCardData,
@@ -233,7 +231,6 @@ async def test_slash_handlers_reject_outside_guild():
         handle_slash_party_promote(db=db, interaction=_make_interaction(guild_id=None), alias="zak", user=member),
         handle_slash_party_demote(db=db, interaction=_make_interaction(guild_id=None), alias="zak", user=user),
         handle_slash_party_delete(db=db, interaction=_make_interaction(guild_id=None), alias="zak"),
-        handle_slash_party_announce(db=db, interaction=_make_interaction(guild_id=None), alias="zak", message="hi"),
     ]
     for coro in calls:
         await coro
@@ -258,24 +255,39 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
     assert create_modal.author_id == 222
 
     submit_ix = _make_interaction(response_done=False)
+    submit_ix.response.send_message = AsyncMock(
+        side_effect=lambda **_k: submit_ix.response.is_done.configure_mock(return_value=True)
+    )
     created_msg = MagicMock(spec=discord.Message)
     submit_ix.original_response = AsyncMock(return_value=created_msg)
     with patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0xABCDEF)):
-        await create_modal.on_success(submit_ix, CreatePartyResult(party=party))
+        await create_modal.on_success(
+            submit_ix,
+            CreatePartyResult(party=party, role_warnings=("role_create_missing_permissions",)),
+        )
     submit_ix.response.send_message.assert_awaited_once()
     sent_view = submit_ix.response.send_message.await_args.kwargs["view"]
     assert isinstance(sent_view, PartyInfoView)
     assert sent_view.message is created_msg
+    submit_ix.followup.send.assert_awaited_once()
+    assert "Manage Roles" in submit_ix.followup.send.await_args.args[0]
+    assert submit_ix.followup.send.await_args.kwargs["ephemeral"] is True
     sent_view.stop()
 
-    # /party create followup branch when response.is_done() is True
+    # /party create followup branch when response.is_done() is True (with and without role warnings)
     submit_done_ix = _make_interaction(response_done=True)
     with patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0xABCDEF)):
-        await create_modal.on_success(submit_done_ix, CreatePartyResult(party=party))
-    submit_done_ix.followup.send.assert_awaited_once()
-    assert submit_done_ix.followup.send.await_args.kwargs["wait"] is True
-    done_view = submit_done_ix.followup.send.await_args.kwargs["view"]
+        await create_modal.on_success(
+            submit_done_ix,
+            CreatePartyResult(party=party, role_warnings=("divider_role_missing",)),
+        )
+    assert submit_done_ix.followup.send.await_count == 2
+    first_call, second_call = submit_done_ix.followup.send.await_args_list
+    assert first_call.kwargs["wait"] is True
+    done_view = first_call.kwargs["view"]
     assert isinstance(done_view, PartyInfoView)
+    assert "divider role no longer exists" in second_call.args[0]
+    assert second_call.kwargs["ephemeral"] is True
     done_view.stop()
 
     # /party join error before modal -> ephemeral notice without defer
@@ -366,6 +378,9 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
 
     # /party view
     view_ix = _make_interaction()
+    view_ix.response.defer = AsyncMock(
+        side_effect=lambda **_k: view_ix.response.is_done.configure_mock(return_value=True)
+    )
     summary = PartyInfoSummary(
         party_id=party.id,
         server_id="111",
@@ -380,14 +395,24 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
     with (
         patch(
             "handlers.party.slash.load_party_info_card",
-            new=AsyncMock(return_value=PartyInfoCardData(summary=summary, display_names={"222": "Alice"})),
+            new=AsyncMock(
+                return_value=PartyInfoCardData(
+                    summary=summary,
+                    display_names={"222": "Alice"},
+                    role_warnings=("expired_role_unassign_failed",),
+                )
+            ),
         ),
         patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x112233)),
     ):
         await handle_slash_party_view(bot=bot, interaction=view_ix, alias="zak")
     view_ix.response.defer.assert_awaited_once_with()
-    info_view = view_ix.followup.send.await_args.kwargs["view"]
+    assert view_ix.followup.send.await_count == 2
+    info_view = view_ix.followup.send.await_args_list[0].kwargs["view"]
     assert isinstance(info_view, PartyInfoView)
+    warn_call = view_ix.followup.send.await_args_list[1]
+    assert "expired temporary member(s)" in warn_call.args[0]
+    assert warn_call.kwargs["ephemeral"] is True
     info_view.stop()
 
     # /party view error deletes deferred placeholder and sends ephemeral followup
@@ -436,6 +461,7 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
         actor=add_ix.user,
         targets=(target_member,),
         alias="zak",
+        guild=add_ix.guild,
     )
     assert "Added <@333>" in add_ix.followup.send.await_args.kwargs["embed"].description
 
@@ -490,46 +516,6 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
         await handle_slash_party_promote(db=db, interaction=err_promote_ix, alias="zak", user=target_member)
     err_promote_ix.delete_original_response.assert_awaited_once()
     err_promote_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
-
-
-async def test_slash_announce_chunks_and_delivery_failures():
-    db = MagicMock()
-    party = _make_party()
-    member_ids = tuple(str(1000 + i) for i in range(85))
-    announce_res = PartyAnnounceResult(
-        party=party,
-        actor_id="222",
-        message="Starting soon!",
-        member_user_ids=member_ids,
-    )
-
-    ok_ix = _make_interaction()
-    with patch("handlers.party.slash.prepare_party_announce", new=AsyncMock(return_value=announce_res)):
-        await handle_slash_party_announce(db=db, interaction=ok_ix, alias="zak", message="Starting soon!")
-    ok_ix.response.defer.assert_awaited_once_with()
-    assert ok_ix.followup.send.await_count == 2
-    first_call = ok_ix.followup.send.await_args_list[0]
-    second_call = ok_ix.followup.send.await_args_list[1]
-    assert len(first_call.kwargs["allowed_mentions"].users) == 80
-    assert len(second_call.kwargs["allowed_mentions"].users) == 5
-    assert second_call.args[0].startswith("^ ")
-
-    # Chunk 0 failure deletes thinking placeholder and sends generic ephemeral error.
-    fail0_ix = _make_interaction()
-    fail0_ix.followup.send = AsyncMock(side_effect=[discord.HTTPException(MagicMock(status=500), "send failed"), None])
-    with patch("handlers.party.slash.prepare_party_announce", new=AsyncMock(return_value=announce_res)):
-        await handle_slash_party_announce(db=db, interaction=fail0_ix, alias="zak", message="Starting soon!")
-    fail0_ix.delete_original_response.assert_awaited_once()
-    assert fail0_ix.followup.send.await_args_list[1].kwargs["ephemeral"] is True
-
-    # Overflow failure does not delete original response since chunk 0 succeeded.
-    fail_overflow_ix = _make_interaction()
-    fail_overflow_ix.followup.send = AsyncMock(
-        side_effect=[MagicMock(spec=discord.Message), discord.HTTPException(MagicMock(status=500), "overflow")]
-    )
-    with patch("handlers.party.slash.prepare_party_announce", new=AsyncMock(return_value=announce_res)):
-        await handle_slash_party_announce(db=db, interaction=fail_overflow_ix, alias="zak", message="Starting soon!")
-    fail_overflow_ix.delete_original_response.assert_not_awaited()
 
 
 async def test_slash_ephemeral_self_and_delete_handlers():
@@ -592,10 +578,15 @@ async def test_slash_ephemeral_self_and_delete_handlers():
     assert del_view.on_confirmed is not None
 
     confirm_ix = _make_interaction()
-    await del_view.on_confirmed(confirm_ix, DeletePartyResult(party=party))
+    await del_view.on_confirmed(
+        confirm_ix,
+        DeletePartyResult(party=party, role_warnings=("role_delete_failed",)),
+    )
     confirm_ix.followup.send.assert_awaited_once()
     assert confirm_ix.followup.send.await_args.kwargs["ephemeral"] is False
-    assert "Party **Zakum Run** (`zak`) was deleted." in confirm_ix.followup.send.await_args.kwargs["embed"].description
+    del_desc = confirm_ix.followup.send.await_args.kwargs["embed"].description
+    assert "Party **Zakum Run** (`zak`) was deleted." in del_desc
+    assert "Could not delete the party role" in del_desc
 
     # Public confirmation HTTPException is swallowed cleanly.
     confirm_ix.followup.send = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "err"))

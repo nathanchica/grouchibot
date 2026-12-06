@@ -9,7 +9,6 @@ from handlers.party.mention import handle_mention_party
 from handlers.party.slash import (
     handle_slash_party_add,
     handle_slash_party_alias_autocomplete,
-    handle_slash_party_announce,
     handle_slash_party_create,
     handle_slash_party_delete,
     handle_slash_party_demote,
@@ -23,7 +22,6 @@ from handlers.party.slash import (
     handle_slash_party_view,
 )
 from services.party.actions import sweep_expired_party_members
-from services.party.errors import PARTY_ANNOUNCE_MAX_LENGTH
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +32,7 @@ PARTY_EXPIRATION_SWEEP_INTERVAL_SECONDS: Final[int] = 60
 class PartyCog(
     commands.GroupCog,
     group_name="party",
-    group_description="Create, join, manage, and announce server parties",
+    group_description="Create, join, and manage server parties",
 ):
     """Mention and slash commands for per-server party management plus background temp-member cleanup."""
 
@@ -57,7 +55,7 @@ class PartyCog(
         if self.bot.db is None:
             return
         try:
-            await sweep_expired_party_members(db=self.bot.db)
+            await sweep_expired_party_members(db=self.bot.db, bot=self.bot)
         except Exception:
             logger.exception("Background party expiration sweep failed")
 
@@ -206,25 +204,9 @@ class PartyCog(
         """Prompts ephemerally to confirm deleting `<alias>`."""
         await handle_slash_party_delete(db=self.bot.db, interaction=interaction, alias=alias)
 
-    @app_commands.command(name="announce", description="Send an announcement pinging all members of a party")
-    @app_commands.describe(
-        alias="The party alias",
-        message=f"Announcement message (max {PARTY_ANNOUNCE_MAX_LENGTH} characters)",
-    )
-    @app_commands.autocomplete(alias=_autocomplete_member_parties)
-    async def announce_party_slash(
-        self,
-        interaction: discord.Interaction,
-        *,
-        alias: str,
-        message: app_commands.Range[str, 1, PARTY_ANNOUNCE_MAX_LENGTH],
-    ) -> None:
-        """Sends an announcement in this channel mentioning all members of `<alias>`."""
-        await handle_slash_party_announce(db=self.bot.db, interaction=interaction, alias=alias, message=message)
-
     @commands.group(name="party", aliases=["p"], invoke_without_command=True, case_insensitive=True)
     async def party_group(self, context: commands.Context, *, args: str | None = None) -> None:
-        """Create, join, manage, and announce server parties via mention commands."""
+        """Create, join, and manage server parties via mention commands."""
         await handle_mention_party(bot=self.bot, context=context, args=args)
 
 

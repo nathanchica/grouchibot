@@ -46,3 +46,10 @@ async def authorize_server_admin(
     if not is_server_admin(user=user, admin_role_ids=config.admin_role_ids):
         raise AdminPermissionError()
     return config
+
+
+def is_role_at_or_above(*, role: discord.Role, other: discord.Role) -> bool:
+    """Returns True when `role` is at or above `other` in guild role hierarchy."""
+    if isinstance(role, discord.Role) and isinstance(other, discord.Role):
+        return role >= other
+    return role.position >= other.position

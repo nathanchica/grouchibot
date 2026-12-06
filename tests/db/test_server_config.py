@@ -16,6 +16,7 @@ from db.server_config import (
     set_admin_roles,
     set_embed_color,
     set_fame_emojis,
+    set_party_divider_role,
     upsert_server_config,
 )
 
@@ -45,6 +46,7 @@ async def test_get_server_config_missing_and_existing():
     assert default_config.embed_color == DEFAULT_EMBED_COLOR
     assert default_config.embed_color.hex_value == 0x00FFFF
     assert default_config.admin_role_ids == []
+    assert default_config.party_divider_role_id is None
     assert default_config.fame_emoji_id is None
     assert default_config.defame_emoji_id is None
     col.find_one.assert_awaited_once_with({"server_id": "guild_1"})
@@ -173,6 +175,43 @@ async def test_admin_role_mutations_reject_bad_inputs_without_db_write():
     col.find_one_and_update.assert_not_called()
 
 
+async def test_set_party_divider_role_upserts_clears_and_validates():
+    col = MagicMock()
+    col.find_one_and_update = AsyncMock(
+        return_value={
+            "server_id": "guild_1",
+            "embed_color": "aqua",
+            "admin_role_ids": [],
+            "party_divider_role_id": "555666",
+        }
+    )
+    mock_db = _mock_server_configs_db(col)
+
+    updated = await set_party_divider_role(db=mock_db, server_id="guild_1", role_id=" 555666 ")
+    assert updated.party_divider_role_id == "555666"
+    col.find_one_and_update.assert_awaited_with(
+        {"server_id": "guild_1"},
+        {
+            "$set": {"party_divider_role_id": "555666"},
+            "$setOnInsert": {"server_id": "guild_1", "embed_color": "aqua", "admin_role_ids": []},
+        },
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+
+    col.find_one_and_update.return_value = {
+        "server_id": "guild_1",
+        "embed_color": "aqua",
+        "admin_role_ids": [],
+        "party_divider_role_id": None,
+    }
+    cleared = await set_party_divider_role(db=mock_db, server_id="guild_1", role_id=None)
+    assert cleared.party_divider_role_id is None
+
+    with pytest.raises(ValueError, match="party_divider_role_id"):
+        await set_party_divider_role(db=mock_db, server_id="guild_1", role_id="  ")
+
+
 async def test_set_fame_emojis_and_upsert_server_config():
     col = MagicMock()
     col.find_one_and_update = AsyncMock(
@@ -208,6 +247,7 @@ async def test_set_fame_emojis_and_upsert_server_config():
         "server_id": "guild_1",
         "embed_color": "red",
         "admin_role_ids": ["111", "222"],
+        "party_divider_role_id": "555",
         "fame_emoji_id": "333",
         "defame_emoji_id": None,
     }
@@ -216,11 +256,13 @@ async def test_set_fame_emojis_and_upsert_server_config():
         server_id="guild_1",
         embed_color="RED",
         admin_role_ids=["111", "222", "111"],
+        party_divider_role_id=" 555 ",
         fame_emoji_id=" 333 ",
         defame_emoji_id=None,
     )
     assert full_cfg.embed_color == EmbedColor.RED
     assert full_cfg.admin_role_ids == ["111", "222"]
+    assert full_cfg.party_divider_role_id == "555"
     assert full_cfg.fame_emoji_id == "333"
     assert full_cfg.defame_emoji_id is None
     col.find_one_and_update.assert_awaited_with(
@@ -229,6 +271,7 @@ async def test_set_fame_emojis_and_upsert_server_config():
             "$set": {
                 "embed_color": "red",
                 "admin_role_ids": ["111", "222"],
+                "party_divider_role_id": "555",
                 "fame_emoji_id": "333",
                 "defame_emoji_id": None,
             },
@@ -365,6 +408,7 @@ async def test_get_server_config_use_cache_false_and_ttl_expiry(monkeypatch: pyt
         lambda db: add_admin_role(db=db, server_id="guild_1", role_id="999"),
         lambda db: remove_admin_role(db=db, server_id="guild_1", role_id="999"),
         lambda db: set_admin_roles(db=db, server_id="guild_1", role_ids=["999"]),
+        lambda db: set_party_divider_role(db=db, server_id="guild_1", role_id="555"),
         lambda db: set_fame_emojis(db=db, server_id="guild_1", fame_emoji_id="777"),
         lambda db: upsert_server_config(db=db, server_id="guild_1", embed_color=EmbedColor.RED),
     ],

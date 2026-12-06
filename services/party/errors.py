@@ -14,12 +14,9 @@ from db.constants import (
 from services.errors import ServiceError
 from utils.duration import DurationReason
 
-PARTY_ANNOUNCE_MAX_LENGTH = 1000
-
 PartyNameErrorReason = Literal["missing", "too_long"]
 PartyAliasErrorReason = Literal["missing", "invalid_format", "reserved"]
 PartyTextErrorReason = Literal["too_long"]
-PartyAnnouncementErrorReason = Literal["missing", "too_long"]
 PartyParseReason = Literal[
     "missing_alias",
     "alias_first_usage",
@@ -31,7 +28,6 @@ PartyParseReason = Literal[
     "role_target",
     "mass_mention_target",
     "invalid_target_usage",
-    "missing_announcement",
 ]
 
 
@@ -120,20 +116,6 @@ class InvalidPartyDurationError(PartyServiceError, ValueError):
         self.min_seconds = min_seconds
         self.max_seconds = max_seconds
         super().__init__(f"Invalid temporary party duration ({reason})")
-
-
-class InvalidPartyAnnouncementError(PartyServiceError, ValueError):
-    """Raised when a party announcement message is empty or exceeds length limits."""
-
-    def __init__(
-        self,
-        *,
-        reason: PartyAnnouncementErrorReason,
-        max_length: int = PARTY_ANNOUNCE_MAX_LENGTH,
-    ) -> None:
-        self.reason = reason
-        self.max_length = max_length
-        super().__init__(f"Invalid party announcement ({reason})")
 
 
 class PartyParseError(PartyServiceError):

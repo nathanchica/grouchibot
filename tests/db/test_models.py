@@ -136,6 +136,7 @@ def test_server_config_defaults_validation_and_roundtrip():
     assert default_config.server_id == "123456"
     assert default_config.embed_color == DEFAULT_EMBED_COLOR
     assert default_config.admin_role_ids == []
+    assert default_config.party_divider_role_id is None
     assert default_config.fame_emoji_id is None
     assert default_config.defame_emoji_id is None
 
@@ -143,11 +144,13 @@ def test_server_config_defaults_validation_and_roundtrip():
         server_id="123456",
         embed_color="  ORANGE ",  # type: ignore[arg-type]
         admin_role_ids=["111", "222", "111"],
+        party_divider_role_id=" 555666 ",
         fame_emoji_id=" ⭐ ",
         defame_emoji_id="<a:booing:987654321>",
     )
     assert config.embed_color == EmbedColor.ORANGE
     assert config.admin_role_ids == ["111", "222"]
+    assert config.party_divider_role_id == "555666"
     assert config.fame_emoji_id == "⭐"
     assert config.defame_emoji_id == "987654321"
 
@@ -156,6 +159,7 @@ def test_server_config_defaults_validation_and_roundtrip():
         "server_id": "123456",
         "embed_color": "orange",
         "admin_role_ids": ["111", "222"],
+        "party_divider_role_id": "555666",
         "fame_emoji_id": "⭐",
         "defame_emoji_id": "987654321",
     }
@@ -177,6 +181,7 @@ def test_server_config_from_dict_null_defaults_copy_isolation_and_errors():
     )
     assert from_legacy.embed_color == DEFAULT_EMBED_COLOR
     assert from_legacy.admin_role_ids == []
+    assert from_legacy.party_divider_role_id is None
 
     with pytest.raises(ValidationError, match="embed_color"):
         ServerConfig(server_id="123", embed_color=None)  # type: ignore[arg-type]
@@ -364,6 +369,7 @@ def test_party_model_validation_ordering_leader_invariants_and_roundtrip():
         category=" BOSS ",  # type: ignore[arg-type]
         access=" PRIVATE ",  # type: ignore[arg-type]
         description="  Min\n260+  ",
+        role_id=" 555666 ",
         leader_ids=[" 222 ", "222"],
         members=[
             PartyMember(user_id="333", membership_type=PartyMembershipType.TEMPORARY, joined_at=t2, expires_at=t3),
@@ -380,6 +386,7 @@ def test_party_model_validation_ordering_leader_invariants_and_roundtrip():
     assert party.category == PartyCategory.BOSS
     assert party.access == PartyAccess.PRIVATE
     assert party.description == "Min 260+"
+    assert party.role_id == "555666"
     assert party.leader_ids == ["222"]
     assert [member.user_id for member in party.members] == ["222", "333"]
 
@@ -408,6 +415,7 @@ def test_party_model_validation_ordering_leader_invariants_and_roundtrip():
         }
     )
     assert empty_party.access == PartyAccess.PUBLIC
+    assert empty_party.role_id is None
     assert empty_party.members == []
     assert empty_party.leader_ids == []
     assert empty_party.created_at.tzinfo == UTC

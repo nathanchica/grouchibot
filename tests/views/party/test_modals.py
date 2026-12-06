@@ -187,6 +187,8 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
         category="boss",
         access="private",
         description="Bring potions",
+        guild=ok_ix.guild,
+        creator=None,
     )
     on_created.assert_awaited_once_with(ok_ix, created_result)
 
@@ -227,6 +229,7 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
         category="quest",
         access="private",
         description="Bring keys",
+        guild=edit_ix.guild,
     )
     on_edited.assert_awaited_once_with(edit_ix, edit_result)
 
@@ -297,6 +300,7 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
         membership_type="temporary",
         raw_duration="1h",
         bio="NL",
+        guild=ok_join_ix.guild,
     )
     on_joined.assert_awaited_once_with(ok_join_ix, join_result)
 
@@ -347,6 +351,7 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
         party_id=party.id,
         bio="Shadower",
         upgrade_to_permanent=True,
+        guild=self_ix.guild,
     )
     assert "Upgraded your membership" in self_ix.response.send_message.call_args.args[0]
 

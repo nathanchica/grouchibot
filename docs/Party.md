@@ -16,7 +16,7 @@ This document defines the complete specification, Discord UI architecture, lifec
   - **Normalized to lowercase in code:** User input is automatically stripped and lowercased (`.strip().lower()`, validated against `^[a-z0-9_-]{1,8}$`) on create, edit, and lookups — users do not need to type lowercase manually, and `alias` is stored and displayed in lowercase.
   - **Unique per server:** Enforced via unique `(server_id, alias)` index.
   - **Editable:** Party leaders or server admins can rename `alias` via `edit` (keeping the same normalized alias is allowed; renaming to another active party's alias or a blocked keyword is rejected).
-  - **Reserved/blocked alias blocklist:** All 15 party command and action keywords (`create`, `list`, `view`, `join`, `leave`, `help`, `self`, `add`, `remove`, `kick`, `edit`, `promote`, `demote`, `delete`, `announce`) are reserved and rejected as party aliases so `@grouchibot party ...` never collides with subcommands or action verbs.
+  - **Reserved/blocked alias blocklist:** All 14 party command and action keywords (`create`, `list`, `view`, `join`, `leave`, `help`, `self`, `add`, `remove`, `kick`, `edit`, `promote`, `demote`, `delete`) are reserved and rejected as party aliases so `@grouchibot party ...` never collides with subcommands or action verbs.
 - **Category (required):** `training`, `boss`, `quest`, `movie`, `series`, or `other`.
 - **Access (`public` | `private`):**
   - Controls who can **self-join** (not visibility — all parties are visible in `list` and `<alias>`):
@@ -51,6 +51,7 @@ This document defines the complete specification, Discord UI architecture, lifec
 | `description` | `str \| None` | Optional, max **50** characters (single-line). |
 | `leader_ids` | `list[str]` (max **25** items, unique) | Discord user IDs of current party leaders (`[]` when leaderless or empty). Each ID must match a current **permanent** member. |
 | `members` | `list[PartyMember]` | Stored ordered by `joined_at` ascending (max **1000** members). |
+| `role_id` | `str \| None` | Optional Discord role ID for the party's `Party-<alias>` role (`None` for pre-existing parties or if role creation failed). |
 | `created_by` | `str` | Original creator's Discord user ID. |
 | `created_at` | `datetime` (UTC) | Creation timestamp. |
 | `updated_at` | `datetime` (UTC) | Last metadata or membership update timestamp. |
@@ -81,19 +82,18 @@ All commands must run in a **server channel**. "Admin" follows `utils/perms.py` 
 | Command | Who Can Run | Behavior |
 | :--- | :--- | :--- |
 | `@grouchibot party` *(or `party help`)* | Any member | Shows the `party` usage tree (`CommandDoc`). |
-| `@grouchibot party create` | Any member | Posts a caller-only launcher card with a button opening the all-in-one Create Party modal. Creator becomes permanent member + initial leader, and submitting transforms the launcher card into the full `PartyInfoView` card. |
+| `@grouchibot party create` | Any member | Posts a caller-only launcher card with a button opening the all-in-one Create Party modal. Creator becomes permanent member + initial leader, creates & assigns the `Party-<alias>` Discord role when permitted, and transforms the launcher card into the full `PartyInfoView` card. |
 | `@grouchibot party list` | Any member | Displays an alphabetically sorted (`alias` ascending), paginated list of **all** parties in the server (marking `private` parties with `*(Invite-only)*`). |
-| `@grouchibot party <alias>` | Any member | Displays the `PartyInfoView` card (alias, name, category, invite-only label if private, description, oldest-first (join date) leader links without bios, total member count, and `Join` / `View members` / `My info` / `Leave` buttons). |
-| `@grouchibot party join <alias>` *(or `party <alias> join`)* | Any member *(admins for private)* | Posts a caller-only launcher card with a button opening the Join Party modal (`public` parties for anyone; `private` parties allowed for server admins, rejected for non-admins; rejects already-joined members). |
-| `@grouchibot party leave <alias>` *(or `party <alias> leave`)* | Party members | Removes caller from `<alias>`; removes them from `leader_ids` if they were a leader (without auto-reassignment); keeps empty or leaderless parties alive (noting admin-only recovery if empty `private` or leaderless). |
+| `@grouchibot party <alias>` | Any member | Displays the `PartyInfoView` card (alias, name, category, non-pinging `<@&role_id>` when present, member count, invite-only label if private, description, oldest-first (join date) leader links without bios, and `Join` / `View members` / `My info` / `Leave` buttons). |
+| `@grouchibot party join <alias>` *(or `party <alias> join`)* | Any member *(admins for private)* | Posts a caller-only launcher card with a button opening the Join Party modal (`public` parties for anyone; `private` parties allowed for server admins, rejected for non-admins; rejects already-joined members; assigns the party role on join). |
+| `@grouchibot party leave <alias>` *(or `party <alias> leave`)* | Party members | Removes caller from `<alias>` (and unassigns the party role); removes them from `leader_ids` if they were a leader (without auto-reassignment); keeps empty or leaderless parties alive (noting admin-only recovery if empty `private` or leaderless). |
 | `@grouchibot party <alias> self` | Party members | Displays caller's current membership details (type, remaining time/expiry, bio, leader status) + a button opening the Edit My Info modal (bio edit + optional `temporary` → `permanent` upgrade). |
-| `@grouchibot party <alias> add @user...` | Leader or Server Admin | Adds one or more mentioned current server members as **permanent** members (works for both `public` and `private`). Does not auto-promote anyone if the party was empty or leaderless. |
-| `@grouchibot party <alias> remove @user` *(alias: `kick`)* | Leader or Server Admin | Removes `@user` from `<alias>` (including other leaders; removes from `leader_ids` if applicable without auto-reassignment). |
-| `@grouchibot party <alias> edit` | Leader or Server Admin | Posts a caller-only launcher card with **Edit Party**, **Delete**, and **Cancel** buttons. **Edit Party** opens the pre-populated Edit Party modal; **Delete** opens an ephemeral delete confirmation prompt. |
+| `@grouchibot party <alias> add @user...` | Leader or Server Admin | Adds one or more mentioned current server members as **permanent** members (works for both `public` and `private`) and assigns the party role. Does not auto-promote anyone if the party was empty or leaderless. |
+| `@grouchibot party <alias> remove @user` *(alias: `kick`)* | Leader or Server Admin | Removes `@user` from `<alias>` and unassigns the party role (including other leaders; removes from `leader_ids` if applicable without auto-reassignment). |
+| `@grouchibot party <alias> edit` | Leader or Server Admin | Posts a caller-only launcher card with **Edit Party**, **Delete**, and **Cancel** buttons. **Edit Party** opens the pre-populated Edit Party modal (renaming `Party-<alias>` if `alias` changes); **Delete** opens an ephemeral delete confirmation prompt. |
 | `@grouchibot party <alias> promote @user...` | Leader or Server Admin | Promotes one or more mentioned **permanent** party members to leader (up to 25 leaders total; rejects non-members and temporary members; skips already-leaders). |
 | `@grouchibot party <alias> demote @user...` | Leader or Server Admin | Demotes one or more mentioned party leaders back to regular members (allows demoting other leaders or self; accepts departed members; skips non-leaders; notes if party becomes leaderless). |
-| `@grouchibot party <alias> delete` | Leader or Server Admin | Prompts for confirmation, then deletes the party document. |
-| `@grouchibot party <alias> announce <message>` | Party members | Sends `<message>` (max **1000** chars) while mentioning **all party members including the announcer** (no cooldown). |
+| `@grouchibot party <alias> delete` | Leader or Server Admin | Prompts for confirmation, then deletes the party document and its Discord role. |
 
 ### Slash Commands (`/party ...`)
 
@@ -101,24 +101,23 @@ Slash commands provide an `Interaction` directly, so modal-backed commands (`cre
 
 All `<alias>` parameters support **context-aware Discord autocomplete** (max `25` choices, sorted alphabetically by `alias`, displaying e.g. `alias — Name`):
 - `view`, `join`: Matching parties in the server.
-- `leave`, `self`, `announce`: Filtered to parties where the caller is currently an active member.
+- `leave`, `self`: Filtered to parties where the caller is currently an active member.
 - `edit`, `delete`, `add`, `remove`, `promote`, `demote`: Filtered to parties where the caller is in `leader_ids` (or all server parties when `is_server_admin`).
 
 | Slash Command | Who Can Run | Behavior |
 | :--- | :--- | :--- |
-| `/party create` | Any member | Immediately opens the **Create Party** modal; on submit, posts the public `PartyInfoView` card in the channel. |
+| `/party create` | Any member | Immediately opens the **Create Party** modal; on submit, creates & assigns the `Party-<alias>` role (when permitted) and posts the public `PartyInfoView` card in the channel. |
 | `/party list` | Any member | Displays the public paginated list of all server parties sorted alphabetically by alias. |
 | `/party view <alias>` | Any member | Displays the public `PartyInfoView` card with leaders list and quick-action buttons. |
-| `/party join <alias>` | Any member *(admins for private)* | Validates `public` (or admin for `private`) + non-member, immediately opens the **Join Party** modal, and posts a public non-pinging join confirmation on submit. |
-| `/party leave <alias>` | Party members | Removes caller from `<alias>` (noting leaderless/empty private recovery if applicable) and posts a public non-pinging confirmation. |
+| `/party join <alias>` | Any member *(admins for private)* | Validates `public` (or admin for `private`) + non-member, immediately opens the **Join Party** modal, assigns the party role, and posts a public non-pinging join confirmation on submit. |
+| `/party leave <alias>` | Party members | Removes caller from `<alias>`, unassigns the party role, and posts a public non-pinging confirmation (noting leaderless/empty private recovery if applicable). |
 | `/party self <alias>` | Party members | Sends an **ephemeral** card showing caller's membership details for `<alias>` with the **Edit My Info** button. |
-| `/party add <alias> <user>` | Leader or Server Admin | Adds `user` (a `discord.Member`) as a permanent member and posts a public non-pinging confirmation (mention `@grouchibot party <alias> add @u1 @u2` also supports multiple mentions). |
-| `/party remove <alias> <user>` | Leader or Server Admin | Removes `user` (`discord.User`, works even if they left the server) from `<alias>` and posts a public non-pinging confirmation. |
-| `/party edit <alias>` | Leader or Server Admin | Validates leader/admin, immediately opens the pre-populated **Edit Party** modal, and posts a public non-pinging update summary on submit. |
+| `/party add <alias> <user>` | Leader or Server Admin | Adds `user` (a `discord.Member`) as a permanent member, assigns the party role, and posts a public non-pinging confirmation (mention `@grouchibot party <alias> add @u1 @u2` also supports multiple mentions). |
+| `/party remove <alias> <user>` | Leader or Server Admin | Removes `user` (`discord.User`, works even if they left the server) from `<alias>`, unassigns the party role if present, and posts a public non-pinging confirmation. |
+| `/party edit <alias>` | Leader or Server Admin | Validates leader/admin, immediately opens the pre-populated **Edit Party** modal, renames `Party-<alias>` if `alias` changed, and posts a public non-pinging update summary on submit. |
 | `/party promote <alias> <user>` | Leader or Server Admin | Promotes a permanent member (`discord.Member`) to leader and posts a public non-pinging confirmation (mention `promote @u1 @u2` also supports multiple mentions). |
 | `/party demote <alias> <user>` | Leader or Server Admin | Demotes a party leader (`discord.User`, works even if they left the server) to regular member and posts a public non-pinging confirmation (mention `demote @u1 @u2` also supports multiple mentions). |
-| `/party delete <alias>` | Leader or Server Admin | Prompts for **ephemeral** confirmation, then deletes `<alias>` and posts a public confirmation. |
-| `/party announce <alias> <message>` | Party members | Sends `<message>` (up to 1000 chars) publicly in the channel mentioning all members including the announcer. |
+| `/party delete <alias>` | Leader or Server Admin | Prompts for **ephemeral** confirmation, then deletes `<alias>` and its Discord role and posts a public confirmation. |
 
 ### Strict `@user` Mention Rules (Mention Commands)
 
@@ -167,7 +166,7 @@ For `@grouchibot party create`, `@grouchibot party <alias> edit`, and `@grouchib
 Displays a dual-mode `LayoutView` card keyed by `party._id` (so alias renames during the card's lifetime stay consistent) with `accent_color` from `ServerConfig.embed_color` and a 5-minute timeout:
 
 1. **Party Info Mode *(default)*:**
-   - **Header & metadata:** ``## [alias] Name `Category` `` title (with markdown-escaped `alias` and `name`, plus inline category pill), `-# X member(s)` subtext line with `*(Invite-only)*` appended only when `access == "private"`, and description (if set).
+   - **Header & metadata:** ``## [alias] Name `Category` `` title (with markdown-escaped `alias` and `name`, plus inline category pill), `-# [<@&role_id> • ]X member(s)` subtext line showing a non-pinging `<@&role_id>` pill on the left when the party's role exists (omitted for roleless or deleted-role parties; `*(Invite-only)*` appended only when `access == "private"`), and description (if set).
    - **Leaders section (`### Leaders`):** Lists up to **25** party leaders sorted alphabetically by Discord display name using clickable masked profile links (`[Name](https://discord.com/users/{id})`, truncated to `16` chars, **no bios**). When the party has no leaders, displays `This party currently has no leaders.`.
    - **Action buttons (single `ActionRow`):**
      - **Join** *(shared)* — Validates party is `public` (or clicker is a server admin for `private`) and clicker is not already a member; opens **Join Party Modal**, and refreshes the card in-place on submit.
@@ -202,8 +201,8 @@ Displays a dual-mode `LayoutView` card keyed by `party._id` (so alias renames du
 - Temporary party bounds: **minimum 1 minute (`60s`)**, **maximum 5 years (`5 * 365 * 24 * 60 * 60`s)**, **default `30 minutes`** when temporary is chosen with no duration provided.
 
 ### Silent Auto-Leave & Pruning
-1. **Lazy pruning on every read/write:** Any command or UI interaction accessing a party first removes any members where `expires_at <= now` and persists the updated roster (filtering `leader_ids` to active permanent members).
-2. **Background sweep task:** A `discord.ext.tasks.loop(seconds=60)` task in `cogs/party.py` silently queries parties with `members.expires_at <= now` and prunes expired temporary members so party state stays current even without command traffic. Only started in `cog_load` when `self.bot.connect_db` is `True` (so `sync.py`'s `GrouchiBot(connect_db=False)` does not run DB ticks) and waits for `self.bot.wait_until_ready()` in `before_loop`. No channel/DM notifications are sent on expiration.
+1. **Lazy pruning on every read/write:** Any command or UI interaction accessing a party first removes any members where `expires_at <= now`, persists the updated roster (filtering `leader_ids` to active permanent members), and best-effort unassigns the party role from those expired members.
+2. **Background sweep task:** A `discord.ext.tasks.loop(seconds=60)` task in `cogs/party.py` silently queries parties with `members.expires_at <= now`, prunes expired temporary members, and unassigns their party roles so party state and Discord roles stay current even without command traffic. Only started in `cog_load` when `self.bot.connect_db` is `True` (so `sync.py`'s `GrouchiBot(connect_db=False)` does not run DB ticks) and waits for `self.bot.wait_until_ready()` in `before_loop`. No channel/DM notifications are sent on expiration.
 
 ### Leader Lifecycle & Empty/Leaderless Recovery
 - Creating a party makes the creator a permanent member and initial leader (`leader_ids = [creator_id]`).
@@ -215,21 +214,26 @@ Displays a dual-mode `LayoutView` card keyed by `party._id` (so alias renames du
 ### Edge Cases, Concurrency & Security Safeguards
 - **Departed server members (`intents.members` is off):** `GrouchiBot` runs with `discord.Intents.default()`, so `on_member_remove` does not fire when someone leaves Discord. `remove`/`kick` and `demote` match against `party.members`/`party.leader_ids` without requiring the target to still be in `guild.members` (and `/party remove` & `/party demote` accept `discord.User`) so leaders/admins can always remove or demote departed members. Conversely, mention `add @user...` and `promote @user...` resolve targets against the guild (`get_member` / `fetch_member`) so non-server users cannot be added or promoted.
 - **Partial multi-target `add` / `promote` / `demote`:** Deduplicate mentions; if some targets are already in the desired state (already a member on `add`, already a leader on `promote`, or not a leader on `demote`), skip them cleanly (or notify if all are skipped). On `promote` and `demote`, if any target is not an active member (or is temporary on `promote`), reject cleanly without modifying `leader_ids`. `remove @self` behaves like removing self; timed-out users (`@grouchibot timeout`) can still be `add`ed by a leader/admin, though they remain blocked from using commands/buttons until their timeout expires.
-- **Message-edit idempotency (`on_message_edit`):** `GrouchiBot.on_message_edit` re-runs mention commands edited within 15 minutes (`COMMAND_EDIT_MAX_AGE`). `GrouchiBot.invoke` serializes and deduplicates mention commands via a shared 20-minute TTL `IdempotencyGuard` (`utils/idempotency.py`) keyed by `(server_id, message_id)` once a handler marks execution succeeded (`mark_mention_command_succeeded`), so `@grouchibot party` mention commands (including `announce` after successful Discord delivery) never double-execute on subsequent edits while failed validations or failed sends remain editable within 15 minutes.
-- **Concurrency:** Serialize per-party mutations (`KeyedAsyncLock` + atomic MongoDB CAS updates) so simultaneous button clicks, commands, and the 60s expiration sweep cannot overwrite `members` or `leader_ids`.
-- **NoSQL & mention safety:** MongoDB queries receive validated scalar strings (`server_id`, `alias`, `user_id`) enforced by Pydantic (`_MongoModel`), `db/validators.py`, and JSON Schema validation (`db/schemas.py`) — never raw user dicts, `$where`, or unescaped `$regex`. User-supplied text (`name`, `alias`, `description`, `bio`, `announce`) is sanitized against Discord markdown/mention injection.
+- **Message-edit idempotency (`on_message_edit`):** `GrouchiBot.on_message_edit` re-runs mention commands edited within 15 minutes (`COMMAND_EDIT_MAX_AGE`). `GrouchiBot.invoke` serializes and deduplicates mention commands via a shared 20-minute TTL `IdempotencyGuard` (`utils/idempotency.py`) keyed by `(server_id, message_id)` once a handler marks execution succeeded (`mark_mention_command_succeeded`), so `@grouchibot party` mention commands never double-execute on subsequent edits while failed validations or failed sends remain editable within 15 minutes.
+- **Concurrency:** Serialize per-party DB mutations (`KeyedAsyncLock` + atomic MongoDB CAS updates) so simultaneous button clicks, commands, and the 60s expiration sweep cannot overwrite `members` or `leader_ids`. Discord role mutations run under separate per-party metadata (`role-meta`) and per-member (`role-member`) locks on `KeyedAsyncLock` with an authoritative DB snapshot re-read (`get_party_role_sync_state`) so role renames and role assignments/unassignments converge to current database state without holding DB locks across network I/O.
+- **NoSQL & mention safety:** MongoDB queries receive validated scalar strings (`server_id`, `alias`, `user_id`) enforced by Pydantic (`_MongoModel`), `db/validators.py`, and JSON Schema validation (`db/schemas.py`) — never raw user dicts, `$where`, or unescaped `$regex`. User-supplied text (`name`, `alias`, `description`, `bio`) is sanitized against Discord markdown/mention injection, and `LayoutView` renders (`PartyInfoView`) send/edit with `allowed_mentions=discord.AllowedMentions.none()` so `<@&role_id>` never pings.
 
 ---
 
-## 6. Announcements (`announce`) & Discord Message Limits
+## 6. Discord Role Management
 
-Because parties can hold up to **1000 members** and `<message>` allows up to **1000 characters**:
-- **Authorization:** Only current members of `<alias>` (after lazy pruning) may run `announce`.
-- **Mention scope:** Pings **all current members including the announcer**. No cooldown.
-- **Sanitization:** Strip/escape `@everyone`, `@here`, and `<@&role_id>` tokens inside `<message>` (reusing `resolve_message_mentions` / `escape_discord_text` patterns) so announcement body text cannot trigger unintended role or mass pings.
-- **Formatting style (Message first, mentions at the bottom):**
-  - First message starts with the announcement header and sanitized `<message>` (`**[<alias>] Announcement by @user:**\n<message>`), followed by `-# @user1 @user2 ...` at the bottom of the **same** message so push notifications preview the announcement text first and typical parties stay in 1 message.
-  - **Chunking for large parties (Discord API limits):** Discord caps a single message at **2000 characters** and **`allowed_mentions.users` at 100 users**. Any mentions that do not fit in the first message spill automatically into follow-up messages (`^ @user1 @user2 ...`, max **50–80 users** and within **2000 characters** per message), each sent with explicit `discord.AllowedMentions(users=[...chunk_users...], roles=False, everyone=False)`.
+Each newly created party provisions a companion Discord role so members can mention `@Party-<alias>` directly instead of relying on a dedicated bot announcement command:
+
+- **Role naming & defaults:** `Party-<alias>` with `mentionable=True`, default/no color (`discord.Colour.default()`), `hoist=False`, and `permissions=discord.Permissions.none()`.
+- **Divider role positioning (`ServerConfig.party_divider_role_id`):** Server admins can configure an optional **Party Divider Role** via `@grouchibot config edit` (selecting `@everyone` or any role at or above the bot's highest role is rejected). Newly created party roles are positioned directly below the configured divider role when valid; if the divider role was later deleted or moved above the bot's highest role, the party role is still created at the default position with a non-blocking warning.
+- **Role lifecycle:**
+  - **Create:** Creates `Party-<alias>`, persists `role_id` on the party document (rolling back the role if persistence fails or the party was concurrently deleted), and assigns the role to the creator.
+  - **Join / Add:** Assigns the party role to joining or added members.
+  - **Leave / Remove (`kick`) / Temp-member expiration:** Unassigns the party role on `leave`, `remove`, lazy expiration pruning, and the 60-second background expiration sweep.
+  - **Edit `alias`:** Renames the existing role to `Party-<new_alias>`.
+  - **Delete:** Deletes the party role from Discord (automatically unassigning all remaining members).
+- **Graceful fallback & permissions:** If the bot is missing **Manage Roles** (or encounters a role-hierarchy / Discord API failure), party creation still succeeds without a role (`role_id = None`) alongside a user-facing warning, and role sync/rename/delete/lazy-prune failures surface non-blocking warnings across party mutations and `PartyInfoView`/members views (while pre-modal lookups and the silent 60-second background sweep log warnings) rather than aborting database mutations.
+- **New-parties-only policy:** Roles are created only for **new** parties (existing DB parties are not backfilled). Changing **Party Divider Role** in server config only applies to **newly created** party roles.
 
 ---
 
@@ -240,10 +244,10 @@ Following `docs/Architecture.md`:
 | Layer | Files | Responsibility |
 | :--- | :--- | :--- |
 | **`utils/`** | `utils/duration.py` | Shared `pytimeparse2` natural-language duration parser & bounds validation for both `timeout` and `party`. |
-| **`db/`** | `db/models.py`, `db/schemas.py`, `db/setup.py`, `db/constants.py`, `db/errors.py`, `db/parties/` | `Party` (`leader_ids`, max 25) & `PartyMember` Pydantic models, JSON schema validator, indexes, atomic create/edit/join/leave/add/remove/promote/demote/delete/expired-member CRUD and `$size`/`$slice` summary/list/member-page queries. |
-| **`services/`** | `services/party/` (`errors.py`, `parser.py`, `validation.py`, `actions.py`) | Name/alias/blocklist/bio/description/mention validation, leader/admin/member authorization, per-page display-name resolution, lazy pruning, and party business logic. |
-| **`views/`** | `views/common.py`, `views/party/` (`formatting.py`, `modals.py`, `launcher_view.py`, `info_view.py`, `self_view.py`, `list_view.py`, `delete_view.py`) | Shared non-caller-restricted guild+timeout interaction helper (`views/common.py`), launcher `LayoutView`s (including `Delete` in edit mode), `Create/Edit`, `Join`, and upgrade-only `Self` `Modal`s, dual-mode `PartyInfoView` (Leaders Info ↔ 15-member paginated Roster with masked profile links), `PartySelfView`, alphabetical `PartyListView`, delete confirmation. |
+| **`db/`** | `db/models.py`, `db/schemas.py`, `db/setup.py`, `db/constants.py`, `db/errors.py`, `db/parties/` | `Party` (`leader_ids`, max 25, `role_id`) & `PartyMember` Pydantic models, JSON schema validator, indexes, atomic create/edit/join/leave/add/remove/promote/demote/delete/expired-member CRUD (with expired-member tracking) and `$size`/`$slice` summary/list/member-page queries. |
+| **`services/`** | `services/party/` (`errors.py`, `parser.py`, `validation.py`, `actions.py`, `roles.py`) | Name/alias/blocklist/bio/description/mention validation, leader/admin/member authorization, Discord role provisioning/positioning/sync/cleanup, per-page display-name resolution, lazy pruning, and party business logic. |
+| **`views/`** | `views/common.py`, `views/party/` (`formatting.py`, `modals.py`, `launcher_view.py`, `info_view.py`, `self_view.py`, `list_view.py`, `delete_view.py`) | Shared non-caller-restricted guild+timeout interaction helper (`views/common.py`), launcher `LayoutView`s (including `Delete` in edit mode), `Create/Edit`, `Join`, and upgrade-only `Self` `Modal`s, dual-mode `PartyInfoView` (Leaders Info ↔ 15-member paginated Roster with non-pinging role pill and masked profile links), `PartySelfView`, alphabetical `PartyListView`, delete confirmation. |
 | **`command_docs/`** | `command_docs/party.py`, `command_docs/help.py` | `PARTY_COMMAND_DOCS` usage tree and top-level help integration. |
-| **`handlers/`** | `handlers/party/` (`mention.py`, `slash.py`, `common.py`) | Context/guild checks, `<alias>` vs. static subcommand routing, slash autocomplete, announcement chunked sending. |
+| **`handlers/`** | `handlers/party/` (`mention.py`, `slash.py`, `common.py`) | Context/guild checks, `<alias>` vs. static subcommand routing, slash autocomplete, modal public embed delivery. |
 | **`cogs/`** | `cogs/party.py` | `@commands.group(name="party")` + `@app_commands` `/party` commands + `discord.ext.tasks` 60s silent expiration sweep. |
 | **`tests/`** | `tests/db/parties/`, `tests/services/party/`, `tests/views/party/`, `tests/handlers/party/`, `tests/cogs/test_party.py` | Full unit/async test coverage matching existing test suites. |

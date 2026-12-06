@@ -7,7 +7,7 @@ import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import PartyCategory
-from db.parties import PartyListPage
+from db.parties.types import PartyListPage
 from services.party.actions import CreatePartyResult, load_server_parties_page
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
@@ -23,6 +23,7 @@ from views.party.formatting import (
     PARTY_VIEW_TIMEOUT_SECONDS,
     format_party_list_body,
     format_party_pagination_footer,
+    format_party_role_warnings,
 )
 from views.party.info_view import PartyInfoView
 from views.party.modals import CreatePartyModal
@@ -348,6 +349,9 @@ class PartyListView(discord.ui.LayoutView):
             raise
         self.disable_all()
         self.stop()
+        warning_text = format_party_role_warnings(warnings=result.role_warnings)
+        if warning_text is not None:
+            await send_ephemeral_notice(interaction=interaction, message=warning_text)
 
     def disable_all(self) -> None:
         self._disabled = True
@@ -359,6 +363,6 @@ class PartyListView(discord.ui.LayoutView):
         if self.message is None:
             return
         try:
-            await self.message.edit(view=self)
+            await self.message.edit(view=self, allowed_mentions=discord.AllowedMentions.none())
         except (discord.NotFound, discord.HTTPException):
             logger.debug("Could not edit timed-out party list message %s", getattr(self.message, "id", None))

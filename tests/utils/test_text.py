@@ -1,7 +1,5 @@
 from datetime import UTC, datetime
-from unittest.mock import MagicMock
 
-import discord
 import pytest
 
 from utils.text import (
@@ -10,7 +8,6 @@ from utils.text import (
     contains_url_or_invite,
     escape_discord_mentions,
     escape_discord_text,
-    escape_non_user_mentions,
     format_code_preview,
     format_discord_timestamp,
     format_english_list,
@@ -103,7 +100,7 @@ def test_escape_discord_text_escapes_mentions_markdown_brackets_and_keeps_custom
     )
 
 
-def test_escape_discord_mentions_and_non_user_mentions() -> None:
+def test_escape_discord_mentions() -> None:
     raw = "@EVERYONE @Here <@&123456789012345> <@123456789012345> <@!123456789012345678>"
     all_escaped = escape_discord_mentions(text=raw)
     assert all_escaped == (
@@ -115,31 +112,6 @@ def test_escape_discord_mentions_and_non_user_mentions() -> None:
     assert non_user_only == (
         "@\u200bEVERYONE @\u200bHere <@\u200b&123456789012345> <@123456789012345> <@!123456789012345678>"
     )
-
-    role_id = 400000000000000001
-    nested_role_id = 400000000000000002
-    missing_role_id = 400000000000000099
-
-    raiders = MagicMock(spec=discord.Role)
-    raiders.id = role_id
-    raiders.name = "Raiders"
-
-    nested = MagicMock(spec=discord.Role)
-    nested.id = nested_role_id
-    nested.name = "Ops <@&123456789012345678> <@987654321098765432> @everyone"
-
-    guild = MagicMock(spec=discord.Guild)
-    guild.get_role = MagicMock(side_effect=lambda rid: raiders if rid == role_id else None)
-
-    sanitized = escape_non_user_mentions(
-        text=f"Hi <@987654321098765432> @HERE <@&{role_id}> <@&{nested_role_id}> <@&{missing_role_id}>",
-        guild=guild,
-        role_mentions=[nested],
-    )
-    assert "<@987654321098765432> @\u200bHERE @Raiders" in sanitized
-    assert "@Ops <@\u200b&123456789012345678> <@\u200b987654321098765432> @\u200beveryone" in sanitized
-    assert f"<@\u200b&{missing_role_id}>" in sanitized
-    assert escape_non_user_mentions(text=sanitized, guild=guild, role_mentions=[nested]) == sanitized
 
 
 def test_format_code_preview_replaces_backticks_escapes_mentions_truncates_and_validates_max_length() -> None:

@@ -83,6 +83,13 @@ def _collect_action_buttons(container: discord.ui.Container) -> list[discord.ui.
     return buttons
 
 
+def _assert_non_pinging_view_edit(mock_edit: AsyncMock, expected_view: object) -> None:
+    mock_edit.assert_awaited_once()
+    kwargs = mock_edit.await_args.kwargs
+    assert kwargs["view"] is expected_view
+    assert kwargs["allowed_mentions"].to_dict() == {"parse": []}
+
+
 def _make_party(*, alias: str = "zak", is_temp: bool = False) -> Party:
     now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
     expires = datetime(2026, 5, 1, 13, 0, tzinfo=UTC) if is_temp else None
@@ -142,6 +149,19 @@ async def test_party_create_launcher_opens_fresh_modals_and_transforms_into_info
     assert transformed_view.party_id == party.id
     assert transformed_view.message is msg
     assert "## [zak] Zakum Run" in _collect_text(transformed_view.container)
+    submit_ix.followup.send.assert_not_awaited()
+
+    # Role creation warning triggers an ephemeral notice after transforming the card.
+    warn_launcher = PartyLauncherView.for_create(db=db, author_id=100, embed_color=0xABCDEF)
+    warn_ix = _make_interaction(message=msg)
+    warn_ix.response.is_done = MagicMock(return_value=True)
+    await warn_launcher.handle_create_submitted(
+        warn_ix,  # type: ignore[arg-type]
+        CreatePartyResult(party=party, role_warnings=("role_create_missing_permissions",)),
+    )
+    warn_ix.followup.send.assert_awaited_once()
+    assert "Manage Roles" in warn_ix.followup.send.call_args.args[0]
+    assert warn_ix.followup.send.call_args.kwargs["ephemeral"] is True
 
 
 async def test_party_edit_and_join_launchers_handle_permissions_missing_cancel_and_timeout(
@@ -218,11 +238,15 @@ async def test_party_edit_and_join_launchers_handle_permissions_missing_cancel_a
     confirm_view = del_ix.response.send_message.call_args.kwargs["view"]
     assert isinstance(confirm_view, PartyDeleteConfirmView)
 
-    await delete_edit_launcher.handle_party_deleted(del_ix, DeletePartyResult(party=party))  # type: ignore[arg-type]
+    await delete_edit_launcher.handle_party_deleted(
+        del_ix,  # type: ignore[arg-type]
+        DeletePartyResult(party=party, role_warnings=("role_delete_failed",)),
+    )
     assert delete_edit_launcher.is_finished() is True
     assert all(btn.disabled for btn in _collect_action_buttons(delete_edit_launcher.container))
     assert "Party Deleted" in _collect_text(delete_edit_launcher.container)
-    delete_msg.edit.assert_awaited_once_with(view=delete_edit_launcher)
+    assert "Could not delete the party role" in _collect_text(delete_edit_launcher.container)
+    _assert_non_pinging_view_edit(delete_msg.edit, delete_edit_launcher)
 
     # Join launcher: private rejection, external deletion, cancel, and timeout.
     join_launcher = PartyLauncherView.for_join(db=db, author_id=200, party=party)
@@ -278,14 +302,15 @@ async def test_party_edit_and_join_launchers_handle_permissions_missing_cancel_a
     missing_ix = _make_interaction(user_id=200, message=missing_msg)
     await missing_launcher.primary_button.callback(missing_ix)  # type: ignore[arg-type]
     missing_ix.response.send_message.assert_awaited_once_with(PARTY_NO_LONGER_EXISTS_ERROR, ephemeral=True)
-    missing_msg.edit.assert_awaited_once_with(view=missing_launcher)
+    missing_msg.edit.assert_awaited_once()
+    _assert_non_pinging_view_edit(missing_msg.edit, missing_launcher)
     assert missing_launcher.primary_button.disabled is True
 
     timeout_msg = SimpleNamespace(id=888, edit=AsyncMock())
     timeout_launcher = PartyLauncherView.for_create(db=db, author_id=100)
     timeout_launcher.message = timeout_msg  # type: ignore[assignment]
     await timeout_launcher.on_timeout()
-    timeout_msg.edit.assert_awaited_once_with(view=timeout_launcher)
+    _assert_non_pinging_view_edit(timeout_msg.edit, timeout_launcher)
 
 
 async def test_party_self_view_opens_modal_refreshes_and_handles_missing_and_ephemeral(
@@ -348,7 +373,7 @@ async def test_party_self_view_opens_modal_refreshes_and_handles_missing_and_eph
             changed=True,
         ),
     )
-    submit_ix.response.edit_message.assert_awaited_once_with(view=view)
+    _assert_non_pinging_view_edit(submit_ix.response.edit_message, view)
     rendered = _collect_text(view.container)
     assert rendered.startswith("## [zak] Zakum Run\nUpgraded your membership to **Permanent** and updated your bio.\n")
     assert "### [Alice](https://discord.com/users/100)" in rendered
@@ -376,7 +401,7 @@ async def test_party_self_view_opens_modal_refreshes_and_handles_missing_and_eph
     await eph_timeout_view.on_timeout()
     assert eph_timeout_view.edit_button.disabled is True
     eph_timeout_view.message.edit.assert_not_awaited()
-    eph_card_ix.edit_original_response.assert_awaited_once_with(view=eph_timeout_view)
+    _assert_non_pinging_view_edit(eph_card_ix.edit_original_response, eph_timeout_view)
 
     not_member_card_ix = _make_interaction()
     eph_not_member_view = PartySelfView(
@@ -398,7 +423,7 @@ async def test_party_self_view_opens_modal_refreshes_and_handles_missing_and_eph
     assert "You are not a member of `zak`" in _collect_text(eph_not_member_view.container)
     not_member_click_ix.response.send_message.assert_awaited_once()
     assert not_member_click_ix.response.send_message.call_args.kwargs["ephemeral"] is True
-    not_member_card_ix.edit_original_response.assert_awaited_once_with(view=eph_not_member_view)
+    _assert_non_pinging_view_edit(not_member_card_ix.edit_original_response, eph_not_member_view)
 
     missing_card_ix = _make_interaction()
     eph_missing_view = PartySelfView(
@@ -419,7 +444,7 @@ async def test_party_self_view_opens_modal_refreshes_and_handles_missing_and_eph
     assert eph_missing_view.edit_button.disabled is True
     assert PARTY_NO_LONGER_EXISTS_ERROR in _collect_text(eph_missing_view.container)
     missing_click_ix.response.send_message.assert_awaited_once_with(PARTY_NO_LONGER_EXISTS_ERROR, ephemeral=True)
-    missing_card_ix.edit_original_response.assert_awaited_once_with(view=eph_missing_view)
+    _assert_non_pinging_view_edit(missing_card_ix.edit_original_response, eph_missing_view)
 
     gone_card_ix = _make_interaction()
     gone_card_ix.edit_original_response = AsyncMock(
@@ -437,7 +462,7 @@ async def test_party_self_view_opens_modal_refreshes_and_handles_missing_and_eph
     assert eph_modal_missing_view.is_finished() is True
     assert eph_modal_missing_view.edit_button.disabled is True
     modal_missing_ix.response.send_message.assert_awaited_once_with(PARTY_NO_LONGER_EXISTS_ERROR, ephemeral=True)
-    gone_card_ix.edit_original_response.assert_awaited_once_with(view=eph_modal_missing_view)
+    _assert_non_pinging_view_edit(gone_card_ix.edit_original_response, eph_modal_missing_view)
 
     # Non-ephemeral view handles NotPartyMemberError and PartyNotFoundError.
     pub_msg = SimpleNamespace(id=124, edit=AsyncMock())
@@ -450,7 +475,7 @@ async def test_party_self_view_opens_modal_refreshes_and_handles_missing_and_eph
     not_member_ix = _make_interaction(message=pub_msg)
     await pub_view.edit_button.callback(not_member_ix)  # type: ignore[arg-type]
     assert pub_view.edit_button.disabled is True
-    pub_msg.edit.assert_awaited_once_with(view=pub_view)
+    _assert_non_pinging_view_edit(pub_msg.edit, pub_view)
 
 
 async def test_party_delete_confirm_view_confirms_cancels_and_handles_missing_party(
@@ -470,15 +495,24 @@ async def test_party_delete_confirm_view_confirms_cancels_and_handles_missing_pa
         party=party,
         on_confirmed=on_confirmed,
     )
-    delete_result = DeletePartyResult(party=party)
-    monkeypatch.setattr(delete_module, "delete_server_party", AsyncMock(return_value=delete_result))
+    delete_result = DeletePartyResult(party=party, role_warnings=("role_delete_missing_permissions",))
+    delete_mock = AsyncMock(return_value=delete_result)
+    monkeypatch.setattr(delete_module, "delete_server_party", delete_mock)
 
     confirm_ix = _make_interaction()
     await view.confirm_button.callback(confirm_ix)  # type: ignore[arg-type]
+    delete_mock.assert_awaited_once_with(
+        db=db,
+        guild_id=1,
+        actor=confirm_ix.user,
+        party_id=party.id,
+        guild=confirm_ix.guild,
+    )
     assert view.is_finished() is True
     assert view.confirm_button.disabled is True
     assert view.cancel_button.disabled is True
-    confirm_ix.response.edit_message.assert_awaited_once_with(view=view)
+    assert "Manage Roles" in _collect_text(view.container)
+    _assert_non_pinging_view_edit(confirm_ix.response.edit_message, view)
     on_confirmed.assert_awaited_once_with(confirm_ix, delete_result)
 
     # Cancel button flow.
@@ -521,7 +555,7 @@ async def test_party_delete_confirm_view_confirms_cancels_and_handles_missing_pa
     assert eph_timeout_view.cancel_button.disabled is True
     assert "Deletion Timed Out" in _collect_text(eph_timeout_view.container)
     eph_timeout_view.message.edit.assert_not_awaited()
-    prompt_ix.edit_original_response.assert_awaited_once_with(view=eph_timeout_view)
+    _assert_non_pinging_view_edit(prompt_ix.edit_original_response, eph_timeout_view)
 
     # Ephemeral delete confirmation tolerates Discord NotFound/HTTP errors and missing interaction.
     gone_prompt_ix = _make_interaction()
@@ -536,7 +570,7 @@ async def test_party_delete_confirm_view_confirms_cancels_and_handles_missing_pa
         interaction=gone_prompt_ix,  # type: ignore[arg-type]
     )
     await gone_eph_view.on_timeout()
-    gone_prompt_ix.edit_original_response.assert_awaited_once_with(view=gone_eph_view)
+    _assert_non_pinging_view_edit(gone_prompt_ix.edit_original_response, gone_eph_view)
 
     no_ix_eph_view = PartyDeleteConfirmView(db=db, author_id=100, party=party, is_ephemeral=True)
     no_ix_eph_view.message = SimpleNamespace(id=302, edit=AsyncMock())  # type: ignore[assignment]
@@ -548,4 +582,4 @@ async def test_party_delete_confirm_view_confirms_cancels_and_handles_missing_pa
     pub_del_view = PartyDeleteConfirmView(db=db, author_id=100, party=party, is_ephemeral=False)
     pub_del_view.message = pub_del_msg  # type: ignore[assignment]
     await pub_del_view.on_timeout()
-    pub_del_msg.edit.assert_awaited_once_with(view=pub_del_view)
+    _assert_non_pinging_view_edit(pub_del_msg.edit, pub_del_view)

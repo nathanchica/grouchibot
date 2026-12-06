@@ -9,7 +9,6 @@ from handlers.common import validate_interaction_guild
 from handlers.party.common import (
     build_party_autocomplete_choices,
     send_modal_public_embed,
-    send_slash_announcement_chunks,
 )
 from services.common import get_embed_color
 from services.party.actions import (
@@ -25,7 +24,6 @@ from services.party.actions import (
     load_party_autocomplete_candidates,
     load_party_info_card,
     load_server_parties_page,
-    prepare_party_announce,
     prepare_party_delete,
     prepare_party_edit,
     prepare_party_join,
@@ -38,7 +36,6 @@ from utils.interactions import send_ephemeral_followup_error, send_ephemeral_not
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.formatting import (
     PARTY_PAGE_SIZE,
-    build_party_announcement_chunks,
     build_party_notice_embed,
     format_party_deleted_message,
     format_party_edited_message,
@@ -49,6 +46,7 @@ from views.party.formatting import (
     format_party_left_message,
     format_party_member_removed_message,
     format_party_members_added_message,
+    format_party_role_warnings,
 )
 from views.party.info_view import PartyInfoView
 from views.party.list_view import PartyListView
@@ -149,16 +147,19 @@ async def handle_slash_party_create(
                 allowed_mentions=discord.AllowedMentions.none(),
                 wait=True,
             )
-            return
+        else:
+            await submit_interaction.response.send_message(
+                view=info_view,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            try:
+                info_view.message = await submit_interaction.original_response()
+            except discord.HTTPException:
+                logger.debug("Could not capture original response for created party %s", result.party.alias)
 
-        await submit_interaction.response.send_message(
-            view=info_view,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-        try:
-            info_view.message = await submit_interaction.original_response()
-        except discord.HTTPException:
-            logger.debug("Could not capture original response for created party %s", result.party.alias)
+        warning_text = format_party_role_warnings(warnings=result.role_warnings)
+        if warning_text is not None:
+            await send_ephemeral_notice(interaction=submit_interaction, message=warning_text)
 
     modal = CreatePartyModal(
         db=bot.db,
@@ -184,6 +185,7 @@ async def handle_slash_party_join(
             guild_id=interaction.guild.id,
             actor=interaction.user,
             alias=alias,
+            guild=interaction.guild,
         )
     except PartyServiceError as err:
         await send_ephemeral_notice(
@@ -233,6 +235,7 @@ async def handle_slash_party_edit(
             guild_id=interaction.guild.id,
             actor=interaction.user,
             alias=alias,
+            guild=interaction.guild,
         )
     except PartyServiceError as err:
         await send_ephemeral_notice(
@@ -345,6 +348,9 @@ async def handle_slash_party_view(
         allowed_mentions=discord.AllowedMentions.none(),
         wait=True,
     )
+    warning_text = format_party_role_warnings(warnings=data.role_warnings)
+    if warning_text is not None:
+        await send_ephemeral_notice(interaction=interaction, message=warning_text)
 
 
 async def handle_slash_party_leave(
@@ -364,6 +370,8 @@ async def handle_slash_party_leave(
             guild_id=interaction.guild.id,
             actor_id=interaction.user.id,
             alias=alias,
+            guild=interaction.guild,
+            actor=interaction.user if isinstance(interaction.user, discord.Member) else None,
         )
         embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
     except PartyServiceError as err:
@@ -403,6 +411,7 @@ async def handle_slash_party_add(
             actor=interaction.user,
             targets=(user,),
             alias=alias,
+            guild=interaction.guild,
         )
         embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
     except PartyServiceError as err:
@@ -442,6 +451,7 @@ async def handle_slash_party_remove(
             actor=interaction.user,
             target=user,
             alias=alias,
+            guild=interaction.guild,
         )
         embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
     except PartyServiceError as err:
@@ -481,6 +491,7 @@ async def handle_slash_party_promote(
             actor=interaction.user,
             targets=(user,),
             alias=alias,
+            guild=interaction.guild,
         )
         embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
     except PartyServiceError as err:
@@ -520,6 +531,7 @@ async def handle_slash_party_demote(
             actor=interaction.user,
             targets=(user,),
             alias=alias,
+            guild=interaction.guild,
         )
         embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
     except PartyServiceError as err:
@@ -540,46 +552,6 @@ async def handle_slash_party_demote(
     )
 
 
-async def handle_slash_party_announce(
-    *,
-    db: AsyncIOMotorDatabase,
-    interaction: discord.Interaction,
-    alias: str,
-    message: str,
-) -> None:
-    """Sends a public announcement mentioning all members of `<alias>` across chunked messages."""
-    if not await validate_interaction_guild(interaction=interaction):
-        return
-
-    await interaction.response.defer()
-    try:
-        result = await prepare_party_announce(
-            db=db,
-            guild_id=interaction.guild.id,
-            actor_id=interaction.user.id,
-            alias=alias,
-            message=message,
-            guild=interaction.guild,
-        )
-    except PartyServiceError as err:
-        await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
-        return
-    except Exception:
-        logger.exception("Failed to prepare /party announce for %r in server %s", alias, interaction.guild.id)
-        await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
-        return
-
-    chunks = build_party_announcement_chunks(
-        alias=result.party.alias,
-        actor_id=result.actor_id,
-        message=result.message,
-        member_user_ids=result.member_user_ids,
-    )
-    delivered = await send_slash_announcement_chunks(interaction=interaction, chunks=chunks)
-    if not delivered:
-        await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
-
-
 async def handle_slash_party_self(
     *,
     db: AsyncIOMotorDatabase,
@@ -597,6 +569,7 @@ async def handle_slash_party_self(
             guild_id=interaction.guild.id,
             actor_id=interaction.user.id,
             alias=alias,
+            guild=interaction.guild,
         )
         embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
     except PartyServiceError as err:
@@ -639,6 +612,7 @@ async def handle_slash_party_delete(
             guild_id=interaction.guild.id,
             actor=interaction.user,
             alias=alias,
+            guild=interaction.guild,
         )
         embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
     except PartyServiceError as err:
@@ -654,7 +628,7 @@ async def handle_slash_party_delete(
 
     async def _on_confirmed(confirm_interaction: discord.Interaction, result: DeletePartyResult) -> None:
         embed = build_party_notice_embed(
-            description=format_party_deleted_message(party=result.party),
+            description=format_party_deleted_message(party=result.party, role_warnings=result.role_warnings),
             embed_color=embed_color,
         )
         try:

@@ -15,10 +15,12 @@ from services.config.actions import (
     update_admin_roles,
     update_embed_color,
     update_fame_emojis,
+    update_party_divider_role,
 )
 from services.config.errors import (
     ConfigSaveError,
     InvalidEmojiInputError,
+    InvalidPartyDividerRoleError,
     SameFameEmojiError,
     SelfLockoutError,
 )
@@ -107,6 +109,50 @@ async def test_update_admin_roles_enforces_lockout_saves_and_wraps_errors():
     ):
         await update_admin_roles(db=db, guild_id=111, actor=non_mod_admin, proposed_role_ids=["999"])
     assert db_exc.value.action == "admin_roles"
+    assert db_exc.value.is_db_error is True
+
+
+async def test_update_party_divider_role_validates_saves_and_wraps_errors():
+    db = MagicMock()
+    guild = _make_guild()
+    bot_top = MagicMock(spec=discord.Role, id=777, position=5)
+    bot_top.is_default = MagicMock(return_value=False)
+    bot_top.__ge__ = lambda self, other: self.position >= other.position
+    guild.me = MagicMock(spec=discord.Member, top_role=bot_top)
+
+    bad_role = MagicMock(spec=discord.Role, id=888, position=6)
+    bad_role.is_default = MagicMock(return_value=False)
+    bad_role.__ge__ = lambda self, other: self.position >= other.position
+
+    with (
+        patch("services.config.actions.set_party_divider_role", new=AsyncMock()) as mock_set,
+        pytest.raises(InvalidPartyDividerRoleError),
+    ):
+        await update_party_divider_role(db=db, guild=guild, role=bad_role)
+    mock_set.assert_not_awaited()
+
+    valid_role = MagicMock(spec=discord.Role, id=500, position=3)
+    valid_role.is_default = MagicMock(return_value=False)
+    valid_role.__ge__ = lambda self, other: self.position >= other.position
+    updated = ServerConfig(server_id="111", party_divider_role_id="500")
+    with patch("services.config.actions.set_party_divider_role", new=AsyncMock(return_value=updated)) as mock_set:
+        assert await update_party_divider_role(db=db, guild=guild, role=valid_role) == updated
+    mock_set.assert_awaited_once_with(db=db, server_id="111", role_id="500")
+
+    cleared = ServerConfig(server_id="111", party_divider_role_id=None)
+    with patch("services.config.actions.set_party_divider_role", new=AsyncMock(return_value=cleared)) as mock_set:
+        assert await update_party_divider_role(db=db, guild=guild, role=None) == cleared
+    mock_set.assert_awaited_once_with(db=db, server_id="111", role_id=None)
+
+    with (
+        patch(
+            "services.config.actions.set_party_divider_role",
+            new=AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
+        ),
+        pytest.raises(ConfigSaveError) as db_exc,
+    ):
+        await update_party_divider_role(db=db, guild=guild, role=valid_role)
+    assert db_exc.value.action == "party_divider_role"
     assert db_exc.value.is_db_error is True
 
 

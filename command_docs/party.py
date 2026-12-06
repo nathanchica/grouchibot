@@ -1,12 +1,11 @@
 from typing import Final
 
-from services.party.errors import PARTY_ANNOUNCE_MAX_LENGTH
 from utils.documentation import CommandDoc
 
 PARTY_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     name="party",
     aliases=("p",),
-    summary="Create, join, manage, and announce server parties.",
+    summary="Create, join, and manage server parties.",
     children=(
         CommandDoc(
             name="create",
@@ -62,11 +61,6 @@ PARTY_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
         CommandDoc(
             name="<alias> delete",
             summary="(Leader/Admin) Delete the party (with confirmation).",
-        ),
-        CommandDoc(
-            name="<alias> announce",
-            args="<message>",
-            summary=f"Mention all party members with an announcement (up to {PARTY_ANNOUNCE_MAX_LENGTH} characters).",
         ),
         CommandDoc(
             name="help",
