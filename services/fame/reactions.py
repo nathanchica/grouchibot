@@ -38,10 +38,9 @@ async def resolve_reaction_fame_delta(
     try:
         config = await get_server_config(db=db, server_id=server_id)
     except Exception:
-        logger.warning(
+        logger.exception(
             "Failed to load server config for reaction fame in server %s",
             server_id,
-            exc_info=True,
         )
         return None
 

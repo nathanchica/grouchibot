@@ -112,11 +112,10 @@ async def fetch_active_timeout(
             return await asyncio.wait_for(lookup, timeout=timeout_seconds)
         return await lookup
     except Exception as err:
-        logger.warning(
+        logger.exception(
             "Failed to check active timeout for user %s in server %s",
             user_id,
             guild_id,
-            exc_info=True,
         )
         raise TimeoutLookupError("Failed to verify active timeout status.") from err
 

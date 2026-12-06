@@ -104,8 +104,14 @@ def test_grouchibot_initialization_configures_tree_and_global_check():
     assert bot.case_insensitive is True
     assert bot.db is None
     assert bot.connect_db is False
+    assert bot.enable_error_alerts is False
+    assert bot.error_alert_handler is None
     assert isinstance(bot.mention_idempotency, IdempotencyGuard)
     assert bot._check_user_not_timed_out in bot._checks
+
+    bot_with_alerts = GrouchiBot(connect_db=True)
+    assert bot_with_alerts.enable_error_alerts is True
+    assert bot_with_alerts.error_alert_handler is None
 
 
 @pytest.mark.parametrize(
@@ -275,6 +281,7 @@ async def test_setup_hook_connect_db_false_loads_only_non_private_py_cogs():
     bot = GrouchiBot(connect_db=False)
 
     with (
+        patch("bot.require_alert_webhook_url") as mock_require_webhook,
         patch("bot.get_database") as mock_get_db,
         patch("bot.ping_database") as mock_ping,
         patch("bot.init_db") as mock_init_db,
@@ -283,18 +290,35 @@ async def test_setup_hook_connect_db_false_loads_only_non_private_py_cogs():
     ):
         await bot.setup_hook()
 
+    mock_require_webhook.assert_not_called()
     mock_get_db.assert_not_called()
     mock_ping.assert_not_called()
     mock_init_db.assert_not_awaited()
     assert bot.db is None
+    assert bot.error_alert_handler is None
     assert [call.args[0] for call in mock_load_ext.await_args_list] == ["cogs.config", "cogs.fame"]
 
 
 async def test_setup_hook_connect_db_true_validates_mongo_and_propagates_cog_errors():
     bot = GrouchiBot(connect_db=True)
+    webhook_url = "https://discord.com/api/webhooks/123456/token"
+
+    # Missing/invalid ALERT_WEBHOOK_URL fails fast before DB or cogs
+    with (
+        patch("bot.require_alert_webhook_url", side_effect=ValueError("ALERT_WEBHOOK_URL is missing or invalid")),
+        patch("bot.get_database") as mock_get_db,
+        patch.object(bot, "load_extension", new=AsyncMock()) as mock_load_ext,
+        pytest.raises(ValueError, match="ALERT_WEBHOOK_URL is missing or invalid"),
+    ):
+        await bot.setup_hook()
+    mock_get_db.assert_not_called()
+    mock_load_ext.assert_not_awaited()
+    assert bot.db is None
+    assert bot.error_alert_handler is None
 
     # Unconfigured Mongo URI fails fast
     with (
+        patch("bot.require_alert_webhook_url", return_value=webhook_url),
         patch("bot.is_configured_mongo_uri", return_value=False),
         patch("bot.get_database") as mock_get_db,
         patch.object(bot, "load_extension", new=AsyncMock()) as mock_load_ext,
@@ -304,10 +328,12 @@ async def test_setup_hook_connect_db_true_validates_mongo_and_propagates_cog_err
     mock_get_db.assert_not_called()
     mock_load_ext.assert_not_awaited()
     assert bot.db is None
+    assert bot.error_alert_handler is None
 
-    # Ping failure resets db and aborts cog loading
+    # Ping failure resets db and aborts cog loading without starting error alerter
     fake_db = MagicMock()
     with (
+        patch("bot.require_alert_webhook_url", return_value=webhook_url),
         patch("bot.is_configured_mongo_uri", return_value=True),
         patch("bot.get_database", return_value=fake_db),
         patch("bot.ping_database", new=AsyncMock(side_effect=RuntimeError("ping failed"))),
@@ -319,9 +345,11 @@ async def test_setup_hook_connect_db_true_validates_mongo_and_propagates_cog_err
     mock_init_db.assert_not_awaited()
     mock_load_ext.assert_not_awaited()
     assert bot.db is None
+    assert bot.error_alert_handler is None
 
-    # init_db failure resets db and aborts cog loading
+    # init_db failure resets db and aborts cog loading without starting error alerter
     with (
+        patch("bot.require_alert_webhook_url", return_value=webhook_url),
         patch("bot.is_configured_mongo_uri", return_value=True),
         patch("bot.get_database", return_value=fake_db),
         patch("bot.ping_database", new=AsyncMock(return_value=True)),
@@ -332,9 +360,11 @@ async def test_setup_hook_connect_db_true_validates_mongo_and_propagates_cog_err
         await bot.setup_hook()
     mock_load_ext.assert_not_awaited()
     assert bot.db is None
+    assert bot.error_alert_handler is None
 
-    # Cog load failure propagates
+    # Cog load failure propagates without starting error alerter
     with (
+        patch("bot.require_alert_webhook_url", return_value=webhook_url),
         patch("bot.is_configured_mongo_uri", return_value=True),
         patch("bot.get_database", return_value=fake_db),
         patch("bot.ping_database", new=AsyncMock(return_value=True)),
@@ -344,14 +374,21 @@ async def test_setup_hook_connect_db_true_validates_mongo_and_propagates_cog_err
         pytest.raises(RuntimeError, match="bad cog"),
     ):
         await bot.setup_hook()
+    assert bot.error_alert_handler is None
 
 
 async def test_setup_hook_and_close_manage_db_lifecycle():
     fake_db = MagicMock()
     fake_db.name = "grouchibot"
+    webhook_url = "https://discord.com/api/webhooks/123456/token"
+    mock_handler = MagicMock()
+    mock_handler.start = MagicMock()
+    mock_handler.aclose = AsyncMock()
 
     bot_with_db = GrouchiBot(connect_db=True)
     with (
+        patch("bot.require_alert_webhook_url", return_value=webhook_url) as mock_require_webhook,
+        patch("bot.DiscordErrorAlertHandler", return_value=mock_handler) as mock_handler_cls,
         patch("bot.is_configured_mongo_uri", return_value=True),
         patch("bot.get_database", return_value=fake_db),
         patch("bot.ping_database", new=AsyncMock(return_value=True)) as mock_ping,
@@ -360,14 +397,20 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
         patch.object(bot_with_db, "load_extension", new=AsyncMock()) as mock_load_ext,
     ):
         await bot_with_db.setup_hook()
+    mock_require_webhook.assert_called_once_with()
+    mock_handler_cls.assert_called_once_with(webhook_url=webhook_url)
+    mock_handler.start.assert_called_once_with()
     mock_ping.assert_awaited_once_with(fake_db)
     mock_init_db.assert_awaited_once_with(fake_db)
     mock_load_ext.assert_awaited_once_with("cogs.time")
     assert bot_with_db.db is fake_db
+    assert bot_with_db.error_alert_handler is mock_handler
 
     with patch("bot.close_mongo_client", new=AsyncMock()) as mock_close_mongo:
         await bot_with_db.close()
+    mock_handler.aclose.assert_awaited_once_with()
     mock_close_mongo.assert_awaited_once_with()
+    assert bot_with_db.error_alert_handler is None
     assert bot_with_db.db is None
 
     bot_no_db = GrouchiBot(connect_db=False)
@@ -376,6 +419,25 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
         await bot_no_db.close()
     mock_close_mongo.assert_not_awaited()
     assert bot_no_db.db is None
+
+
+async def test_close_still_closes_mongo_and_clears_state_when_alert_handler_aclose_raises():
+    bot = GrouchiBot(connect_db=True)
+    bot.db = MagicMock()
+    failing_handler = MagicMock()
+    failing_handler.aclose = AsyncMock(side_effect=RuntimeError("alert close failed"))
+    bot.error_alert_handler = failing_handler
+
+    with (
+        patch("bot.close_mongo_client", new=AsyncMock()) as mock_close_mongo,
+        pytest.raises(RuntimeError, match="alert close failed"),
+    ):
+        await bot.close()
+
+    failing_handler.aclose.assert_awaited_once_with()
+    mock_close_mongo.assert_awaited_once_with()
+    assert bot.error_alert_handler is None
+    assert bot.db is None
 
 
 async def test_on_message_edit_filters_bots_unchanged_stale_and_processes_recent_edits():
@@ -742,6 +804,7 @@ def test_main_validates_token_and_mongo_uri_before_running(monkeypatch: pytest.M
         monkeypatch.setattr(bot_module, "TOKEN", bad_token)
         with (
             patch("bot.is_configured_mongo_uri", return_value=True),
+            patch("bot.is_configured_alert_webhook_url", return_value=True),
             patch.object(bot_module.bot, "run") as mock_run,
             pytest.raises(SystemExit) as exc_info,
         ):
@@ -752,6 +815,7 @@ def test_main_validates_token_and_mongo_uri_before_running(monkeypatch: pytest.M
     monkeypatch.setattr(bot_module, "TOKEN", "valid_discord_token")
     with (
         patch("bot.is_configured_mongo_uri", return_value=False),
+        patch("bot.is_configured_alert_webhook_url", return_value=True),
         patch.object(bot_module.bot, "run") as mock_run,
         pytest.raises(SystemExit) as exc_info,
     ):
@@ -761,6 +825,17 @@ def test_main_validates_token_and_mongo_uri_before_running(monkeypatch: pytest.M
 
     with (
         patch("bot.is_configured_mongo_uri", return_value=True),
+        patch("bot.is_configured_alert_webhook_url", return_value=False),
+        patch.object(bot_module.bot, "run") as mock_run,
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        bot_module.main()
+    assert exc_info.value.code == 1
+    mock_run.assert_not_called()
+
+    with (
+        patch("bot.is_configured_mongo_uri", return_value=True),
+        patch("bot.is_configured_alert_webhook_url", return_value=True),
         patch.object(bot_module.bot, "run") as mock_run,
     ):
         bot_module.main()
