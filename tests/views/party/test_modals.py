@@ -9,6 +9,7 @@ from bson import ObjectId
 from db.constants import PartyAccess, PartyCategory, PartyMembershipType
 from db.errors import DatabaseUnavailableError
 from db.models import Party, PartyMember
+from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.party.actions import (
     CreatePartyResult,
@@ -17,6 +18,7 @@ from services.party.actions import (
     UpdatePartySelfResult,
 )
 from services.party.errors import PartyError
+from services.party.types import CreatePartyInput, EditPartyInput, JoinPartyInput, PartyRef
 from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
 from utils.duration import DurationErrorCode
 from views import common as common_views
@@ -188,16 +190,15 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     ok_ix = _make_interaction()
     await create_modal.on_submit(ok_ix)  # type: ignore[arg-type]
     create_service_mock.assert_awaited_once_with(
-        db=db,
-        guild_id=1,
-        creator_id=100,
-        name="Zakum Run",
-        alias="ZAK",
-        category="boss",
-        access="private",
-        description="Bring potions",
-        guild=ok_ix.guild,
-        creator=None,
+        ctx=GuildContext(db=db, guild_id=1, guild=ok_ix.guild),
+        creator=ok_ix.user,
+        data=CreatePartyInput(
+            name="Zakum Run",
+            alias="ZAK",
+            category="boss",
+            access="private",
+            description="Bring potions",
+        ),
     )
     on_created.assert_awaited_once_with(ok_ix, created_result)
 
@@ -229,16 +230,16 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     edit_ix = _make_interaction()
     await edit_modal.on_submit(edit_ix)  # type: ignore[arg-type]
     edit_service_mock.assert_awaited_once_with(
-        db=db,
-        guild_id=1,
+        ctx=GuildContext(db=db, guild_id=1, guild=edit_ix.guild),
         actor=edit_ix.user,
         party_id=party.id,
-        name="Zakum Run",
-        alias="ZKM",
-        category="quest",
-        access="private",
-        description="Bring keys",
-        guild=edit_ix.guild,
+        changes=EditPartyInput(
+            name="Zakum Run",
+            alias="ZKM",
+            category="quest",
+            access="private",
+            description="Bring keys",
+        ),
     )
     on_edited.assert_awaited_once_with(edit_ix, edit_result)
 
@@ -302,14 +303,14 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     ok_join_ix = _make_interaction(user_id=200)
     await join_modal.on_submit(ok_join_ix)  # type: ignore[arg-type]
     join_service_mock.assert_awaited_once_with(
-        db=db,
-        guild_id=1,
+        ctx=GuildContext(db=db, guild_id=1, guild=ok_join_ix.guild),
         actor=ok_join_ix.user,
-        party_id=party.id,
-        membership_type="temporary",
-        raw_duration="1h",
-        bio="NL",
-        guild=ok_join_ix.guild,
+        party=PartyRef.by_id(party.id),
+        data=JoinPartyInput(
+            membership_type="temporary",
+            raw_duration="1h",
+            bio="NL",
+        ),
     )
     on_joined.assert_awaited_once_with(ok_join_ix, join_result)
 
@@ -354,13 +355,11 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     self_ix = _make_interaction(user_id=200)
     await temp_self_modal.on_submit(self_ix)  # type: ignore[arg-type]
     update_self_mock.assert_awaited_once_with(
-        db=db,
-        guild_id=1,
-        actor_id=200,
+        ctx=GuildContext(db=db, guild_id=1, guild=self_ix.guild),
+        actor=self_ix.user,
         party_id=party.id,
         bio="Shadower",
         upgrade_to_permanent=True,
-        guild=self_ix.guild,
     )
     assert "Upgraded your membership" in self_ix.response.send_message.call_args.args[0]
 

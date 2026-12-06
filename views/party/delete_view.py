@@ -3,22 +3,23 @@ from collections.abc import Awaitable, Callable
 
 import discord
 from bson import ObjectId
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.models import Party
 from services.party.actions import DeletePartyResult, delete_server_party
 from services.party.errors import PartyError, PartyErrorCode
+from services.party.types import PartyRef
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from utils.text import escape_discord_text
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
+    ViewContext,
+    ViewContextMixin,
     authorize_caller_interaction,
     sanitize_db_error_message,
 )
 from views.party.formatting import (
     PARTY_DELETE_TIMEOUT_SECONDS,
-    PARTY_EMBED_COLOR,
     PARTY_NO_LONGER_EXISTS_ERROR,
     format_party_deleted_message,
     format_party_error_message,
@@ -88,13 +89,12 @@ class _ConfirmDeleteButton(discord.ui.Button["PartyDeleteConfirmView"]):
         ):
             return
 
+        ctx = view.sync_guild_context(interaction=interaction)
         try:
             result = await delete_server_party(
-                db=view.db,
-                guild_id=interaction.guild.id,
+                ctx=ctx,
                 actor=interaction.user,
-                party_id=view.party_id,
-                guild=interaction.guild,
+                party=PartyRef.by_id(view.party_id),
             )
         except PartyError as err:
             if err.code is PartyErrorCode.PARTY_NOT_FOUND:
@@ -114,7 +114,7 @@ class _ConfirmDeleteButton(discord.ui.Button["PartyDeleteConfirmView"]):
             )
             return
         except Exception as err:
-            logger.exception("Failed to delete party %s in server %s", view.party_id, interaction.guild.id)
+            logger.exception("Failed to delete party %s in server %s", view.party_id, ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
@@ -162,16 +162,14 @@ class _CancelDeleteButton(discord.ui.Button["PartyDeleteConfirmView"]):
         await edit_view_from_interaction(interaction=interaction, view=view)
 
 
-class PartyDeleteConfirmView(discord.ui.LayoutView):
+class PartyDeleteConfirmView(ViewContextMixin, discord.ui.LayoutView):
     """Caller-only confirmation card with Confirm Delete and Cancel controls."""
 
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase,
-        author_id: int,
+        view_ctx: ViewContext,
         party: Party,
-        embed_color: int = PARTY_EMBED_COLOR,
         is_ephemeral: bool = False,
         interaction: discord.Interaction | None = None,
         on_confirmed: Callable[[discord.Interaction, DeletePartyResult], Awaitable[None]] | None = None,
@@ -181,11 +179,9 @@ class PartyDeleteConfirmView(discord.ui.LayoutView):
         if party.id is None:
             raise ValueError("party._id is required for PartyDeleteConfirmView")
         super().__init__(timeout=timeout)
-        self.db = db
-        self.author_id = author_id
+        self.view_ctx = view_ctx
         self.party = party
         self.party_id: ObjectId = party.id
-        self.embed_color = embed_color
         self.is_ephemeral = is_ephemeral
         self.interaction: discord.Interaction | None = interaction
         self.on_confirmed = on_confirmed
