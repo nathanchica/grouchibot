@@ -1,13 +1,22 @@
 import logging
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
 
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor
-from db.models import ServerConfig
-from services.common import authorize_server_admin, get_embed_color, is_role_at_or_above
-from services.errors import AdminPermissionError
+from db.errors import ServerConfigLookupError, TimeoutLookupError
+from db.models import ServerConfig, UserTimeout
+from services.common import (
+    UserRestriction,
+    UserRestrictionKind,
+    authorize_server_admin,
+    check_user_restriction,
+    get_embed_color,
+    is_role_at_or_above,
+)
+from services.errors import AdminPermissionError, RestrictionVerificationError
 
 
 def _make_role(role_id: int) -> MagicMock:
@@ -88,3 +97,185 @@ def test_is_role_at_or_above_supports_mocks_and_real_role_comparison():
     assert is_role_at_or_above(role=mid, other=low) is True
     assert is_role_at_or_above(role=mid, other=mid) is True
     assert is_role_at_or_above(role=low, other=mid) is False
+
+
+async def test_check_user_restriction_precedence_preloaded_config_and_errors():
+    db = MagicMock()
+    expires_at = datetime.now(UTC) + timedelta(minutes=15)
+    timeout = UserTimeout(server_id="111", user_id="222", moderator_id="333", expires_at=expires_at)
+
+    # Outside guild returns None without DB calls
+    with (
+        patch("services.common.fetch_server_config", new=AsyncMock()) as mock_cfg,
+        patch("services.common.fetch_active_timeout", new=AsyncMock()) as mock_to,
+    ):
+        assert await check_user_restriction(db=db, guild_id=None, user=222) is None
+    mock_cfg.assert_not_awaited()
+    mock_to.assert_not_awaited()
+
+    with pytest.raises(ValueError, match="user must provide an id"):
+        await check_user_restriction(db=db, guild_id=111, user=object())
+    with pytest.raises(ValueError, match="user must provide an id"):
+        await check_user_restriction(db=db, guild_id=111, user=True)
+
+    # Unblocked, non-timed-out member returns None
+    member = _make_member(roles=[555], permissions=discord.Permissions(administrator=True))
+    member.id = 222
+    cfg_blocked = ServerConfig(server_id="111", blocked_role_ids=["777"])
+    with (
+        patch("services.common.fetch_server_config", new=AsyncMock(return_value=cfg_blocked)),
+        patch("services.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+    ):
+        assert await check_user_restriction(db=db, guild_id=111, user=member) is None
+
+    # Active timeout when not role-blocked returns timeout restriction
+    with (
+        patch("services.common.fetch_server_config", new=AsyncMock(return_value=cfg_blocked)),
+        patch("services.common.fetch_active_timeout", new=AsyncMock(return_value=timeout)),
+    ):
+        res_to = await check_user_restriction(db=db, guild_id=111, user=member)
+    assert res_to == UserRestriction(kind=UserRestrictionKind.TIMEOUT, expires_at=expires_at)
+
+    # Blocked role takes precedence over active timeout AND overrides Discord admin permissions
+    blocked_admin = _make_member(roles=[777], permissions=discord.Permissions(administrator=True))
+    blocked_admin.id = 222
+    with (
+        patch("services.common.fetch_server_config", new=AsyncMock(return_value=cfg_blocked)),
+        patch("services.common.fetch_active_timeout", new=AsyncMock(return_value=timeout)),
+    ):
+        res_blocked = await check_user_restriction(db=db, guild_id=111, user=blocked_admin)
+    assert res_blocked == UserRestriction.blocked_role()
+
+    # Preloaded config skips fetch_server_config and short-circuits timeout lookup when role-blocked
+    with (
+        patch("services.common.fetch_server_config", new=AsyncMock()) as mock_cfg,
+        patch("services.common.fetch_active_timeout", new=AsyncMock()) as mock_to,
+    ):
+        res_preloaded = await check_user_restriction(db=db, guild_id=111, user=blocked_admin, config=cfg_blocked)
+    assert res_preloaded == UserRestriction.blocked_role()
+    mock_cfg.assert_not_awaited()
+    mock_to.assert_not_awaited()
+
+    # Preloaded config still checks timeout when not role-blocked
+    with (
+        patch("services.common.fetch_server_config", new=AsyncMock()) as mock_cfg,
+        patch("services.common.fetch_active_timeout", new=AsyncMock(return_value=timeout)) as mock_to,
+    ):
+        res_preloaded_to = await check_user_restriction(db=db, guild_id=111, user=member, config=cfg_blocked)
+    assert res_preloaded_to == UserRestriction.timeout(expires_at=expires_at)
+    mock_cfg.assert_not_awaited()
+    mock_to.assert_awaited_once()
+
+    # Lookup failures propagate
+    with (
+        patch("services.common.fetch_server_config", new=AsyncMock(side_effect=ServerConfigLookupError("cfg err"))),
+        patch("services.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        pytest.raises(ServerConfigLookupError),
+    ):
+        await check_user_restriction(db=db, guild_id=111, user=member)
+
+    with (
+        patch("services.common.fetch_server_config", new=AsyncMock(return_value=cfg_blocked)),
+        patch("services.common.fetch_active_timeout", new=AsyncMock(side_effect=TimeoutLookupError("to err"))),
+        pytest.raises(TimeoutLookupError),
+    ):
+        await check_user_restriction(db=db, guild_id=111, user=member)
+
+
+async def test_check_user_restriction_resolves_and_refreshes_member_roles_only_when_blocklist_configured():
+    db = MagicMock()
+    cfg_blocked = ServerConfig(server_id="111", blocked_role_ids=["777"])
+    cfg_empty = ServerConfig(server_id="111", blocked_role_ids=[])
+
+    blocked_member = _make_member(roles=[777])
+    blocked_member.id = 222
+    allowed_member = _make_member(roles=[555])
+    allowed_member.id = 222
+
+    plain_user = MagicMock(spec=discord.User)
+    plain_user.id = 222
+
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 111
+    guild.fetch_member = AsyncMock(return_value=blocked_member)
+
+    # User without role data (e.g. discord.User on edit or int user_id) triggers fetch_member and blocks
+    with (
+        patch("services.common.fetch_server_config", new=AsyncMock(return_value=cfg_blocked)),
+        patch("services.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+    ):
+        assert await check_user_restriction(db=db, guild_id=111, user=plain_user, guild=guild) == (
+            UserRestriction.blocked_role()
+        )
+    guild.fetch_member.assert_awaited_once_with(222)
+
+    guild.fetch_member = AsyncMock(return_value=allowed_member)
+    with (
+        patch("services.common.fetch_server_config", new=AsyncMock(return_value=cfg_blocked)),
+        patch("services.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+    ):
+        assert await check_user_restriction(db=db, guild_id=111, user=222, guild=guild) is None
+    guild.fetch_member.assert_awaited_once_with(222)
+
+    # refresh_member=True refreshes even when user is a Member with stale unblocked roles
+    stale_member = _make_member(roles=[555])
+    stale_member.id = 222
+    guild.fetch_member = AsyncMock(return_value=blocked_member)
+    with patch("services.common.fetch_active_timeout", new=AsyncMock(return_value=None)):
+        res = await check_user_restriction(
+            db=db,
+            guild_id=111,
+            user=stale_member,
+            config=cfg_blocked,
+            guild=guild,
+            refresh_member=True,
+        )
+    assert res == UserRestriction.blocked_role()
+    guild.fetch_member.assert_awaited_once_with(222)
+
+    # Missing guild, missing fetch_member, or fetch errors fail closed with RestrictionVerificationError
+    with (
+        patch("services.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        pytest.raises(RestrictionVerificationError),
+    ):
+        await check_user_restriction(db=db, guild_id=111, user=plain_user, config=cfg_blocked, guild=None)
+
+    no_fetcher_guild = MagicMock(spec=[])
+    with (
+        patch("services.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        pytest.raises(RestrictionVerificationError),
+    ):
+        await check_user_restriction(db=db, guild_id=111, user=plain_user, config=cfg_blocked, guild=no_fetcher_guild)
+
+    for fetch_err in (
+        discord.NotFound(response=MagicMock(status=404, reason="Not Found"), message="Unknown Member"),
+        discord.HTTPException(response=MagicMock(status=500, reason="Server Error"), message="Boom"),
+    ):
+        err_guild = MagicMock(spec=discord.Guild)
+        err_guild.id = 111
+        err_guild.fetch_member = AsyncMock(side_effect=fetch_err)
+        with (
+            patch("services.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+            pytest.raises(RestrictionVerificationError),
+        ):
+            await check_user_restriction(db=db, guild_id=111, user=plain_user, config=cfg_blocked, guild=err_guild)
+
+    # Empty blocklist skips fetch_member completely even for plain_user / refresh_member=True
+    idle_guild = MagicMock(spec=discord.Guild)
+    idle_guild.id = 111
+    idle_guild.fetch_member = AsyncMock()
+    with (
+        patch("services.common.fetch_server_config", new=AsyncMock(return_value=cfg_empty)),
+        patch("services.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+    ):
+        assert (
+            await check_user_restriction(
+                db=db,
+                guild_id=111,
+                user=plain_user,
+                guild=idle_guild,
+                refresh_member=True,
+            )
+            is None
+        )
+    idle_guild.fetch_member.assert_not_awaited()

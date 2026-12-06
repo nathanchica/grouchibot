@@ -121,6 +121,14 @@ SERVER_CONFIGS_VALIDATOR: dict[str, Any] = {
                 },
                 "description": "List of Discord role ID strings granted admin permissions",
             },
+            "blocked_role_ids": {
+                "bsonType": "array",
+                "uniqueItems": True,
+                "items": {
+                    "bsonType": "string",
+                },
+                "description": "Optional list of Discord role ID strings blocked from interacting with the bot",
+            },
             "party_divider_role_id": {
                 "bsonType": ["string", "null"],
                 "description": "Optional Discord role ID under which newly created party roles are positioned",

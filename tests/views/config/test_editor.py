@@ -8,9 +8,10 @@ import pytest
 
 from db.constants import EmbedColor
 from db.models import ServerConfig
+from services.common import UserRestriction
 from services.config.actions import EmojiPickerReactionOutcome
 from services.config.errors import ConfigError
-from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
+from utils.constants import ADMIN_PERMISSION_ERROR, BOT_ACCESS_DENIED_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
 from views.common import ViewContext, format_timeout_notice
 from views.config import editor as editor_module
 from views.config.editor import ConfigEditView
@@ -140,8 +141,18 @@ async def test_emoji_picker_handles_retry_then_saved_reaction_and_cleans_up_reac
         (EmojiPickerReactionOutcome(status="load_error", is_db_error=True), GENERIC_ERROR),
         (EmojiPickerReactionOutcome(status="load_error", is_db_error=False), CONFIG_LOAD_ERROR),
         (
-            EmojiPickerReactionOutcome(status="timeout", expires_at=datetime(2025, 8, 1, 12, 0, tzinfo=UTC)),
+            EmojiPickerReactionOutcome(
+                status="restricted",
+                restriction=UserRestriction.timeout(expires_at=datetime(2025, 8, 1, 12, 0, tzinfo=UTC)),
+            ),
             format_timeout_notice(expires_at=datetime(2025, 8, 1, 12, 0, tzinfo=UTC)),
+        ),
+        (
+            EmojiPickerReactionOutcome(
+                status="restricted",
+                restriction=UserRestriction.blocked_role(),
+            ),
+            BOT_ACCESS_DENIED_ERROR,
         ),
         (EmojiPickerReactionOutcome(status="unauthorized"), ADMIN_PERMISSION_ERROR),
         (EmojiPickerReactionOutcome(status="save_error", is_db_error=True), GENERIC_ERROR),
@@ -275,6 +286,7 @@ async def test_handle_reset_confirmed_and_on_timeout_clean_up_and_edit_message()
     assert view.is_picking_emoji is False
     assert view.color_select.disabled is True
     assert view.roles_select.disabled is True
+    assert view.blocked_roles_select.disabled is True
     assert view.party_divider_role_select.disabled is True
     assert view.done_button.disabled is True
     assert view.cancel_emoji_button.disabled is True

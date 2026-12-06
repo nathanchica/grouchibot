@@ -6,7 +6,9 @@ import pytest
 from db.models import ServerConfig
 from services.config.common import (
     build_updated_fame_emojis,
+    ensure_not_blocking_self,
     ensure_not_self_lockout,
+    extract_blocked_role_ids,
     extract_custom_admin_role_ids,
     validate_emoji_input,
     validate_party_divider_role,
@@ -77,6 +79,36 @@ def test_extract_custom_admin_role_ids_filters_default_and_guild_id_roles():
     ]
     assert extract_custom_admin_role_ids(roles=roles, guild_id=111) == ["999", "888"]
     assert extract_custom_admin_role_ids(roles=[], guild_id=111) == []
+
+
+def test_extract_blocked_role_ids_rejects_everyone_and_deduplicates():
+    roles = [
+        _make_role(777, "Muted"),
+        _make_role(888, "TimeoutRole"),
+        _make_role(777, "Muted"),
+    ]
+    assert extract_blocked_role_ids(roles=roles, guild_id=111) == ["777", "888"]
+    assert extract_blocked_role_ids(roles=[], guild_id=111) == []
+
+    for bad_role in (
+        _make_role(111, "@everyone", is_default=True),
+        _make_role(111, "GuildIdRole", is_default=False),
+    ):
+        with pytest.raises(ConfigError) as err_exc:
+            extract_blocked_role_ids(roles=[_make_role(777, "Muted"), bad_role], guild_id=111)
+        assert err_exc.value.code is ConfigErrorCode.BLOCKED_EVERYONE_ROLE
+        assert err_exc.value.context.role_id == "111"
+
+
+def test_ensure_not_blocking_self_rejects_held_roles():
+    member = _make_member(roles=[777, 888])
+    ensure_not_blocking_self(user=member, proposed_role_ids=[])
+    ensure_not_blocking_self(user=member, proposed_role_ids=["999"])
+
+    with pytest.raises(ConfigError) as exc:
+        ensure_not_blocking_self(user=member, proposed_role_ids=["999", "888", "777", "888"])
+    assert exc.value.code is ConfigErrorCode.BLOCKED_SELF_ROLE
+    assert exc.value.context.role_ids == ("888", "777")
 
 
 def test_validate_emoji_input_accepts_empty_unicode_and_guild_emojis():

@@ -187,6 +187,102 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
     assert interaction.response.edit_message.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
 
 
+async def test_blocked_roles_select_validates_updates_clears_and_surfaces_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = MagicMock()
+    guild = _make_guild(guild_id=1, valid_role_ids={333, 444})
+    config = ServerConfig(server_id="1", blocked_role_ids=["333"])
+    view = ConfigEditView(
+        view_ctx=ViewContext(db=db, author_id=10, guild=guild, embed_color=config.embed_color.hex_value),
+        config=config,
+    )
+    assert [dv.id for dv in view.blocked_roles_select.default_values] == [333]
+
+    monkeypatch.setattr(controls_module, "authorize_admin_interaction", AsyncMock(return_value=False))
+    update_blocked_mock = AsyncMock()
+    monkeypatch.setattr(controls_module, "update_blocked_roles", update_blocked_mock)
+    await view.blocked_roles_select.callback(_make_interaction(guild=guild))  # type: ignore[arg-type]
+    update_blocked_mock.assert_not_awaited()
+
+    monkeypatch.setattr(controls_module, "authorize_admin_interaction", AsyncMock(return_value=True))
+    notice_mock = AsyncMock()
+    monkeypatch.setattr(controls_module, "send_ephemeral_notice", notice_mock)
+
+    # @everyone selected -> ConfigError surfaced ephemerally before update_blocked_roles
+    view.blocked_roles_select._values = [  # type: ignore[assignment]
+        SimpleNamespace(id=1, is_default=lambda: True),
+        SimpleNamespace(id=333, is_default=lambda: False),
+    ]
+    everyone_ix = _make_interaction(guild=guild)
+    await view.blocked_roles_select.callback(everyone_ix)  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once()
+    assert "@everyone" in notice_mock.call_args.kwargs["message"]
+
+    notice_mock.reset_mock()
+    view.blocked_roles_select._values = [SimpleNamespace(id=444, is_default=lambda: False)]  # type: ignore[assignment]
+    monkeypatch.setattr(
+        controls_module,
+        "update_blocked_roles",
+        AsyncMock(side_effect=ConfigError.admin_blocked_role_overlap(role_ids=["444"], overlap_target="blocked")),
+    )
+    overlap_ix = _make_interaction(guild=guild)
+    await view.blocked_roles_select.callback(overlap_ix)  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once()
+    assert "Admin Roles" in notice_mock.call_args.kwargs["message"]
+
+    notice_mock.reset_mock()
+    monkeypatch.setattr(
+        controls_module,
+        "update_blocked_roles",
+        AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
+    )
+    db_err_ix = _make_interaction(guild=guild)
+    await view.blocked_roles_select.callback(db_err_ix)  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once_with(interaction=db_err_ix, message=GENERIC_ERROR)
+    db_err_ix.response.edit_message.assert_not_awaited()
+
+    notice_mock.reset_mock()
+    monkeypatch.setattr(
+        controls_module,
+        "update_blocked_roles",
+        AsyncMock(side_effect=RuntimeError("boom")),
+    )
+    other_err_ix = _make_interaction(guild=guild)
+    await view.blocked_roles_select.callback(other_err_ix)  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=CONFIG_SAVE_ERROR)
+    other_err_ix.response.edit_message.assert_not_awaited()
+
+    updated = ServerConfig(server_id="1", blocked_role_ids=["444"])
+    update_blocked_mock = AsyncMock(return_value=updated)
+    monkeypatch.setattr(controls_module, "update_blocked_roles", update_blocked_mock)
+    set_ix = _make_interaction(guild=guild)
+    await view.blocked_roles_select.callback(set_ix)  # type: ignore[arg-type]
+    update_blocked_mock.assert_awaited_once_with(
+        ctx=GuildContext.from_interaction(db=db, interaction=set_ix),
+        actor=set_ix.user,
+        proposed_role_ids=["444"],
+    )
+    assert [dv.id for dv in view.blocked_roles_select.default_values] == [444]
+    assert any("Updated blocked roles." in text for text in _collect_text(view.container))
+    assert set_ix.response.edit_message.call_args.kwargs["view"] is view
+    assert set_ix.response.edit_message.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
+
+    cleared = ServerConfig(server_id="1", blocked_role_ids=[])
+    clear_blocked_mock = AsyncMock(return_value=cleared)
+    monkeypatch.setattr(controls_module, "update_blocked_roles", clear_blocked_mock)
+    view.blocked_roles_select._values = []
+    clear_ix = _make_interaction(guild=guild)
+    await view.blocked_roles_select.callback(clear_ix)  # type: ignore[arg-type]
+    clear_blocked_mock.assert_awaited_once_with(
+        ctx=GuildContext.from_interaction(db=db, interaction=clear_ix),
+        actor=clear_ix.user,
+        proposed_role_ids=[],
+    )
+    assert view.blocked_roles_select.default_values == []
+    assert any("Cleared blocked roles." in text for text in _collect_text(view.container))
+
+
 async def test_party_divider_role_select_updates_clears_and_surfaces_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -376,6 +472,8 @@ async def test_reset_all_and_done_editing_buttons(monkeypatch: pytest.MonkeyPatc
     assert view.is_finished() is True
     assert view.done_button.disabled is True
     assert view.color_select.disabled is True
+    assert view.roles_select.disabled is True
+    assert view.blocked_roles_select.disabled is True
     assert view.party_divider_role_select.disabled is True
     texts = _collect_text(view.container)
     assert any("Server Configuration (Closed)" in text for text in texts)

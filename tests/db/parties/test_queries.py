@@ -19,6 +19,7 @@ from db.parties.queries import (
     get_party_by_id,
     get_party_info,
     get_party_members_page,
+    get_party_role_ids_in,
     get_party_role_sync_state,
     get_server_parties_page,
 )
@@ -1033,3 +1034,47 @@ async def test_get_party_info_and_members_page_refetch_full_doc_on_expired_clean
     assert len(expired_info) == 1
     assert expired_info[0].user_ids == ("200",)
     assert col.find_queries[-1] == {"_id": party.id, "server_id": "111"}
+
+
+async def test_get_party_role_ids_in_matches_server_party_roles():
+    col = InMemoryPartiesCollection()
+    db = mock_parties_db(col)
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+
+    await create_party(
+        db=db,
+        server_id="111",
+        name="Alpha",
+        alias="alpha",
+        category=PartyCategory.BOSS,
+        creator_id="100",
+        role_id="555001",
+        now=t0,
+    )
+    await create_party(
+        db=db,
+        server_id="111",
+        name="Beta",
+        alias="beta",
+        category=PartyCategory.QUEST,
+        creator_id="100",
+        role_id="555002",
+        now=t0,
+    )
+    await create_party(
+        db=db,
+        server_id="999",
+        name="Other Server",
+        alias="other",
+        category=PartyCategory.OTHER,
+        creator_id="100",
+        role_id="555003",
+        now=t0,
+    )
+
+    assert await get_party_role_ids_in(db=db, server_id="111", role_ids=[]) == []
+    assert await get_party_role_ids_in(
+        db=db,
+        server_id=" 111 ",
+        role_ids=["555002", "555003", "555001", "555002", "999999"],
+    ) == ["555002", "555001"]

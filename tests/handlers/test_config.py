@@ -117,6 +117,7 @@ async def test_handle_show_config_replies_with_formatted_config_embed():
         server_id="111",
         embed_color=EmbedColor.GOLD,
         admin_role_ids=["999", "404404"],
+        blocked_role_ids=["888"],
         fame_emoji_id="555001",
         defame_emoji_id="999999",
     )
@@ -132,10 +133,18 @@ async def test_handle_show_config_replies_with_formatted_config_embed():
     assert embed.title == "Server Configuration"
     assert embed.color is not None and embed.color.value == EmbedColor.GOLD.hex_value
     fields = {field.name: field.value for field in embed.fields}
-    assert list(fields) == ["Embed Color", "Admin Roles", "Party Divider Role", "Fame Emoji (+1)", "Defame Emoji (-1)"]
+    assert list(fields) == [
+        "Embed Color",
+        "Admin Roles",
+        "Blocked Roles",
+        "Party Divider Role",
+        "Fame Emoji (+1)",
+        "Defame Emoji (-1)",
+    ]
     assert "`gold` (`#F1C40F`)" in fields["Embed Color"]
     assert "<@&999>" in fields["Admin Roles"]
     assert "Deleted role (`404404`)" in fields["Admin Roles"]
+    assert "Deleted role (`888`)" in fields["Blocked Roles"]
     assert "Not set" in fields["Party Divider Role"]
     assert "<:customstar:555001>" in fields["Fame Emoji (+1)"]
     assert "unavailable in this server" in fields["Defame Emoji (-1)"]

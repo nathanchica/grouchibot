@@ -7,7 +7,7 @@ import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import DEFAULT_FAME_CARD_TTL, FameSource
-from db.errors import DuplicateRecordError, TimeoutLookupError
+from db.errors import DatabaseUnavailableError, DuplicateRecordError
 from db.fame import (
     get_fame_card_record,
     modify_user_fame,
@@ -16,10 +16,10 @@ from db.fame import (
 from db.fame import (
     set_user_fame_as_admin as execute_set_user_fame_as_admin,
 )
-from db.timeouts import fetch_active_timeout
 from db.validators import ensure_utc_datetime
-from services.common import authorize_server_admin, get_embed_color
+from services.common import UserRestriction, authorize_server_admin, check_user_restriction, get_embed_color
 from services.context import GuildContext, UserTarget, resolve_user_target_id
+from services.errors import RestrictionVerificationError
 from services.fame.common import FameActionSpec, create_fame_card_safely
 from services.fame.errors import FameError
 
@@ -64,9 +64,9 @@ class GiveFameClickContext:
 class GiveFameButtonPreparation:
     """Pre-defer validation outcome for a Give fame button click."""
 
-    status: Literal["ready", "expired", "rejected", "timeout", "error"]
+    status: Literal["ready", "expired", "rejected", "restricted", "error"]
     error: FameError | None = None
-    expires_at: datetime | None = None
+    restriction: UserRestriction | None = None
     context: GiveFameClickContext | None = None
 
 
@@ -161,18 +161,19 @@ async def prepare_give_fame_button_click(
     message_created_at: datetime | None,
     ttl: timedelta = DEFAULT_FAME_CARD_TTL,
 ) -> GiveFameButtonPreparation:
-    """Performs pre-defer timeout, TTL, card validity, and target eligibility checks for Give fame clicks."""
+    """Performs pre-defer restriction, TTL, card validity, and target eligibility checks for Give fame clicks."""
     user_id = resolve_user_target_id(target=user)
     try:
-        timeout = await fetch_active_timeout(
+        restriction = await check_user_restriction(
             db=ctx.db,
             guild_id=ctx.guild_id,
-            user_id=user_id,
+            user=user,
+            guild=ctx.guild,
         )
-    except TimeoutLookupError:
+    except (DatabaseUnavailableError, RestrictionVerificationError):
         return GiveFameButtonPreparation(status="error")
-    if timeout is not None:
-        return GiveFameButtonPreparation(status="timeout", expires_at=timeout.expires_at)
+    if restriction is not None:
+        return GiveFameButtonPreparation(status="restricted", restriction=restriction)
 
     current_now = datetime.now(UTC) if ctx.now is None else ensure_utc_datetime(ctx.now)
     if message_created_at is not None and current_now - ensure_utc_datetime(message_created_at) >= ttl:

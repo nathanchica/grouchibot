@@ -118,6 +118,8 @@ async def test_init_db_initializes_all_collections_schemas_and_indexes():
     assert "leader_ids" in PARTIES_VALIDATOR["$jsonSchema"]["required"]
     assert PARTIES_VALIDATOR["$jsonSchema"]["properties"]["leader_ids"]["maxItems"] == 25
     assert PARTIES_VALIDATOR["$jsonSchema"]["properties"]["leader_ids"]["uniqueItems"] is True
+    assert "blocked_role_ids" in SERVER_CONFIGS_VALIDATOR["$jsonSchema"]["properties"]
+    assert "blocked_role_ids" not in SERVER_CONFIGS_VALIDATOR["$jsonSchema"]["required"]
 
     collections = {}
     for name, _validator, _indexes, idx_names in expected_specs:

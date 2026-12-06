@@ -39,16 +39,18 @@ async def handle_fame_reaction(
         return
 
     server_id = str(payload.guild_id)
+    guild = bot.get_guild(payload.guild_id)
     delta = await resolve_reaction_fame_delta(
         db=db,
         server_id=server_id,
         user_id=payload.user_id,
         reaction_emoji=reaction_emoji,
+        reactor=payload.member,
+        guild=guild,
     )
     if delta is None:
         return
 
-    guild = bot.get_guild(payload.guild_id)
     if payload.member is None and await is_bot_or_unresolvable(
         bot=bot,
         guild=guild,

@@ -1,6 +1,6 @@
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -34,6 +34,7 @@ from db.parties.types import (
 from db.validators import (
     ensure_utc_datetime,
     normalize_discord_id,
+    normalize_role_ids,
     validate_party_access,
     validate_party_alias,
     validate_party_category,
@@ -761,3 +762,27 @@ async def get_party_role_sync_state(
         role_id=doc.get("role_id"),
         active_member_ids=active_member_ids,
     )
+
+
+async def get_party_role_ids_in(
+    *,
+    db: AsyncIOMotorDatabase,
+    server_id: str,
+    role_ids: Iterable[str],
+) -> list[str]:
+    """Returns the subset of `role_ids` currently managed as a party role in `server_id`, preserving order."""
+    server_id_str = normalize_discord_id(server_id, field_name="server_id")
+    normalized_roles = normalize_role_ids(role_ids)
+    if not normalized_roles:
+        return []
+
+    cursor = db[COLLECTION_PARTIES].find(
+        {"server_id": server_id_str, "role_id": {"$in": normalized_roles}},
+        projection={"role_id": 1},
+    )
+    matched: set[str] = set()
+    async for doc in cursor:
+        role_id = doc.get("role_id")
+        if role_id is not None:
+            matched.add(str(role_id))
+    return [rid for rid in normalized_roles if rid in matched]

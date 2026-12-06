@@ -1,8 +1,15 @@
 from types import SimpleNamespace
 
+import discord
 import pytest
 
-from utils.perms import has_any_role, has_moderate_members_permission, is_server_admin
+from utils.perms import (
+    has_any_role,
+    has_member_role_data,
+    has_moderate_members_permission,
+    is_role_blocked,
+    is_server_admin,
+)
 
 
 def _make_member(
@@ -69,3 +76,30 @@ def test_is_server_admin_rejects_string_admin_role_ids() -> None:
 
     with pytest.raises(TypeError, match="iterable of role ID strings"):
         is_server_admin(user=member, admin_role_ids="111")  # type: ignore[arg-type]
+
+
+def test_is_role_blocked_handles_roles_snowflakelist_and_invalid_iterables() -> None:
+    member = _make_member(role_ids=[111, 222])
+    assert is_role_blocked(user=member, blocked_role_ids=[]) is False
+    assert is_role_blocked(user=member, blocked_role_ids=["333", "222"]) is True
+    assert is_role_blocked(user=member, blocked_role_ids=("333",)) is False
+
+    user_without_roles = SimpleNamespace(id=100)
+    assert is_role_blocked(user=user_without_roles, blocked_role_ids=["111"]) is False
+
+    partial_member = SimpleNamespace(roles=[], _roles=discord.utils.SnowflakeList([444, 555]))
+    assert is_role_blocked(user=partial_member, blocked_role_ids=["555"]) is True
+    assert is_role_blocked(user=partial_member, blocked_role_ids=["999"]) is False
+
+    for bad_role_ids in ("111", b"111"):
+        with pytest.raises(TypeError, match="iterable of role ID strings"):
+            is_role_blocked(user=member, blocked_role_ids=bad_role_ids)  # type: ignore[arg-type]
+
+
+def test_has_member_role_data_distinguishes_members_from_users() -> None:
+    assert has_member_role_data(user=_make_member(role_ids=[111])) is True
+    assert has_member_role_data(user=SimpleNamespace(roles=[])) is True
+    assert has_member_role_data(user=SimpleNamespace(_roles=discord.utils.SnowflakeList([444]))) is True
+    assert has_member_role_data(user=SimpleNamespace(id=100)) is False
+    assert has_member_role_data(user=SimpleNamespace(roles=None, _roles=None)) is False
+    assert has_member_role_data(user=100) is False

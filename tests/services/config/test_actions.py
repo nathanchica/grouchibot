@@ -6,20 +6,22 @@ import pytest
 from pymongo.errors import ServerSelectionTimeoutError
 
 from db.constants import EmbedColor
-from db.errors import TimeoutLookupError
-from db.models import ServerConfig, UserTimeout
+from db.errors import RoleOverlapError, ServerConfigLookupError, TimeoutLookupError
+from db.models import ServerConfig
+from services.common import UserRestriction
 from services.config.actions import (
     clear_fame_emoji,
     process_emoji_picker_reaction,
     reset_server_config,
     update_admin_roles,
+    update_blocked_roles,
     update_embed_color,
     update_fame_emojis,
     update_party_divider_role,
 )
 from services.config.errors import ConfigError, ConfigErrorCode
 from services.context import GuildContext
-from services.errors import AdminPermissionError
+from services.errors import AdminPermissionError, RestrictionVerificationError
 
 
 def _make_role(role_id: int) -> MagicMock:
@@ -71,11 +73,12 @@ async def test_update_embed_color_success_and_error_propagation():
         await update_embed_color(ctx=ctx, embed_color="bad")
 
 
-async def test_update_admin_roles_enforces_lockout_saves_and_propagates_errors():
+async def test_update_admin_roles_enforces_lockout_disjointness_saves_and_propagates_errors():
     db = MagicMock()
     ctx = GuildContext(db=db, guild_id=111)
     non_mod_admin = _make_member(roles=[999], moderate_members=False)
     updated = ServerConfig(server_id="111", admin_role_ids=["999", "888"])
+    clear_cfg = ServerConfig(server_id="111", blocked_role_ids=["777"])
 
     with (
         patch("services.config.actions.set_admin_roles", new=AsyncMock()) as mock_set,
@@ -85,7 +88,48 @@ async def test_update_admin_roles_enforces_lockout_saves_and_propagates_errors()
     assert lockout_exc.value.code is ConfigErrorCode.SELF_LOCKOUT
     mock_set.assert_not_awaited()
 
-    with patch("services.config.actions.set_admin_roles", new=AsyncMock(return_value=updated)) as mock_set:
+    with (
+        patch("services.config.actions.get_server_config", new=AsyncMock(return_value=clear_cfg)) as mock_get,
+        patch("services.config.actions.set_admin_roles", new=AsyncMock()) as mock_set,
+        pytest.raises(ConfigError) as overlap_exc,
+    ):
+        await update_admin_roles(ctx=ctx, actor=non_mod_admin, proposed_role_ids=["999", "777"])
+    mock_get.assert_awaited_once_with(db=db, server_id="111", use_cache=False)
+    assert overlap_exc.value.code is ConfigErrorCode.ADMIN_BLOCKED_ROLE_OVERLAP
+    assert overlap_exc.value.context.role_ids == ("777",)
+    assert overlap_exc.value.context.overlap_target == "admin"
+    mock_set.assert_not_awaited()
+
+    # Concurrent overlap on DB upsert translates RoleOverlapError to ConfigError
+    with (
+        patch(
+            "services.config.actions.get_server_config",
+            new=AsyncMock(side_effect=[ServerConfig(server_id="111"), clear_cfg]),
+        ),
+        patch(
+            "services.config.actions.set_admin_roles",
+            new=AsyncMock(side_effect=RoleOverlapError("admin_role_ids and blocked_role_ids cannot overlap")),
+        ),
+        pytest.raises(ConfigError) as concurrent_exc,
+    ):
+        await update_admin_roles(ctx=ctx, actor=non_mod_admin, proposed_role_ids=["999", "777"])
+    assert concurrent_exc.value.code is ConfigErrorCode.ADMIN_BLOCKED_ROLE_OVERLAP
+    assert concurrent_exc.value.context.role_ids == ("777",)
+    assert concurrent_exc.value.context.overlap_target == "admin"
+
+    # Non-overlap ValueError propagates directly without reloading latest config
+    with (
+        patch("services.config.actions.get_server_config", new=AsyncMock(return_value=clear_cfg)) as mock_get,
+        patch("services.config.actions.set_admin_roles", new=AsyncMock(side_effect=ValueError("invalid something"))),
+        pytest.raises(ValueError, match="invalid something"),
+    ):
+        await update_admin_roles(ctx=ctx, actor=non_mod_admin, proposed_role_ids=["999"])
+    mock_get.assert_awaited_once_with(db=db, server_id="111", use_cache=False)
+
+    with (
+        patch("services.config.actions.get_server_config", new=AsyncMock(return_value=clear_cfg)),
+        patch("services.config.actions.set_admin_roles", new=AsyncMock(return_value=updated)) as mock_set,
+    ):
         res = await update_admin_roles(
             ctx=ctx,
             actor=non_mod_admin,
@@ -95,12 +139,117 @@ async def test_update_admin_roles_enforces_lockout_saves_and_propagates_errors()
     mock_set.assert_awaited_once_with(db=db, server_id="111", role_ids=["999", "888"])
 
     with (
+        patch("services.config.actions.get_server_config", new=AsyncMock(return_value=clear_cfg)),
         patch(
             "services.config.actions.set_admin_roles", new=AsyncMock(side_effect=ServerSelectionTimeoutError("down"))
         ),
         pytest.raises(ServerSelectionTimeoutError),
     ):
         await update_admin_roles(ctx=ctx, actor=non_mod_admin, proposed_role_ids=["999"])
+
+
+async def test_update_blocked_roles_validates_everyone_self_overlap_party_roles_and_saves():
+    db = MagicMock()
+    ctx = GuildContext(db=db, guild_id=111)
+    actor = _make_member(roles=[999], moderate_members=True)
+    existing_cfg = ServerConfig(server_id="111", admin_role_ids=["999", "555"])
+
+    with (
+        patch("services.config.actions.set_blocked_roles", new=AsyncMock()) as mock_set,
+        pytest.raises(ConfigError) as everyone_exc,
+    ):
+        await update_blocked_roles(ctx=ctx, actor=actor, proposed_role_ids=["111"])
+    assert everyone_exc.value.code is ConfigErrorCode.BLOCKED_EVERYONE_ROLE
+    assert everyone_exc.value.context.role_id == "111"
+    mock_set.assert_not_awaited()
+
+    with (
+        patch("services.config.actions.set_blocked_roles", new=AsyncMock()) as mock_set,
+        pytest.raises(ConfigError) as self_exc,
+    ):
+        await update_blocked_roles(ctx=ctx, actor=actor, proposed_role_ids=["777", "999"])
+    assert self_exc.value.code is ConfigErrorCode.BLOCKED_SELF_ROLE
+    assert self_exc.value.context.role_ids == ("999",)
+    mock_set.assert_not_awaited()
+
+    with (
+        patch("services.config.actions.get_server_config", new=AsyncMock(return_value=existing_cfg)) as mock_get,
+        patch("services.config.actions.get_party_role_ids_in", new=AsyncMock(return_value=[])),
+        patch("services.config.actions.set_blocked_roles", new=AsyncMock()) as mock_set,
+        pytest.raises(ConfigError) as overlap_exc,
+    ):
+        await update_blocked_roles(ctx=ctx, actor=actor, proposed_role_ids=["777", "555"])
+    mock_get.assert_awaited_once_with(db=db, server_id="111", use_cache=False)
+    assert overlap_exc.value.code is ConfigErrorCode.ADMIN_BLOCKED_ROLE_OVERLAP
+    assert overlap_exc.value.context.role_ids == ("555",)
+    assert overlap_exc.value.context.overlap_target == "blocked"
+    mock_set.assert_not_awaited()
+
+    with (
+        patch("services.config.actions.get_server_config", new=AsyncMock(return_value=existing_cfg)),
+        patch("services.config.actions.get_party_role_ids_in", new=AsyncMock(return_value=["666"])),
+        patch("services.config.actions.set_blocked_roles", new=AsyncMock()) as mock_set,
+        pytest.raises(ConfigError) as party_exc,
+    ):
+        await update_blocked_roles(ctx=ctx, actor=actor, proposed_role_ids=["777", "666"])
+    assert party_exc.value.code is ConfigErrorCode.BLOCKED_PARTY_ROLE
+    assert party_exc.value.context.role_ids == ("666",)
+    mock_set.assert_not_awaited()
+
+    # Concurrent overlap on DB upsert translates RoleOverlapError to ConfigError
+    with (
+        patch(
+            "services.config.actions.get_server_config",
+            new=AsyncMock(side_effect=[ServerConfig(server_id="111"), existing_cfg]),
+        ),
+        patch("services.config.actions.get_party_role_ids_in", new=AsyncMock(return_value=[])),
+        patch(
+            "services.config.actions.set_blocked_roles",
+            new=AsyncMock(side_effect=RoleOverlapError("admin_role_ids and blocked_role_ids cannot overlap")),
+        ),
+        pytest.raises(ConfigError) as concurrent_exc,
+    ):
+        await update_blocked_roles(ctx=ctx, actor=actor, proposed_role_ids=["555"])
+    assert concurrent_exc.value.code is ConfigErrorCode.ADMIN_BLOCKED_ROLE_OVERLAP
+    assert concurrent_exc.value.context.role_ids == ("555",)
+    assert concurrent_exc.value.context.overlap_target == "blocked"
+
+    # Non-overlap ValueError propagates directly without reloading latest config
+    with (
+        patch("services.config.actions.get_server_config", new=AsyncMock(return_value=existing_cfg)) as mock_get,
+        patch("services.config.actions.get_party_role_ids_in", new=AsyncMock(return_value=[])),
+        patch("services.config.actions.set_blocked_roles", new=AsyncMock(side_effect=ValueError("bad role"))),
+        pytest.raises(ValueError, match="bad role"),
+    ):
+        await update_blocked_roles(ctx=ctx, actor=actor, proposed_role_ids=["777"])
+    mock_get.assert_awaited_once_with(db=db, server_id="111", use_cache=False)
+
+    saved = ServerConfig(server_id="111", admin_role_ids=["999", "555"], blocked_role_ids=["777", "888"])
+    with (
+        patch("services.config.actions.get_server_config", new=AsyncMock(return_value=existing_cfg)),
+        patch("services.config.actions.get_party_role_ids_in", new=AsyncMock(return_value=[])),
+        patch("services.config.actions.set_blocked_roles", new=AsyncMock(return_value=saved)) as mock_set,
+    ):
+        res = await update_blocked_roles(
+            ctx=ctx,
+            actor=actor,
+            proposed_role_ids=["777", "888", "777"],
+        )
+    assert res == saved
+    mock_set.assert_awaited_once_with(db=db, server_id="111", role_ids=["777", "888"])
+
+    # Clearing blocked roles skips config/party lookup
+    cleared = ServerConfig(server_id="111", admin_role_ids=["999", "555"], blocked_role_ids=[])
+    with (
+        patch("services.config.actions.get_server_config", new=AsyncMock()) as mock_get,
+        patch("services.config.actions.get_party_role_ids_in", new=AsyncMock()) as mock_party,
+        patch("services.config.actions.set_blocked_roles", new=AsyncMock(return_value=cleared)) as mock_set,
+    ):
+        res_clear = await update_blocked_roles(ctx=ctx, actor=actor, proposed_role_ids=[])
+    assert res_clear == cleared
+    mock_get.assert_not_awaited()
+    mock_party.assert_not_awaited()
+    mock_set.assert_awaited_once_with(db=db, server_id="111", role_ids=[])
 
 
 async def test_update_party_divider_role_validates_saves_and_propagates_errors():
@@ -198,13 +347,14 @@ async def test_update_and_clear_fame_emojis_and_reset_server_config():
         await reset_server_config(ctx=ctx, actor=mod_admin)
 
 
-async def test_process_emoji_picker_reaction_timeout_auth_and_load_errors():
+async def test_process_emoji_picker_reaction_restriction_auth_and_load_errors():
     db = MagicMock()
     guild = _make_guild()
     ctx = GuildContext.from_guild(db=db, guild=guild)
     admin = _make_member(roles=[999])
     expires = datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC)
-    timeout = UserTimeout(server_id="111", user_id="222", moderator_id="333", expires_at=expires)
+    timeout_restriction = UserRestriction.timeout(expires_at=expires)
+    blocked_restriction = UserRestriction.blocked_role()
 
     with pytest.raises(ValueError, match=r"GuildContext\.guild is required"):
         await process_emoji_picker_reaction(
@@ -215,18 +365,28 @@ async def test_process_emoji_picker_reaction_timeout_auth_and_load_errors():
             raw_emoji="⭐",
         )
 
-    with patch("services.config.actions.fetch_active_timeout", new=AsyncMock(side_effect=TimeoutLookupError("err"))):
-        out = await process_emoji_picker_reaction(ctx=ctx, user_id=222, actor=admin, field="fame", raw_emoji="⭐")
-    assert out.status == "load_error"
-    assert out.is_db_error is True
+    for lookup_err in (
+        TimeoutLookupError("err"),
+        ServerConfigLookupError("cfg err"),
+        RestrictionVerificationError("member fetch failed"),
+    ):
+        with patch("services.config.actions.check_user_restriction", new=AsyncMock(side_effect=lookup_err)):
+            out = await process_emoji_picker_reaction(ctx=ctx, user_id=222, actor=admin, field="fame", raw_emoji="⭐")
+        assert out.status == "load_error"
+        assert out.is_db_error is True
 
-    with patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=timeout)):
+    with patch("services.config.actions.check_user_restriction", new=AsyncMock(return_value=timeout_restriction)):
         out = await process_emoji_picker_reaction(ctx=ctx, user_id=222, actor=admin, field="fame", raw_emoji="⭐")
-    assert out.status == "timeout"
-    assert out.expires_at == expires
+    assert out.status == "restricted"
+    assert out.restriction == timeout_restriction
+
+    with patch("services.config.actions.check_user_restriction", new=AsyncMock(return_value=blocked_restriction)):
+        out = await process_emoji_picker_reaction(ctx=ctx, user_id=222, actor=admin, field="fame", raw_emoji="⭐")
+    assert out.status == "restricted"
+    assert out.restriction == blocked_restriction
 
     with (
-        patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.config.actions.check_user_restriction", new=AsyncMock(return_value=None)),
         patch("services.config.actions.authorize_server_admin", new=AsyncMock()) as mock_auth,
     ):
         out = await process_emoji_picker_reaction(ctx=ctx, user_id=222, actor=None, field="fame", raw_emoji="⭐")
@@ -234,14 +394,14 @@ async def test_process_emoji_picker_reaction_timeout_auth_and_load_errors():
     mock_auth.assert_not_awaited()
 
     with (
-        patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.config.actions.check_user_restriction", new=AsyncMock(return_value=None)),
         patch("services.config.actions.authorize_server_admin", new=AsyncMock(side_effect=AdminPermissionError())),
     ):
         out = await process_emoji_picker_reaction(ctx=ctx, user_id=222, actor=admin, field="fame", raw_emoji="⭐")
     assert out.status == "unauthorized"
 
     with (
-        patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.config.actions.check_user_restriction", new=AsyncMock(return_value=None)),
         patch(
             "services.config.actions.authorize_server_admin",
             new=AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
@@ -254,7 +414,7 @@ async def test_process_emoji_picker_reaction_timeout_auth_and_load_errors():
     assert db_load_err.is_db_error is True
 
     with (
-        patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.config.actions.check_user_restriction", new=AsyncMock(return_value=None)),
         patch("services.config.actions.authorize_server_admin", new=AsyncMock(side_effect=RuntimeError("corrupt"))),
     ):
         other_load_err = await process_emoji_picker_reaction(
@@ -273,7 +433,7 @@ async def test_process_emoji_picker_reaction_retry_save_error_and_saved():
     saved = ServerConfig(server_id="111", admin_role_ids=["999"], fame_emoji_id="555001", defame_emoji_id="👎")
 
     with (
-        patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.config.actions.check_user_restriction", new=AsyncMock(return_value=None)),
         patch("services.config.actions.authorize_server_admin", new=AsyncMock(return_value=initial)),
         patch("services.config.actions.update_fame_emojis", new=AsyncMock()) as mock_update,
     ):
@@ -294,7 +454,7 @@ async def test_process_emoji_picker_reaction_retry_save_error_and_saved():
     assert isinstance(collision.error, ConfigError) and collision.error.code is ConfigErrorCode.SAME_FAME_EMOJI
 
     with (
-        patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.config.actions.check_user_restriction", new=AsyncMock(return_value=None)),
         patch("services.config.actions.authorize_server_admin", new=AsyncMock(return_value=initial)),
         patch(
             "services.config.actions.update_fame_emojis",
@@ -308,7 +468,7 @@ async def test_process_emoji_picker_reaction_retry_save_error_and_saved():
     assert db_save_err.is_db_error is True
 
     with (
-        patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.config.actions.check_user_restriction", new=AsyncMock(return_value=None)),
         patch("services.config.actions.authorize_server_admin", new=AsyncMock(return_value=initial)),
         patch(
             "services.config.actions.update_fame_emojis",
@@ -322,7 +482,7 @@ async def test_process_emoji_picker_reaction_retry_save_error_and_saved():
     assert other_save_err.is_db_error is False
 
     with (
-        patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.config.actions.check_user_restriction", new=AsyncMock(return_value=None)),
         patch("services.config.actions.authorize_server_admin", new=AsyncMock(return_value=initial)),
         patch("services.config.actions.update_fame_emojis", new=AsyncMock(return_value=saved)) as mock_update,
     ):

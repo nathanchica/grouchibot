@@ -10,9 +10,10 @@ from services.config.actions import process_emoji_picker_reaction
 from services.context import GuildContext
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
 from utils.emoji import extract_reaction_emoji
-from views.common import ViewContext, ViewContextMixin, format_timeout_notice
+from views.common import ViewContext, ViewContextMixin, format_user_restriction_notice
 from views.config.controls import (
     AdminRolesSelect,
+    BlockedRolesSelect,
     CancelPendingEmojiButton,
     ClearPendingEmojiButton,
     DoneEditingButton,
@@ -26,6 +27,7 @@ from views.config.formatting import (
     CONFIG_SAVE_ERROR,
     EMOJI_REACTION_TIMEOUT_SECONDS,
     format_admin_roles_display,
+    format_blocked_roles_display,
     format_config_error_message,
     format_emoji_display,
     format_party_divider_role_display,
@@ -57,6 +59,7 @@ class ConfigEditView(ViewContextMixin, discord.ui.LayoutView):
 
         self.color_select = EmbedColorSelect(selected_color=config.embed_color)
         self.roles_select = AdminRolesSelect(role_ids=config.admin_role_ids, guild=view_ctx.guild)
+        self.blocked_roles_select = BlockedRolesSelect(role_ids=config.blocked_role_ids, guild=view_ctx.guild)
         self.party_divider_role_select = PartyDividerRoleSelect(
             role_id=config.party_divider_role_id,
             guild=view_ctx.guild,
@@ -86,7 +89,10 @@ class ConfigEditView(ViewContextMixin, discord.ui.LayoutView):
     ) -> None:
         """Builds the vertical Components V2 editor container and mounts it on this LayoutView."""
         heading = f"## {title}"
-        hint = "Use the controls below to update embed color, admin roles, party divider role, or reaction emojis."
+        hint = (
+            "Use the controls below to update embed color, admin roles, blocked roles, "
+            "party divider role, or reaction emojis."
+        )
         if note and include_hint:
             header_text = f"{heading}\n{note}\n\n{hint}"
         elif note:
@@ -98,6 +104,7 @@ class ConfigEditView(ViewContextMixin, discord.ui.LayoutView):
 
         color_display = f"`{self.config.embed_color.value}` (`#{self.config.embed_color.hex_value:06X}`)"
         roles_display = format_admin_roles_display(role_ids=self.config.admin_role_ids, guild=guild)
+        blocked_roles_display = format_blocked_roles_display(role_ids=self.config.blocked_role_ids, guild=guild)
         party_divider_display = format_party_divider_role_display(
             role_id=self.config.party_divider_role_id,
             guild=guild,
@@ -113,6 +120,9 @@ class ConfigEditView(ViewContextMixin, discord.ui.LayoutView):
             discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.small),
             discord.ui.TextDisplay(f"**Admin Roles**\n{roles_display}"),
             discord.ui.ActionRow(self.roles_select),
+            discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.small),
+            discord.ui.TextDisplay(f"**Blocked Roles**\n{blocked_roles_display}"),
+            discord.ui.ActionRow(self.blocked_roles_select),
             discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.small),
             discord.ui.TextDisplay(f"**Party Divider Role**\n{party_divider_display}"),
             discord.ui.ActionRow(self.party_divider_role_select),
@@ -309,10 +319,10 @@ class ConfigEditView(ViewContextMixin, discord.ui.LayoutView):
                     )
                     await self._safe_edit_view()
                     return
-                if outcome.status == "timeout" and outcome.expires_at is not None:
+                if outcome.status == "restricted" and outcome.restriction is not None:
                     self.exit_emoji_picker(
                         guild=guild,
-                        note=format_timeout_notice(expires_at=outcome.expires_at),
+                        note=format_user_restriction_notice(restriction=outcome.restriction),
                     )
                     await self._safe_edit_view()
                     return
@@ -380,6 +390,7 @@ class ConfigEditView(ViewContextMixin, discord.ui.LayoutView):
         self.view_ctx = replace(self.view_ctx, guild=guild, embed_color=config.embed_color.hex_value)
         self.color_select.sync_selected(selected_color=config.embed_color)
         self.roles_select.sync_selected(role_ids=config.admin_role_ids, guild=guild)
+        self.blocked_roles_select.sync_selected(role_ids=config.blocked_role_ids, guild=guild)
         self.party_divider_role_select.sync_selected(role_id=config.party_divider_role_id, guild=guild)
         if rebuild and not self.is_picking_emoji:
             self.render_editor_layout(guild=guild, note=note)
@@ -397,6 +408,7 @@ class ConfigEditView(ViewContextMixin, discord.ui.LayoutView):
         for item in (
             self.color_select,
             self.roles_select,
+            self.blocked_roles_select,
             self.party_divider_role_select,
             self.fame_emoji_button,
             self.defame_emoji_button,

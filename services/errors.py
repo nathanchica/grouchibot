@@ -57,3 +57,7 @@ class AdminPermissionError(ServiceError[Literal[CommonErrorCode.ADMIN_PERMISSION
             code=CommonErrorCode.ADMIN_PERMISSION_REQUIRED,
             context=EMPTY_ERROR_CONTEXT,
         )
+
+
+class RestrictionVerificationError(RuntimeError):
+    """Raised when a user's guild roles cannot be verified against a configured role blocklist."""

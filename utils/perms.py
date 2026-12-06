@@ -10,16 +10,33 @@ def _materialize_role_ids(role_ids: Iterable[str]) -> set[str]:
     return {str(role_id) for role_id in role_ids}
 
 
-def _user_has_role_id(*, user: discord.User | discord.Member, role_id_set: set[str]) -> bool:
+def has_member_role_data(*, user: object) -> bool:
+    """Returns True when `user` carries guild role data (`roles` or `_roles`)."""
+    if getattr(user, "roles", None) is not None:
+        return True
+    return isinstance(getattr(user, "_roles", None), discord.utils.SnowflakeList)
+
+
+def _user_has_role_id(*, user: object, role_id_set: set[str]) -> bool:
     if not role_id_set:
         return False
     roles = getattr(user, "roles", None) or ()
-    return any(str(role.id) in role_id_set for role in roles)
+    if any(str(role.id) in role_id_set for role in roles):
+        return True
+    raw_roles = getattr(user, "_roles", None)
+    if isinstance(raw_roles, discord.utils.SnowflakeList):
+        return any(str(role_id) in role_id_set for role_id in raw_roles)
+    return False
 
 
-def has_any_role(*, user: discord.User | discord.Member, role_ids: Iterable[str]) -> bool:
+def has_any_role(*, user: object, role_ids: Iterable[str]) -> bool:
     """Returns True if the user holds at least one of the given role IDs."""
     return _user_has_role_id(user=user, role_id_set=_materialize_role_ids(role_ids))
+
+
+def is_role_blocked(*, user: object, blocked_role_ids: Iterable[str]) -> bool:
+    """Returns True if the user holds at least one configured blocked role ID."""
+    return _user_has_role_id(user=user, role_id_set=_materialize_role_ids(blocked_role_ids))
 
 
 def has_moderate_members_permission(*, user: discord.User | discord.Member) -> bool:

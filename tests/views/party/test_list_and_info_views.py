@@ -11,6 +11,7 @@ from db.constants import PartyAccess, PartyCategory, PartyMembershipType
 from db.errors import DatabaseUnavailableError
 from db.models import Party, PartyMember
 from db.parties.types import PartyInfoSummary, PartyListEntry, PartyListPage, PartyMembersPage
+from services.common import UserRestriction
 from services.context import GuildContext
 from services.party.errors import PartyError
 from services.party.types import (
@@ -24,7 +25,7 @@ from services.party.types import (
     PartySelfInfoResult,
     UpdatePartySelfResult,
 )
-from utils.constants import GENERIC_ERROR
+from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR
 from views import common as common_views
 from views.common import ViewContext, format_timeout_notice
 from views.party import info_view as info_module
@@ -532,7 +533,7 @@ async def test_party_list_view_create_button_opens_modal_and_transforms_to_info_
         view_ctx=ViewContext(db=db, author_id=100),
         list_page=PartyListPage(entries=(), page=0, page_size=25, total_count=0, total_pages=1),
     )
-    monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
     monkeypatch.setattr(
         modals_module,
         "create_server_party",
@@ -603,12 +604,12 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
     assert "[Alice](https://discord.com/users/100)" in rendered_info
     assert "Bishop Lv 265" not in rendered_info
 
-    # Timed-out user is blocked from shared quick-action buttons.
+    # Timed-out and role-blocked users are blocked from shared quick-action buttons.
     expires_at = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     monkeypatch.setattr(
         common_views,
-        "fetch_active_timeout",
-        AsyncMock(return_value=SimpleNamespace(expires_at=expires_at)),
+        "check_user_restriction",
+        AsyncMock(return_value=UserRestriction.timeout(expires_at=expires_at)),
     )
     timed_out_ix = _make_interaction(user_id=200, message=card_msg)
     await view.join_button.callback(timed_out_ix)  # type: ignore[arg-type]
@@ -617,8 +618,20 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
         ephemeral=True,
     )
 
+    monkeypatch.setattr(
+        common_views,
+        "check_user_restriction",
+        AsyncMock(return_value=UserRestriction.blocked_role()),
+    )
+    blocked_ix = _make_interaction(user_id=200, message=card_msg)
+    await view.join_button.callback(blocked_ix)  # type: ignore[arg-type]
+    blocked_ix.response.send_message.assert_awaited_once_with(
+        BOT_ACCESS_DENIED_ERROR,
+        ephemeral=True,
+    )
+
     # Non-caller guild user CAN click shared quick-action buttons when not timed out.
-    monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
     monkeypatch.setattr(
         info_module,
         "prepare_party_join",
@@ -965,7 +978,7 @@ async def test_party_info_view_members_mode_switching_caller_only_pagination_and
         display_names={"100": "Alice"},
     )
     info_gone_view.message = info_gone_msg  # type: ignore[assignment]
-    monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
     monkeypatch.setattr(
         info_module,
         "prepare_party_join",
@@ -1039,7 +1052,7 @@ async def test_party_info_view_modal_refresh_failure_reports_post_commit_display
         party=party,
         fallback_user=SimpleNamespace(id=100, display_name="Alice"),  # type: ignore[arg-type]
     )
-    monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
     monkeypatch.setattr(
         modals_module,
         "join_server_party",

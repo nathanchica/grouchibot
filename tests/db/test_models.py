@@ -136,6 +136,7 @@ def test_server_config_defaults_validation_and_roundtrip():
     assert default_config.server_id == "123456"
     assert default_config.embed_color == DEFAULT_EMBED_COLOR
     assert default_config.admin_role_ids == []
+    assert default_config.blocked_role_ids == []
     assert default_config.party_divider_role_id is None
     assert default_config.fame_emoji_id is None
     assert default_config.defame_emoji_id is None
@@ -144,12 +145,14 @@ def test_server_config_defaults_validation_and_roundtrip():
         server_id="123456",
         embed_color="  ORANGE ",  # type: ignore[arg-type]
         admin_role_ids=["111", "222", "111"],
+        blocked_role_ids=["333", "444", "333"],
         party_divider_role_id=" 555666 ",
         fame_emoji_id=" ⭐ ",
         defame_emoji_id="<a:booing:987654321>",
     )
     assert config.embed_color == EmbedColor.ORANGE
     assert config.admin_role_ids == ["111", "222"]
+    assert config.blocked_role_ids == ["333", "444"]
     assert config.party_divider_role_id == "555666"
     assert config.fame_emoji_id == "⭐"
     assert config.defame_emoji_id == "987654321"
@@ -159,6 +162,7 @@ def test_server_config_defaults_validation_and_roundtrip():
         "server_id": "123456",
         "embed_color": "orange",
         "admin_role_ids": ["111", "222"],
+        "blocked_role_ids": ["333", "444"],
         "party_divider_role_id": "555666",
         "fame_emoji_id": "⭐",
         "defame_emoji_id": "987654321",
@@ -168,6 +172,7 @@ def test_server_config_defaults_validation_and_roundtrip():
     reconstructed = ServerConfig.from_dict(dumped)
     assert reconstructed._id == oid
     assert reconstructed.embed_color == EmbedColor.ORANGE
+    assert reconstructed.blocked_role_ids == ["333", "444"]
 
 
 def test_server_config_from_dict_null_defaults_copy_isolation_and_errors():
@@ -176,11 +181,13 @@ def test_server_config_from_dict_null_defaults_copy_isolation_and_errors():
             "server_id": "123",
             "embed_color": None,
             "admin_role_ids": None,
+            "blocked_role_ids": None,
             "extra_legacy_field": "ignored",
         }
     )
     assert from_legacy.embed_color == DEFAULT_EMBED_COLOR
     assert from_legacy.admin_role_ids == []
+    assert from_legacy.blocked_role_ids == []
     assert from_legacy.party_divider_role_id is None
 
     with pytest.raises(ValidationError, match="embed_color"):
@@ -192,11 +199,26 @@ def test_server_config_from_dict_null_defaults_copy_isolation_and_errors():
     with pytest.raises(TypeError, match="role_ids"):
         ServerConfig(server_id="123", admin_role_ids="111")  # type: ignore[arg-type]
 
+    with pytest.raises(TypeError, match="blocked_role_ids"):
+        ServerConfig(server_id="123", blocked_role_ids=123)  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError, match="role_ids"):
+        ServerConfig(server_id="123", blocked_role_ids="111")  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="cannot overlap"):
+        ServerConfig(server_id="123", admin_role_ids=["111", "222"], blocked_role_ids=["222", "333"])
+
     with pytest.raises(ValueError, match="must be different"):
         ServerConfig(server_id="123", fame_emoji_id="⭐", defame_emoji_id="⭐️")
 
     oid = ObjectId()
-    config = ServerConfig(server_id="123", embed_color=EmbedColor.GOLD, admin_role_ids=["111"], _id=oid)
+    config = ServerConfig(
+        server_id="123",
+        embed_color=EmbedColor.GOLD,
+        admin_role_ids=["111"],
+        blocked_role_ids=["222"],
+        _id=oid,
+    )
     with pytest.raises(ValidationError, match="frozen"):
         config.embed_color = EmbedColor.RED  # type: ignore[misc]
 
@@ -204,8 +226,11 @@ def test_server_config_from_dict_null_defaults_copy_isolation_and_errors():
     assert cloned == config and cloned is not config
     assert cloned._id == oid
     assert cloned.admin_role_ids is not config.admin_role_ids
+    assert cloned.blocked_role_ids is not config.blocked_role_ids
     cloned.admin_role_ids.append("999")
+    cloned.blocked_role_ids.append("888")
     assert config.admin_role_ids == ["111"]
+    assert config.blocked_role_ids == ["222"]
 
 
 def test_user_timeout_model_normalizes_ids_utc_datetimes_and_roundtrips():

@@ -11,10 +11,15 @@ from db.constants import EmbedColor
 from services.config.actions import (
     clear_fame_emoji,
     update_admin_roles,
+    update_blocked_roles,
     update_embed_color,
     update_party_divider_role,
 )
-from services.config.common import ensure_not_self_lockout, extract_custom_admin_role_ids
+from services.config.common import (
+    ensure_not_self_lockout,
+    extract_blocked_role_ids,
+    extract_custom_admin_role_ids,
+)
 from services.config.errors import ConfigError
 from utils.interactions import send_ephemeral_notice
 from views.common import (
@@ -167,6 +172,65 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
             config=updated_config,
             guild=ctx.guild,
             note="Updated admin roles.",
+        )
+        await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
+
+
+class BlockedRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
+    """Multi-role picker for configuring server blocked roles without pinging."""
+
+    def __init__(self, *, role_ids: Sequence[str], guild: discord.Guild | None) -> None:
+        super().__init__(
+            placeholder="Select blocked roles (clear all to unblock)...",
+            min_values=0,
+            max_values=MAX_ROLE_SELECT_VALUES,
+            default_values=_build_default_role_values(role_ids=role_ids, guild=guild),
+        )
+
+    def sync_selected(self, *, role_ids: Sequence[str], guild: discord.Guild | None) -> None:
+        self.default_values = _build_default_role_values(role_ids=role_ids, guild=guild)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: ConfigEditView | None = self.view
+        if view is None:
+            return
+        if not await authorize_admin_interaction(
+            interaction=interaction,
+            author_id=view.author_id,
+            db=view.db,
+        ):
+            return
+
+        ctx = view.sync_guild_context(interaction=interaction)
+        try:
+            proposed_role_ids = extract_blocked_role_ids(
+                roles=self.values,
+                guild_id=ctx.guild_id,
+            )
+            updated_config = await update_blocked_roles(
+                ctx=ctx,
+                actor=interaction.user,
+                proposed_role_ids=proposed_role_ids,
+            )
+        except ConfigError as err:
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=format_config_error_message(error=err),
+            )
+            return
+        except Exception as err:
+            logger.exception("Failed to save blocked roles for server %s", ctx.guild_id)
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+            )
+            return
+
+        note = "Updated blocked roles." if updated_config.blocked_role_ids else "Cleared blocked roles."
+        view.sync_from_config(
+            config=updated_config,
+            guild=ctx.guild,
+            note=note,
         )
         await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
 

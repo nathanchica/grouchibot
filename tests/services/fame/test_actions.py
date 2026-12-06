@@ -6,10 +6,11 @@ import discord
 import pytest
 
 from db.constants import DEFAULT_FAME_CARD_TTL, EmbedColor, FameSource
-from db.errors import DuplicateRecordError, TimeoutLookupError
-from db.models import FameCard, ServerConfig, UserTimeout
+from db.errors import DuplicateRecordError, ServerConfigLookupError, TimeoutLookupError
+from db.models import FameCard, ServerConfig
+from services.common import UserRestriction
 from services.context import GuildContext
-from services.errors import AdminPermissionError
+from services.errors import AdminPermissionError, RestrictionVerificationError
 from services.fame.actions import (
     AdminSetFameResult,
     FameActionResult,
@@ -152,19 +153,24 @@ async def test_prepare_give_fame_button_click_handles_timeout_ttl_and_card_error
     db = MagicMock()
     ctx = GuildContext(db=db, guild_id=111)
 
-    with patch("services.fame.actions.fetch_active_timeout", new=AsyncMock(side_effect=TimeoutLookupError("err"))):
-        err_prep = await prepare_give_fame_button_click(
-            ctx=ctx,
-            card_id=TEST_CARD_ID,
-            user=444,
-            message_id=555,
-            message_created_at=now,
-        )
-    assert err_prep.status == "error"
+    for lookup_err in (
+        TimeoutLookupError("err"),
+        ServerConfigLookupError("cfg err"),
+        RestrictionVerificationError("fetch failed"),
+    ):
+        with patch("services.fame.actions.check_user_restriction", new=AsyncMock(side_effect=lookup_err)):
+            err_prep = await prepare_give_fame_button_click(
+                ctx=ctx,
+                card_id=TEST_CARD_ID,
+                user=444,
+                message_id=555,
+                message_created_at=now,
+            )
+        assert err_prep.status == "error"
 
     expires = now + timedelta(minutes=10)
-    timeout = UserTimeout(server_id="111", user_id="444", moderator_id="222", expires_at=expires)
-    with patch("services.fame.actions.fetch_active_timeout", new=AsyncMock(return_value=timeout)):
+    timeout_restriction = UserRestriction.timeout(expires_at=expires)
+    with patch("services.fame.actions.check_user_restriction", new=AsyncMock(return_value=timeout_restriction)):
         to_prep = await prepare_give_fame_button_click(
             ctx=ctx,
             card_id=TEST_CARD_ID,
@@ -172,11 +178,23 @@ async def test_prepare_give_fame_button_click_handles_timeout_ttl_and_card_error
             message_id=555,
             message_created_at=now,
         )
-    assert to_prep.status == "timeout"
-    assert to_prep.expires_at == expires
+    assert to_prep.status == "restricted"
+    assert to_prep.restriction == timeout_restriction
+
+    blocked_restriction = UserRestriction.blocked_role()
+    with patch("services.fame.actions.check_user_restriction", new=AsyncMock(return_value=blocked_restriction)):
+        blocked_prep = await prepare_give_fame_button_click(
+            ctx=ctx,
+            card_id=TEST_CARD_ID,
+            user=444,
+            message_id=555,
+            message_created_at=now,
+        )
+    assert blocked_prep.status == "restricted"
+    assert blocked_prep.restriction == blocked_restriction
 
     with (
-        patch("services.fame.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.fame.actions.check_user_restriction", new=AsyncMock(return_value=None)),
         patch("services.fame.actions.get_fame_card_record", new=AsyncMock()) as mock_get_card,
     ):
         expired_ttl = await prepare_give_fame_button_click(
@@ -191,7 +209,7 @@ async def test_prepare_give_fame_button_click_handles_timeout_ttl_and_card_error
 
     future_created = now + timedelta(days=365)
     with (
-        patch("services.fame.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.fame.actions.check_user_restriction", new=AsyncMock(return_value=None)),
         patch("services.fame.actions.get_fame_card_record", new=AsyncMock()) as mock_get_card,
     ):
         ctx_now_expired = await prepare_give_fame_button_click(
@@ -206,7 +224,7 @@ async def test_prepare_give_fame_button_click_handles_timeout_ttl_and_card_error
 
     past_created = now - timedelta(days=365)
     with (
-        patch("services.fame.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.fame.actions.check_user_restriction", new=AsyncMock(return_value=None)),
         patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=None)) as mock_get_card,
     ):
         ctx_now_not_expired = await prepare_give_fame_button_click(
@@ -221,7 +239,7 @@ async def test_prepare_give_fame_button_click_handles_timeout_ttl_and_card_error
 
     with (
         caplog.at_level(logging.WARNING),
-        patch("services.fame.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.fame.actions.check_user_restriction", new=AsyncMock(return_value=None)),
         patch(
             "services.fame.actions.get_fame_card_record",
             new=AsyncMock(
@@ -263,7 +281,7 @@ async def test_prepare_give_fame_button_click_eligibility_and_ready_context():
     party_card = _make_fame_card(actor_id="222", target_ids=["222", "333", "444"])
 
     with (
-        patch("services.fame.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.fame.actions.check_user_restriction", new=AsyncMock(return_value=None)),
         patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=single_card)),
     ):
         actor_prep = await prepare_give_fame_button_click(
@@ -281,7 +299,7 @@ async def test_prepare_give_fame_button_click_eligibility_and_ready_context():
     assert self_prep.error.code is FameErrorCode.SELF_FAME
 
     with (
-        patch("services.fame.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.fame.actions.check_user_restriction", new=AsyncMock(return_value=None)),
         patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=party_card)),
     ):
         target_prep = await prepare_give_fame_button_click(

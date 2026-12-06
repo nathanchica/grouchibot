@@ -7,10 +7,11 @@ import discord
 import pytest
 
 from db.constants import FameSource
+from services.common import UserRestriction
 from services.fame.actions import GiveFameButtonPreparation, GiveFameButtonResult, GiveFameClickContext
 from services.fame.common import MENTION_RAISE_FAME, SLASH_DROP_FAME, SLASH_RAISE_FAME, FameActionSpec
 from services.fame.errors import FameError
-from utils.constants import GENERIC_ERROR
+from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR
 from views.common import format_timeout_notice
 from views.fame import card as card_module
 from views.fame.card import FameActionView, GiveFameButton, _get_message_created_at
@@ -150,11 +151,31 @@ async def test_give_fame_button_callback_handles_guards_and_prep_states(
     monkeypatch.setattr(
         card_module,
         "prepare_give_fame_button_click",
-        AsyncMock(return_value=GiveFameButtonPreparation(status="timeout", expires_at=expires_at)),
+        AsyncMock(
+            return_value=GiveFameButtonPreparation(
+                status="restricted",
+                restriction=UserRestriction.timeout(expires_at=expires_at),
+            )
+        ),
     )
     to_interaction = _make_interaction(message=msg)
     await button.callback(to_interaction)  # type: ignore[arg-type]
     notice_mock.assert_awaited_with(interaction=to_interaction, message=format_timeout_notice(expires_at=expires_at))
+
+    # Blocked role -> generic bot access denied notice.
+    monkeypatch.setattr(
+        card_module,
+        "prepare_give_fame_button_click",
+        AsyncMock(
+            return_value=GiveFameButtonPreparation(
+                status="restricted",
+                restriction=UserRestriction.blocked_role(),
+            )
+        ),
+    )
+    blocked_interaction = _make_interaction(message=msg)
+    await button.callback(blocked_interaction)  # type: ignore[arg-type]
+    notice_mock.assert_awaited_with(interaction=blocked_interaction, message=BOT_ACCESS_DENIED_ERROR)
 
     # Rejected -> formatted error message.
     monkeypatch.setattr(

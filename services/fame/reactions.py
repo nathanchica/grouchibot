@@ -1,14 +1,16 @@
 import logging
 from datetime import timedelta
 
+import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import FameSource
-from db.errors import DuplicateRecordError, TimeoutLookupError
+from db.errors import DatabaseUnavailableError, DuplicateRecordError
 from db.fame import modify_user_fame
 from db.models import ServerConfig
 from db.server_config import get_server_config
-from db.timeouts import fetch_active_timeout
+from services.common import check_user_restriction
+from services.errors import RestrictionVerificationError
 from services.fame.errors import FameError
 from utils.emoji import emoji_comparison_key
 
@@ -33,8 +35,10 @@ async def resolve_reaction_fame_delta(
     server_id: str,
     user_id: int,
     reaction_emoji: str,
+    reactor: discord.Member | discord.User | None = None,
+    guild: discord.Guild | None = None,
 ) -> int | None:
-    """Loads server config, matches configured reaction emoji, and verifies no active user timeout."""
+    """Loads server config, matches configured reaction emoji, and verifies no user restriction."""
     try:
         config = await get_server_config(db=db, server_id=server_id)
     except Exception:
@@ -49,14 +53,16 @@ async def resolve_reaction_fame_delta(
         return None
 
     try:
-        active_timeout = await fetch_active_timeout(
+        restriction = await check_user_restriction(
             db=db,
             guild_id=server_id,
-            user_id=str(user_id),
+            user=reactor if reactor is not None else user_id,
+            config=config,
+            guild=guild,
         )
-    except TimeoutLookupError:
+    except (DatabaseUnavailableError, RestrictionVerificationError):
         return None
-    if active_timeout is not None:
+    if restriction is not None:
         return None
 
     return delta
