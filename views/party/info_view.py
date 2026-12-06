@@ -18,7 +18,7 @@ from services.party.actions import (
     load_party_members_page,
     prepare_party_join,
 )
-from services.party.errors import PartyNotFoundError, PartyServiceError
+from services.party.errors import PartyError, PartyErrorCode
 from services.party.roles import PartyRoleWarningCode
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
@@ -72,10 +72,10 @@ class _PartyJoinButton(discord.ui.Button["PartyInfoView"]):
                 party_id=view.party_id,
                 guild=interaction.guild,
             )
-        except PartyNotFoundError:
-            await view.handle_party_missing(interaction)
-            return
-        except PartyServiceError as err:
+        except PartyError as err:
+            if err.code is PartyErrorCode.PARTY_NOT_FOUND:
+                await view.handle_party_missing(interaction)
+                return
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_party_error_message(error=err),
@@ -130,8 +130,14 @@ class _PartyViewMembersButton(discord.ui.Button["PartyInfoView"]):
                 bot=bot,
                 existing_display_names=view.display_names,
             )
-        except PartyNotFoundError:
-            await view.handle_party_missing(interaction)
+        except PartyError as err:
+            if err.code is PartyErrorCode.PARTY_NOT_FOUND:
+                await view.handle_party_missing(interaction)
+                return
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=format_party_error_message(error=err),
+            )
             return
         except Exception as err:
             logger.exception("Failed to load party members on card %s in server %s", view.party_id, guild.id)
@@ -170,10 +176,10 @@ class _PartyMyInfoButton(discord.ui.Button["PartyInfoView"]):
                 party_id=view.party_id,
                 guild=interaction.guild,
             )
-        except PartyNotFoundError:
-            await view.handle_party_missing(interaction)
-            return
-        except PartyServiceError as err:
+        except PartyError as err:
+            if err.code is PartyErrorCode.PARTY_NOT_FOUND:
+                await view.handle_party_missing(interaction)
+                return
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_party_error_message(error=err),
@@ -220,10 +226,10 @@ class _PartyLeaveButton(discord.ui.Button["PartyInfoView"]):
                 guild=interaction.guild,
                 actor=interaction.user if isinstance(interaction.user, discord.Member) else None,
             )
-        except PartyNotFoundError:
-            await view.handle_party_missing(interaction)
-            return
-        except PartyServiceError as err:
+        except PartyError as err:
+            if err.code is PartyErrorCode.PARTY_NOT_FOUND:
+                await view.handle_party_missing(interaction)
+                return
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_party_error_message(error=err),
@@ -318,8 +324,14 @@ class _PartyReturnToInfoButton(discord.ui.Button["PartyInfoView"]):
                 bot=bot,
                 existing_display_names=view.display_names,
             )
-        except PartyNotFoundError:
-            await view.handle_party_missing(interaction)
+        except PartyError as err:
+            if err.code is PartyErrorCode.PARTY_NOT_FOUND:
+                await view.handle_party_missing(interaction)
+                return
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=format_party_error_message(error=err),
+            )
             return
         except Exception as err:
             logger.exception("Failed to return to party info on card %s in server %s", view.party_id, guild.id)
@@ -625,8 +637,16 @@ class PartyInfoView(discord.ui.LayoutView):
                 self.display_names.update(members_data.display_names)
                 self.set_members_page_data(members_page=members_data.page)
                 loaded_warnings = members_data.role_warnings
-        except PartyNotFoundError:
-            await self.handle_party_missing(interaction)
+        except PartyError as err:
+            if err.code is PartyErrorCode.PARTY_NOT_FOUND:
+                await self.handle_party_missing(interaction)
+                return False
+            if reraise_on_error:
+                raise
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=format_party_error_message(error=err),
+            )
             return False
         except Exception as err:
             if reraise_on_error:

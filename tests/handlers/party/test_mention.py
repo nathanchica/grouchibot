@@ -12,6 +12,7 @@ from db.models import Party, PartyMember
 from db.parties.types import PartyInfoSummary, PartyListEntry, PartyListPage
 from handlers.common import is_mention_command_succeeded
 from handlers.party.mention import handle_mention_party
+from services.errors import AdminPermissionError
 from services.party.actions import (
     AddPartyMembersOutcome,
     DemotePartyLeadersOutcome,
@@ -25,7 +26,7 @@ from services.party.actions import (
     PromotePartyLeadersOutcome,
     RemovePartyMemberResult,
 )
-from services.party.errors import PartyNotFoundError, PartyPermissionError
+from services.party.errors import PartyError
 from utils.constants import GUILD_ONLY_ERROR
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.info_view import PartyInfoView
@@ -499,7 +500,9 @@ async def test_handle_mention_party_service_errors_stay_unmarked_and_unexpected_
     not_found_ctx = _make_context()
     with patch(
         "handlers.party.mention.load_party_info_card",
-        new=AsyncMock(side_effect=PartyNotFoundError(alias="missing")),
+        new=AsyncMock(
+            side_effect=PartyError.not_found(alias="missing"),
+        ),
     ):
         await handle_mention_party(bot=bot, context=not_found_ctx, args="missing")
     assert "Could not find a party with alias `missing`." in not_found_ctx.reply.await_args.args[0]
@@ -508,7 +511,9 @@ async def test_handle_mention_party_service_errors_stay_unmarked_and_unexpected_
     perm_ctx = _make_context()
     with patch(
         "handlers.party.mention.prepare_party_edit",
-        new=AsyncMock(side_effect=PartyPermissionError(action="edit", alias="zak")),
+        new=AsyncMock(
+            side_effect=PartyError.permission_denied(action="edit", alias="zak"),
+        ),
     ):
         await handle_mention_party(bot=bot, context=perm_ctx, args="zak edit")
     assert "Only a party leader or a server admin can edit `zak`." in perm_ctx.reply.await_args.args[0]
@@ -521,3 +526,12 @@ async def test_handle_mention_party_service_errors_stay_unmarked_and_unexpected_
     ):
         await handle_mention_party(bot=bot, context=db_err_ctx, args="list")
     assert is_mention_command_succeeded(context=db_err_ctx) is False
+
+    # Leaked non-PartyError ServiceError is not caught by `except PartyError`.
+    foreign_err_ctx = _make_context()
+    with (
+        patch("handlers.party.mention.load_server_parties_page", new=AsyncMock(side_effect=AdminPermissionError())),
+        pytest.raises(AdminPermissionError),
+    ):
+        await handle_mention_party(bot=bot, context=foreign_err_ctx, args="list")
+    assert is_mention_command_succeeded(context=foreign_err_ctx) is False

@@ -9,7 +9,7 @@ import pytest
 from db.constants import EmbedColor
 from db.models import ServerConfig
 from services.config.actions import EmojiPickerReactionOutcome
-from services.config.errors import ConfigSaveError, InvalidEmojiInputError
+from services.config.errors import ConfigError
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
 from views.common import format_timeout_notice
 from views.config import editor as editor_module
@@ -91,7 +91,7 @@ async def test_emoji_picker_handles_retry_then_saved_reaction_and_cleans_up_reac
             EmojiPickerReactionOutcome(
                 status="retry",
                 config=initial,
-                error=InvalidEmojiInputError(reason="external_emoji", raw_value="999"),
+                error=ConfigError.emoji_external(raw_value="999"),
             ),
             EmojiPickerReactionOutcome(status="saved", config=saved),
         ]
@@ -130,22 +130,8 @@ async def test_emoji_picker_handles_retry_then_saved_reaction_and_cleans_up_reac
             format_timeout_notice(expires_at=datetime(2025, 8, 1, 12, 0, tzinfo=UTC)),
         ),
         (EmojiPickerReactionOutcome(status="unauthorized"), ADMIN_PERMISSION_ERROR),
-        (
-            EmojiPickerReactionOutcome(
-                status="save_error",
-                is_db_error=True,
-                error=ConfigSaveError(action="emoji", is_db_error=True),
-            ),
-            GENERIC_ERROR,
-        ),
-        (
-            EmojiPickerReactionOutcome(
-                status="save_error",
-                is_db_error=False,
-                error=ConfigSaveError(action="emoji", is_db_error=False),
-            ),
-            CONFIG_SAVE_ERROR,
-        ),
+        (EmojiPickerReactionOutcome(status="save_error", is_db_error=True), GENERIC_ERROR),
+        (EmojiPickerReactionOutcome(status="save_error", is_db_error=False), CONFIG_SAVE_ERROR),
     ],
 )
 async def test_emoji_picker_exits_with_expected_note_for_terminal_outcomes(

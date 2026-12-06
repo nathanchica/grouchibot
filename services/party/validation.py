@@ -1,4 +1,5 @@
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Final
 
@@ -14,13 +15,7 @@ from db.constants import (
     PARTY_RESERVED_ALIASES,
 )
 from db.validators import ensure_utc_datetime
-from services.party.errors import (
-    InvalidPartyAliasError,
-    InvalidPartyBioError,
-    InvalidPartyDescriptionError,
-    InvalidPartyDurationError,
-    InvalidPartyNameError,
-)
+from services.party.errors import PartyError
 from utils.duration import InvalidDurationError, parse_duration
 from utils.text import normalize_single_line
 
@@ -30,34 +25,26 @@ _PARTY_ALIAS_RE: Final[re.Pattern[str]] = re.compile(PARTY_ALIAS_PATTERN)
 def validate_party_name(*, name: object) -> str:
     """Validates and single-line normalizes a required party display name (1-50 chars)."""
     if not isinstance(name, str):
-        raise InvalidPartyNameError(reason="missing")
+        raise PartyError.name_missing()
     normalized = normalize_single_line(text=name)
     if normalized is None:
-        raise InvalidPartyNameError(reason="missing")
+        raise PartyError.name_missing()
     if len(normalized) > PARTY_NAME_MAX_LENGTH:
-        raise InvalidPartyNameError(reason="too_long", max_length=PARTY_NAME_MAX_LENGTH)
+        raise PartyError.name_too_long(max_length=PARTY_NAME_MAX_LENGTH)
     return normalized
 
 
 def validate_party_alias(*, alias: object, allow_reserved: bool = False) -> str:
     """Validates and lowercases a party alias (`^[a-z0-9_-]{1,8}$`), rejecting reserved keywords by default."""
     if not isinstance(alias, str):
-        raise InvalidPartyAliasError(reason="missing", max_length=PARTY_ALIAS_MAX_LENGTH)
+        raise PartyError.alias_missing(max_length=PARTY_ALIAS_MAX_LENGTH)
     normalized = alias.strip().lower()
     if not normalized:
-        raise InvalidPartyAliasError(reason="missing", max_length=PARTY_ALIAS_MAX_LENGTH)
+        raise PartyError.alias_missing(max_length=PARTY_ALIAS_MAX_LENGTH)
     if not _PARTY_ALIAS_RE.fullmatch(normalized):
-        raise InvalidPartyAliasError(
-            reason="invalid_format",
-            alias=normalized,
-            max_length=PARTY_ALIAS_MAX_LENGTH,
-        )
+        raise PartyError.alias_invalid_format(alias=normalized, max_length=PARTY_ALIAS_MAX_LENGTH)
     if not allow_reserved and normalized in PARTY_RESERVED_ALIASES:
-        raise InvalidPartyAliasError(
-            reason="reserved",
-            alias=normalized,
-            max_length=PARTY_ALIAS_MAX_LENGTH,
-        )
+        raise PartyError.alias_reserved(alias=normalized)
     return normalized
 
 
@@ -66,7 +53,7 @@ def _validate_optional_party_text(
     value: object,
     field_name: str,
     max_length: int,
-    error_cls: type[InvalidPartyDescriptionError] | type[InvalidPartyBioError],
+    error_factory: Callable[[int], PartyError],
 ) -> str | None:
     if value is None:
         return None
@@ -76,7 +63,7 @@ def _validate_optional_party_text(
     if normalized is None:
         return None
     if len(normalized) > max_length:
-        raise error_cls(reason="too_long", max_length=max_length)
+        raise error_factory(max_length)
     return normalized
 
 
@@ -86,7 +73,7 @@ def validate_party_description(*, description: object) -> str | None:
         value=description,
         field_name="description",
         max_length=PARTY_DESCRIPTION_MAX_LENGTH,
-        error_cls=InvalidPartyDescriptionError,
+        error_factory=lambda limit: PartyError.description_too_long(max_length=limit),
     )
 
 
@@ -96,7 +83,7 @@ def validate_party_bio(*, bio: object) -> str | None:
         value=bio,
         field_name="bio",
         max_length=PARTY_BIO_MAX_LENGTH,
-        error_cls=InvalidPartyBioError,
+        error_factory=lambda limit: PartyError.bio_too_long(max_length=limit),
     )
 
 
@@ -112,11 +99,11 @@ def validate_party_duration(*, raw_duration: str | None) -> timedelta:
             max_seconds=MAX_TEMP_PARTY_SECONDS,
         )
     except InvalidDurationError as err:
-        raise InvalidPartyDurationError(
-            reason=err.reason,
-            raw_value=err.raw_value,
-            min_seconds=MIN_TEMP_PARTY_SECONDS,
-            max_seconds=MAX_TEMP_PARTY_SECONDS,
+        raise PartyError.duration(
+            code=err.code,
+            raw_value=err.context.raw_value,
+            min_seconds=err.context.min_seconds,
+            max_seconds=err.context.max_seconds,
         ) from err
 
 

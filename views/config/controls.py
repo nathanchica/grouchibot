@@ -20,8 +20,10 @@ from views.common import (
     authorize_admin_config,
     authorize_admin_interaction,
     authorize_caller_interaction,
+    sanitize_db_error_message,
 )
 from views.config.formatting import (
+    CONFIG_SAVE_ERROR,
     MAX_ROLE_SELECT_VALUES,
     build_reset_prompt_embed,
     format_config_error_message,
@@ -94,10 +96,11 @@ class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
                 guild_id=interaction.guild.id,
                 embed_color=selected_value,
             )
-        except ConfigError as err:
+        except Exception as err:
+            logger.exception("Failed to save embed color for server %s", interaction.guild.id)
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=format_config_error_message(error=err),
+                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
             )
             return
 
@@ -151,6 +154,13 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
                 message=format_config_error_message(error=err),
             )
             return
+        except Exception as err:
+            logger.exception("Failed to save admin roles for server %s", interaction.guild.id)
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+            )
+            return
 
         view.sync_from_config(
             config=updated_config,
@@ -196,6 +206,13 @@ class PartyDividerRoleSelect(discord.ui.RoleSelect["ConfigEditView"]):
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_config_error_message(error=err),
+            )
+            return
+        except Exception as err:
+            logger.exception("Failed to save party divider role for server %s", interaction.guild.id)
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
             )
             return
 
@@ -269,6 +286,13 @@ class ClearPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_config_error_message(error=err),
+            )
+            return
+        except Exception as err:
+            logger.exception("Failed to clear %s fame emoji for server %s", field, interaction.guild.id)
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
             )
             return
 

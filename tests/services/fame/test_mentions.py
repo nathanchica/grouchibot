@@ -11,13 +11,9 @@ from pymongo.errors import ServerSelectionTimeoutError
 from db.constants import EmbedColor, FameSource
 from db.errors import DuplicateRecordError
 from db.fame import FameBoardEntry, FameBoardPage
+from services.errors import CommonErrorCode
 from services.fame.common import FameProfileSummary
-from services.fame.errors import (
-    DuplicateFameActionError,
-    FameGuildOnlyError,
-    FameParseError,
-    SelfFameError,
-)
+from services.fame.errors import FameError, FameErrorCode
 from services.fame.mentions import (
     MentionFameBoardResult,
     MentionFameCheckResult,
@@ -166,7 +162,8 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
             source=FameSource.FAME_MENTION_COMMAND,
         )
     assert rejected_parse.status == "rejected"
-    assert isinstance(rejected_parse.error, FameParseError)
+    assert isinstance(rejected_parse.error, FameError)
+    assert rejected_parse.error.code is FameErrorCode.PARSE_MISSING_TARGETS
     mock_modify.assert_not_awaited()
 
     # Defensive check if parser were ever to return actor inside targets
@@ -190,13 +187,14 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
             source=FameSource.FAME_MENTION_COMMAND,
         )
     assert self_guard.status == "rejected"
-    assert isinstance(self_guard.error, SelfFameError)
+    assert isinstance(self_guard.error, FameError)
+    assert self_guard.error.code is FameErrorCode.SELF_FAME
     mock_modify.assert_not_awaited()
 
     parsed_ok = FameMentionParseResult(targets=(bob,), all_targets=(bob,))
     for dup_exc in (
         DuplicateRecordError("dup"),
-        DuplicateFameActionError(source=FameSource.FAME_MENTION_COMMAND, target_ids=[str(TARGET_1_ID)]),
+        FameError.duplicate_action(source=FameSource.FAME_MENTION_COMMAND, target_ids=[str(TARGET_1_ID)]),
     ):
         with (
             patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
@@ -217,7 +215,10 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
     with (
         patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
         patch("services.fame.mentions.parse_fame_mention_args", new=AsyncMock(return_value=parsed_ok)),
-        patch("services.fame.mentions.modify_users_fame", new=AsyncMock(side_effect=SelfFameError(action="raise"))),
+        patch(
+            "services.fame.mentions.modify_users_fame",
+            new=AsyncMock(side_effect=FameError.self_fame(action="raise")),
+        ),
     ):
         fame_err_res = await execute_mention_fame(
             db=db,
@@ -229,7 +230,8 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
             source=FameSource.FAME_MENTION_COMMAND,
         )
     assert fame_err_res.status == "rejected"
-    assert isinstance(fame_err_res.error, SelfFameError)
+    assert isinstance(fame_err_res.error, FameError)
+    assert fame_err_res.error.code is FameErrorCode.SELF_FAME
 
     with (
         caplog.at_level(logging.ERROR),
@@ -360,11 +362,16 @@ async def test_execute_mention_fame_check_outcomes():
 
     with patch(
         "services.fame.mentions.parse_fame_check_args",
-        new=AsyncMock(return_value=FameCheckParseResult(error=FameParseError(reason="missing_check_target"))),
+        new=AsyncMock(
+            return_value=FameCheckParseResult(
+                error=FameError.parse(code=FameErrorCode.PARSE_MISSING_CHECK_TARGET, action="check")
+            )
+        ),
     ):
         rejected = await execute_mention_fame_check(db=MagicMock(), context=ctx, args=None)
     assert rejected.status == "rejected"
-    assert isinstance(rejected.error, FameParseError)
+    assert isinstance(rejected.error, FameError)
+    assert rejected.error.code is FameErrorCode.PARSE_MISSING_CHECK_TARGET
 
     parsed_ok = FameCheckParseResult(target=bob)
     with (
@@ -404,12 +411,13 @@ async def test_execute_mention_fame_board_outcomes():
     dm_ctx = _make_context(in_dm=True)
     dm_res = await execute_mention_fame_board(db=MagicMock(), context=dm_ctx)
     assert dm_res.status == "rejected"
-    assert isinstance(dm_res.error, FameGuildOnlyError)
+    assert isinstance(dm_res.error, FameError)
+    assert dm_res.error.code is CommonErrorCode.GUILD_ONLY
 
     extra_res = await execute_mention_fame_board(db=MagicMock(), context=ctx, extra="unexpected")
     assert extra_res.status == "rejected"
-    assert isinstance(extra_res.error, FameParseError)
-    assert extra_res.error.reason == "invalid_board_usage"
+    assert isinstance(extra_res.error, FameError)
+    assert extra_res.error.code is FameErrorCode.PARSE_INVALID_BOARD_USAGE
 
     with patch("services.fame.mentions.get_server_fame_board_page", new=AsyncMock(side_effect=RuntimeError("boom"))):
         err_res = await execute_mention_fame_board(db=MagicMock(), context=ctx)

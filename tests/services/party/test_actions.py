@@ -40,23 +40,9 @@ from services.party.actions import (
     sweep_expired_party_members,
     update_party_self_info,
 )
-from services.party.errors import (
-    AlreadyPartyMemberError,
-    InvalidPartyAliasError,
-    InvalidPartyDurationError,
-    NotPartyMemberError,
-    PartyAlreadyExistsError,
-    PartyBotTargetError,
-    PartyCapacityReachedError,
-    PartyLeaderCapacityReachedError,
-    PartyMemberNotFoundError,
-    PartyNotFoundError,
-    PartyPermissionError,
-    PartyTargetNotMemberError,
-    PartyTemporaryLeaderError,
-    PrivatePartyJoinError,
-)
+from services.party.errors import PartyError, PartyErrorCode
 from tests.db.parties.fake_collection import InMemoryPartiesCollection
+from utils.duration import DurationErrorCode
 from utils.lock import KeyedAsyncLock
 
 GUILD_ID = 111000000000000001
@@ -136,7 +122,7 @@ async def test_create_and_edit_server_party_rules_and_permissions():
     outsider = _make_member(user_id=USER_2_ID)
     now = datetime(2026, 12, 4, 10, 0, 0, tzinfo=UTC)
 
-    with pytest.raises(InvalidPartyAliasError) as reserved_exc:
+    with pytest.raises(PartyError) as reserved_exc:
         await create_server_party(
             db=db,
             guild_id=GUILD_ID,
@@ -145,7 +131,7 @@ async def test_create_and_edit_server_party_rules_and_permissions():
             alias="CREATE",
             category="boss",
         )
-    assert reserved_exc.value.reason == "reserved"
+    assert reserved_exc.value.code is PartyErrorCode.ALIAS_RESERVED
 
     created = await create_server_party(
         db=db,
@@ -166,7 +152,7 @@ async def test_create_and_edit_server_party_rules_and_permissions():
     assert created.party.members[0].bio == "Bishop 270"
     assert created.party.members[0].membership_type == PartyMembershipType.PERMANENT
 
-    with pytest.raises(PartyAlreadyExistsError) as dup_exc:
+    with pytest.raises(PartyError) as dup_exc:
         await create_server_party(
             db=db,
             guild_id=GUILD_ID,
@@ -175,7 +161,8 @@ async def test_create_and_edit_server_party_rules_and_permissions():
             alias="LUCID_1",
             category="boss",
         )
-    assert dup_exc.value.alias == "lucid_1"
+    assert dup_exc.value.code is PartyErrorCode.ALREADY_EXISTS
+    assert dup_exc.value.context.alias == "lucid_1"
 
     await create_server_party(
         db=db,
@@ -187,12 +174,13 @@ async def test_create_and_edit_server_party_rules_and_permissions():
         now=now,
     )
 
-    with pytest.raises(PartyPermissionError) as perm_exc:
+    with pytest.raises(PartyError) as perm_exc:
         await prepare_party_edit(db=db, guild_id=GUILD_ID, actor=outsider, alias="lucid_1")
-    assert perm_exc.value.action == "edit"
-    assert perm_exc.value.is_leaderless is False
+    assert perm_exc.value.code is PartyErrorCode.PERMISSION_DENIED
+    assert perm_exc.value.context.action == "edit"
+    assert perm_exc.value.context.is_leaderless is False
 
-    with pytest.raises(PartyPermissionError):
+    with pytest.raises(PartyError) as edit_perm_exc:
         await edit_server_party(
             db=db,
             guild_id=GUILD_ID,
@@ -200,6 +188,7 @@ async def test_create_and_edit_server_party_rules_and_permissions():
             party_id=created.party.id,  # type: ignore[arg-type]
             name="Hijacked",
         )
+    assert edit_perm_exc.value.code is PartyErrorCode.PERMISSION_DENIED
 
     # Leader can keep same normalized alias and clear description.
     edit_ctx = await prepare_party_edit(db=db, guild_id=GUILD_ID, actor=leader, alias="LUCID_1")
@@ -224,7 +213,7 @@ async def test_create_and_edit_server_party_rules_and_permissions():
     assert edited_leader.party.description is None
 
     # Renaming to an existing server alias fails cleanly.
-    with pytest.raises(PartyAlreadyExistsError) as rename_dup:
+    with pytest.raises(PartyError) as rename_dup:
         await edit_server_party(
             db=db,
             guild_id=GUILD_ID,
@@ -232,7 +221,8 @@ async def test_create_and_edit_server_party_rules_and_permissions():
             party_id=created.party.id,  # type: ignore[arg-type]
             alias="will",
         )
-    assert rename_dup.value.alias == "will"
+    assert rename_dup.value.code is PartyErrorCode.ALREADY_EXISTS
+    assert rename_dup.value.context.alias == "will"
 
     # Server admin can edit too even without being a party leader.
     edited_admin = await edit_server_party(
@@ -282,12 +272,14 @@ async def test_join_self_and_private_admin_access_workflows():
     assert perm_join.member.expires_at is None
     assert perm_join.member.bio == "NL 260"
 
-    with pytest.raises(AlreadyPartyMemberError):
+    with pytest.raises(PartyError) as prep_dup:
         await prepare_party_join(db=db, guild_id=GUILD_ID, actor=member, alias="train", now=now)
-    with pytest.raises(AlreadyPartyMemberError):
+    assert prep_dup.value.code is PartyErrorCode.ALREADY_MEMBER
+    with pytest.raises(PartyError) as join_dup:
         await join_server_party(db=db, guild_id=GUILD_ID, actor=member, alias="train", now=now)
+    assert join_dup.value.code is PartyErrorCode.ALREADY_MEMBER
 
-    with pytest.raises(InvalidPartyDurationError):
+    with pytest.raises(PartyError) as bad_dur:
         await join_server_party(
             db=db,
             guild_id=GUILD_ID,
@@ -297,6 +289,7 @@ async def test_join_self_and_private_admin_access_workflows():
             raw_duration="30s",
             now=now,
         )
+    assert bad_dur.value.code is DurationErrorCode.TOO_SHORT
 
     temp_join = await join_server_party(
         db=db,
@@ -360,10 +353,12 @@ async def test_join_self_and_private_admin_access_workflows():
         now=now,
     )
     assert priv.party.leader_ids == [str(LEADER_ID)]
-    with pytest.raises(PrivatePartyJoinError):
+    with pytest.raises(PartyError) as prep_priv:
         await prepare_party_join(db=db, guild_id=GUILD_ID, actor=non_admin, alias="secret", now=now)
-    with pytest.raises(PrivatePartyJoinError):
+    assert prep_priv.value.code is PartyErrorCode.PRIVATE_JOIN
+    with pytest.raises(PartyError) as join_priv:
         await join_server_party(db=db, guild_id=GUILD_ID, actor=non_admin, alias="secret", now=now)
+    assert join_priv.value.code is PartyErrorCode.PRIVATE_JOIN
 
     admin_join = await join_server_party(
         db=db,
@@ -382,10 +377,12 @@ async def test_join_self_and_private_admin_access_workflows():
         PartyMember(user_id=str(800000000000000000 + i), joined_at=now).to_dict() for i in range(PARTY_MAX_MEMBERS)
     ]
     col.docs[0]["leader_ids"] = [str(800000000000000000)]
-    with pytest.raises(PartyCapacityReachedError):
+    with pytest.raises(PartyError) as prep_cap:
         await prepare_party_join(db=db, guild_id=GUILD_ID, actor=admin, alias="train", now=now)
-    with pytest.raises(PartyCapacityReachedError):
+    assert prep_cap.value.code is PartyErrorCode.CAPACITY_REACHED
+    with pytest.raises(PartyError) as join_cap:
         await join_server_party(db=db, guild_id=GUILD_ID, actor=admin, alias="train", now=now)
+    assert join_cap.value.code is PartyErrorCode.CAPACITY_REACHED
 
 
 async def test_leaderless_persistence_and_admin_only_recovery():
@@ -431,9 +428,10 @@ async def test_leaderless_persistence_and_admin_only_recovery():
     assert left_leader.party.leader_ids == []
 
     # Regular members cannot manage a leaderless party; only server admins can.
-    with pytest.raises(PartyPermissionError) as perm_edit:
+    with pytest.raises(PartyError) as perm_edit:
         await prepare_party_edit(db=db, guild_id=GUILD_ID, actor=perm_user, alias="movie", now=now)
-    assert perm_edit.value.is_leaderless is True
+    assert perm_edit.value.code is PartyErrorCode.PERMISSION_DENIED
+    assert perm_edit.value.context.is_leaderless is True
 
     # Remaining members leave -> empty party stays alive with leader_ids=[].
     await leave_server_party(db=db, guild_id=GUILD_ID, actor_id=USER_3_ID, alias="movie", now=now)
@@ -483,16 +481,20 @@ async def test_leaderless_persistence_and_admin_only_recovery():
     assert priv_left.is_private is True
     assert priv_left.party.leader_ids == []
 
-    with pytest.raises(NotPartyMemberError):
+    with pytest.raises(PartyError) as not_member_exc:
         await leave_server_party(db=db, guild_id=GUILD_ID, actor_id=LEADER_ID, alias="priv", now=now)
-    with pytest.raises(PrivatePartyJoinError):
+    assert not_member_exc.value.code is PartyErrorCode.NOT_MEMBER
+    with pytest.raises(PartyError) as priv_join_exc:
         await join_server_party(db=db, guild_id=GUILD_ID, actor=leader, alias="priv", now=now)
-    with pytest.raises(PartyPermissionError) as add_perm:
+    assert priv_join_exc.value.code is PartyErrorCode.PRIVATE_JOIN
+    with pytest.raises(PartyError) as add_perm:
         await add_members_to_party(db=db, guild_id=GUILD_ID, actor=leader, alias="priv", targets=[leader], now=now)
-    assert add_perm.value.is_leaderless is True
-    with pytest.raises(PartyPermissionError) as del_perm:
+    assert add_perm.value.code is PartyErrorCode.PERMISSION_DENIED
+    assert add_perm.value.context.is_leaderless is True
+    with pytest.raises(PartyError) as del_perm:
         await prepare_party_delete(db=db, guild_id=GUILD_ID, actor=leader, alias="priv", now=now)
-    assert del_perm.value.is_leaderless is True
+    assert del_perm.value.code is PartyErrorCode.PERMISSION_DENIED
+    assert del_perm.value.context.is_leaderless is True
 
     # Server admin can recover empty private party via add without auto-promoting anyone.
     recovered = await add_members_to_party(
@@ -528,14 +530,15 @@ async def test_add_promote_demote_remove_and_delete_workflows():
     )
     assert created.party.id is not None
 
-    with pytest.raises(PartyBotTargetError):
+    with pytest.raises(PartyError) as bot_exc:
         await add_members_to_party(db=db, guild_id=GUILD_ID, actor=leader1, alias="quest", targets=[bot_user], now=now)
+    assert bot_exc.value.code is PartyErrorCode.BOT_TARGET
 
     non_member_user = MagicMock(spec=discord.User)
     non_member_user.id = USER_4_ID
     non_member_user.bot = False
     non_member_user.system = False
-    with pytest.raises(PartyMemberNotFoundError) as non_member_exc:
+    with pytest.raises(PartyError) as non_member_exc:
         await add_members_to_party(
             db=db,
             guild_id=GUILD_ID,
@@ -544,10 +547,11 @@ async def test_add_promote_demote_remove_and_delete_workflows():
             targets=[u2, non_member_user],  # type: ignore[list-item]
             now=now,
         )
-    assert non_member_exc.value.user_id == USER_4_ID
+    assert non_member_exc.value.code is PartyErrorCode.MEMBER_NOT_FOUND
+    assert non_member_exc.value.context.user_id == str(USER_4_ID)
 
     other_guild_member = _make_member(user_id=USER_4_ID, guild_id=OTHER_GUILD_ID)
-    with pytest.raises(PartyMemberNotFoundError) as other_guild_exc:
+    with pytest.raises(PartyError) as other_guild_exc:
         await add_members_to_party(
             db=db,
             guild_id=GUILD_ID,
@@ -556,10 +560,12 @@ async def test_add_promote_demote_remove_and_delete_workflows():
             targets=[other_guild_member],
             now=now,
         )
-    assert other_guild_exc.value.user_id == USER_4_ID
+    assert other_guild_exc.value.code is PartyErrorCode.MEMBER_NOT_FOUND
+    assert other_guild_exc.value.context.user_id == str(USER_4_ID)
 
-    with pytest.raises(PartyPermissionError):
+    with pytest.raises(PartyError) as add_perm_exc:
         await add_members_to_party(db=db, guild_id=GUILD_ID, actor=u2, alias="quest", targets=[u3], now=now)
+    assert add_perm_exc.value.code is PartyErrorCode.PERMISSION_DENIED
 
     # Partial overlap + deduplication skips already-present members cleanly.
     added = await add_members_to_party(
@@ -583,7 +589,7 @@ async def test_add_promote_demote_remove_and_delete_workflows():
         raw_duration="1h",
         now=now + timedelta(seconds=2),
     )
-    with pytest.raises(PartyTemporaryLeaderError) as temp_prom_exc:
+    with pytest.raises(PartyError) as temp_prom_exc:
         await promote_members_to_leaders(
             db=db,
             guild_id=GUILD_ID,
@@ -592,11 +598,12 @@ async def test_add_promote_demote_remove_and_delete_workflows():
             targets=[u2, u4],
             now=now + timedelta(seconds=3),
         )
-    assert temp_prom_exc.value.user_ids == (str(USER_4_ID),)
+    assert temp_prom_exc.value.code is PartyErrorCode.TEMPORARY_LEADER
+    assert temp_prom_exc.value.context.user_ids == (str(USER_4_ID),)
 
     # Non-member cannot be promoted.
     stranger = _make_member(user_id=777000000000000001)
-    with pytest.raises(PartyTargetNotMemberError) as prom_nonmember:
+    with pytest.raises(PartyError) as prom_nonmember:
         await promote_members_to_leaders(
             db=db,
             guild_id=GUILD_ID,
@@ -605,9 +612,10 @@ async def test_add_promote_demote_remove_and_delete_workflows():
             targets=[stranger],
             now=now + timedelta(seconds=3),
         )
-    assert prom_nonmember.value.action == "promote"
+    assert prom_nonmember.value.code is PartyErrorCode.TARGET_NOT_MEMBER
+    assert prom_nonmember.value.context.action == "promote"
 
-    with pytest.raises(PartyBotTargetError):
+    with pytest.raises(PartyError) as prom_bot_exc:
         await promote_members_to_leaders(
             db=db,
             guild_id=GUILD_ID,
@@ -616,6 +624,7 @@ async def test_add_promote_demote_remove_and_delete_workflows():
             targets=[bot_user],
             now=now,
         )
+    assert prom_bot_exc.value.code is PartyErrorCode.BOT_TARGET
 
     # Multi-target promote skips already-leader leader1 and promotes u2 and u3.
     promoted = await promote_members_to_leaders(
@@ -645,10 +654,12 @@ async def test_add_promote_demote_remove_and_delete_workflows():
     assert demoted.party.leader_ids == [str(USER_2_ID), str(USER_3_ID)]
 
     # Demoted leader1 is no longer a leader, so cannot kick or demote anymore.
-    with pytest.raises(PartyPermissionError):
+    with pytest.raises(PartyError) as kick_perm:
         await remove_member_from_party(db=db, guild_id=GUILD_ID, actor=leader1, alias="quest", target=u3, now=now)
-    with pytest.raises(PartyPermissionError):
+    assert kick_perm.value.code is PartyErrorCode.PERMISSION_DENIED
+    with pytest.raises(PartyError) as demote_perm:
         await demote_leaders_from_party(db=db, guild_id=GUILD_ID, actor=leader1, alias="quest", targets=[u2], now=now)
+    assert demote_perm.value.code is PartyErrorCode.PERMISSION_DENIED
 
     # Leaders can kick other leaders (u3 kicks u2).
     kicked_leader = await remove_member_from_party(
@@ -725,7 +736,7 @@ async def test_add_promote_demote_remove_and_delete_workflows():
     assert removed_departed.removed_user_id == str(DEPARTED_ID)
     assert removed_departed.self_removed is False
 
-    # 25-leader capacity check maps PartyLeaderCapacityError -> PartyLeaderCapacityReachedError.
+    # 25-leader capacity check maps PartyLeaderCapacityError -> PartyError(LEADER_CAPACITY_REACHED).
     extra = [_make_member(user_id=720000000000000000 + i) for i in range(PARTY_MAX_LEADERS + 1)]
     await add_members_to_party(
         db=db,
@@ -743,7 +754,7 @@ async def test_add_promote_demote_remove_and_delete_workflows():
         targets=extra[:PARTY_MAX_LEADERS],
         now=now + timedelta(seconds=14),
     )
-    with pytest.raises(PartyLeaderCapacityReachedError) as leader_cap_exc:
+    with pytest.raises(PartyError) as leader_cap_exc:
         await promote_members_to_leaders(
             db=db,
             guild_id=GUILD_ID,
@@ -752,23 +763,28 @@ async def test_add_promote_demote_remove_and_delete_workflows():
             targets=[extra[PARTY_MAX_LEADERS]],
             now=now + timedelta(seconds=15),
         )
-    assert leader_cap_exc.value.max_leaders == PARTY_MAX_LEADERS
+    assert leader_cap_exc.value.code is PartyErrorCode.LEADER_CAPACITY_REACHED
+    assert leader_cap_exc.value.context.limit == PARTY_MAX_LEADERS
 
     # Delete confirmation prep & deletion.
-    with pytest.raises(PartyPermissionError):
+    with pytest.raises(PartyError) as prep_del_perm:
         await prepare_party_delete(db=db, guild_id=GUILD_ID, actor=u3, alias="quest", now=now)
-    with pytest.raises(PartyPermissionError):
+    assert prep_del_perm.value.code is PartyErrorCode.PERMISSION_DENIED
+    with pytest.raises(PartyError) as del_perm_exc:
         await delete_server_party(db=db, guild_id=GUILD_ID, actor=u3, alias="quest", now=now)
+    assert del_perm_exc.value.code is PartyErrorCode.PERMISSION_DENIED
 
     del_ctx = await prepare_party_delete(db=db, guild_id=GUILD_ID, actor=admin, alias="quest", now=now)
     assert del_ctx.party.alias == "quest"
     deleted = await delete_server_party(db=db, guild_id=GUILD_ID, actor=admin, party_id=del_ctx.party.id, now=now)
     assert deleted.party.alias == "quest"
 
-    with pytest.raises(PartyNotFoundError):
+    with pytest.raises(PartyError) as info_nf:
         await load_party_info_card(db=db, guild_id=GUILD_ID, alias="quest", now=now)
-    with pytest.raises(PartyNotFoundError):
+    assert info_nf.value.code is PartyErrorCode.PARTY_NOT_FOUND
+    with pytest.raises(PartyError) as members_nf:
         await load_party_members_page(db=db, guild_id=GUILD_ID, alias="quest", now=now)
+    assert members_nf.value.code is PartyErrorCode.PARTY_NOT_FOUND
 
 
 async def test_sorted_info_members_pagination_autocomplete_and_sweep():
@@ -1162,8 +1178,9 @@ async def test_sweep_and_mutations_serialize_under_default_party_locks():
         sweep_done = await sweep_first
         assert sweep_done.members_deleted == 1
 
-        with pytest.raises(NotPartyMemberError):
+        with pytest.raises(PartyError) as leave_exc:
             await blocked_leave
+        assert leave_exc.value.code is PartyErrorCode.NOT_MEMBER
 
 
 async def test_locked_action_uses_consistent_now_between_auth_check_and_cas():
@@ -1962,7 +1979,7 @@ async def test_lazy_prune_expired_role_warnings_propagate_and_log(caplog: pytest
     expired_at_8 = await _seed_temp(70)
     with (
         caplog.at_level(logging.WARNING, logger="services.party.actions"),
-        pytest.raises(AlreadyPartyMemberError),
+        pytest.raises(PartyError) as err_exc,
     ):
         await join_server_party(
             db=db,
@@ -1972,6 +1989,7 @@ async def test_lazy_prune_expired_role_warnings_propagate_and_log(caplog: pytest
             guild=guild,
             now=expired_at_8,
         )
+    assert err_exc.value.code is PartyErrorCode.ALREADY_MEMBER
     assert any("Failed to unassign expired party role" in rec.message for rec in caplog.records)
 
     # 5. Background sweep logs warnings when role unassign fails.
@@ -2011,7 +2029,7 @@ async def test_create_raises_party_not_found_on_concurrent_delete_and_delete_fet
     # 1. Concurrent delete during create_server_party (update_party returns None) cleans up role & raises.
     with (
         patch("services.party.actions.update_party", new=AsyncMock(return_value=None)),
-        pytest.raises(PartyNotFoundError) as exc_info,
+        pytest.raises(PartyError) as exc_info,
     ):
         await create_server_party(
             db=db,
@@ -2024,8 +2042,9 @@ async def test_create_raises_party_not_found_on_concurrent_delete_and_delete_fet
             creator=leader,
             now=t0,
         )
-    assert exc_info.value.alias is None
-    assert exc_info.value.party_id is not None
+    assert exc_info.value.code is PartyErrorCode.PARTY_NOT_FOUND
+    assert exc_info.value.context.alias is None
+    assert exc_info.value.context.party_id is not None
     created_role.delete.assert_awaited_once_with(reason="Cleanup role for deleted party 'gone'")
 
     # 2. Normal create followed by immediate delete with uncached role still deletes via guild.fetch_role.

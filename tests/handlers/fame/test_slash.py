@@ -13,7 +13,7 @@ from handlers.fame.slash import (
 from services.errors import AdminPermissionError
 from services.fame.actions import AdminSetFameResult, FameActionResult
 from services.fame.common import FameProfileSummary
-from services.fame.errors import DuplicateFameActionError, SelfFameError
+from services.fame.errors import FameError
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
 from views.fame.card import FameActionView, GiveFameButton
 
@@ -213,7 +213,7 @@ async def test_handle_slash_adjust_fame_success_defers_and_sends_action_view(
     ("raised_error", "expected_message"),
     [
         (
-            DuplicateFameActionError(source=FameSource.FAME_RAISE_COMMAND, target_ids=["333"]),
+            FameError.duplicate_action(source=FameSource.FAME_RAISE_COMMAND, target_ids=["333"]),
             "You have already performed this fame action for <@333>!",
         ),
         (
@@ -304,7 +304,7 @@ async def test_handle_slash_set_fame_success_allows_self_target_and_sends_embed(
     ("raised_error", "expected_message"),
     [
         (AdminPermissionError(), ADMIN_PERMISSION_ERROR),
-        (SelfFameError(action="set"), "You cannot set your own fame!"),
+        (FameError.self_fame(action="set"), "You cannot set your own fame!"),
         (RuntimeError("unexpected"), GENERIC_ERROR),
     ],
 )

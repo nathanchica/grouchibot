@@ -7,7 +7,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.models import Party
 from services.party.actions import DeletePartyResult, delete_server_party
-from services.party.errors import PartyNotFoundError, PartyServiceError
+from services.party.errors import PartyError, PartyErrorCode
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from utils.text import escape_discord_text
@@ -96,18 +96,18 @@ class _ConfirmDeleteButton(discord.ui.Button["PartyDeleteConfirmView"]):
                 party_id=view.party_id,
                 guild=interaction.guild,
             )
-        except PartyNotFoundError:
-            view.disable_all()
-            view.stop()
-            view.render_status_layout(
-                title="Party Unavailable",
-                body=PARTY_NO_LONGER_EXISTS_ERROR,
-            )
-            await edit_view_from_interaction(interaction=interaction, view=view)
-            if view.on_party_missing is not None:
-                await view.on_party_missing(interaction)
-            return
-        except PartyServiceError as err:
+        except PartyError as err:
+            if err.code is PartyErrorCode.PARTY_NOT_FOUND:
+                view.disable_all()
+                view.stop()
+                view.render_status_layout(
+                    title="Party Unavailable",
+                    body=PARTY_NO_LONGER_EXISTS_ERROR,
+                )
+                await edit_view_from_interaction(interaction=interaction, view=view)
+                if view.on_party_missing is not None:
+                    await view.on_party_missing(interaction)
+                return
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_party_error_message(error=err),

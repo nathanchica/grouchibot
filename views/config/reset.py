@@ -8,9 +8,10 @@ from db.models import ServerConfig
 from services.config.actions import reset_server_config
 from services.config.errors import ConfigError
 from utils.interactions import send_ephemeral_notice
-from views.common import authorize_admin_interaction, authorize_caller_interaction
+from views.common import authorize_admin_interaction, authorize_caller_interaction, sanitize_db_error_message
 from views.config.formatting import (
     CONFIG_RESET_TIMEOUT_SECONDS,
+    CONFIG_SAVE_ERROR,
     build_config_embed,
     format_config_error_message,
 )
@@ -43,6 +44,13 @@ class _ConfirmResetButton(discord.ui.Button["ConfigResetConfirmView"]):
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_config_error_message(error=err),
+            )
+            return
+        except Exception as err:
+            logger.exception("Failed to reset server config for server %s", interaction.guild.id)
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
             )
             return
 

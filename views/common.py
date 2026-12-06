@@ -1,6 +1,6 @@
 import logging
 from datetime import datetime
-from typing import Final
+from typing import Final, assert_never
 
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -16,8 +16,14 @@ from utils.constants import (
     GENERIC_ERROR,
     GUILD_ONLY_ERROR,
 )
+from utils.duration import (
+    DEFAULT_MAX_DURATION_SECONDS,
+    DEFAULT_MIN_DURATION_SECONDS,
+    DurationErrorCode,
+    DurationErrorContext,
+)
 from utils.interactions import send_ephemeral_notice
-from utils.text import format_discord_timestamp
+from utils.text import format_code_preview, format_discord_timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +34,57 @@ CALLER_ONLY_USER_CONTROL_ERROR: Final[str] = "Only the user who ran this command
 def format_timeout_notice(*, expires_at: datetime) -> str:
     """Formats the user-facing message shown when a timed-out user attempts an action."""
     return f"You are timed out from using bot commands until {format_discord_timestamp(timestamp=expires_at)}."
+
+
+def _format_duration_bound(*, seconds: int) -> str:
+    """Formats a positive whole-second duration bound using its largest exact unit."""
+    units = (
+        (365 * 24 * 60 * 60, "year", "years"),
+        (24 * 60 * 60, "day", "days"),
+        (60 * 60, "hour", "hours"),
+        (60, "minute", "minutes"),
+    )
+    for unit_seconds, singular, plural in units:
+        if seconds % unit_seconds == 0:
+            count = seconds // unit_seconds
+            unit_label = singular if count == 1 else plural
+            return f"{count} {unit_label}"
+    unit_label = "second" if seconds == 1 else "seconds"
+    return f"{seconds} {unit_label}"
+
+
+def format_duration_error(
+    *,
+    code: DurationErrorCode,
+    context: DurationErrorContext | None = None,
+    label: str,
+    examples: str,
+) -> str:
+    """Formats a user-facing validation error for invalid duration strings."""
+    raw_value = context.raw_value if context is not None else None
+    min_seconds = (
+        context.min_seconds if context is not None and context.min_seconds is not None else DEFAULT_MIN_DURATION_SECONDS
+    )
+    max_seconds = (
+        context.max_seconds if context is not None and context.max_seconds is not None else DEFAULT_MAX_DURATION_SECONDS
+    )
+    match code:
+        case DurationErrorCode.MISSING:
+            return f"Please specify a {label.lower()} duration (e.g. {examples})."
+        case DurationErrorCode.MISSING_UNIT:
+            safe_preview = format_code_preview(text=raw_value or "")
+            return f"Please include a time unit with `{safe_preview}` (e.g. {examples})."
+        case DurationErrorCode.UNPARSEABLE:
+            safe_preview = format_code_preview(text=raw_value or "")
+            return f"Could not understand duration `{safe_preview}`. Try something like {examples}."
+        case DurationErrorCode.NON_POSITIVE:
+            return f"{label} duration must be greater than zero."
+        case DurationErrorCode.TOO_SHORT:
+            return f"{label} duration must be at least {_format_duration_bound(seconds=min_seconds)}."
+        case DurationErrorCode.TOO_LONG:
+            return f"{label} duration cannot exceed {_format_duration_bound(seconds=max_seconds)}."
+        case _:
+            assert_never(code)
 
 
 def sanitize_db_error_message(*, err: BaseException, fallback: str) -> str:

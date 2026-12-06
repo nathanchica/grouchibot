@@ -3,14 +3,16 @@ from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
+from pymongo.errors import ServerSelectionTimeoutError
 
 from db.constants import EmbedColor
 from db.models import ServerConfig
-from services.config.errors import ConfigSaveError, InvalidPartyDividerRoleError, SelfLockoutError
+from services.config.errors import ConfigError
+from utils.constants import GENERIC_ERROR
 from views.config import controls as controls_module
 from views.config.controls import _build_default_role_values
 from views.config.editor import ConfigEditView
-from views.config.formatting import MAX_ROLE_SELECT_VALUES
+from views.config.formatting import CONFIG_SAVE_ERROR, MAX_ROLE_SELECT_VALUES
 
 
 def _make_guild(*, guild_id: int = 1, valid_role_ids: set[int] | None = None) -> MagicMock:
@@ -84,10 +86,23 @@ async def test_embed_color_select_updates_config_or_surfaces_errors(
     monkeypatch.setattr(
         controls_module,
         "update_embed_color",
-        AsyncMock(side_effect=ConfigSaveError(action="embed_color", is_db_error=False)),
+        AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
     )
-    await view.color_select.callback(_make_interaction())  # type: ignore[arg-type]
-    notice_mock.assert_awaited_once()
+    db_err_ix = _make_interaction()
+    await view.color_select.callback(db_err_ix)  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once_with(interaction=db_err_ix, message=GENERIC_ERROR)
+    db_err_ix.response.edit_message.assert_not_awaited()
+
+    notice_mock.reset_mock()
+    monkeypatch.setattr(
+        controls_module,
+        "update_embed_color",
+        AsyncMock(side_effect=RuntimeError("boom")),
+    )
+    other_err_ix = _make_interaction()
+    await view.color_select.callback(other_err_ix)  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=CONFIG_SAVE_ERROR)
+    other_err_ix.response.edit_message.assert_not_awaited()
 
     updated = ServerConfig(server_id="1", embed_color=EmbedColor.RED)
     monkeypatch.setattr(controls_module, "update_embed_color", AsyncMock(return_value=updated))
@@ -112,7 +127,7 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
     monkeypatch.setattr(controls_module, "authorize_admin_interaction", AsyncMock(return_value=True))
     notice_mock = AsyncMock()
     monkeypatch.setattr(controls_module, "send_ephemeral_notice", notice_mock)
-    monkeypatch.setattr(controls_module, "update_admin_roles", AsyncMock(side_effect=SelfLockoutError()))
+    monkeypatch.setattr(controls_module, "update_admin_roles", AsyncMock(side_effect=ConfigError.self_lockout()))
 
     # Guild ID 1 (@everyone) should be stripped before passing proposed_role_ids.
     view.roles_select._values = [  # type: ignore[assignment]
@@ -121,6 +136,28 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
     ]
     await view.roles_select.callback(_make_interaction(guild=guild))  # type: ignore[arg-type]
     notice_mock.assert_awaited_once()
+
+    notice_mock.reset_mock()
+    monkeypatch.setattr(
+        controls_module,
+        "update_admin_roles",
+        AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
+    )
+    db_err_ix = _make_interaction(guild=guild)
+    await view.roles_select.callback(db_err_ix)  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once_with(interaction=db_err_ix, message=GENERIC_ERROR)
+    db_err_ix.response.edit_message.assert_not_awaited()
+
+    notice_mock.reset_mock()
+    monkeypatch.setattr(
+        controls_module,
+        "update_admin_roles",
+        AsyncMock(side_effect=RuntimeError("boom")),
+    )
+    other_err_ix = _make_interaction(guild=guild)
+    await view.roles_select.callback(other_err_ix)  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=CONFIG_SAVE_ERROR)
+    other_err_ix.response.edit_message.assert_not_awaited()
 
     updated = ServerConfig(server_id="1", admin_role_ids=["222"])
     update_roles_mock = AsyncMock(return_value=updated)
@@ -161,11 +198,33 @@ async def test_party_divider_role_select_updates_clears_and_surfaces_errors(
     monkeypatch.setattr(
         controls_module,
         "update_party_divider_role",
-        AsyncMock(side_effect=InvalidPartyDividerRoleError(reason="everyone_role", role_id="1")),
+        AsyncMock(side_effect=ConfigError.divider_everyone_role(role_id="1")),
     )
     view.party_divider_role_select._values = [SimpleNamespace(id=1)]  # type: ignore[assignment]
     await view.party_divider_role_select.callback(_make_interaction(guild=guild))  # type: ignore[arg-type]
     notice_mock.assert_awaited_once()
+
+    notice_mock.reset_mock()
+    monkeypatch.setattr(
+        controls_module,
+        "update_party_divider_role",
+        AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
+    )
+    db_err_ix = _make_interaction(guild=guild)
+    await view.party_divider_role_select.callback(db_err_ix)  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once_with(interaction=db_err_ix, message=GENERIC_ERROR)
+    db_err_ix.response.edit_message.assert_not_awaited()
+
+    notice_mock.reset_mock()
+    monkeypatch.setattr(
+        controls_module,
+        "update_party_divider_role",
+        AsyncMock(side_effect=RuntimeError("boom")),
+    )
+    other_err_ix = _make_interaction(guild=guild)
+    await view.party_divider_role_select.callback(other_err_ix)  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=CONFIG_SAVE_ERROR)
+    other_err_ix.response.edit_message.assert_not_awaited()
 
     updated = ServerConfig(server_id="1", party_divider_role_id="555")
     update_divider_mock = AsyncMock(return_value=updated)
@@ -216,6 +275,31 @@ async def test_pick_clear_and_cancel_emoji_buttons_drive_picker_lifecycle(
 
     view.pending_emoji_field = "fame"
     view.render_picker_layout(field="fame", guild=None)
+    notice_mock = AsyncMock()
+    monkeypatch.setattr(controls_module, "send_ephemeral_notice", notice_mock)
+    monkeypatch.setattr(
+        controls_module,
+        "clear_fame_emoji",
+        AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
+    )
+    clear_db_err_ix = _make_interaction()
+    await view.clear_emoji_button.callback(clear_db_err_ix)  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once_with(interaction=clear_db_err_ix, message=GENERIC_ERROR)
+    clear_db_err_ix.response.edit_message.assert_not_awaited()
+    assert view.pending_emoji_field == "fame"
+
+    notice_mock.reset_mock()
+    monkeypatch.setattr(
+        controls_module,
+        "clear_fame_emoji",
+        AsyncMock(side_effect=RuntimeError("boom")),
+    )
+    clear_other_err_ix = _make_interaction()
+    await view.clear_emoji_button.callback(clear_other_err_ix)  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once_with(interaction=clear_other_err_ix, message=CONFIG_SAVE_ERROR)
+    clear_other_err_ix.response.edit_message.assert_not_awaited()
+    assert view.pending_emoji_field == "fame"
+
     cleared = ServerConfig(server_id="1", fame_emoji_id=None)
     monkeypatch.setattr(controls_module, "clear_fame_emoji", AsyncMock(return_value=cleared))
     clear_interaction = _make_interaction()
@@ -245,7 +329,7 @@ async def test_reset_all_and_done_editing_buttons(monkeypatch: pytest.MonkeyPatc
     view = ConfigEditView(db=db, author_id=10, config=config)
 
     monkeypatch.setattr(controls_module, "authorize_admin_config", AsyncMock(return_value=config))
-    monkeypatch.setattr(controls_module, "ensure_not_self_lockout", MagicMock(side_effect=SelfLockoutError()))
+    monkeypatch.setattr(controls_module, "ensure_not_self_lockout", MagicMock(side_effect=ConfigError.self_lockout()))
     notice_mock = AsyncMock()
     monkeypatch.setattr(controls_module, "send_ephemeral_notice", notice_mock)
 

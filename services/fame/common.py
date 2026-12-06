@@ -1,12 +1,13 @@
 import asyncio
 import logging
 from dataclasses import dataclass
+from typing import assert_never
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.fame import create_fame_card_record, get_user_fame_profile
 from services.common import get_embed_color
-from services.fame.errors import BotTargetError, InvalidFameMessageError, SelfFameError
+from services.fame.errors import FameError
 from utils.constants import MAX_FAME_MESSAGE_LENGTH
 from utils.text import InvalidUserMessageError, normalize_user_message
 
@@ -32,10 +33,10 @@ def validate_fame_target(
 ) -> None:
     """Validates single-target fame rules, raising a `FameError` when disallowed."""
     if not allow_self and target_id == actor_id:
-        raise SelfFameError(action=action)
+        raise FameError.self_fame(action=action)
 
     if target_is_bot or target_is_system:
-        raise BotTargetError(
+        raise FameError.bot_target(
             action=action,
             is_system=target_is_system and not target_is_bot,
         )
@@ -46,11 +47,17 @@ def validate_fame_message(
     message: str | None,
     max_length: int = MAX_FAME_MESSAGE_LENGTH,
 ) -> str | None:
-    """Validates and normalizes an optional fame message, raising `InvalidFameMessageError` when invalid."""
+    """Validates and normalizes an optional fame message, raising `FameError` when invalid."""
     try:
         return normalize_user_message(message=message, max_length=max_length)
     except InvalidUserMessageError as err:
-        raise InvalidFameMessageError(reason=err.reason, max_length=err.max_length) from err
+        match err.reason:
+            case "too_long":
+                raise FameError.message_too_long(max_length=err.max_length) from err
+            case "contains_url_or_invite":
+                raise FameError.message_contains_url_or_invite() from err
+            case _:
+                assert_never(err.reason)
 
 
 async def create_fame_card_safely(

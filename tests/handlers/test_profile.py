@@ -23,8 +23,9 @@ from handlers.profile import (
     handle_profile_set_usage,
     handle_profile_usage,
 )
-from services.profile.errors import ProfileInputError
+from services.profile.errors import ProfileError
 from utils.constants import RATE_LIMITED_ERROR
+from views.profile.formatting import format_profile_error_message
 
 _UNSET = object()
 
@@ -165,17 +166,18 @@ async def test_handle_profile_set_image_success_and_validation_error(field_name:
     assert _assert_non_pinging_reply(context) == f"Updated my {field_name} for this server."
 
     err_context = _make_context()
+    profile_err = ProfileError.image_invalid_data()
     with (
         patch("handlers.profile.is_authorized_admin", new=AsyncMock(return_value=True)),
         patch(
             "handlers.profile.resolve_image_update",
-            new=AsyncMock(side_effect=ProfileInputError("Attach a valid image.")),
+            new=AsyncMock(side_effect=profile_err),
         ),
     ):
         await handle_profile_set_image(bot=bot, context=err_context, field_name=field_name, extra=None)
 
     err_context.guild.me.edit.assert_not_awaited()
-    assert _assert_non_pinging_reply(err_context) == "Attach a valid image."
+    assert _assert_non_pinging_reply(err_context) == format_profile_error_message(error=profile_err)
 
 
 async def test_handle_profile_set_nick_success_escapes_markdown_and_mentions():
@@ -219,32 +221,32 @@ async def test_handle_profile_set_bio_success_omits_value_from_reply():
 
 
 @pytest.mark.parametrize(
-    ("call_fn", "resolver_attr", "error_msg"),
+    ("call_fn", "resolver_attr", "profile_err"),
     [
         (
             lambda bot, ctx: handle_profile_set_nick(bot=bot, context=ctx, nickname=None),
             "resolve_nickname_update",
-            "Please provide a valid nickname.",
+            ProfileError.nickname_missing(max_length=32),
         ),
         (
             lambda bot, ctx: handle_profile_set_bio(bot=bot, context=ctx, bio=None),
             "resolve_bio_update",
-            "Please provide a valid bio.",
+            ProfileError.bio_missing(max_length=190),
         ),
     ],
 )
-async def test_profile_text_handlers_reply_on_validation_error(call_fn, resolver_attr: str, error_msg: str):
+async def test_profile_text_handlers_reply_on_validation_error(call_fn, resolver_attr: str, profile_err: ProfileError):
     bot = _make_bot()
     context = _make_context()
 
     with (
         patch("handlers.profile.is_authorized_admin", new=AsyncMock(return_value=True)),
-        patch(f"handlers.profile.{resolver_attr}", side_effect=ProfileInputError(error_msg)),
+        patch(f"handlers.profile.{resolver_attr}", side_effect=profile_err),
     ):
         await call_fn(bot, context)
 
     context.guild.me.edit.assert_not_awaited()
-    assert _assert_non_pinging_reply(context) == error_msg
+    assert _assert_non_pinging_reply(context) == format_profile_error_message(error=profile_err)
     assert is_mention_command_succeeded(context=context) is False
 
 

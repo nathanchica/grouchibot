@@ -15,7 +15,7 @@ from services.party.actions import (
     prepare_party_edit,
     prepare_party_join,
 )
-from services.party.errors import PartyNotFoundError, PartyServiceError
+from services.party.errors import PartyError, PartyErrorCode
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from utils.text import escape_discord_text
@@ -90,10 +90,10 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
                     party_id=view.party_id,
                     guild=interaction.guild,
                 )
-            except PartyNotFoundError:
-                await view.handle_party_missing(interaction)
-                return
-            except PartyServiceError as err:
+            except PartyError as err:
+                if err.code is PartyErrorCode.PARTY_NOT_FOUND:
+                    await view.handle_party_missing(interaction)
+                    return
                 await send_ephemeral_notice(
                     interaction=interaction,
                     message=format_party_error_message(error=err),
@@ -126,10 +126,10 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
                 party_id=view.party_id,
                 guild=interaction.guild,
             )
-        except PartyNotFoundError:
-            await view.handle_party_missing(interaction)
-            return
-        except PartyServiceError as err:
+        except PartyError as err:
+            if err.code is PartyErrorCode.PARTY_NOT_FOUND:
+                await view.handle_party_missing(interaction)
+                return
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_party_error_message(error=err),
@@ -186,10 +186,10 @@ class _DeleteLauncherButton(discord.ui.Button["PartyLauncherView"]):
                 party_id=view.party_id,
                 guild=interaction.guild,
             )
-        except PartyNotFoundError:
-            await view.handle_party_missing(interaction)
-            return
-        except PartyServiceError as err:
+        except PartyError as err:
+            if err.code is PartyErrorCode.PARTY_NOT_FOUND:
+                await view.handle_party_missing(interaction)
+                return
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_party_error_message(error=err),

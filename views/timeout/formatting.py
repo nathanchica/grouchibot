@@ -1,24 +1,15 @@
 import math
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Final
+from typing import Final, assert_never
 
 import discord
 
 from db.models import UserTimeout
-from services.timeout.errors import (
-    BotTimeoutTargetError,
-    InvalidTimeoutDurationError,
-    MissingCancelTargetError,
-    SelfTimeoutCancelError,
-    SelfTimeoutError,
-    TimeoutMemberNotFoundError,
-    TimeoutQuoteError,
-    TimeoutServiceError,
-    TimeoutUsageError,
-    TimeoutUserNotFoundError,
-)
+from services.timeout.errors import TimeoutErrorCode, TimeoutErrorContext, TimeoutServiceError
+from utils.duration import DurationErrorCode, DurationErrorContext
 from utils.text import format_code_preview, format_discord_timestamp
+from views.common import format_duration_error
 
 TIMEOUT_LIST_PAGE_SIZE: Final[int] = 10
 
@@ -39,52 +30,52 @@ def format_timeout_not_active_message(*, user_id: str | int) -> str:
     return f"<@{user_id}> is not currently timed out."
 
 
-def _format_timeout_duration_error(*, error: InvalidTimeoutDurationError) -> str:
-    """Formats a user-facing validation error for invalid timeout durations."""
-    if error.reason == "missing":
-        return "Please specify a timeout duration (e.g. `15mins` or `3 days`)."
-    if error.reason == "missing_unit":
-        safe_preview = format_code_preview(text=error.raw_value or "")
-        return f"Please include a time unit with `{safe_preview}` (e.g. `15mins` or `3 days`)."
-    if error.reason == "unparseable":
-        safe_preview = format_code_preview(text=error.raw_value or "")
-        return f"Could not understand duration `{safe_preview}`. Try something like `15mins` or `3 days`."
-    if error.reason == "non_positive":
-        return "Timeout duration must be greater than zero."
-    if error.reason == "too_short":
-        return "Timeout duration must be at least 1 minute."
-    if error.reason == "too_long":
-        return "Timeout duration cannot exceed 5 years."
-    raise ValueError(f"Unsupported timeout duration error reason: {error.reason!r}")
-
-
 def format_timeout_error_message(*, error: TimeoutServiceError) -> str:
     """Formats a user-facing error message for expected timeout domain and validation rejections."""
-    if isinstance(error, TimeoutQuoteError):
-        return "Invalid quote formatting in command arguments."
-    if isinstance(error, InvalidTimeoutDurationError):
-        return _format_timeout_duration_error(error=error)
-    if isinstance(error, TimeoutMemberNotFoundError):
-        safe_token = format_code_preview(text=error.token)
-        if not error.has_duration:
-            return f"Unknown timeout subcommand or member `{safe_token}`. Run `timeout` for usage."
-        return f"Could not find server member `{safe_token}`."
-    if isinstance(error, BotTimeoutTargetError):
-        return "You cannot time out a bot."
-    if isinstance(error, SelfTimeoutError):
-        return "You cannot time out yourself."
-    if isinstance(error, MissingCancelTargetError):
-        return "Please specify the user whose timeout you want to cancel (e.g. `@user` or user ID)."
-    if isinstance(error, TimeoutUserNotFoundError):
-        return "Could not find that user. Mention the user or provide their user ID."
-    if isinstance(error, SelfTimeoutCancelError):
-        return "You cannot cancel your own timeout."
-    if isinstance(error, TimeoutUsageError):
-        if error.subcommand == "cancel":
-            return "Usage: `timeout cancel @user`"
-        if error.subcommand == "list":
-            return "Usage: `timeout list`"
-    raise TypeError(f"Unsupported timeout error type: {type(error).__name__}")
+    if not isinstance(error, TimeoutServiceError):
+        raise TypeError(f"Unsupported timeout error: {type(error).__name__}")
+
+    if isinstance(error.code, DurationErrorCode):
+        if not isinstance(error.context, DurationErrorContext):
+            raise TypeError(f"Unsupported timeout error: {type(error).__name__} ({error.code!r})")
+        return format_duration_error(
+            code=error.code,
+            context=error.context,
+            label="Timeout",
+            examples="`15mins` or `3 days`",
+        )
+
+    if not isinstance(error.code, TimeoutErrorCode) or not isinstance(error.context, TimeoutErrorContext):
+        raise TypeError(f"Unsupported timeout error: {type(error).__name__} ({error.code!r})")
+
+    ctx = error.context
+    match error.code:
+        case TimeoutErrorCode.INVALID_QUOTES:
+            return "Invalid quote formatting in command arguments."
+        case TimeoutErrorCode.MEMBER_NOT_FOUND:
+            safe_token = format_code_preview(text=ctx.token or "")
+            if not ctx.has_duration:
+                return f"Unknown timeout subcommand or member `{safe_token}`. Run `timeout` for usage."
+            return f"Could not find server member `{safe_token}`."
+        case TimeoutErrorCode.BOT_TARGET:
+            target_label = "a system account" if ctx.is_system else "a bot"
+            return f"You cannot time out {target_label}."
+        case TimeoutErrorCode.SELF_TIMEOUT:
+            return "You cannot time out yourself."
+        case TimeoutErrorCode.MISSING_CANCEL_TARGET:
+            return "Please specify the user whose timeout you want to cancel (e.g. `@user` or user ID)."
+        case TimeoutErrorCode.USER_NOT_FOUND:
+            return "Could not find that user. Mention the user or provide their user ID."
+        case TimeoutErrorCode.SELF_CANCEL:
+            return "You cannot cancel your own timeout."
+        case TimeoutErrorCode.INVALID_USAGE:
+            if ctx.subcommand == "cancel":
+                return "Usage: `timeout cancel @user`"
+            if ctx.subcommand == "list":
+                return "Usage: `timeout list`"
+            raise ValueError(f"Unsupported timeout usage subcommand: {ctx.subcommand!r}")
+        case _:
+            assert_never(error.code)
 
 
 def build_timeout_list_embed(

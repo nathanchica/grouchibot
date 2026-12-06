@@ -30,7 +30,7 @@ from services.party.actions import (
     promote_members_to_leaders,
     remove_member_from_party,
 )
-from services.party.errors import PartyServiceError
+from services.party.errors import PartyError
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_followup_error, send_ephemeral_notice
 from views.party.delete_view import PartyDeleteConfirmView
@@ -187,7 +187,7 @@ async def handle_slash_party_join(
             alias=alias,
             guild=interaction.guild,
         )
-    except PartyServiceError as err:
+    except PartyError as err:
         await send_ephemeral_notice(
             interaction=interaction,
             message=format_party_error_message(error=err),
@@ -237,7 +237,7 @@ async def handle_slash_party_edit(
             alias=alias,
             guild=interaction.guild,
         )
-    except PartyServiceError as err:
+    except PartyError as err:
         await send_ephemeral_notice(
             interaction=interaction,
             message=format_party_error_message(error=err),
@@ -283,7 +283,7 @@ async def handle_slash_party_list(
             page_size=PARTY_PAGE_SIZE,
         )
         embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
-    except PartyServiceError as err:
+    except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
     except Exception:
@@ -326,7 +326,7 @@ async def handle_slash_party_view(
             bot=bot,
         )
         embed_color = await get_embed_color(db=bot.db, guild_id=interaction.guild.id)
-    except PartyServiceError as err:
+    except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
     except Exception:
@@ -374,7 +374,7 @@ async def handle_slash_party_leave(
             actor=interaction.user if isinstance(interaction.user, discord.Member) else None,
         )
         embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
-    except PartyServiceError as err:
+    except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
     except Exception:
@@ -414,7 +414,7 @@ async def handle_slash_party_add(
             guild=interaction.guild,
         )
         embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
-    except PartyServiceError as err:
+    except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
     except Exception:
@@ -454,7 +454,7 @@ async def handle_slash_party_remove(
             guild=interaction.guild,
         )
         embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
-    except PartyServiceError as err:
+    except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
     except Exception:
@@ -494,7 +494,7 @@ async def handle_slash_party_promote(
             guild=interaction.guild,
         )
         embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
-    except PartyServiceError as err:
+    except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
     except Exception:
@@ -534,7 +534,7 @@ async def handle_slash_party_demote(
             guild=interaction.guild,
         )
         embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
-    except PartyServiceError as err:
+    except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
     except Exception:
@@ -572,7 +572,7 @@ async def handle_slash_party_self(
             guild=interaction.guild,
         )
         embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
-    except PartyServiceError as err:
+    except PartyError as err:
         await _edit_ephemeral_deferred_error(
             interaction=interaction,
             message=format_party_error_message(error=err),
@@ -615,7 +615,7 @@ async def handle_slash_party_delete(
             guild=interaction.guild,
         )
         embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
-    except PartyServiceError as err:
+    except PartyError as err:
         await _edit_ephemeral_deferred_error(
             interaction=interaction,
             message=format_party_error_message(error=err),

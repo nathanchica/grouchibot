@@ -1,18 +1,10 @@
 from collections.abc import Sequence
-from typing import Final
+from typing import Final, assert_never
 
 import discord
 
 from db.models import ServerConfig
-from services.config.errors import (
-    ConfigError,
-    ConfigSaveError,
-    InvalidEmojiInputError,
-    InvalidPartyDividerRoleError,
-    SameFameEmojiError,
-    SelfLockoutError,
-)
-from utils.constants import GENERIC_ERROR
+from services.config.errors import ConfigError, ConfigErrorCode, ConfigErrorContext
 
 CONFIG_EDIT_TIMEOUT_SECONDS: Final[int] = 300
 CONFIG_RESET_TIMEOUT_SECONDS: Final[int] = 60
@@ -61,46 +53,53 @@ def format_party_divider_role_display(*, role_id: str | None, guild: discord.Gui
 
 
 def format_config_error_message(*, error: ConfigError) -> str:
-    """Formats a user-facing error message for expected server configuration rejections and failures."""
-    if isinstance(error, SelfLockoutError):
-        return SELF_LOCKOUT_ERROR
-    if isinstance(error, InvalidEmojiInputError):
-        if error.reason == "unreadable":
+    """Formats a user-facing error message for expected server configuration rejections."""
+    if (
+        not isinstance(error, ConfigError)
+        or not isinstance(error.code, ConfigErrorCode)
+        or not isinstance(error.context, ConfigErrorContext)
+    ):
+        raise TypeError(f"Unsupported config error: {type(error).__name__} ({getattr(error, 'code', None)!r})")
+
+    ctx = error.context
+    match error.code:
+        case ConfigErrorCode.SELF_LOCKOUT:
+            return SELF_LOCKOUT_ERROR
+        case ConfigErrorCode.EMOJI_UNREADABLE:
             return "Could not read that reaction emoji. Please try another."
-        if error.reason == "invalid_format":
+        case ConfigErrorCode.EMOJI_INVALID_FORMAT:
             hint = (
                 " Shortcodes like `:star:` are not supported — use the emoji picker or paste the emoji itself."
-                if error.is_shortcode
+                if ctx.is_shortcode
                 else ""
             )
             return (
-                f"Invalid emoji `{error.raw_value}`. Enter a standard Unicode emoji (e.g. ⭐), "
+                f"Invalid emoji `{ctx.raw_value}`. Enter a standard Unicode emoji (e.g. ⭐), "
                 f"a custom server emoji, or its numeric ID.{hint}"
             )
-        if error.reason == "external_emoji":
+        case ConfigErrorCode.EMOJI_EXTERNAL:
             return (
-                f"Custom emoji `{error.raw_value}` is not from this server. "
+                f"Custom emoji `{ctx.raw_value}` is not from this server. "
                 "Please use a standard Unicode emoji or a custom emoji from this server."
             )
-    if isinstance(error, SameFameEmojiError):
-        return "fame_emoji_id and defame_emoji_id must be different"
-    if isinstance(error, InvalidPartyDividerRoleError):
-        if error.reason == "everyone_role":
+        case ConfigErrorCode.SAME_FAME_EMOJI:
+            return "fame_emoji_id and defame_emoji_id must be different"
+        case ConfigErrorCode.DIVIDER_EVERYONE_ROLE:
             return "Cannot use `@everyone` as the party divider role. Please select a custom role instead."
-        if error.reason == "bot_member_missing":
+        case ConfigErrorCode.DIVIDER_BOT_MEMBER_MISSING:
             return "Could not verify my role hierarchy in this server. Please try again."
-        if error.bot_top_role_is_default:
+        case ConfigErrorCode.DIVIDER_ABOVE_BOT_ROLE:
+            if ctx.bot_top_role_is_default:
+                return (
+                    f"Cannot set <@&{ctx.role_id}> as the party divider role because my highest role is `@everyone`. "
+                    f"Give me a role positioned above <@&{ctx.role_id}> in Server Settings → Roles, then try again."
+                )
             return (
-                f"Cannot set <@&{error.role_id}> as the party divider role because my highest role is `@everyone`. "
-                f"Give me a role positioned above <@&{error.role_id}> in Server Settings → Roles, then try again."
+                f"Cannot set <@&{ctx.role_id}> as the party divider role because it is at or above my highest role "
+                f"(<@&{ctx.bot_top_role_id}>). Move my role above it in Server Settings → Roles, then try again."
             )
-        return (
-            f"Cannot set <@&{error.role_id}> as the party divider role because it is at or above my highest role "
-            f"(<@&{error.bot_top_role_id}>). Move my role above it in Server Settings → Roles, then try again."
-        )
-    if isinstance(error, ConfigSaveError):
-        return GENERIC_ERROR if error.is_db_error else CONFIG_SAVE_ERROR
-    raise TypeError(f"Unsupported config error type: {type(error).__name__}")
+        case _:
+            assert_never(error.code)
 
 
 def build_config_embed(

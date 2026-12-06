@@ -21,10 +21,7 @@ from services.party.actions import (
     PartySelfInfoResult,
     UpdatePartySelfResult,
 )
-from services.party.errors import (
-    AlreadyPartyMemberError,
-    PartyNotFoundError,
-)
+from services.party.errors import PartyError
 from utils.constants import GENERIC_ERROR
 from views import common as common_views
 from views.common import format_timeout_notice
@@ -621,7 +618,7 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
     monkeypatch.setattr(
         info_module,
         "prepare_party_join",
-        AsyncMock(side_effect=AlreadyPartyMemberError(alias="zak", user_id="100")),
+        AsyncMock(side_effect=PartyError.already_member(alias="zak", user_id="100")),
     )
     dup_join_ix = _make_interaction(user_id=100, message=card_msg)
     await view.join_button.callback(dup_join_ix)  # type: ignore[arg-type]
@@ -904,7 +901,7 @@ async def test_party_info_view_members_mode_switching_caller_only_pagination_and
     monkeypatch.setattr(
         info_module,
         "load_party_members_page",
-        AsyncMock(side_effect=PartyNotFoundError(party_id=str(party_id))),
+        AsyncMock(side_effect=PartyError.not_found(party_id=str(party_id))),
     )
     gone_ix = _make_interaction(user_id=100, message=card_msg)
 
@@ -932,7 +929,7 @@ async def test_party_info_view_members_mode_switching_caller_only_pagination_and
     monkeypatch.setattr(
         info_module,
         "prepare_party_join",
-        AsyncMock(side_effect=PartyNotFoundError(party_id=str(party_id))),
+        AsyncMock(side_effect=PartyError.not_found(party_id=str(party_id))),
     )
     gone_info_ix = _make_interaction(user_id=200, message=info_gone_msg)
     await info_gone_view.join_button.callback(gone_info_ix)  # type: ignore[arg-type]

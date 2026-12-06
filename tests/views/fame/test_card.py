@@ -8,7 +8,7 @@ import pytest
 
 from db.constants import FameSource
 from services.fame.actions import GiveFameButtonPreparation, GiveFameButtonResult, GiveFameClickContext
-from services.fame.errors import AlreadyGaveFameButtonError, DuplicateFameActionError
+from services.fame.errors import FameError
 from utils.constants import GENERIC_ERROR
 from views.common import format_timeout_notice
 from views.fame import card as card_module
@@ -161,7 +161,7 @@ async def test_give_fame_button_callback_handles_guards_and_prep_states(
     monkeypatch.setattr(
         card_module,
         "prepare_give_fame_button_click",
-        AsyncMock(return_value=GiveFameButtonPreparation(status="rejected", error=AlreadyGaveFameButtonError())),
+        AsyncMock(return_value=GiveFameButtonPreparation(status="rejected", error=FameError.already_gave_button())),
     )
     rejected_interaction = _make_interaction(message=msg)
     await button.callback(rejected_interaction)  # type: ignore[arg-type]
@@ -219,7 +219,7 @@ async def test_give_fame_button_callback_executes_ready_click_and_handles_execut
     monkeypatch.setattr(
         card_module,
         "execute_give_fame_button_click",
-        AsyncMock(side_effect=DuplicateFameActionError(source=FameSource.GIVE_FAME_BUTTON, target_ids=["2"])),
+        AsyncMock(side_effect=FameError.duplicate_action(source=FameSource.GIVE_FAME_BUTTON, target_ids=["2"])),
     )
     fame_err_interaction = _make_interaction(message=msg)
     await button.callback(fame_err_interaction)  # type: ignore[arg-type]

@@ -24,6 +24,7 @@ from handlers.party.slash import (
     handle_slash_party_self,
     handle_slash_party_view,
 )
+from services.errors import AdminPermissionError
 from services.party.actions import (
     AddPartyMembersOutcome,
     CreatePartyResult,
@@ -41,7 +42,7 @@ from services.party.actions import (
     PromotePartyLeadersOutcome,
     RemovePartyMemberResult,
 )
-from services.party.errors import NotPartyMemberError, PartyNotFoundError, PartyPermissionError, PrivatePartyJoinError
+from services.party.errors import PartyError
 from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.info_view import PartyInfoView
@@ -294,7 +295,9 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
     bad_join_ix = _make_interaction()
     with patch(
         "handlers.party.slash.prepare_party_join",
-        new=AsyncMock(side_effect=PrivatePartyJoinError(alias="zak")),
+        new=AsyncMock(
+            side_effect=PartyError.private_join(alias="zak"),
+        ),
     ):
         await handle_slash_party_join(db=bot.db, interaction=bad_join_ix, alias="zak")
     bad_join_ix.response.send_message.assert_awaited_once()
@@ -419,7 +422,9 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
     err_view_ix = _make_interaction()
     with patch(
         "handlers.party.slash.load_party_info_card",
-        new=AsyncMock(side_effect=PartyNotFoundError(alias="nope")),
+        new=AsyncMock(
+            side_effect=PartyError.not_found(alias="nope"),
+        ),
     ):
         await handle_slash_party_view(bot=bot, interaction=err_view_ix, alias="nope")
     err_view_ix.delete_original_response.assert_awaited_once()
@@ -540,11 +545,13 @@ async def test_slash_ephemeral_self_and_delete_handlers():
     assert self_view.thumbnail.media.url == "https://cdn.example/222.png"
     self_view.stop()
 
-    # /party self PartyServiceError edits deferred ephemeral response without sending a second followup
+    # /party self PartyError edits deferred ephemeral response without sending a second followup
     err_self_ix = _make_interaction(response_done=True)
     with patch(
         "handlers.party.slash.get_party_self_info",
-        new=AsyncMock(side_effect=NotPartyMemberError(alias="zak", user_id="222", action="self")),
+        new=AsyncMock(
+            side_effect=PartyError.not_member(alias="zak", user_id="222", action="self"),
+        ),
     ):
         await handle_slash_party_self(db=db, interaction=err_self_ix, alias="zak")
     err_self_ix.response.defer.assert_awaited_once_with(ephemeral=True)
@@ -593,11 +600,13 @@ async def test_slash_ephemeral_self_and_delete_handlers():
     await del_view.on_confirmed(confirm_ix, DeletePartyResult(party=party))
     del_view.stop()
 
-    # /party delete PartyServiceError edits deferred ephemeral response without sending a second followup
+    # /party delete PartyError edits deferred ephemeral response without sending a second followup
     perm_del_ix = _make_interaction(response_done=True)
     with patch(
         "handlers.party.slash.prepare_party_delete",
-        new=AsyncMock(side_effect=PartyPermissionError(action="delete", alias="zak")),
+        new=AsyncMock(
+            side_effect=PartyError.permission_denied(action="delete", alias="zak"),
+        ),
     ):
         await handle_slash_party_delete(db=db, interaction=perm_del_ix, alias="zak")
     perm_del_ix.response.defer.assert_awaited_once_with(ephemeral=True)
@@ -617,6 +626,15 @@ async def test_slash_ephemeral_self_and_delete_handlers():
     err_del_ix.response.defer.assert_awaited_once_with(ephemeral=True)
     err_del_ix.edit_original_response.assert_awaited_once()
     assert err_del_ix.edit_original_response.await_args.kwargs["content"] == GENERIC_ERROR
+
+    # Leaked non-PartyError ServiceError falls through `except PartyError` to generic handling.
+    foreign_del_ix = _make_interaction(response_done=True)
+    with patch(
+        "handlers.party.slash.prepare_party_delete",
+        new=AsyncMock(side_effect=AdminPermissionError()),
+    ):
+        await handle_slash_party_delete(db=db, interaction=foreign_del_ix, alias="zak")
+    assert foreign_del_ix.edit_original_response.await_args.kwargs["content"] == GENERIC_ERROR
     err_del_allowed = err_del_ix.edit_original_response.await_args.kwargs["allowed_mentions"]
     assert not err_del_allowed.users and not err_del_allowed.roles and not err_del_allowed.everyone
     err_del_ix.followup.send.assert_not_awaited()

@@ -1,90 +1,103 @@
-from typing import Literal
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Literal, Self
 
 from services.errors import ServiceError
+from utils.duration import (
+    DEFAULT_MAX_DURATION_SECONDS,
+    DEFAULT_MIN_DURATION_SECONDS,
+    DurationErrorCode,
+    DurationErrorContext,
+)
 
-TimeoutDurationReason = Literal[
-    "missing",
-    "missing_unit",
-    "unparseable",
-    "non_positive",
-    "too_short",
-    "too_long",
-]
-
-
-class TimeoutServiceError(ServiceError):
-    """Base exception for expected timeout domain and validation rule rejections."""
+TimeoutUsageSubcommand = Literal["cancel", "list"]
 
 
-class TimeoutQuoteError(TimeoutServiceError, ValueError):
-    """Raised when quote formatting in timeout command arguments is invalid."""
+class TimeoutErrorCode(StrEnum):
+    """Domain-specific error codes for the timeout feature."""
 
-    def __init__(self) -> None:
-        super().__init__("Invalid quote formatting in command arguments")
+    INVALID_QUOTES = "timeout_invalid_quotes"
+    MEMBER_NOT_FOUND = "timeout_member_not_found"
+    BOT_TARGET = "timeout_bot_target"
+    SELF_TIMEOUT = "timeout_self_timeout"
+    MISSING_CANCEL_TARGET = "timeout_missing_cancel_target"
+    USER_NOT_FOUND = "timeout_user_not_found"
+    SELF_CANCEL = "timeout_self_cancel"
+    INVALID_USAGE = "timeout_invalid_usage"
 
 
-class InvalidTimeoutDurationError(TimeoutServiceError, ValueError):
-    """Raised when a timeout duration string is missing, malformed, or out of bounds."""
+@dataclass(frozen=True, slots=True)
+class TimeoutErrorContext:
+    """Structured metadata attached to timeout domain errors."""
 
-    def __init__(
-        self,
+    token: str | None = None
+    has_duration: bool = False
+    is_system: bool = False
+    subcommand: TimeoutUsageSubcommand | None = None
+
+
+TimeoutCode = TimeoutErrorCode | DurationErrorCode
+TimeoutContext = TimeoutErrorContext | DurationErrorContext
+
+
+class TimeoutServiceError(ServiceError[TimeoutCode, TimeoutContext]):
+    """Domain and validation exception for timeout commands."""
+
+    @classmethod
+    def invalid_quotes(cls) -> Self:
+        return cls(code=TimeoutErrorCode.INVALID_QUOTES, context=TimeoutErrorContext())
+
+    @classmethod
+    def duration(
+        cls,
         *,
-        reason: TimeoutDurationReason,
+        code: DurationErrorCode,
         raw_value: str | None = None,
-    ) -> None:
-        self.reason = reason
-        self.raw_value = raw_value
-        super().__init__(f"Invalid timeout duration ({reason})")
+        min_seconds: int | None = DEFAULT_MIN_DURATION_SECONDS,
+        max_seconds: int | None = DEFAULT_MAX_DURATION_SECONDS,
+    ) -> Self:
+        return cls(
+            code=code,
+            context=DurationErrorContext(
+                raw_value=raw_value,
+                min_seconds=min_seconds,
+                max_seconds=max_seconds,
+            ),
+        )
 
+    @classmethod
+    def member_not_found(cls, *, token: str, has_duration: bool) -> Self:
+        return cls(
+            code=TimeoutErrorCode.MEMBER_NOT_FOUND,
+            context=TimeoutErrorContext(token=token, has_duration=has_duration),
+        )
 
-class TimeoutMemberNotFoundError(TimeoutServiceError):
-    """Raised when a guild member target cannot be resolved for a timeout command."""
+    @classmethod
+    def bot_target(cls, *, is_system: bool = False) -> Self:
+        return cls(
+            code=TimeoutErrorCode.BOT_TARGET,
+            context=TimeoutErrorContext(is_system=is_system),
+        )
 
-    def __init__(self, *, token: str, has_duration: bool) -> None:
-        self.token = token
-        self.has_duration = has_duration
-        super().__init__(f"Could not find server member {token!r}")
+    @classmethod
+    def self_timeout(cls) -> Self:
+        return cls(code=TimeoutErrorCode.SELF_TIMEOUT, context=TimeoutErrorContext())
 
+    @classmethod
+    def missing_cancel_target(cls) -> Self:
+        return cls(code=TimeoutErrorCode.MISSING_CANCEL_TARGET, context=TimeoutErrorContext())
 
-class BotTimeoutTargetError(TimeoutServiceError):
-    """Raised when a moderator attempts to time out a bot or system account."""
+    @classmethod
+    def user_not_found(cls) -> Self:
+        return cls(code=TimeoutErrorCode.USER_NOT_FOUND, context=TimeoutErrorContext())
 
-    def __init__(self, *, is_system: bool = False) -> None:
-        self.is_system = is_system
-        super().__init__("Cannot time out a bot or system account")
+    @classmethod
+    def self_cancel(cls) -> Self:
+        return cls(code=TimeoutErrorCode.SELF_CANCEL, context=TimeoutErrorContext())
 
-
-class SelfTimeoutError(TimeoutServiceError):
-    """Raised when a moderator attempts to time out themselves."""
-
-    def __init__(self) -> None:
-        super().__init__("Cannot time out yourself")
-
-
-class MissingCancelTargetError(TimeoutServiceError):
-    """Raised when `timeout cancel` is invoked without a target user."""
-
-    def __init__(self) -> None:
-        super().__init__("Missing target user for timeout cancel")
-
-
-class TimeoutUserNotFoundError(TimeoutServiceError):
-    """Raised when a user cannot be resolved for `timeout cancel`."""
-
-    def __init__(self) -> None:
-        super().__init__("Could not resolve user for timeout cancel")
-
-
-class SelfTimeoutCancelError(TimeoutServiceError):
-    """Raised when an admin attempts to cancel their own active timeout."""
-
-    def __init__(self) -> None:
-        super().__init__("Cannot cancel own timeout")
-
-
-class TimeoutUsageError(TimeoutServiceError):
-    """Raised when a timeout subcommand receives unexpected trailing arguments."""
-
-    def __init__(self, *, subcommand: Literal["cancel", "list"]) -> None:
-        self.subcommand = subcommand
-        super().__init__(f"Invalid usage for timeout {subcommand}")
+    @classmethod
+    def invalid_usage(cls, *, subcommand: TimeoutUsageSubcommand) -> Self:
+        return cls(
+            code=TimeoutErrorCode.INVALID_USAGE,
+            context=TimeoutErrorContext(subcommand=subcommand),
+        )

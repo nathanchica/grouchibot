@@ -1,23 +1,14 @@
 import math
 from collections.abc import Mapping, Sequence
-from typing import Final
+from typing import Final, assert_never
 
 import discord
 
 from db.constants import DEFAULT_EMBED_COLOR, FameSource
 from db.fame import FameBoardEntry
-from services.fame.errors import (
-    AlreadyGaveFameButtonError,
-    BotTargetError,
-    DuplicateFameActionError,
-    FameError,
-    FameGuildOnlyError,
-    FameMemberNotFoundError,
-    FameParseError,
-    InvalidFameMessageError,
-    SelfFameError,
-)
-from utils.constants import GUILD_ONLY_ERROR
+from services.errors import CommonErrorCode, EmptyErrorContext
+from services.fame.errors import FameError, FameErrorCode, FameErrorContext
+from utils.constants import GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
 from utils.text import (
     escape_discord_text,
     format_english_list,
@@ -114,61 +105,65 @@ def format_give_fame_success_message(
     return f"You have {action_past} {targets_text}'s level of fame."
 
 
-def _format_fame_parse_error(*, error: FameParseError) -> str:
-    """Formats a user-facing validation error for fame mention parsing failures."""
-    if error.reason == "missing_targets":
-        return "Please mention at least one user (e.g. `@user`)."
-    if error.reason == "too_many_targets":
-        if error.max_targets is None:
-            raise ValueError("max_targets is required for too_many_targets errors")
-        return f"You can only {error.action} fame for up to {error.max_targets} users at once."
-    if error.reason == "role_target":
-        target_phrase = "a user" if error.action == "check" else "individual users"
-        return f"You cannot {error.action} fame for a role! Please mention {target_phrase} instead."
-    if error.reason == "mass_mention_target":
-        target_phrase = "a user" if error.action == "check" else "individual users"
-        return f"You cannot {error.action} fame for `@everyone` or `@here`! Please mention {target_phrase} instead."
-    if error.reason == "missing_check_target":
-        return "Please mention a user to check (Usage: `fame check @user`)."
-    if error.reason == "multiple_check_targets":
-        return "Please mention only one user to check (Usage: `fame check @user`)."
-    if error.reason == "invalid_check_usage":
-        return "Usage: `fame check @user`"
-    if error.reason == "invalid_board_usage":
-        return "Usage: `fame board`"
-    raise ValueError(f"Unsupported fame parse error reason: {error.reason!r}")
-
-
 def format_fame_error_message(*, error: FameError) -> str:
     """Formats a user-facing error message for expected fame domain rule rejections."""
-    if isinstance(error, FameGuildOnlyError):
+    if not isinstance(error, FameError):
+        raise TypeError(f"Unsupported fame error: {type(error).__name__}")
+
+    if error.code is CommonErrorCode.GUILD_ONLY:
+        if not isinstance(error.context, EmptyErrorContext):
+            raise TypeError(f"Unsupported fame error: {type(error).__name__} ({error.code!r})")
         return GUILD_ONLY_ERROR
-    if isinstance(error, FameParseError):
-        return _format_fame_parse_error(error=error)
-    if isinstance(error, FameMemberNotFoundError):
-        return f"Could not find server member <@{error.user_id}>."
-    if isinstance(error, InvalidFameMessageError):
-        if error.reason == "too_long":
-            return f"Message must be {error.max_length} characters or fewer."
-        if error.reason == "contains_url_or_invite":
+
+    if not isinstance(error.code, FameErrorCode) or not isinstance(error.context, FameErrorContext):
+        raise TypeError(f"Unsupported fame error: {type(error).__name__} ({error.code!r})")
+
+    ctx = error.context
+    match error.code:
+        case FameErrorCode.PARSE_MISSING_TARGETS:
+            return "Please mention at least one user (e.g. `@user`)."
+        case FameErrorCode.PARSE_TOO_MANY_TARGETS:
+            if ctx.max_targets is None:
+                raise ValueError("max_targets is required for too_many_targets errors")
+            return f"You can only {ctx.action} fame for up to {ctx.max_targets} users at once."
+        case FameErrorCode.PARSE_ROLE_TARGET:
+            target_phrase = "a user" if ctx.action == "check" else "individual users"
+            return f"You cannot {ctx.action} fame for a role! Please mention {target_phrase} instead."
+        case FameErrorCode.PARSE_MASS_MENTION_TARGET:
+            target_phrase = "a user" if ctx.action == "check" else "individual users"
+            return f"You cannot {ctx.action} fame for `@everyone` or `@here`! Please mention {target_phrase} instead."
+        case FameErrorCode.PARSE_MISSING_CHECK_TARGET:
+            return "Please mention a user to check (Usage: `fame check @user`)."
+        case FameErrorCode.PARSE_MULTIPLE_CHECK_TARGETS:
+            return "Please mention only one user to check (Usage: `fame check @user`)."
+        case FameErrorCode.PARSE_INVALID_CHECK_USAGE:
+            return "Usage: `fame check @user`"
+        case FameErrorCode.PARSE_INVALID_BOARD_USAGE:
+            return "Usage: `fame board`"
+        case FameErrorCode.MEMBER_NOT_FOUND:
+            return f"Could not find server member <@{ctx.user_id}>."
+        case FameErrorCode.MESSAGE_TOO_LONG:
+            max_len = ctx.max_length if ctx.max_length is not None else MAX_FAME_MESSAGE_LENGTH
+            return f"Message must be {max_len} characters or fewer."
+        case FameErrorCode.MESSAGE_CONTAINS_URL_OR_INVITE:
             return "Message cannot contain links or server invites."
-        raise ValueError(f"Unsupported fame message error reason: {error.reason!r}")
-    if isinstance(error, SelfFameError):
-        return f"You cannot {error.action} your own fame!"
-    if isinstance(error, BotTargetError):
-        target_label = "a system account" if error.is_system else "a bot"
-        return f"You cannot {error.action} fame for {target_label}!"
-    if isinstance(error, AlreadyGaveFameButtonError):
-        return "You already gave fame when running this command!"
-    if isinstance(error, DuplicateFameActionError):
-        if error.source == FameSource.GIVE_FAME_BUTTON:
-            if len(error.target_ids) == 1:
-                return f"You have already used this button to give fame to <@{error.target_ids[0]}>!"
-            return "You have already used this button to give fame!"
-        if len(error.target_ids) == 1:
-            return f"You have already performed this fame action for <@{error.target_ids[0]}>!"
-        return "You have already performed this fame action!"
-    raise TypeError(f"Unsupported fame error type: {type(error).__name__}")
+        case FameErrorCode.SELF_FAME:
+            return f"You cannot {ctx.action} your own fame!"
+        case FameErrorCode.BOT_TARGET:
+            target_label = "a system account" if ctx.is_system else "a bot"
+            return f"You cannot {ctx.action} fame for {target_label}!"
+        case FameErrorCode.ALREADY_GAVE_BUTTON:
+            return "You already gave fame when running this command!"
+        case FameErrorCode.DUPLICATE_ACTION:
+            if ctx.source == FameSource.GIVE_FAME_BUTTON:
+                if len(ctx.target_ids) == 1:
+                    return f"You have already used this button to give fame to <@{ctx.target_ids[0]}>!"
+                return "You have already used this button to give fame!"
+            if len(ctx.target_ids) == 1:
+                return f"You have already performed this fame action for <@{ctx.target_ids[0]}>!"
+            return "You have already performed this fame action!"
+        case _:
+            assert_never(error.code)
 
 
 def build_fame_action_embed(

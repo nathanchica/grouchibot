@@ -11,11 +11,12 @@ from command_docs.profile import (
     PROFILE_SET_COMMAND_DOCS,
 )
 from handlers.common import is_authorized_admin, mark_mention_command_succeeded, reply_admin_group_usage
-from services.profile.errors import ProfileInputError
+from services.profile.errors import ProfileError
 from services.profile.validation import resolve_bio_update, resolve_image_update, resolve_nickname_update
 from utils.constants import RATE_LIMITED_ERROR
 from utils.interactions import send_non_pinging_reply
 from utils.text import escape_discord_text
+from views.profile.formatting import format_profile_error_message
 
 logger = logging.getLogger(__name__)
 
@@ -97,8 +98,8 @@ async def _handle_profile_set_text_field(
 
     try:
         resolved_value = resolved_fn()
-    except ProfileInputError as err:
-        await send_non_pinging_reply(context=context, message=str(err))
+    except ProfileError as err:
+        await send_non_pinging_reply(context=context, message=format_profile_error_message(error=err))
         return
 
     success_message = (
@@ -169,8 +170,8 @@ async def handle_profile_set_image(
             guild_id=context.guild.id,
             field_name=field_name,
         )
-    except ProfileInputError as err:
-        await send_non_pinging_reply(context=context, message=str(err))
+    except ProfileError as err:
+        await send_non_pinging_reply(context=context, message=format_profile_error_message(error=err))
         return
 
     edit_kwargs: dict[str, bytes] = {field_name: image_bytes}

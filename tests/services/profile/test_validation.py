@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from services.profile.errors import ProfileInputError
+from services.profile.errors import ProfileError, ProfileErrorCode
 from services.profile.validation import (
     MAX_BIO_LENGTH,
     MAX_IMAGE_BYTES,
@@ -105,53 +105,62 @@ async def test_resolve_image_update_accepts_exact_max_bytes():
 
 @pytest.mark.parametrize("default_arg", ["default", " DEFAULT "])
 async def test_resolve_image_update_directs_default_to_reset_command(default_arg: str):
-    with pytest.raises(ProfileInputError, match=r"Use `profile reset banner`"):
+    with pytest.raises(ProfileError) as exc_info:
         await resolve_image_update(
             attachments=[],
             extra=default_arg,
             guild_id=111,
             field_name="banner",
         )
+    assert exc_info.value.code is ProfileErrorCode.IMAGE_USE_RESET
+    assert exc_info.value.context.field_name == "banner"
 
 
 @pytest.mark.parametrize("bad_extra", ["https://example.com/avatar.png", "something"])
 async def test_resolve_image_update_rejects_links_and_extra_text(bad_extra: str):
-    with pytest.raises(ProfileInputError, match="links and extra text are not supported"):
+    with pytest.raises(ProfileError) as exc_info:
         await resolve_image_update(
             attachments=[_make_attachment()],
             extra=bad_extra,
             guild_id=111,
             field_name="avatar",
         )
+    assert exc_info.value.code is ProfileErrorCode.IMAGE_EXTRA_TEXT_NOT_SUPPORTED
 
 
 async def test_resolve_image_update_rejects_missing_or_multiple_attachments():
-    with pytest.raises(ProfileInputError, match="for my banner"):
+    with pytest.raises(ProfileError) as missing_exc:
         await resolve_image_update(
             attachments=[],
             extra=None,
             guild_id=111,
             field_name="banner",
         )
+    assert missing_exc.value.code is ProfileErrorCode.IMAGE_MISSING
+    assert missing_exc.value.context.field_name == "banner"
 
-    with pytest.raises(ProfileInputError, match="only one image"):
+    with pytest.raises(ProfileError) as multi_exc:
         await resolve_image_update(
             attachments=[_make_attachment(), _make_attachment()],
             extra=None,
             guild_id=111,
             field_name="avatar",
         )
+    assert multi_exc.value.code is ProfileErrorCode.IMAGE_TOO_MANY
 
 
 async def test_resolve_image_update_validates_type_size_download_and_magic_bytes(caplog: pytest.LogCaptureFixture):
     bad_type = _make_attachment(content_type="text/plain", data=b"hello")
-    with pytest.raises(ProfileInputError, match="PNG, JPEG, GIF, or WEBP"):
+    with pytest.raises(ProfileError) as type_exc:
         await resolve_image_update(attachments=[bad_type], extra=None, guild_id=111, field_name="avatar")
+    assert type_exc.value.code is ProfileErrorCode.IMAGE_UNSUPPORTED_TYPE
     bad_type.read.assert_not_awaited()
 
     oversized_header = _make_attachment(content_type="image/png", size=MAX_IMAGE_BYTES + 1)
-    with pytest.raises(ProfileInputError, match="too large"):
+    with pytest.raises(ProfileError) as header_exc:
         await resolve_image_update(attachments=[oversized_header], extra=None, guild_id=111, field_name="avatar")
+    assert header_exc.value.code is ProfileErrorCode.IMAGE_TOO_LARGE
+    assert header_exc.value.context.max_bytes == MAX_IMAGE_BYTES
     oversized_header.read.assert_not_awaited()
 
     oversized_payload = _make_attachment(
@@ -159,8 +168,10 @@ async def test_resolve_image_update_validates_type_size_download_and_magic_bytes
         size=100,
         data=VALID_PNG + (b"x" * MAX_IMAGE_BYTES),
     )
-    with pytest.raises(ProfileInputError, match="too large"):
+    with pytest.raises(ProfileError) as payload_exc:
         await resolve_image_update(attachments=[oversized_payload], extra=None, guild_id=111, field_name="avatar")
+    assert payload_exc.value.code is ProfileErrorCode.IMAGE_TOO_LARGE
+    assert payload_exc.value.context.max_bytes == MAX_IMAGE_BYTES
     oversized_payload.read.assert_awaited_once()
 
     download_fail = _make_attachment(
@@ -168,14 +179,16 @@ async def test_resolve_image_update_validates_type_size_download_and_magic_bytes
     )
     with (
         caplog.at_level(logging.WARNING),
-        pytest.raises(ProfileInputError, match="Failed to download"),
+        pytest.raises(ProfileError) as download_exc,
     ):
         await resolve_image_update(attachments=[download_fail], extra=None, guild_id=111, field_name="avatar")
+    assert download_exc.value.code is ProfileErrorCode.IMAGE_DOWNLOAD_FAILED
     assert "Failed to download avatar attachment in server 111" in caplog.text
 
     spoofed = _make_attachment(content_type="image/png", data=b"not actually a png")
-    with pytest.raises(ProfileInputError, match="valid PNG, JPEG, GIF, or WEBP"):
+    with pytest.raises(ProfileError) as spoof_exc:
         await resolve_image_update(attachments=[spoofed], extra=None, guild_id=111, field_name="avatar")
+    assert spoof_exc.value.code is ProfileErrorCode.IMAGE_INVALID_DATA
 
 
 def test_resolve_nickname_update():
@@ -184,11 +197,15 @@ def test_resolve_nickname_update():
     assert resolve_nickname_update(nickname="a" * MAX_NICKNAME_LENGTH) == "a" * MAX_NICKNAME_LENGTH
 
     for bad_nick in (None, "", "   ", "\u200b"):
-        with pytest.raises(ProfileInputError, match="valid nickname"):
+        with pytest.raises(ProfileError) as exc_info:
             resolve_nickname_update(nickname=bad_nick)
+        assert exc_info.value.code is ProfileErrorCode.NICKNAME_MISSING
+        assert exc_info.value.context.max_length == MAX_NICKNAME_LENGTH
 
-    with pytest.raises(ProfileInputError, match=f"{MAX_NICKNAME_LENGTH} characters or fewer"):
+    with pytest.raises(ProfileError) as long_exc:
         resolve_nickname_update(nickname="a" * (MAX_NICKNAME_LENGTH + 1))
+    assert long_exc.value.code is ProfileErrorCode.NICKNAME_TOO_LONG
+    assert long_exc.value.context.max_length == MAX_NICKNAME_LENGTH
 
 
 def test_resolve_bio_update():
@@ -197,8 +214,12 @@ def test_resolve_bio_update():
     assert resolve_bio_update(bio="a" * MAX_BIO_LENGTH) == "a" * MAX_BIO_LENGTH
 
     for bad_bio in (None, "", "  \n\t ", "\u200b\n\u200d"):
-        with pytest.raises(ProfileInputError, match="valid bio"):
+        with pytest.raises(ProfileError) as exc_info:
             resolve_bio_update(bio=bad_bio)
+        assert exc_info.value.code is ProfileErrorCode.BIO_MISSING
+        assert exc_info.value.context.max_length == MAX_BIO_LENGTH
 
-    with pytest.raises(ProfileInputError, match=f"{MAX_BIO_LENGTH} characters or fewer"):
+    with pytest.raises(ProfileError) as long_exc:
         resolve_bio_update(bio="a" * (MAX_BIO_LENGTH + 1))
+    assert long_exc.value.code is ProfileErrorCode.BIO_TOO_LONG
+    assert long_exc.value.context.max_length == MAX_BIO_LENGTH
