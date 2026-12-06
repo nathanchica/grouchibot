@@ -1,5 +1,5 @@
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 
@@ -17,6 +17,7 @@ from services.party.errors import PartyError
 from services.party.role_sync import unassign_expired_entries_reconciled
 from services.party.types import DEFAULT_PARTY_LOCKS, PartyActionContext, PartyRef, PartyRoleWarningCode
 from services.party.validation import validate_party_alias
+from utils.user import is_bot_or_system_user
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +66,44 @@ async def ensure_leader_or_admin(
         alias=party.alias,
         is_leaderless=(len(party.leader_ids) == 0),
     )
+
+
+def _ensure_guild_member_target(*, target: object, guild_id: int) -> int:
+    """Verifies `target` is a `discord.Member` belonging to `guild_id` and returns its user ID."""
+    if not isinstance(target, discord.Member):
+        raw_id = getattr(target, "id", None)
+        if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+            raise PartyError.member_not_found(user_id=raw_id)
+        raise TypeError("targets must contain discord.Member instances")
+    target_guild_id = getattr(getattr(target, "guild", None), "id", None)
+    if isinstance(target_guild_id, int) and not isinstance(target_guild_id, bool) and target_guild_id != guild_id:
+        raise PartyError.member_not_found(user_id=target.id)
+    return target.id
+
+
+def resolve_guild_member_targets(
+    *,
+    targets: Sequence[discord.Member],
+    guild_id: int,
+    action: str,
+) -> tuple[tuple[str, ...], dict[str, discord.Member]]:
+    """Validates and deduplicates non-bot `discord.Member` targets belonging to `guild_id`."""
+    if not targets:
+        raise ValueError("targets must contain at least one target")
+
+    deduped_ids: list[str] = []
+    targets_by_id: dict[str, discord.Member] = {}
+    seen_ids: set[str] = set()
+    for target in targets:
+        target_id = _ensure_guild_member_target(target=target, guild_id=guild_id)
+        if is_bot_or_system_user(target):
+            raise PartyError.bot_target(user=target, action=action)
+        target_id_str = str(target_id)
+        if target_id_str not in seen_ids:
+            seen_ids.add(target_id_str)
+            deduped_ids.append(target_id_str)
+            targets_by_id[target_id_str] = target
+    return tuple(deduped_ids), targets_by_id
 
 
 async def _resolve_party_id(
@@ -145,6 +184,54 @@ async def load_party(
     return loaded
 
 
+async def _load_locked_party(
+    *,
+    ctx: PartyActionContext,
+    party_oid: ObjectId,
+    expected_alias: str | None,
+    now: datetime,
+    expired_out: list[ExpiredPartyMembers],
+) -> Party:
+    loaded = await get_party_by_id(
+        db=ctx.db,
+        party_id=party_oid,
+        server_id=ctx.server_id,
+        delete_expired=True,
+        now=now,
+        expired_out=expired_out,
+    )
+    if loaded is None or (expected_alias is not None and loaded.alias != expected_alias):
+        resolved_party_id = None if expected_alias is not None else str(party_oid)
+        raise PartyError.not_found(alias=expected_alias, party_id=resolved_party_id)
+    return loaded
+
+
+async def _reconcile_locked_expired_roles(
+    *,
+    ctx: PartyActionContext,
+    expired_out: Sequence[ExpiredPartyMembers],
+    raised: bool,
+    expired_warnings_out: list[PartyRoleWarningCode] | None,
+    party_label: str,
+) -> None:
+    if not expired_out:
+        return
+    prune_warnings = await unassign_expired_entries_reconciled(
+        ctx=ctx,
+        expired_entries=expired_out,
+    )
+    if prune_warnings:
+        if not raised and expired_warnings_out is not None:
+            expired_warnings_out.extend(prune_warnings)
+        else:
+            logger.warning(
+                "Failed to unassign expired party role after locked access for %s in server %s: %s",
+                party_label,
+                ctx.server_id,
+                ", ".join(prune_warnings),
+            )
+
+
 @asynccontextmanager
 async def acquire_locked_party(
     *,
@@ -163,34 +250,91 @@ async def acquire_locked_party(
     try:
         async with ctx.locks.acquire((ctx.server_id, str(party_oid))):
             locked_now = resolve_now(now=ctx.now)
-            loaded = await get_party_by_id(
-                db=ctx.db,
-                party_id=party_oid,
-                server_id=ctx.server_id,
-                delete_expired=True,
+            loaded = await _load_locked_party(
+                ctx=ctx,
+                party_oid=party_oid,
+                expected_alias=expected_alias,
                 now=locked_now,
                 expired_out=expired_out,
             )
-            if loaded is None or (expected_alias is not None and loaded.alias != expected_alias):
-                resolved_party_id = None if expected_alias is not None else str(party_oid)
-                raise PartyError.not_found(alias=expected_alias, party_id=resolved_party_id)
             yield party_oid, expected_alias, loaded, locked_now
     except BaseException:
         raised = True
         raise
     finally:
-        if expired_out:
-            prune_warnings = await unassign_expired_entries_reconciled(
+        await _reconcile_locked_expired_roles(
+            ctx=ctx,
+            expired_out=expired_out,
+            raised=raised,
+            expired_warnings_out=expired_warnings_out,
+            party_label=f"party {party_oid}",
+        )
+
+
+@asynccontextmanager
+async def acquire_locked_parties(
+    *,
+    ctx: PartyActionContext,
+    from_party: PartyRef,
+    to_party: PartyRef,
+    expired_warnings_out: list[PartyRoleWarningCode] | None = None,
+) -> AsyncIterator[tuple[Party, Party, datetime]]:
+    """Acquires locks for two distinct parties in sorted ID order, prunes expired members, and reconciles roles."""
+    if from_party.alias is not None and to_party.alias is not None:
+        norm_from = validate_party_alias(alias=from_party.alias)
+        norm_to = validate_party_alias(alias=to_party.alias)
+        if norm_from == norm_to:
+            raise PartyError.same_party(alias=norm_from)
+    elif from_party.party_id is not None and to_party.party_id is not None and from_party.party_id == to_party.party_id:
+        raise PartyError.same_party()
+
+    from_oid, from_expected_alias, _ = await _resolve_party_id(
+        ctx=ctx,
+        party=from_party,
+        delete_expired_on_alias=False,
+    )
+    to_oid, to_expected_alias, _ = await _resolve_party_id(
+        ctx=ctx,
+        party=to_party,
+        delete_expired_on_alias=False,
+    )
+    if from_oid == to_oid:
+        if from_expected_alias is not None and to_expected_alias is not None:
+            raise PartyError.not_found(alias=from_expected_alias)
+        raise PartyError.same_party(alias=from_expected_alias or to_expected_alias)
+
+    first_oid, second_oid = sorted((from_oid, to_oid), key=str)
+    expired_out: list[ExpiredPartyMembers] = []
+    raised = False
+    try:
+        async with (
+            ctx.locks.acquire((ctx.server_id, str(first_oid))),
+            ctx.locks.acquire((ctx.server_id, str(second_oid))),
+        ):
+            locked_now = resolve_now(now=ctx.now)
+            loaded_from = await _load_locked_party(
                 ctx=ctx,
-                expired_entries=expired_out,
+                party_oid=from_oid,
+                expected_alias=from_expected_alias,
+                now=locked_now,
+                expired_out=expired_out,
             )
-            if prune_warnings:
-                if not raised and expired_warnings_out is not None:
-                    expired_warnings_out.extend(prune_warnings)
-                else:
-                    logger.warning(
-                        "Failed to unassign expired party role after locked access for party %s in server %s: %s",
-                        party_oid,
-                        ctx.server_id,
-                        ", ".join(prune_warnings),
-                    )
+            loaded_to = await _load_locked_party(
+                ctx=ctx,
+                party_oid=to_oid,
+                expected_alias=to_expected_alias,
+                now=locked_now,
+                expired_out=expired_out,
+            )
+            yield loaded_from, loaded_to, locked_now
+    except BaseException:
+        raised = True
+        raise
+    finally:
+        await _reconcile_locked_expired_roles(
+            ctx=ctx,
+            expired_out=expired_out,
+            raised=raised,
+            expired_warnings_out=expired_warnings_out,
+            party_label=f"parties {from_oid}, {to_oid}",
+        )

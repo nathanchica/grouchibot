@@ -639,6 +639,11 @@ def format_party_error_message(*, error: PartyError) -> str:
             max_len = ctx.limit if ctx.limit is not None else PARTY_BIO_MAX_LENGTH
             return f"Member bio must be {max_len} characters or fewer."
         case PartyErrorCode.PARSE_MISSING_ALIAS:
+            if ctx.action == "move":
+                return (
+                    "Please provide both source and destination party aliases "
+                    "(Usage: `party move @user <from_alias> <to_alias>`)."
+                )
             return f"Please provide a party alias (Usage: `party {ctx.action} <alias>`)."
         case PartyErrorCode.PARSE_ALIAS_FIRST_USAGE:
             if ctx.action in {"add", "promote", "demote"}:
@@ -648,6 +653,8 @@ def format_party_error_message(*, error: PartyError) -> str:
                 return f"Usage: `party <alias> {verb} @user`"
             return f"Usage: `party <alias> {ctx.action}`"
         case PartyErrorCode.PARSE_UNEXPECTED_ARGS:
+            if ctx.action == "move":
+                return "Usage: `party move @user <from_alias> <to_alias>`"
             if ctx.alias is not None:
                 return f"Usage: `party {ctx.alias} {ctx.action}`"
             if ctx.action in {"view", "join", "leave"}:
@@ -657,6 +664,8 @@ def format_party_error_message(*, error: PartyError) -> str:
             safe_token = format_code_preview(text=ctx.token or "")
             return f"Unknown party action `{safe_token}` for `{alias_placeholder}`. Run `party help` for usage."
         case PartyErrorCode.PARSE_MISSING_TARGETS:
+            if ctx.action == "move":
+                return "Please mention a user to move (Usage: `party move @user <from_alias> <to_alias>`)."
             if ctx.action in {"add", "promote", "demote"}:
                 return (
                     f"Please mention at least one user to {ctx.action} "
@@ -664,6 +673,8 @@ def format_party_error_message(*, error: PartyError) -> str:
                 )
             return f"Please mention a user (Usage: `party {alias_placeholder} {ctx.action} @user`)."
         case PartyErrorCode.PARSE_MULTIPLE_TARGETS:
+            if ctx.action == "move":
+                return "Please mention only one user (Usage: `party move @user <from_alias> <to_alias>`)."
             return f"Please mention only one user (Usage: `party {alias_placeholder} {ctx.action} @user`)."
         case PartyErrorCode.PARSE_TOO_MANY_TARGETS:
             default_max = PARTY_MAX_LEADERS if ctx.action in {"promote", "demote"} else PARTY_MAX_MEMBERS
@@ -676,6 +687,8 @@ def format_party_error_message(*, error: PartyError) -> str:
             target_phrase = "individual users" if ctx.action in {"add", "promote", "demote"} else "a user"
             return f"You cannot {ctx.action} `@everyone` or `@here`! Please mention {target_phrase} instead."
         case PartyErrorCode.PARSE_INVALID_TARGET_USAGE:
+            if ctx.action == "move":
+                return "Only a single `@user` mention is allowed (Usage: `party move @user <from_alias> <to_alias>`)."
             if ctx.action in {"add", "promote", "demote"}:
                 return f"Only `@user` mentions are allowed (Usage: `party {alias_placeholder} {ctx.action} @user...`)."
             return f"Only a single `@user` mention is allowed (Usage: `party {alias_placeholder} {ctx.action} @user`)."
@@ -683,6 +696,8 @@ def format_party_error_message(*, error: PartyError) -> str:
             return f"Could not find server member <@{ctx.user_id}>."
         case PartyErrorCode.BOT_TARGET:
             target_label = "a system account" if ctx.is_system else "a bot"
+            if ctx.action == "move":
+                return f"You cannot move {target_label} between parties."
             return f"You cannot {ctx.action} {target_label} in a party."
         case PartyErrorCode.PARTY_NOT_FOUND:
             if ctx.alias is not None:
@@ -693,6 +708,14 @@ def format_party_error_message(*, error: PartyError) -> str:
             safe_alias = format_code_preview(text=ctx.alias or "")
             return f"A party with alias `{safe_alias}` already exists in this server."
         case PartyErrorCode.PERMISSION_DENIED:
+            if ctx.action == "move":
+                if ctx.is_leaderless and ctx.alias is not None:
+                    return (
+                        f"Party `{ctx.alias}` currently has no leaders — only a server admin can move members into it."
+                    )
+                if ctx.alias is not None:
+                    return f"Only a party leader or a server admin can move members into `{ctx.alias}`."
+                return "Only a party leader or a server admin can move members into this party."
             if ctx.is_leaderless and ctx.alias is not None:
                 return f"Party `{ctx.alias}` currently has no leaders — only a server admin can {ctx.action} it."
             if ctx.alias is not None:
@@ -714,8 +737,14 @@ def format_party_error_message(*, error: PartyError) -> str:
             mentions = format_english_list(items=[f"<@{uid}>" for uid in ctx.user_ids])
             noun = "a temporary member" if len(ctx.user_ids) == 1 else "temporary members"
             return f"{mentions} cannot be promoted to leader of `{ctx.alias}` because {noun} cannot lead a party."
+        case PartyErrorCode.SAME_PARTY:
+            if ctx.alias is not None:
+                return f"Source and destination parties must be different (`{ctx.alias}`)."
+            return "Source and destination parties must be different."
         case PartyErrorCode.CAPACITY_REACHED:
             max_members = ctx.limit if ctx.limit is not None else PARTY_MAX_MEMBERS
+            if ctx.alias is not None:
+                return f"Party `{ctx.alias}` cannot exceed {max_members} members."
             return f"This party cannot exceed {max_members} members."
         case PartyErrorCode.LEADER_CAPACITY_REACHED:
             max_leaders = ctx.limit if ctx.limit is not None else PARTY_MAX_LEADERS

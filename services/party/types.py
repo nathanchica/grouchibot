@@ -198,6 +198,22 @@ class RemovePartyMemberResult:
 
 
 @dataclass(frozen=True, slots=True)
+class MovePartyMemberOutcome:
+    """Outcome of moving a guild member between parties (or adding if absent from source)."""
+
+    from_party: Party
+    to_party: Party
+    target_user_id: str
+    removed_from_source: bool
+    added_to_destination: bool
+    was_source_leader: bool
+    source_became_leaderless: bool
+    source_became_empty: bool
+    source_is_private: bool
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class PromotePartyLeadersOutcome:
     """Outcome of promoting one or more permanent members to party leader."""
 
