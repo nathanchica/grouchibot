@@ -1,0 +1,733 @@
+import asyncio
+from datetime import UTC, datetime, timedelta
+from unittest.mock import MagicMock, patch
+
+import discord
+import pytest
+
+from db.constants import PARTY_MAX_LEADERS, PARTY_MAX_MEMBERS, PartyMembershipType
+from db.models import PartyMember
+from services.party import common as party_common
+from services.party.errors import PartyError, PartyErrorCode
+from services.party.members import (
+    add_members_to_party,
+    demote_leaders_from_party,
+    get_party_self_info,
+    join_server_party,
+    leave_server_party,
+    prepare_party_join,
+    promote_members_to_leaders,
+    remove_member_from_party,
+    sweep_expired_party_members,
+    update_party_self_info,
+)
+from services.party.mutations import create_server_party, edit_server_party, prepare_party_delete, prepare_party_edit
+from services.party.queries import load_party_members_page
+from services.party.types import CreatePartyInput, EditPartyInput, JoinPartyInput, PartyRef
+from tests.services.party.helpers import (
+    ADMIN_ID,
+    ADMIN_ROLE_ID,
+    BOT_ID,
+    DEPARTED_ID,
+    LEADER_ID,
+    OTHER_GUILD_ID,
+    USER_2_ID,
+    USER_3_ID,
+    USER_4_ID,
+    make_fake_db,
+    make_member,
+    make_party_ctx,
+)
+from utils.duration import DurationErrorCode
+from utils.lock import KeyedAsyncLock
+
+
+async def test_join_self_and_private_admin_access_workflows():
+    db, col = make_fake_db()
+    member = make_member(user_id=USER_2_ID)
+    non_admin = make_member(user_id=USER_3_ID)
+    admin = make_member(user_id=ADMIN_ID, role_ids=[ADMIN_ROLE_ID])
+    now = datetime(2026, 12, 4, 12, 0, 0, tzinfo=UTC)
+
+    pub = await create_server_party(
+        ctx=make_party_ctx(db, now=now),
+        creator=LEADER_ID,
+        data=CreatePartyInput(
+            name="Public Train",
+            alias="train",
+            category="training",
+            access="public",
+        ),
+    )
+    assert pub.party.id is not None
+
+    prep = await prepare_party_join(ctx=make_party_ctx(db, now=now), actor=member, party=PartyRef.by_alias("train"))
+    assert prep.party.alias == "train"
+
+    perm_join = await join_server_party(
+        ctx=make_party_ctx(db, now=now),
+        actor=member,
+        party=PartyRef.by_id(pub.party.id),
+        data=JoinPartyInput(
+            membership_type="permanent",
+            raw_duration="not a duration",
+            bio="  NL 260  ",
+        ),
+    )
+    assert perm_join.member.membership_type == PartyMembershipType.PERMANENT
+    assert perm_join.member.expires_at is None
+    assert perm_join.member.bio == "NL 260"
+
+    with pytest.raises(PartyError) as prep_dup:
+        await prepare_party_join(ctx=make_party_ctx(db, now=now), actor=member, party=PartyRef.by_alias("train"))
+    assert prep_dup.value.code is PartyErrorCode.ALREADY_MEMBER
+    with pytest.raises(PartyError) as join_dup:
+        await join_server_party(ctx=make_party_ctx(db, now=now), actor=member, party=PartyRef.by_alias("train"))
+    assert join_dup.value.code is PartyErrorCode.ALREADY_MEMBER
+
+    with pytest.raises(PartyError) as bad_dur:
+        await join_server_party(
+            ctx=make_party_ctx(db, now=now),
+            actor=non_admin,
+            party=PartyRef.by_alias("train"),
+            data=JoinPartyInput(membership_type="temporary", raw_duration="30s"),
+        )
+    assert bad_dur.value.code is DurationErrorCode.TOO_SHORT
+
+    temp_join = await join_server_party(
+        ctx=make_party_ctx(db, now=now),
+        actor=non_admin,
+        party=PartyRef.by_alias("train"),
+        data=JoinPartyInput(membership_type="temporary", raw_duration="   ", bio="Leech"),
+    )
+    assert temp_join.member.membership_type == PartyMembershipType.TEMPORARY
+    assert temp_join.member.expires_at == now + timedelta(minutes=30)
+
+    # Self info & upgrade-only self update.
+    leader_self = await get_party_self_info(
+        ctx=make_party_ctx(db, now=now), actor=LEADER_ID, party=PartyRef.by_alias("train")
+    )
+    assert leader_self.is_leader is True
+
+    self_info = await get_party_self_info(
+        ctx=make_party_ctx(db, now=now), actor=USER_3_ID, party=PartyRef.by_alias("train")
+    )
+    assert self_info.is_leader is False
+    assert self_info.member.bio == "Leech"
+
+    no_op = await update_party_self_info(
+        ctx=make_party_ctx(db, now=now + timedelta(minutes=1)),
+        actor=USER_3_ID,
+        party_id=pub.party.id,
+        bio="Leech",
+        upgrade_to_permanent=False,
+    )
+    assert no_op.changed is False
+    assert no_op.upgraded is False
+    assert no_op.bio_changed is False
+
+    upgraded = await update_party_self_info(
+        ctx=make_party_ctx(db, now=now + timedelta(minutes=2)),
+        actor=USER_3_ID,
+        party_id=pub.party.id,
+        bio="",
+        upgrade_to_permanent=True,
+    )
+    assert upgraded.changed is True
+    assert upgraded.upgraded is True
+    assert upgraded.bio_changed is True
+    assert upgraded.member.membership_type == PartyMembershipType.PERMANENT
+    assert upgraded.member.expires_at is None
+    assert upgraded.member.bio is None
+
+    # Private party blocks regular self-join but permits server admin self-join.
+    priv = await create_server_party(
+        ctx=make_party_ctx(db, now=now),
+        creator=LEADER_ID,
+        data=CreatePartyInput(
+            name="Secret Boss",
+            alias="secret",
+            category="boss",
+            access="private",
+        ),
+    )
+    assert priv.party.leader_ids == [str(LEADER_ID)]
+    with pytest.raises(PartyError) as prep_priv:
+        await prepare_party_join(ctx=make_party_ctx(db, now=now), actor=non_admin, party=PartyRef.by_alias("secret"))
+    assert prep_priv.value.code is PartyErrorCode.PRIVATE_JOIN
+    with pytest.raises(PartyError) as join_priv:
+        await join_server_party(ctx=make_party_ctx(db, now=now), actor=non_admin, party=PartyRef.by_alias("secret"))
+    assert join_priv.value.code is PartyErrorCode.PRIVATE_JOIN
+
+    admin_join = await join_server_party(
+        ctx=make_party_ctx(db, now=now),
+        actor=admin,
+        party=PartyRef.by_alias("secret"),
+        data=JoinPartyInput(membership_type="temporary", raw_duration="1h"),
+    )
+    assert admin_join.member.user_id == str(ADMIN_ID)
+    assert admin_join.member.expires_at == now + timedelta(hours=1)
+
+    # Full party capacity rejection.
+    col.docs[0]["members"] = [
+        PartyMember(user_id=str(800000000000000000 + i), joined_at=now).to_dict() for i in range(PARTY_MAX_MEMBERS)
+    ]
+    col.docs[0]["leader_ids"] = [str(800000000000000000)]
+    with pytest.raises(PartyError) as prep_cap:
+        await prepare_party_join(ctx=make_party_ctx(db, now=now), actor=admin, party=PartyRef.by_alias("train"))
+    assert prep_cap.value.code is PartyErrorCode.CAPACITY_REACHED
+    with pytest.raises(PartyError) as join_cap:
+        await join_server_party(ctx=make_party_ctx(db, now=now), actor=admin, party=PartyRef.by_alias("train"))
+    assert join_cap.value.code is PartyErrorCode.CAPACITY_REACHED
+
+
+async def test_leaderless_persistence_and_admin_only_recovery():
+    db, _ = make_fake_db(admin_role_ids=[])
+    leader = make_member(user_id=LEADER_ID)
+    temp_user = make_member(user_id=USER_2_ID)
+    perm_user = make_member(user_id=USER_3_ID)
+    mod_admin = make_member(user_id=ADMIN_ID, moderate_members=True)
+    now = datetime(2026, 12, 4, 14, 0, 0, tzinfo=UTC)
+
+    pub = await create_server_party(
+        ctx=make_party_ctx(db, now=now),
+        creator=LEADER_ID,
+        data=CreatePartyInput(name="Public Movie", alias="movie", category="movie"),
+    )
+    assert pub.party.id is not None
+    await join_server_party(
+        ctx=make_party_ctx(db, now=now + timedelta(seconds=1)),
+        actor=temp_user,
+        party=PartyRef.by_alias("movie"),
+        data=JoinPartyInput(membership_type="temporary", raw_duration="2h"),
+    )
+    await join_server_party(
+        ctx=make_party_ctx(db, now=now + timedelta(seconds=2)),
+        actor=perm_user,
+        party=PartyRef.by_alias("movie"),
+        data=JoinPartyInput(membership_type="permanent"),
+    )
+
+    # Sole leader leaves while members remain -> party stays leaderless (no auto-reassignment).
+    left_leader = await leave_server_party(
+        ctx=make_party_ctx(db, now=now), actor=LEADER_ID, party=PartyRef.by_alias("movie")
+    )
+    assert left_leader.was_leader is True
+    assert left_leader.became_leaderless is True
+    assert left_leader.became_empty is False
+    assert left_leader.party.leader_ids == []
+
+    # Regular members cannot manage a leaderless party; only server admins can.
+    with pytest.raises(PartyError) as perm_edit:
+        await prepare_party_edit(ctx=make_party_ctx(db, now=now), actor=perm_user, party=PartyRef.by_alias("movie"))
+    assert perm_edit.value.code is PartyErrorCode.PERMISSION_DENIED
+    assert perm_edit.value.context.is_leaderless is True
+
+    # Remaining members leave -> empty party stays alive with leader_ids=[].
+    await leave_server_party(ctx=make_party_ctx(db, now=now), actor=USER_3_ID, party=PartyRef.by_alias("movie"))
+    left_last = await leave_server_party(
+        ctx=make_party_ctx(db, now=now), actor=USER_2_ID, party=PartyRef.by_alias("movie")
+    )
+    assert left_last.became_empty is True
+    assert left_last.became_leaderless is False
+    assert left_last.is_private is False
+    assert left_last.party.leader_ids == []
+
+    # Joining an empty public party does NOT auto-promote the joiner.
+    rejoined = await join_server_party(
+        ctx=make_party_ctx(db, now=now + timedelta(minutes=1)),
+        actor=perm_user,
+        party=PartyRef.by_id(pub.party.id),
+        data=JoinPartyInput(membership_type="permanent"),
+    )
+    assert rejoined.party.leader_ids == []
+
+    # Admin promotes perm_user to leader even though admin isn't in the party.
+    promoted = await promote_members_to_leaders(
+        ctx=make_party_ctx(db, now=now + timedelta(minutes=2)),
+        actor=mod_admin,
+        party=PartyRef.by_id(pub.party.id),
+        targets=[perm_user],
+    )
+    assert promoted.promoted_user_ids == (str(USER_3_ID),)
+    assert promoted.party.leader_ids == [str(USER_3_ID)]
+
+    # Private empty party recovery is strictly admin-only.
+    priv = await create_server_party(
+        ctx=make_party_ctx(db, now=now),
+        creator=LEADER_ID,
+        data=CreatePartyInput(
+            name="Private",
+            alias="priv",
+            category="other",
+            access="private",
+        ),
+    )
+    assert priv.party.id is not None
+    priv_left = await leave_server_party(
+        ctx=make_party_ctx(db, now=now), actor=LEADER_ID, party=PartyRef.by_alias("priv")
+    )
+    assert priv_left.became_empty is True
+    assert priv_left.became_leaderless is True
+    assert priv_left.is_private is True
+    assert priv_left.party.leader_ids == []
+
+    with pytest.raises(PartyError) as not_member_exc:
+        await leave_server_party(ctx=make_party_ctx(db, now=now), actor=LEADER_ID, party=PartyRef.by_alias("priv"))
+    assert not_member_exc.value.code is PartyErrorCode.NOT_MEMBER
+    with pytest.raises(PartyError) as priv_join_exc:
+        await join_server_party(ctx=make_party_ctx(db, now=now), actor=leader, party=PartyRef.by_alias("priv"))
+    assert priv_join_exc.value.code is PartyErrorCode.PRIVATE_JOIN
+    with pytest.raises(PartyError) as add_perm:
+        await add_members_to_party(
+            ctx=make_party_ctx(db, now=now),
+            actor=leader,
+            party=PartyRef.by_alias("priv"),
+            targets=[leader],
+        )
+    assert add_perm.value.code is PartyErrorCode.PERMISSION_DENIED
+    assert add_perm.value.context.is_leaderless is True
+    with pytest.raises(PartyError) as del_perm:
+        await prepare_party_delete(ctx=make_party_ctx(db, now=now), actor=leader, party=PartyRef.by_alias("priv"))
+    assert del_perm.value.code is PartyErrorCode.PERMISSION_DENIED
+    assert del_perm.value.context.is_leaderless is True
+
+    # Server admin can recover empty private party via add without auto-promoting anyone.
+    recovered = await add_members_to_party(
+        ctx=make_party_ctx(db, now=now + timedelta(minutes=1)),
+        actor=mod_admin,
+        party=PartyRef.by_id(priv.party.id),
+        targets=[leader, temp_user],
+    )
+    assert recovered.added_user_ids == (str(LEADER_ID), str(USER_2_ID))
+    assert recovered.party.leader_ids == []
+
+
+async def test_add_promote_demote_remove_workflows():
+    db, _ = make_fake_db()
+    leader1 = make_member(user_id=LEADER_ID)
+    u2 = make_member(user_id=USER_2_ID)
+    u3 = make_member(user_id=USER_3_ID)
+    u4 = make_member(user_id=USER_4_ID)
+    admin = make_member(user_id=ADMIN_ID, role_ids=[ADMIN_ROLE_ID])
+    bot_user = make_member(user_id=BOT_ID, bot=True)
+    now = datetime(2026, 12, 4, 15, 0, 0, tzinfo=UTC)
+
+    created = await create_server_party(
+        ctx=make_party_ctx(db, now=now),
+        creator=LEADER_ID,
+        data=CreatePartyInput(name="Quest Party", alias="quest", category="quest"),
+    )
+    assert created.party.id is not None
+
+    with pytest.raises(PartyError) as bot_exc:
+        await add_members_to_party(
+            ctx=make_party_ctx(db, now=now),
+            actor=leader1,
+            party=PartyRef.by_alias("quest"),
+            targets=[bot_user],
+        )
+    assert bot_exc.value.code is PartyErrorCode.BOT_TARGET
+
+    non_member_user = MagicMock(spec=discord.User)
+    non_member_user.id = USER_4_ID
+    non_member_user.bot = False
+    non_member_user.system = False
+    with pytest.raises(PartyError) as non_member_exc:
+        await add_members_to_party(
+            ctx=make_party_ctx(db, now=now),
+            actor=leader1,
+            party=PartyRef.by_alias("quest"),
+            targets=[u2, non_member_user],  # type: ignore[list-item]
+        )
+    assert non_member_exc.value.code is PartyErrorCode.MEMBER_NOT_FOUND
+    assert non_member_exc.value.context.user_id == str(USER_4_ID)
+
+    other_guild_member = make_member(user_id=USER_4_ID, guild_id=OTHER_GUILD_ID)
+    with pytest.raises(PartyError) as other_guild_exc:
+        await add_members_to_party(
+            ctx=make_party_ctx(db, now=now),
+            actor=leader1,
+            party=PartyRef.by_alias("quest"),
+            targets=[other_guild_member],
+        )
+    assert other_guild_exc.value.code is PartyErrorCode.MEMBER_NOT_FOUND
+    assert other_guild_exc.value.context.user_id == str(USER_4_ID)
+
+    with pytest.raises(PartyError) as add_perm_exc:
+        await add_members_to_party(
+            ctx=make_party_ctx(db, now=now),
+            actor=u2,
+            party=PartyRef.by_alias("quest"),
+            targets=[u3],
+        )
+    assert add_perm_exc.value.code is PartyErrorCode.PERMISSION_DENIED
+
+    # Partial overlap + deduplication skips already-present members cleanly.
+    added = await add_members_to_party(
+        ctx=make_party_ctx(db, now=now + timedelta(seconds=1)),
+        actor=leader1,
+        party=PartyRef.by_alias("quest"),
+        targets=[leader1, u2, u2, u3],
+    )
+    assert added.added_user_ids == (str(USER_2_ID), str(USER_3_ID))
+    assert added.skipped_user_ids == (str(LEADER_ID),)
+
+    # Temporary member u4 cannot be promoted to leader.
+    await join_server_party(
+        ctx=make_party_ctx(db, now=now + timedelta(seconds=2)),
+        actor=u4,
+        party=PartyRef.by_alias("quest"),
+        data=JoinPartyInput(membership_type="temporary", raw_duration="1h"),
+    )
+    with pytest.raises(PartyError) as temp_prom_exc:
+        await promote_members_to_leaders(
+            ctx=make_party_ctx(db, now=now + timedelta(seconds=3)),
+            actor=leader1,
+            party=PartyRef.by_alias("quest"),
+            targets=[u2, u4],
+        )
+    assert temp_prom_exc.value.code is PartyErrorCode.TEMPORARY_LEADER
+    assert temp_prom_exc.value.context.user_ids == (str(USER_4_ID),)
+
+    # Non-member cannot be promoted.
+    stranger = make_member(user_id=777000000000000001)
+    with pytest.raises(PartyError) as prom_nonmember:
+        await promote_members_to_leaders(
+            ctx=make_party_ctx(db, now=now + timedelta(seconds=3)),
+            actor=leader1,
+            party=PartyRef.by_alias("quest"),
+            targets=[stranger],
+        )
+    assert prom_nonmember.value.code is PartyErrorCode.TARGET_NOT_MEMBER
+    assert prom_nonmember.value.context.action == "promote"
+
+    with pytest.raises(PartyError) as prom_bot_exc:
+        await promote_members_to_leaders(
+            ctx=make_party_ctx(db, now=now),
+            actor=leader1,
+            party=PartyRef.by_alias("quest"),
+            targets=[bot_user],
+        )
+    assert prom_bot_exc.value.code is PartyErrorCode.BOT_TARGET
+
+    # Multi-target promote skips already-leader leader1 and promotes u2 and u3.
+    promoted = await promote_members_to_leaders(
+        ctx=make_party_ctx(db, now=now + timedelta(seconds=4)),
+        actor=leader1,
+        party=PartyRef.by_alias("quest"),
+        targets=[leader1, u2, u3, u2],
+    )
+    assert promoted.promoted_user_ids == (str(USER_2_ID), str(USER_3_ID))
+    assert promoted.skipped_leader_ids == (str(LEADER_ID),)
+    assert promoted.party.leader_ids == [str(LEADER_ID), str(USER_2_ID), str(USER_3_ID)]
+
+    # Leaders can demote other leaders (u2 demotes leader1) and skip non-leaders (u4).
+    demoted = await demote_leaders_from_party(
+        ctx=make_party_ctx(db, now=now + timedelta(seconds=5)),
+        actor=u2,
+        party=PartyRef.by_alias("quest"),
+        targets=[leader1, u4],
+    )
+    assert demoted.demoted_user_ids == (str(LEADER_ID),)
+    assert demoted.skipped_non_leader_ids == (str(USER_4_ID),)
+    assert demoted.became_leaderless is False
+    assert demoted.party.leader_ids == [str(USER_2_ID), str(USER_3_ID)]
+
+    # Demoted leader1 is no longer a leader, so cannot kick or demote anymore.
+    with pytest.raises(PartyError) as kick_perm:
+        await remove_member_from_party(
+            ctx=make_party_ctx(db, now=now),
+            actor=leader1,
+            party=PartyRef.by_alias("quest"),
+            target=u3,
+        )
+    assert kick_perm.value.code is PartyErrorCode.PERMISSION_DENIED
+    with pytest.raises(PartyError) as demote_perm:
+        await demote_leaders_from_party(
+            ctx=make_party_ctx(db, now=now),
+            actor=leader1,
+            party=PartyRef.by_alias("quest"),
+            targets=[u2],
+        )
+    assert demote_perm.value.code is PartyErrorCode.PERMISSION_DENIED
+
+    # Leaders can kick other leaders (u3 kicks u2).
+    kicked_leader = await remove_member_from_party(
+        ctx=make_party_ctx(db, now=now + timedelta(seconds=6)),
+        actor=u3,
+        party=PartyRef.by_alias("quest"),
+        target=u2,
+    )
+    assert kicked_leader.was_leader is True
+    assert kicked_leader.became_leaderless is False
+    assert kicked_leader.party.leader_ids == [str(USER_3_ID)]
+
+    # Leader can demote themselves, leaving party leaderless.
+    self_demoted = await demote_leaders_from_party(
+        ctx=make_party_ctx(db, now=now + timedelta(seconds=7)),
+        actor=u3,
+        party=PartyRef.by_alias("quest"),
+        targets=[u3],
+    )
+    assert self_demoted.demoted_user_ids == (str(USER_3_ID),)
+    assert self_demoted.became_leaderless is True
+    assert self_demoted.party.leader_ids == []
+
+    # Server admin retains full privileges on leaderless party & can promote/demote themselves too.
+    await add_members_to_party(
+        ctx=make_party_ctx(db, now=now + timedelta(seconds=8)),
+        actor=admin,
+        party=PartyRef.by_alias("quest"),
+        targets=[admin],
+    )
+    admin_prom = await promote_members_to_leaders(
+        ctx=make_party_ctx(db, now=now + timedelta(seconds=9)),
+        actor=admin,
+        party=PartyRef.by_alias("quest"),
+        targets=[admin],
+    )
+    assert admin_prom.party.leader_ids == [str(ADMIN_ID)]
+    admin_dem = await demote_leaders_from_party(
+        ctx=make_party_ctx(db, now=now + timedelta(seconds=10)),
+        actor=admin,
+        party=PartyRef.by_alias("quest"),
+        targets=[admin],
+    )
+    assert admin_dem.party.leader_ids == []
+
+    # Admin removes departed member by raw user ID.
+    departed_member = make_member(user_id=DEPARTED_ID)
+    await add_members_to_party(
+        ctx=make_party_ctx(db, now=now + timedelta(seconds=11)),
+        actor=admin,
+        party=PartyRef.by_alias("quest"),
+        targets=[departed_member],
+    )
+    removed_departed = await remove_member_from_party(
+        ctx=make_party_ctx(db, now=now + timedelta(seconds=12)),
+        actor=admin,
+        party=PartyRef.by_alias("quest"),
+        target=DEPARTED_ID,
+    )
+    assert removed_departed.removed_user_id == str(DEPARTED_ID)
+    assert removed_departed.self_removed is False
+
+    # 25-leader capacity check maps PartyLeaderCapacityError -> PartyError(LEADER_CAPACITY_REACHED).
+    extra = [make_member(user_id=720000000000000000 + i) for i in range(PARTY_MAX_LEADERS + 1)]
+    await add_members_to_party(
+        ctx=make_party_ctx(db, now=now + timedelta(seconds=13)),
+        actor=admin,
+        party=PartyRef.by_alias("quest"),
+        targets=extra,
+    )
+    await promote_members_to_leaders(
+        ctx=make_party_ctx(db, now=now + timedelta(seconds=14)),
+        actor=admin,
+        party=PartyRef.by_alias("quest"),
+        targets=extra[:PARTY_MAX_LEADERS],
+    )
+    with pytest.raises(PartyError) as leader_cap_exc:
+        await promote_members_to_leaders(
+            ctx=make_party_ctx(db, now=now + timedelta(seconds=15)),
+            actor=admin,
+            party=PartyRef.by_alias("quest"),
+            targets=[extra[PARTY_MAX_LEADERS]],
+        )
+    assert leader_cap_exc.value.code is PartyErrorCode.LEADER_CAPACITY_REACHED
+    assert leader_cap_exc.value.context.limit == PARTY_MAX_LEADERS
+
+
+async def test_per_party_lock_serializes_concurrent_mutations():
+    db, _ = make_fake_db()
+    now = datetime(2026, 12, 4, 19, 0, 0, tzinfo=UTC)
+    created = await create_server_party(
+        ctx=make_party_ctx(db, now=now),
+        creator=LEADER_ID,
+        data=CreatePartyInput(name="Lock Test", alias="lock", category="boss"),
+    )
+    party_id = created.party.id
+    assert party_id is not None
+
+    locks: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
+    active_holders = 0
+    max_concurrent = 0
+    original_acquire = locks.acquire
+
+    class _TrackingLock:
+        def acquire(self, key: tuple[str, str]):
+            cm = original_acquire(key)
+
+            class _Wrapper:
+                async def __aenter__(self_inner):
+                    nonlocal active_holders, max_concurrent
+                    await cm.__aenter__()
+                    active_holders += 1
+                    max_concurrent = max(max_concurrent, active_holders)
+
+                async def __aexit__(self_inner, exc_type, exc, tb):
+                    nonlocal active_holders
+                    active_holders -= 1
+                    return await cm.__aexit__(exc_type, exc, tb)
+
+            return _Wrapper()
+
+    tracking_lock = _TrackingLock()
+    joiners = [make_member(user_id=710000000000000000 + i) for i in range(10)]
+    await asyncio.gather(
+        *(
+            join_server_party(
+                ctx=make_party_ctx(db, locks=tracking_lock, now=now + timedelta(seconds=idx + 1)),  # type: ignore[arg-type]
+                actor=member,
+                party=PartyRef.by_id(party_id),
+            )
+            for idx, member in enumerate(joiners)
+        )
+    )
+    assert max_concurrent == 1
+    assert len(locks) == 0
+
+    page = await load_party_members_page(ctx=make_party_ctx(db), party=PartyRef.by_id(party_id), page_size=25)
+    assert page.page.total_count == 11
+    member_ids = {m.user_id for m in page.page.members}
+    assert member_ids == {str(LEADER_ID), *(str(m.id) for m in joiners)}
+
+
+async def test_sweep_and_mutations_serialize_under_default_party_locks():
+    db, _ = make_fake_db()
+    t0 = datetime(2026, 12, 4, 20, 0, 0, tzinfo=UTC)
+    leader = make_member(user_id=LEADER_ID)
+    temp_member = make_member(user_id=USER_2_ID)
+
+    created = await create_server_party(
+        ctx=make_party_ctx(db, now=t0),
+        creator=LEADER_ID,
+        data=CreatePartyInput(name="Sweep Lock Party", alias="swplck", category="boss"),
+    )
+    party_id = created.party.id
+    assert party_id is not None
+
+    await join_server_party(
+        ctx=make_party_ctx(db, now=t0 + timedelta(seconds=1)),
+        actor=temp_member,
+        party=PartyRef.by_id(party_id),
+        data=JoinPartyInput(membership_type="temporary", raw_duration="5m"),
+    )
+
+    entered_auth = asyncio.Event()
+    allow_commit = asyncio.Event()
+    original_ensure = party_common.ensure_leader_or_admin
+
+    async def _paused_ensure(**kwargs):
+        await original_ensure(**kwargs)
+        entered_auth.set()
+        await allow_commit.wait()
+
+    with patch("services.party.mutations.ensure_leader_or_admin", side_effect=_paused_ensure):
+        edit_task = asyncio.create_task(
+            edit_server_party(
+                ctx=make_party_ctx(db, now=t0 + timedelta(minutes=4)),
+                actor=leader,
+                party_id=party_id,
+                changes=EditPartyInput(name="Edited Before Sweep"),
+            )
+        )
+        await entered_auth.wait()
+
+        sweep_task = asyncio.create_task(sweep_expired_party_members(db=db, now=t0 + timedelta(minutes=6)))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert not sweep_task.done()
+
+        allow_commit.set()
+        edit_res = await edit_task
+        sweep_res = await sweep_task
+
+    assert edit_res.party.name == "Edited Before Sweep"
+    assert sweep_res.parties_updated == 1
+    assert sweep_res.members_deleted == 1
+
+    # Interleaving B: sweep acquires lock first; waiting action by expired temp_member rejects.
+    temp_member_2 = make_member(user_id=USER_4_ID)
+    await join_server_party(
+        ctx=make_party_ctx(db, now=t0 + timedelta(minutes=7)),
+        actor=temp_member_2,
+        party=PartyRef.by_id(party_id),
+        data=JoinPartyInput(membership_type="temporary", raw_duration="5m"),
+    )
+
+    from db.parties import members as db_party_members
+
+    sweep_entered_cleanup = asyncio.Event()
+    allow_sweep_finish = asyncio.Event()
+    original_cleanup = db_party_members.delete_expired_members_in_doc
+
+    async def _paused_cleanup(**kwargs):
+        sweep_entered_cleanup.set()
+        await allow_sweep_finish.wait()
+        return await original_cleanup(**kwargs)
+
+    with patch("db.parties.members.delete_expired_members_in_doc", side_effect=_paused_cleanup):
+        sweep_first = asyncio.create_task(sweep_expired_party_members(db=db, now=t0 + timedelta(minutes=13)))
+        await sweep_entered_cleanup.wait()
+
+        blocked_leave = asyncio.create_task(
+            leave_server_party(
+                ctx=make_party_ctx(db, now=t0 + timedelta(minutes=11)),
+                actor=USER_4_ID,
+                party=PartyRef.by_id(party_id),
+            )
+        )
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert not blocked_leave.done()
+
+        allow_sweep_finish.set()
+        sweep_done = await sweep_first
+        assert sweep_done.members_deleted == 1
+
+        with pytest.raises(PartyError) as leave_exc:
+            await blocked_leave
+        assert leave_exc.value.code is PartyErrorCode.NOT_MEMBER
+
+
+async def test_locked_action_uses_consistent_now_between_auth_check_and_cas():
+    db, _ = make_fake_db()
+    t0 = datetime(2026, 12, 4, 21, 0, 0, tzinfo=UTC)
+    temp_member = make_member(user_id=USER_2_ID)
+
+    created = await create_server_party(
+        ctx=make_party_ctx(db, now=t0),
+        creator=LEADER_ID,
+        data=CreatePartyInput(name="Clock Consistency", alias="clk", category="boss"),
+    )
+    party_id = created.party.id
+    assert party_id is not None
+
+    await join_server_party(
+        ctx=make_party_ctx(db, now=t0 + timedelta(seconds=1)),
+        actor=temp_member,
+        party=PartyRef.by_id(party_id),
+        data=JoinPartyInput(membership_type="temporary", raw_duration="5m"),
+    )
+
+    timestamps = iter(
+        [
+            t0 + timedelta(minutes=4),
+            t0 + timedelta(minutes=6),
+        ]
+    )
+    with patch(
+        "services.party.common.resolve_now", side_effect=lambda *, now=None: next(timestamps) if now is None else now
+    ):
+        res = await update_party_self_info(
+            ctx=make_party_ctx(db),
+            actor=USER_2_ID,
+            party_id=party_id,
+            bio="Saved in time",
+            upgrade_to_permanent=True,
+        )
+
+    assert res.upgraded is True
+    assert res.member.bio == "Saved in time"
+    assert res.member.membership_type == PartyMembershipType.PERMANENT

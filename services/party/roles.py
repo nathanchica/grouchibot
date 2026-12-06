@@ -2,12 +2,13 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final
 
 import discord
 
 from db.parties.types import ExpiredPartyMembers
 from services.common import is_role_at_or_above
+from services.party.types import PartyRoleWarningCode
 
 logger = logging.getLogger(__name__)
 
@@ -15,25 +16,6 @@ PARTY_ROLE_NAME_PREFIX: Final[str] = "Party-"
 PARTY_ROLE_SYNC_CONCURRENCY: Final[int] = 5
 _DISCORD_UNKNOWN_ROLE_CODE: Final[int] = 10011
 _DISCORD_UNKNOWN_MEMBER_CODES: Final[frozenset[int]] = frozenset({10007, 10013})
-
-PartyRoleWarningCode = Literal[
-    "role_create_missing_permissions",
-    "role_create_failed",
-    "divider_role_missing",
-    "divider_role_above_bot",
-    "role_position_failed",
-    "role_assign_missing_permissions",
-    "role_assign_failed",
-    "role_unassign_missing_permissions",
-    "role_unassign_failed",
-    "expired_role_unassign_missing_permissions",
-    "expired_role_unassign_failed",
-    "role_rename_missing_permissions",
-    "role_rename_failed",
-    "role_delete_missing_permissions",
-    "role_delete_failed",
-    "role_missing",
-]
 
 _EXPIRED_UNASSIGN_WARNING_MAP: Final[dict[PartyRoleWarningCode, PartyRoleWarningCode]] = {
     "role_unassign_missing_permissions": "expired_role_unassign_missing_permissions",

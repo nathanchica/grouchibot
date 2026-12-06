@@ -16,7 +16,8 @@ from services.errors import (
     CommonErrorCode,
     ServiceError,
 )
-from services.party.actions import (
+from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
+from services.party.types import (
     AddPartyMembersOutcome,
     DemotePartyLeadersOutcome,
     EditPartyResult,
@@ -27,7 +28,6 @@ from services.party.actions import (
     RemovePartyMemberResult,
     UpdatePartySelfResult,
 )
-from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
 from utils.constants import GUILD_ONLY_ERROR
 from utils.duration import DurationErrorCode
 from views.party.formatting import (

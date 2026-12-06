@@ -7,7 +7,8 @@ import discord
 
 from db.constants import PartyCategory
 from db.parties.types import PartyListPage
-from services.party.actions import CreatePartyResult, load_server_parties_page
+from services.party.queries import load_server_parties_page
+from services.party.types import CreatePartyResult
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from views.common import (

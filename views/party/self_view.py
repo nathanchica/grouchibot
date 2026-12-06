@@ -3,13 +3,9 @@ import logging
 import discord
 from bson import ObjectId
 
-from services.party.actions import (
-    PartySelfInfoResult,
-    UpdatePartySelfResult,
-    get_party_self_info,
-)
 from services.party.errors import PartyError, PartyErrorCode
-from services.party.types import PartyRef
+from services.party.members import get_party_self_info
+from services.party.types import PartyRef, PartySelfInfoResult, UpdatePartySelfResult
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from views.common import (
