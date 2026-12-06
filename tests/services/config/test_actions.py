@@ -46,7 +46,7 @@ def _make_guild(*, emoji_ids: list[int] | None = None) -> MagicMock:
     return guild
 
 
-async def test_update_embed_color_success_and_error_classification():
+async def test_update_embed_color_success_and_error_propagation():
     db = MagicMock()
     expected = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD)
 
@@ -58,24 +58,18 @@ async def test_update_embed_color_success_and_error_classification():
         patch(
             "services.config.actions.set_embed_color", new=AsyncMock(side_effect=ServerSelectionTimeoutError("down"))
         ),
-        pytest.raises(ConfigError) as db_exc,
+        pytest.raises(ServerSelectionTimeoutError),
     ):
         await update_embed_color(db=db, guild_id=111, embed_color="gold")
-    assert db_exc.value.code is ConfigErrorCode.SAVE_FAILED
-    assert db_exc.value.context.action == "embed_color"
-    assert db_exc.value.context.is_db_error is True
 
     with (
         patch("services.config.actions.set_embed_color", new=AsyncMock(side_effect=ValueError("bad"))),
-        pytest.raises(ConfigError) as non_db_exc,
+        pytest.raises(ValueError),
     ):
         await update_embed_color(db=db, guild_id=111, embed_color="bad")
-    assert non_db_exc.value.code is ConfigErrorCode.SAVE_FAILED
-    assert non_db_exc.value.context.action == "embed_color"
-    assert non_db_exc.value.context.is_db_error is False
 
 
-async def test_update_admin_roles_enforces_lockout_saves_and_wraps_errors():
+async def test_update_admin_roles_enforces_lockout_saves_and_propagates_errors():
     db = MagicMock()
     non_mod_admin = _make_member(roles=[999], moderate_members=False)
     updated = ServerConfig(server_id="111", admin_role_ids=["999", "888"])
@@ -102,15 +96,12 @@ async def test_update_admin_roles_enforces_lockout_saves_and_wraps_errors():
         patch(
             "services.config.actions.set_admin_roles", new=AsyncMock(side_effect=ServerSelectionTimeoutError("down"))
         ),
-        pytest.raises(ConfigError) as db_exc,
+        pytest.raises(ServerSelectionTimeoutError),
     ):
         await update_admin_roles(db=db, guild_id=111, actor=non_mod_admin, proposed_role_ids=["999"])
-    assert db_exc.value.code is ConfigErrorCode.SAVE_FAILED
-    assert db_exc.value.context.action == "admin_roles"
-    assert db_exc.value.context.is_db_error is True
 
 
-async def test_update_party_divider_role_validates_saves_and_wraps_errors():
+async def test_update_party_divider_role_validates_saves_and_propagates_errors():
     db = MagicMock()
     guild = _make_guild()
     bot_top = MagicMock(spec=discord.Role, id=777, position=5)
@@ -148,12 +139,9 @@ async def test_update_party_divider_role_validates_saves_and_wraps_errors():
             "services.config.actions.set_party_divider_role",
             new=AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
         ),
-        pytest.raises(ConfigError) as db_exc,
+        pytest.raises(ServerSelectionTimeoutError),
     ):
         await update_party_divider_role(db=db, guild=guild, role=valid_role)
-    assert db_exc.value.code is ConfigErrorCode.SAVE_FAILED
-    assert db_exc.value.context.action == "party_divider_role"
-    assert db_exc.value.context.is_db_error is True
 
 
 async def test_update_and_clear_fame_emojis_and_reset_server_config():
@@ -176,12 +164,9 @@ async def test_update_and_clear_fame_emojis_and_reset_server_config():
 
     with (
         patch("services.config.actions.set_fame_emojis", new=AsyncMock(side_effect=RuntimeError("write fail"))),
-        pytest.raises(ConfigError) as emoji_err,
+        pytest.raises(RuntimeError),
     ):
         await update_fame_emojis(db=db, guild_id=111, fame_emoji_id="⭐", defame_emoji_id="👎")
-    assert emoji_err.value.code is ConfigErrorCode.SAVE_FAILED
-    assert emoji_err.value.context.action == "fame_emojis"
-    assert emoji_err.value.context.is_db_error is False
 
     non_mod_admin = _make_member(roles=[999], moderate_members=False)
     mod_admin = _make_member(roles=[999], moderate_members=True)
@@ -201,12 +186,9 @@ async def test_update_and_clear_fame_emojis_and_reset_server_config():
 
     with (
         patch("services.config.actions.upsert_server_config", new=AsyncMock(side_effect=TimeoutError("timeout"))),
-        pytest.raises(ConfigError) as reset_err,
+        pytest.raises(TimeoutError),
     ):
         await reset_server_config(db=db, guild_id=111, actor=mod_admin)
-    assert reset_err.value.code is ConfigErrorCode.SAVE_FAILED
-    assert reset_err.value.context.action == "reset"
-    assert reset_err.value.context.is_db_error is True
 
 
 async def test_process_emoji_picker_reaction_timeout_auth_and_load_errors():
@@ -308,14 +290,28 @@ async def test_process_emoji_picker_reaction_retry_save_error_and_saved():
         patch("services.config.actions.authorize_server_admin", new=AsyncMock(return_value=initial)),
         patch(
             "services.config.actions.update_fame_emojis",
-            new=AsyncMock(side_effect=ConfigError.save_failed(action="fame_emojis", is_db_error=True)),
+            new=AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
         ),
     ):
-        save_err = await process_emoji_picker_reaction(
+        db_save_err = await process_emoji_picker_reaction(
             db=db, guild=guild, user_id=222, actor=admin, field="fame", raw_emoji="555001"
         )
-    assert save_err.status == "save_error"
-    assert save_err.is_db_error is True
+    assert db_save_err.status == "save_error"
+    assert db_save_err.is_db_error is True
+
+    with (
+        patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.config.actions.authorize_server_admin", new=AsyncMock(return_value=initial)),
+        patch(
+            "services.config.actions.update_fame_emojis",
+            new=AsyncMock(side_effect=RuntimeError("write fail")),
+        ),
+    ):
+        other_save_err = await process_emoji_picker_reaction(
+            db=db, guild=guild, user_id=222, actor=admin, field="fame", raw_emoji="555001"
+        )
+    assert other_save_err.status == "save_error"
+    assert other_save_err.is_db_error is False
 
     with (
         patch("services.config.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),

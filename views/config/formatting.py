@@ -5,7 +5,6 @@ import discord
 
 from db.models import ServerConfig
 from services.config.errors import ConfigError, ConfigErrorCode, ConfigErrorContext
-from utils.constants import GENERIC_ERROR
 
 CONFIG_EDIT_TIMEOUT_SECONDS: Final[int] = 300
 CONFIG_RESET_TIMEOUT_SECONDS: Final[int] = 60
@@ -54,7 +53,7 @@ def format_party_divider_role_display(*, role_id: str | None, guild: discord.Gui
 
 
 def format_config_error_message(*, error: ConfigError) -> str:
-    """Formats a user-facing error message for expected server configuration rejections and failures."""
+    """Formats a user-facing error message for expected server configuration rejections."""
     if (
         not isinstance(error, ConfigError)
         or not isinstance(error.code, ConfigErrorCode)
@@ -99,8 +98,6 @@ def format_config_error_message(*, error: ConfigError) -> str:
                 f"Cannot set <@&{ctx.role_id}> as the party divider role because it is at or above my highest role "
                 f"(<@&{ctx.bot_top_role_id}>). Move my role above it in Server Settings → Roles, then try again."
             )
-        case ConfigErrorCode.SAVE_FAILED:
-            return GENERIC_ERROR if ctx.is_db_error else CONFIG_SAVE_ERROR
         case _:
             assert_never(error.code)
 

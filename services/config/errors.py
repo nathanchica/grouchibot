@@ -16,7 +16,6 @@ class ConfigErrorCode(StrEnum):
     DIVIDER_EVERYONE_ROLE = "config_divider_everyone_role"
     DIVIDER_BOT_MEMBER_MISSING = "config_divider_bot_member_missing"
     DIVIDER_ABOVE_BOT_ROLE = "config_divider_above_bot_role"
-    SAVE_FAILED = "config_save_failed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,12 +27,10 @@ class ConfigErrorContext:
     role_id: str | None = None
     bot_top_role_id: str | None = None
     bot_top_role_is_default: bool = False
-    action: str | None = None
-    is_db_error: bool = False
 
 
 class ConfigError(ServiceError[ConfigErrorCode, ConfigErrorContext]):
-    """Domain and validation exception for server configuration rejections and failures."""
+    """Domain and validation exception for expected server configuration rejections."""
 
     @classmethod
     def self_lockout(cls) -> Self:
@@ -90,11 +87,4 @@ class ConfigError(ServiceError[ConfigErrorCode, ConfigErrorContext]):
                 bot_top_role_id=bot_top_role_id,
                 bot_top_role_is_default=bot_top_role_is_default,
             ),
-        )
-
-    @classmethod
-    def save_failed(cls, *, action: str, is_db_error: bool) -> Self:
-        return cls(
-            code=ConfigErrorCode.SAVE_FAILED,
-            context=ConfigErrorContext(action=action, is_db_error=is_db_error),
         )

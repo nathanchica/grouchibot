@@ -7,9 +7,7 @@ from db.constants import EmbedColor
 from db.models import ServerConfig
 from services.config.errors import ConfigError, ConfigErrorCode
 from services.errors import AdminPermissionError
-from utils.constants import GENERIC_ERROR
 from views.config.formatting import (
-    CONFIG_SAVE_ERROR,
     SELF_LOCKOUT_ERROR,
     build_config_embed,
     build_reset_prompt_embed,
@@ -81,8 +79,6 @@ def test_format_config_error_message_covers_all_supported_errors() -> None:
 
     assert _format(ConfigError.self_lockout()) == SELF_LOCKOUT_ERROR
     assert _format(ConfigError.same_fame_emoji()) == "fame_emoji_id and defame_emoji_id must be different"
-    assert _format(ConfigError.save_failed(action="fame_emoji", is_db_error=True)) == GENERIC_ERROR
-    assert _format(ConfigError.save_failed(action="fame_emoji", is_db_error=False)) == CONFIG_SAVE_ERROR
 
     assert "Could not read that reaction emoji" in _format(ConfigError.emoji_unreadable())
     shortcode_msg = _format(ConfigError.emoji_invalid_format(raw_value=":star:", is_shortcode=True))

@@ -130,22 +130,8 @@ async def test_emoji_picker_handles_retry_then_saved_reaction_and_cleans_up_reac
             format_timeout_notice(expires_at=datetime(2025, 8, 1, 12, 0, tzinfo=UTC)),
         ),
         (EmojiPickerReactionOutcome(status="unauthorized"), ADMIN_PERMISSION_ERROR),
-        (
-            EmojiPickerReactionOutcome(
-                status="save_error",
-                is_db_error=True,
-                error=ConfigError.save_failed(action="emoji", is_db_error=True),
-            ),
-            GENERIC_ERROR,
-        ),
-        (
-            EmojiPickerReactionOutcome(
-                status="save_error",
-                is_db_error=False,
-                error=ConfigError.save_failed(action="emoji", is_db_error=False),
-            ),
-            CONFIG_SAVE_ERROR,
-        ),
+        (EmojiPickerReactionOutcome(status="save_error", is_db_error=True), GENERIC_ERROR),
+        (EmojiPickerReactionOutcome(status="save_error", is_db_error=False), CONFIG_SAVE_ERROR),
     ],
 )
 async def test_emoji_picker_exits_with_expected_note_for_terminal_outcomes(

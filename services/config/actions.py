@@ -58,16 +58,12 @@ async def update_embed_color(
     guild_id: int,
     embed_color: EmbedColor | str,
 ) -> ServerConfig:
-    """Persists a new embed color for `guild_id`, raising `ConfigError` (`ConfigErrorCode.SAVE_FAILED`) on failure."""
-    try:
-        return await set_embed_color(
-            db=db,
-            server_id=str(guild_id),
-            embed_color=embed_color,
-        )
-    except Exception as err:
-        logger.exception("Failed to save embed color for server %s", guild_id)
-        raise ConfigError.save_failed(action="embed_color", is_db_error=is_database_error(exc=err)) from err
+    """Persists a new embed color for `guild_id`."""
+    return await set_embed_color(
+        db=db,
+        server_id=str(guild_id),
+        embed_color=embed_color,
+    )
 
 
 async def update_admin_roles(
@@ -80,15 +76,11 @@ async def update_admin_roles(
     """Validates non-self-lockout and persists updated admin role IDs for `guild_id`."""
     role_ids = list(proposed_role_ids)
     ensure_not_self_lockout(user=actor, proposed_role_ids=role_ids)
-    try:
-        return await set_admin_roles(
-            db=db,
-            server_id=str(guild_id),
-            role_ids=role_ids,
-        )
-    except Exception as err:
-        logger.exception("Failed to save admin roles for server %s", guild_id)
-        raise ConfigError.save_failed(action="admin_roles", is_db_error=is_database_error(exc=err)) from err
+    return await set_admin_roles(
+        db=db,
+        server_id=str(guild_id),
+        role_ids=role_ids,
+    )
 
 
 async def update_party_divider_role(
@@ -99,15 +91,11 @@ async def update_party_divider_role(
 ) -> ServerConfig:
     """Validates hierarchy and persists the party divider role ID for `guild`."""
     validated_role_id = validate_party_divider_role(role=role, guild=guild)
-    try:
-        return await set_party_divider_role(
-            db=db,
-            server_id=str(guild.id),
-            role_id=validated_role_id,
-        )
-    except Exception as err:
-        logger.exception("Failed to save party divider role for server %s", guild.id)
-        raise ConfigError.save_failed(action="party_divider_role", is_db_error=is_database_error(exc=err)) from err
+    return await set_party_divider_role(
+        db=db,
+        server_id=str(guild.id),
+        role_id=validated_role_id,
+    )
 
 
 async def update_fame_emojis(
@@ -126,16 +114,12 @@ async def update_fame_emojis(
     except ValueError as err:
         raise ConfigError.same_fame_emoji() from err
 
-    try:
-        return await set_fame_emojis(
-            db=db,
-            server_id=str(guild_id),
-            fame_emoji_id=normalized_fame,
-            defame_emoji_id=normalized_defame,
-        )
-    except Exception as err:
-        logger.exception("Failed to save fame emojis for server %s", guild_id)
-        raise ConfigError.save_failed(action="fame_emojis", is_db_error=is_database_error(exc=err)) from err
+    return await set_fame_emojis(
+        db=db,
+        server_id=str(guild_id),
+        fame_emoji_id=normalized_fame,
+        defame_emoji_id=normalized_defame,
+    )
 
 
 async def clear_fame_emoji(
@@ -163,14 +147,10 @@ async def reset_server_config(
 ) -> ServerConfig:
     """Validates non-self-lockout and resets all server configuration settings to defaults."""
     ensure_not_self_lockout(user=actor, proposed_role_ids=[])
-    try:
-        return await upsert_server_config(
-            db=db,
-            server_id=str(guild_id),
-        )
-    except Exception as err:
-        logger.exception("Failed to reset server config for server %s", guild_id)
-        raise ConfigError.save_failed(action="reset", is_db_error=is_database_error(exc=err)) from err
+    return await upsert_server_config(
+        db=db,
+        server_id=str(guild_id),
+    )
 
 
 async def process_emoji_picker_reaction(
@@ -242,9 +222,13 @@ async def process_emoji_picker_reaction(
             fame_emoji_id=new_fame,
             defame_emoji_id=new_defame,
         )
-    except ConfigError as err:
-        if err.code is ConfigErrorCode.SAVE_FAILED:
-            return EmojiPickerReactionOutcome(status="save_error", is_db_error=err.context.is_db_error)
+    except ConfigError:
         raise
+    except Exception as err:
+        logger.exception("Failed to save fame emojis for server %s", guild.id)
+        return EmojiPickerReactionOutcome(
+            status="save_error",
+            is_db_error=is_database_error(exc=err),
+        )
 
     return EmojiPickerReactionOutcome(status="saved", config=updated_config)

@@ -3,11 +3,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
+from pymongo.errors import ServerSelectionTimeoutError
 
 from db.constants import EmbedColor
 from db.models import ServerConfig
 from services.config.errors import ConfigError
+from utils.constants import GENERIC_ERROR
 from views.config import reset as reset_module
+from views.config.formatting import CONFIG_SAVE_ERROR, SELF_LOCKOUT_ERROR
 from views.config.reset import ConfigResetConfirmView
 
 
@@ -43,15 +46,46 @@ async def test_confirm_reset_button_handles_unauthorized_and_config_errors(
     monkeypatch.setattr(
         reset_module,
         "reset_server_config",
-        AsyncMock(side_effect=ConfigError.save_failed(action="reset", is_db_error=False)),
+        AsyncMock(side_effect=ConfigError.self_lockout()),
     )
     notice_mock = AsyncMock()
     monkeypatch.setattr(reset_module, "send_ephemeral_notice", notice_mock)
 
-    interaction = _make_interaction()
-    await view.confirm_button.callback(interaction)  # type: ignore[arg-type]
+    lockout_ix = _make_interaction()
+    await view.confirm_button.callback(lockout_ix)  # type: ignore[arg-type]
 
-    notice_mock.assert_awaited_once()
+    notice_mock.assert_awaited_once_with(interaction=lockout_ix, message=SELF_LOCKOUT_ERROR)
+    lockout_ix.response.edit_message.assert_not_awaited()
+    assert view.confirm_button.disabled is False
+    assert not view.is_finished()
+    on_confirmed.assert_not_awaited()
+
+    notice_mock.reset_mock()
+    monkeypatch.setattr(
+        reset_module,
+        "reset_server_config",
+        AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
+    )
+    db_err_ix = _make_interaction()
+    await view.confirm_button.callback(db_err_ix)  # type: ignore[arg-type]
+
+    notice_mock.assert_awaited_once_with(interaction=db_err_ix, message=GENERIC_ERROR)
+    db_err_ix.response.edit_message.assert_not_awaited()
+    assert view.confirm_button.disabled is False
+    assert not view.is_finished()
+    on_confirmed.assert_not_awaited()
+
+    notice_mock.reset_mock()
+    monkeypatch.setattr(
+        reset_module,
+        "reset_server_config",
+        AsyncMock(side_effect=RuntimeError("boom")),
+    )
+    other_err_ix = _make_interaction()
+    await view.confirm_button.callback(other_err_ix)  # type: ignore[arg-type]
+
+    notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=CONFIG_SAVE_ERROR)
+    other_err_ix.response.edit_message.assert_not_awaited()
     assert view.confirm_button.disabled is False
     assert not view.is_finished()
     on_confirmed.assert_not_awaited()
