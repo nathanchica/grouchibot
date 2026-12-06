@@ -37,6 +37,8 @@ PARTY_RESERVED_ALIASES: Final[frozenset[str]] = frozenset(
         "promote",
         "demote",
         "delete",
+        "move",
+        "mv",
     }
 )
 

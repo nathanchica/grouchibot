@@ -79,9 +79,20 @@ def build_expired_party_members(
     )
 
 
-def filter_active_members(*, members: Sequence[PartyMember], now: datetime) -> list[PartyMember]:
-    """Returns members whose expiration timestamp is None or strictly after `now`."""
-    return [member for member in members if member.expires_at is None or member.expires_at > now]
+def partition_party_members(
+    *,
+    members: Sequence[PartyMember],
+    now: datetime,
+) -> tuple[list[PartyMember], tuple[str, ...]]:
+    """Splits `members` into `(active_members, expired_user_ids)` at `now`."""
+    active_members: list[PartyMember] = []
+    expired_user_ids: list[str] = []
+    for member in members:
+        if member.expires_at is not None and member.expires_at <= now:
+            expired_user_ids.append(member.user_id)
+        else:
+            active_members.append(member)
+    return active_members, tuple(expired_user_ids)
 
 
 def filter_active_leader_ids(
@@ -100,6 +111,22 @@ def filter_active_leader_ids(
             seen.add(leader_id)
             filtered.append(leader_id)
     return filtered
+
+
+def build_party_cas_filter(*, lookup_filter: Mapping[str, Any], doc: Mapping[str, Any]) -> dict[str, Any]:
+    """Builds a compare-and-swap filter matching the snapshot fields of `doc`."""
+    return {
+        **lookup_filter,
+        "name": doc.get("name"),
+        "alias": doc.get("alias"),
+        "category": doc.get("category"),
+        "access": doc.get("access"),
+        "description": doc.get("description"),
+        "role_id": doc.get("role_id"),
+        "leader_ids": doc.get("leader_ids", []),
+        "members": doc.get("members", []),
+        "updated_at": doc.get("updated_at"),
+    }
 
 
 async def run_party_cas[T](
@@ -121,12 +148,7 @@ async def run_party_cas[T](
 
         party = Party.from_dict(doc)
         current_now = resolve_now(now=now)
-        active_members = filter_active_members(members=party.members, now=current_now)
-        expired_user_ids = tuple(
-            member.user_id
-            for member in party.members
-            if member.expires_at is not None and member.expires_at <= current_now
-        )
+        active_members, expired_user_ids = partition_party_members(members=party.members, now=current_now)
         expired_count = len(expired_user_ids)
         plan = transform(
             CasContext(
@@ -140,18 +162,7 @@ async def run_party_cas[T](
         if plan.set_fields is None:
             return plan.build_result(party)
 
-        cas_filter: dict[str, Any] = {
-            **lookup_filter,
-            "name": doc.get("name"),
-            "alias": doc.get("alias"),
-            "category": doc.get("category"),
-            "access": doc.get("access"),
-            "description": doc.get("description"),
-            "role_id": doc.get("role_id"),
-            "leader_ids": doc.get("leader_ids", []),
-            "members": doc.get("members", []),
-            "updated_at": doc.get("updated_at"),
-        }
+        cas_filter = build_party_cas_filter(lookup_filter=lookup_filter, doc=doc)
         updated_doc = await db[COLLECTION_PARTIES].find_one_and_update(
             cas_filter,
             {"$set": plan.set_fields},
