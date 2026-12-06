@@ -79,13 +79,17 @@ async def prepare_party_join(
     actor: discord.User | discord.Member,
     party: PartyRef,
 ) -> PartyJoinContext:
-    """Validates join eligibility (`public` or admin for `private`, non-member, capacity) before opening Join modal."""
+    """Validates join eligibility (`public` or leader/admin for `private`, non-member, capacity)."""
     party_ctx = to_party_ctx(ctx=ctx)
     loaded = await load_party(ctx=party_ctx, party=party)
     actor_id_str = str(actor.id)
     if _find_member(party=loaded, user_id=actor_id_str) is not None:
         raise PartyError.already_member(alias=loaded.alias, user_id=actor_id_str)
-    if loaded.access == PartyAccess.PRIVATE and not await is_actor_server_admin(ctx=party_ctx, actor=actor):
+    if (
+        loaded.access == PartyAccess.PRIVATE
+        and actor_id_str not in loaded.leader_ids
+        and not await is_actor_server_admin(ctx=party_ctx, actor=actor)
+    ):
         raise PartyError.private_join(alias=loaded.alias)
     if len(loaded.members) >= PARTY_MAX_MEMBERS:
         raise PartyError.capacity_reached(
@@ -122,7 +126,11 @@ async def join_server_party(
     ) as (party_oid, expected_alias, loaded, locked_now):
         if _find_member(party=loaded, user_id=actor_id_str) is not None:
             raise PartyError.already_member(alias=loaded.alias, user_id=actor_id_str)
-        if loaded.access == PartyAccess.PRIVATE and not await is_actor_server_admin(ctx=party_ctx, actor=actor):
+        if (
+            loaded.access == PartyAccess.PRIVATE
+            and actor_id_str not in loaded.leader_ids
+            and not await is_actor_server_admin(ctx=party_ctx, actor=actor)
+        ):
             raise PartyError.private_join(alias=loaded.alias)
 
         expires_at = compute_temp_member_expires_at(duration=duration, now=locked_now) if duration is not None else None
@@ -251,7 +259,7 @@ async def leave_server_party(
     actor: UserTarget,
     party: PartyRef,
 ) -> LeavePartyResult:
-    """Removes caller from a party, updating leader status and unassigning the party role."""
+    """Removes caller from a party and unassigns the party role (preserving leader status)."""
     party_ctx = to_party_ctx(ctx=ctx)
     actor_id_str = str(resolve_user_target_id(target=actor))
     expired_warnings: list[PartyRoleWarningCode] = []
@@ -292,8 +300,7 @@ async def leave_server_party(
 
     return LeavePartyResult(
         party=result.party,
-        was_leader=result.was_leader,
-        became_leaderless=result.became_leaderless,
+        is_leaderless=(len(result.party.leader_ids) == 0),
         became_empty=len(result.party.members) == 0,
         is_private=(result.party.access == PartyAccess.PRIVATE),
         role_warnings=merge_role_warnings(expired_warnings, unassign_warnings),
@@ -369,7 +376,7 @@ async def remove_member_from_party(
     party: PartyRef,
     target: UserTarget,
 ) -> RemovePartyMemberResult:
-    """Removes a member from a party and unassigns the party role (leader/admin only)."""
+    """Removes a member from a party and unassigns the party role while preserving leadership."""
     resolved_target_id = resolve_user_target_id(target=target)
     if not isinstance(target, int) and is_bot_or_system_user(target):
         raise PartyError.bot_target(user=target, action="remove")
@@ -424,8 +431,7 @@ async def remove_member_from_party(
         party=result.party,
         removed_user_id=target_id_str,
         self_removed=(target_id_str == str(actor.id)),
-        was_leader=result.was_leader,
-        became_leaderless=result.became_leaderless,
+        is_leaderless=(len(result.party.leader_ids) == 0),
         became_empty=len(result.party.members) == 0,
         is_private=(result.party.access == PartyAccess.PRIVATE),
         role_warnings=merge_role_warnings(expired_warnings, unassign_warnings),
@@ -439,7 +445,7 @@ async def promote_members_to_leaders(
     party: PartyRef,
     targets: Sequence[discord.Member],
 ) -> PromotePartyLeadersOutcome:
-    """Promotes one or more permanent active party members to leader (leader or server admin only)."""
+    """Promotes one or more guild members to party leader (leader or server admin only)."""
     deduped_ids, _ = resolve_guild_member_targets(
         targets=targets,
         guild_id=ctx.guild_id,
@@ -471,17 +477,6 @@ async def promote_members_to_leaders(
 
         if result is None:
             raise PartyError.not_found(alias=expected_alias, party_id=str(party_oid))
-        if result.not_member_user_ids:
-            raise PartyError.target_not_member(
-                alias=result.party.alias,
-                action="promote",
-                user_ids=result.not_member_user_ids,
-            )
-        if result.temporary_member_user_ids:
-            raise PartyError.temporary_leader(
-                alias=result.party.alias,
-                user_ids=result.temporary_member_user_ids,
-            )
 
     return PromotePartyLeadersOutcome(
         party=result.party,
@@ -498,7 +493,7 @@ async def demote_leaders_from_party(
     party: PartyRef,
     targets: Sequence[UserTarget],
 ) -> DemotePartyLeadersOutcome:
-    """Demotes one or more party leaders back to regular members (leader or server admin only)."""
+    """Removes party leader status from one or more users (leader or server admin only)."""
     if not targets:
         raise ValueError("targets must contain at least one target")
 
@@ -530,12 +525,6 @@ async def demote_leaders_from_party(
         )
         if result is None:
             raise PartyError.not_found(alias=expected_alias, party_id=str(party_oid))
-        if result.not_member_user_ids:
-            raise PartyError.target_not_member(
-                alias=result.party.alias,
-                action="demote",
-                user_ids=result.not_member_user_ids,
-            )
 
     return DemotePartyLeadersOutcome(
         party=result.party,

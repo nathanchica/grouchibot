@@ -5,8 +5,6 @@ from bson import ObjectId
 
 from db.constants import PARTY_MAX_LEADERS, PARTY_MAX_MEMBERS, PartyCategory, PartyMembershipType
 from db.errors import DuplicateRecordError, PartyCapacityError, PartyLeaderCapacityError
-from db.models import PartyMember
-from db.parties.common import filter_active_leader_ids
 from db.parties.members import (
     add_party_members,
     create_party_member,
@@ -30,26 +28,6 @@ from db.parties.types import (
 )
 from tests.db.parties.fake_collection import InMemoryPartiesCollection, mock_parties_db
 from utils.lock import KeyedAsyncLock
-
-
-def test_filter_active_leader_ids():
-    t1 = datetime(2026, 12, 1, 10, 0, 0, tzinfo=UTC)
-    exp = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
-
-    temp_member = PartyMember(
-        user_id="temp1",
-        membership_type=PartyMembershipType.TEMPORARY,
-        joined_at=t1,
-        expires_at=exp,
-    )
-    perm1 = PartyMember(user_id="perm1", membership_type=PartyMembershipType.PERMANENT, joined_at=t1)
-    perm2 = PartyMember(user_id="perm2", membership_type=PartyMembershipType.PERMANENT, joined_at=t1)
-
-    assert filter_active_leader_ids(leader_ids=["perm1"], active_members=[]) == []
-    assert filter_active_leader_ids(
-        leader_ids=["perm2", "missing", "temp1", "perm1", "perm2"],
-        active_members=[temp_member, perm1, perm2],
-    ) == ["perm2", "perm1"]
 
 
 async def test_create_add_update_delete_promote_demote_and_leaderless_persistence():
@@ -142,7 +120,7 @@ async def test_create_add_update_delete_promote_demote_and_leaderless_persistenc
     no_op_add = await add_party_members(db=db, party_id=party.id, server_id="111", user_ids=["u1", "u3"], now=t2)
     assert no_op_add is not None and no_op_add.added_user_ids == () and no_op_add.skipped_user_ids == ("u1", "u3")
 
-    # Temporary member u2 cannot be promoted to leader
+    # Temporary member u2 CAN be promoted to leader (and stays a temporary member in members)
     t3 = t0 + timedelta(minutes=3)
     temp_promote = await promote_party_leaders(
         db=db,
@@ -152,9 +130,9 @@ async def test_create_add_update_delete_promote_demote_and_leaderless_persistenc
         now=t3,
     )
     assert temp_promote is not None
-    assert temp_promote.promoted_user_ids == ()
-    assert temp_promote.temporary_member_user_ids == ("u2",)
-    assert temp_promote.party.leader_ids == ["u1"]
+    assert temp_promote.promoted_user_ids == ("u2", "u3")
+    assert temp_promote.already_leader_user_ids == ()
+    assert temp_promote.party.leader_ids == ["u1", "u2", "u3"]
 
     # Member update: edit bio and upgrade temporary -> permanent
     self_res = await update_party_member(
@@ -198,35 +176,22 @@ async def test_create_add_update_delete_promote_demote_and_leaderless_persistenc
     )
     assert self_missing is not None and self_missing.found is False and self_missing.upgraded is False
 
-    # Multi-target promote (skips already-leader u1, rejects non-member cleanly)
+    # Multi-target promote: non-member CAN be promoted without being added to members; already-leaders skipped
     t4 = t0 + timedelta(minutes=4)
-    prom_bad = await promote_party_leaders(
+    prom_non_member = await promote_party_leaders(
         db=db,
         party_id=party.id,
         server_id="111",
-        user_ids=["u3", "stranger"],
+        user_ids=["u1", "non_member_lead", "u3", "non_member_lead"],
         now=t4,
     )
-    assert prom_bad is not None
-    assert prom_bad.promoted_user_ids == ()
-    assert prom_bad.not_member_user_ids == ("stranger",)
-    assert prom_bad.party.leader_ids == ["u1"]
-
-    prom_res = await promote_party_leaders(
-        db=db,
-        party_id=party.id,
-        server_id="111",
-        user_ids=["u1", "u3", "u2", "u3"],
-        now=t4,
+    assert prom_non_member == PromotePartyLeadersResult(
+        party=prom_non_member.party,  # type: ignore[union-attr]
+        promoted_user_ids=("non_member_lead",),
+        already_leader_user_ids=("u1", "u3"),
     )
-    assert prom_res == PromotePartyLeadersResult(
-        party=prom_res.party,  # type: ignore[union-attr]
-        promoted_user_ids=("u3", "u2"),
-        already_leader_user_ids=("u1",),
-        not_member_user_ids=(),
-        temporary_member_user_ids=(),
-    )
-    assert prom_res.party.leader_ids == ["u1", "u3", "u2"]
+    assert prom_non_member.party.leader_ids == ["u1", "u2", "u3", "non_member_lead"]
+    assert all(m.user_id != "non_member_lead" for m in prom_non_member.party.members)
 
     prom_noop = await promote_party_leaders(
         db=db,
@@ -237,62 +202,51 @@ async def test_create_add_update_delete_promote_demote_and_leaderless_persistenc
     )
     assert prom_noop is not None and prom_noop.promoted_user_ids == () and prom_noop.already_leader_user_ids == ("u3",)
 
-    # Multi-target demote: non-member rejection, partial non-leader skip, and demoting all -> leaderless
-    dem_bad = await demote_party_leaders(
-        db=db,
-        party_id=party.id,
-        server_id="111",
-        user_ids=["u3", "stranger"],
-        now=t4,
-    )
-    assert dem_bad is not None and dem_bad.demoted_user_ids == () and dem_bad.not_member_user_ids == ("stranger",)
-
+    # Multi-target demote: non-member leader demoted cleanly, non-leader non-member/member skipped
     dem_res = await demote_party_leaders(
         db=db,
         party_id=party.id,
         server_id="111",
-        user_ids=["u2", "u4"],
+        user_ids=["u2", "non_member_lead", "u4", "stranger"],
         now=t4,
     )
     assert dem_res == DemotePartyLeadersResult(
         party=dem_res.party,  # type: ignore[union-attr]
-        demoted_user_ids=("u2",),
-        not_leader_user_ids=("u4",),
-        not_member_user_ids=(),
+        demoted_user_ids=("u2", "non_member_lead"),
+        not_leader_user_ids=("u4", "stranger"),
         became_leaderless=False,
     )
     assert dem_res.party.leader_ids == ["u1", "u3"]
 
-    # Leader u3 removed -> no auto-reassignment; u1 remains leader
+    # Leader u3 removed from members -> keeps leadership!
     t5 = t0 + timedelta(minutes=5)
     rem_leader = await delete_party_member(db=db, party_id=party.id, server_id="111", user_id="u3", now=t5)
     assert rem_leader == DeletePartyMemberResult(
         party=rem_leader.party,  # type: ignore[union-attr]
         deleted=True,
-        was_leader=True,
-        became_leaderless=False,
     )
-    assert rem_leader.party.leader_ids == ["u1"]
+    assert rem_leader.party.leader_ids == ["u1", "u3"]
 
-    # Remaining leader u1 leaves while u2 & u4 stay -> party becomes leaderless (no auto-reassignment!)
-    rem_last_leader = await delete_party_member(db=db, party_id=party.id, server_id="111", user_id="u1", now=t5)
-    assert rem_last_leader == DeletePartyMemberResult(
-        party=rem_last_leader.party,  # type: ignore[union-attr]
+    # Remaining leader u1 leaves while u2 & u4 stay -> BOTH u1 and u3 remain leaders!
+    rem_last_member_leader = await delete_party_member(db=db, party_id=party.id, server_id="111", user_id="u1", now=t5)
+    assert rem_last_member_leader == DeletePartyMemberResult(
+        party=rem_last_member_leader.party,  # type: ignore[union-attr]
         deleted=True,
-        was_leader=True,
-        became_leaderless=True,
     )
-    assert rem_last_leader.party.leader_ids == []
-    assert [m.user_id for m in rem_last_leader.party.members] == ["u2", "u4"]
+    assert rem_last_member_leader.party.leader_ids == ["u1", "u3"]
+    assert [m.user_id for m in rem_last_member_leader.party.members] == ["u2", "u4"]
 
     # Delete non-member
     rem_none = await delete_party_member(db=db, party_id=party.id, server_id="111", user_id="u3", now=t5)
-    assert rem_none is not None and rem_none.deleted is False and rem_none.was_leader is False
+    assert rem_none is not None and rem_none.deleted is False
 
-    # Joining or adding to a leaderless/empty party does NOT auto-promote anyone
+    # Emptying the party leaves leaders intact; only demote makes the party leaderless
     await delete_party_member(db=db, party_id=party.id, server_id="111", user_id="u2", now=t5)
     emptied = await delete_party_member(db=db, party_id=party.id, server_id="111", user_id="u4", now=t5)
-    assert emptied is not None and emptied.party.members == [] and emptied.party.leader_ids == []
+    assert emptied is not None and emptied.party.members == [] and emptied.party.leader_ids == ["u1", "u3"]
+
+    dem_all = await demote_party_leaders(db=db, party_id=party.id, server_id="111", user_ids=["u1", "u3"], now=t5)
+    assert dem_all is not None and dem_all.became_leaderless is True and dem_all.party.leader_ids == []
 
     t6 = t0 + timedelta(minutes=6)
     rejoined = await create_party_member(
@@ -408,10 +362,17 @@ async def test_delete_expired_members_on_read_and_bulk_cleanup():
         expires_at=t0 + timedelta(minutes=20),
         now=t0 + timedelta(minutes=2),
     )
-    # Creator leaves -> leaderless, remaining temp members stay
+    # Creator leaves -> still leader! Remaining temp members stay; promote temp u3 to verify expiry preserves leadership
     rem = await delete_party_member(db=db, party_id=p1.id, server_id="111", user_id="u1", now=t0 + timedelta(minutes=3))
-    assert rem is not None and rem.was_leader is True and rem.became_leaderless is True
-    assert rem.party.leader_ids == []
+    assert rem is not None and rem.deleted is True
+    assert rem.party.leader_ids == ["u1"]
+    await promote_party_leaders(
+        db=db,
+        party_id=p1.id,
+        server_id="111",
+        user_ids=["u3"],
+        now=t0 + timedelta(minutes=3),
+    )
 
     # Before expiration (t0 + 9m), delete_expired=True keeps both
     still_there = await get_party_by_alias(db=db, server_id="111", alias="p1", now=t0 + timedelta(minutes=9))
@@ -430,7 +391,7 @@ async def test_delete_expired_members_on_read_and_bulk_cleanup():
     cleaned_on_read = await get_party_by_alias(db=db, server_id="111", alias="p1", now=t0 + timedelta(minutes=10))
     assert cleaned_on_read is not None
     assert [m.user_id for m in cleaned_on_read.members] == ["u3"]
-    assert cleaned_on_read.leader_ids == []
+    assert cleaned_on_read.leader_ids == ["u1", "u3"]
 
     # Expired temp member u2 can immediately rejoin
     rejoined = await create_party_member(
@@ -444,7 +405,7 @@ async def test_delete_expired_members_on_read_and_bulk_cleanup():
     )
     assert rejoined is not None and [m.user_id for m in rejoined.members] == ["u3", "u2"]
 
-    # Party 2 on another server also has an expiring member; bulk cleanup deletes both at t0 + 20m
+    # Party 2 on another server also has an expiring member; bulk cleanup deletes both at t0 + 20m (u3 keeps leadership)
     p2 = await create_party(
         db=db,
         server_id="222",
@@ -478,9 +439,11 @@ async def test_delete_expired_members_on_read_and_bulk_cleanup():
     assert col.find_queries[-1] == {"members.expires_at": {"$type": "date", "$lte": t0 + timedelta(minutes=20)}}
 
     p1_after = await get_party_by_id(db=db, party_id=p1.id, server_id="111", delete_expired=False)
-    assert p1_after is not None and p1_after.leader_ids == [] and [m.user_id for m in p1_after.members] == ["u2"]
+    assert p1_after is not None
+    assert p1_after.leader_ids == ["u1", "u3"]
+    assert [m.user_id for m in p1_after.members] == ["u2"]
 
-    # Cleanup at t0 + 40m empties p1 completely
+    # Cleanup at t0 + 40m empties p1 completely while preserving leader_ids
     cleanup2 = await delete_expired_members(db=db, now=t0 + timedelta(minutes=40))
     assert cleanup2 == DeleteExpiredMembersResult(
         parties_updated=1,
@@ -490,7 +453,7 @@ async def test_delete_expired_members_on_read_and_bulk_cleanup():
         ),
     )
     p1_empty = await get_party_by_id(db=db, party_id=p1.id, server_id="111", delete_expired=False)
-    assert p1_empty is not None and p1_empty.leader_ids == [] and p1_empty.members == []
+    assert p1_empty is not None and p1_empty.leader_ids == ["u1", "u3"] and p1_empty.members == []
 
     # Explicit single-party cleanup returns None if party missing, and populates expired_out when present
     assert await delete_party_expired_members(db=db, party_id=ObjectId(), server_id="111", now=t0) is None

@@ -13,7 +13,6 @@ from db.parties.common import (
     CasPlan,
     build_expired_party_members,
     delete_expired_members_in_doc,
-    filter_active_leader_ids,
     normalize_party_object_id,
     resolve_now,
     run_party_cas,
@@ -90,14 +89,9 @@ async def create_party_member(
             expires_at=normalized_expires_at,
         )
         next_members = [*ctx.active_members, new_member]
-        next_leader_ids = filter_active_leader_ids(
-            leader_ids=ctx.party.leader_ids,
-            active_members=next_members,
-        )
         return CasPlan(
             set_fields={
                 "members": [member.to_dict() for member in next_members],
-                "leader_ids": next_leader_ids,
                 "updated_at": ctx.now,
             },
             build_result=lambda updated: updated,
@@ -160,14 +154,9 @@ async def add_party_members(
             for uid in added_ids
         ]
         next_members = [*ctx.active_members, *new_members]
-        next_leader_ids = filter_active_leader_ids(
-            leader_ids=ctx.party.leader_ids,
-            active_members=next_members,
-        )
         return CasPlan(
             set_fields={
                 "members": [member.to_dict() for member in next_members],
-                "leader_ids": next_leader_ids,
                 "updated_at": ctx.now,
             },
             build_result=lambda updated: AddPartyMembersResult(
@@ -193,7 +182,7 @@ async def delete_party_member(
     user_id: str,
     now: datetime | None = None,
 ) -> DeletePartyMemberResult | None:
-    """Atomically deletes `user_id` from a party and removes them from `leader_ids` if present."""
+    """Atomically deletes `user_id` from a party's members while leaving `leader_ids` untouched."""
     party_oid = normalize_party_object_id(party_id)
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
     user_id_str = normalize_discord_id(user_id, field_name="user_id")
@@ -201,34 +190,23 @@ async def delete_party_member(
     def _transform(ctx: CasContext) -> CasPlan[DeletePartyMemberResult]:
         remaining = [member for member in ctx.active_members if member.user_id != user_id_str]
         deleted = len(remaining) != len(ctx.active_members)
-        was_leader = deleted and user_id_str in ctx.party.leader_ids
         if not deleted and ctx.expired_count == 0:
             return CasPlan(
                 set_fields=None,
                 build_result=lambda p: DeletePartyMemberResult(
                     party=p,
                     deleted=False,
-                    was_leader=False,
-                    became_leaderless=False,
                 ),
             )
 
-        next_leader_ids = filter_active_leader_ids(
-            leader_ids=ctx.party.leader_ids,
-            active_members=remaining,
-        )
-        became_leaderless = bool(ctx.party.leader_ids) and len(next_leader_ids) == 0
         return CasPlan(
             set_fields={
                 "members": [member.to_dict() for member in remaining],
-                "leader_ids": next_leader_ids,
                 "updated_at": ctx.now,
             },
             build_result=lambda updated: DeletePartyMemberResult(
                 party=updated,
                 deleted=deleted,
-                was_leader=was_leader,
-                became_leaderless=became_leaderless,
             ),
         )
 
@@ -267,14 +245,9 @@ async def update_party_member(
                     set_fields=None,
                     build_result=lambda p: UpdatePartyMemberResult(party=p, found=False, upgraded=False),
                 )
-            next_leader_ids = filter_active_leader_ids(
-                leader_ids=ctx.party.leader_ids,
-                active_members=ctx.active_members,
-            )
             return CasPlan(
                 set_fields={
                     "members": [member.to_dict() for member in ctx.active_members],
-                    "leader_ids": next_leader_ids,
                     "updated_at": ctx.now,
                 },
                 build_result=lambda updated: UpdatePartyMemberResult(party=updated, found=False, upgraded=False),
@@ -302,14 +275,9 @@ async def update_party_member(
         )
         next_members = list(ctx.active_members)
         next_members[target_index] = updated_member
-        next_leader_ids = filter_active_leader_ids(
-            leader_ids=ctx.party.leader_ids,
-            active_members=next_members,
-        )
         return CasPlan(
             set_fields={
                 "members": [member.to_dict() for member in next_members],
-                "leader_ids": next_leader_ids,
                 "updated_at": ctx.now,
             },
             build_result=lambda updated: UpdatePartyMemberResult(
@@ -335,7 +303,7 @@ async def promote_party_leaders(
     user_ids: Iterable[str],
     now: datetime | None = None,
 ) -> PromotePartyLeadersResult | None:
-    """Atomically promotes one or more permanent active party members to party leader."""
+    """Atomically promotes one or more users to party leader (membership is not required)."""
     party_oid = normalize_party_object_id(party_id)
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
     deduped_ids = normalize_discord_ids(user_ids, field_name="user_id", param_name="user_ids")
@@ -343,59 +311,16 @@ async def promote_party_leaders(
         raise ValueError("user_ids must contain at least one user ID")
 
     def _transform(ctx: CasContext) -> CasPlan[PromotePartyLeadersResult]:
-        active_by_id = {member.user_id: member for member in ctx.active_members}
-        active_leader_ids = filter_active_leader_ids(
-            leader_ids=ctx.party.leader_ids,
-            active_members=ctx.active_members,
-        )
-        active_leader_set = set(active_leader_ids)
+        existing_leader_ids = list(dict.fromkeys(ctx.party.leader_ids))
+        existing_leader_set = set(existing_leader_ids)
 
-        not_member_ids = [uid for uid in deduped_ids if uid not in active_by_id]
-        temp_member_ids = [
-            uid
-            for uid in deduped_ids
-            if uid in active_by_id and active_by_id[uid].membership_type == PartyMembershipType.TEMPORARY
-        ]
-        already_leader_ids = [uid for uid in deduped_ids if uid in active_leader_set]
-        promoted_ids = [
-            uid
-            for uid in deduped_ids
-            if uid in active_by_id
-            and active_by_id[uid].membership_type == PartyMembershipType.PERMANENT
-            and uid not in active_leader_set
-        ]
+        already_leader_ids = [uid for uid in deduped_ids if uid in existing_leader_set]
+        promoted_ids = [uid for uid in deduped_ids if uid not in existing_leader_set]
 
-        if not_member_ids or temp_member_ids:
-            if ctx.expired_count == 0:
-                return CasPlan(
-                    set_fields=None,
-                    build_result=lambda p: PromotePartyLeadersResult(
-                        party=p,
-                        promoted_user_ids=(),
-                        already_leader_user_ids=tuple(already_leader_ids),
-                        not_member_user_ids=tuple(not_member_ids),
-                        temporary_member_user_ids=tuple(temp_member_ids),
-                    ),
-                )
-            return CasPlan(
-                set_fields={
-                    "members": [member.to_dict() for member in ctx.active_members],
-                    "leader_ids": active_leader_ids,
-                    "updated_at": ctx.now,
-                },
-                build_result=lambda updated: PromotePartyLeadersResult(
-                    party=updated,
-                    promoted_user_ids=(),
-                    already_leader_user_ids=tuple(already_leader_ids),
-                    not_member_user_ids=tuple(not_member_ids),
-                    temporary_member_user_ids=tuple(temp_member_ids),
-                ),
-            )
-
-        if promoted_ids and len(active_leader_ids) + len(promoted_ids) > PARTY_MAX_LEADERS:
+        if promoted_ids and len(existing_leader_ids) + len(promoted_ids) > PARTY_MAX_LEADERS:
             raise PartyLeaderCapacityError(
                 max_leaders=PARTY_MAX_LEADERS,
-                current_count=len(active_leader_ids),
+                current_count=len(existing_leader_ids),
                 requested_count=len(promoted_ids),
             )
 
@@ -406,12 +331,10 @@ async def promote_party_leaders(
                     party=p,
                     promoted_user_ids=(),
                     already_leader_user_ids=tuple(already_leader_ids),
-                    not_member_user_ids=(),
-                    temporary_member_user_ids=(),
                 ),
             )
 
-        next_leader_ids = [*active_leader_ids, *promoted_ids]
+        next_leader_ids = [*existing_leader_ids, *promoted_ids]
         return CasPlan(
             set_fields={
                 "members": [member.to_dict() for member in ctx.active_members],
@@ -422,8 +345,6 @@ async def promote_party_leaders(
                 party=updated,
                 promoted_user_ids=tuple(promoted_ids),
                 already_leader_user_ids=tuple(already_leader_ids),
-                not_member_user_ids=(),
-                temporary_member_user_ids=(),
             ),
         )
 
@@ -443,7 +364,7 @@ async def demote_party_leaders(
     user_ids: Iterable[str],
     now: datetime | None = None,
 ) -> DemotePartyLeadersResult | None:
-    """Atomically demotes one or more party leaders back to regular members."""
+    """Atomically removes party leader status from one or more users."""
     party_oid = normalize_party_object_id(party_id)
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
     deduped_ids = normalize_discord_ids(user_ids, field_name="user_id", param_name="user_ids")
@@ -451,43 +372,11 @@ async def demote_party_leaders(
         raise ValueError("user_ids must contain at least one user ID")
 
     def _transform(ctx: CasContext) -> CasPlan[DemotePartyLeadersResult]:
-        active_id_set = {member.user_id for member in ctx.active_members}
-        active_leader_ids = filter_active_leader_ids(
-            leader_ids=ctx.party.leader_ids,
-            active_members=ctx.active_members,
-        )
-        active_leader_set = set(active_leader_ids)
+        existing_leader_ids = list(dict.fromkeys(ctx.party.leader_ids))
+        existing_leader_set = set(existing_leader_ids)
 
-        not_member_ids = [uid for uid in deduped_ids if uid not in active_id_set]
-        demoted_ids = [uid for uid in deduped_ids if uid in active_id_set and uid in active_leader_set]
-        not_leader_ids = [uid for uid in deduped_ids if uid in active_id_set and uid not in active_leader_set]
-
-        if not_member_ids:
-            if ctx.expired_count == 0:
-                return CasPlan(
-                    set_fields=None,
-                    build_result=lambda p: DemotePartyLeadersResult(
-                        party=p,
-                        demoted_user_ids=(),
-                        not_leader_user_ids=tuple(not_leader_ids),
-                        not_member_user_ids=tuple(not_member_ids),
-                        became_leaderless=False,
-                    ),
-                )
-            return CasPlan(
-                set_fields={
-                    "members": [member.to_dict() for member in ctx.active_members],
-                    "leader_ids": active_leader_ids,
-                    "updated_at": ctx.now,
-                },
-                build_result=lambda updated: DemotePartyLeadersResult(
-                    party=updated,
-                    demoted_user_ids=(),
-                    not_leader_user_ids=tuple(not_leader_ids),
-                    not_member_user_ids=tuple(not_member_ids),
-                    became_leaderless=False,
-                ),
-            )
+        demoted_ids = [uid for uid in deduped_ids if uid in existing_leader_set]
+        not_leader_ids = [uid for uid in deduped_ids if uid not in existing_leader_set]
 
         if not demoted_ids and ctx.expired_count == 0:
             return CasPlan(
@@ -496,14 +385,13 @@ async def demote_party_leaders(
                     party=p,
                     demoted_user_ids=(),
                     not_leader_user_ids=tuple(not_leader_ids),
-                    not_member_user_ids=(),
                     became_leaderless=False,
                 ),
             )
 
         demoted_set = set(demoted_ids)
-        next_leader_ids = [uid for uid in active_leader_ids if uid not in demoted_set]
-        became_leaderless = bool(ctx.party.leader_ids) and len(next_leader_ids) == 0
+        next_leader_ids = [uid for uid in existing_leader_ids if uid not in demoted_set]
+        became_leaderless = bool(existing_leader_ids) and len(next_leader_ids) == 0
         return CasPlan(
             set_fields={
                 "members": [member.to_dict() for member in ctx.active_members],
@@ -514,7 +402,6 @@ async def demote_party_leaders(
                 party=updated,
                 demoted_user_ids=tuple(demoted_ids),
                 not_leader_user_ids=tuple(not_leader_ids),
-                not_member_user_ids=(),
                 became_leaderless=became_leaderless,
             ),
         )
@@ -536,7 +423,7 @@ async def delete_party_expired_members(
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     expired_out: list[ExpiredPartyMembers] | None = None,
 ) -> Party | None:
-    """Deletes expired temporary members for a single party while preserving active leaders."""
+    """Deletes expired temporary members for a single party while leaving `leader_ids` untouched."""
     party_oid = normalize_party_object_id(party_id)
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
     lookup_filter = {"_id": party_oid, "server_id": server_id_str}

@@ -60,7 +60,7 @@ class PartyListPage:
 
 @dataclass(frozen=True, slots=True)
 class PartyInfoSummary:
-    """Metadata, active leader IDs, and total member count for the Party Info card."""
+    """Metadata, leader IDs, and total member count for the Party Info card."""
 
     party_id: ObjectId | None
     server_id: str
@@ -109,8 +109,6 @@ class DeletePartyMemberResult:
 
     party: Party
     deleted: bool
-    was_leader: bool
-    became_leaderless: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,23 +122,20 @@ class UpdatePartyMemberResult:
 
 @dataclass(frozen=True, slots=True)
 class PromotePartyLeadersResult:
-    """Outcome of promoting one or more permanent party members to leader."""
+    """Outcome of promoting one or more users to party leader."""
 
     party: Party
     promoted_user_ids: tuple[str, ...]
     already_leader_user_ids: tuple[str, ...]
-    not_member_user_ids: tuple[str, ...]
-    temporary_member_user_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
 class DemotePartyLeadersResult:
-    """Outcome of demoting one or more party leaders back to regular members."""
+    """Outcome of removing party leader status from one or more users."""
 
     party: Party
     demoted_user_ids: tuple[str, ...]
     not_leader_user_ids: tuple[str, ...]
-    not_member_user_ids: tuple[str, ...]
     became_leaderless: bool
 
 
@@ -172,8 +167,6 @@ class MovePartyMemberResult:
     to_party: Party
     removed_from_source: bool
     added_to_destination: bool
-    was_source_leader: bool
-    source_became_leaderless: bool
     expired_entries: tuple[ExpiredPartyMembers, ...] = ()
 
 

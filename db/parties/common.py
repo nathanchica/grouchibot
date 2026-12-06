@@ -7,7 +7,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ReturnDocument
 
-from db.constants import COLLECTION_PARTIES, PartyMembershipType
+from db.constants import COLLECTION_PARTIES
 from db.models import Party, PartyMember
 from db.parties.types import DEFAULT_CAS_MAX_ATTEMPTS, ExpiredPartyMembers
 from db.validators import ensure_utc_datetime
@@ -95,24 +95,6 @@ def partition_party_members(
     return active_members, tuple(expired_user_ids)
 
 
-def filter_active_leader_ids(
-    *,
-    leader_ids: Sequence[str],
-    active_members: Sequence[PartyMember],
-) -> list[str]:
-    """Retains leader IDs that correspond to active permanent members, preserving order."""
-    permanent_ids = {
-        member.user_id for member in active_members if member.membership_type == PartyMembershipType.PERMANENT
-    }
-    seen: set[str] = set()
-    filtered: list[str] = []
-    for leader_id in leader_ids:
-        if leader_id in permanent_ids and leader_id not in seen:
-            seen.add(leader_id)
-            filtered.append(leader_id)
-    return filtered
-
-
 def build_party_cas_filter(*, lookup_filter: Mapping[str, Any], doc: Mapping[str, Any]) -> dict[str, Any]:
     """Builds a compare-and-swap filter matching the snapshot fields of `doc`."""
     return {
@@ -182,7 +164,7 @@ async def delete_expired_members_in_doc(
     initial_doc: Mapping[str, Any] | None = None,
     now: datetime | None = None,
 ) -> PruneExpiredPartyDocResult | None:
-    """Deletes expired temporary members via CAS while preserving active permanent leaders."""
+    """Deletes expired temporary members via CAS while leaving `leader_ids` untouched."""
 
     def _transform(ctx: CasContext) -> CasPlan[PruneExpiredPartyDocResult]:
         if ctx.expired_count == 0:
@@ -190,14 +172,9 @@ async def delete_expired_members_in_doc(
                 set_fields=None,
                 build_result=lambda p: PruneExpiredPartyDocResult(party=p, expired_user_ids=()),
             )
-        next_leader_ids = filter_active_leader_ids(
-            leader_ids=ctx.party.leader_ids,
-            active_members=ctx.active_members,
-        )
         return CasPlan(
             set_fields={
                 "members": [member.to_dict() for member in ctx.active_members],
-                "leader_ids": next_leader_ids,
                 "updated_at": ctx.now,
             },
             build_result=lambda updated: PruneExpiredPartyDocResult(

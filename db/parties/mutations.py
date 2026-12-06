@@ -10,7 +10,6 @@ from db.models import Party, PartyMember
 from db.parties.common import (
     CasContext,
     CasPlan,
-    filter_active_leader_ids,
     normalize_party_object_id,
     resolve_now,
     run_party_cas,
@@ -130,10 +129,6 @@ async def update_party(
             ctx.party.description if isinstance(validated_description, UnsetType) else validated_description
         )
         next_role_id = ctx.party.role_id if isinstance(validated_role_id, UnsetType) else validated_role_id
-        next_leader_ids = filter_active_leader_ids(
-            leader_ids=ctx.party.leader_ids,
-            active_members=ctx.active_members,
-        )
         return CasPlan(
             set_fields={
                 "name": next_name,
@@ -143,7 +138,6 @@ async def update_party(
                 "description": next_description,
                 "role_id": next_role_id,
                 "members": [member.to_dict() for member in ctx.active_members],
-                "leader_ids": next_leader_ids,
                 "updated_at": ctx.now,
             },
             build_result=lambda updated: updated,

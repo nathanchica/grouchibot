@@ -592,7 +592,7 @@ async def handle_slash_party_promote(
     alias: str,
     user: discord.Member,
 ) -> None:
-    """Promotes a permanent party member to party leader (leader/admin only)."""
+    """Promotes a server member to party leader (leader/admin only)."""
     if not await validate_interaction_guild(interaction=interaction):
         return
 
@@ -631,7 +631,7 @@ async def handle_slash_party_demote(
     alias: str,
     user: discord.User,
 ) -> None:
-    """Demotes a party leader back to a regular member (leader/admin only)."""
+    """Removes party leader status from a user (leader/admin only)."""
     if not await validate_interaction_guild(interaction=interaction):
         return
 

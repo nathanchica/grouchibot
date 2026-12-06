@@ -238,10 +238,6 @@ class InMemoryPartiesCollection:
                 "total_members": len(members),
                 "has_expired": has_expired,
             }
-            leader_members_proj = project_stage.get("leader_members")
-            if isinstance(leader_members_proj, dict) and "$filter" in leader_members_proj:
-                leader_set = set(doc.get("leader_ids", ()))
-                projected_doc["leader_members"] = copy.deepcopy([m for m in members if m.get("user_id") in leader_set])
             members_proj = project_stage.get("members")
             if isinstance(members_proj, dict) and "$slice" in members_proj:
                 slice_spec = members_proj["$slice"]

@@ -64,10 +64,13 @@ PARTY_SELF_PASSPORT_MIN_WIDTH_CHARS: Final[int] = 32
 PARTY_NO_LONGER_EXISTS_ERROR: Final[str] = "This party no longer exists."
 LEADERLESS_PARTY_NOTICE: Final[str] = "This party currently has no leaders."
 PARTY_BECAME_LEADERLESS_NOTICE: Final[str] = (
-    "This party now has no leaders — a server admin will need to promote a member to leader."
+    "This party now has no leaders — a server admin will need to promote a new leader."
+)
+_PRIVATE_EMPTY_RECOVERY_SUFFIX: Final[str] = (
+    "only a server admin can join, add members, promote a leader, edit, or delete it."
 )
 PRIVATE_EMPTY_PARTY_NOTICE: Final[str] = (
-    "Because this party is private and now empty, only a server admin can rejoin, add members, edit, or delete it."
+    f"Because this party is private, empty, and has no leaders, {_PRIVATE_EMPTY_RECOVERY_SUFFIX}"
 )
 
 CATEGORY_DISPLAY_NAMES: Final[dict[PartyCategory, str]] = {
@@ -504,10 +507,8 @@ def format_party_left_message(
     parts: list[str] = [f"{subject} **{escaped_name}** (`{result.party.alias}`)."]
     if result.became_empty:
         parts.append("The party is now empty.")
-        if result.is_private:
+        if result.is_private and result.is_leaderless:
             parts.append(PRIVATE_EMPTY_PARTY_NOTICE)
-    elif result.became_leaderless:
-        parts.append(PARTY_BECAME_LEADERLESS_NOTICE)
     return _append_role_warnings(text=" ".join(parts), warnings=result.role_warnings)
 
 
@@ -538,10 +539,8 @@ def format_party_member_removed_message(*, result: RemovePartyMemberResult) -> s
     parts: list[str] = [f"Removed <@{result.removed_user_id}> from **{escaped_name}** (`{result.party.alias}`)."]
     if result.became_empty:
         parts.append("The party is now empty.")
-        if result.is_private:
+        if result.is_private and result.is_leaderless:
             parts.append(PRIVATE_EMPTY_PARTY_NOTICE)
-    elif result.became_leaderless:
-        parts.append(PARTY_BECAME_LEADERLESS_NOTICE)
     return _append_role_warnings(text=" ".join(parts), warnings=result.role_warnings)
 
 
@@ -572,16 +571,11 @@ def format_party_member_moved_message(*, outcome: MovePartyMemberOutcome) -> str
 
     if outcome.source_became_empty:
         parts.append(f"Party `{outcome.from_party.alias}` is now empty.")
-        if outcome.source_is_private:
+        if outcome.source_is_private and outcome.source_is_leaderless:
             parts.append(
-                f"Because `{outcome.from_party.alias}` is private and now empty, "
-                "only a server admin can rejoin, add members, edit, or delete it."
+                f"Because `{outcome.from_party.alias}` is private, empty, and has no leaders, "
+                f"{_PRIVATE_EMPTY_RECOVERY_SUFFIX}"
             )
-    elif outcome.source_became_leaderless:
-        parts.append(
-            f"Party `{outcome.from_party.alias}` now has no leaders — "
-            "a server admin will need to promote a member to leader."
-        )
 
     body = " ".join(parts)
     formatted_warnings = _format_move_role_warnings(
@@ -593,7 +587,7 @@ def format_party_member_moved_message(*, outcome: MovePartyMemberOutcome) -> str
 
 
 def format_party_leaders_promoted_message(*, outcome: PromotePartyLeadersOutcome) -> str:
-    """Formats confirmation text after promoting permanent members to party leader."""
+    """Formats confirmation text after promoting users to party leader."""
     escaped_name = escape_discord_text(text=outcome.party.name, escape_brackets=True)
     if not outcome.promoted_user_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_leader_ids])
@@ -612,7 +606,7 @@ def format_party_leaders_promoted_message(*, outcome: PromotePartyLeadersOutcome
 
 
 def format_party_leaders_demoted_message(*, outcome: DemotePartyLeadersOutcome) -> str:
-    """Formats confirmation text after demoting party leaders back to regular members."""
+    """Formats confirmation text after removing party leader status from users."""
     escaped_name = escape_discord_text(text=outcome.party.name, escape_brackets=True)
     if not outcome.demoted_user_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_non_leader_ids])
@@ -631,7 +625,10 @@ def format_party_leaders_demoted_message(*, outcome: DemotePartyLeadersOutcome) 
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_non_leader_ids])
         parts.append(f"(Not leader(s): {skipped_mentions}.)")
     if outcome.became_leaderless:
-        parts.append(PARTY_BECAME_LEADERLESS_NOTICE)
+        if outcome.party.access == PartyAccess.PRIVATE and not outcome.party.members:
+            parts.append(PRIVATE_EMPTY_PARTY_NOTICE)
+        else:
+            parts.append(PARTY_BECAME_LEADERLESS_NOTICE)
     return _append_role_warnings(text=" ".join(parts), warnings=outcome.role_warnings)
 
 
@@ -803,14 +800,8 @@ def format_party_error_message(*, error: PartyError) -> str:
             return f"You are not a member of `{ctx.alias}`."
         case PartyErrorCode.TARGET_NOT_MEMBER:
             mentions = format_english_list(items=[f"<@{uid}>" for uid in ctx.user_ids])
-            if ctx.action == "promote":
-                return f"{mentions} must already be a member of `{ctx.alias}` to be promoted to leader."
             verb = "is" if len(ctx.user_ids) == 1 else "are"
             return f"{mentions} {verb} not a member of `{ctx.alias}`."
-        case PartyErrorCode.TEMPORARY_LEADER:
-            mentions = format_english_list(items=[f"<@{uid}>" for uid in ctx.user_ids])
-            noun = "a temporary member" if len(ctx.user_ids) == 1 else "temporary members"
-            return f"{mentions} cannot be promoted to leader of `{ctx.alias}` because {noun} cannot lead a party."
         case PartyErrorCode.SAME_PARTY:
             if ctx.alias is not None:
                 return f"Source and destination parties must be different (`{ctx.alias}`)."

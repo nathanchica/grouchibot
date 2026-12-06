@@ -174,9 +174,14 @@ async def get_server_parties_page(
     page_size: int = DEFAULT_PARTY_PAGE_SIZE,
     categories: Sequence[PartyCategory | str] | None = None,
     member_user_id: str | None = None,
+    leader_user_id: str | None = None,
     now: datetime | None = None,
 ) -> PartyListPage:
-    """Loads one alphabetical page (`alias` ascending) of parties for `server_id`."""
+    """Loads one alphabetical page (`alias` ascending) of parties for `server_id`.
+
+    When both `member_user_id` and `leader_user_id` are provided, they combine via `$or`
+    (union of active membership and leadership), intersected with `categories` if provided.
+    """
     if isinstance(page_size, bool) or page_size <= 0:
         raise ValueError("page_size must be positive")
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
@@ -192,9 +197,17 @@ async def get_server_parties_page(
         elif len(normalized_categories) > 1:
             query["category"] = {"$in": normalized_categories}
 
+    relation_clauses: list[dict[str, Any]] = []
     if member_user_id is not None:
         member_id_str = normalize_discord_id(member_user_id, field_name="member_user_id")
-        query["members"] = _build_active_member_elem_match(user_id=member_id_str, now=current_now)
+        relation_clauses.append({"members": _build_active_member_elem_match(user_id=member_id_str, now=current_now)})
+    if leader_user_id is not None:
+        leader_id_str = normalize_discord_id(leader_user_id, field_name="leader_user_id")
+        relation_clauses.append({"leader_ids": leader_id_str})
+    if len(relation_clauses) == 1:
+        query.update(relation_clauses[0])
+    elif len(relation_clauses) > 1:
+        query["$or"] = relation_clauses
 
     total_count = int(await db[COLLECTION_PARTIES].count_documents(query))
     if total_count <= 0:
@@ -272,28 +285,6 @@ def _member_join_sort_key(member: PartyMember) -> tuple[datetime, str]:
     return (member.joined_at, member.user_id)
 
 
-def order_leader_ids_by_join_date(
-    *,
-    members: Sequence[PartyMember],
-    leader_ids: Sequence[str],
-) -> tuple[str, ...]:
-    """Returns deduplicated leader user IDs ordered by `joined_at` ascending (oldest first)."""
-    deduped_leaders = tuple(dict.fromkeys(leader_ids))
-    if not deduped_leaders:
-        return ()
-    leader_set = set(deduped_leaders)
-    sorted_leaders = sorted(
-        (member for member in members if member.user_id in leader_set),
-        key=_member_join_sort_key,
-    )
-    ordered = tuple(dict.fromkeys(member.user_id for member in sorted_leaders))
-    if len(ordered) == len(deduped_leaders):
-        return ordered
-    ordered_set = set(ordered)
-    missing = tuple(uid for uid in deduped_leaders if uid not in ordered_set)
-    return (*ordered, *missing)
-
-
 def _partition_members_leaders_first(
     *,
     members: Sequence[PartyMember],
@@ -346,8 +337,6 @@ async def _fetch_party_projected_doc(
     if members_slice is not None:
         skip, limit = members_slice
         project_stage["members"] = {"$slice": [_build_ordered_members_expr(), skip, limit]}
-    else:
-        project_stage["leader_members"] = _build_leader_members_expr()
 
     pipeline: list[dict[str, Any]] = [
         {"$match": dict(match_filter)},
@@ -360,7 +349,7 @@ async def _fetch_party_projected_doc(
 
 
 def build_party_info_summary(*, party: Party) -> PartyInfoSummary:
-    """Builds a `PartyInfoSummary` from an in-memory `Party`, ordering leaders oldest-first by join date."""
+    """Builds a `PartyInfoSummary` from an in-memory `Party`."""
     return PartyInfoSummary(
         party_id=party.id,
         server_id=party.server_id,
@@ -369,7 +358,7 @@ def build_party_info_summary(*, party: Party) -> PartyInfoSummary:
         category=party.category,
         access=party.access,
         description=party.description,
-        leader_ids=order_leader_ids_by_join_date(members=party.members, leader_ids=party.leader_ids),
+        leader_ids=tuple(dict.fromkeys(party.leader_ids)),
         member_count=len(party.members),
         role_id=party.role_id,
     )
@@ -377,8 +366,6 @@ def build_party_info_summary(*, party: Party) -> PartyInfoSummary:
 
 def _build_party_info_summary_from_doc(*, doc: Mapping[str, Any], party_oid: ObjectId) -> PartyInfoSummary:
     raw_id = doc.get("_id")
-    raw_leader_ids = _normalize_raw_leader_ids(doc.get("leader_ids"))
-    leader_members = tuple(PartyMember.from_dict(member_doc) for member_doc in doc.get("leader_members", ()))
     return PartyInfoSummary(
         party_id=raw_id if isinstance(raw_id, ObjectId) else party_oid,
         server_id=str(doc["server_id"]),
@@ -387,7 +374,7 @@ def _build_party_info_summary_from_doc(*, doc: Mapping[str, Any], party_oid: Obj
         category=validate_party_category(doc["category"]),
         access=validate_party_access(doc.get("access") or PartyAccess.PUBLIC),
         description=doc.get("description"),
-        leader_ids=order_leader_ids_by_join_date(members=leader_members, leader_ids=raw_leader_ids),
+        leader_ids=_normalize_raw_leader_ids(doc.get("leader_ids")),
         member_count=int(doc.get("total_members", 0)),
         role_id=doc.get("role_id"),
     )
@@ -400,7 +387,7 @@ def _build_members_page_from_party(
     page_size: int,
 ) -> PartyMembersPage:
     ordered_members = _partition_members_leaders_first(members=party.members, leader_ids=party.leader_ids)
-    ordered_leader_ids = order_leader_ids_by_join_date(members=party.members, leader_ids=party.leader_ids)
+    ordered_leader_ids = tuple(dict.fromkeys(party.leader_ids))
     total_count = len(ordered_members)
     if total_count <= 0:
         return PartyMembersPage(
@@ -713,8 +700,9 @@ async def get_party_autocomplete_candidates(
         if user_id is None:
             raise ValueError(f"user_id is required when scope is {scope!r}")
         user_id_str = normalize_discord_id(user_id, field_name="user_id")
-        query["members"] = _build_active_member_elem_match(user_id=user_id_str, now=current_now)
-        if scope == "leader":
+        if scope == "member":
+            query["members"] = _build_active_member_elem_match(user_id=user_id_str, now=current_now)
+        else:
             query["leader_ids"] = user_id_str
 
     capped_limit = min(limit, MAX_PARTY_AUTOCOMPLETE_RESULTS)

@@ -336,17 +336,16 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     leave_ctx = _make_context()
     leave_res = LeavePartyResult(
         party=party,
-        was_leader=True,
-        became_leaderless=True,
-        became_empty=False,
-        is_private=False,
+        is_leaderless=True,
+        became_empty=True,
+        is_private=True,
     )
     with (
         patch("handlers.party.mention.leave_server_party", new=AsyncMock(return_value=leave_res)),
         patch("handlers.party.mention.get_embed_color", new=AsyncMock(return_value=0x112233)),
     ):
         await handle_mention_party(bot=bot, context=leave_ctx, args="leave zak")
-    assert "This party now has no leaders" in leave_ctx.reply.await_args.kwargs["embed"].description
+    assert "only a server admin can join" in leave_ctx.reply.await_args.kwargs["embed"].description
     assert is_mention_command_succeeded(context=leave_ctx) is True
 
     # add (with added members -> marked succeeded immediately even if reply fails)
@@ -399,8 +398,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
         party=party,
         removed_user_id=str(departed_id),
         self_removed=False,
-        was_leader=False,
-        became_leaderless=False,
+        is_leaderless=False,
         became_empty=False,
         is_private=False,
     )
@@ -514,8 +512,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
         target_user_id=str(target_id),
         removed_from_source=True,
         added_to_destination=True,
-        was_source_leader=False,
-        source_became_leaderless=False,
+        source_is_leaderless=False,
         source_became_empty=False,
         source_is_private=False,
     )
@@ -557,8 +554,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
         target_user_id=str(target_id),
         removed_from_source=False,
         added_to_destination=False,
-        was_source_leader=False,
-        source_became_leaderless=False,
+        source_is_leaderless=False,
         source_became_empty=False,
         source_is_private=False,
     )

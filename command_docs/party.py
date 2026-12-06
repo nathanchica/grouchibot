@@ -22,7 +22,7 @@ PARTY_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
         CommandDoc(
             name="join",
             args="<alias>",
-            summary="Join a public party (or private party as admin); also works as `party <alias> join`.",
+            summary="Join a public party (or private party as leader/admin); also works as `party <alias> join`.",
         ),
         CommandDoc(
             name="leave",
@@ -57,12 +57,12 @@ PARTY_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
         CommandDoc(
             name="<alias> promote",
             args="@user...",
-            summary="(Leader/Admin) Promote one or more permanent members to party leader.",
+            summary="(Leader/Admin) Promote one or more mentioned server members to party leader.",
         ),
         CommandDoc(
             name="<alias> demote",
             args="@user...",
-            summary="(Leader/Admin) Demote one or more party leaders back to regular members.",
+            summary="(Leader/Admin) Remove party leader status from one or more mentioned users.",
         ),
         CommandDoc(
             name="<alias> delete",

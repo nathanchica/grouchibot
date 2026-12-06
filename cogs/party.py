@@ -223,8 +223,8 @@ class PartyCog(
         """Opens the pre-filled Edit Party modal for `<alias>`."""
         await handle_slash_party_edit(db=self.bot.db, interaction=interaction, alias=alias)
 
-    @app_commands.command(name="promote", description="(Leader/Admin) Promote a permanent party member to leader")
-    @app_commands.describe(alias="The party alias", user="The permanent party member to promote")
+    @app_commands.command(name="promote", description="(Leader/Admin) Promote a server member to party leader")
+    @app_commands.describe(alias="The party alias", user="The server member to promote")
     @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
     async def promote_party_leader_slash(
         self,
@@ -236,7 +236,7 @@ class PartyCog(
         """Promotes `user` to leader of `<alias>`."""
         await handle_slash_party_promote(db=self.bot.db, interaction=interaction, alias=alias, user=user)
 
-    @app_commands.command(name="demote", description="(Leader/Admin) Demote a party leader to regular member")
+    @app_commands.command(name="demote", description="(Leader/Admin) Remove party leader status from a user")
     @app_commands.describe(alias="The party alias", user="The party leader to demote")
     @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
     async def demote_party_leader_slash(
