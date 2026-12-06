@@ -322,3 +322,63 @@ async def test_role_sync_handles_uncached_created_role_and_mid_batch_not_found()
         user_ids=["204"],
         members_by_id={"204": evicted_member},
     ) == ("role_missing",)
+
+
+async def test_force_role_sync_and_expired_role_warning_propagation(caplog):
+    import logging
+
+    role = _make_role(role_id=700, name="Party-zak", position=3)
+    # Cached member.roles appears out of date (has role when expecting add, missing role when expecting remove).
+    member_cached_has_role = _make_member(user_id=101, role_ids=[700])
+    member_cached_no_role = _make_member(user_id=102, role_ids=[])
+    guild = _make_guild(
+        guild_id=111,
+        bot_top_position=10,
+        roles=[role],
+        members=[member_cached_has_role, member_cached_no_role],
+    )
+
+    assert (
+        await assign_party_role_to_members(
+            guild=guild,
+            role_id="700",
+            user_ids=["101"],
+            force=True,
+        )
+        == ()
+    )
+    member_cached_has_role.add_roles.assert_awaited_once_with(role, reason="Joined or added to party")
+
+    assert (
+        await unassign_party_role_from_members(
+            guild=guild,
+            role_id="700",
+            user_ids=["102"],
+            force=True,
+        )
+        == ()
+    )
+    member_cached_no_role.remove_roles.assert_awaited_once_with(role, reason="Left or removed from party")
+
+    # unassign_expired_party_roles returns dedicated warning codes and best-effort catches unexpected exceptions.
+    entries = [ExpiredPartyMembers(server_id="111", party_id=None, alias="zak", role_id="700", user_ids=("101",))]
+    no_perm_guild = _make_guild(guild_id=111, manage_roles=False, roles=[role], members=[member_cached_has_role])
+    assert await unassign_expired_party_roles(guild=no_perm_guild, expired_entries=entries) == (
+        "expired_role_unassign_missing_permissions",
+    )
+
+    member_cached_has_role.remove_roles = AsyncMock(side_effect=_http_exception())
+    assert await unassign_expired_party_roles(guild=guild, expired_entries=entries) == ("expired_role_unassign_failed",)
+
+    bad_guild = _make_guild(guild_id=111, roles=[role])
+    bad_guild.get_role = MagicMock(side_effect=RuntimeError("unexpected"))
+    assert await unassign_expired_party_roles(guild=bad_guild, expired_entries=entries) == (
+        "expired_role_unassign_failed",
+    )
+
+    bot = MagicMock(spec=discord.Client)
+    bot.get_guild = MagicMock(return_value=guild)
+    with caplog.at_level(logging.WARNING, logger="services.party.roles"):
+        bot_warnings = await unassign_expired_party_roles_for_bot(bot=bot, expired_entries=entries)
+    assert bot_warnings == ("expired_role_unassign_failed",)
+    assert any("Failed to unassign expired party role" in rec.message for rec in caplog.records)

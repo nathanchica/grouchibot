@@ -26,12 +26,19 @@ PartyRoleWarningCode = Literal[
     "role_assign_failed",
     "role_unassign_missing_permissions",
     "role_unassign_failed",
+    "expired_role_unassign_missing_permissions",
+    "expired_role_unassign_failed",
     "role_rename_missing_permissions",
     "role_rename_failed",
     "role_delete_missing_permissions",
     "role_delete_failed",
     "role_missing",
 ]
+
+_EXPIRED_UNASSIGN_WARNING_MAP: Final[dict[PartyRoleWarningCode, PartyRoleWarningCode]] = {
+    "role_unassign_missing_permissions": "expired_role_unassign_missing_permissions",
+    "role_unassign_failed": "expired_role_unassign_failed",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,6 +332,7 @@ async def assign_party_role_to_members(
     role: discord.Role | None = None,
     members_by_id: Mapping[str, discord.Member] | None = None,
     reason: str | None = None,
+    force: bool = False,
 ) -> tuple[PartyRoleWarningCode, ...]:
     """Assigns a party's Discord role to one or more members."""
     if (role_id is None and role is None) or not user_ids:
@@ -336,12 +344,13 @@ async def assign_party_role_to_members(
         return ("role_assign_missing_permissions",)
 
     effective_reason = reason or "Joined or added to party"
+    should_apply = (lambda _has_role: True) if force else (lambda has_role: has_role is not True)
     return await _sync_role_for_members(
         guild=guild,
         role=target_role,
         user_ids=user_ids,
         members_by_id=members_by_id,
-        should_apply=lambda has_role: has_role is not True,
+        should_apply=should_apply,
         apply_role=lambda member: member.add_roles(target_role, reason=effective_reason),
         missing_perm_warning="role_assign_missing_permissions",
         failed_warning="role_assign_failed",
@@ -356,6 +365,7 @@ async def unassign_party_role_from_members(
     user_ids: Sequence[str],
     members_by_id: Mapping[str, discord.Member] | None = None,
     reason: str | None = None,
+    force: bool = False,
 ) -> tuple[PartyRoleWarningCode, ...]:
     """Unassigns a party's Discord role from one or more members (ignoring missing roles/departed users)."""
     if role_id is None or not user_ids:
@@ -367,12 +377,13 @@ async def unassign_party_role_from_members(
         return ("role_unassign_missing_permissions",)
 
     effective_reason = reason or "Left or removed from party"
+    should_apply = (lambda _has_role: True) if force else (lambda has_role: has_role is None or has_role)
     return await _sync_role_for_members(
         guild=guild,
         role=role,
         user_ids=user_ids,
         members_by_id=members_by_id,
-        should_apply=lambda has_role: has_role is None or has_role,
+        should_apply=should_apply,
         apply_role=lambda member: member.remove_roles(role, reason=effective_reason),
         missing_perm_warning="role_unassign_missing_permissions",
         failed_warning="role_unassign_failed",
@@ -384,20 +395,24 @@ async def unassign_expired_party_roles(
     *,
     guild: discord.Guild | None,
     expired_entries: Sequence[ExpiredPartyMembers],
-) -> None:
+    force: bool = False,
+) -> tuple[PartyRoleWarningCode, ...]:
     """Best-effort unassigns party roles for temporary members pruned in `guild`."""
     if guild is None or not expired_entries:
-        return
+        return ()
+    warnings: list[PartyRoleWarningCode] = []
     for entry in expired_entries:
         if entry.role_id is None or not entry.user_ids:
             continue
         try:
-            await unassign_party_role_from_members(
+            entry_warnings = await unassign_party_role_from_members(
                 guild=guild,
                 role_id=entry.role_id,
                 user_ids=entry.user_ids,
                 reason=f"Temporary membership expired in party '{entry.alias}'",
+                force=force,
             )
+            warnings.extend(_EXPIRED_UNASSIGN_WARNING_MAP.get(code, code) for code in entry_warnings)
         except Exception:
             logger.warning(
                 "Unexpected error unassigning expired party role %s in server %s",
@@ -405,23 +420,41 @@ async def unassign_expired_party_roles(
                 entry.server_id,
                 exc_info=True,
             )
+            warnings.append("expired_role_unassign_failed")
+    return tuple(dict.fromkeys(warnings))
 
 
 async def unassign_expired_party_roles_for_bot(
     *,
     bot: discord.Client | None,
     expired_entries: Sequence[ExpiredPartyMembers],
-) -> None:
+    force: bool = False,
+) -> tuple[PartyRoleWarningCode, ...]:
     """Best-effort unassigns party roles across servers for expired members pruned by the background sweep."""
     if bot is None or not expired_entries:
-        return
+        return ()
     get_guild = getattr(bot, "get_guild", None)
     if not callable(get_guild):
-        return
+        return ()
+    warnings: list[PartyRoleWarningCode] = []
     for entry in expired_entries:
         if entry.role_id is None or not entry.user_ids or not entry.server_id.isdigit():
             continue
         guild = get_guild(int(entry.server_id))
         if guild is None:
             continue
-        await unassign_expired_party_roles(guild=guild, expired_entries=(entry,))
+        entry_warnings = await unassign_expired_party_roles(
+            guild=guild,
+            expired_entries=(entry,),
+            force=force,
+        )
+        if entry_warnings:
+            logger.warning(
+                "Failed to unassign expired party role %s for party %r in server %s: %s",
+                entry.role_id,
+                entry.alias,
+                entry.server_id,
+                ", ".join(entry_warnings),
+            )
+            warnings.extend(entry_warnings)
+    return tuple(dict.fromkeys(warnings))

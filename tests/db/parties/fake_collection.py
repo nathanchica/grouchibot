@@ -87,13 +87,16 @@ def _apply_projection(doc: dict[str, Any], projection: dict[str, Any] | None) ->
     projected: dict[str, Any] = {}
     if projection.get("_id", 1):
         projected["_id"] = copied["_id"]
+    member_subfields: list[str] = []
     for field in projection:
         if field == "_id":
             continue
-        if field == "members.expires_at":
-            projected["members"] = [{"expires_at": m.get("expires_at")} for m in copied.get("members", [])]
+        if field.startswith("members."):
+            member_subfields.append(field.removeprefix("members."))
         elif field in copied:
             projected[field] = copied[field]
+    if member_subfields:
+        projected["members"] = [{sub: m.get(sub) for sub in member_subfields} for m in copied.get("members", [])]
     return projected
 
 

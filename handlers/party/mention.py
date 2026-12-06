@@ -34,6 +34,7 @@ from views.party.formatting import (
     format_party_left_message,
     format_party_member_removed_message,
     format_party_members_added_message,
+    format_party_role_warnings,
 )
 from views.party.info_view import PartyInfoView
 from views.party.launcher_view import PartyLauncherView
@@ -125,6 +126,10 @@ async def _dispatch_mention_party_view_or_action(
             bot=bot,
         )
         await _send_party_view_reply(context=context, view=view)
+        warning_text = format_party_role_warnings(warnings=data.role_warnings)
+        if warning_text is not None:
+            warning_embed = build_party_notice_embed(description=warning_text, embed_color=embed_color)
+            await send_non_pinging_reply(context=context, embed=warning_embed)
         return
 
     if action == "join":

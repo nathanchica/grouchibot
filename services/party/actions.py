@@ -1,9 +1,10 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Final, Literal
 
 import discord
 from bson import ObjectId
@@ -17,10 +18,31 @@ from db.constants import (
 )
 from db.errors import DuplicateRecordError, PartyCapacityError, PartyLeaderCapacityError
 from db.models import Party, PartyMember
-from db.parties import (
+from db.parties.common import normalize_party_object_id, resolve_now
+from db.parties.members import (
+    add_party_members,
+    create_party_member,
+    delete_expired_members,
+    delete_party_member,
+    demote_party_leaders,
+    promote_party_leaders,
+    update_party_member,
+)
+from db.parties.mutations import create_party, delete_party, update_party
+from db.parties.queries import (
+    get_party_autocomplete_candidates,
+    get_party_by_alias,
+    get_party_by_id,
+    get_party_info,
+    get_party_members_page,
+    get_party_role_sync_state,
+    get_server_parties_page,
+)
+from db.parties.types import (
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     DEFAULT_PARTY_PAGE_SIZE,
     MAX_PARTY_AUTOCOMPLETE_RESULTS,
+    UNSET,
     DeleteExpiredMembersResult,
     ExpiredPartyMembers,
     PartyAutocompleteScope,
@@ -28,25 +50,8 @@ from db.parties import (
     PartyListEntry,
     PartyListPage,
     PartyMembersPage,
-    add_party_members,
-    create_party,
-    create_party_member,
-    delete_expired_members,
-    delete_party,
-    delete_party_member,
-    demote_party_leaders,
-    get_party_autocomplete_candidates,
-    get_party_by_alias,
-    get_party_by_id,
-    get_party_info,
-    get_party_members_page,
-    get_server_parties_page,
-    promote_party_leaders,
-    update_party,
-    update_party_member,
+    UnsetType,
 )
-from db.parties.common import normalize_party_object_id, resolve_now
-from db.parties.types import UNSET, UnsetType
 from db.server_config import get_server_config
 from db.validators import (
     validate_party_access,
@@ -70,13 +75,13 @@ from services.party.errors import (
     PrivatePartyJoinError,
 )
 from services.party.roles import (
+    PARTY_ROLE_SYNC_CONCURRENCY,
     PartyRoleWarningCode,
     assign_party_role_to_members,
     create_party_role,
     delete_party_role,
     rename_party_role,
     unassign_expired_party_roles,
-    unassign_expired_party_roles_for_bot,
     unassign_party_role_from_members,
 )
 from services.party.validation import (
@@ -95,6 +100,14 @@ logger = logging.getLogger(__name__)
 PartyCommandScope = Literal["all", "member", "leader_or_admin"]
 
 _DEFAULT_PARTY_LOCKS: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
+_ABORT_MEMBER_ROLE_SYNC_WARNINGS: Final[frozenset[PartyRoleWarningCode]] = frozenset(
+    {
+        "role_missing",
+        "role_assign_missing_permissions",
+        "role_unassign_missing_permissions",
+        "expired_role_unassign_missing_permissions",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +168,7 @@ class UpdatePartySelfResult:
     upgraded: bool
     bio_changed: bool
     changed: bool
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,6 +214,7 @@ class PromotePartyLeadersOutcome:
     party: Party
     promoted_user_ids: tuple[str, ...]
     skipped_leader_ids: tuple[str, ...]
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +225,7 @@ class DemotePartyLeadersOutcome:
     demoted_user_ids: tuple[str, ...]
     skipped_non_leader_ids: tuple[str, ...]
     became_leaderless: bool
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,6 +256,7 @@ class PartyInfoCardData:
 
     summary: PartyInfoSummary
     display_names: dict[str, str]
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,6 +265,199 @@ class PartyMembersViewData:
 
     page: PartyMembersPage
     display_names: dict[str, str]
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+
+
+def _merge_role_warnings(*warning_groups: Sequence[PartyRoleWarningCode]) -> tuple[PartyRoleWarningCode, ...]:
+    merged: list[PartyRoleWarningCode] = []
+    for group in warning_groups:
+        merged.extend(group)
+    return tuple(dict.fromkeys(merged))
+
+
+async def _sync_party_role_rename(
+    *,
+    db: AsyncIOMotorDatabase,
+    guild: discord.Guild | None,
+    server_id: str,
+    party_id: ObjectId,
+    party_locks: KeyedAsyncLock[tuple[str, str]],
+) -> tuple[PartyRoleWarningCode, ...]:
+    if guild is None:
+        return ()
+    async with party_locks.acquire((server_id, f"role-meta:{party_id}")):
+        state = await get_party_role_sync_state(db=db, party_id=party_id, server_id=server_id)
+        if state is None or state.role_id is None:
+            return ()
+        return await rename_party_role(
+            guild=guild,
+            role_id=state.role_id,
+            new_alias=state.alias,
+        )
+
+
+async def _sync_party_role_delete(
+    *,
+    guild: discord.Guild | None,
+    server_id: str,
+    party_id: ObjectId,
+    role_id: str | None,
+    alias: str,
+    party_locks: KeyedAsyncLock[tuple[str, str]],
+) -> tuple[PartyRoleWarningCode, ...]:
+    if guild is None or role_id is None:
+        return ()
+    async with party_locks.acquire((server_id, f"role-meta:{party_id}")):
+        return await delete_party_role(
+            guild=guild,
+            role_id=role_id,
+            reason=f"Deleted party '{alias}'",
+        )
+
+
+async def _sync_party_role_for_users(
+    *,
+    db: AsyncIOMotorDatabase,
+    guild: discord.Guild | None,
+    server_id: str,
+    party_id: ObjectId,
+    fallback_role_id: str | None,
+    user_ids: Sequence[str],
+    expected_member: bool,
+    reason: str,
+    party_locks: KeyedAsyncLock[tuple[str, str]],
+    role: discord.Role | None = None,
+    members_by_id: Mapping[str, discord.Member] | None = None,
+    now: datetime | None = None,
+    is_expired_cleanup: bool = False,
+) -> tuple[PartyRoleWarningCode, ...]:
+    if guild is None:
+        return ()
+    deduped_ids = tuple(dict.fromkeys(user_ids))
+    if not deduped_ids:
+        return ()
+
+    semaphore = asyncio.Semaphore(PARTY_ROLE_SYNC_CONCURRENCY)
+    aborted_warning: PartyRoleWarningCode | None = None
+    warnings: list[PartyRoleWarningCode] = []
+
+    async def _process_one(user_id: str) -> None:
+        nonlocal aborted_warning
+        if aborted_warning is not None:
+            return
+        async with semaphore:
+            if aborted_warning is not None:
+                return
+            async with party_locks.acquire((server_id, f"role-member:{party_id}:{user_id}")):
+                if aborted_warning is not None:
+                    return
+                state = await get_party_role_sync_state(
+                    db=db,
+                    party_id=party_id,
+                    server_id=server_id,
+                    user_ids=(user_id,),
+                    now=now,
+                )
+                if state is None:
+                    return
+                target_role_id = state.role_id or fallback_role_id
+                if target_role_id is None:
+                    return
+                is_active = user_id in state.active_member_ids
+                if expected_member:
+                    if not is_active:
+                        return
+                    resolved_role = role if role is not None and str(role.id) == target_role_id else None
+                    step_warnings = await assign_party_role_to_members(
+                        guild=guild,
+                        role_id=target_role_id,
+                        role=resolved_role,
+                        user_ids=(user_id,),
+                        members_by_id=members_by_id,
+                        reason=reason,
+                        force=True,
+                    )
+                else:
+                    if is_active:
+                        return
+                    if is_expired_cleanup:
+                        step_warnings = await unassign_expired_party_roles(
+                            guild=guild,
+                            expired_entries=(
+                                ExpiredPartyMembers(
+                                    server_id=server_id,
+                                    party_id=party_id,
+                                    alias=state.alias,
+                                    role_id=target_role_id,
+                                    user_ids=(user_id,),
+                                ),
+                            ),
+                            force=True,
+                        )
+                    else:
+                        step_warnings = await unassign_party_role_from_members(
+                            guild=guild,
+                            role_id=target_role_id,
+                            user_ids=(user_id,),
+                            members_by_id=members_by_id,
+                            reason=reason,
+                            force=True,
+                        )
+                if step_warnings:
+                    for code in step_warnings:
+                        if code in _ABORT_MEMBER_ROLE_SYNC_WARNINGS:
+                            aborted_warning = code
+                    warnings.extend(step_warnings)
+
+    await asyncio.gather(*(_process_one(user_id) for user_id in deduped_ids))
+    return tuple(dict.fromkeys(warnings))
+
+
+async def _unassign_expired_entries_reconciled(
+    *,
+    db: AsyncIOMotorDatabase,
+    guild: discord.Guild | None,
+    expired_entries: Sequence[ExpiredPartyMembers],
+    party_locks: KeyedAsyncLock[tuple[str, str]],
+    now: datetime | None = None,
+) -> tuple[PartyRoleWarningCode, ...]:
+    if guild is None or not expired_entries:
+        return ()
+    warnings: list[PartyRoleWarningCode] = []
+    for entry in expired_entries:
+        if entry.role_id is None or not entry.user_ids:
+            continue
+        try:
+            if entry.party_id is None:
+                entry_warnings = await unassign_expired_party_roles(
+                    guild=guild,
+                    expired_entries=(entry,),
+                    force=True,
+                )
+            else:
+                entry_warnings = await _sync_party_role_for_users(
+                    db=db,
+                    guild=guild,
+                    server_id=entry.server_id,
+                    party_id=entry.party_id,
+                    fallback_role_id=entry.role_id,
+                    user_ids=entry.user_ids,
+                    expected_member=False,
+                    reason=f"Temporary membership expired in party '{entry.alias}'",
+                    party_locks=party_locks,
+                    now=now,
+                    is_expired_cleanup=True,
+                )
+            warnings.extend(entry_warnings)
+        except Exception:
+            logger.warning(
+                "Unexpected error reconciling expired party role %s in server %s",
+                entry.role_id,
+                entry.server_id,
+                exc_info=True,
+            )
+            warnings.append("expired_role_unassign_failed")
+    return tuple(dict.fromkeys(warnings))
 
 
 def _resolve_locks(
@@ -359,7 +569,20 @@ async def _load_party_by_id_or_alias(
                 now=resolve_now(now=now),
                 expired_out=expired_out,
             )
-        await unassign_expired_party_roles(guild=guild, expired_entries=expired_out)
+        prune_warnings = await _unassign_expired_entries_reconciled(
+            db=db,
+            guild=guild,
+            expired_entries=expired_out,
+            party_locks=locks,
+            now=now,
+        )
+        if prune_warnings:
+            logger.warning(
+                "Failed to unassign expired party role during party lookup for party %s in server %s: %s",
+                party_oid,
+                server_id,
+                ", ".join(prune_warnings),
+            )
         if cleaned is None or (expected_alias is not None and cleaned.alias != expected_alias):
             raise PartyNotFoundError(
                 alias=expected_alias,
@@ -380,6 +603,7 @@ async def _acquire_locked_party(
     guild: discord.Guild | None = None,
     party_locks: KeyedAsyncLock[tuple[str, str]] | None = None,
     now: datetime | None = None,
+    expired_warnings_out: list[PartyRoleWarningCode] | None = None,
 ) -> AsyncIterator[tuple[ObjectId, str | None, Party, datetime]]:
     party_oid, expected_alias, _ = await _resolve_party_id(
         db=db,
@@ -391,23 +615,46 @@ async def _acquire_locked_party(
     )
     locks = _resolve_locks(party_locks)
     expired_out: list[ExpiredPartyMembers] = []
-    async with locks.acquire((server_id, str(party_oid))):
-        locked_now = resolve_now(now=now)
-        party = await get_party_by_id(
-            db=db,
-            party_id=party_oid,
-            server_id=server_id,
-            delete_expired=True,
-            now=locked_now,
-            expired_out=expired_out,
-        )
-        await unassign_expired_party_roles(guild=guild, expired_entries=expired_out)
-        if party is None or (expected_alias is not None and party.alias != expected_alias):
-            raise PartyNotFoundError(
-                alias=expected_alias,
-                party_id=None if expected_alias is not None else str(party_oid),
+    raised = False
+    try:
+        async with locks.acquire((server_id, str(party_oid))):
+            locked_now = resolve_now(now=now)
+            party = await get_party_by_id(
+                db=db,
+                party_id=party_oid,
+                server_id=server_id,
+                delete_expired=True,
+                now=locked_now,
+                expired_out=expired_out,
             )
-        yield party_oid, expected_alias, party, locked_now
+            if party is None or (expected_alias is not None and party.alias != expected_alias):
+                raise PartyNotFoundError(
+                    alias=expected_alias,
+                    party_id=None if expected_alias is not None else str(party_oid),
+                )
+            yield party_oid, expected_alias, party, locked_now
+    except BaseException:
+        raised = True
+        raise
+    finally:
+        if expired_out:
+            prune_warnings = await _unassign_expired_entries_reconciled(
+                db=db,
+                guild=guild,
+                expired_entries=expired_out,
+                party_locks=locks,
+                now=now,
+            )
+            if prune_warnings:
+                if not raised and expired_warnings_out is not None:
+                    expired_warnings_out.extend(prune_warnings)
+                else:
+                    logger.warning(
+                        "Failed to unassign expired party role after locked access for party %s in server %s: %s",
+                        party_oid,
+                        server_id,
+                        ", ".join(prune_warnings),
+                    )
 
 
 def _find_member(*, party: Party, user_id: str) -> PartyMember | None:
@@ -503,19 +750,36 @@ async def create_server_party(
                     reason=f"Cleanup role for deleted party '{party.alias}'",
                 )
             else:
+                initial_alias = party.alias
                 party = updated
+                resolved_party_id = party.id or ObjectId()
+                if party.alias != initial_alias:
+                    rename_warnings = await _sync_party_role_rename(
+                        db=db,
+                        guild=guild,
+                        server_id=server_id,
+                        party_id=resolved_party_id,
+                        party_locks=locks,
+                    )
+                    warnings.extend(rename_warnings)
                 creator_id_str = str(creator_id)
-                assign_warnings = await assign_party_role_to_members(
+                assign_warnings = await _sync_party_role_for_users(
+                    db=db,
                     guild=guild,
-                    role_id=role_result.role_id,
-                    role=role_result.role,
+                    server_id=server_id,
+                    party_id=resolved_party_id,
+                    fallback_role_id=role_result.role_id,
                     user_ids=(creator_id_str,),
-                    members_by_id={str(creator.id): creator} if creator is not None else None,
+                    expected_member=True,
                     reason=f"Created party '{party.alias}'",
+                    party_locks=locks,
+                    role=role_result.role,
+                    members_by_id={str(creator.id): creator} if creator is not None else None,
+                    now=now,
                 )
                 warnings.extend(assign_warnings)
 
-    return CreatePartyResult(party=party, role_warnings=tuple(warnings))
+    return CreatePartyResult(party=party, role_warnings=tuple(dict.fromkeys(warnings)))
 
 
 async def prepare_party_edit(
@@ -568,13 +832,16 @@ async def edit_server_party(
     )
 
     server_id = str(guild_id)
+    locks = _resolve_locks(party_locks)
+    expired_warnings: list[PartyRoleWarningCode] = []
     async with _acquire_locked_party(
         db=db,
         server_id=server_id,
         party_id=party_id,
         guild=guild,
-        party_locks=party_locks,
+        party_locks=locks,
         now=now,
+        expired_warnings_out=expired_warnings,
     ) as (party_oid, _, previous, locked_now):
         await _ensure_leader_or_admin(db=db, guild_id=guild_id, party=previous, actor=actor, action="edit")
         try:
@@ -596,15 +863,21 @@ async def edit_server_party(
         if updated is None:
             raise PartyNotFoundError(party_id=str(party_oid))
 
-    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+    rename_warnings: tuple[PartyRoleWarningCode, ...] = ()
     if guild is not None and updated.alias != previous.alias and updated.role_id is not None:
-        role_warnings = await rename_party_role(
+        rename_warnings = await _sync_party_role_rename(
+            db=db,
             guild=guild,
-            role_id=updated.role_id,
-            new_alias=updated.alias,
+            server_id=server_id,
+            party_id=party_oid,
+            party_locks=locks,
         )
 
-    return EditPartyResult(previous=previous, party=updated, role_warnings=role_warnings)
+    return EditPartyResult(
+        previous=previous,
+        party=updated,
+        role_warnings=_merge_role_warnings(expired_warnings, rename_warnings),
+    )
 
 
 async def prepare_party_join(
@@ -669,14 +942,17 @@ async def join_server_party(
 
     server_id = str(guild_id)
     actor_id_str = str(actor.id)
+    locks = _resolve_locks(party_locks)
+    expired_warnings: list[PartyRoleWarningCode] = []
     async with _acquire_locked_party(
         db=db,
         server_id=server_id,
         party_id=party_id,
         alias=alias,
         guild=guild,
-        party_locks=party_locks,
+        party_locks=locks,
         now=now,
+        expired_warnings_out=expired_warnings,
     ) as (party_oid, expected_alias, party, locked_now):
         if _find_member(party=party, user_id=actor_id_str) is not None:
             raise AlreadyPartyMemberError(alias=party.alias, user_id=actor_id_str)
@@ -715,20 +991,26 @@ async def join_server_party(
     if joined_member is None:
         raise RuntimeError(f"Joined member '{actor_id_str}' missing from updated party '{updated.alias}'")
 
-    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+    assign_warnings: tuple[PartyRoleWarningCode, ...] = ()
     if guild is not None and updated.role_id is not None:
-        role_warnings = await assign_party_role_to_members(
+        assign_warnings = await _sync_party_role_for_users(
+            db=db,
             guild=guild,
-            role_id=updated.role_id,
+            server_id=server_id,
+            party_id=party_oid,
+            fallback_role_id=updated.role_id,
             user_ids=(actor_id_str,),
-            members_by_id={actor_id_str: actor} if isinstance(actor, discord.Member) else None,
+            expected_member=True,
             reason=f"Joined party '{updated.alias}'",
+            party_locks=locks,
+            members_by_id={actor_id_str: actor} if isinstance(actor, discord.Member) else None,
+            now=now,
         )
 
     return JoinPartyResult(
         party=updated,
         member=joined_member,
-        role_warnings=role_warnings,
+        role_warnings=_merge_role_warnings(expired_warnings, assign_warnings),
     )
 
 
@@ -780,6 +1062,7 @@ async def update_party_self_info(
     validated_bio = UNSET if isinstance(bio, UnsetType) else validate_party_bio(bio=bio)
     server_id = str(guild_id)
     actor_id_str = str(actor_id)
+    expired_warnings: list[PartyRoleWarningCode] = []
 
     async with _acquire_locked_party(
         db=db,
@@ -788,6 +1071,7 @@ async def update_party_self_info(
         guild=guild,
         party_locks=party_locks,
         now=now,
+        expired_warnings_out=expired_warnings,
     ) as (party_oid, _, party, locked_now):
         existing_member = _find_member(party=party, user_id=actor_id_str)
         if existing_member is None:
@@ -817,6 +1101,7 @@ async def update_party_self_info(
         upgraded=result.upgraded,
         bio_changed=bio_changed,
         changed=result.upgraded or bio_changed,
+        role_warnings=tuple(dict.fromkeys(expired_warnings)),
     )
 
 
@@ -835,6 +1120,8 @@ async def leave_server_party(
     """Removes caller from a party, updating leader status and unassigning the party role."""
     server_id = str(guild_id)
     actor_id_str = str(actor_id)
+    locks = _resolve_locks(party_locks)
+    expired_warnings: list[PartyRoleWarningCode] = []
 
     async with _acquire_locked_party(
         db=db,
@@ -842,8 +1129,9 @@ async def leave_server_party(
         party_id=party_id,
         alias=alias,
         guild=guild,
-        party_locks=party_locks,
+        party_locks=locks,
         now=now,
+        expired_warnings_out=expired_warnings,
     ) as (party_oid, expected_alias, party, locked_now):
         if _find_member(party=party, user_id=actor_id_str) is None:
             raise NotPartyMemberError(alias=party.alias, user_id=actor_id_str, action="leave")
@@ -860,14 +1148,20 @@ async def leave_server_party(
         if not result.deleted:
             raise NotPartyMemberError(alias=result.party.alias, user_id=actor_id_str, action="leave")
 
-    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+    unassign_warnings: tuple[PartyRoleWarningCode, ...] = ()
     if guild is not None and result.party.role_id is not None:
-        role_warnings = await unassign_party_role_from_members(
+        unassign_warnings = await _sync_party_role_for_users(
+            db=db,
             guild=guild,
-            role_id=result.party.role_id,
+            server_id=server_id,
+            party_id=party_oid,
+            fallback_role_id=result.party.role_id,
             user_ids=(actor_id_str,),
-            members_by_id={actor_id_str: actor} if actor is not None else None,
+            expected_member=False,
             reason=f"Left party '{result.party.alias}'",
+            party_locks=locks,
+            members_by_id={actor_id_str: actor} if actor is not None else None,
+            now=now,
         )
 
     return LeavePartyResult(
@@ -876,7 +1170,7 @@ async def leave_server_party(
         became_leaderless=result.became_leaderless,
         became_empty=len(result.party.members) == 0,
         is_private=(result.party.access == PartyAccess.PRIVATE),
-        role_warnings=role_warnings,
+        role_warnings=_merge_role_warnings(expired_warnings, unassign_warnings),
     )
 
 
@@ -923,14 +1217,17 @@ async def add_members_to_party(
             targets_by_id[target_id_str] = target
 
     server_id = str(guild_id)
+    locks = _resolve_locks(party_locks)
+    expired_warnings: list[PartyRoleWarningCode] = []
     async with _acquire_locked_party(
         db=db,
         server_id=server_id,
         party_id=party_id,
         alias=alias,
         guild=guild,
-        party_locks=party_locks,
+        party_locks=locks,
         now=now,
+        expired_warnings_out=expired_warnings,
     ) as (party_oid, expected_alias, party, locked_now):
         await _ensure_leader_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="add")
         try:
@@ -951,21 +1248,27 @@ async def add_members_to_party(
         if result is None:
             raise PartyNotFoundError(alias=expected_alias, party_id=str(party_oid))
 
-    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+    assign_warnings: tuple[PartyRoleWarningCode, ...] = ()
     if guild is not None and result.party.role_id is not None and result.added_user_ids:
-        role_warnings = await assign_party_role_to_members(
+        assign_warnings = await _sync_party_role_for_users(
+            db=db,
             guild=guild,
-            role_id=result.party.role_id,
+            server_id=server_id,
+            party_id=party_oid,
+            fallback_role_id=result.party.role_id,
             user_ids=result.added_user_ids,
-            members_by_id=targets_by_id,
+            expected_member=True,
             reason=f"Added to party '{result.party.alias}'",
+            party_locks=locks,
+            members_by_id=targets_by_id,
+            now=now,
         )
 
     return AddPartyMembersOutcome(
         party=result.party,
         added_user_ids=result.added_user_ids,
         skipped_user_ids=result.skipped_user_ids,
-        role_warnings=role_warnings,
+        role_warnings=_merge_role_warnings(expired_warnings, assign_warnings),
     )
 
 
@@ -994,14 +1297,17 @@ async def remove_member_from_party(
 
     server_id = str(guild_id)
     target_id_str = str(resolved_target_id)
+    locks = _resolve_locks(party_locks)
+    expired_warnings: list[PartyRoleWarningCode] = []
     async with _acquire_locked_party(
         db=db,
         server_id=server_id,
         party_id=party_id,
         alias=alias,
         guild=guild,
-        party_locks=party_locks,
+        party_locks=locks,
         now=now,
+        expired_warnings_out=expired_warnings,
     ) as (party_oid, expected_alias, party, locked_now):
         await _ensure_leader_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="remove")
         if _find_member(party=party, user_id=target_id_str) is None:
@@ -1019,14 +1325,20 @@ async def remove_member_from_party(
         if not result.deleted:
             raise PartyTargetNotMemberError(alias=result.party.alias, user_id=target_id_str, action="remove")
 
-    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+    unassign_warnings: tuple[PartyRoleWarningCode, ...] = ()
     if guild is not None and result.party.role_id is not None:
-        role_warnings = await unassign_party_role_from_members(
+        unassign_warnings = await _sync_party_role_for_users(
+            db=db,
             guild=guild,
-            role_id=result.party.role_id,
+            server_id=server_id,
+            party_id=party_oid,
+            fallback_role_id=result.party.role_id,
             user_ids=(target_id_str,),
-            members_by_id={target_id_str: target} if isinstance(target, discord.Member) else None,
+            expected_member=False,
             reason=f"Removed from party '{result.party.alias}'",
+            party_locks=locks,
+            members_by_id={target_id_str: target} if isinstance(target, discord.Member) else None,
+            now=now,
         )
 
     return RemovePartyMemberResult(
@@ -1037,7 +1349,7 @@ async def remove_member_from_party(
         became_leaderless=result.became_leaderless,
         became_empty=len(result.party.members) == 0,
         is_private=(result.party.access == PartyAccess.PRIVATE),
-        role_warnings=role_warnings,
+        role_warnings=_merge_role_warnings(expired_warnings, unassign_warnings),
     )
 
 
@@ -1069,6 +1381,7 @@ async def promote_members_to_leaders(
             deduped_ids.append(target_id_str)
 
     server_id = str(guild_id)
+    expired_warnings: list[PartyRoleWarningCode] = []
     async with _acquire_locked_party(
         db=db,
         server_id=server_id,
@@ -1077,6 +1390,7 @@ async def promote_members_to_leaders(
         guild=guild,
         party_locks=party_locks,
         now=now,
+        expired_warnings_out=expired_warnings,
     ) as (party_oid, expected_alias, party, locked_now):
         await _ensure_leader_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="promote")
         try:
@@ -1112,6 +1426,7 @@ async def promote_members_to_leaders(
         party=result.party,
         promoted_user_ids=result.promoted_user_ids,
         skipped_leader_ids=result.already_leader_user_ids,
+        role_warnings=tuple(dict.fromkeys(expired_warnings)),
     )
 
 
@@ -1148,6 +1463,7 @@ async def demote_leaders_from_party(
             deduped_ids.append(uid_str)
 
     server_id = str(guild_id)
+    expired_warnings: list[PartyRoleWarningCode] = []
     async with _acquire_locked_party(
         db=db,
         server_id=server_id,
@@ -1156,6 +1472,7 @@ async def demote_leaders_from_party(
         guild=guild,
         party_locks=party_locks,
         now=now,
+        expired_warnings_out=expired_warnings,
     ) as (party_oid, expected_alias, party, locked_now):
         await _ensure_leader_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="demote")
         result = await demote_party_leaders(
@@ -1179,6 +1496,7 @@ async def demote_leaders_from_party(
         demoted_user_ids=result.demoted_user_ids,
         skipped_non_leader_ids=result.not_leader_user_ids,
         became_leaderless=result.became_leaderless,
+        role_warnings=tuple(dict.fromkeys(expired_warnings)),
     )
 
 
@@ -1220,29 +1538,36 @@ async def delete_server_party(
 ) -> DeletePartyResult:
     """Verifies leader/admin access, deletes a party document, and deletes its Discord role."""
     server_id = str(guild_id)
+    locks = _resolve_locks(party_locks)
+    expired_warnings: list[PartyRoleWarningCode] = []
     async with _acquire_locked_party(
         db=db,
         server_id=server_id,
         party_id=party_id,
         alias=alias,
         guild=guild,
-        party_locks=party_locks,
+        party_locks=locks,
         now=now,
+        expired_warnings_out=expired_warnings,
     ) as (party_oid, expected_alias, party, _):
         await _ensure_leader_or_admin(db=db, guild_id=guild_id, party=party, actor=actor, action="delete")
         deleted = await delete_party(db=db, party_id=party_oid, server_id=server_id)
         if deleted is None:
             raise PartyNotFoundError(alias=expected_alias, party_id=str(party_oid))
 
-    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
-    if guild is not None and deleted.role_id is not None:
-        role_warnings = await delete_party_role(
-            guild=guild,
-            role_id=deleted.role_id,
-            reason=f"Deleted party '{deleted.alias}'",
-        )
+    delete_warnings = await _sync_party_role_delete(
+        guild=guild,
+        server_id=server_id,
+        party_id=party_oid,
+        role_id=deleted.role_id,
+        alias=deleted.alias,
+        party_locks=locks,
+    )
 
-    return DeletePartyResult(party=deleted, role_warnings=role_warnings)
+    return DeletePartyResult(
+        party=deleted,
+        role_warnings=_merge_role_warnings(expired_warnings, delete_warnings),
+    )
 
 
 async def load_server_parties_page(
@@ -1307,8 +1632,21 @@ async def load_party_info_card(
         party_locks=locks,
         expired_out=expired_out,
     )
-    await unassign_expired_party_roles(guild=guild, expired_entries=expired_out)
+    role_warnings = await _unassign_expired_entries_reconciled(
+        db=db,
+        guild=guild,
+        expired_entries=expired_out,
+        party_locks=locks,
+        now=now,
+    )
     if summary is None:
+        if role_warnings:
+            logger.warning(
+                "Failed to unassign expired party role for missing/renamed party %r in server %s: %s",
+                validated_alias or str(normalized_oid),
+                server_id,
+                ", ".join(role_warnings),
+            )
         raise PartyNotFoundError(
             alias=validated_alias,
             party_id=None if validated_alias is not None else str(normalized_oid),
@@ -1323,6 +1661,7 @@ async def load_party_info_card(
     return PartyInfoCardData(
         summary=summary,
         display_names=display_names,
+        role_warnings=role_warnings,
     )
 
 
@@ -1359,8 +1698,21 @@ async def load_party_members_page(
         party_locks=locks,
         expired_out=expired_out,
     )
-    await unassign_expired_party_roles(guild=guild, expired_entries=expired_out)
+    role_warnings = await _unassign_expired_entries_reconciled(
+        db=db,
+        guild=guild,
+        expired_entries=expired_out,
+        party_locks=locks,
+        now=now,
+    )
     if members_page is None:
+        if role_warnings:
+            logger.warning(
+                "Failed to unassign expired party role for missing/renamed party %r in server %s: %s",
+                validated_alias or str(normalized_oid),
+                server_id,
+                ", ".join(role_warnings),
+            )
         raise PartyNotFoundError(
             alias=validated_alias,
             party_id=None if validated_alias is not None else str(normalized_oid),
@@ -1376,6 +1728,7 @@ async def load_party_members_page(
     return PartyMembersViewData(
         page=members_page,
         display_names=display_names,
+        role_warnings=role_warnings,
     )
 
 
@@ -1419,8 +1772,30 @@ async def sweep_expired_party_members(
     """Silently prunes expired temporary party members across all servers and unassigns their roles."""
     locks = _resolve_locks(party_locks)
     result = await delete_expired_members(db=db, now=now, party_locks=locks)
-    if result.expired_by_party:
-        await unassign_expired_party_roles_for_bot(bot=bot, expired_entries=result.expired_by_party)
+    if result.expired_by_party and bot is not None:
+        get_guild = getattr(bot, "get_guild", None)
+        if callable(get_guild):
+            for entry in result.expired_by_party:
+                if entry.role_id is None or not entry.user_ids or not entry.server_id.isdigit():
+                    continue
+                guild = get_guild(int(entry.server_id))
+                if guild is None:
+                    continue
+                entry_warnings = await _unassign_expired_entries_reconciled(
+                    db=db,
+                    guild=guild,
+                    expired_entries=(entry,),
+                    party_locks=locks,
+                    now=now,
+                )
+                if entry_warnings:
+                    logger.warning(
+                        "Failed to unassign expired party role %s for party %r in server %s: %s",
+                        entry.role_id,
+                        entry.alias,
+                        entry.server_id,
+                        ", ".join(entry_warnings),
+                    )
     if result.members_deleted > 0:
         logger.info(
             "Silently pruned %s expired temporary party member(s) across %s party(s)",

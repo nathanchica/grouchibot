@@ -9,7 +9,7 @@ from discord.ext import commands
 from command_docs.party import PARTY_COMMAND_DOCS
 from db.constants import EmbedColor, PartyAccess, PartyCategory, PartyMembershipType
 from db.models import Party, PartyMember
-from db.parties import PartyInfoSummary, PartyListEntry, PartyListPage
+from db.parties.types import PartyInfoSummary, PartyListEntry, PartyListPage
 from handlers.common import is_mention_command_succeeded
 from handlers.party.mention import handle_mention_party
 from services.party.actions import (
@@ -193,7 +193,13 @@ async def test_handle_mention_party_create_view_join_edit_self_delete_views():
     with (
         patch(
             "handlers.party.mention.load_party_info_card",
-            new=AsyncMock(return_value=PartyInfoCardData(summary=summary, display_names={"222": "Alice"})),
+            new=AsyncMock(
+                return_value=PartyInfoCardData(
+                    summary=summary,
+                    display_names={"222": "Alice"},
+                    role_warnings=("expired_role_unassign_failed",),
+                )
+            ),
         ) as mock_load_info,
         patch("handlers.party.mention.get_embed_color", new=AsyncMock(return_value=0x112233)),
     ):
@@ -205,8 +211,11 @@ async def test_handle_mention_party_create_view_join_edit_self_delete_views():
         guild=view_ctx.guild,
         bot=bot,
     )
-    info_view = view_ctx.reply.await_args.kwargs["view"]
+    assert view_ctx.reply.await_count == 2
+    info_view = view_ctx.reply.await_args_list[0].kwargs["view"]
     assert isinstance(info_view, PartyInfoView)
+    warn_embed = view_ctx.reply.await_args_list[1].kwargs["embed"]
+    assert "expired temporary member(s)" in warn_embed.description
     assert is_mention_command_succeeded(context=view_ctx) is True
     info_view.stop()
 

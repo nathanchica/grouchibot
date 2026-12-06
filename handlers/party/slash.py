@@ -348,6 +348,9 @@ async def handle_slash_party_view(
         allowed_mentions=discord.AllowedMentions.none(),
         wait=True,
     )
+    warning_text = format_party_role_warnings(warnings=data.role_warnings)
+    if warning_text is not None:
+        await send_ephemeral_notice(interaction=interaction, message=warning_text)
 
 
 async def handle_slash_party_leave(

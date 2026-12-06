@@ -9,7 +9,7 @@ from bson import ObjectId
 from db.constants import PartyAccess, PartyCategory, PartyMembershipType
 from db.errors import DatabaseUnavailableError
 from db.models import Party, PartyMember
-from db.parties import PartyInfoSummary, PartyListEntry, PartyListPage, PartyMembersPage
+from db.parties.types import PartyInfoSummary, PartyListEntry, PartyListPage, PartyMembersPage
 from services.party.actions import (
     CreatePartyResult,
     JoinPartyResult,
@@ -19,6 +19,7 @@ from services.party.actions import (
     PartyListViewData,
     PartyMembersViewData,
     PartySelfInfoResult,
+    UpdatePartySelfResult,
 )
 from services.party.errors import (
     AlreadyPartyMemberError,
@@ -1049,3 +1050,133 @@ async def test_party_info_view_modal_refresh_failure_reports_post_commit_display
     not_found_ix.response.send_message.assert_awaited_once()
     not_found_msg = not_found_ix.response.send_message.call_args.args[0]
     assert "The change succeeded, but the display could not be updated." in not_found_msg
+
+
+async def test_party_info_view_surfaces_expired_role_warnings_on_navigation_and_self_modal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = MagicMock()
+    party = _make_party()
+    assert party.id is not None
+    summary = build_party_info_summary(party=party)
+    page0 = PartyMembersPage(
+        party_id=party.id,
+        server_id="1",
+        name=party.name,
+        alias=party.alias,
+        category=party.category,
+        access=party.access,
+        description=party.description,
+        leader_ids=("100",),
+        members=(party.members[0],),
+        page=0,
+        page_size=1,
+        total_count=2,
+        total_pages=2,
+    )
+    page1 = PartyMembersPage(
+        party_id=party.id,
+        server_id="1",
+        name=party.name,
+        alias=party.alias,
+        category=party.category,
+        access=party.access,
+        description=party.description,
+        leader_ids=("100",),
+        members=(party.members[0],),
+        page=1,
+        page_size=1,
+        total_count=2,
+        total_pages=2,
+    )
+    view = PartyInfoView(
+        db=db,
+        author_id=100,
+        summary=summary,
+        display_names={"100": "Alice"},
+    )
+
+    monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        info_module,
+        "load_party_members_page",
+        AsyncMock(
+            return_value=PartyMembersViewData(
+                page=page0,
+                display_names={"100": "Alice"},
+                role_warnings=("expired_role_unassign_failed",),
+            )
+        ),
+    )
+    vm_ix = _make_interaction(user_id=100)
+    vm_ix.response.is_done = MagicMock(return_value=True)
+    await view.view_members_button.callback(vm_ix)  # type: ignore[arg-type]
+    vm_ix.followup.send.assert_awaited_once()
+    assert "expired temporary member(s)" in vm_ix.followup.send.call_args.args[0]
+    assert vm_ix.followup.send.call_args.kwargs["ephemeral"] is True
+
+    # Pagination button refreshes via refresh_from_interaction and forwards expired role warnings.
+    monkeypatch.setattr(
+        info_module,
+        "load_party_members_page",
+        AsyncMock(
+            return_value=PartyMembersViewData(
+                page=page1,
+                display_names={"100": "Alice"},
+                role_warnings=("expired_role_unassign_missing_permissions",),
+            )
+        ),
+    )
+    next_ix = _make_interaction(user_id=100)
+    next_ix.response.is_done = MagicMock(return_value=True)
+    await view.next_button.callback(next_ix)  # type: ignore[arg-type]
+    next_ix.followup.send.assert_awaited_once()
+    assert "expired temporary member(s)" in next_ix.followup.send.call_args.args[0]
+    assert next_ix.followup.send.call_args.kwargs["ephemeral"] is True
+
+    # Party info return button surfaces expired role warnings from load_party_info_card.
+    monkeypatch.setattr(
+        info_module,
+        "load_party_info_card",
+        AsyncMock(
+            return_value=PartyInfoCardData(
+                summary=summary,
+                display_names={"100": "Alice"},
+                role_warnings=("expired_role_unassign_failed",),
+            )
+        ),
+    )
+    back_ix = _make_interaction(user_id=100)
+    back_ix.response.is_done = MagicMock(return_value=True)
+    await view.party_info_button.callback(back_ix)  # type: ignore[arg-type]
+    back_ix.followup.send.assert_awaited_once()
+    assert "expired temporary member(s)" in back_ix.followup.send.call_args.args[0]
+
+    # UpdatePartySelfResult role_warnings are surfaced through handle_modal_mutation_refresh.
+    monkeypatch.setattr(
+        info_module,
+        "load_party_info_card",
+        AsyncMock(
+            return_value=PartyInfoCardData(
+                summary=summary,
+                display_names={"100": "Alice"},
+            )
+        ),
+    )
+    self_warn_ix = _make_interaction(user_id=100)
+    self_warn_ix.response.edit_message = AsyncMock(
+        side_effect=lambda **_k: self_warn_ix.response.is_done.configure_mock(return_value=True)
+    )
+    await view.handle_modal_mutation_refresh(
+        self_warn_ix,  # type: ignore[arg-type]
+        UpdatePartySelfResult(
+            party=party,
+            member=party.members[0],
+            upgraded=False,
+            bio_changed=True,
+            changed=True,
+            role_warnings=("expired_role_unassign_missing_permissions",),
+        ),
+    )
+    self_warn_ix.followup.send.assert_awaited_once()
+    assert "expired temporary member(s)" in self_warn_ix.followup.send.call_args.args[0]

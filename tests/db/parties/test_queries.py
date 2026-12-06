@@ -4,7 +4,19 @@ import pytest
 from bson import ObjectId
 
 from db.constants import PartyAccess, PartyCategory, PartyMembershipType
-from db.parties import (
+from db.parties.members import add_party_members, create_party_member, delete_party_member, promote_party_leaders
+from db.parties.mutations import create_party
+from db.parties.queries import (
+    build_party_info_summary,
+    get_party_autocomplete_candidates,
+    get_party_by_alias,
+    get_party_by_id,
+    get_party_info,
+    get_party_members_page,
+    get_party_role_sync_state,
+    get_server_parties_page,
+)
+from db.parties.types import (
     DEFAULT_PARTY_PAGE_SIZE,
     MAX_PARTY_AUTOCOMPLETE_RESULTS,
     ExpiredPartyMembers,
@@ -12,18 +24,6 @@ from db.parties import (
     PartyListEntry,
     PartyListPage,
     PartyMembersPage,
-    add_party_members,
-    build_party_info_summary,
-    create_party,
-    create_party_member,
-    delete_party_member,
-    get_party_autocomplete_candidates,
-    get_party_by_alias,
-    get_party_by_id,
-    get_party_info,
-    get_party_members_page,
-    get_server_parties_page,
-    promote_party_leaders,
 )
 from tests.db.parties.fake_collection import InMemoryPartiesCollection, mock_parties_db
 
@@ -707,3 +707,62 @@ async def test_party_info_and_members_page_sort_leaders_first_oldest_join_date()
         "u_early_member",
         "u_late_member",
     ]
+
+
+async def test_get_party_role_sync_state_projects_metadata_and_active_members():
+    col = InMemoryPartiesCollection()
+    db = mock_parties_db(col)
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+
+    party = await create_party(
+        db=db,
+        server_id="111",
+        name="Zakum Run",
+        alias="zak",
+        category=PartyCategory.BOSS,
+        creator_id="100",
+        role_id="555000",
+        now=t0,
+    )
+    assert party.id is not None
+
+    await create_party_member(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        user_id="200",
+        membership_type=PartyMembershipType.TEMPORARY,
+        expires_at=t0 + timedelta(minutes=5),
+        now=t0 + timedelta(seconds=1),
+    )
+
+    # Metadata-only snapshot omits members and active_member_ids stays empty.
+    meta = await get_party_role_sync_state(db=db, party_id=party.id, server_id="111")
+    assert meta is not None
+    assert meta.alias == "zak"
+    assert meta.role_id == "555000"
+    assert meta.active_member_ids == frozenset()
+
+    # Checking user_ids before temp expiration includes both active members; after expiration excludes 200.
+    active_before = await get_party_role_sync_state(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        user_ids=("100", "200", "300"),
+        now=t0 + timedelta(minutes=2),
+    )
+    assert active_before is not None
+    assert active_before.active_member_ids == frozenset({"100", "200"})
+
+    active_after = await get_party_role_sync_state(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        user_ids=("100", "200", "300"),
+        now=t0 + timedelta(minutes=6),
+    )
+    assert active_after is not None
+    assert active_after.active_member_ids == frozenset({"100"})
+
+    # Missing party returns None.
+    assert await get_party_role_sync_state(db=db, party_id=ObjectId(), server_id="111") is None

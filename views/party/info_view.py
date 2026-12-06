@@ -7,7 +7,8 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.models import Party
-from db.parties import PartyInfoSummary, PartyMembersPage, build_party_info_summary
+from db.parties.queries import build_party_info_summary
+from db.parties.types import PartyInfoSummary, PartyMembersPage
 from services.party.actions import (
     JoinPartyResult,
     UpdatePartySelfResult,
@@ -18,6 +19,7 @@ from services.party.actions import (
     prepare_party_join,
 )
 from services.party.errors import PartyNotFoundError, PartyServiceError
+from services.party.roles import PartyRoleWarningCode
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from utils.user import resolve_display_names
@@ -142,6 +144,9 @@ class _PartyViewMembersButton(discord.ui.Button["PartyInfoView"]):
         view.display_names.update(data.display_names)
         view.set_members_page_data(members_page=data.page)
         await edit_view_from_interaction(interaction=interaction, view=view)
+        warning_text = format_party_role_warnings(warnings=data.role_warnings)
+        if warning_text is not None:
+            await send_ephemeral_notice(interaction=interaction, message=warning_text)
 
 
 class _PartyMyInfoButton(discord.ui.Button["PartyInfoView"]):
@@ -232,14 +237,18 @@ class _PartyLeaveButton(discord.ui.Button["PartyInfoView"]):
             )
             return
 
-        refreshed = await view.refresh_from_interaction(interaction=interaction)
+        refresh_warnings: list[PartyRoleWarningCode] = []
+        refreshed = await view.refresh_from_interaction(
+            interaction=interaction,
+            warnings_out=refresh_warnings,
+        )
         if refreshed:
             notices: list[str] = []
             if result.became_empty and result.is_private:
                 notices.append(PRIVATE_EMPTY_PARTY_NOTICE)
             elif result.became_leaderless:
                 notices.append(PARTY_BECAME_LEADERLESS_NOTICE)
-            warning_text = format_party_role_warnings(warnings=result.role_warnings)
+            warning_text = format_party_role_warnings(warnings=(*result.role_warnings, *refresh_warnings))
             if warning_text is not None:
                 notices.append(warning_text)
             if notices:
@@ -323,6 +332,9 @@ class _PartyReturnToInfoButton(discord.ui.Button["PartyInfoView"]):
         view.display_names.update(data.display_names)
         view.set_summary_data(summary=data.summary)
         await edit_view_from_interaction(interaction=interaction, view=view)
+        warning_text = format_party_role_warnings(warnings=data.role_warnings)
+        if warning_text is not None:
+            await send_ephemeral_notice(interaction=interaction, message=warning_text)
 
 
 class PartyInfoView(discord.ui.LayoutView):
@@ -579,9 +591,11 @@ class PartyInfoView(discord.ui.LayoutView):
         interaction: discord.Interaction,
         target_page: int | None = None,
         reraise_on_error: bool = False,
+        warnings_out: list[PartyRoleWarningCode] | None = None,
     ) -> bool:
         self._capture_message(interaction=interaction)
         guild, bot = self._resolve_guild_and_bot(interaction=interaction)
+        loaded_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
         try:
             if self.mode == "info" and target_page is None:
@@ -595,6 +609,7 @@ class PartyInfoView(discord.ui.LayoutView):
                 )
                 self.display_names.update(info_data.display_names)
                 self.set_summary_data(summary=info_data.summary)
+                loaded_warnings = info_data.role_warnings
             else:
                 requested_page = self.page if target_page is None else target_page
                 members_data = await load_party_members_page(
@@ -609,6 +624,7 @@ class PartyInfoView(discord.ui.LayoutView):
                 )
                 self.display_names.update(members_data.display_names)
                 self.set_members_page_data(members_page=members_data.page)
+                loaded_warnings = members_data.role_warnings
         except PartyNotFoundError:
             await self.handle_party_missing(interaction)
             return False
@@ -623,6 +639,12 @@ class PartyInfoView(discord.ui.LayoutView):
             return False
 
         await edit_view_from_interaction(interaction=interaction, view=self)
+        if warnings_out is not None:
+            warnings_out.extend(loaded_warnings)
+        elif loaded_warnings:
+            warning_text = format_party_role_warnings(warnings=loaded_warnings)
+            if warning_text is not None:
+                await send_ephemeral_notice(interaction=interaction, message=warning_text)
         return True
 
     async def handle_modal_mutation_refresh(
@@ -630,12 +652,14 @@ class PartyInfoView(discord.ui.LayoutView):
         interaction: discord.Interaction,
         result: JoinPartyResult | UpdatePartySelfResult,
     ) -> None:
+        refresh_warnings: list[PartyRoleWarningCode] = []
         refreshed = await self.refresh_from_interaction(
             interaction=interaction,
             reraise_on_error=True,
+            warnings_out=refresh_warnings,
         )
-        if refreshed and isinstance(result, JoinPartyResult) and result.role_warnings:
-            warning_text = format_party_role_warnings(warnings=result.role_warnings)
+        if refreshed:
+            warning_text = format_party_role_warnings(warnings=(*result.role_warnings, *refresh_warnings))
             if warning_text is not None:
                 await send_ephemeral_notice(
                     interaction=interaction,

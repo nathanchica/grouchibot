@@ -9,14 +9,10 @@ from bson import ObjectId
 from db.constants import PartyAccess, PartyCategory, PartyMembershipType
 from db.errors import DuplicateRecordError
 from db.models import Party, PartyMember
-from db.parties import (
-    DEFAULT_CAS_MAX_ATTEMPTS,
-    create_party,
-    create_party_member,
-    delete_party,
-    get_party_by_id,
-    update_party,
-)
+from db.parties.members import create_party_member
+from db.parties.mutations import create_party, delete_party, update_party
+from db.parties.queries import get_party_by_id
+from db.parties.types import DEFAULT_CAS_MAX_ATTEMPTS
 from tests.db.parties.fake_collection import InMemoryPartiesCollection, mock_parties_db
 
 

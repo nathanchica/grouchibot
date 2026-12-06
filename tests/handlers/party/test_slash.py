@@ -8,7 +8,7 @@ from discord.ext import commands
 
 from db.constants import PartyAccess, PartyCategory, PartyMembershipType
 from db.models import Party, PartyMember
-from db.parties import PartyInfoSummary, PartyListEntry, PartyListPage
+from db.parties.types import PartyInfoSummary, PartyListEntry, PartyListPage
 from handlers.party.slash import (
     handle_slash_party_add,
     handle_slash_party_alias_autocomplete,
@@ -378,6 +378,9 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
 
     # /party view
     view_ix = _make_interaction()
+    view_ix.response.defer = AsyncMock(
+        side_effect=lambda **_k: view_ix.response.is_done.configure_mock(return_value=True)
+    )
     summary = PartyInfoSummary(
         party_id=party.id,
         server_id="111",
@@ -392,14 +395,24 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
     with (
         patch(
             "handlers.party.slash.load_party_info_card",
-            new=AsyncMock(return_value=PartyInfoCardData(summary=summary, display_names={"222": "Alice"})),
+            new=AsyncMock(
+                return_value=PartyInfoCardData(
+                    summary=summary,
+                    display_names={"222": "Alice"},
+                    role_warnings=("expired_role_unassign_failed",),
+                )
+            ),
         ),
         patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x112233)),
     ):
         await handle_slash_party_view(bot=bot, interaction=view_ix, alias="zak")
     view_ix.response.defer.assert_awaited_once_with()
-    info_view = view_ix.followup.send.await_args.kwargs["view"]
+    assert view_ix.followup.send.await_count == 2
+    info_view = view_ix.followup.send.await_args_list[0].kwargs["view"]
     assert isinstance(info_view, PartyInfoView)
+    warn_call = view_ix.followup.send.await_args_list[1]
+    assert "expired temporary member(s)" in warn_call.args[0]
+    assert warn_call.kwargs["ephemeral"] is True
     info_view.stop()
 
     # /party view error deletes deferred placeholder and sends ephemeral followup

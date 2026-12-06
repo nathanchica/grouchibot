@@ -29,6 +29,7 @@ from db.parties.types import (
     PartyListEntry,
     PartyListPage,
     PartyMembersPage,
+    PartyRoleSyncState,
 )
 from db.validators import (
     ensure_utc_datetime,
@@ -719,3 +720,48 @@ async def get_party_autocomplete_candidates(
     async for doc in cursor:
         results.append(_doc_to_party_list_entry(doc=doc, now=current_now))
     return results
+
+
+async def get_party_role_sync_state(
+    *,
+    db: AsyncIOMotorDatabase,
+    party_id: ObjectId | str,
+    server_id: str,
+    user_ids: Sequence[str] | None = None,
+    now: datetime | None = None,
+) -> PartyRoleSyncState | None:
+    """Fetches a lightweight authoritative DB snapshot for Discord role reconciliation."""
+    party_oid = normalize_party_object_id(party_id)
+    server_id_str = normalize_discord_id(server_id, field_name="server_id")
+    projection: dict[str, int] = {"alias": 1, "role_id": 1}
+    normalized_targets: set[str] | None = None
+    if user_ids is not None:
+        normalized_targets = {normalize_discord_id(uid, field_name="user_id") for uid in user_ids}
+        projection["members.user_id"] = 1
+        projection["members.expires_at"] = 1
+
+    doc = await db[COLLECTION_PARTIES].find_one(
+        {"_id": party_oid, "server_id": server_id_str},
+        projection=projection,
+    )
+    if doc is None:
+        return None
+
+    active_member_ids: frozenset[str] = frozenset()
+    if normalized_targets:
+        current_now = resolve_now(now=now)
+        active_ids: set[str] = set()
+        for member_doc in doc.get("members", ()):
+            member_uid = member_doc.get("user_id")
+            if member_uid not in normalized_targets:
+                continue
+            expires_at = member_doc.get("expires_at")
+            if expires_at is None or ensure_utc_datetime(expires_at) > current_now:
+                active_ids.add(member_uid)
+        active_member_ids = frozenset(active_ids)
+
+    return PartyRoleSyncState(
+        alias=doc["alias"],
+        role_id=doc.get("role_id"),
+        active_member_ids=active_member_ids,
+    )

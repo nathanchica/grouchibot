@@ -1495,3 +1495,490 @@ async def test_party_role_lifecycle_across_actions_lazy_prune_and_sweep():
             now=t0 + timedelta(minutes=20),
         )
     rb_role.delete.assert_awaited_once_with(reason="Rollback after failed role_id save for party 'rbk'")
+
+
+async def test_concurrent_alias_edits_serialize_role_renames_and_converge():
+    db, _ = _make_fake_db()
+    t0 = datetime(2026, 12, 5, 11, 0, 0, tzinfo=UTC)
+    locks: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
+
+    def _make_role_obj(*, role_id: int, name: str, position: int) -> MagicMock:
+        role = MagicMock(spec=discord.Role)
+        role.id = role_id
+        role.name = name
+        role.position = position
+        role.is_default = MagicMock(return_value=False)
+        role.__ge__ = lambda self, other: self.position >= other.position
+        role.edit = AsyncMock()
+        role.delete = AsyncMock()
+        return role
+
+    bot_top = _make_role_obj(role_id=888000000000000099, name="GrouchiBot", position=10)
+    party_role = _make_role_obj(role_id=888000000000000011, name="Party-alpha", position=1)
+    leader = _make_member(user_id=LEADER_ID)
+    leader.add_roles = AsyncMock()
+
+    roles_by_id: dict[int, MagicMock] = {}
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = GUILD_ID
+    guild.me = MagicMock(
+        spec=discord.Member,
+        top_role=bot_top,
+        guild_permissions=discord.Permissions(manage_roles=True),
+    )
+    guild.get_role = MagicMock(side_effect=lambda rid: roles_by_id.get(rid))
+    guild.get_member = MagicMock(return_value=leader)
+    guild.create_role = AsyncMock(return_value=party_role)
+
+    created = await create_server_party(
+        db=db,
+        guild_id=GUILD_ID,
+        creator_id=LEADER_ID,
+        name="Alpha Party",
+        alias="alpha",
+        category="boss",
+        guild=guild,
+        creator=leader,
+        party_locks=locks,
+        now=t0,
+    )
+    party_id = created.party.id
+    assert party_id is not None
+    roles_by_id[party_role.id] = party_role
+
+    rename_started = asyncio.Event()
+    allow_first_rename = asyncio.Event()
+    observed_names: list[str] = []
+
+    async def _blocking_role_edit(*, name: str, reason: str | None = None) -> None:
+        observed_names.append(name)
+        party_role.name = name
+        if len(observed_names) == 1:
+            rename_started.set()
+            await allow_first_rename.wait()
+
+    party_role.edit = AsyncMock(side_effect=_blocking_role_edit)
+
+    edit_b_task = asyncio.create_task(
+        edit_server_party(
+            db=db,
+            guild_id=GUILD_ID,
+            actor=leader,
+            party_id=party_id,
+            alias="beta",
+            guild=guild,
+            party_locks=locks,
+            now=t0 + timedelta(seconds=1),
+        )
+    )
+    await rename_started.wait()
+
+    # DB lock is released while Discord rename is in flight, so edit -> gamma commits immediately
+    # and waits on role-meta lock instead of completing out of order.
+    assert locks.is_locked((str(GUILD_ID), f"role-meta:{party_id}"))
+    assert not locks.is_locked((str(GUILD_ID), str(party_id)))
+
+    edit_c_task = asyncio.create_task(
+        edit_server_party(
+            db=db,
+            guild_id=GUILD_ID,
+            actor=leader,
+            party_id=party_id,
+            alias="gamma",
+            guild=guild,
+            party_locks=locks,
+            now=t0 + timedelta(seconds=2),
+        )
+    )
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert party_role.edit.await_count == 1
+    assert not edit_c_task.done()
+
+    allow_first_rename.set()
+    await asyncio.gather(edit_b_task, edit_c_task)
+    assert party_role.name == "Party-gamma"
+    assert observed_names[-1] == "Party-gamma"
+
+
+async def test_concurrent_join_leave_and_prune_reconcile_membership_with_db():
+    from types import SimpleNamespace
+
+    db, _ = _make_fake_db()
+    t0 = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
+    locks: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
+
+    def _make_role_obj(*, role_id: int, name: str, position: int) -> MagicMock:
+        role = MagicMock(spec=discord.Role)
+        role.id = role_id
+        role.name = name
+        role.position = position
+        role.is_default = MagicMock(return_value=False)
+        role.__ge__ = lambda self, other: self.position >= other.position
+        role.edit = AsyncMock()
+        role.delete = AsyncMock()
+        return role
+
+    bot_top = _make_role_obj(role_id=888000000000000099, name="GrouchiBot", position=10)
+    party_role = _make_role_obj(role_id=888000000000000012, name="Party-zak", position=1)
+    leader = _make_member(user_id=LEADER_ID)
+    leader.add_roles = AsyncMock()
+    actor = _make_member(user_id=USER_2_ID)
+    actor.add_roles = AsyncMock()
+    actor.remove_roles = AsyncMock()
+
+    roles_by_id: dict[int, MagicMock] = {}
+    members_by_id = {LEADER_ID: leader, USER_2_ID: actor}
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = GUILD_ID
+    guild.me = MagicMock(
+        spec=discord.Member,
+        top_role=bot_top,
+        guild_permissions=discord.Permissions(manage_roles=True),
+    )
+    guild.get_role = MagicMock(side_effect=lambda rid: roles_by_id.get(rid))
+    guild.get_member = MagicMock(side_effect=lambda uid: members_by_id.get(uid))
+    guild.fetch_member = AsyncMock(side_effect=lambda uid: members_by_id[uid])
+    guild.create_role = AsyncMock(return_value=party_role)
+
+    created = await create_server_party(
+        db=db,
+        guild_id=GUILD_ID,
+        creator_id=LEADER_ID,
+        name="Zakum Run",
+        alias="zak",
+        category="boss",
+        guild=guild,
+        creator=leader,
+        party_locks=locks,
+        now=t0,
+    )
+    party_id = created.party.id
+    assert party_id is not None
+    roles_by_id[party_role.id] = party_role
+
+    # Case 1: Leave commits & finishes before paused Join enters its role-member sync -> Join skips add_roles.
+    from services.party import actions as party_actions
+
+    join_paused = asyncio.Event()
+    allow_join_role_sync = asyncio.Event()
+    original_sync = party_actions._sync_party_role_for_users
+
+    async def _pause_first_expected_add(**kwargs):
+        if kwargs.get("expected_member") is True and str(USER_2_ID) in kwargs.get("user_ids", ()):
+            join_paused.set()
+            await allow_join_role_sync.wait()
+        return await original_sync(**kwargs)
+
+    with patch("services.party.actions._sync_party_role_for_users", side_effect=_pause_first_expected_add):
+        join_task = asyncio.create_task(
+            join_server_party(
+                db=db,
+                guild_id=GUILD_ID,
+                actor=actor,
+                party_id=party_id,
+                guild=guild,
+                party_locks=locks,
+                now=t0 + timedelta(seconds=1),
+            )
+        )
+        await join_paused.wait()
+
+        leave_res = await leave_server_party(
+            db=db,
+            guild_id=GUILD_ID,
+            actor_id=USER_2_ID,
+            party_id=party_id,
+            guild=guild,
+            actor=actor,
+            party_locks=locks,
+            now=t0 + timedelta(seconds=2),
+        )
+        assert leave_res.role_warnings == ()
+
+        allow_join_role_sync.set()
+        await join_task
+
+    actor.add_roles.assert_not_awaited()
+    actor.remove_roles.assert_awaited_once_with(party_role, reason="Left party 'zak'")
+
+    # Case 2: Join holds role-member lock inside add_roles; concurrent Leave commits DB and removes role after
+    # Join finishes, using force=True even though actor.roles still appears empty.
+    actor.add_roles.reset_mock()
+    actor.remove_roles.reset_mock()
+    actor.roles = []
+
+    add_started = asyncio.Event()
+    allow_add_finish = asyncio.Event()
+
+    async def _slow_add_roles(*_args, **_kwargs) -> None:
+        add_started.set()
+        await allow_add_finish.wait()
+
+    actor.add_roles = AsyncMock(side_effect=_slow_add_roles)
+    join2_task = asyncio.create_task(
+        join_server_party(
+            db=db,
+            guild_id=GUILD_ID,
+            actor=actor,
+            party_id=party_id,
+            guild=guild,
+            party_locks=locks,
+            now=t0 + timedelta(seconds=3),
+        )
+    )
+    await add_started.wait()
+    assert not locks.is_locked((str(GUILD_ID), str(party_id)))
+
+    leave2_task = asyncio.create_task(
+        leave_server_party(
+            db=db,
+            guild_id=GUILD_ID,
+            actor_id=USER_2_ID,
+            party_id=party_id,
+            guild=guild,
+            actor=actor,
+            party_locks=locks,
+            now=t0 + timedelta(seconds=4),
+        )
+    )
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert not leave2_task.done()
+
+    allow_add_finish.set()
+    await asyncio.gather(join2_task, leave2_task)
+    actor.remove_roles.assert_awaited_once_with(party_role, reason="Left party 'zak'")
+
+    # Case 3: Concurrent expired prune & rejoin -> if user rejoined in DB before cleanup sync runs, skip remove_roles.
+    actor.add_roles = AsyncMock()
+    actor.remove_roles = AsyncMock()
+    await join_server_party(
+        db=db,
+        guild_id=GUILD_ID,
+        actor=actor,
+        party_id=party_id,
+        membership_type="temporary",
+        raw_duration="5m",
+        guild=guild,
+        party_locks=locks,
+        now=t0 + timedelta(seconds=5),
+    )
+
+    from db.parties import queries as db_queries
+
+    rejoin_done = False
+    original_get_info = db_queries.get_party_info
+
+    async def _rejoin_after_prune(**kwargs):
+        nonlocal rejoin_done
+        res = await original_get_info(**kwargs)
+        if not rejoin_done:
+            rejoin_done = True
+            await join_server_party(
+                db=db,
+                guild_id=GUILD_ID,
+                actor=actor,
+                party_id=party_id,
+                guild=guild,
+                party_locks=locks,
+                now=t0 + timedelta(minutes=7),
+            )
+        return res
+
+    with patch("services.party.actions.get_party_info", side_effect=_rejoin_after_prune):
+        info_after_rejoin = await load_party_info_card(
+            db=db,
+            guild_id=GUILD_ID,
+            party_id=party_id,
+            guild=guild,
+            party_locks=locks,
+            now=t0 + timedelta(minutes=6),
+        )
+    assert info_after_rejoin.role_warnings == ()
+    actor.remove_roles.assert_not_awaited()
+    assert SimpleNamespace(id=party_id) is not None
+
+
+async def test_lazy_prune_expired_role_warnings_propagate_and_log(caplog: pytest.LogCaptureFixture):
+    import logging
+    from types import SimpleNamespace
+
+    db, _ = _make_fake_db()
+    t0 = datetime(2026, 12, 5, 13, 0, 0, tzinfo=UTC)
+
+    def _make_role_obj(*, role_id: int, name: str, position: int) -> MagicMock:
+        role = MagicMock(spec=discord.Role)
+        role.id = role_id
+        role.name = name
+        role.position = position
+        role.is_default = MagicMock(return_value=False)
+        role.__ge__ = lambda self, other: self.position >= other.position
+        role.edit = AsyncMock()
+        role.delete = AsyncMock()
+        return role
+
+    bot_top = _make_role_obj(role_id=888000000000000099, name="GrouchiBot", position=10)
+    party_role = _make_role_obj(role_id=888000000000000013, name="Party-exp", position=1)
+    leader = _make_member(user_id=LEADER_ID)
+    leader.add_roles = AsyncMock()
+    temp_user = _make_member(user_id=USER_2_ID)
+    temp_user.add_roles = AsyncMock()
+    temp_user.remove_roles = AsyncMock(
+        side_effect=discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "missing")  # type: ignore[arg-type]
+    )
+    joiner = _make_member(user_id=USER_3_ID)
+    joiner.add_roles = AsyncMock()
+
+    roles_by_id: dict[int, MagicMock] = {}
+    members_by_id = {LEADER_ID: leader, USER_2_ID: temp_user, USER_3_ID: joiner}
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = GUILD_ID
+    guild.me = MagicMock(
+        spec=discord.Member,
+        top_role=bot_top,
+        guild_permissions=discord.Permissions(manage_roles=True),
+    )
+    guild.get_role = MagicMock(side_effect=lambda rid: roles_by_id.get(rid))
+    guild.get_member = MagicMock(side_effect=lambda uid: members_by_id.get(uid))
+    guild.fetch_member = AsyncMock(side_effect=lambda uid: members_by_id[uid])
+    guild.create_role = AsyncMock(return_value=party_role)
+
+    created = await create_server_party(
+        db=db,
+        guild_id=GUILD_ID,
+        creator_id=LEADER_ID,
+        name="Expiry Warnings",
+        alias="exp",
+        category="boss",
+        guild=guild,
+        creator=leader,
+        now=t0,
+    )
+    party_id = created.party.id
+    assert party_id is not None
+    roles_by_id[party_role.id] = party_role
+
+    async def _seed_temp(offset_min: int) -> datetime:
+        start = t0 + timedelta(minutes=offset_min)
+        await join_server_party(
+            db=db,
+            guild_id=GUILD_ID,
+            actor=temp_user,
+            party_id=party_id,
+            membership_type="temporary",
+            raw_duration="5m",
+            guild=guild,
+            now=start,
+        )
+        return start + timedelta(minutes=6)
+
+    # 1. load_party_info_card & load_party_members_page propagate expired warnings.
+    expired_at_1 = await _seed_temp(0)
+    info_data = await load_party_info_card(db=db, guild_id=GUILD_ID, party_id=party_id, guild=guild, now=expired_at_1)
+    assert info_data.role_warnings == ("expired_role_unassign_missing_permissions",)
+
+    expired_at_2 = await _seed_temp(10)
+    members_data = await load_party_members_page(
+        db=db,
+        guild_id=GUILD_ID,
+        party_id=party_id,
+        guild=guild,
+        now=expired_at_2,
+    )
+    assert members_data.role_warnings == ("expired_role_unassign_missing_permissions",)
+
+    # 2. prepare_party_join logs expired warning on pre-modal lookup without aborting.
+    expired_at_3 = await _seed_temp(20)
+    with caplog.at_level(logging.WARNING, logger="services.party.actions"):
+        prep = await prepare_party_join(
+            db=db, guild_id=GUILD_ID, actor=joiner, party_id=party_id, guild=guild, now=expired_at_3
+        )
+    assert prep.party.id == party_id
+    assert any("expired_role_unassign_missing_permissions" in rec.message for rec in caplog.records)
+
+    # 3. join_server_party, update_party_self_info, promote_members_to_leaders, demote_leaders_from_party propagate.
+    expired_at_4 = await _seed_temp(30)
+    await add_members_to_party(
+        db=db,
+        guild_id=GUILD_ID,
+        actor=leader,
+        targets=[joiner],
+        party_id=party_id,
+        guild=guild,
+        now=t0 + timedelta(minutes=31),
+    )
+    promote_res = await promote_members_to_leaders(
+        db=db,
+        guild_id=GUILD_ID,
+        actor=leader,
+        targets=[joiner],
+        party_id=party_id,
+        guild=guild,
+        now=expired_at_4,
+    )
+    assert promote_res.role_warnings == ("expired_role_unassign_missing_permissions",)
+
+    expired_at_5 = await _seed_temp(40)
+    demote_res = await demote_leaders_from_party(
+        db=db,
+        guild_id=GUILD_ID,
+        actor=leader,
+        targets=[joiner],
+        party_id=party_id,
+        guild=guild,
+        now=expired_at_5,
+    )
+    assert demote_res.role_warnings == ("expired_role_unassign_missing_permissions",)
+
+    expired_at_6 = await _seed_temp(50)
+    self_res = await update_party_self_info(
+        db=db,
+        guild_id=GUILD_ID,
+        actor_id=USER_3_ID,
+        party_id=party_id,
+        bio="NL",
+        guild=guild,
+        now=expired_at_6,
+    )
+    assert self_res.role_warnings == ("expired_role_unassign_missing_permissions",)
+
+    expired_at_7 = await _seed_temp(60)
+    other = _make_member(user_id=USER_4_ID)
+    other.add_roles = AsyncMock()
+    members_by_id[USER_4_ID] = other
+    join_res = await join_server_party(
+        db=db,
+        guild_id=GUILD_ID,
+        actor=other,
+        party_id=party_id,
+        guild=guild,
+        now=expired_at_7,
+    )
+    assert join_res.role_warnings == ("expired_role_unassign_missing_permissions",)
+
+    # 4. Failing locked mutation still cleans up & logs expired role warning.
+    caplog.clear()
+    expired_at_8 = await _seed_temp(70)
+    with (
+        caplog.at_level(logging.WARNING, logger="services.party.actions"),
+        pytest.raises(AlreadyPartyMemberError),
+    ):
+        await join_server_party(
+            db=db,
+            guild_id=GUILD_ID,
+            actor=other,
+            party_id=party_id,
+            guild=guild,
+            now=expired_at_8,
+        )
+    assert any("Failed to unassign expired party role" in rec.message for rec in caplog.records)
+
+    # 5. Background sweep logs warnings when role unassign fails.
+    caplog.clear()
+    expired_at_9 = await _seed_temp(80)
+    bot = SimpleNamespace(get_guild=MagicMock(return_value=guild))
+    with caplog.at_level(logging.WARNING, logger="services.party.actions"):
+        sweep_res = await sweep_expired_party_members(db=db, bot=bot, now=expired_at_9)  # type: ignore[arg-type]
+    assert sweep_res.members_deleted == 1
+    assert any("expired_role_unassign_missing_permissions" in rec.message for rec in caplog.records)

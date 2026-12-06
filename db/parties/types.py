@@ -162,3 +162,12 @@ class DeleteExpiredMembersResult:
     parties_updated: int
     members_deleted: int
     expired_by_party: tuple[ExpiredPartyMembers, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PartyRoleSyncState:
+    """Minimal authoritative DB snapshot for reconciling a party's Discord role."""
+
+    alias: str
+    role_id: str | None
+    active_member_ids: frozenset[str] = frozenset()

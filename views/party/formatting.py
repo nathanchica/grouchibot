@@ -13,7 +13,7 @@ from db.constants import (
     PartyMembershipType,
 )
 from db.models import Party, PartyMember
-from db.parties import (
+from db.parties.types import (
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     DEFAULT_PARTY_PAGE_SIZE,
     PartyInfoSummary,
@@ -115,6 +115,13 @@ _ROLE_WARNING_MESSAGES: Final[dict[PartyRoleWarningCode, str]] = {
         "Could not remove the party role because I am missing **Manage Roles** or the role is at/above my highest role."
     ),
     "role_unassign_failed": "Could not remove the party role due to a Discord API error.",
+    "expired_role_unassign_missing_permissions": (
+        "Could not remove the party role from expired temporary member(s) because I am missing **Manage Roles** "
+        "or the role is at/above my highest role."
+    ),
+    "expired_role_unassign_failed": (
+        "Could not remove the party role from expired temporary member(s) due to a Discord API error."
+    ),
     "role_rename_missing_permissions": (
         "Could not rename the party role because I am missing **Manage Roles** or the role is at/above my highest role."
     ),
@@ -463,12 +470,14 @@ def format_party_edited_message(*, result: EditPartyResult) -> str:
 def format_party_self_updated_note(*, result: UpdatePartySelfResult) -> str:
     """Formats the inline confirmation note shown after submitting `Edit My Info`."""
     if result.upgraded and result.bio_changed:
-        return "Upgraded your membership to **Permanent** and updated your bio."
-    if result.upgraded:
-        return "Upgraded your membership to **Permanent**."
-    if result.bio_changed:
-        return "Updated your bio."
-    return "No changes were made."
+        base = "Upgraded your membership to **Permanent** and updated your bio."
+    elif result.upgraded:
+        base = "Upgraded your membership to **Permanent**."
+    elif result.bio_changed:
+        base = "Updated your bio."
+    else:
+        base = "No changes were made."
+    return _append_role_warnings(text=base, warnings=result.role_warnings)
 
 
 def format_party_left_message(
@@ -495,7 +504,10 @@ def format_party_members_added_message(*, outcome: AddPartyMembersOutcome) -> st
     if not outcome.added_user_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_user_ids])
         verb = "is" if len(outcome.skipped_user_ids) == 1 else "are"
-        return f"{skipped_mentions} {verb} already in **{escaped_name}** (`{outcome.party.alias}`)."
+        return _append_role_warnings(
+            text=f"{skipped_mentions} {verb} already in **{escaped_name}** (`{outcome.party.alias}`).",
+            warnings=outcome.role_warnings,
+        )
 
     added_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.added_user_ids])
     parts: list[str] = [
@@ -526,14 +538,17 @@ def format_party_leaders_promoted_message(*, outcome: PromotePartyLeadersOutcome
     if not outcome.promoted_user_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_leader_ids])
         verb = "is" if len(outcome.skipped_leader_ids) == 1 else "are"
-        return f"{skipped_mentions} {verb} already party leader(s) of **{escaped_name}** (`{outcome.party.alias}`)."
+        return _append_role_warnings(
+            text=f"{skipped_mentions} {verb} already party leader(s) of **{escaped_name}** (`{outcome.party.alias}`).",
+            warnings=outcome.role_warnings,
+        )
 
     promoted_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.promoted_user_ids])
     parts: list[str] = [f"Promoted {promoted_mentions} to leader of **{escaped_name}** (`{outcome.party.alias}`)."]
     if outcome.skipped_leader_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_leader_ids])
         parts.append(f"(Already leader(s): {skipped_mentions}.)")
-    return " ".join(parts)
+    return _append_role_warnings(text=" ".join(parts), warnings=outcome.role_warnings)
 
 
 def format_party_leaders_demoted_message(*, outcome: DemotePartyLeadersOutcome) -> str:
@@ -542,8 +557,12 @@ def format_party_leaders_demoted_message(*, outcome: DemotePartyLeadersOutcome) 
     if not outcome.demoted_user_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_non_leader_ids])
         verb = "is" if len(outcome.skipped_non_leader_ids) == 1 else "are"
-        return (
-            f"{skipped_mentions} {verb} not currently party leader(s) of **{escaped_name}** (`{outcome.party.alias}`)."
+        return _append_role_warnings(
+            text=(
+                f"{skipped_mentions} {verb} not currently party leader(s) of "
+                f"**{escaped_name}** (`{outcome.party.alias}`)."
+            ),
+            warnings=outcome.role_warnings,
         )
 
     demoted_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.demoted_user_ids])
@@ -553,7 +572,7 @@ def format_party_leaders_demoted_message(*, outcome: DemotePartyLeadersOutcome) 
         parts.append(f"(Not leader(s): {skipped_mentions}.)")
     if outcome.became_leaderless:
         parts.append(PARTY_BECAME_LEADERLESS_NOTICE)
-    return " ".join(parts)
+    return _append_role_warnings(text=" ".join(parts), warnings=outcome.role_warnings)
 
 
 def format_party_deleted_message(

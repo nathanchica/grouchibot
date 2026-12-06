@@ -9,7 +9,7 @@ from bson import ObjectId
 
 from db.constants import PartyAccess, PartyCategory, PartyMembershipType
 from db.models import Party, PartyMember
-from db.parties import PartyInfoSummary, PartyListEntry, PartyListPage, PartyMembersPage
+from db.parties.types import PartyInfoSummary, PartyListEntry, PartyListPage, PartyMembersPage
 from services.party.actions import (
     AddPartyMembersOutcome,
     DemotePartyLeadersOutcome,
@@ -543,6 +543,8 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         "role_assign_failed",
         "role_unassign_missing_permissions",
         "role_unassign_failed",
+        "expired_role_unassign_missing_permissions",
+        "expired_role_unassign_failed",
         "role_rename_missing_permissions",
         "role_rename_failed",
         "role_delete_missing_permissions",
@@ -563,6 +565,16 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     assert "role no longer exists" in format_party_edited_message(
         result=EditPartyResult(previous=party, party=renamed, role_warnings=("role_missing",)),
     )
+    assert "expired temporary member(s)" in format_party_self_updated_note(
+        result=UpdatePartySelfResult(
+            party=party,
+            member=perm_member,
+            upgraded=False,
+            bio_changed=True,
+            changed=True,
+            role_warnings=("expired_role_unassign_failed",),
+        )
+    )
     assert "Could not remove the party role" in format_party_left_message(
         result=LeavePartyResult(
             party=party,
@@ -581,6 +593,14 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             role_warnings=("role_assign_failed",),
         )
     )
+    assert "expired temporary member(s)" in format_party_members_added_message(
+        outcome=AddPartyMembersOutcome(
+            party=party,
+            added_user_ids=(),
+            skipped_user_ids=("100",),
+            role_warnings=("expired_role_unassign_missing_permissions",),
+        )
+    )
     assert "Could not remove the party role" in format_party_member_removed_message(
         result=RemovePartyMemberResult(
             party=party,
@@ -591,6 +611,23 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             became_empty=False,
             is_private=False,
             role_warnings=("role_unassign_missing_permissions",),
+        )
+    )
+    assert "expired temporary member(s)" in format_party_leaders_promoted_message(
+        outcome=PromotePartyLeadersOutcome(
+            party=party,
+            promoted_user_ids=(),
+            skipped_leader_ids=("100",),
+            role_warnings=("expired_role_unassign_failed",),
+        )
+    )
+    assert "expired temporary member(s)" in format_party_leaders_demoted_message(
+        outcome=DemotePartyLeadersOutcome(
+            party=party,
+            demoted_user_ids=("100",),
+            skipped_non_leader_ids=(),
+            became_leaderless=True,
+            role_warnings=("expired_role_unassign_missing_permissions",),
         )
     )
     assert "Could not delete the party role" in format_party_deleted_message(

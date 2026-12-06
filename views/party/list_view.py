@@ -7,7 +7,7 @@ import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import PartyCategory
-from db.parties import PartyListPage
+from db.parties.types import PartyListPage
 from services.party.actions import CreatePartyResult, load_server_parties_page
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice

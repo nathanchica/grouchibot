@@ -5,7 +5,7 @@ import discord
 from discord import app_commands
 
 from db.constants import PartyAccess
-from db.parties import MAX_PARTY_AUTOCOMPLETE_RESULTS, PartyListEntry
+from db.parties.types import MAX_PARTY_AUTOCOMPLETE_RESULTS, PartyListEntry
 
 MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH: Final[int] = 100
 
