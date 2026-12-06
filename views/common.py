@@ -1,14 +1,18 @@
 import logging
+from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Final, assert_never
+from typing import Final, Self, assert_never
 
 import discord
+from discord.ext import commands
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from db.constants import DEFAULT_EMBED_COLOR
 from db.errors import TimeoutLookupError, is_database_error
 from db.models import ServerConfig
 from db.timeouts import fetch_active_timeout
 from services.common import authorize_server_admin
+from services.context import GuildContext
 from services.errors import AdminPermissionError
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
@@ -29,6 +33,129 @@ logger = logging.getLogger(__name__)
 
 CALLER_ONLY_CONTROL_ERROR: Final[str] = "Only the admin who ran this command can use these controls."
 CALLER_ONLY_USER_CONTROL_ERROR: Final[str] = "Only the user who ran this command can use these controls."
+
+
+@dataclass(frozen=True, slots=True)
+class ViewContext:
+    """Immutable execution and theming context passed into caller-owned interactive views."""
+
+    db: AsyncIOMotorDatabase
+    author_id: int
+    embed_color: int = DEFAULT_EMBED_COLOR.hex_value
+    guild: discord.Guild | None = None
+    bot: discord.Client | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.author_id, bool) or not isinstance(self.author_id, int):
+            raise TypeError("author_id must be an int")
+
+    @classmethod
+    def from_interaction(
+        cls,
+        *,
+        db: AsyncIOMotorDatabase,
+        interaction: discord.Interaction,
+        embed_color: int = DEFAULT_EMBED_COLOR.hex_value,
+        bot: discord.Client | None = None,
+    ) -> Self:
+        """Builds a ViewContext from a Discord Interaction."""
+        resolved_bot = bot if bot is not None else getattr(interaction, "client", None)
+        return cls(
+            db=db,
+            author_id=interaction.user.id,
+            embed_color=embed_color,
+            guild=getattr(interaction, "guild", None),
+            bot=resolved_bot,
+        )
+
+    @classmethod
+    def from_command(
+        cls,
+        *,
+        context: commands.Context,
+        db: AsyncIOMotorDatabase | None = None,
+        bot: discord.Client | None = None,
+        embed_color: int = DEFAULT_EMBED_COLOR.hex_value,
+    ) -> Self:
+        """Builds a ViewContext from a prefix/mention command Context."""
+        resolved_bot = bot if bot is not None else getattr(context, "bot", None)
+        resolved_db = db if db is not None else getattr(resolved_bot, "db", None)
+        if resolved_db is None:
+            raise RuntimeError("Database handle is unavailable")
+        return cls(
+            db=resolved_db,
+            author_id=context.author.id,
+            embed_color=embed_color,
+            guild=getattr(context, "guild", None),
+            bot=resolved_bot,
+        )
+
+    def with_interaction(self, *, interaction: discord.Interaction) -> Self:
+        """Returns a ViewContext preferring `interaction.guild` and backfilling `bot` when unset."""
+        interaction_guild = getattr(interaction, "guild", None)
+        guild = interaction_guild if interaction_guild is not None else self.guild
+        bot = self.bot if self.bot is not None else getattr(interaction, "client", None)
+        if guild is self.guild and bot is self.bot:
+            return self
+        return replace(self, guild=guild, bot=bot)
+
+    def to_guild_context(
+        self,
+        *,
+        interaction: discord.Interaction | None = None,
+        now: datetime | None = None,
+    ) -> GuildContext:
+        """Builds a GuildContext, preferring `interaction.guild` and backfilling `bot` when unset."""
+        refreshed = self.with_interaction(interaction=interaction) if interaction is not None else self
+        if refreshed.guild is None:
+            raise ValueError("guild is required to build GuildContext")
+        return GuildContext.from_guild(
+            db=refreshed.db,
+            guild=refreshed.guild,
+            bot=refreshed.bot,
+            now=now,
+        )
+
+
+class ViewContextMixin:
+    """Provides context attribute shortcuts and interaction sync backed by `self.view_ctx`."""
+
+    view_ctx: ViewContext
+
+    def sync_guild_context(
+        self,
+        *,
+        interaction: discord.Interaction,
+        now: datetime | None = None,
+    ) -> GuildContext:
+        """Updates `self.view_ctx` from `interaction` and returns the resulting `GuildContext`."""
+        self.view_ctx = self.view_ctx.with_interaction(interaction=interaction)
+        return self.view_ctx.to_guild_context(now=now)
+
+    @property
+    def db(self) -> AsyncIOMotorDatabase:
+        """Returns the database handle from `view_ctx`."""
+        return self.view_ctx.db
+
+    @property
+    def author_id(self) -> int:
+        """Returns the view owner's Discord user ID from `view_ctx`."""
+        return self.view_ctx.author_id
+
+    @property
+    def embed_color(self) -> int:
+        """Returns the server's embed accent color from `view_ctx`."""
+        return self.view_ctx.embed_color
+
+    @property
+    def guild(self) -> discord.Guild | None:
+        """Returns the cached Discord Guild from `view_ctx`, if available."""
+        return self.view_ctx.guild
+
+    @property
+    def bot(self) -> discord.Client | None:
+        """Returns the Discord Client/Bot from `view_ctx`, if available."""
+        return self.view_ctx.bot
 
 
 def format_timeout_notice(*, expires_at: datetime) -> str:

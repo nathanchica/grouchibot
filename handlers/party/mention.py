@@ -1,4 +1,3 @@
-import discord
 from discord.ext import commands
 
 from command_docs.party import PARTY_COMMAND_DOCS
@@ -8,6 +7,7 @@ from handlers.common import (
     validate_mention_guild,
 )
 from services.common import get_embed_color
+from services.context import GuildContext
 from services.party.actions import (
     add_members_to_party,
     demote_leaders_from_party,
@@ -23,7 +23,9 @@ from services.party.actions import (
 )
 from services.party.errors import PartyError
 from services.party.parser import ParsedPartyMentionCommand, parse_party_mention_args
+from services.party.types import PartyRef
 from utils.interactions import send_non_pinging_reply
+from views.common import ViewContext
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.formatting import (
     PARTY_PAGE_SIZE,
@@ -53,6 +55,12 @@ async def _send_party_view_reply(
         mark_mention_command_succeeded(context=context)
 
 
+def _require_command_alias(*, command: ParsedPartyMentionCommand) -> PartyRef:
+    if command.alias is None:
+        raise ValueError(f"Party alias is required for mention action {command.action!r}")
+    return PartyRef.by_alias(command.alias)
+
+
 async def _dispatch_mention_party_view_or_action(
     *,
     bot: commands.Bot,
@@ -61,8 +69,6 @@ async def _dispatch_mention_party_view_or_action(
     raw_args: str | None,
 ) -> None:
     """Executes a validated `@bot party ...` action and replies in-channel."""
-    guild = context.guild
-    db = bot.db
     action = command.action
 
     if action == "help":
@@ -76,54 +82,38 @@ async def _dispatch_mention_party_view_or_action(
             mark_mention_command_succeeded(context=context)
         return
 
+    ctx = GuildContext.from_command(context=context, db=bot.db, bot=bot)
+
     if action == "create":
-        embed_color = await get_embed_color(db=db, guild_id=guild.id)
-        view = PartyLauncherView.for_create(
-            db=db,
-            author_id=context.author.id,
-            embed_color=embed_color,
-            guild=guild,
-            bot=bot,
-        )
+        embed_color = await get_embed_color(db=ctx.db, guild_id=ctx.guild_id)
+        view_ctx = ViewContext.from_command(context=context, db=ctx.db, bot=bot, embed_color=embed_color)
+        view = PartyLauncherView.for_create(view_ctx=view_ctx)
         await _send_party_view_reply(context=context, view=view)
         return
 
     if action == "list":
         data = await load_server_parties_page(
-            db=db,
-            guild_id=guild.id,
+            ctx=ctx,
             page=0,
             page_size=PARTY_PAGE_SIZE,
         )
-        embed_color = await get_embed_color(db=db, guild_id=guild.id)
-        view = PartyListView(
-            db=db,
-            author_id=context.author.id,
-            list_page=data.page,
-            embed_color=embed_color,
-            guild=guild,
-            bot=bot,
-        )
+        embed_color = await get_embed_color(db=ctx.db, guild_id=ctx.guild_id)
+        view_ctx = ViewContext.from_command(context=context, db=ctx.db, bot=bot, embed_color=embed_color)
+        view = PartyListView(view_ctx=view_ctx, list_page=data.page)
         await _send_party_view_reply(context=context, view=view)
         return
 
     if action == "view":
         data = await load_party_info_card(
-            db=db,
-            guild_id=guild.id,
-            alias=command.alias,
-            guild=guild,
-            bot=bot,
+            ctx=ctx,
+            party=_require_command_alias(command=command),
         )
-        embed_color = await get_embed_color(db=db, guild_id=guild.id)
+        embed_color = await get_embed_color(db=ctx.db, guild_id=ctx.guild_id)
+        view_ctx = ViewContext.from_command(context=context, db=ctx.db, bot=bot, embed_color=embed_color)
         view = PartyInfoView(
-            db=db,
-            author_id=context.author.id,
+            view_ctx=view_ctx,
             summary=data.summary,
             display_names=data.display_names,
-            embed_color=embed_color,
-            guild=guild,
-            bot=bot,
         )
         await _send_party_view_reply(context=context, view=view)
         warning_text = format_party_role_warnings(warnings=data.role_warnings)
@@ -134,35 +124,27 @@ async def _dispatch_mention_party_view_or_action(
 
     if action == "join":
         join_ctx = await prepare_party_join(
-            db=db,
-            guild_id=guild.id,
+            ctx=ctx,
             actor=context.author,
-            alias=command.alias,
-            guild=guild,
+            party=_require_command_alias(command=command),
         )
-        embed_color = await get_embed_color(db=db, guild_id=guild.id)
+        embed_color = await get_embed_color(db=ctx.db, guild_id=ctx.guild_id)
+        view_ctx = ViewContext.from_command(context=context, db=ctx.db, bot=bot, embed_color=embed_color)
         view = PartyLauncherView.for_join(
-            db=db,
-            author_id=context.author.id,
+            view_ctx=view_ctx,
             party=join_ctx.party,
-            embed_color=embed_color,
-            guild=guild,
-            bot=bot,
         )
         await _send_party_view_reply(context=context, view=view)
         return
 
     if action == "leave":
         result = await leave_server_party(
-            db=db,
-            guild_id=guild.id,
-            actor_id=context.author.id,
-            alias=command.alias,
-            guild=guild,
-            actor=context.author if isinstance(context.author, discord.Member) else None,
+            ctx=ctx,
+            actor=context.author,
+            party=_require_command_alias(command=command),
         )
         mark_mention_command_succeeded(context=context)
-        embed_color = await get_embed_color(db=db, guild_id=guild.id)
+        embed_color = await get_embed_color(db=ctx.db, guild_id=ctx.guild_id)
         embed = build_party_notice_embed(
             description=format_party_left_message(result=result, actor_id=context.author.id),
             embed_color=embed_color,
@@ -172,19 +154,16 @@ async def _dispatch_mention_party_view_or_action(
 
     if action == "self":
         self_info = await get_party_self_info(
-            db=db,
-            guild_id=guild.id,
-            actor_id=context.author.id,
-            alias=command.alias,
-            guild=guild,
+            ctx=ctx,
+            actor=context.author,
+            party=_require_command_alias(command=command),
         )
-        embed_color = await get_embed_color(db=db, guild_id=guild.id)
+        embed_color = await get_embed_color(db=ctx.db, guild_id=ctx.guild_id)
+        view_ctx = ViewContext.from_command(context=context, db=ctx.db, bot=bot, embed_color=embed_color)
         view = PartySelfView(
-            db=db,
-            author_id=context.author.id,
+            view_ctx=view_ctx,
             self_info=self_info,
             user=context.author,
-            embed_color=embed_color,
             is_ephemeral=False,
         )
         await _send_party_view_reply(context=context, view=view)
@@ -192,16 +171,14 @@ async def _dispatch_mention_party_view_or_action(
 
     if action == "add":
         outcome = await add_members_to_party(
-            db=db,
-            guild_id=guild.id,
+            ctx=ctx,
             actor=context.author,
+            party=_require_command_alias(command=command),
             targets=command.targets,
-            alias=command.alias,
-            guild=guild,
         )
         if outcome.added_user_ids:
             mark_mention_command_succeeded(context=context)
-        embed_color = await get_embed_color(db=db, guild_id=guild.id)
+        embed_color = await get_embed_color(db=ctx.db, guild_id=ctx.guild_id)
         embed = build_party_notice_embed(
             description=format_party_members_added_message(outcome=outcome),
             embed_color=embed_color,
@@ -212,16 +189,16 @@ async def _dispatch_mention_party_view_or_action(
         return
 
     if action == "remove":
+        if command.target_user_id is None:
+            raise ValueError("Target user ID is required for mention action 'remove'")
         result = await remove_member_from_party(
-            db=db,
-            guild_id=guild.id,
+            ctx=ctx,
             actor=context.author,
-            target_user_id=command.target_user_id,
-            alias=command.alias,
-            guild=guild,
+            party=_require_command_alias(command=command),
+            target=command.target_user_id,
         )
         mark_mention_command_succeeded(context=context)
-        embed_color = await get_embed_color(db=db, guild_id=guild.id)
+        embed_color = await get_embed_color(db=ctx.db, guild_id=ctx.guild_id)
         embed = build_party_notice_embed(
             description=format_party_member_removed_message(result=result),
             embed_color=embed_color,
@@ -231,36 +208,29 @@ async def _dispatch_mention_party_view_or_action(
 
     if action == "edit":
         edit_ctx = await prepare_party_edit(
-            db=db,
-            guild_id=guild.id,
+            ctx=ctx,
             actor=context.author,
-            alias=command.alias,
-            guild=guild,
+            party=_require_command_alias(command=command),
         )
-        embed_color = await get_embed_color(db=db, guild_id=guild.id)
+        embed_color = await get_embed_color(db=ctx.db, guild_id=ctx.guild_id)
+        view_ctx = ViewContext.from_command(context=context, db=ctx.db, bot=bot, embed_color=embed_color)
         view = PartyLauncherView.for_edit(
-            db=db,
-            author_id=context.author.id,
+            view_ctx=view_ctx,
             party=edit_ctx.party,
-            embed_color=embed_color,
-            guild=guild,
-            bot=bot,
         )
         await _send_party_view_reply(context=context, view=view)
         return
 
     if action == "promote":
         outcome = await promote_members_to_leaders(
-            db=db,
-            guild_id=guild.id,
+            ctx=ctx,
             actor=context.author,
+            party=_require_command_alias(command=command),
             targets=command.targets,
-            alias=command.alias,
-            guild=guild,
         )
         if outcome.promoted_user_ids:
             mark_mention_command_succeeded(context=context)
-        embed_color = await get_embed_color(db=db, guild_id=guild.id)
+        embed_color = await get_embed_color(db=ctx.db, guild_id=ctx.guild_id)
         embed = build_party_notice_embed(
             description=format_party_leaders_promoted_message(outcome=outcome),
             embed_color=embed_color,
@@ -272,16 +242,14 @@ async def _dispatch_mention_party_view_or_action(
 
     if action == "demote":
         outcome = await demote_leaders_from_party(
-            db=db,
-            guild_id=guild.id,
+            ctx=ctx,
             actor=context.author,
-            target_user_ids=command.target_user_ids,
-            alias=command.alias,
-            guild=guild,
+            party=_require_command_alias(command=command),
+            targets=command.target_user_ids,
         )
         if outcome.demoted_user_ids:
             mark_mention_command_succeeded(context=context)
-        embed_color = await get_embed_color(db=db, guild_id=guild.id)
+        embed_color = await get_embed_color(db=ctx.db, guild_id=ctx.guild_id)
         embed = build_party_notice_embed(
             description=format_party_leaders_demoted_message(outcome=outcome),
             embed_color=embed_color,
@@ -293,18 +261,15 @@ async def _dispatch_mention_party_view_or_action(
 
     if action == "delete":
         delete_ctx = await prepare_party_delete(
-            db=db,
-            guild_id=guild.id,
+            ctx=ctx,
             actor=context.author,
-            alias=command.alias,
-            guild=guild,
+            party=_require_command_alias(command=command),
         )
-        embed_color = await get_embed_color(db=db, guild_id=guild.id)
+        embed_color = await get_embed_color(db=ctx.db, guild_id=ctx.guild_id)
+        view_ctx = ViewContext.from_command(context=context, db=ctx.db, bot=bot, embed_color=embed_color)
         view = PartyDeleteConfirmView(
-            db=db,
-            author_id=context.author.id,
+            view_ctx=view_ctx,
             party=delete_ctx.party,
-            embed_color=embed_color,
             is_ephemeral=False,
         )
         await _send_party_view_reply(context=context, view=view)

@@ -3,7 +3,6 @@ from typing import Final, Literal, Self
 
 import discord
 from bson import ObjectId
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.models import Party
 from services.party.actions import (
@@ -16,17 +15,19 @@ from services.party.actions import (
     prepare_party_join,
 )
 from services.party.errors import PartyError, PartyErrorCode
+from services.party.types import PartyRef
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from utils.text import escape_discord_text
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
+    ViewContext,
+    ViewContextMixin,
     authorize_caller_interaction,
     sanitize_db_error_message,
 )
 from views.party.delete_view import PartyDeleteConfirmView, edit_view_from_interaction
 from views.party.formatting import (
-    PARTY_EMBED_COLOR,
     PARTY_NO_LONGER_EXISTS_ERROR,
     PARTY_VIEW_TIMEOUT_SECONDS,
     format_party_deleted_message,
@@ -81,14 +82,13 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
             await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
             return
 
+        ctx = view.sync_guild_context(interaction=interaction)
         if view.mode == "edit":
             try:
                 edit_ctx = await prepare_party_edit(
-                    db=view.db,
-                    guild_id=interaction.guild.id,
+                    ctx=ctx,
                     actor=interaction.user,
-                    party_id=view.party_id,
-                    guild=interaction.guild,
+                    party=PartyRef.by_id(view.party_id),
                 )
             except PartyError as err:
                 if err.code is PartyErrorCode.PARTY_NOT_FOUND:
@@ -120,11 +120,9 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
 
         try:
             join_ctx = await prepare_party_join(
-                db=view.db,
-                guild_id=interaction.guild.id,
+                ctx=ctx,
                 actor=interaction.user,
-                party_id=view.party_id,
-                guild=interaction.guild,
+                party=PartyRef.by_id(view.party_id),
             )
         except PartyError as err:
             if err.code is PartyErrorCode.PARTY_NOT_FOUND:
@@ -178,13 +176,12 @@ class _DeleteLauncherButton(discord.ui.Button["PartyLauncherView"]):
             await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
             return
 
+        ctx = view.sync_guild_context(interaction=interaction)
         try:
             delete_ctx = await prepare_party_delete(
-                db=view.db,
-                guild_id=interaction.guild.id,
+                ctx=ctx,
                 actor=interaction.user,
-                party_id=view.party_id,
-                guild=interaction.guild,
+                party=PartyRef.by_id(view.party_id),
             )
         except PartyError as err:
             if err.code is PartyErrorCode.PARTY_NOT_FOUND:
@@ -204,10 +201,8 @@ class _DeleteLauncherButton(discord.ui.Button["PartyLauncherView"]):
             return
 
         confirm_view = PartyDeleteConfirmView(
-            db=view.db,
-            author_id=interaction.user.id,
+            view_ctx=view.view_ctx,
             party=delete_ctx.party,
-            embed_color=view.embed_color,
             is_ephemeral=True,
             interaction=interaction,
             on_confirmed=view.handle_party_deleted,
@@ -247,19 +242,15 @@ class _CancelLauncherButton(discord.ui.Button["PartyLauncherView"]):
         await edit_view_from_interaction(interaction=interaction, view=view)
 
 
-class PartyLauncherView(discord.ui.LayoutView):
+class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
     """Caller-only mention launcher card opening Create, Edit, or Join Party modals."""
 
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase,
-        author_id: int,
+        view_ctx: ViewContext,
         mode: LauncherMode,
         party: Party | None = None,
-        embed_color: int = PARTY_EMBED_COLOR,
-        guild: discord.Guild | None = None,
-        bot: discord.Client | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> None:
         if mode not in _PRIMARY_LABELS:
@@ -268,14 +259,10 @@ class PartyLauncherView(discord.ui.LayoutView):
             raise ValueError(f"party with _id is required for {mode!r} launcher mode")
 
         super().__init__(timeout=timeout)
-        self.db = db
-        self.author_id = author_id
+        self.view_ctx = view_ctx
         self.mode: LauncherMode = mode
         self.party = party
         self.party_id: ObjectId | None = party.id if party is not None else None
-        self.embed_color = embed_color
-        self.guild = guild
-        self.bot = bot
         self.message: discord.Message | None = None
 
         self.primary_button = _OpenModalLauncherButton(mode=mode)
@@ -288,20 +275,12 @@ class PartyLauncherView(discord.ui.LayoutView):
     def for_create(
         cls,
         *,
-        db: AsyncIOMotorDatabase,
-        author_id: int,
-        embed_color: int = PARTY_EMBED_COLOR,
-        guild: discord.Guild | None = None,
-        bot: discord.Client | None = None,
+        view_ctx: ViewContext,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> Self:
         return cls(
-            db=db,
-            author_id=author_id,
+            view_ctx=view_ctx,
             mode="create",
-            embed_color=embed_color,
-            guild=guild,
-            bot=bot,
             timeout=timeout,
         )
 
@@ -309,22 +288,14 @@ class PartyLauncherView(discord.ui.LayoutView):
     def for_edit(
         cls,
         *,
-        db: AsyncIOMotorDatabase,
-        author_id: int,
+        view_ctx: ViewContext,
         party: Party,
-        embed_color: int = PARTY_EMBED_COLOR,
-        guild: discord.Guild | None = None,
-        bot: discord.Client | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> Self:
         return cls(
-            db=db,
-            author_id=author_id,
+            view_ctx=view_ctx,
             mode="edit",
             party=party,
-            embed_color=embed_color,
-            guild=guild,
-            bot=bot,
             timeout=timeout,
         )
 
@@ -332,22 +303,14 @@ class PartyLauncherView(discord.ui.LayoutView):
     def for_join(
         cls,
         *,
-        db: AsyncIOMotorDatabase,
-        author_id: int,
+        view_ctx: ViewContext,
         party: Party,
-        embed_color: int = PARTY_EMBED_COLOR,
-        guild: discord.Guild | None = None,
-        bot: discord.Client | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> Self:
         return cls(
-            db=db,
-            author_id=author_id,
+            view_ctx=view_ctx,
             mode="join",
             party=party,
-            embed_color=embed_color,
-            guild=guild,
-            bot=bot,
             timeout=timeout,
         )
 
@@ -399,15 +362,10 @@ class PartyLauncherView(discord.ui.LayoutView):
     ) -> None:
         self.disable_all()
         self.stop()
-        guild = interaction.guild if interaction.guild is not None else self.guild
-        bot = self.bot if self.bot is not None else getattr(interaction, "client", None)
+        self.view_ctx = self.view_ctx.with_interaction(interaction=interaction)
         info_view = await PartyInfoView.from_party(
-            db=self.db,
-            author_id=self.author_id,
+            view_ctx=self.view_ctx,
             party=result.party,
-            embed_color=self.embed_color,
-            guild=guild,
-            bot=bot,
             fallback_user=interaction.user,
         )
         info_view.message = interaction.message or self.message

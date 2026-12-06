@@ -12,6 +12,7 @@ from db.models import Party, PartyMember
 from db.parties.types import PartyInfoSummary, PartyListEntry, PartyListPage
 from handlers.common import is_mention_command_succeeded
 from handlers.party.mention import handle_mention_party
+from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.party.actions import (
     AddPartyMembersOutcome,
@@ -27,6 +28,7 @@ from services.party.actions import (
     RemovePartyMemberResult,
 )
 from services.party.errors import PartyError
+from services.party.types import PartyRef
 from utils.constants import GUILD_ONLY_ERROR
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.info_view import PartyInfoView
@@ -206,11 +208,8 @@ async def test_handle_mention_party_create_view_join_edit_self_delete_views():
     ):
         await handle_mention_party(bot=bot, context=view_ctx, args="zak")
     mock_load_info.assert_awaited_once_with(
-        db=bot.db,
-        guild_id=111,
-        alias="zak",
-        guild=view_ctx.guild,
-        bot=bot,
+        ctx=GuildContext(db=bot.db, guild_id=111, guild=view_ctx.guild, bot=bot),
+        party=PartyRef.by_alias("zak"),
     )
     assert view_ctx.reply.await_count == 2
     info_view = view_ctx.reply.await_args_list[0].kwargs["view"]
@@ -410,12 +409,10 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     ):
         await handle_mention_party(bot=bot, context=remove_ctx, args=f"zak kick <@{departed_id}>")
     mock_remove.assert_awaited_once_with(
-        db=bot.db,
-        guild_id=111,
+        ctx=GuildContext(db=bot.db, guild_id=111, guild=remove_ctx.guild, bot=bot),
         actor=remove_ctx.author,
-        target_user_id=departed_id,
-        alias="zak",
-        guild=remove_ctx.guild,
+        party=PartyRef.by_alias("zak"),
+        target=departed_id,
     )
     assert f"Removed <@{departed_id}>" in remove_ctx.reply.await_args.kwargs["embed"].description
     assert is_mention_command_succeeded(context=remove_ctx) is True
@@ -468,12 +465,10 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     ):
         await handle_mention_party(bot=bot, context=demote_ctx, args=f"zak demote <@{departed_id}>")
     mock_dem.assert_awaited_once_with(
-        db=bot.db,
-        guild_id=111,
+        ctx=GuildContext(db=bot.db, guild_id=111, guild=demote_ctx.guild, bot=bot),
         actor=demote_ctx.author,
-        target_user_ids=(departed_id,),
-        alias="zak",
-        guild=demote_ctx.guild,
+        party=PartyRef.by_alias("zak"),
+        targets=(departed_id,),
     )
     assert f"Demoted <@{departed_id}> from leader" in demote_ctx.reply.await_args.kwargs["embed"].description
     assert is_mention_command_succeeded(context=demote_ctx) is True

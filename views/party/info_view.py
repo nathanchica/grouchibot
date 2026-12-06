@@ -4,7 +4,6 @@ from typing import Literal, Self
 
 import discord
 from bson import ObjectId
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.models import Party
 from db.parties.queries import build_party_info_summary
@@ -20,11 +19,14 @@ from services.party.actions import (
 )
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.roles import PartyRoleWarningCode
+from services.party.types import PartyRef
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from utils.user import resolve_display_names
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
+    ViewContext,
+    ViewContextMixin,
     authorize_caller_interaction,
     authorize_guild_user_interaction,
     sanitize_db_error_message,
@@ -32,7 +34,6 @@ from views.common import (
 from views.party.delete_view import edit_view_from_interaction
 from views.party.formatting import (
     PARTY_BECAME_LEADERLESS_NOTICE,
-    PARTY_EMBED_COLOR,
     PARTY_MEMBERS_PAGE_SIZE,
     PARTY_NO_LONGER_EXISTS_ERROR,
     PARTY_VIEW_TIMEOUT_SECONDS,
@@ -64,13 +65,12 @@ class _PartyJoinButton(discord.ui.Button["PartyInfoView"]):
         if not await authorize_guild_user_interaction(interaction=interaction, db=view.db):
             return
 
+        ctx = view.sync_guild_context(interaction=interaction)
         try:
-            ctx = await prepare_party_join(
-                db=view.db,
-                guild_id=interaction.guild.id,
+            join_ctx = await prepare_party_join(
+                ctx=ctx,
                 actor=interaction.user,
-                party_id=view.party_id,
-                guild=interaction.guild,
+                party=PartyRef.by_id(view.party_id),
             )
         except PartyError as err:
             if err.code is PartyErrorCode.PARTY_NOT_FOUND:
@@ -92,7 +92,7 @@ class _PartyJoinButton(discord.ui.Button["PartyInfoView"]):
         modal = JoinPartyModal(
             db=view.db,
             party_id=view.party_id,
-            party_alias=ctx.party.alias,
+            party_alias=join_ctx.party.alias,
             on_success=view.handle_modal_mutation_refresh,
             on_party_deleted=view.handle_party_missing,
         )
@@ -117,17 +117,14 @@ class _PartyViewMembersButton(discord.ui.Button["PartyInfoView"]):
         ):
             return
 
-        guild, bot = view._resolve_guild_and_bot(interaction=interaction)
+        ctx = view.sync_guild_context(interaction=interaction)
         await interaction.response.defer()
         try:
             data = await load_party_members_page(
-                db=view.db,
-                guild_id=guild.id,
-                party_id=view.party_id,
+                ctx=ctx,
+                party=PartyRef.by_id(view.party_id),
                 page=0,
                 page_size=view.page_size,
-                guild=guild,
-                bot=bot,
                 existing_display_names=view.display_names,
             )
         except PartyError as err:
@@ -140,7 +137,7 @@ class _PartyViewMembersButton(discord.ui.Button["PartyInfoView"]):
             )
             return
         except Exception as err:
-            logger.exception("Failed to load party members on card %s in server %s", view.party_id, guild.id)
+            logger.exception("Failed to load party members on card %s in server %s", view.party_id, ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
@@ -168,13 +165,12 @@ class _PartyMyInfoButton(discord.ui.Button["PartyInfoView"]):
         if not await authorize_guild_user_interaction(interaction=interaction, db=view.db):
             return
 
+        ctx = view.sync_guild_context(interaction=interaction)
         try:
             self_info = await get_party_self_info(
-                db=view.db,
-                guild_id=interaction.guild.id,
-                actor_id=interaction.user.id,
-                party_id=view.party_id,
-                guild=interaction.guild,
+                ctx=ctx,
+                actor=interaction.user,
+                party=PartyRef.by_id(view.party_id),
             )
         except PartyError as err:
             if err.code is PartyErrorCode.PARTY_NOT_FOUND:
@@ -217,14 +213,12 @@ class _PartyLeaveButton(discord.ui.Button["PartyInfoView"]):
         if not await authorize_guild_user_interaction(interaction=interaction, db=view.db):
             return
 
+        ctx = view.sync_guild_context(interaction=interaction)
         try:
             result = await leave_server_party(
-                db=view.db,
-                guild_id=interaction.guild.id,
-                actor_id=interaction.user.id,
-                party_id=view.party_id,
-                guild=interaction.guild,
-                actor=interaction.user if isinstance(interaction.user, discord.Member) else None,
+                ctx=ctx,
+                actor=interaction.user,
+                party=PartyRef.by_id(view.party_id),
             )
         except PartyError as err:
             if err.code is PartyErrorCode.PARTY_NOT_FOUND:
@@ -313,15 +307,12 @@ class _PartyReturnToInfoButton(discord.ui.Button["PartyInfoView"]):
         ):
             return
 
-        guild, bot = view._resolve_guild_and_bot(interaction=interaction)
+        ctx = view.sync_guild_context(interaction=interaction)
         await interaction.response.defer()
         try:
             data = await load_party_info_card(
-                db=view.db,
-                guild_id=guild.id,
-                party_id=view.party_id,
-                guild=guild,
-                bot=bot,
+                ctx=ctx,
+                party=PartyRef.by_id(view.party_id),
                 existing_display_names=view.display_names,
             )
         except PartyError as err:
@@ -334,7 +325,7 @@ class _PartyReturnToInfoButton(discord.ui.Button["PartyInfoView"]):
             )
             return
         except Exception as err:
-            logger.exception("Failed to return to party info on card %s in server %s", view.party_id, guild.id)
+            logger.exception("Failed to return to party info on card %s in server %s", view.party_id, ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
@@ -349,22 +340,18 @@ class _PartyReturnToInfoButton(discord.ui.Button["PartyInfoView"]):
             await send_ephemeral_notice(interaction=interaction, message=warning_text)
 
 
-class PartyInfoView(discord.ui.LayoutView):
+class PartyInfoView(ViewContextMixin, discord.ui.LayoutView):
     """Live-refreshing party card keyed by `party._id` supporting Info and 15-member Roster modes."""
 
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase,
-        author_id: int,
+        view_ctx: ViewContext,
         summary: PartyInfoSummary,
         display_names: Mapping[str, str] | None = None,
         members_page: PartyMembersPage | None = None,
         mode: PartyInfoViewMode = "info",
         page_size: int = PARTY_MEMBERS_PAGE_SIZE,
-        embed_color: int = PARTY_EMBED_COLOR,
-        guild: discord.Guild | None = None,
-        bot: discord.Client | None = None,
         known_role_id: str | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> None:
@@ -375,16 +362,12 @@ class PartyInfoView(discord.ui.LayoutView):
         if mode == "members" and members_page is None:
             raise ValueError("members_page is required when mode='members'")
         super().__init__(timeout=timeout)
-        self.db = db
-        self.author_id = author_id
+        self.view_ctx = view_ctx
         self.party_id: ObjectId = summary.party_id
         self.summary = summary
         self.members_page = members_page
         self.display_names: dict[str, str] = dict(display_names) if display_names is not None else {}
         self.mode: PartyInfoViewMode = mode
-        self.embed_color = embed_color
-        self.guild = guild
-        self.bot = bot
         self._known_role_id = known_role_id
         self.page_size = members_page.page_size if members_page is not None else page_size
         self.total_pages = members_page.total_pages if members_page is not None else 1
@@ -410,12 +393,8 @@ class PartyInfoView(discord.ui.LayoutView):
     async def from_party(
         cls,
         *,
-        db: AsyncIOMotorDatabase,
-        author_id: int,
+        view_ctx: ViewContext,
         party: Party,
-        embed_color: int = PARTY_EMBED_COLOR,
-        guild: discord.Guild | None = None,
-        bot: discord.Client | None = None,
         fallback_user: discord.abc.User | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> Self:
@@ -427,19 +406,15 @@ class PartyInfoView(discord.ui.LayoutView):
             seed_names[str(fallback_user.id)] = raw_display.strip()
 
         resolved = await resolve_display_names(
-            guild=guild,
-            bot=bot,
+            guild=view_ctx.guild,
+            bot=view_ctx.bot,
             user_ids=summary.leader_ids,
             existing=seed_names,
         )
         return cls(
-            db=db,
-            author_id=author_id,
+            view_ctx=view_ctx,
             summary=summary,
             display_names=resolved,
-            embed_color=embed_color,
-            guild=guild,
-            bot=bot,
             known_role_id=party.role_id,
             timeout=timeout,
         )
@@ -447,17 +422,6 @@ class PartyInfoView(discord.ui.LayoutView):
     def _capture_message(self, *, interaction: discord.Interaction) -> None:
         if self.message is None and interaction.message is not None:
             self.message = interaction.message
-
-    def _resolve_guild_and_bot(
-        self,
-        *,
-        interaction: discord.Interaction,
-    ) -> tuple[discord.Guild | None, discord.Client | None]:
-        guild = interaction.guild if interaction.guild is not None else self.guild
-        if self.guild is None and guild is not None:
-            self.guild = guild
-        bot = self.bot if self.bot is not None else getattr(interaction, "client", None)
-        return guild, bot
 
     def _sync_buttons(self) -> None:
         inactive = self._disabled or self._deleted
@@ -606,17 +570,14 @@ class PartyInfoView(discord.ui.LayoutView):
         warnings_out: list[PartyRoleWarningCode] | None = None,
     ) -> bool:
         self._capture_message(interaction=interaction)
-        guild, bot = self._resolve_guild_and_bot(interaction=interaction)
+        ctx = self.sync_guild_context(interaction=interaction)
         loaded_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
         try:
             if self.mode == "info" and target_page is None:
                 info_data = await load_party_info_card(
-                    db=self.db,
-                    guild_id=guild.id,
-                    party_id=self.party_id,
-                    guild=guild,
-                    bot=bot,
+                    ctx=ctx,
+                    party=PartyRef.by_id(self.party_id),
                     existing_display_names=self.display_names,
                 )
                 self.display_names.update(info_data.display_names)
@@ -625,13 +586,10 @@ class PartyInfoView(discord.ui.LayoutView):
             else:
                 requested_page = self.page if target_page is None else target_page
                 members_data = await load_party_members_page(
-                    db=self.db,
-                    guild_id=guild.id,
-                    party_id=self.party_id,
+                    ctx=ctx,
+                    party=PartyRef.by_id(self.party_id),
                     page=requested_page,
                     page_size=self.page_size,
-                    guild=guild,
-                    bot=bot,
                     existing_display_names=self.display_names,
                 )
                 self.display_names.update(members_data.display_names)
@@ -651,7 +609,7 @@ class PartyInfoView(discord.ui.LayoutView):
         except Exception as err:
             if reraise_on_error:
                 raise
-            logger.exception("Failed to refresh party card %s in server %s", self.party_id, guild.id)
+            logger.exception("Failed to refresh party card %s in server %s", self.party_id, ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),

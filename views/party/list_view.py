@@ -4,7 +4,6 @@ from collections.abc import Set as AbstractSet
 from typing import Final
 
 import discord
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import PartyCategory
 from db.parties.types import PartyListPage
@@ -13,13 +12,14 @@ from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
+    ViewContext,
+    ViewContextMixin,
     authorize_caller_interaction,
     sanitize_db_error_message,
 )
 from views.party.delete_view import edit_view_from_interaction
 from views.party.formatting import (
     CATEGORY_DISPLAY_NAMES,
-    PARTY_EMBED_COLOR,
     PARTY_VIEW_TIMEOUT_SECONDS,
     format_party_list_body,
     format_party_pagination_footer,
@@ -99,22 +99,19 @@ class _PartyListFilterSelect(discord.ui.Select["PartyListView"]):
         member_only = PARTY_LIST_MEMBER_FILTER_VALUE in selected_set
         selected_categories = tuple(category for category in PartyCategory if category.value in selected_set)
 
-        guild = interaction.guild if interaction.guild is not None else view.guild
-        if view.guild is None and guild is not None:
-            view.guild = guild
+        ctx = view.sync_guild_context(interaction=interaction)
 
         await interaction.response.defer()
         try:
             data = await load_server_parties_page(
-                db=view.db,
-                guild_id=guild.id,
+                ctx=ctx,
                 page=0,
                 page_size=view.page_size,
                 categories=selected_categories or None,
                 member_user_id=view.author_id if member_only else None,
             )
         except Exception as err:
-            logger.exception("Failed to filter party list in server %s", guild.id)
+            logger.exception("Failed to filter party list in server %s", ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
@@ -181,22 +178,19 @@ class _PartyListPaginationButton(discord.ui.Button["PartyListView"]):
             await interaction.response.defer()
             return
 
-        guild = interaction.guild if interaction.guild is not None else view.guild
-        if view.guild is None and guild is not None:
-            view.guild = guild
+        ctx = view.sync_guild_context(interaction=interaction)
 
         await interaction.response.defer()
         try:
             data = await load_server_parties_page(
-                db=view.db,
-                guild_id=guild.id,
+                ctx=ctx,
                 page=target_page,
                 page_size=view.page_size,
                 categories=view.selected_categories or None,
                 member_user_id=view.author_id if view.member_only else None,
             )
         except Exception as err:
-            logger.exception("Failed to load party list page %s in server %s", target_page, guild.id)
+            logger.exception("Failed to load party list page %s in server %s", target_page, ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
@@ -207,29 +201,21 @@ class _PartyListPaginationButton(discord.ui.Button["PartyListView"]):
         await interaction.edit_original_response(view=view)
 
 
-class PartyListView(discord.ui.LayoutView):
+class PartyListView(ViewContextMixin, discord.ui.LayoutView):
     """Caller-only paginated LayoutView displaying server parties sorted alphabetically by alias."""
 
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase,
-        author_id: int,
+        view_ctx: ViewContext,
         list_page: PartyListPage,
-        embed_color: int = PARTY_EMBED_COLOR,
-        guild: discord.Guild | None = None,
-        bot: discord.Client | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> None:
         if list_page.page_size <= 0:
             raise ValueError("page_size must be positive")
         super().__init__(timeout=timeout)
-        self.db = db
-        self.author_id = author_id
+        self.view_ctx = view_ctx
         self.list_page = list_page
-        self.embed_color = embed_color
-        self.guild = guild
-        self.bot = bot
         self.page_size = list_page.page_size
         self.total_pages = list_page.total_pages
         self.page = list_page.page
@@ -330,15 +316,10 @@ class PartyListView(discord.ui.LayoutView):
         interaction: discord.Interaction,
         result: CreatePartyResult,
     ) -> None:
-        guild = interaction.guild if interaction.guild is not None else self.guild
-        bot = self.bot if self.bot is not None else getattr(interaction, "client", None)
+        self.view_ctx = self.view_ctx.with_interaction(interaction=interaction)
         info_view = await PartyInfoView.from_party(
-            db=self.db,
-            author_id=self.author_id,
+            view_ctx=self.view_ctx,
             party=result.party,
-            embed_color=self.embed_color,
-            guild=guild,
-            bot=bot,
             fallback_user=interaction.user,
         )
         info_view.message = interaction.message or self.message

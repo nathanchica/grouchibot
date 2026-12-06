@@ -2,7 +2,6 @@ import logging
 
 import discord
 from bson import ObjectId
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from services.party.actions import (
     PartySelfInfoResult,
@@ -10,16 +9,18 @@ from services.party.actions import (
     get_party_self_info,
 )
 from services.party.errors import PartyError, PartyErrorCode
+from services.party.types import PartyRef
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
+    ViewContext,
+    ViewContextMixin,
     authorize_caller_interaction,
     sanitize_db_error_message,
 )
 from views.party.delete_view import edit_view_from_interaction, safe_edit_layout_view
 from views.party.formatting import (
-    PARTY_EMBED_COLOR,
     PARTY_NO_LONGER_EXISTS_ERROR,
     PARTY_VIEW_TIMEOUT_SECONDS,
     format_party_error_message,
@@ -67,13 +68,12 @@ class _EditSelfButton(discord.ui.Button["PartySelfView"]):
         ):
             return
 
+        ctx = view.sync_guild_context(interaction=interaction)
         try:
             fresh_info = await get_party_self_info(
-                db=view.db,
-                guild_id=interaction.guild.id,
-                actor_id=interaction.user.id,
-                party_id=view.party_id,
-                guild=interaction.guild,
+                ctx=ctx,
+                actor=interaction.user,
+                party=PartyRef.by_id(view.party_id),
             )
         except PartyError as err:
             if err.code is PartyErrorCode.PARTY_NOT_FOUND:
@@ -112,17 +112,15 @@ class _EditSelfButton(discord.ui.Button["PartySelfView"]):
         await interaction.response.send_modal(modal)
 
 
-class PartySelfView(discord.ui.LayoutView):
+class PartySelfView(ViewContextMixin, discord.ui.LayoutView):
     """Caller-only membership card showing a user passport with bio/type/expiry and an Edit My Info button."""
 
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase,
-        author_id: int,
+        view_ctx: ViewContext,
         self_info: PartySelfInfoResult,
         user: discord.abc.User | None = None,
-        embed_color: int = PARTY_EMBED_COLOR,
         is_ephemeral: bool = False,
         interaction: discord.Interaction | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
@@ -130,11 +128,9 @@ class PartySelfView(discord.ui.LayoutView):
         if self_info.party.id is None:
             raise ValueError("party._id is required for PartySelfView")
         super().__init__(timeout=timeout)
-        self.db = db
-        self.author_id = author_id
+        self.view_ctx = view_ctx
         self.self_info = self_info
         self.party_id: ObjectId = self_info.party.id
-        self.embed_color = embed_color
         self.is_ephemeral = is_ephemeral
         self.interaction: discord.Interaction | None = interaction
         self.message: discord.Message | None = None

@@ -24,6 +24,7 @@ from handlers.party.slash import (
     handle_slash_party_self,
     handle_slash_party_view,
 )
+from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.party.actions import (
     AddPartyMembersOutcome,
@@ -43,6 +44,7 @@ from services.party.actions import (
     RemovePartyMemberResult,
 )
 from services.party.errors import PartyError
+from services.party.types import PartyRef
 from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.info_view import PartyInfoView
@@ -182,8 +184,7 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
         )
 
     mock_load.assert_awaited_once_with(
-        db=db,
-        guild_id=999,
+        ctx=GuildContext(db=db, guild_id=999, guild=None, bot=uncached_ix.client),
         user=uncached_ix.user,
         scope="leader_or_admin",
         prefix="p",
@@ -461,12 +462,10 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
     ):
         await handle_slash_party_add(db=db, interaction=add_ix, alias="zak", user=target_member)
     mock_add.assert_awaited_once_with(
-        db=db,
-        guild_id=111,
+        ctx=GuildContext(db=db, guild_id=111, guild=add_ix.guild, bot=add_ix.client),
         actor=add_ix.user,
+        party=PartyRef.by_alias("zak"),
         targets=(target_member,),
-        alias="zak",
-        guild=add_ix.guild,
     )
     assert "Added <@333>" in add_ix.followup.send.await_args.kwargs["embed"].description
 

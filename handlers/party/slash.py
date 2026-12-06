@@ -11,6 +11,7 @@ from handlers.party.common import (
     send_modal_public_embed,
 )
 from services.common import get_embed_color
+from services.context import GuildContext
 from services.party.actions import (
     CreatePartyResult,
     DeletePartyResult,
@@ -31,8 +32,10 @@ from services.party.actions import (
     remove_member_from_party,
 )
 from services.party.errors import PartyError
+from services.party.types import PartyRef
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_followup_error, send_ephemeral_notice
+from views.common import ViewContext
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.formatting import (
     PARTY_PAGE_SIZE,
@@ -54,17 +57,6 @@ from views.party.modals import CreatePartyModal, EditPartyModal, JoinPartyModal
 from views.party.self_view import PartySelfView
 
 logger = logging.getLogger(__name__)
-
-
-def _resolve_interaction_guild_id(*, interaction: discord.Interaction) -> int | None:
-    guild = getattr(interaction, "guild", None)
-    guild_id = getattr(guild, "id", None)
-    if isinstance(guild_id, int) and not isinstance(guild_id, bool):
-        return guild_id
-    raw_guild_id = getattr(interaction, "guild_id", None)
-    if isinstance(raw_guild_id, int) and not isinstance(raw_guild_id, bool):
-        return raw_guild_id
-    return None
 
 
 async def _edit_ephemeral_deferred_error(
@@ -96,14 +88,16 @@ async def handle_slash_party_alias_autocomplete(
     scope: PartyCommandScope,
 ) -> list[app_commands.Choice[str]]:
     """Returns up to 25 context-aware party alias autocomplete choices for the active guild."""
-    guild_id = _resolve_interaction_guild_id(interaction=interaction)
-    if db is None or guild_id is None:
+    if db is None:
+        return []
+    try:
+        ctx = GuildContext.from_interaction(db=db, interaction=interaction)
+    except ValueError:
         return []
 
     try:
         entries = await load_party_autocomplete_candidates(
-            db=db,
-            guild_id=guild_id,
+            ctx=ctx,
             user=interaction.user,
             scope=scope,
             prefix=current,
@@ -112,7 +106,7 @@ async def handle_slash_party_alias_autocomplete(
         logger.warning(
             "Failed to load party autocomplete candidates (scope=%s, server=%s)",
             scope,
-            guild_id,
+            ctx.guild_id,
             exc_info=True,
         )
         return []
@@ -130,15 +124,16 @@ async def handle_slash_party_create(
         return
 
     async def _on_created(submit_interaction: discord.Interaction, result: CreatePartyResult) -> None:
-        guild = submit_interaction.guild
-        embed_color = await get_embed_color(db=bot.db, guild_id=guild.id)
-        info_view = await PartyInfoView.from_party(
+        embed_color = await get_embed_color(db=bot.db, guild_id=submit_interaction.guild.id)
+        view_ctx = ViewContext.from_interaction(
             db=bot.db,
-            author_id=submit_interaction.user.id,
-            party=result.party,
+            interaction=submit_interaction,
             embed_color=embed_color,
-            guild=guild,
             bot=bot,
+        )
+        info_view = await PartyInfoView.from_party(
+            view_ctx=view_ctx,
+            party=result.party,
             fallback_user=submit_interaction.user,
         )
         if submit_interaction.response.is_done() is True:
@@ -179,13 +174,12 @@ async def handle_slash_party_join(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
+    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
     try:
-        ctx = await prepare_party_join(
-            db=db,
-            guild_id=interaction.guild.id,
+        join_ctx = await prepare_party_join(
+            ctx=ctx,
             actor=interaction.user,
-            alias=alias,
-            guild=interaction.guild,
+            party=PartyRef.by_alias(alias),
         )
     except PartyError as err:
         await send_ephemeral_notice(
@@ -194,7 +188,7 @@ async def handle_slash_party_join(
         )
         return
     except Exception:
-        logger.exception("Failed to prepare /party join for %r in server %s", alias, interaction.guild.id)
+        logger.exception("Failed to prepare /party join for %r in server %s", alias, ctx.guild_id)
         await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
         return
 
@@ -206,13 +200,13 @@ async def handle_slash_party_join(
         )
         await send_modal_public_embed(interaction=submit_interaction, embed=embed)
 
-    if ctx.party.id is None:
-        raise RuntimeError(f"Party '{ctx.party.alias}' is missing _id")
+    if join_ctx.party.id is None:
+        raise RuntimeError(f"Party '{join_ctx.party.alias}' is missing _id")
 
     modal = JoinPartyModal(
         db=db,
-        party_id=ctx.party.id,
-        party_alias=ctx.party.alias,
+        party_id=join_ctx.party.id,
+        party_alias=join_ctx.party.alias,
         author_id=interaction.user.id,
         on_success=_on_joined,
     )
@@ -229,13 +223,12 @@ async def handle_slash_party_edit(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
+    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
     try:
-        ctx = await prepare_party_edit(
-            db=db,
-            guild_id=interaction.guild.id,
+        edit_ctx = await prepare_party_edit(
+            ctx=ctx,
             actor=interaction.user,
-            alias=alias,
-            guild=interaction.guild,
+            party=PartyRef.by_alias(alias),
         )
     except PartyError as err:
         await send_ephemeral_notice(
@@ -244,7 +237,7 @@ async def handle_slash_party_edit(
         )
         return
     except Exception:
-        logger.exception("Failed to prepare /party edit for %r in server %s", alias, interaction.guild.id)
+        logger.exception("Failed to prepare /party edit for %r in server %s", alias, ctx.guild_id)
         await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
         return
 
@@ -258,7 +251,7 @@ async def handle_slash_party_edit(
 
     modal = EditPartyModal(
         db=db,
-        party=ctx.party,
+        party=edit_ctx.party,
         author_id=interaction.user.id,
         on_success=_on_edited,
     )
@@ -274,30 +267,31 @@ async def handle_slash_party_list(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
+    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
     await interaction.response.defer()
     try:
         data = await load_server_parties_page(
-            db=db,
-            guild_id=interaction.guild.id,
+            ctx=ctx,
             page=0,
             page_size=PARTY_PAGE_SIZE,
         )
-        embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
+        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
     except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
     except Exception:
-        logger.exception("Failed to load /party list in server %s", interaction.guild.id)
+        logger.exception("Failed to load /party list in server %s", ctx.guild_id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
-    view = PartyListView(
+    view_ctx = ViewContext.from_interaction(
         db=db,
-        author_id=interaction.user.id,
-        list_page=data.page,
+        interaction=interaction,
         embed_color=embed_color,
-        guild=interaction.guild,
-        bot=getattr(interaction, "client", None),
+    )
+    view = PartyListView(
+        view_ctx=view_ctx,
+        list_page=data.page,
     )
     view.message = await interaction.followup.send(
         view=view,
@@ -316,32 +310,32 @@ async def handle_slash_party_view(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
+    ctx = GuildContext.from_interaction(db=bot.db, interaction=interaction, bot=bot)
     await interaction.response.defer()
     try:
         data = await load_party_info_card(
-            db=bot.db,
-            guild_id=interaction.guild.id,
-            alias=alias,
-            guild=interaction.guild,
-            bot=bot,
+            ctx=ctx,
+            party=PartyRef.by_alias(alias),
         )
-        embed_color = await get_embed_color(db=bot.db, guild_id=interaction.guild.id)
+        embed_color = await get_embed_color(db=bot.db, guild_id=ctx.guild_id)
     except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
     except Exception:
-        logger.exception("Failed to load /party view for %r in server %s", alias, interaction.guild.id)
+        logger.exception("Failed to load /party view for %r in server %s", alias, ctx.guild_id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
-    view = PartyInfoView(
+    view_ctx = ViewContext.from_interaction(
         db=bot.db,
-        author_id=interaction.user.id,
+        interaction=interaction,
+        embed_color=embed_color,
+        bot=bot,
+    )
+    view = PartyInfoView(
+        view_ctx=view_ctx,
         summary=data.summary,
         display_names=data.display_names,
-        embed_color=embed_color,
-        guild=interaction.guild,
-        bot=bot,
     )
     view.message = await interaction.followup.send(
         view=view,
@@ -363,22 +357,20 @@ async def handle_slash_party_leave(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
+    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
     await interaction.response.defer()
     try:
         result = await leave_server_party(
-            db=db,
-            guild_id=interaction.guild.id,
-            actor_id=interaction.user.id,
-            alias=alias,
-            guild=interaction.guild,
-            actor=interaction.user if isinstance(interaction.user, discord.Member) else None,
+            ctx=ctx,
+            actor=interaction.user,
+            party=PartyRef.by_alias(alias),
         )
-        embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
+        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
     except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
     except Exception:
-        logger.exception("Failed to process /party leave for %r in server %s", alias, interaction.guild.id)
+        logger.exception("Failed to process /party leave for %r in server %s", alias, ctx.guild_id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
@@ -403,22 +395,21 @@ async def handle_slash_party_add(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
+    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
     await interaction.response.defer()
     try:
         outcome = await add_members_to_party(
-            db=db,
-            guild_id=interaction.guild.id,
+            ctx=ctx,
             actor=interaction.user,
+            party=PartyRef.by_alias(alias),
             targets=(user,),
-            alias=alias,
-            guild=interaction.guild,
         )
-        embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
+        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
     except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
     except Exception:
-        logger.exception("Failed to process /party add for %r in server %s", alias, interaction.guild.id)
+        logger.exception("Failed to process /party add for %r in server %s", alias, ctx.guild_id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
@@ -443,22 +434,21 @@ async def handle_slash_party_remove(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
+    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
     await interaction.response.defer()
     try:
         result = await remove_member_from_party(
-            db=db,
-            guild_id=interaction.guild.id,
+            ctx=ctx,
             actor=interaction.user,
+            party=PartyRef.by_alias(alias),
             target=user,
-            alias=alias,
-            guild=interaction.guild,
         )
-        embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
+        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
     except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
     except Exception:
-        logger.exception("Failed to process /party remove for %r in server %s", alias, interaction.guild.id)
+        logger.exception("Failed to process /party remove for %r in server %s", alias, ctx.guild_id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
@@ -483,22 +473,21 @@ async def handle_slash_party_promote(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
+    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
     await interaction.response.defer()
     try:
         outcome = await promote_members_to_leaders(
-            db=db,
-            guild_id=interaction.guild.id,
+            ctx=ctx,
             actor=interaction.user,
+            party=PartyRef.by_alias(alias),
             targets=(user,),
-            alias=alias,
-            guild=interaction.guild,
         )
-        embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
+        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
     except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
     except Exception:
-        logger.exception("Failed to process /party promote for %r in server %s", alias, interaction.guild.id)
+        logger.exception("Failed to process /party promote for %r in server %s", alias, ctx.guild_id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
@@ -523,22 +512,21 @@ async def handle_slash_party_demote(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
+    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
     await interaction.response.defer()
     try:
         outcome = await demote_leaders_from_party(
-            db=db,
-            guild_id=interaction.guild.id,
+            ctx=ctx,
             actor=interaction.user,
+            party=PartyRef.by_alias(alias),
             targets=(user,),
-            alias=alias,
-            guild=interaction.guild,
         )
-        embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
+        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
     except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
     except Exception:
-        logger.exception("Failed to process /party demote for %r in server %s", alias, interaction.guild.id)
+        logger.exception("Failed to process /party demote for %r in server %s", alias, ctx.guild_id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
@@ -562,16 +550,15 @@ async def handle_slash_party_self(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
+    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
     await interaction.response.defer(ephemeral=True)
     try:
         self_info = await get_party_self_info(
-            db=db,
-            guild_id=interaction.guild.id,
-            actor_id=interaction.user.id,
-            alias=alias,
-            guild=interaction.guild,
+            ctx=ctx,
+            actor=interaction.user,
+            party=PartyRef.by_alias(alias),
         )
-        embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
+        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
     except PartyError as err:
         await _edit_ephemeral_deferred_error(
             interaction=interaction,
@@ -579,16 +566,19 @@ async def handle_slash_party_self(
         )
         return
     except Exception:
-        logger.exception("Failed to load /party self for %r in server %s", alias, interaction.guild.id)
+        logger.exception("Failed to load /party self for %r in server %s", alias, ctx.guild_id)
         await _edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
-    view = PartySelfView(
+    view_ctx = ViewContext.from_interaction(
         db=db,
-        author_id=interaction.user.id,
+        interaction=interaction,
+        embed_color=embed_color,
+    )
+    view = PartySelfView(
+        view_ctx=view_ctx,
         self_info=self_info,
         user=interaction.user,
-        embed_color=embed_color,
         is_ephemeral=True,
         interaction=interaction,
     )
@@ -605,16 +595,15 @@ async def handle_slash_party_delete(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
+    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
     await interaction.response.defer(ephemeral=True)
     try:
         delete_ctx = await prepare_party_delete(
-            db=db,
-            guild_id=interaction.guild.id,
+            ctx=ctx,
             actor=interaction.user,
-            alias=alias,
-            guild=interaction.guild,
+            party=PartyRef.by_alias(alias),
         )
-        embed_color = await get_embed_color(db=db, guild_id=interaction.guild.id)
+        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
     except PartyError as err:
         await _edit_ephemeral_deferred_error(
             interaction=interaction,
@@ -622,7 +611,7 @@ async def handle_slash_party_delete(
         )
         return
     except Exception:
-        logger.exception("Failed to prepare /party delete for %r in server %s", alias, interaction.guild.id)
+        logger.exception("Failed to prepare /party delete for %r in server %s", alias, ctx.guild_id)
         await _edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
@@ -645,11 +634,14 @@ async def handle_slash_party_delete(
                 exc_info=True,
             )
 
-    view = PartyDeleteConfirmView(
+    view_ctx = ViewContext.from_interaction(
         db=db,
-        author_id=interaction.user.id,
-        party=delete_ctx.party,
+        interaction=interaction,
         embed_color=embed_color,
+    )
+    view = PartyDeleteConfirmView(
+        view_ctx=view_ctx,
+        party=delete_ctx.party,
         is_ephemeral=True,
         interaction=interaction,
         on_confirmed=_on_confirmed,

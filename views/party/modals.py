@@ -18,6 +18,7 @@ from db.constants import (
     PartyMembershipType,
 )
 from db.models import Party, PartyMember
+from services.context import GuildContext
 from services.party.actions import (
     CreatePartyResult,
     EditPartyResult,
@@ -29,6 +30,7 @@ from services.party.actions import (
     update_party_self_info,
 )
 from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
+from services.party.types import CreatePartyInput, EditPartyInput, JoinPartyInput, PartyRef
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from views.common import (
@@ -236,11 +238,7 @@ class _PartyMetadataModalBase(_BasePartyModal):
         title: str,
         db: AsyncIOMotorDatabase,
         author_id: int | None = None,
-        initial_name: str | None = None,
-        initial_alias: str | None = None,
-        initial_category: PartyCategory | None = None,
-        initial_access: PartyAccess = PartyAccess.PUBLIC,
-        initial_description: str | None = None,
+        initial_party: Party | None = None,
         on_party_deleted: PartyDeletedModalCallback | None = None,
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
@@ -251,6 +249,12 @@ class _PartyMetadataModalBase(_BasePartyModal):
             on_party_deleted=on_party_deleted,
             timeout=timeout,
         )
+        initial_name = initial_party.name if initial_party is not None else None
+        initial_alias = initial_party.alias if initial_party is not None else None
+        initial_category = initial_party.category if initial_party is not None else None
+        initial_access = initial_party.access if initial_party is not None else PartyAccess.PUBLIC
+        initial_description = initial_party.description if initial_party is not None else None
+
         self.name_input = discord.ui.TextInput(
             placeholder="e.g. Kerning City Party Quest",
             default=initial_name,
@@ -311,7 +315,6 @@ class CreatePartyModal(_PartyMetadataModalBase):
             title="Create Party",
             db=db,
             author_id=author_id,
-            initial_access=PartyAccess.PUBLIC,
             timeout=timeout,
         )
         self.on_success = on_success
@@ -330,17 +333,17 @@ class CreatePartyModal(_PartyMetadataModalBase):
             return None
 
         access_value = _selected_radio_value(radio=self.access_radio) or PartyAccess.PUBLIC.value
+        ctx = GuildContext.from_interaction(db=self.db, interaction=interaction)
         result = await create_server_party(
-            db=self.db,
-            guild_id=interaction.guild.id,
-            creator_id=interaction.user.id,
-            name=self.name_input.value,
-            alias=self.alias_input.value,
-            category=category_value,
-            access=access_value,
-            description=self.description_input.value or None,
-            guild=interaction.guild,
-            creator=interaction.user if isinstance(interaction.user, discord.Member) else None,
+            ctx=ctx,
+            creator=interaction.user,
+            data=CreatePartyInput(
+                name=self.name_input.value,
+                alias=self.alias_input.value,
+                category=category_value,
+                access=access_value,
+                description=self.description_input.value or None,
+            ),
         )
         return self._build_post_commit_action(
             interaction=interaction,
@@ -369,11 +372,7 @@ class EditPartyModal(_PartyMetadataModalBase):
             title=f"[{party.alias}] Edit Party",
             db=db,
             author_id=author_id,
-            initial_name=party.name,
-            initial_alias=party.alias,
-            initial_category=party.category,
-            initial_access=party.access,
-            initial_description=party.description,
+            initial_party=party,
             on_party_deleted=on_party_deleted,
             timeout=timeout,
         )
@@ -394,17 +393,18 @@ class EditPartyModal(_PartyMetadataModalBase):
             return None
 
         access_value = _selected_radio_value(radio=self.access_radio) or PartyAccess.PUBLIC.value
+        ctx = GuildContext.from_interaction(db=self.db, interaction=interaction)
         result = await edit_server_party(
-            db=self.db,
-            guild_id=interaction.guild.id,
+            ctx=ctx,
             actor=interaction.user,
             party_id=self.party_id,
-            name=self.name_input.value,
-            alias=self.alias_input.value,
-            category=category_value,
-            access=access_value,
-            description=self.description_input.value or None,
-            guild=interaction.guild,
+            changes=EditPartyInput(
+                name=self.name_input.value,
+                alias=self.alias_input.value,
+                category=category_value,
+                access=access_value,
+                description=self.description_input.value or None,
+            ),
         )
         return self._build_post_commit_action(
             interaction=interaction,
@@ -478,15 +478,16 @@ class JoinPartyModal(_BasePartyModal):
         interaction: discord.Interaction,
     ) -> _ModalPostCommitAction:
         membership_value = _selected_radio_value(radio=self.membership_radio) or PartyMembershipType.PERMANENT.value
+        ctx = GuildContext.from_interaction(db=self.db, interaction=interaction)
         result = await join_server_party(
-            db=self.db,
-            guild_id=interaction.guild.id,
+            ctx=ctx,
             actor=interaction.user,
-            party_id=self.party_id,
-            membership_type=membership_value,
-            raw_duration=self.duration_input.value or None,
-            bio=self.bio_input.value or None,
-            guild=interaction.guild,
+            party=PartyRef.by_id(self.party_id),
+            data=JoinPartyInput(
+                membership_type=membership_value,
+                raw_duration=self.duration_input.value or None,
+                bio=self.bio_input.value or None,
+            ),
         )
         return self._build_post_commit_action(
             interaction=interaction,
@@ -552,14 +553,13 @@ class PartySelfModal(_BasePartyModal):
         interaction: discord.Interaction,
     ) -> _ModalPostCommitAction:
         upgrade = bool(self.upgrade_checkbox.value) if self.upgrade_checkbox is not None else False
+        ctx = GuildContext.from_interaction(db=self.db, interaction=interaction)
         result = await update_party_self_info(
-            db=self.db,
-            guild_id=interaction.guild.id,
-            actor_id=interaction.user.id,
+            ctx=ctx,
+            actor=interaction.user,
             party_id=self.party_id,
             bio=self.bio_input.value or None,
             upgrade_to_permanent=upgrade,
-            guild=interaction.guild,
         )
         return self._build_post_commit_action(
             interaction=interaction,

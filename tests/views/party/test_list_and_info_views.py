@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -10,6 +11,7 @@ from db.constants import PartyAccess, PartyCategory, PartyMembershipType
 from db.errors import DatabaseUnavailableError
 from db.models import Party, PartyMember
 from db.parties.types import PartyInfoSummary, PartyListEntry, PartyListPage, PartyMembersPage
+from services.context import GuildContext
 from services.party.actions import (
     CreatePartyResult,
     JoinPartyResult,
@@ -24,7 +26,7 @@ from services.party.actions import (
 from services.party.errors import PartyError
 from utils.constants import GENERIC_ERROR
 from views import common as common_views
-from views.common import format_timeout_notice
+from views.common import ViewContext, format_timeout_notice
 from views.party import info_view as info_module
 from views.party import list_view as list_module
 from views.party import modals as modals_module
@@ -123,11 +125,9 @@ def test_worst_case_party_info_members_and_list_views_stay_strictly_under_4000_c
         member_count=1000,
     )
     info_view = PartyInfoView(
-        db=db,
-        author_id=100,
+        view_ctx=ViewContext(db=db, author_id=100, embed_color=0x112233),
         summary=worst_summary,
         display_names=leader_names,
-        embed_color=0x112233,
     )
     assert info_view.content_length() < 4000
     assert "### Leaders" in _collect_text(info_view.container)
@@ -160,13 +160,11 @@ def test_worst_case_party_info_members_and_list_views_stay_strictly_under_4000_c
         total_pages=67,
     )
     members_view = PartyInfoView(
-        db=db,
-        author_id=100,
+        view_ctx=ViewContext(db=db, author_id=100, embed_color=0x112233),
         summary=worst_summary,
         members_page=worst_members_page,
         mode="members",
         display_names=member_names,
-        embed_color=0x112233,
     )
     assert members_view.content_length() < 4000
     rendered_members = _collect_text(members_view.container)
@@ -193,7 +191,7 @@ def test_worst_case_party_info_members_and_list_views_stay_strictly_under_4000_c
         total_count=1000,
         total_pages=40,
     )
-    list_view = PartyListView(db=db, author_id=100, list_page=worst_list_page)
+    list_view = PartyListView(view_ctx=ViewContext(db=db, author_id=100), list_page=worst_list_page)
     assert list_view.content_length() < 4000
 
 
@@ -203,8 +201,7 @@ async def test_party_list_view_enforces_caller_only_pagination_and_clamps_shrink
     db = MagicMock()
     with pytest.raises(ValueError, match="page_size must be positive"):
         PartyListView(
-            db=db,
-            author_id=100,
+            view_ctx=ViewContext(db=db, author_id=100),
             list_page=PartyListPage(entries=(), page=0, page_size=0, total_count=0, total_pages=1),
         )
 
@@ -219,8 +216,7 @@ async def test_party_list_view_enforces_caller_only_pagination_and_clamps_shrink
         leader_ids=("100",),
     )
     one_page_view = PartyListView(
-        db=db,
-        author_id=100,
+        view_ctx=ViewContext(db=db, author_id=100),
         list_page=PartyListPage(entries=(single_entry,), page=0, page_size=25, total_count=1, total_pages=1),
     )
     rendered_one_page = _collect_text(one_page_view.container)
@@ -249,8 +245,7 @@ async def test_party_list_view_enforces_caller_only_pagination_and_clamps_shrink
     assert list_body_idx == select_row_idx + 1
 
     two_page_view = PartyListView(
-        db=db,
-        author_id=100,
+        view_ctx=ViewContext(db=db, author_id=100),
         list_page=PartyListPage(entries=(single_entry,), page=0, page_size=1, total_count=2, total_pages=2),
     )
     assert [btn.label for btn in _collect_action_buttons(two_page_view.container)] == [
@@ -283,8 +278,7 @@ async def test_party_list_view_enforces_caller_only_pagination_and_clamps_shrink
     next_ix.edit_original_response.assert_awaited_once_with(view=two_page_view)
 
     err_view = PartyListView(
-        db=db,
-        author_id=100,
+        view_ctx=ViewContext(db=db, author_id=100),
         list_page=PartyListPage(entries=(single_entry,), page=0, page_size=1, total_count=2, total_pages=2),
     )
     monkeypatch.setattr(
@@ -331,8 +325,7 @@ async def test_party_list_view_filtering_pagination_and_timeout(
     )
     list_msg = SimpleNamespace(id=700, edit=AsyncMock())
     view = PartyListView(
-        db=db,
-        author_id=100,
+        view_ctx=ViewContext(db=db, author_id=100),
         list_page=PartyListPage(entries=(entry_boss,), page=1, page_size=1, total_count=2, total_pages=2),
     )
     view.message = list_msg  # type: ignore[assignment]
@@ -361,8 +354,7 @@ async def test_party_list_view_filtering_pagination_and_timeout(
     filter_ix = _make_interaction(user_id=100, message=list_msg)
     await view.filter_select.callback(filter_ix)  # type: ignore[arg-type]
     filter_load.assert_awaited_once_with(
-        db=db,
-        guild_id=1,
+        ctx=GuildContext(db=db, guild_id=1, guild=filter_ix.guild, bot=filter_ix.client),
         page=0,
         page_size=1,
         categories=(PartyCategory.BOSS, PartyCategory.MOVIE),
@@ -385,8 +377,7 @@ async def test_party_list_view_filtering_pagination_and_timeout(
     page_ix = _make_interaction(user_id=100, message=list_msg)
     await view.next_button.callback(page_ix)  # type: ignore[arg-type]
     page_load.assert_awaited_once_with(
-        db=db,
-        guild_id=1,
+        ctx=GuildContext(db=db, guild_id=1, guild=page_ix.guild, bot=filter_ix.client),
         page=1,
         page_size=1,
         categories=(PartyCategory.BOSS, PartyCategory.MOVIE),
@@ -435,8 +426,7 @@ async def test_party_list_view_filtering_pagination_and_timeout(
     clear_ix = _make_interaction(user_id=100, message=list_msg)
     await view.filter_select.callback(clear_ix)  # type: ignore[arg-type]
     clear_load.assert_awaited_once_with(
-        db=db,
-        guild_id=1,
+        ctx=GuildContext(db=db, guild_id=1, guild=clear_ix.guild, bot=filter_ix.client),
         page=0,
         page_size=1,
         categories=None,
@@ -461,8 +451,7 @@ async def test_party_list_view_create_button_opens_modal_and_transforms_to_info_
     party = _make_party()
     list_msg = SimpleNamespace(id=701, edit=AsyncMock())
     view = PartyListView(
-        db=db,
-        author_id=100,
+        view_ctx=ViewContext(db=db, author_id=100),
         list_page=PartyListPage(entries=(), page=0, page_size=25, total_count=0, total_pages=1),
     )
     view.message = list_msg  # type: ignore[assignment]
@@ -511,8 +500,7 @@ async def test_party_list_view_create_button_opens_modal_and_transforms_to_info_
 
     # If editing the message fails after creation, the new PartyInfoView is stopped and modal reports fallback.
     fail_list_view = PartyListView(
-        db=db,
-        author_id=100,
+        view_ctx=ViewContext(db=db, author_id=100),
         list_page=PartyListPage(entries=(), page=0, page_size=25, total_count=0, total_pages=1),
     )
     monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
@@ -566,17 +554,14 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
 
     with pytest.raises(ValueError, match="party_id is required"):
         PartyInfoView(
-            db=db,
-            author_id=100,
+            view_ctx=ViewContext(db=db, author_id=100),
             summary=build_party_info_summary(party=party.model_copy(update={"id": None})),
         )
 
     card_msg = SimpleNamespace(id=900, edit=AsyncMock())
     view = await PartyInfoView.from_party(
-        db=db,
-        author_id=100,
+        view_ctx=ViewContext(db=db, author_id=100, embed_color=0x334455),
         party=party,
-        embed_color=0x334455,
         fallback_user=SimpleNamespace(id=100, display_name="Alice"),  # type: ignore[arg-type]
     )
     view.message = card_msg  # type: ignore[assignment]
@@ -810,8 +795,7 @@ async def test_party_info_view_members_mode_switching_caller_only_pagination_and
     )
     card_msg = SimpleNamespace(id=901, edit=AsyncMock())
     view = PartyInfoView(
-        db=db,
-        author_id=100,
+        view_ctx=ViewContext(db=db, author_id=100),
         summary=summary,
         display_names={"100": "Alice"},
     )
@@ -919,8 +903,7 @@ async def test_party_info_view_members_mode_switching_caller_only_pagination_and
     # External party deletion in Info mode via Join button uses response.send_message.
     info_gone_msg = SimpleNamespace(id=902, edit=AsyncMock())
     info_gone_view = PartyInfoView(
-        db=db,
-        author_id=100,
+        view_ctx=ViewContext(db=db, author_id=100),
         summary=summary,
         display_names={"100": "Alice"},
     )
@@ -947,10 +930,8 @@ async def test_party_info_view_renders_non_pinging_role_pill_and_handles_deleted
 
     # from_party sets known_role_id so newly created uncached role still renders immediately.
     fresh_view = await PartyInfoView.from_party(
-        db=db,
-        author_id=100,
+        view_ctx=ViewContext(db=db, author_id=100, guild=uncached_guild),  # type: ignore[arg-type]
         party=role_party,
-        guild=uncached_guild,  # type: ignore[arg-type]
         fallback_user=SimpleNamespace(id=100, display_name="Alice"),  # type: ignore[arg-type]
     )
     assert "-# <@&555000> • 1 member" in _collect_text(fresh_view.container)
@@ -962,7 +943,7 @@ async def test_party_info_view_renders_non_pinging_role_pill_and_handles_deleted
         get_member=MagicMock(return_value=None),
         get_role=MagicMock(return_value=SimpleNamespace(id=555000)),
     )
-    fresh_view.guild = cached_guild  # type: ignore[assignment]
+    fresh_view.view_ctx = replace(fresh_view.view_ctx, guild=cached_guild)  # type: ignore[arg-type]
     members_page = PartyMembersPage(
         party_id=role_party.id,
         server_id="1",
@@ -983,7 +964,7 @@ async def test_party_info_view_renders_non_pinging_role_pill_and_handles_deleted
     assert "-# <@&555000> • 1 member" in _collect_text(fresh_view.container)
 
     # Once role is deleted from guild, refreshing hides the role pill cleanly.
-    fresh_view.guild = uncached_guild  # type: ignore[assignment]
+    fresh_view.view_ctx = replace(fresh_view.view_ctx, guild=uncached_guild)  # type: ignore[arg-type]
     fresh_view.set_summary_data(summary=build_party_info_summary(party=role_party))
     rendered = _collect_text(fresh_view.container)
     assert "<@&555000>" not in rendered
@@ -997,8 +978,7 @@ async def test_party_info_view_modal_refresh_failure_reports_post_commit_display
     party = _make_party()
     assert party.id is not None
     view = await PartyInfoView.from_party(
-        db=db,
-        author_id=100,
+        view_ctx=ViewContext(db=db, author_id=100),
         party=party,
         fallback_user=SimpleNamespace(id=100, display_name="Alice"),  # type: ignore[arg-type]
     )
@@ -1087,8 +1067,7 @@ async def test_party_info_view_surfaces_expired_role_warnings_on_navigation_and_
         total_pages=2,
     )
     view = PartyInfoView(
-        db=db,
-        author_id=100,
+        view_ctx=ViewContext(db=db, author_id=100),
         summary=summary,
         display_names={"100": "Alice"},
     )
