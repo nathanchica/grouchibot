@@ -484,12 +484,14 @@ async def _cleanup_expired_under_lock(
         return await delete_expired_members_in_doc(
             db=db,
             lookup_filter=lookup_filter,
+            initial_doc=None,
             now=fallback_now,
         )
     async with party_locks.acquire((server_id, str(party_oid))):
         return await delete_expired_members_in_doc(
             db=db,
             lookup_filter=lookup_filter,
+            initial_doc=None,
             now=resolve_now(now=now),
         )
 
@@ -513,8 +515,7 @@ def _resolve_party_match_filter(
 async def _cleanup_expired_party_doc(
     *,
     db: AsyncIOMotorDatabase,
-    doc: Mapping[str, Any],
-    party_oid: ObjectId | None,
+    party_oid: ObjectId,
     server_id: str,
     normalized_alias: str | None,
     now: datetime | None,
@@ -522,12 +523,9 @@ async def _cleanup_expired_party_doc(
     party_locks: KeyedAsyncLock[tuple[str, str]] | None,
     expired_out: list[ExpiredPartyMembers] | None = None,
 ) -> Party | None:
-    resolved_oid = doc.get("_id") if isinstance(doc.get("_id"), ObjectId) else party_oid
-    if resolved_oid is None:
-        raise RuntimeError("Party document is missing _id")
     cleaned = await _cleanup_expired_under_lock(
         db=db,
-        party_oid=resolved_oid,
+        party_oid=party_oid,
         server_id=server_id,
         now=now,
         fallback_now=fallback_now,
@@ -568,11 +566,14 @@ async def get_party_info(
     if doc is None:
         return None
 
+    resolved_oid = doc.get("_id") if isinstance(doc.get("_id"), ObjectId) else party_oid
+    if resolved_oid is None:
+        raise RuntimeError("Party document is missing _id")
+
     if doc.get("has_expired"):
         cleaned_party = await _cleanup_expired_party_doc(
             db=db,
-            doc=doc,
-            party_oid=party_oid,
+            party_oid=resolved_oid,
             server_id=server_id_str,
             normalized_alias=normalized_alias,
             now=now,
@@ -582,9 +583,6 @@ async def get_party_info(
         )
         return None if cleaned_party is None else build_party_info_summary(party=cleaned_party)
 
-    resolved_oid = doc.get("_id") if isinstance(doc.get("_id"), ObjectId) else party_oid
-    if resolved_oid is None:
-        raise RuntimeError("Party document is missing _id")
     return _build_party_info_summary_from_doc(doc=doc, party_oid=resolved_oid)
 
 
@@ -629,10 +627,11 @@ async def get_party_members_page(
 
         resolved_oid = doc.get("_id") if isinstance(doc.get("_id"), ObjectId) else party_oid
         if doc.get("has_expired"):
+            if resolved_oid is None:
+                raise RuntimeError("Party document is missing _id")
             cleaned_party = await _cleanup_expired_party_doc(
                 db=db,
-                doc=doc,
-                party_oid=party_oid,
+                party_oid=resolved_oid,
                 server_id=server_id_str,
                 normalized_alias=normalized_alias,
                 now=now,

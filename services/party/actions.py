@@ -749,6 +749,7 @@ async def create_server_party(
                     role=role_result.role,
                     reason=f"Cleanup role for deleted party '{party.alias}'",
                 )
+                raise PartyNotFoundError(party_id=str(party.id))
             else:
                 initial_alias = party.alias
                 party = updated

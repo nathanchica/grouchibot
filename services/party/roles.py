@@ -87,6 +87,26 @@ def _resolve_guild_role(*, guild: discord.Guild, role_id: str | None) -> discord
     return get_role(int(role_id))
 
 
+async def _resolve_or_fetch_guild_role(*, guild: discord.Guild, role_id: str | None) -> discord.Role | None:
+    """Resolves a role from guild cache, falling back to REST `guild.fetch_role` on cache miss."""
+    if role_id is None or not role_id.isdigit():
+        return None
+    numeric_id = int(role_id)
+    get_role = getattr(guild, "get_role", None)
+    if callable(get_role):
+        cached = get_role(numeric_id)
+        if cached is not None:
+            return cached
+    fetch_role = getattr(guild, "fetch_role", None)
+    if not callable(fetch_role):
+        return None
+    try:
+        fetched = await fetch_role(numeric_id)
+    except discord.NotFound:
+        return None
+    return fetched if isinstance(fetched, discord.Role) else None
+
+
 async def _resolve_member(
     *,
     guild: discord.Guild,
@@ -161,31 +181,42 @@ async def create_party_role(
 
     warnings: list[PartyRoleWarningCode] = []
     if divider_role_id is not None:
-        divider_role = _resolve_guild_role(guild=guild, role_id=divider_role_id)
-        if divider_role is None:
-            warnings.append("divider_role_missing")
+        try:
+            divider_role = await _resolve_or_fetch_guild_role(guild=guild, role_id=divider_role_id)
+        except (discord.Forbidden, discord.HTTPException):
+            logger.warning(
+                "Failed to fetch divider role %s for party role %s in server %s",
+                divider_role_id,
+                getattr(role, "id", None),
+                getattr(guild, "id", None),
+                exc_info=True,
+            )
+            warnings.append("role_position_failed")
         else:
-            bot_member = getattr(guild, "me", None)
-            bot_top = getattr(bot_member, "top_role", None) if bot_member is not None else None
-            if bot_top is not None and is_role_at_or_above(role=divider_role, other=bot_top):
-                warnings.append("divider_role_above_bot")
+            if divider_role is None:
+                warnings.append("divider_role_missing")
             else:
-                target_position = max(1, divider_role.position - 1)
-                if target_position > 1:
-                    try:
-                        await guild.edit_role_positions(
-                            positions={role: target_position},
-                            reason=f"Position {role_name} under party divider role",
-                        )
-                    except (discord.Forbidden, discord.HTTPException):
-                        logger.warning(
-                            "Failed to position party role %s under divider %s in server %s",
-                            getattr(role, "id", None),
-                            divider_role_id,
-                            getattr(guild, "id", None),
-                            exc_info=True,
-                        )
-                        warnings.append("role_position_failed")
+                bot_member = getattr(guild, "me", None)
+                bot_top = getattr(bot_member, "top_role", None) if bot_member is not None else None
+                if bot_top is not None and is_role_at_or_above(role=divider_role, other=bot_top):
+                    warnings.append("divider_role_above_bot")
+                else:
+                    target_position = max(1, divider_role.position - 1)
+                    if target_position > 1:
+                        try:
+                            await guild.edit_role_positions(
+                                positions={role: target_position},
+                                reason=f"Position {role_name} under party divider role",
+                            )
+                        except (discord.Forbidden, discord.HTTPException):
+                            logger.warning(
+                                "Failed to position party role %s under divider %s in server %s",
+                                getattr(role, "id", None),
+                                divider_role_id,
+                                getattr(guild, "id", None),
+                                exc_info=True,
+                            )
+                            warnings.append("role_position_failed")
 
     return PartyRoleCreateResult(role_id=str(role.id), role=role, warnings=tuple(warnings))
 
@@ -200,16 +231,15 @@ async def rename_party_role(
     """Renames an existing party role to `Party-<new_alias>`."""
     if role_id is None:
         return ()
-    role = _resolve_guild_role(guild=guild, role_id=role_id)
-    if role is None:
-        return ("role_missing",)
     target_name = format_party_role_name(alias=new_alias)
-    if getattr(role, "name", None) == target_name:
-        return ()
-    if not _can_manage_role(guild=guild, role=role):
-        return ("role_rename_missing_permissions",)
-
     try:
+        role = await _resolve_or_fetch_guild_role(guild=guild, role_id=role_id)
+        if role is None:
+            return ("role_missing",)
+        if getattr(role, "name", None) == target_name:
+            return ()
+        if not _can_manage_role(guild=guild, role=role):
+            return ("role_rename_missing_permissions",)
         await role.edit(name=target_name, reason=reason or f"Party alias updated to '{new_alias}'")
     except discord.Forbidden:
         return ("role_rename_missing_permissions",)
@@ -236,13 +266,12 @@ async def delete_party_role(
     """Deletes an existing party role from `guild` (ignoring already-deleted roles)."""
     if role_id is None and role is None:
         return ()
-    target_role = role if role is not None else _resolve_guild_role(guild=guild, role_id=role_id)
-    if target_role is None:
-        return ()
-    if not _can_manage_role(guild=guild, role=target_role):
-        return ("role_delete_missing_permissions",)
-
     try:
+        target_role = role if role is not None else await _resolve_or_fetch_guild_role(guild=guild, role_id=role_id)
+        if target_role is None:
+            return ()
+        if not _can_manage_role(guild=guild, role=target_role):
+            return ("role_delete_missing_permissions",)
         await target_role.delete(reason=reason or "Party deleted")
     except discord.NotFound:
         return ()
@@ -337,7 +366,18 @@ async def assign_party_role_to_members(
     """Assigns a party's Discord role to one or more members."""
     if (role_id is None and role is None) or not user_ids:
         return ()
-    target_role = role if role is not None else _resolve_guild_role(guild=guild, role_id=role_id)
+    try:
+        target_role = role if role is not None else await _resolve_or_fetch_guild_role(guild=guild, role_id=role_id)
+    except discord.Forbidden:
+        return ("role_assign_missing_permissions",)
+    except discord.HTTPException:
+        logger.warning(
+            "Failed to fetch party role %s in server %s",
+            role_id,
+            getattr(guild, "id", None),
+            exc_info=True,
+        )
+        return ("role_assign_failed",)
     if target_role is None:
         return ("role_missing",)
     if not _can_manage_role(guild=guild, role=target_role):
@@ -370,7 +410,18 @@ async def unassign_party_role_from_members(
     """Unassigns a party's Discord role from one or more members (ignoring missing roles/departed users)."""
     if role_id is None or not user_ids:
         return ()
-    role = _resolve_guild_role(guild=guild, role_id=role_id)
+    try:
+        role = await _resolve_or_fetch_guild_role(guild=guild, role_id=role_id)
+    except discord.Forbidden:
+        return ("role_unassign_missing_permissions",)
+    except discord.HTTPException:
+        logger.warning(
+            "Failed to fetch party role %s in server %s",
+            role_id,
+            getattr(guild, "id", None),
+            exc_info=True,
+        )
+        return ("role_unassign_failed",)
     if role is None:
         return ()
     if not _can_manage_role(guild=guild, role=role):

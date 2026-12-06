@@ -1982,3 +1982,75 @@ async def test_lazy_prune_expired_role_warnings_propagate_and_log(caplog: pytest
         sweep_res = await sweep_expired_party_members(db=db, bot=bot, now=expired_at_9)  # type: ignore[arg-type]
     assert sweep_res.members_deleted == 1
     assert any("expired_role_unassign_missing_permissions" in rec.message for rec in caplog.records)
+
+
+async def test_create_raises_party_not_found_on_concurrent_delete_and_delete_fetches_uncached_role():
+    db, _ = _make_fake_db()
+    t0 = datetime(2026, 12, 5, 14, 0, 0, tzinfo=UTC)
+    leader = _make_member(user_id=LEADER_ID)
+    bot_top = MagicMock(spec=discord.Role, id=888000000000000099, name="GrouchiBot", position=10)
+    bot_top.is_default = MagicMock(return_value=False)
+
+    created_role = MagicMock(spec=discord.Role, id=888000000000000030, name="Party-gone", position=1)
+    created_role.is_default = MagicMock(return_value=False)
+    created_role.__ge__ = lambda self, other: self.position >= other.position
+    created_role.delete = AsyncMock()
+
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = GUILD_ID
+    guild.me = MagicMock(
+        spec=discord.Member,
+        top_role=bot_top,
+        guild_permissions=discord.Permissions(manage_roles=True),
+    )
+    guild.get_role = MagicMock(return_value=None)
+    guild.fetch_role = AsyncMock(return_value=created_role)
+    guild.create_role = AsyncMock(return_value=created_role)
+    guild.get_member = MagicMock(return_value=leader)
+
+    # 1. Concurrent delete during create_server_party (update_party returns None) cleans up role & raises.
+    with (
+        patch("services.party.actions.update_party", new=AsyncMock(return_value=None)),
+        pytest.raises(PartyNotFoundError) as exc_info,
+    ):
+        await create_server_party(
+            db=db,
+            guild_id=GUILD_ID,
+            creator_id=LEADER_ID,
+            name="Deleted Mid Create",
+            alias="gone",
+            category="other",
+            guild=guild,
+            creator=leader,
+            now=t0,
+        )
+    assert exc_info.value.alias is None
+    assert exc_info.value.party_id is not None
+    created_role.delete.assert_awaited_once_with(reason="Cleanup role for deleted party 'gone'")
+
+    # 2. Normal create followed by immediate delete with uncached role still deletes via guild.fetch_role.
+    created_role.delete.reset_mock()
+    leader.add_roles = AsyncMock()
+    created = await create_server_party(
+        db=db,
+        guild_id=GUILD_ID,
+        creator_id=LEADER_ID,
+        name="Quick Delete",
+        alias="qdel",
+        category="other",
+        guild=guild,
+        creator=leader,
+        now=t0 + timedelta(seconds=1),
+    )
+    assert created.party.id is not None
+    del_res = await delete_server_party(
+        db=db,
+        guild_id=GUILD_ID,
+        actor=leader,
+        party_id=created.party.id,
+        guild=guild,
+        now=t0 + timedelta(seconds=2),
+    )
+    assert del_res.role_warnings == ()
+    guild.fetch_role.assert_awaited_with(created_role.id)
+    created_role.delete.assert_awaited_once_with(reason="Deleted party 'qdel'")

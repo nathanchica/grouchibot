@@ -766,3 +766,45 @@ async def test_get_party_role_sync_state_projects_metadata_and_active_members():
 
     # Missing party returns None.
     assert await get_party_role_sync_state(db=db, party_id=ObjectId(), server_id="111") is None
+
+
+async def test_get_party_info_and_members_page_refetch_full_doc_on_expired_cleanup():
+    col = InMemoryPartiesCollection()
+    db = mock_parties_db(col)
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+
+    party = await create_party(
+        db=db,
+        server_id="111",
+        name="Zakum Run",
+        alias="zak",
+        category=PartyCategory.BOSS,
+        creator_id="100",
+        role_id="555000",
+        now=t0,
+    )
+    assert party.id is not None
+    await create_party_member(
+        db=db,
+        party_id=party.id,
+        server_id="111",
+        user_id="200",
+        membership_type=PartyMembershipType.TEMPORARY,
+        expires_at=t0 + timedelta(minutes=5),
+        now=t0 + timedelta(seconds=1),
+    )
+
+    col.find_queries.clear()
+    expired_info: list[ExpiredPartyMembers] = []
+    info = await get_party_info(
+        db=db,
+        server_id="111",
+        alias="zak",
+        now=t0 + timedelta(minutes=10),
+        expired_out=expired_info,
+    )
+    assert info is not None
+    assert info.member_count == 1
+    assert len(expired_info) == 1
+    assert expired_info[0].user_ids == ("200",)
+    assert col.find_queries[-1] == {"_id": party.id, "server_id": "111"}

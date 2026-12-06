@@ -70,6 +70,7 @@ def _make_guild(
     bot_member.guild_permissions = discord.Permissions(manage_roles=manage_roles)
     guild.me = bot_member
     guild.get_role = MagicMock(side_effect=lambda rid: role_map.get(rid))
+    guild.fetch_role = AsyncMock(side_effect=_not_found())
     guild.get_member = MagicMock(side_effect=lambda uid: member_map.get(uid))
     guild.fetch_member = AsyncMock(side_effect=_not_found())
     guild.edit_role_positions = AsyncMock()
@@ -382,3 +383,61 @@ async def test_force_role_sync_and_expired_role_warning_propagation(caplog):
         bot_warnings = await unassign_expired_party_roles_for_bot(bot=bot, expired_entries=entries)
     assert bot_warnings == ("expired_role_unassign_failed",)
     assert any("Failed to unassign expired party role" in rec.message for rec in caplog.records)
+
+
+async def test_role_operations_fallback_to_fetch_role_on_cache_miss():
+    uncached_role = _make_role(role_id=777, name="Party-zak", position=3)
+    divider = _make_role(role_id=500, name="--- Parties ---", position=5)
+    member = _make_member(user_id=101, role_ids=[])
+
+    # 1. delete_party_role fetches & deletes an uncached role; NotFound is silent; HTTPException warns.
+    del_guild = _make_guild(bot_top_position=10, roles=[])
+    del_guild.fetch_role = AsyncMock(return_value=uncached_role)
+    assert await delete_party_role(guild=del_guild, role_id="777") == ()
+    del_guild.fetch_role.assert_awaited_once_with(777)
+    uncached_role.delete.assert_awaited_once_with(reason="Party deleted")
+
+    del_guild.fetch_role = AsyncMock(side_effect=_not_found(code=10011))
+    assert await delete_party_role(guild=del_guild, role_id="777") == ()
+
+    del_guild.fetch_role = AsyncMock(side_effect=_http_exception())
+    assert await delete_party_role(guild=del_guild, role_id="777") == ("role_delete_failed",)
+
+    # 2. rename, assign, unassign, and divider positioning resolve uncached roles via fetch_role.
+    uncached_role.edit = AsyncMock()
+    sync_guild = _make_guild(bot_top_position=10, roles=[], members=[member])
+    sync_guild.fetch_role = AsyncMock(side_effect=lambda rid: {777: uncached_role, 500: divider}[rid])
+    assert await rename_party_role(guild=sync_guild, role_id="777", new_alias="czak") == ()
+    uncached_role.edit.assert_awaited_once_with(name="Party-czak", reason="Party alias updated to 'czak'")
+
+    assert await assign_party_role_to_members(guild=sync_guild, role_id="777", user_ids=["101"]) == ()
+    member.add_roles.assert_awaited_once_with(uncached_role, reason="Joined or added to party")
+
+    member.roles = [uncached_role]
+    assert await unassign_party_role_from_members(guild=sync_guild, role_id="777", user_ids=["101"]) == ()
+    member.remove_roles.assert_awaited_once_with(uncached_role, reason="Left or removed from party")
+
+    created = await create_party_role(guild=sync_guild, alias="div", divider_role_id="500")
+    assert created.role_id == "888001"
+    assert created.warnings == ()
+    sync_guild.edit_role_positions.assert_awaited_once_with(
+        positions={sync_guild.create_role.return_value: 4},
+        reason="Position Party-div under party divider role",
+    )
+
+    # 3. Forbidden / HTTPException on fetch_role returns appropriate warning codes.
+    sync_guild.fetch_role = AsyncMock(side_effect=_forbidden())
+    assert await rename_party_role(guild=sync_guild, role_id="777", new_alias="x") == (
+        "role_rename_missing_permissions",
+    )
+    assert await assign_party_role_to_members(guild=sync_guild, role_id="777", user_ids=["101"]) == (
+        "role_assign_missing_permissions",
+    )
+    assert await unassign_party_role_from_members(guild=sync_guild, role_id="777", user_ids=["101"]) == (
+        "role_unassign_missing_permissions",
+    )
+
+    sync_guild.fetch_role = AsyncMock(side_effect=_http_exception())
+    pos_warn_res = await create_party_role(guild=sync_guild, alias="div2", divider_role_id="500")
+    assert pos_warn_res.role_id == "888001"
+    assert pos_warn_res.warnings == ("role_position_failed",)
