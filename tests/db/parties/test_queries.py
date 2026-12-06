@@ -128,6 +128,136 @@ async def test_get_server_parties_page_alphabetical_active_counts_and_clamping()
     assert [entry.alias for entry in page1.entries] == ["p26", "p27"]
 
 
+async def test_get_server_parties_page_filters_by_categories_member_and_combined():
+    col = InMemoryPartiesCollection()
+    db = mock_parties_db(col)
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
+
+    p_boss = await create_party(
+        db=db,
+        server_id="111",
+        name="Boss One",
+        alias="b1",
+        category=PartyCategory.BOSS,
+        creator_id="u1",
+        now=t0,
+    )
+    p_train = await create_party(
+        db=db,
+        server_id="111",
+        name="Train One",
+        alias="t1",
+        category=PartyCategory.TRAINING,
+        creator_id="u2",
+        now=t0,
+    )
+    p_quest = await create_party(
+        db=db,
+        server_id="111",
+        name="Quest One",
+        alias="q1",
+        category=PartyCategory.QUEST,
+        creator_id="u1",
+        now=t0,
+    )
+    p_movie = await create_party(
+        db=db,
+        server_id="111",
+        name="Movie One",
+        alias="m1",
+        category=PartyCategory.MOVIE,
+        creator_id="u2",
+        now=t0,
+    )
+    assert p_boss.id is not None and p_train.id is not None and p_quest.id is not None and p_movie.id is not None
+
+    # Add u2 permanently to p_boss, and temporarily (already expired at check time) to p_quest.
+    await add_party_members(db=db, party_id=p_boss.id, server_id="111", user_ids=["u2"], now=t0)
+    await create_party_member(
+        db=db,
+        party_id=p_quest.id,
+        server_id="111",
+        user_id="u2",
+        membership_type=PartyMembershipType.TEMPORARY,
+        expires_at=t0 + timedelta(minutes=5),
+        now=t0 + timedelta(minutes=1),
+    )
+
+    check_now = t0 + timedelta(minutes=10)
+
+    # Single category filter
+    boss_only = await get_server_parties_page(
+        db=db,
+        server_id="111",
+        categories=[PartyCategory.BOSS],
+        now=check_now,
+    )
+    assert [e.alias for e in boss_only.entries] == ["b1"]
+    assert boss_only.total_count == 1
+
+    # Multiple categories ($in) + deduplication + pagination clamping
+    multi_cat_p0 = await get_server_parties_page(
+        db=db,
+        server_id="111",
+        page=0,
+        page_size=2,
+        categories=[PartyCategory.QUEST, PartyCategory.BOSS, "quest"],
+        now=check_now,
+    )
+    assert [e.alias for e in multi_cat_p0.entries] == ["b1", "q1"]
+    assert multi_cat_p0.total_count == 2
+    assert multi_cat_p0.total_pages == 1
+
+    multi_cat_clamped = await get_server_parties_page(
+        db=db,
+        server_id="111",
+        page=5,
+        page_size=1,
+        categories=[PartyCategory.QUEST, PartyCategory.BOSS],
+        now=check_now,
+    )
+    assert multi_cat_clamped.page == 1
+    assert [e.alias for e in multi_cat_clamped.entries] == ["q1"]
+
+    # Empty categories sequence behaves as unfiltered
+    unfiltered = await get_server_parties_page(db=db, server_id="111", categories=[], now=check_now)
+    assert [e.alias for e in unfiltered.entries] == ["b1", "m1", "q1", "t1"]
+
+    # member_user_id excludes expired temporary memberships
+    u2_member_page = await get_server_parties_page(
+        db=db,
+        server_id="111",
+        member_user_id="u2",
+        now=check_now,
+    )
+    assert [e.alias for e in u2_member_page.entries] == ["b1", "m1", "t1"]
+
+    # Before expiration, p_quest is included for u2
+    u2_before_exp = await get_server_parties_page(
+        db=db,
+        server_id="111",
+        member_user_id="u2",
+        now=t0 + timedelta(minutes=2),
+    )
+    assert [e.alias for e in u2_before_exp.entries] == ["b1", "m1", "q1", "t1"]
+
+    # Combined member_user_id + categories (intersection)
+    combined = await get_server_parties_page(
+        db=db,
+        server_id="111",
+        categories=[PartyCategory.BOSS, PartyCategory.QUEST],
+        member_user_id="u2",
+        now=check_now,
+    )
+    assert [e.alias for e in combined.entries] == ["b1"]
+
+    # Validation errors
+    with pytest.raises(TypeError, match="not a string"):
+        await get_server_parties_page(db=db, server_id="111", categories="boss")
+    with pytest.raises(ValueError, match="category"):
+        await get_server_parties_page(db=db, server_id="111", categories=["invalid"])
+
+
 async def test_get_party_info_uses_size_and_cleans_expired_members():
     col = InMemoryPartiesCollection()
     db = mock_parties_db(col)

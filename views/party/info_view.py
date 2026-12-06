@@ -498,18 +498,10 @@ class PartyInfoView(discord.ui.LayoutView):
             leader_ids=self.summary.leader_ids,
             display_names=self.display_names,
         )
-        footer_text = format_party_pagination_footer(
-            page=0,
-            total_pages=1,
-            total_count=self.summary.member_count,
-            singular="member",
-            plural="members",
-        )
         self.container = discord.ui.Container(
             discord.ui.TextDisplay(header_text),
             discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
             discord.ui.TextDisplay(leaders_text),
-            discord.ui.TextDisplay(footer_text),
             discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
             self._build_active_action_row(),
             accent_color=self.embed_color,

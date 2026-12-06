@@ -180,7 +180,10 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
         leader_ids=("100",),
         member_count=2,
     )
-    assert format_party_info_header(party=summary) == "## [zak] Zakum Run\n`Boss` *(Invite-only)*\n\nBring potions"
+    assert (
+        format_party_info_header(party=summary)
+        == "## [zak] Zakum Run `Boss`\n-# 2 members  *(Invite-only)*\n\nBring potions"
+    )
     assert (
         format_party_info_leaders(leader_ids=("100",), display_names={"100": "Alice"})
         == "### Leaders\n• [Alice](https://discord.com/users/100)"
@@ -202,7 +205,10 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
         total_count=2,
         total_pages=1,
     )
-    assert format_party_info_header(party=page) == "## [zak] Zakum Run\n`Boss` *(Invite-only)*\n\nBring potions"
+    assert (
+        format_party_info_header(party=page)
+        == "## [zak] Zakum Run `Boss`\n-# 2 members  *(Invite-only)*\n\nBring potions"
+    )
 
     roster = format_party_members_roster(page=page, display_names={"100": "Alice", "200": "Bob"})
     assert roster.startswith("### Members\n")
@@ -227,8 +233,11 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
         total_count=0,
         total_pages=1,
     )
-    assert format_party_info_header(party=empty_page) == "## [emp] Empty\n`Other`"
-    assert format_party_info_header(party=replace(empty_page, alias="__foo__")) == "## [\\_\\_foo\\_\\_] Empty\n`Other`"
+    assert format_party_info_header(party=empty_page) == "## [emp] Empty `Other`\n-# 0 members "
+    assert (
+        format_party_info_header(party=replace(empty_page, alias="__foo__", total_count=1))
+        == "## [\\_\\_foo\\_\\_] Empty `Other`\n-# 1 member "
+    )
     assert format_party_members_roster(page=empty_page) == "### Members\n*No active members in this party.*"
 
     assert (
@@ -242,6 +251,10 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
 
     empty_list = PartyListPage(entries=(), page=0, page_size=25, total_count=0, total_pages=1)
     assert format_party_list_body(list_page=empty_list) == "No parties have been created in this server yet."
+    assert (
+        format_party_list_body(list_page=empty_list, has_active_filters=True)
+        == "No parties match the selected filters."
+    )
 
     entries = (
         PartyListEntry(

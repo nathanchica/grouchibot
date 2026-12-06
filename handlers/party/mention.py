@@ -103,9 +103,8 @@ async def _dispatch_mention_party_view_or_action(
             list_page=data.page,
             embed_color=embed_color,
             guild=guild,
+            bot=bot,
         )
-        if data.page.total_pages <= 1:
-            view.stop()
         await _send_party_view_reply(context=context, view=view)
         return
 

@@ -8,7 +8,7 @@ import pymongo
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db.constants import COLLECTION_PARTIES, PartyAccess
+from db.constants import COLLECTION_PARTIES, PartyAccess, PartyCategory
 from db.models import Party, PartyMember
 from db.parties.common import delete_expired_members_in_doc, normalize_party_object_id, resolve_now
 from db.parties.types import (
@@ -136,12 +136,26 @@ async def get_party_by_alias(
     return None if cleaned is None else cleaned[0]
 
 
+def _build_active_member_elem_match(*, user_id: str, now: datetime) -> dict[str, Any]:
+    return {
+        "$elemMatch": {
+            "user_id": user_id,
+            "$or": [
+                {"expires_at": None},
+                {"expires_at": {"$gt": now}},
+            ],
+        }
+    }
+
+
 async def get_server_parties_page(
     *,
     db: AsyncIOMotorDatabase,
     server_id: str,
     page: int = 0,
     page_size: int = DEFAULT_PARTY_PAGE_SIZE,
+    categories: Sequence[PartyCategory | str] | None = None,
+    member_user_id: str | None = None,
     now: datetime | None = None,
 ) -> PartyListPage:
     """Loads one alphabetical page (`alias` ascending) of parties for `server_id`."""
@@ -150,7 +164,21 @@ async def get_server_parties_page(
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
     current_now = resolve_now(now=now)
 
-    total_count = int(await db[COLLECTION_PARTIES].count_documents({"server_id": server_id_str}))
+    query: dict[str, Any] = {"server_id": server_id_str}
+    if categories is not None:
+        if isinstance(categories, str | bytes):
+            raise TypeError("categories must be a sequence of PartyCategory values, not a string")
+        normalized_categories = list(dict.fromkeys(validate_party_category(cat).value for cat in categories))
+        if len(normalized_categories) == 1:
+            query["category"] = normalized_categories[0]
+        elif len(normalized_categories) > 1:
+            query["category"] = {"$in": normalized_categories}
+
+    if member_user_id is not None:
+        member_id_str = normalize_discord_id(member_user_id, field_name="member_user_id")
+        query["members"] = _build_active_member_elem_match(user_id=member_id_str, now=current_now)
+
+    total_count = int(await db[COLLECTION_PARTIES].count_documents(query))
     if total_count <= 0:
         return PartyListPage(
             entries=(),
@@ -164,7 +192,7 @@ async def get_server_parties_page(
     clamped_page = max(0, min(page, total_pages - 1))
     cursor = (
         db[COLLECTION_PARTIES]
-        .find({"server_id": server_id_str}, projection=PARTY_LIST_PROJECTION)
+        .find(query, projection=PARTY_LIST_PROJECTION)
         .sort("alias", pymongo.ASCENDING)
         .skip(clamped_page * page_size)
         .limit(page_size)
@@ -644,14 +672,7 @@ async def get_party_autocomplete_candidates(
         if user_id is None:
             raise ValueError(f"user_id is required when scope is {scope!r}")
         user_id_str = normalize_discord_id(user_id, field_name="user_id")
-        active_member_match: dict[str, Any] = {
-            "user_id": user_id_str,
-            "$or": [
-                {"expires_at": None},
-                {"expires_at": {"$gt": current_now}},
-            ],
-        }
-        query["members"] = {"$elemMatch": active_member_match}
+        query["members"] = _build_active_member_elem_match(user_id=user_id_str, now=current_now)
         if scope == "leader":
             query["leader_ids"] = user_id_str
 

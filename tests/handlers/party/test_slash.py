@@ -343,7 +343,7 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
         leader_ids=("222",),
     )
 
-    # /party list (single page stops view)
+    # /party list (single page stays active for filter/create controls and wires bot)
     list_ix = _make_interaction()
     with (
         patch(
@@ -360,7 +360,9 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
     list_ix.response.defer.assert_awaited_once_with()
     list_view = list_ix.followup.send.await_args.kwargs["view"]
     assert isinstance(list_view, PartyListView)
-    assert list_view.is_finished() is True
+    assert list_view.bot is list_ix.client
+    assert list_view.is_finished() is False
+    list_view.stop()
 
     # /party view
     view_ix = _make_interaction()

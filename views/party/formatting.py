@@ -198,11 +198,11 @@ def format_party_info_header(*, party: PartyInfoSummary | PartyMembersPage) -> s
     access_suffix = (
         f" *({format_party_access_label(access=party.access)})*" if party.access == PartyAccess.PRIVATE else ""
     )
+    member_count = party.member_count if isinstance(party, PartyInfoSummary) else party.total_count
+    member_noun = "member" if member_count == 1 else "members"
+    party_title = format_party_title(alias=party.alias, name=party.name)
 
-    lines: list[str] = [
-        format_party_title(alias=party.alias, name=party.name),
-        f"`{category_label}`{access_suffix}",
-    ]
+    lines: list[str] = [f"{party_title} `{category_label}`", f"-# {member_count} {member_noun} {access_suffix}"]
     if party.description:
         party_description = escape_discord_text(text=party.description, escape_brackets=True)
         lines.append(f"\n{party_description}")
@@ -267,9 +267,11 @@ def format_party_list_row(*, entry: PartyListEntry) -> str:
     return f"• [{escaped_alias}] **{escaped_name}** {lock} `{category_label}`"
 
 
-def format_party_list_body(*, list_page: PartyListPage) -> str:
+def format_party_list_body(*, list_page: PartyListPage, has_active_filters: bool = False) -> str:
     """Formats the body of `PartyListView` for the given alphabetical page."""
     if list_page.total_count <= 0 or not list_page.entries:
+        if has_active_filters:
+            return "No parties match the selected filters."
         return "No parties have been created in this server yet."
     return "\n".join(format_party_list_row(entry=entry) for entry in list_page.entries)
 

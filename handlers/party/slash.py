@@ -294,9 +294,8 @@ async def handle_slash_party_list(
         list_page=data.page,
         embed_color=embed_color,
         guild=interaction.guild,
+        bot=getattr(interaction, "client", None),
     )
-    if data.page.total_pages <= 1:
-        view.stop()
     view.message = await interaction.followup.send(
         view=view,
         allowed_mentions=discord.AllowedMentions.none(),

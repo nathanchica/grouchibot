@@ -1124,6 +1124,8 @@ async def load_server_parties_page(
     guild_id: int,
     page: int = 0,
     page_size: int = DEFAULT_PARTY_PAGE_SIZE,
+    categories: Sequence[PartyCategory | str] | None = None,
+    member_user_id: int | None = None,
     now: datetime | None = None,
 ) -> PartyListViewData:
     """Loads one alphabetical page of server parties."""
@@ -1132,6 +1134,8 @@ async def load_server_parties_page(
         server_id=str(guild_id),
         page=page,
         page_size=page_size,
+        categories=categories,
+        member_user_id=str(member_user_id) if member_user_id is not None else None,
         now=now,
     )
     return PartyListViewData(page=list_page)

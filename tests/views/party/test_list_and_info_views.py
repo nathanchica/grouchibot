@@ -11,6 +11,7 @@ from db.errors import DatabaseUnavailableError
 from db.models import Party, PartyMember
 from db.parties import PartyInfoSummary, PartyListEntry, PartyListPage, PartyMembersPage
 from services.party.actions import (
+    CreatePartyResult,
     JoinPartyResult,
     LeavePartyResult,
     PartyInfoCardData,
@@ -30,14 +31,15 @@ from views.party import info_view as info_module
 from views.party import list_view as list_module
 from views.party import modals as modals_module
 from views.party.formatting import (
+    CATEGORY_DISPLAY_NAMES,
     LEADERLESS_PARTY_NOTICE,
     PARTY_BECAME_LEADERLESS_NOTICE,
     PARTY_NO_LONGER_EXISTS_ERROR,
     PRIVATE_EMPTY_PARTY_NOTICE,
 )
 from views.party.info_view import PartyInfoView, build_party_info_summary
-from views.party.list_view import PartyListView
-from views.party.modals import JoinPartyModal, PartySelfModal
+from views.party.list_view import PARTY_LIST_MEMBER_FILTER_VALUE, PartyListView
+from views.party.modals import CreatePartyModal, JoinPartyModal, PartySelfModal
 
 
 def _collect_text(item: object) -> str:
@@ -226,15 +228,40 @@ async def test_party_list_view_enforces_caller_only_pagination_and_clamps_shrink
     rendered_one_page = _collect_text(one_page_view.container)
     assert rendered_one_page.startswith("## Party List\n")
     assert "member" not in rendered_one_page
-    assert not any(isinstance(child, discord.ui.ActionRow) for child in one_page_view.container.children)
+    assert [btn.label for btn in _collect_action_buttons(one_page_view.container)] == ["Create"]
+    assert one_page_view.filter_select.min_values == 0
+    assert one_page_view.filter_select.max_values == 7
+    assert one_page_view.filter_select.required is False
+    assert [(opt.label, opt.value) for opt in one_page_view.filter_select.options] == [
+        ("My parties", PARTY_LIST_MEMBER_FILTER_VALUE),
+        *((label, category.value) for category, label in CATEGORY_DISPLAY_NAMES.items()),
+    ]
+    assert one_page_view.filter_select.options[0].description is None
+    container_children = list(one_page_view.container.children)
+    select_row_idx = next(
+        idx
+        for idx, child in enumerate(container_children)
+        if isinstance(child, discord.ui.ActionRow) and one_page_view.filter_select in child.children
+    )
+    list_body_idx = next(
+        idx
+        for idx, child in enumerate(container_children)
+        if isinstance(child, discord.ui.TextDisplay) and "• [alpha]" in child.content
+    )
+    assert list_body_idx == select_row_idx + 1
 
     two_page_view = PartyListView(
         db=db,
         author_id=100,
         list_page=PartyListPage(entries=(single_entry,), page=0, page_size=1, total_count=2, total_pages=2),
     )
-    assert any(isinstance(child, discord.ui.ActionRow) for child in two_page_view.container.children)
+    assert [btn.label for btn in _collect_action_buttons(two_page_view.container)] == [
+        "◀ Previous",
+        "Create",
+        "Next ▶",
+    ]
     assert two_page_view.prev_button.disabled is True
+    assert two_page_view.create_button.disabled is False
     assert two_page_view.next_button.disabled is False
 
     monkeypatch.setattr(list_module, "authorize_caller_interaction", AsyncMock(return_value=False))
@@ -254,7 +281,7 @@ async def test_party_list_view_enforces_caller_only_pagination_and_clamps_shrink
     await two_page_view.next_button.callback(next_ix)  # type: ignore[arg-type]
     assert two_page_view.page == 0
     assert two_page_view.total_pages == 1
-    assert not any(isinstance(child, discord.ui.ActionRow) for child in two_page_view.container.children)
+    assert [btn.label for btn in _collect_action_buttons(two_page_view.container)] == ["Create"]
     next_ix.edit_original_response.assert_awaited_once_with(view=two_page_view)
 
     err_view = PartyListView(
@@ -271,6 +298,249 @@ async def test_party_list_view_enforces_caller_only_pagination_and_clamps_shrink
     err_ix.response.is_done = MagicMock(return_value=True)
     await err_view.next_button.callback(err_ix)  # type: ignore[arg-type]
     err_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+
+
+async def test_party_list_view_filtering_pagination_and_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = MagicMock()
+    entry_boss = PartyListEntry(
+        party_id=ObjectId(),
+        server_id="1",
+        name="Alpha",
+        alias="alpha",
+        category=PartyCategory.BOSS,
+        access=PartyAccess.PUBLIC,
+        member_count=2,
+        leader_ids=("100",),
+    )
+    entry_movie = PartyListEntry(
+        party_id=ObjectId(),
+        server_id="1",
+        name="Beta",
+        alias="beta",
+        category=PartyCategory.MOVIE,
+        access=PartyAccess.PUBLIC,
+        member_count=1,
+        leader_ids=("200",),
+    )
+    list_msg = SimpleNamespace(id=700, edit=AsyncMock())
+    view = PartyListView(
+        db=db,
+        author_id=100,
+        list_page=PartyListPage(entries=(entry_boss,), page=1, page_size=1, total_count=2, total_pages=2),
+    )
+    view.message = list_msg  # type: ignore[assignment]
+
+    # Non-caller blocked from filter select.
+    monkeypatch.setattr(list_module, "authorize_caller_interaction", AsyncMock(return_value=False))
+    blocked_load = AsyncMock()
+    monkeypatch.setattr(list_module, "load_server_parties_page", blocked_load)
+    view.filter_select._values = [PARTY_LIST_MEMBER_FILTER_VALUE]
+    await view.filter_select.callback(_make_interaction(user_id=999))  # type: ignore[arg-type]
+    blocked_load.assert_not_awaited()
+    assert view.member_only is False
+
+    # Caller selects My parties + multiple categories -> resets to page 0, passes filters, syncs defaults.
+    monkeypatch.setattr(list_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    filtered_p0 = PartyListPage(entries=(entry_boss,), page=0, page_size=1, total_count=2, total_pages=2)
+    filtered_p1 = PartyListPage(entries=(entry_movie,), page=1, page_size=1, total_count=2, total_pages=2)
+    filter_load = AsyncMock(return_value=PartyListViewData(page=filtered_p0))
+    monkeypatch.setattr(list_module, "load_server_parties_page", filter_load)
+
+    view.filter_select._values = [
+        PARTY_LIST_MEMBER_FILTER_VALUE,
+        PartyCategory.MOVIE.value,
+        PartyCategory.BOSS.value,
+    ]
+    filter_ix = _make_interaction(user_id=100, message=list_msg)
+    await view.filter_select.callback(filter_ix)  # type: ignore[arg-type]
+    filter_load.assert_awaited_once_with(
+        db=db,
+        guild_id=1,
+        page=0,
+        page_size=1,
+        categories=(PartyCategory.BOSS, PartyCategory.MOVIE),
+        member_user_id=100,
+    )
+    assert view.page == 0
+    assert view.member_only is True
+    assert view.selected_categories == (PartyCategory.BOSS, PartyCategory.MOVIE)
+    assert view.has_active_filters is True
+    assert [opt.value for opt in view.filter_select.options if opt.default] == [
+        PARTY_LIST_MEMBER_FILTER_VALUE,
+        PartyCategory.BOSS.value,
+        PartyCategory.MOVIE.value,
+    ]
+    filter_ix.edit_original_response.assert_awaited_once_with(view=view)
+
+    # Pagination preserves active filters.
+    page_load = AsyncMock(return_value=PartyListViewData(page=filtered_p1))
+    monkeypatch.setattr(list_module, "load_server_parties_page", page_load)
+    page_ix = _make_interaction(user_id=100, message=list_msg)
+    await view.next_button.callback(page_ix)  # type: ignore[arg-type]
+    page_load.assert_awaited_once_with(
+        db=db,
+        guild_id=1,
+        page=1,
+        page_size=1,
+        categories=(PartyCategory.BOSS, PartyCategory.MOVIE),
+        member_user_id=100,
+    )
+    assert view.page == 1
+    assert "• [beta]" in _collect_text(view.container)
+
+    # DB failure during filter change leaves previous filter state and option defaults intact.
+    monkeypatch.setattr(
+        list_module,
+        "load_server_parties_page",
+        AsyncMock(side_effect=DatabaseUnavailableError("down")),
+    )
+    view.filter_select._values = [PartyCategory.TRAINING.value]
+    err_filter_ix = _make_interaction(user_id=100, message=list_msg)
+    err_filter_ix.response.is_done = MagicMock(return_value=True)
+    await view.filter_select.callback(err_filter_ix)  # type: ignore[arg-type]
+    err_filter_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+    assert view.member_only is True
+    assert view.selected_categories == (PartyCategory.BOSS, PartyCategory.MOVIE)
+    assert [opt.value for opt in view.filter_select.options if opt.default] == [
+        PARTY_LIST_MEMBER_FILTER_VALUE,
+        PartyCategory.BOSS.value,
+        PartyCategory.MOVIE.value,
+    ]
+
+    # Empty filtered result displays filtered empty-state text.
+    empty_filtered = PartyListPage(entries=(), page=0, page_size=1, total_count=0, total_pages=1)
+    monkeypatch.setattr(
+        list_module,
+        "load_server_parties_page",
+        AsyncMock(return_value=PartyListViewData(page=empty_filtered)),
+    )
+    view.filter_select._values = [PartyCategory.SERIES.value]
+    empty_ix = _make_interaction(user_id=100, message=list_msg)
+    await view.filter_select.callback(empty_ix)  # type: ignore[arg-type]
+    assert view.member_only is False
+    assert view.selected_categories == (PartyCategory.SERIES,)
+    assert "No parties match the selected filters." in _collect_text(view.container)
+
+    # Clearing all filters resets to unfiltered list.
+    clear_load = AsyncMock(return_value=PartyListViewData(page=filtered_p0))
+    monkeypatch.setattr(list_module, "load_server_parties_page", clear_load)
+    view.filter_select._values = []
+    clear_ix = _make_interaction(user_id=100, message=list_msg)
+    await view.filter_select.callback(clear_ix)  # type: ignore[arg-type]
+    clear_load.assert_awaited_once_with(
+        db=db,
+        guild_id=1,
+        page=0,
+        page_size=1,
+        categories=None,
+        member_user_id=None,
+    )
+    assert view.has_active_filters is False
+    assert [opt.value for opt in view.filter_select.options if opt.default] == []
+
+    # Timeout disables select, create button, and pagination buttons and edits message.
+    await view.on_timeout()
+    assert view.filter_select.disabled is True
+    assert view.create_button.disabled is True
+    assert view.prev_button.disabled is True
+    assert view.next_button.disabled is True
+    list_msg.edit.assert_awaited_once_with(view=view)
+
+
+async def test_party_list_view_create_button_opens_modal_and_transforms_to_info_view(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = MagicMock()
+    party = _make_party()
+    list_msg = SimpleNamespace(id=701, edit=AsyncMock())
+    view = PartyListView(
+        db=db,
+        author_id=100,
+        list_page=PartyListPage(entries=(), page=0, page_size=25, total_count=0, total_pages=1),
+    )
+    view.message = list_msg  # type: ignore[assignment]
+
+    # Non-caller blocked.
+    monkeypatch.setattr(list_module, "authorize_caller_interaction", AsyncMock(return_value=False))
+    denied_ix = _make_interaction(user_id=999, message=list_msg)
+    await view.create_button.callback(denied_ix)  # type: ignore[arg-type]
+    denied_ix.response.send_modal.assert_not_awaited()
+
+    # Each click opens a fresh CreatePartyModal.
+    monkeypatch.setattr(list_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    ix1 = _make_interaction(user_id=100, message=list_msg)
+    ix2 = _make_interaction(user_id=100, message=list_msg)
+    await view.create_button.callback(ix1)  # type: ignore[arg-type]
+    await view.create_button.callback(ix2)  # type: ignore[arg-type]
+    modal1 = ix1.response.send_modal.call_args.args[0]
+    modal2 = ix2.response.send_modal.call_args.args[0]
+    assert isinstance(modal1, CreatePartyModal)
+    assert isinstance(modal2, CreatePartyModal)
+    assert modal1 is not modal2
+    assert modal1.author_id == 100
+
+    # Successful submission transforms the list card in-place into PartyInfoView and stops PartyListView.
+    submit_ix = _make_interaction(user_id=100, message=list_msg)
+    await view.handle_create_submitted(submit_ix, CreatePartyResult(party=party))  # type: ignore[arg-type]
+    assert view.is_finished() is True
+    assert view.filter_select.disabled is True
+    assert view.create_button.disabled is True
+    submit_ix.response.edit_message.assert_awaited_once()
+    transformed_view = submit_ix.response.edit_message.call_args.kwargs["view"]
+    assert isinstance(transformed_view, PartyInfoView)
+    assert transformed_view.party_id == party.id
+    assert transformed_view.message is list_msg
+    assert "## [zak] Zakum Run" in _collect_text(transformed_view.container)
+    transformed_view.stop()
+
+    # If editing the message fails after creation, the new PartyInfoView is stopped and modal reports fallback.
+    fail_list_view = PartyListView(
+        db=db,
+        author_id=100,
+        list_page=PartyListPage(entries=(), page=0, page_size=25, total_count=0, total_pages=1),
+    )
+    monkeypatch.setattr(common_views, "fetch_active_timeout", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        modals_module,
+        "create_server_party",
+        AsyncMock(return_value=CreatePartyResult(party=party)),
+    )
+    created_info_views: list[PartyInfoView] = []
+    original_from_party = PartyInfoView.from_party
+
+    async def _capture_from_party(**kwargs: object) -> PartyInfoView:
+        created = await original_from_party(**kwargs)  # type: ignore[arg-type]
+        created_info_views.append(created)
+        return created
+
+    monkeypatch.setattr(list_module.PartyInfoView, "from_party", _capture_from_party)
+
+    fail_modal = CreatePartyModal(
+        db=db,
+        author_id=100,
+        on_success=fail_list_view.handle_create_submitted,
+    )
+    fail_modal.name_input._value = party.name
+    fail_modal.alias_input._value = party.alias
+    fail_modal.category_select._values = [PartyCategory.BOSS.value]
+    fail_modal.access_radio._value = PartyAccess.PUBLIC.value
+    fail_modal.description_input._value = ""
+
+    fail_ix = _make_interaction(user_id=100, message=list_msg)
+    fail_ix.response.edit_message = AsyncMock(
+        side_effect=discord.NotFound(response=SimpleNamespace(status=404, reason="Not Found"), message="gone")  # type: ignore[arg-type]
+    )
+    await fail_modal.on_submit(fail_ix)  # type: ignore[arg-type]
+    assert len(created_info_views) == 1
+    assert created_info_views[0].is_finished() is True
+    assert fail_list_view.is_finished() is False
+    fail_ix.response.send_message.assert_awaited_once()
+    fallback_msg = fail_ix.response.send_message.call_args.args[0]
+    assert "Created party **Zakum Run** (`zak`)." in fallback_msg
+    assert "The change succeeded, but the display could not be updated." in fallback_msg
+    fail_list_view.stop()
 
 
 async def test_party_info_view_buttons_quick_actions_and_live_refresh(
@@ -301,6 +571,7 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
     buttons = _collect_action_buttons(view.container)
     assert [btn.label for btn in buttons] == ["Join", "View members", "My info", "Leave"]
     rendered_info = _collect_text(view.container)
+    assert "## [zak] Zakum Run `Boss`\n-# 1 member" in rendered_info
     assert "[Alice](https://discord.com/users/100)" in rendered_info
     assert "Bishop Lv 265" not in rendered_info
 
