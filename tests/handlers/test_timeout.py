@@ -10,6 +10,7 @@ from db.constants import EmbedColor
 from db.models import ServerConfig, UserTimeout
 from handlers.common import is_mention_command_succeeded
 from handlers.timeout import handle_cancel_timeout, handle_list_timeouts, handle_timeout
+from services.context import GuildContext
 from services.timeout.actions import ApplyTimeoutResult, CancelTimeoutResult
 from services.timeout.errors import TimeoutServiceError
 from utils.duration import DurationErrorCode
@@ -276,7 +277,10 @@ async def test_handle_list_timeouts_formats_service_error_and_propagates_unexpec
     ):
         await handle_list_timeouts(db=db, context=context, extra="unexpected")
 
-    mock_list.assert_awaited_once_with(db=db, guild_id=111, extra="unexpected")
+    mock_list.assert_awaited_once_with(
+        ctx=GuildContext.from_command(context=context, db=db),
+        extra="unexpected",
+    )
     args, _kwargs = _assert_non_pinging_reply(context)
     assert args == ("Usage: `timeout list`",)
 

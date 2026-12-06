@@ -3,12 +3,17 @@ import logging
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db.constants import FameSource
 from handlers.common import validate_interaction_guild
 from services.common import get_embed_color
+from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.fame.actions import adjust_user_fame, set_user_fame_as_admin
-from services.fame.common import get_user_fame_summary, validate_fame_message, validate_fame_target
+from services.fame.common import (
+    FameActionSpec,
+    get_user_fame_summary,
+    validate_fame_message,
+    validate_fame_target,
+)
 from services.fame.errors import FameError
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, MAX_FAME_MESSAGE_LENGTH
 from utils.interactions import send_ephemeral_followup_error
@@ -57,14 +62,11 @@ async def handle_slash_adjust_fame(
     db: AsyncIOMotorDatabase,
     interaction: discord.Interaction,
     user: discord.Member,
-    delta: int,
-    action: str,
-    action_past: str,
-    source: FameSource,
+    spec: FameActionSpec,
     message: str | None = None,
 ) -> None:
     """Handles standard single-target `/fame raise` and `/fame drop` adjustments."""
-    if not await _validate_slash_target(interaction=interaction, user=user, allow_self=False, action=action):
+    if not await _validate_slash_target(interaction=interaction, user=user, allow_self=False, action=spec.action):
         return
 
     try:
@@ -80,21 +82,19 @@ async def handle_slash_adjust_fame(
         return
 
     await interaction.response.defer()
+    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
     try:
         result = await adjust_user_fame(
-            db=db,
-            guild_id=interaction.guild.id,
-            actor_id=interaction.user.id,
-            target_id=user.id,
-            delta=delta,
-            action=action,
-            source=source,
+            ctx=ctx,
+            actor=interaction.user,
+            target=user,
+            spec=spec,
         )
     except FameError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_fame_error_message(error=err))
         return
     except Exception:
-        logger.exception("Failed to %s fame for user %s", action_past, user.id)
+        logger.exception("Failed to %s fame for user %s", spec.action_past, user.id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
@@ -102,9 +102,7 @@ async def handle_slash_adjust_fame(
         db=db,
         actor=interaction.user,
         targets=[user],
-        action=action,
-        action_past=action_past,
-        delta=delta,
+        spec=spec,
         card_id=result.card_id,
         message=normalized_message,
         embed_color=result.embed_color,
@@ -129,12 +127,12 @@ async def handle_slash_set_fame(
         return
 
     await interaction.response.defer()
+    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
     try:
         result = await set_user_fame_as_admin(
-            db=db,
-            guild_id=interaction.guild.id,
+            ctx=ctx,
             actor=interaction.user,
-            target_id=user.id,
+            target=user,
             new_fame=value,
         )
     except AdminPermissionError:
@@ -169,10 +167,10 @@ async def handle_slash_check_fame(
         return
 
     target = user or interaction.user
+    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
     summary = await get_user_fame_summary(
-        db=db,
-        guild_id=interaction.guild.id,
-        user_id=target.id,
+        ctx=ctx,
+        user=target,
     )
     embed = build_fame_check_embed(
         target=target,

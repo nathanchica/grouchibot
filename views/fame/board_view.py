@@ -3,7 +3,6 @@ from collections.abc import Mapping
 from typing import Final
 
 import discord
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.fame import FameBoardPage, get_server_fame_board_page
 from utils.constants import GENERIC_ERROR
@@ -11,6 +10,8 @@ from utils.interactions import send_ephemeral_notice
 from utils.user import resolve_display_names
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
+    ViewContext,
+    ViewContextMixin,
     authorize_caller_interaction,
     sanitize_db_error_message,
 )
@@ -44,21 +45,18 @@ class _PaginationButton(discord.ui.Button["FameBoardView"]):
             await interaction.response.defer()
             return
 
-        bot = view.bot if view.bot is not None else getattr(interaction, "client", None)
-        guild = interaction.guild if interaction.guild is not None else view.guild
-        if view.guild is None and guild is not None:
-            view.guild = guild
+        ctx = view.sync_guild_context(interaction=interaction)
 
         await interaction.response.defer()
         try:
             new_board_page = await get_server_fame_board_page(
-                db=view.db,
-                server_id=str(guild.id),
+                db=ctx.db,
+                server_id=ctx.server_id,
                 page=target_page,
                 page_size=view.page_size,
             )
         except Exception as err:
-            logger.exception("Failed to load fame board page %s in server %s", target_page, guild.id)
+            logger.exception("Failed to load fame board page %s in server %s", target_page, ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
@@ -66,8 +64,8 @@ class _PaginationButton(discord.ui.Button["FameBoardView"]):
             return
 
         resolved_names = await resolve_display_names(
-            guild=guild,
-            bot=bot,
+            guild=ctx.guild,
+            bot=ctx.bot,
             user_ids=[entry.user_id for entry in new_board_page.entries],
             existing=view.display_names,
         )
@@ -76,31 +74,23 @@ class _PaginationButton(discord.ui.Button["FameBoardView"]):
         await interaction.edit_original_response(embed=view.build_current_embed(), view=view)
 
 
-class FameBoardView(discord.ui.View):
+class FameBoardView(ViewContextMixin, discord.ui.View):
     """Caller-only paginated view loading each server fame board page on demand."""
 
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase,
-        author_id: int,
+        view_ctx: ViewContext,
         board_page: FameBoardPage,
         display_names: Mapping[str, str] | None = None,
-        embed_color: int,
-        guild: discord.Guild | None = None,
-        bot: discord.Client | None = None,
         timeout: float = FAME_BOARD_TIMEOUT_SECONDS,
     ) -> None:
         if board_page.page_size <= 0:
             raise ValueError("page_size must be positive")
         super().__init__(timeout=timeout)
-        self.db = db
-        self.author_id = author_id
+        self.view_ctx = view_ctx
         self.board_page = board_page
         self.display_names: dict[str, str] = dict(display_names) if display_names is not None else {}
-        self.embed_color = embed_color
-        self.guild = guild
-        self.bot = bot
         self.page_size = board_page.page_size
         self.total_pages = board_page.total_pages
         self.page = board_page.page

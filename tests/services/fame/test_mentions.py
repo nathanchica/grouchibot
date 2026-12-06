@@ -11,8 +11,9 @@ from pymongo.errors import ServerSelectionTimeoutError
 from db.constants import EmbedColor, FameSource
 from db.errors import DuplicateRecordError
 from db.fame import FameBoardEntry, FameBoardPage
+from services.context import GuildContext
 from services.errors import CommonErrorCode
-from services.fame.common import FameProfileSummary
+from services.fame.common import MENTION_DROP_FAME, MENTION_RAISE_FAME, FameActionSpec, FameProfileSummary
 from services.fame.errors import FameError, FameErrorCode
 from services.fame.mentions import (
     MentionFameBoardResult,
@@ -59,6 +60,7 @@ async def test_prepare_mention_reply_assets_single_multi_drop_and_avatar_failure
     caplog: pytest.LogCaptureFixture,
 ):
     db = MagicMock()
+    ctx = GuildContext(db=db, guild_id=111)
     bob = _make_member(TARGET_1_ID)
     carol = _make_member(TARGET_2_ID)
     avatar_file = discord.File(io.BytesIO(b"png"), filename="fame_avatars.png")
@@ -69,14 +71,35 @@ async def test_prepare_mention_reply_assets_single_multi_drop_and_avatar_failure
         patch("services.fame.mentions.build_group_avatar_file", new=AsyncMock()) as mock_avatars,
     ):
         color, card_id, file_obj = await prepare_mention_reply_assets(
-            db=db,
-            guild_id=111,
-            action="raise",
+            ctx=ctx,
+            spec=MENTION_RAISE_FAME,
             actor_id=str(ACTOR_ID),
             all_targets=(bob,),
         )
     assert (color, card_id, file_obj) == (EmbedColor.GOLD.hex_value, "card123", None)
     mock_card.assert_awaited_once()
+    mock_avatars.assert_not_awaited()
+
+    no_button_raise_spec = FameActionSpec(
+        action="raise",
+        action_past="raised",
+        delta=1,
+        source=FameSource.FAME_MENTION_COMMAND,
+        include_join_in_button=False,
+    )
+    with (
+        patch("services.fame.mentions.get_embed_color", new=AsyncMock(return_value=EmbedColor.GOLD.hex_value)),
+        patch("services.fame.mentions.create_fame_card_safely", new=AsyncMock()) as mock_card,
+        patch("services.fame.mentions.build_group_avatar_file", new=AsyncMock()) as mock_avatars,
+    ):
+        color, card_id, file_obj = await prepare_mention_reply_assets(
+            ctx=ctx,
+            spec=no_button_raise_spec,
+            actor_id=str(ACTOR_ID),
+            all_targets=(bob,),
+        )
+    assert (color, card_id, file_obj) == (EmbedColor.GOLD.hex_value, None, None)
+    mock_card.assert_not_awaited()
     mock_avatars.assert_not_awaited()
 
     with (
@@ -87,9 +110,8 @@ async def test_prepare_mention_reply_assets_single_multi_drop_and_avatar_failure
         ) as mock_avatars,
     ):
         color, card_id, file_obj = await prepare_mention_reply_assets(
-            db=db,
-            guild_id=111,
-            action="drop",
+            ctx=ctx,
+            spec=MENTION_DROP_FAME,
             actor_id=str(ACTOR_ID),
             all_targets=(bob, carol),
         )
@@ -104,9 +126,8 @@ async def test_prepare_mention_reply_assets_single_multi_drop_and_avatar_failure
         patch("services.fame.mentions.build_group_avatar_file", new=AsyncMock(side_effect=RuntimeError("CDN fail"))),
     ):
         color, card_id, file_obj = await prepare_mention_reply_assets(
-            db=db,
-            guild_id=111,
-            action="raise",
+            ctx=ctx,
+            spec=MENTION_RAISE_FAME,
             actor_id=str(ACTOR_ID),
             all_targets=(bob, carol),
         )
@@ -129,9 +150,7 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
             mention_locks=locks,
             context=ctx,
             args=f"<@{TARGET_1_ID}>",
-            action="raise",
-            delta=1,
-            source=FameSource.FAME_MENTION_COMMAND,
+            spec=MENTION_RAISE_FAME,
         )
     assert already == MentionFameResult(status="already_executed")
     mock_parse.assert_not_awaited()
@@ -142,9 +161,7 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
             mention_locks=locks,
             context=ctx,
             args="   ",
-            action="raise",
-            delta=1,
-            source=FameSource.FAME_MENTION_COMMAND,
+            spec=MENTION_RAISE_FAME,
         )
     assert bare == MentionFameResult(status="show_usage")
 
@@ -157,9 +174,7 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
             mention_locks=locks,
             context=ctx,
             args="Bob",
-            action="raise",
-            delta=1,
-            source=FameSource.FAME_MENTION_COMMAND,
+            spec=MENTION_RAISE_FAME,
         )
     assert rejected_parse.status == "rejected"
     assert isinstance(rejected_parse.error, FameError)
@@ -182,9 +197,7 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
             mention_locks=locks,
             context=ctx,
             args=f"<@{ACTOR_ID}>",
-            action="raise",
-            delta=1,
-            source=FameSource.FAME_MENTION_COMMAND,
+            spec=MENTION_RAISE_FAME,
         )
     assert self_guard.status == "rejected"
     assert isinstance(self_guard.error, FameError)
@@ -206,9 +219,7 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
                 mention_locks=locks,
                 context=ctx,
                 args=f"<@{TARGET_1_ID}>",
-                action="raise",
-                delta=1,
-                source=FameSource.FAME_MENTION_COMMAND,
+                spec=MENTION_RAISE_FAME,
             )
         assert dup_res == MentionFameResult(status="already_executed")
 
@@ -225,9 +236,7 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
             mention_locks=locks,
             context=ctx,
             args=f"<@{TARGET_1_ID}>",
-            action="raise",
-            delta=1,
-            source=FameSource.FAME_MENTION_COMMAND,
+            spec=MENTION_RAISE_FAME,
         )
     assert fame_err_res.status == "rejected"
     assert isinstance(fame_err_res.error, FameError)
@@ -244,9 +253,7 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
             mention_locks=locks,
             context=ctx,
             args=f"<@{TARGET_1_ID}>",
-            action="raise",
-            delta=1,
-            source=FameSource.FAME_MENTION_COMMAND,
+            spec=MENTION_RAISE_FAME,
         )
     assert unexpected_res == MentionFameResult(status="error")
     assert "Failed to raise fame" in caplog.text
@@ -265,9 +272,7 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
             mention_locks=locks,
             context=ctx,
             args=f"<@{TARGET_1_ID}>",
-            action="raise",
-            delta=1,
-            source=FameSource.FAME_MENTION_COMMAND,
+            spec=MENTION_RAISE_FAME,
         )
 
 
@@ -306,9 +311,7 @@ async def test_execute_mention_fame_success_and_lock_serialization():
                 mention_locks=locks,
                 context=ctx,
                 args=f"<@{ACTOR_ID}> <@{TARGET_1_ID}> gg",
-                action="raise",
-                delta=1,
-                source=FameSource.FAME_MENTION_COMMAND,
+                spec=MENTION_RAISE_FAME,
             )
         )
         await started.wait()
@@ -318,9 +321,7 @@ async def test_execute_mention_fame_success_and_lock_serialization():
                 mention_locks=locks,
                 context=ctx,
                 args=f"<@{TARGET_1_ID}> edited",
-                action="raise",
-                delta=1,
-                source=FameSource.FAME_MENTION_COMMAND,
+                spec=MENTION_RAISE_FAME,
             )
         )
         await asyncio.sleep(0)
@@ -348,9 +349,8 @@ async def test_execute_mention_fame_success_and_lock_serialization():
         source_id=str(MSG_ID),
     )
     mock_assets.assert_awaited_once_with(
-        db=db,
-        guild_id=111,
-        action="raise",
+        ctx=GuildContext.from_command(context=ctx, db=db),
+        spec=MENTION_RAISE_FAME,
         actor_id=str(ACTOR_ID),
         all_targets=(alice, bob),
     )
@@ -399,7 +399,10 @@ async def test_execute_mention_fame_check_outcomes():
     ):
         success = await execute_mention_fame_check(db=db, context=ctx, args=f"<@{TARGET_1_ID}>")
     assert success == MentionFameCheckResult(status="success", target=bob, summary=summary)
-    mock_summary.assert_awaited_once_with(db=db, guild_id=111, user_id=TARGET_1_ID)
+    mock_summary.assert_awaited_once_with(
+        ctx=GuildContext.from_command(context=ctx, db=db),
+        user=bob,
+    )
 
 
 async def test_execute_mention_fame_board_outcomes():

@@ -8,6 +8,7 @@ import pytest
 from db.constants import DEFAULT_FAME_CARD_TTL, EmbedColor, FameSource
 from db.errors import DuplicateRecordError, TimeoutLookupError
 from db.models import FameCard, ServerConfig, UserTimeout
+from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.fame.actions import (
     AdminSetFameResult,
@@ -19,6 +20,7 @@ from services.fame.actions import (
     prepare_give_fame_button_click,
     set_user_fame_as_admin,
 )
+from services.fame.common import SLASH_DROP_FAME, SLASH_RAISE_FAME
 from services.fame.errors import FameError, FameErrorCode
 
 TEST_CARD_ID = "0123456789abcdef0123456789abcdef"
@@ -44,19 +46,17 @@ def _make_fame_card(
 
 async def test_adjust_user_fame_raise_drop_self_and_duplicate():
     db = MagicMock()
+    ctx = GuildContext(db=db, guild_id=111)
 
     with (
         patch("services.fame.actions.modify_user_fame", new=AsyncMock()) as mock_modify,
         pytest.raises(FameError) as self_exc,
     ):
         await adjust_user_fame(
-            db=db,
-            guild_id=111,
-            actor_id=222,
-            target_id=222,
-            delta=1,
-            action="raise",
-            source=FameSource.FAME_RAISE_COMMAND,
+            ctx=ctx,
+            actor=222,
+            target=222,
+            spec=SLASH_RAISE_FAME,
         )
     assert self_exc.value.code is FameErrorCode.SELF_FAME
     assert self_exc.value.context.action == "raise"
@@ -67,13 +67,10 @@ async def test_adjust_user_fame_raise_drop_self_and_duplicate():
         pytest.raises(FameError) as dup_exc,
     ):
         await adjust_user_fame(
-            db=db,
-            guild_id=111,
-            actor_id=222,
-            target_id=333,
-            delta=1,
-            action="raise",
-            source=FameSource.FAME_RAISE_COMMAND,
+            ctx=ctx,
+            actor=222,
+            target=333,
+            spec=SLASH_RAISE_FAME,
         )
     assert dup_exc.value.code is FameErrorCode.DUPLICATE_ACTION
     assert dup_exc.value.context.source == FameSource.FAME_RAISE_COMMAND
@@ -85,22 +82,16 @@ async def test_adjust_user_fame_raise_drop_self_and_duplicate():
         patch("services.fame.actions.create_fame_card_safely", new=AsyncMock(return_value=TEST_CARD_ID)) as mock_card,
     ):
         raise_res = await adjust_user_fame(
-            db=db,
-            guild_id=111,
-            actor_id=222,
-            target_id=333,
-            delta=1,
-            action="raise",
-            source=FameSource.FAME_RAISE_COMMAND,
+            ctx=ctx,
+            actor=222,
+            target=333,
+            spec=SLASH_RAISE_FAME,
         )
         drop_res = await adjust_user_fame(
-            db=db,
-            guild_id=111,
-            actor_id=222,
-            target_id=333,
-            delta=-1,
-            action="drop",
-            source=FameSource.FAME_DROP_COMMAND,
+            ctx=ctx,
+            actor=222,
+            target=333,
+            spec=SLASH_DROP_FAME,
         )
 
     assert raise_res == FameActionResult(
@@ -114,8 +105,7 @@ async def test_adjust_user_fame_raise_drop_self_and_duplicate():
         card_id=None,
     )
     mock_card.assert_awaited_once_with(
-        db=db,
-        server_id="111",
+        ctx=ctx,
         actor_id="222",
         target_ids=["333"],
     )
@@ -124,6 +114,7 @@ async def test_adjust_user_fame_raise_drop_self_and_duplicate():
 
 async def test_set_user_fame_as_admin_authorizes_and_sets():
     db = MagicMock()
+    ctx = GuildContext(db=db, guild_id=111)
     actor = MagicMock(spec=discord.Member)
     actor.id = 222
     config = ServerConfig(server_id="111", embed_color=EmbedColor.PURPLE, admin_role_ids=["999"])
@@ -133,7 +124,7 @@ async def test_set_user_fame_as_admin_authorizes_and_sets():
         patch("services.fame.actions.execute_set_user_fame_as_admin", new=AsyncMock()) as mock_exec,
         pytest.raises(AdminPermissionError),
     ):
-        await set_user_fame_as_admin(db=db, guild_id=111, actor=actor, target_id=333, new_fame=10)
+        await set_user_fame_as_admin(ctx=ctx, actor=actor, target=333, new_fame=10)
     mock_exec.assert_not_awaited()
 
     with (
@@ -143,7 +134,7 @@ async def test_set_user_fame_as_admin_authorizes_and_sets():
             new=AsyncMock(return_value={"333": 99}),
         ) as mock_exec,
     ):
-        result = await set_user_fame_as_admin(db=db, guild_id=111, actor=actor, target_id=333, new_fame=99)
+        result = await set_user_fame_as_admin(ctx=ctx, actor=actor, target=333, new_fame=99)
 
     assert result == AdminSetFameResult(new_total=99, embed_color=EmbedColor.PURPLE.hex_value)
     mock_auth.assert_awaited_once_with(db=db, guild_id=111, user=actor)
@@ -159,13 +150,13 @@ async def test_set_user_fame_as_admin_authorizes_and_sets():
 async def test_prepare_give_fame_button_click_handles_timeout_ttl_and_card_errors(caplog: pytest.LogCaptureFixture):
     now = datetime.now(UTC)
     db = MagicMock()
+    ctx = GuildContext(db=db, guild_id=111)
 
     with patch("services.fame.actions.fetch_active_timeout", new=AsyncMock(side_effect=TimeoutLookupError("err"))):
         err_prep = await prepare_give_fame_button_click(
-            db=db,
+            ctx=ctx,
             card_id=TEST_CARD_ID,
-            guild_id=111,
-            user_id=444,
+            user=444,
             message_id=555,
             message_created_at=now,
         )
@@ -175,10 +166,9 @@ async def test_prepare_give_fame_button_click_handles_timeout_ttl_and_card_error
     timeout = UserTimeout(server_id="111", user_id="444", moderator_id="222", expires_at=expires)
     with patch("services.fame.actions.fetch_active_timeout", new=AsyncMock(return_value=timeout)):
         to_prep = await prepare_give_fame_button_click(
-            db=db,
+            ctx=ctx,
             card_id=TEST_CARD_ID,
-            guild_id=111,
-            user_id=444,
+            user=444,
             message_id=555,
             message_created_at=now,
         )
@@ -190,15 +180,44 @@ async def test_prepare_give_fame_button_click_handles_timeout_ttl_and_card_error
         patch("services.fame.actions.get_fame_card_record", new=AsyncMock()) as mock_get_card,
     ):
         expired_ttl = await prepare_give_fame_button_click(
-            db=db,
+            ctx=ctx,
             card_id=TEST_CARD_ID,
-            guild_id=111,
-            user_id=444,
+            user=444,
             message_id=555,
             message_created_at=now - DEFAULT_FAME_CARD_TTL - timedelta(seconds=1),
         )
     assert expired_ttl.status == "expired"
     mock_get_card.assert_not_awaited()
+
+    future_created = now + timedelta(days=365)
+    with (
+        patch("services.fame.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock()) as mock_get_card,
+    ):
+        ctx_now_expired = await prepare_give_fame_button_click(
+            ctx=ctx.with_now(now=future_created + DEFAULT_FAME_CARD_TTL),
+            card_id=TEST_CARD_ID,
+            user=444,
+            message_id=555,
+            message_created_at=future_created,
+        )
+    assert ctx_now_expired.status == "expired"
+    mock_get_card.assert_not_awaited()
+
+    past_created = now - timedelta(days=365)
+    with (
+        patch("services.fame.actions.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=None)) as mock_get_card,
+    ):
+        ctx_now_not_expired = await prepare_give_fame_button_click(
+            ctx=ctx.with_now(now=past_created + timedelta(minutes=5)),
+            card_id=TEST_CARD_ID,
+            user=444,
+            message_id=555,
+            message_created_at=past_created,
+        )
+    assert ctx_now_not_expired.status == "expired"
+    mock_get_card.assert_awaited_once_with(db=db, card_id=TEST_CARD_ID)
 
     with (
         caplog.at_level(logging.WARNING),
@@ -216,16 +235,16 @@ async def test_prepare_give_fame_button_click_handles_timeout_ttl_and_card_error
         ),
     ):
         db_err = await prepare_give_fame_button_click(
-            db=db, card_id=TEST_CARD_ID, guild_id=111, user_id=444, message_id=555, message_created_at=now
+            ctx=ctx, card_id=TEST_CARD_ID, user=444, message_id=555, message_created_at=now
         )
         missing_card = await prepare_give_fame_button_click(
-            db=db, card_id=TEST_CARD_ID, guild_id=111, user_id=444, message_id=555, message_created_at=now
+            ctx=ctx, card_id=TEST_CARD_ID, user=444, message_id=555, message_created_at=now
         )
         wrong_server = await prepare_give_fame_button_click(
-            db=db, card_id=TEST_CARD_ID, guild_id=111, user_id=444, message_id=555, message_created_at=now
+            ctx=ctx, card_id=TEST_CARD_ID, user=444, message_id=555, message_created_at=now
         )
         bad_action = await prepare_give_fame_button_click(
-            db=db, card_id=TEST_CARD_ID, guild_id=111, user_id=444, message_id=555, message_created_at=None
+            ctx=ctx, card_id=TEST_CARD_ID, user=444, message_id=555, message_created_at=None
         )
 
     assert db_err.status == "error"
@@ -239,6 +258,7 @@ async def test_prepare_give_fame_button_click_handles_timeout_ttl_and_card_error
 async def test_prepare_give_fame_button_click_eligibility_and_ready_context():
     now = datetime.now(UTC)
     db = MagicMock()
+    ctx = GuildContext(db=db, guild_id=111)
     single_card = _make_fame_card(actor_id="222", target_ids=["333"])
     party_card = _make_fame_card(actor_id="222", target_ids=["222", "333", "444"])
 
@@ -247,10 +267,10 @@ async def test_prepare_give_fame_button_click_eligibility_and_ready_context():
         patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=single_card)),
     ):
         actor_prep = await prepare_give_fame_button_click(
-            db=db, card_id=TEST_CARD_ID, guild_id=111, user_id=222, message_id=555, message_created_at=now
+            ctx=ctx, card_id=TEST_CARD_ID, user=222, message_id=555, message_created_at=now
         )
         self_prep = await prepare_give_fame_button_click(
-            db=db, card_id=TEST_CARD_ID, guild_id=111, user_id=333, message_id=555, message_created_at=now
+            ctx=ctx, card_id=TEST_CARD_ID, user=333, message_id=555, message_created_at=now
         )
 
     assert actor_prep.status == "rejected"
@@ -265,10 +285,10 @@ async def test_prepare_give_fame_button_click_eligibility_and_ready_context():
         patch("services.fame.actions.get_fame_card_record", new=AsyncMock(return_value=party_card)),
     ):
         target_prep = await prepare_give_fame_button_click(
-            db=db, card_id=TEST_CARD_ID, guild_id=111, user_id=333, message_id=555, message_created_at=now
+            ctx=ctx, card_id=TEST_CARD_ID, user=333, message_id=555, message_created_at=now
         )
         bystander_prep = await prepare_give_fame_button_click(
-            db=db, card_id=TEST_CARD_ID, guild_id=111, user_id=666, message_id=555, message_created_at=now
+            ctx=ctx, card_id=TEST_CARD_ID, user=666, message_id=555, message_created_at=now
         )
 
     assert target_prep.status == "ready"

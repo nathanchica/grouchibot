@@ -9,11 +9,13 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import DEFAULT_FAME_CARD_TTL
 from db.validators import validate_fame_card_id
+from services.context import GuildContext
 from services.fame.actions import (
     FAME_BUTTON_ACTION_SPECS,
     execute_give_fame_button_click,
     prepare_give_fame_button_click,
 )
+from services.fame.common import FameActionSpec
 from services.fame.errors import FameError
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
@@ -165,11 +167,11 @@ class GiveFameButton(
             await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
             return
 
+        ctx = GuildContext.from_interaction(db=self.db, interaction=interaction)
         prep = await prepare_give_fame_button_click(
-            db=self.db,
+            ctx=ctx,
             card_id=self.card_id,
-            guild_id=interaction.guild.id,
-            user_id=interaction.user.id,
+            user=interaction.user,
             message_id=interaction.message.id,
             message_created_at=_get_message_created_at(interaction.message),
             ttl=self.ttl,
@@ -222,9 +224,7 @@ class FameActionView(discord.ui.LayoutView):
         db: AsyncIOMotorDatabase,
         actor: discord.User | discord.Member,
         targets: Sequence[discord.Member],
-        action: str,
-        action_past: str,
-        delta: int,
+        spec: FameActionSpec,
         include_actor: bool = False,
         card_id: str | None = None,
         avatar_filename: str | None = None,
@@ -232,8 +232,8 @@ class FameActionView(discord.ui.LayoutView):
         embed_color: int = FAME_EMBED_COLOR,
         button_ttl: timedelta = FAME_ACTION_BUTTON_TTL,
     ):
-        if action not in _SUPPORTED_ACTIONS:
-            raise ValueError(f"Unsupported fame button action: {action!r}")
+        if spec.action not in _SUPPORTED_ACTIONS:
+            raise ValueError(f"Unsupported fame button action: {spec.action!r}")
 
         unique_targets_by_id: dict[int, discord.Member] = {}
         for target in targets:
@@ -247,20 +247,21 @@ class FameActionView(discord.ui.LayoutView):
             avatar_filename.strip() if isinstance(avatar_filename, str) and avatar_filename.strip() else None
         )
 
-        ui_spec = _BUTTON_UI_CONFIG.get(action)
+        ui_spec = _BUTTON_UI_CONFIG.get(spec.action)
         super().__init__(timeout=None)
         self.db = db
         self.actor_id = actor.id
         self.target_ids = tuple(target.id for target in unique_targets)
         self.include_actor = include_actor
         self.card_id = normalized_card_id
-        self.action = action
-        self.delta = delta
+        self.spec = spec
+        self.action = spec.action
+        self.delta = spec.delta
         self.message: discord.Message | discord.WebhookMessage | None = None
 
         self.action_button: GiveFameButton | None = None
         self.prompt_display: discord.ui.TextDisplay | None = None
-        if ui_spec is not None and normalized_card_id is not None:
+        if ui_spec is not None and spec.include_join_in_button and normalized_card_id is not None:
             button_target_ids = tuple(
                 dict.fromkeys(([actor.id] if include_actor else []) + [target.id for target in unique_targets])
             )
@@ -269,13 +270,13 @@ class FameActionView(discord.ui.LayoutView):
                 card_id=normalized_card_id,
                 actor_id=actor.id,
                 target_ids=button_target_ids,
-                action=action,
+                action=spec.action,
                 ttl=button_ttl,
             )
             self.prompt_display = discord.ui.TextDisplay(format_action_prompt(actor=actor, include_actor=include_actor))
 
         self.text_display = discord.ui.TextDisplay(
-            format_action_headline(actor=actor, targets=unique_targets, action_past=action_past)
+            format_action_headline(actor=actor, targets=unique_targets, action_past=spec.action_past)
         )
         normalized_message = normalize_single_line(text=message) if message is not None else None
         self.message_display: discord.ui.TextDisplay | None = (

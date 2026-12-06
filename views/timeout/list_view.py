@@ -4,10 +4,9 @@ from collections.abc import Sequence
 from typing import Final
 
 import discord
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.models import UserTimeout
-from views.common import authorize_admin_interaction
+from views.common import ViewContext, ViewContextMixin, authorize_admin_interaction
 from views.timeout.formatting import TIMEOUT_LIST_PAGE_SIZE, build_timeout_list_embed
 
 logger = logging.getLogger(__name__)
@@ -41,26 +40,22 @@ class _PaginationButton(discord.ui.Button["TimeoutListView"]):
         await interaction.response.edit_message(embed=view.build_current_embed(), view=view)
 
 
-class TimeoutListView(discord.ui.View):
+class TimeoutListView(ViewContextMixin, discord.ui.View):
     """Caller-only paginated view for browsing active timeouts when more than one page exists."""
 
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase,
-        author_id: int,
+        view_ctx: ViewContext,
         timeouts: Sequence[UserTimeout],
-        embed_color: int,
         page_size: int = TIMEOUT_LIST_PAGE_SIZE,
         timeout: float = TIMEOUT_LIST_TIMEOUT_SECONDS,
     ) -> None:
         if page_size <= 0:
             raise ValueError("page_size must be positive")
         super().__init__(timeout=timeout)
-        self.db = db
-        self.author_id = author_id
+        self.view_ctx = view_ctx
         self.timeouts = tuple(timeouts)
-        self.embed_color = embed_color
         self.page_size = page_size
         self.total_pages = max(1, math.ceil(len(self.timeouts) / page_size))
         self.page = 0

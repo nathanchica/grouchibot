@@ -5,7 +5,6 @@ from datetime import datetime
 from typing import Final, Literal
 
 import discord
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import EmbedColor
 from db.errors import TimeoutLookupError, is_database_error
@@ -27,6 +26,7 @@ from services.config.common import (
     validate_party_divider_role,
 )
 from services.config.errors import ConfigError, ConfigErrorCode
+from services.context import GuildContext
 from services.errors import AdminPermissionError
 
 logger = logging.getLogger(__name__)
@@ -54,58 +54,56 @@ class EmojiPickerReactionOutcome:
 
 async def update_embed_color(
     *,
-    db: AsyncIOMotorDatabase,
-    guild_id: int,
+    ctx: GuildContext,
     embed_color: EmbedColor | str,
 ) -> ServerConfig:
-    """Persists a new embed color for `guild_id`."""
+    """Persists a new embed color for the server."""
     return await set_embed_color(
-        db=db,
-        server_id=str(guild_id),
+        db=ctx.db,
+        server_id=ctx.server_id,
         embed_color=embed_color,
     )
 
 
 async def update_admin_roles(
     *,
-    db: AsyncIOMotorDatabase,
-    guild_id: int,
+    ctx: GuildContext,
     actor: discord.User | discord.Member,
     proposed_role_ids: Iterable[str],
 ) -> ServerConfig:
-    """Validates non-self-lockout and persists updated admin role IDs for `guild_id`."""
+    """Validates non-self-lockout and persists updated admin role IDs for the server."""
     role_ids = list(proposed_role_ids)
     ensure_not_self_lockout(user=actor, proposed_role_ids=role_ids)
     return await set_admin_roles(
-        db=db,
-        server_id=str(guild_id),
+        db=ctx.db,
+        server_id=ctx.server_id,
         role_ids=role_ids,
     )
 
 
 async def update_party_divider_role(
     *,
-    db: AsyncIOMotorDatabase,
-    guild: discord.Guild,
+    ctx: GuildContext,
     role: discord.Role | None,
 ) -> ServerConfig:
-    """Validates hierarchy and persists the party divider role ID for `guild`."""
-    validated_role_id = validate_party_divider_role(role=role, guild=guild)
+    """Validates hierarchy and persists the party divider role ID for the guild."""
+    if ctx.guild is None:
+        raise ValueError("GuildContext.guild is required to update party divider role")
+    validated_role_id = validate_party_divider_role(role=role, guild=ctx.guild)
     return await set_party_divider_role(
-        db=db,
-        server_id=str(guild.id),
+        db=ctx.db,
+        server_id=ctx.server_id,
         role_id=validated_role_id,
     )
 
 
 async def update_fame_emojis(
     *,
-    db: AsyncIOMotorDatabase,
-    guild_id: int,
+    ctx: GuildContext,
     fame_emoji_id: str | None,
     defame_emoji_id: str | None,
 ) -> ServerConfig:
-    """Validates distinctness and persists updated fame/defame reaction emojis for `guild_id`."""
+    """Validates distinctness and persists updated fame/defame reaction emojis for the server."""
     try:
         normalized_fame, normalized_defame = validate_fame_emoji_ids(
             fame_emoji_id=fame_emoji_id,
@@ -115,8 +113,8 @@ async def update_fame_emojis(
         raise ConfigError.same_fame_emoji() from err
 
     return await set_fame_emojis(
-        db=db,
-        server_id=str(guild_id),
+        db=ctx.db,
+        server_id=ctx.server_id,
         fame_emoji_id=normalized_fame,
         defame_emoji_id=normalized_defame,
     )
@@ -124,16 +122,14 @@ async def update_fame_emojis(
 
 async def clear_fame_emoji(
     *,
-    db: AsyncIOMotorDatabase,
-    guild_id: int,
+    ctx: GuildContext,
     config: ServerConfig,
     field: Literal["fame", "defame"],
 ) -> ServerConfig:
     """Clears either the fame or defame reaction emoji while preserving the other field."""
     new_fame, new_defame = build_updated_fame_emojis(config=config, field=field, emoji_value=None)
     return await update_fame_emojis(
-        db=db,
-        guild_id=guild_id,
+        ctx=ctx,
         fame_emoji_id=new_fame,
         defame_emoji_id=new_defame,
     )
@@ -141,32 +137,33 @@ async def clear_fame_emoji(
 
 async def reset_server_config(
     *,
-    db: AsyncIOMotorDatabase,
-    guild_id: int,
+    ctx: GuildContext,
     actor: discord.User | discord.Member,
 ) -> ServerConfig:
     """Validates non-self-lockout and resets all server configuration settings to defaults."""
     ensure_not_self_lockout(user=actor, proposed_role_ids=[])
     return await upsert_server_config(
-        db=db,
-        server_id=str(guild_id),
+        db=ctx.db,
+        server_id=ctx.server_id,
     )
 
 
 async def process_emoji_picker_reaction(
     *,
-    db: AsyncIOMotorDatabase,
-    guild: discord.Guild,
+    ctx: GuildContext,
     user_id: int,
     actor: discord.Member | None,
     field: Literal["fame", "defame"],
     raw_emoji: str | None,
 ) -> EmojiPickerReactionOutcome:
     """Validates timeout/admin permissions, validates the reacted emoji, and persists it."""
+    if ctx.guild is None:
+        raise ValueError("GuildContext.guild is required to process emoji picker reaction")
+
     try:
         timeout = await fetch_active_timeout(
-            db=db,
-            guild_id=guild.id,
+            db=ctx.db,
+            guild_id=ctx.guild_id,
             user_id=user_id,
         )
     except TimeoutLookupError:
@@ -179,14 +176,14 @@ async def process_emoji_picker_reaction(
 
     try:
         latest_config = await authorize_server_admin(
-            db=db,
-            guild_id=guild.id,
+            db=ctx.db,
+            guild_id=ctx.guild_id,
             user=actor,
         )
     except AdminPermissionError:
         return EmojiPickerReactionOutcome(status="unauthorized")
     except Exception as err:
-        logger.exception("Failed to reload config during emoji reaction in server %s", guild.id)
+        logger.exception("Failed to reload config during emoji reaction in server %s", ctx.guild_id)
         return EmojiPickerReactionOutcome(
             status="load_error",
             is_db_error=is_database_error(exc=err),
@@ -196,7 +193,7 @@ async def process_emoji_picker_reaction(
     try:
         parsed_emoji = validate_emoji_input(
             raw=raw_emoji,
-            guild=guild,
+            guild=ctx.guild,
             field_name=field_name,
         )
         if parsed_emoji is None:
@@ -217,15 +214,14 @@ async def process_emoji_picker_reaction(
 
     try:
         updated_config = await update_fame_emojis(
-            db=db,
-            guild_id=guild.id,
+            ctx=ctx,
             fame_emoji_id=new_fame,
             defame_emoji_id=new_defame,
         )
     except ConfigError:
         raise
     except Exception as err:
-        logger.exception("Failed to save fame emojis for server %s", guild.id)
+        logger.exception("Failed to save fame emojis for server %s", ctx.guild_id)
         return EmojiPickerReactionOutcome(
             status="save_error",
             is_db_error=is_database_error(exc=err),

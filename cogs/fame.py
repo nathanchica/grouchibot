@@ -3,7 +3,6 @@ from discord import app_commands
 from discord.ext import commands
 
 from command_docs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS
-from db.constants import FameSource
 from handlers.fame.mention import (
     handle_mention_fame,
     handle_mention_fame_board,
@@ -15,6 +14,12 @@ from handlers.fame.slash import (
     handle_slash_check_fame,
     handle_slash_fame_board,
     handle_slash_set_fame,
+)
+from services.fame.common import (
+    MENTION_DROP_FAME,
+    MENTION_RAISE_FAME,
+    SLASH_DROP_FAME,
+    SLASH_RAISE_FAME,
 )
 from utils.constants import MAX_FAME_MESSAGE_LENGTH
 from utils.lock import KeyedAsyncLock
@@ -48,10 +53,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             db=self.bot.db,
             interaction=interaction,
             user=user,
-            delta=1,
-            action="raise",
-            action_past="raised",
-            source=FameSource.FAME_RAISE_COMMAND,
+            spec=SLASH_RAISE_FAME,
             message=message,
         )
 
@@ -72,10 +74,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             db=self.bot.db,
             interaction=interaction,
             user=user,
-            delta=-1,
-            action="drop",
-            action_past="dropped",
-            source=FameSource.FAME_DROP_COMMAND,
+            spec=SLASH_DROP_FAME,
             message=message,
         )
 
@@ -120,10 +119,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             mention_locks=self._mention_locks,
             context=context,
             args=args,
-            action="raise",
-            action_past="raised",
-            delta=1,
-            source=FameSource.FAME_MENTION_COMMAND,
+            spec=MENTION_RAISE_FAME,
             doc=FAME_COMMAND_DOCS,
             command_path="fame",
         )
@@ -154,10 +150,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             mention_locks=self._mention_locks,
             context=context,
             args=args,
-            action="drop",
-            action_past="dropped",
-            delta=-1,
-            source=FameSource.DEFAME_MENTION_COMMAND,
+            spec=MENTION_DROP_FAME,
             doc=DEFAME_COMMAND_DOCS,
             command_path="defame",
         )

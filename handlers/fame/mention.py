@@ -1,19 +1,19 @@
 from discord.ext import commands
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db.constants import FameSource
 from handlers.common import mark_mention_command_succeeded, reply_mention_usage, validate_mention_guild
+from services.fame.common import FameActionSpec
 from services.fame.errors import FameError
 from services.fame.mentions import (
     execute_mention_fame,
     execute_mention_fame_board,
     execute_mention_fame_check,
 )
-from services.fame.parser import FameAction
 from utils.constants import GENERIC_ERROR
 from utils.documentation import CommandDoc
 from utils.interactions import send_non_pinging_reply
 from utils.lock import KeyedAsyncLock
+from views.common import ViewContext
 from views.fame.board_view import FameBoardView
 from views.fame.card import FameActionView
 from views.fame.formatting import (
@@ -41,10 +41,7 @@ async def handle_mention_fame(
     mention_locks: KeyedAsyncLock[tuple[str, str]],
     context: commands.Context,
     args: str | None,
-    action: FameAction,
-    action_past: str,
-    delta: int,
-    source: FameSource,
+    spec: FameActionSpec,
     doc: CommandDoc,
     command_path: str,
 ) -> None:
@@ -57,9 +54,7 @@ async def handle_mention_fame(
         mention_locks=mention_locks,
         context=context,
         args=args,
-        action=action,
-        delta=delta,
-        source=source,
+        spec=spec,
     )
 
     if outcome.status == "already_executed":
@@ -78,9 +73,7 @@ async def handle_mention_fame(
         db=bot.db,
         actor=context.author,
         targets=outcome.parsed.targets,
-        action=action,
-        action_past=action_past,
-        delta=delta,
+        spec=spec,
         include_actor=outcome.parsed.include_actor,
         card_id=outcome.card_id,
         avatar_filename=outcome.avatar_file.filename if outcome.avatar_file is not None else None,
@@ -159,13 +152,14 @@ async def handle_mention_fame_board(
         return
 
     view = FameBoardView(
-        db=bot.db,
-        author_id=context.author.id,
+        view_ctx=ViewContext.from_command(
+            context=context,
+            db=bot.db,
+            bot=bot,
+            embed_color=outcome.embed_color,
+        ),
         board_page=outcome.page,
         display_names=outcome.display_names,
-        embed_color=outcome.embed_color,
-        guild=context.guild,
-        bot=bot,
     )
     view.message = await send_non_pinging_reply(
         context=context,

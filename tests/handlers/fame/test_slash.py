@@ -10,9 +10,10 @@ from handlers.fame.slash import (
     handle_slash_fame_board,
     handle_slash_set_fame,
 )
+from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.fame.actions import AdminSetFameResult, FameActionResult
-from services.fame.common import FameProfileSummary
+from services.fame.common import SLASH_DROP_FAME, SLASH_RAISE_FAME, FameActionSpec, FameProfileSummary
 from services.fame.errors import FameError
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
 from views.fame.card import FameActionView, GiveFameButton
@@ -63,10 +64,7 @@ async def test_handle_slash_adjust_fame_rejects_outside_guild_and_invalid_inputs
             db=db,
             interaction=dm_interaction,
             user=bob,
-            delta=1,
-            action="raise",
-            action_past="raised",
-            source=FameSource.FAME_RAISE_COMMAND,
+            spec=SLASH_RAISE_FAME,
         )
     dm_interaction.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
     dm_interaction.response.defer.assert_not_awaited()
@@ -79,10 +77,7 @@ async def test_handle_slash_adjust_fame_rejects_outside_guild_and_invalid_inputs
             db=db,
             interaction=self_interaction,
             user=self_target,
-            delta=1,
-            action="raise",
-            action_past="raised",
-            source=FameSource.FAME_RAISE_COMMAND,
+            spec=SLASH_RAISE_FAME,
         )
     self_interaction.response.send_message.assert_awaited_once_with("You cannot raise your own fame!", ephemeral=True)
     self_interaction.response.defer.assert_not_awaited()
@@ -95,10 +90,7 @@ async def test_handle_slash_adjust_fame_rejects_outside_guild_and_invalid_inputs
             db=db,
             interaction=bot_interaction,
             user=bot_target,
-            delta=-1,
-            action="drop",
-            action_past="dropped",
-            source=FameSource.FAME_DROP_COMMAND,
+            spec=SLASH_DROP_FAME,
         )
     bot_interaction.response.send_message.assert_awaited_once_with("You cannot drop fame for a bot!", ephemeral=True)
     bot_interaction.response.defer.assert_not_awaited()
@@ -114,10 +106,7 @@ async def test_handle_slash_adjust_fame_rejects_outside_guild_and_invalid_inputs
                 db=db,
                 interaction=msg_interaction,
                 user=bob,
-                delta=1,
-                action="raise",
-                action_past="raised",
-                source=FameSource.FAME_RAISE_COMMAND,
+                spec=SLASH_RAISE_FAME,
                 message=bad_message,
             )
         msg_interaction.response.send_message.assert_awaited_once_with(expected_msg, ephemeral=True)
@@ -126,17 +115,14 @@ async def test_handle_slash_adjust_fame_rejects_outside_guild_and_invalid_inputs
 
 
 @pytest.mark.parametrize(
-    ("delta", "action", "action_past", "source", "raw_message", "expected_message", "card_id"),
+    ("spec", "raw_message", "expected_message", "card_id"),
     [
-        (1, "raise", "raised", FameSource.FAME_RAISE_COMMAND, "  Great carry!  ", '### "Great carry!"', TEST_CARD_ID),
-        (-1, "drop", "dropped", FameSource.FAME_DROP_COMMAND, "   \t ", None, None),
+        (SLASH_RAISE_FAME, "  Great carry!  ", '### "Great carry!"', TEST_CARD_ID),
+        (SLASH_DROP_FAME, "   \t ", None, None),
     ],
 )
 async def test_handle_slash_adjust_fame_success_defers_and_sends_action_view(
-    delta: int,
-    action: str,
-    action_past: str,
-    source: FameSource,
+    spec: FameActionSpec,
     raw_message: str,
     expected_message: str | None,
     card_id: str | None,
@@ -163,23 +149,17 @@ async def test_handle_slash_adjust_fame_success_defers_and_sends_action_view(
             db=db,
             interaction=interaction,
             user=bob,
-            delta=delta,
-            action=action,
-            action_past=action_past,
-            source=source,
+            spec=spec,
             message=raw_message,
         )
 
     assert events == ["defer", "service"]
     interaction.response.defer.assert_awaited_once_with()
     mock_adjust.assert_awaited_once_with(
-        db=db,
-        guild_id=111,
-        actor_id=222,
-        target_id=333,
-        delta=delta,
-        action=action,
-        source=source,
+        ctx=GuildContext.from_interaction(db=db, interaction=interaction),
+        actor=interaction.user,
+        target=bob,
+        spec=spec,
     )
 
     interaction.followup.send.assert_awaited_once()
@@ -191,7 +171,7 @@ async def test_handle_slash_adjust_fame_success_defers_and_sends_action_view(
     assert view.actor_id == 222
     assert view.target_ids == (333,)
     assert view.container.accent_colour == EmbedColor.BLURPLE.hex_value
-    assert action_past in view.text_display.content
+    assert spec.action_past in view.text_display.content
     if expected_message is None:
         assert view.message_display is None
     else:
@@ -235,10 +215,7 @@ async def test_handle_slash_adjust_fame_handles_errors_after_defer(
             db=db,
             interaction=interaction,
             user=bob,
-            delta=1,
-            action="raise",
-            action_past="raised",
-            source=FameSource.FAME_RAISE_COMMAND,
+            spec=SLASH_RAISE_FAME,
         )
 
     interaction.response.defer.assert_awaited_once_with()
@@ -285,10 +262,9 @@ async def test_handle_slash_set_fame_success_allows_self_target_and_sends_embed(
     assert events == ["defer", "service"]
     interaction.response.defer.assert_awaited_once_with()
     mock_set.assert_awaited_once_with(
-        db=db,
-        guild_id=111,
+        ctx=GuildContext.from_interaction(db=db, interaction=interaction),
         actor=interaction.user,
-        target_id=222,
+        target=self_target,
         new_fame=42,
     )
     interaction.delete_original_response.assert_not_awaited()
@@ -339,7 +315,10 @@ async def test_handle_slash_check_fame_rejects_outside_guild_and_defaults_or_use
         new=AsyncMock(return_value=FameProfileSummary(total_fame=7, embed_color=EmbedColor.GREEN.hex_value)),
     ) as mock_summary:
         await handle_slash_check_fame(db=db, interaction=self_interaction, user=None)
-    mock_summary.assert_awaited_once_with(db=db, guild_id=111, user_id=222)
+    mock_summary.assert_awaited_once_with(
+        ctx=GuildContext.from_interaction(db=db, interaction=self_interaction),
+        user=self_interaction.user,
+    )
     self_embed = self_interaction.response.send_message.await_args.kwargs["embed"]
     assert isinstance(self_embed, discord.Embed)
     assert self_embed.title == "Alice"
@@ -353,7 +332,10 @@ async def test_handle_slash_check_fame_rejects_outside_guild_and_defaults_or_use
         new=AsyncMock(return_value=FameProfileSummary(total_fame=25, embed_color=EmbedColor.PURPLE.hex_value)),
     ) as mock_summary:
         await handle_slash_check_fame(db=db, interaction=target_interaction, user=bob)
-    mock_summary.assert_awaited_once_with(db=db, guild_id=111, user_id=333)
+    mock_summary.assert_awaited_once_with(
+        ctx=GuildContext.from_interaction(db=db, interaction=target_interaction),
+        user=bob,
+    )
     target_embed = target_interaction.response.send_message.await_args.kwargs["embed"]
     assert target_embed.title == "Bob"
     assert target_embed.fields[0].value == "`25`"

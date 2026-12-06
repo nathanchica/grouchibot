@@ -7,7 +7,13 @@ from discord.ext import commands
 
 from cogs.fame import FameCog, setup
 from command_docs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS
-from db.constants import FameSource
+from services.fame.common import (
+    MENTION_DROP_FAME,
+    MENTION_RAISE_FAME,
+    SLASH_DROP_FAME,
+    SLASH_RAISE_FAME,
+    FameActionSpec,
+)
 from utils.constants import MAX_FAME_MESSAGE_LENGTH
 from utils.lock import KeyedAsyncLock
 from views.fame.card import GiveFameButton
@@ -86,21 +92,18 @@ async def test_cog_load_registers_give_fame_dynamic_item():
 
 
 @pytest.mark.parametrize(
-    ("method_name", "message", "expected_delta", "expected_action", "expected_action_past", "expected_source"),
+    ("method_name", "message", "expected_spec"),
     [
-        ("raise_fame", None, 1, "raise", "raised", FameSource.FAME_RAISE_COMMAND),
-        ("raise_fame", "nice play", 1, "raise", "raised", FameSource.FAME_RAISE_COMMAND),
-        ("drop_fame", None, -1, "drop", "dropped", FameSource.FAME_DROP_COMMAND),
-        ("drop_fame", "too salty", -1, "drop", "dropped", FameSource.FAME_DROP_COMMAND),
+        ("raise_fame", None, SLASH_RAISE_FAME),
+        ("raise_fame", "nice play", SLASH_RAISE_FAME),
+        ("drop_fame", None, SLASH_DROP_FAME),
+        ("drop_fame", "too salty", SLASH_DROP_FAME),
     ],
 )
 async def test_slash_adjust_fame_commands_delegate_to_handler(
     method_name: str,
     message: str | None,
-    expected_delta: int,
-    expected_action: str,
-    expected_action_past: str,
-    expected_source: FameSource,
+    expected_spec: FameActionSpec,
 ):
     bot = _make_bot()
     cog = FameCog(bot)
@@ -116,10 +119,7 @@ async def test_slash_adjust_fame_commands_delegate_to_handler(
         db=bot.db,
         interaction=interaction,
         user=target,
-        delta=expected_delta,
-        action=expected_action,
-        action_past=expected_action_past,
-        source=expected_source,
+        spec=expected_spec,
         message=message,
     )
 
@@ -179,45 +179,21 @@ async def test_slash_board_delegates_to_handler():
     (
         "method_name",
         "args",
-        "expected_action",
-        "expected_action_past",
-        "expected_delta",
-        "expected_source",
+        "expected_spec",
         "expected_doc",
         "expected_path",
     ),
     [
-        ("fame_group", None, "raise", "raised", 1, FameSource.FAME_MENTION_COMMAND, FAME_COMMAND_DOCS, "fame"),
-        (
-            "fame_group",
-            "<@123> gg",
-            "raise",
-            "raised",
-            1,
-            FameSource.FAME_MENTION_COMMAND,
-            FAME_COMMAND_DOCS,
-            "fame",
-        ),
-        ("defame_group", None, "drop", "dropped", -1, FameSource.DEFAME_MENTION_COMMAND, DEFAME_COMMAND_DOCS, "defame"),
-        (
-            "defame_group",
-            "<@123> boo",
-            "drop",
-            "dropped",
-            -1,
-            FameSource.DEFAME_MENTION_COMMAND,
-            DEFAME_COMMAND_DOCS,
-            "defame",
-        ),
+        ("fame_group", None, MENTION_RAISE_FAME, FAME_COMMAND_DOCS, "fame"),
+        ("fame_group", "<@123> gg", MENTION_RAISE_FAME, FAME_COMMAND_DOCS, "fame"),
+        ("defame_group", None, MENTION_DROP_FAME, DEFAME_COMMAND_DOCS, "defame"),
+        ("defame_group", "<@123> boo", MENTION_DROP_FAME, DEFAME_COMMAND_DOCS, "defame"),
     ],
 )
 async def test_mention_fame_groups_delegate_to_handler(
     method_name: str,
     args: str | None,
-    expected_action: str,
-    expected_action_past: str,
-    expected_delta: int,
-    expected_source: FameSource,
+    expected_spec: FameActionSpec,
     expected_doc: object,
     expected_path: str,
 ):
@@ -234,10 +210,7 @@ async def test_mention_fame_groups_delegate_to_handler(
         mention_locks=cog._mention_locks,
         context=context,
         args=args,
-        action=expected_action,
-        action_past=expected_action_past,
-        delta=expected_delta,
-        source=expected_source,
+        spec=expected_spec,
         doc=expected_doc,
         command_path=expected_path,
     )
