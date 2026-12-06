@@ -16,6 +16,9 @@ from handlers.party.slash import (
     handle_slash_party_join,
     handle_slash_party_leave,
     handle_slash_party_list,
+    handle_slash_party_move,
+    handle_slash_party_move_from_autocomplete,
+    handle_slash_party_move_to_autocomplete,
     handle_slash_party_promote,
     handle_slash_party_remove,
     handle_slash_party_self,
@@ -100,6 +103,28 @@ class PartyCog(
             scope="leader_or_admin",
         )
 
+    async def _autocomplete_move_from_parties(
+        self,
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[str]]:
+        return await handle_slash_party_move_from_autocomplete(
+            db=self.bot.db,
+            interaction=interaction,
+            current=current,
+        )
+
+    async def _autocomplete_move_to_parties(
+        self,
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[str]]:
+        return await handle_slash_party_move_to_autocomplete(
+            db=self.bot.db,
+            interaction=interaction,
+            current=current,
+        )
+
     @app_commands.command(name="create", description="Create a new party in this server")
     async def create_party_slash(self, interaction: discord.Interaction) -> None:
         """Opens the Create Party modal and posts a public party card on submit."""
@@ -163,6 +188,33 @@ class PartyCog(
     ) -> None:
         """Removes `user` from `<alias>`."""
         await handle_slash_party_remove(db=self.bot.db, interaction=interaction, alias=alias, user=user)
+
+    @app_commands.command(name="move", description="(Leader/Admin) Move a server member from one party to another")
+    @app_commands.describe(
+        user="The server member to move",
+        from_party="The party alias to move the member from",
+        to_party="The party alias to move the member to",
+    )
+    @app_commands.autocomplete(
+        from_party=_autocomplete_move_from_parties,
+        to_party=_autocomplete_move_to_parties,
+    )
+    async def move_party_member_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        user: discord.Member,
+        from_party: str,
+        to_party: str,
+    ) -> None:
+        """Moves `user` from `from_party` to `to_party` as a permanent member."""
+        await handle_slash_party_move(
+            db=self.bot.db,
+            interaction=interaction,
+            user=user,
+            from_party=from_party,
+            to_party=to_party,
+        )
 
     @app_commands.command(name="edit", description="(Leader/Admin) Edit a party's settings")
     @app_commands.describe(alias="The party alias to edit")

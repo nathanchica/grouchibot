@@ -33,6 +33,7 @@ from services.party.types import (
     EditPartyResult,
     JoinPartyResult,
     LeavePartyResult,
+    MovePartyMemberOutcome,
     PartyRoleWarningCode,
     PartySelfInfoResult,
     PromotePartyLeadersOutcome,
@@ -125,7 +126,7 @@ def format_party_role_warnings(*, warnings: Sequence[PartyRoleWarningCode]) -> s
     deduped = tuple(dict.fromkeys(warnings))
     if not deduped:
         return None
-    return "\n".join(f"⚠️ {_ROLE_WARNING_MESSAGES[code]}" for code in deduped)
+    return "\n".join(_ROLE_WARNING_MESSAGES[code] for code in deduped)
 
 
 def _append_role_warnings(*, text: str, warnings: Sequence[PartyRoleWarningCode]) -> str:
@@ -133,6 +134,32 @@ def _append_role_warnings(*, text: str, warnings: Sequence[PartyRoleWarningCode]
     if formatted_warnings is None:
         return text
     return f"{text}\n{formatted_warnings}"
+
+
+def _format_move_role_warnings(
+    *,
+    warnings: Sequence[PartyRoleWarningCode],
+    from_alias: str,
+    to_alias: str,
+) -> str | None:
+    """Formats deduplicated role warning lines with party aliases for two-party moves."""
+    deduped = tuple(dict.fromkeys(warnings))
+    if not deduped:
+        return None
+    move_messages: dict[PartyRoleWarningCode, str] = {
+        "role_unassign_missing_permissions": (
+            f"Could not remove the party role for `{from_alias}` because I am missing **Manage Roles** "
+            "or the role is at/above my highest role."
+        ),
+        "role_unassign_failed": f"Could not remove the party role for `{from_alias}` due to a Discord API error.",
+        "role_assign_missing_permissions": (
+            f"Could not assign the party role for `{to_alias}` because I am missing **Manage Roles** "
+            "or the role is at/above my highest role."
+        ),
+        "role_assign_failed": f"Could not assign the party role for `{to_alias}` due to a Discord API error.",
+        "role_missing": f"Party `{to_alias}`'s Discord role no longer exists in the server.",
+    }
+    return "\n".join(move_messages.get(code, _ROLE_WARNING_MESSAGES[code]) for code in deduped)
 
 
 def format_party_category_label(*, category: PartyCategory) -> str:
@@ -516,6 +543,53 @@ def format_party_member_removed_message(*, result: RemovePartyMemberResult) -> s
     elif result.became_leaderless:
         parts.append(PARTY_BECAME_LEADERLESS_NOTICE)
     return _append_role_warnings(text=" ".join(parts), warnings=result.role_warnings)
+
+
+def format_party_member_moved_message(*, outcome: MovePartyMemberOutcome) -> str:
+    """Formats confirmation text after moving a member between parties (or adding if absent from source)."""
+    if not outcome.removed_from_source:
+        return format_party_members_added_message(
+            outcome=AddPartyMembersOutcome(
+                party=outcome.to_party,
+                added_user_ids=(outcome.target_user_id,) if outcome.added_to_destination else (),
+                skipped_user_ids=() if outcome.added_to_destination else (outcome.target_user_id,),
+                role_warnings=outcome.role_warnings,
+            )
+        )
+
+    escaped_from_name = escape_discord_text(text=outcome.from_party.name, escape_brackets=True)
+    escaped_to_name = escape_discord_text(text=outcome.to_party.name, escape_brackets=True)
+    if outcome.added_to_destination:
+        parts = [
+            f"Moved <@{outcome.target_user_id}> from **{escaped_from_name}** (`{outcome.from_party.alias}`) "
+            f"to **{escaped_to_name}** (`{outcome.to_party.alias}`) as a permanent member."
+        ]
+    else:
+        parts = [
+            f"<@{outcome.target_user_id}> is already in **{escaped_to_name}** (`{outcome.to_party.alias}`), "
+            f"so they were removed from **{escaped_from_name}** (`{outcome.from_party.alias}`)."
+        ]
+
+    if outcome.source_became_empty:
+        parts.append(f"Party `{outcome.from_party.alias}` is now empty.")
+        if outcome.source_is_private:
+            parts.append(
+                f"Because `{outcome.from_party.alias}` is private and now empty, "
+                "only a server admin can rejoin, add members, edit, or delete it."
+            )
+    elif outcome.source_became_leaderless:
+        parts.append(
+            f"Party `{outcome.from_party.alias}` now has no leaders — "
+            "a server admin will need to promote a member to leader."
+        )
+
+    body = " ".join(parts)
+    formatted_warnings = _format_move_role_warnings(
+        warnings=outcome.role_warnings,
+        from_alias=outcome.from_party.alias,
+        to_alias=outcome.to_party.alias,
+    )
+    return body if formatted_warnings is None else f"{body}\n{formatted_warnings}"
 
 
 def format_party_leaders_promoted_message(*, outcome: PromotePartyLeadersOutcome) -> str:

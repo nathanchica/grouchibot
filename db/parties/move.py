@@ -18,8 +18,12 @@ from db.parties.common import (
     partition_party_members,
     resolve_now,
 )
-from db.parties.types import ExpiredPartyMembers, MovePartyMemberResult
+from db.parties.types import DEFAULT_CAS_MAX_ATTEMPTS, ExpiredPartyMembers, MovePartyMemberResult
 from db.validators import normalize_discord_id
+
+
+class _MoveCasConflictError(Exception):
+    """Raised internally when a transactional CAS write misses due to concurrent modification."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +129,7 @@ async def _apply_transactional_party_writes(
             session=session,
         )
         if updated_doc is None:
-            raise RuntimeError("Failed to move party member due to concurrent modifications")
+            raise _MoveCasConflictError()
         updated_by_id[party_oid] = Party.from_dict(updated_doc)
     return updated_by_id
 
@@ -138,8 +142,11 @@ async def move_party_member(
     server_id: str,
     user_id: str,
     now: datetime | None = None,
+    max_attempts: int = DEFAULT_CAS_MAX_ATTEMPTS,
 ) -> MovePartyMemberResult | None:
     """Atomically moves `user_id` from `from_party_id` to `to_party_id` inside a MongoDB ACID transaction."""
+    if isinstance(max_attempts, bool) or max_attempts <= 0:
+        raise ValueError("max_attempts must be positive")
     from_oid = normalize_party_object_id(from_party_id)
     to_oid = normalize_party_object_id(to_party_id)
     server_id_str = normalize_discord_id(server_id, field_name="server_id")
@@ -198,4 +205,10 @@ async def move_party_member(
         )
 
     async with await db.client.start_session() as session:
-        return await session.with_transaction(_execute_move)
+        for _ in range(max_attempts):
+            try:
+                return await session.with_transaction(_execute_move)
+            except _MoveCasConflictError:
+                continue
+
+    raise RuntimeError("Failed to move party member due to concurrent modifications")

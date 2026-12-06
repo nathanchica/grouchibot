@@ -22,6 +22,7 @@ from services.party.members import (
     promote_members_to_leaders,
     remove_member_from_party,
 )
+from services.party.move import move_member_between_parties
 from services.party.mutations import prepare_party_delete, prepare_party_edit
 from services.party.queries import (
     load_party_autocomplete_candidates,
@@ -50,6 +51,7 @@ from views.party.formatting import (
     format_party_leaders_demoted_message,
     format_party_leaders_promoted_message,
     format_party_left_message,
+    format_party_member_moved_message,
     format_party_member_removed_message,
     format_party_members_added_message,
     format_party_role_warnings,
@@ -89,6 +91,8 @@ async def handle_slash_party_alias_autocomplete(
     interaction: discord.Interaction,
     current: str,
     scope: PartyCommandScope,
+    member_user_id: int | None = None,
+    exclude_alias: str | None = None,
 ) -> list[app_commands.Choice[str]]:
     """Returns up to 25 context-aware party alias autocomplete choices for the active guild."""
     if db is None:
@@ -98,12 +102,15 @@ async def handle_slash_party_alias_autocomplete(
     except ValueError:
         return []
 
+    normalized_exclude = exclude_alias.strip().lower() if exclude_alias is not None else ""
     try:
         entries = await load_party_autocomplete_candidates(
             ctx=ctx,
             user=interaction.user,
             scope=scope,
             prefix=current,
+            member_user_id=member_user_id,
+            exclude_alias=normalized_exclude or None,
         )
     except Exception:
         logger.warning(
@@ -115,6 +122,73 @@ async def handle_slash_party_alias_autocomplete(
         return []
 
     return build_party_autocomplete_choices(entries=entries)
+
+
+def _extract_namespace_user_id(*, interaction: discord.Interaction, param_name: str = "user") -> int | None:
+    raw = getattr(getattr(interaction, "namespace", None), param_name, None)
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped.isdigit():
+            return int(stripped)
+        return None
+    raw_id = getattr(raw, "id", None)
+    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+        return raw_id
+    return None
+
+
+def _extract_namespace_alias(*, interaction: discord.Interaction, param_name: str) -> str | None:
+    raw = getattr(getattr(interaction, "namespace", None), param_name, None)
+    if isinstance(raw, str):
+        stripped = raw.strip().lower()
+        return stripped or None
+    return None
+
+
+async def handle_slash_party_move_from_autocomplete(
+    *,
+    db: AsyncIOMotorDatabase | None,
+    interaction: discord.Interaction,
+    current: str,
+) -> list[app_commands.Choice[str]]:
+    """Returns `from_party` autocomplete choices scoped to the selected `user`, excluding `to_party`."""
+    target_user_id = _extract_namespace_user_id(interaction=interaction, param_name="user")
+    excluded_to = _extract_namespace_alias(interaction=interaction, param_name="to_party")
+    if target_user_id is not None:
+        return await handle_slash_party_alias_autocomplete(
+            db=db,
+            interaction=interaction,
+            current=current,
+            scope="member",
+            member_user_id=target_user_id,
+            exclude_alias=excluded_to,
+        )
+    return await handle_slash_party_alias_autocomplete(
+        db=db,
+        interaction=interaction,
+        current=current,
+        scope="all",
+        exclude_alias=excluded_to,
+    )
+
+
+async def handle_slash_party_move_to_autocomplete(
+    *,
+    db: AsyncIOMotorDatabase | None,
+    interaction: discord.Interaction,
+    current: str,
+) -> list[app_commands.Choice[str]]:
+    """Returns `to_party` autocomplete choices scoped to leader/admin parties, excluding `from_party`."""
+    excluded_from = _extract_namespace_alias(interaction=interaction, param_name="from_party")
+    return await handle_slash_party_alias_autocomplete(
+        db=db,
+        interaction=interaction,
+        current=current,
+        scope="leader_or_admin",
+        exclude_alias=excluded_from,
+    )
 
 
 async def handle_slash_party_create(
@@ -457,6 +531,52 @@ async def handle_slash_party_remove(
 
     embed = build_party_notice_embed(
         description=format_party_member_removed_message(result=result),
+        embed_color=embed_color,
+    )
+    await interaction.followup.send(
+        embed=embed,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+async def handle_slash_party_move(
+    *,
+    db: AsyncIOMotorDatabase,
+    interaction: discord.Interaction,
+    user: discord.Member,
+    from_party: str,
+    to_party: str,
+) -> None:
+    """Moves a server member from `from_party` to `to_party` as a permanent member (leader/admin of destination)."""
+    if not await validate_interaction_guild(interaction=interaction):
+        return
+
+    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
+    await interaction.response.defer()
+    try:
+        outcome = await move_member_between_parties(
+            ctx=ctx,
+            actor=interaction.user,
+            from_party=PartyRef.by_alias(from_party),
+            to_party=PartyRef.by_alias(to_party),
+            target=user,
+        )
+        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
+    except PartyError as err:
+        await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
+        return
+    except Exception:
+        logger.exception(
+            "Failed to process /party move from %r to %r in server %s",
+            from_party,
+            to_party,
+            ctx.guild_id,
+        )
+        await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
+        return
+
+    embed = build_party_notice_embed(
+        description=format_party_member_moved_message(outcome=outcome),
         embed_color=embed_color,
     )
     await interaction.followup.send(

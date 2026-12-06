@@ -23,6 +23,7 @@ from services.party.types import (
     EditPartyResult,
     JoinPartyResult,
     LeavePartyResult,
+    MovePartyMemberOutcome,
     PartySelfInfoResult,
     PromotePartyLeadersOutcome,
     RemovePartyMemberResult,
@@ -52,6 +53,7 @@ from views.party.formatting import (
     format_party_left_message,
     format_party_list_body,
     format_party_list_row,
+    format_party_member_moved_message,
     format_party_member_name,
     format_party_member_removed_message,
     format_party_member_row,
@@ -477,6 +479,153 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     )
     assert PARTY_BECAME_LEADERLESS_NOTICE in removed_leaderless
 
+    src_party = _make_party(name="Boss *Src* [1]", alias="src", access=PartyAccess.PRIVATE)
+    dst_party = _make_party(name="Boss *Dst* [2]", alias="dst")
+    moved_normal = format_party_member_moved_message(
+        outcome=MovePartyMemberOutcome(
+            from_party=src_party,
+            to_party=dst_party,
+            target_user_id="200",
+            removed_from_source=True,
+            added_to_destination=True,
+            was_source_leader=False,
+            source_became_leaderless=False,
+            source_became_empty=False,
+            source_is_private=True,
+            role_warnings=("role_assign_failed",),
+        )
+    )
+    assert (
+        "Moved <@200> from **Boss \\*Src\\* \\[1\\]** (`src`) to "
+        "**Boss \\*Dst\\* \\[2\\]** (`dst`) as a permanent member." in moved_normal
+    )
+    assert "Could not assign the party role for `dst` due to a Discord API error." in moved_normal
+    assert (
+        "Could not assign the party role for `dst` because I am missing **Manage Roles** "
+        "or the role is at/above my highest role."
+    ) in format_party_member_moved_message(
+        outcome=MovePartyMemberOutcome(
+            from_party=src_party,
+            to_party=dst_party,
+            target_user_id="200",
+            removed_from_source=True,
+            added_to_destination=True,
+            was_source_leader=False,
+            source_became_leaderless=False,
+            source_became_empty=False,
+            source_is_private=True,
+            role_warnings=(
+                "role_unassign_missing_permissions",
+                "role_unassign_failed",
+                "role_assign_missing_permissions",
+                "role_missing",
+                "expired_role_unassign_failed",
+            ),
+        )
+    )
+    moved_all_warnings = format_party_member_moved_message(
+        outcome=MovePartyMemberOutcome(
+            from_party=src_party,
+            to_party=dst_party,
+            target_user_id="200",
+            removed_from_source=True,
+            added_to_destination=True,
+            was_source_leader=False,
+            source_became_leaderless=False,
+            source_became_empty=False,
+            source_is_private=True,
+            role_warnings=(
+                "role_unassign_missing_permissions",
+                "role_unassign_failed",
+                "role_assign_missing_permissions",
+                "role_assign_failed",
+                "role_missing",
+                "expired_role_unassign_failed",
+            ),
+        )
+    )
+    assert "\u26a0" not in moved_all_warnings
+    assert "Could not remove the party role for `src` because I am missing **Manage Roles**" in moved_all_warnings
+    assert "Could not remove the party role for `src` due to a Discord API error." in moved_all_warnings
+    assert "Could not assign the party role for `dst` because I am missing **Manage Roles**" in moved_all_warnings
+    assert "Could not assign the party role for `dst` due to a Discord API error." in moved_all_warnings
+    assert "Party `dst`'s Discord role no longer exists in the server." in moved_all_warnings
+    assert "Could not remove the party role from expired temporary member(s) due to a Discord API error." in (
+        moved_all_warnings
+    )
+
+    moved_already_dest_empty = format_party_member_moved_message(
+        outcome=MovePartyMemberOutcome(
+            from_party=src_party,
+            to_party=dst_party,
+            target_user_id="200",
+            removed_from_source=True,
+            added_to_destination=False,
+            was_source_leader=True,
+            source_became_leaderless=True,
+            source_became_empty=True,
+            source_is_private=True,
+        )
+    )
+    assert (
+        "<@200> is already in **Boss \\*Dst\\* \\[2\\]** (`dst`), "
+        "so they were removed from **Boss \\*Src\\* \\[1\\]** (`src`)." in moved_already_dest_empty
+    )
+    assert "Party `src` is now empty." in moved_already_dest_empty
+    assert (
+        "Because `src` is private and now empty, only a server admin can rejoin, add members, edit, or delete it."
+        in moved_already_dest_empty
+    )
+
+    moved_leaderless = format_party_member_moved_message(
+        outcome=MovePartyMemberOutcome(
+            from_party=src_party,
+            to_party=dst_party,
+            target_user_id="100",
+            removed_from_source=True,
+            added_to_destination=True,
+            was_source_leader=True,
+            source_became_leaderless=True,
+            source_became_empty=False,
+            source_is_private=False,
+        )
+    )
+    assert (
+        "Party `src` now has no leaders — a server admin will need to promote a member to leader." in moved_leaderless
+    )
+
+    moved_absent_added = format_party_member_moved_message(
+        outcome=MovePartyMemberOutcome(
+            from_party=src_party,
+            to_party=dst_party,
+            target_user_id="200",
+            removed_from_source=False,
+            added_to_destination=True,
+            was_source_leader=False,
+            source_became_leaderless=False,
+            source_became_empty=False,
+            source_is_private=False,
+            role_warnings=("role_assign_missing_permissions",),
+        )
+    )
+    assert "Added <@200> to **Boss \\*Dst\\* \\[2\\]** (`dst`) as permanent member(s)." in moved_absent_added
+    assert "Manage Roles" in moved_absent_added
+
+    moved_absent_already_dest = format_party_member_moved_message(
+        outcome=MovePartyMemberOutcome(
+            from_party=src_party,
+            to_party=dst_party,
+            target_user_id="200",
+            removed_from_source=False,
+            added_to_destination=False,
+            was_source_leader=False,
+            source_became_leaderless=False,
+            source_became_empty=False,
+            source_is_private=False,
+        )
+    )
+    assert moved_absent_already_dest == "<@200> is already in **Boss \\*Dst\\* \\[2\\]** (`dst`)."
+
     assert "already party leader(s)" in format_party_leaders_promoted_message(
         outcome=PromotePartyLeadersOutcome(party=party, promoted_user_ids=(), skipped_leader_ids=("100",))
     )
@@ -517,8 +666,8 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         warnings=("role_missing", "divider_role_missing", "role_missing"),
     )
     assert formatted_warnings == (
-        "⚠️ This party's Discord role no longer exists in the server.\n"
-        "⚠️ Created the party role at the default position because the configured party divider role no longer exists."
+        "This party's Discord role no longer exists in the server.\n"
+        "Created the party role at the default position because the configured party divider role no longer exists."
     )
     all_warning_codes = (
         "role_create_missing_permissions",
@@ -540,6 +689,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     )
     all_formatted = format_party_role_warnings(warnings=all_warning_codes)
     assert all_formatted is not None
+    assert "\u26a0" not in all_formatted
     assert len(all_formatted.splitlines()) == len(all_warning_codes)
 
     assert "Manage Roles" in format_party_created_message(
@@ -764,7 +914,9 @@ def test_format_party_error_message_covers_all_domain_errors(
     error: Any,
     expected_substring: str,
 ) -> None:
-    assert expected_substring in format_party_error_message(error=error)
+    rendered = format_party_error_message(error=error)
+    assert expected_substring in rendered
+    assert "\u26a0" not in rendered
 
 
 def test_format_party_error_message_covers_every_enum_code() -> None:

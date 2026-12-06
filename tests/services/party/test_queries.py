@@ -1,6 +1,8 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from db.constants import PartyCategory
 from services.party.members import (
     add_members_to_party,
@@ -193,6 +195,40 @@ async def test_sorted_info_members_pagination_and_autocomplete():
         scope="leader_or_admin",
     )
     assert [c.alias for c in admin_all] == ["alpha", "beta"]
+
+    admin_excluded = await load_party_autocomplete_candidates(
+        ctx=make_party_ctx(db, now=now + timedelta(minutes=1)),
+        user=admin,
+        scope="leader_or_admin",
+        exclude_alias="  ALPHA ",
+    )
+    assert [c.alias for c in admin_excluded] == ["beta"]
+
+    # member_user_id override filters to the specified target user's active memberships.
+    target_before_exp = await load_party_autocomplete_candidates(
+        ctx=make_party_ctx(db, now=now + timedelta(minutes=1)),
+        user=admin,
+        scope="member",
+        member_user_id=USER_2_ID,
+    )
+    assert [c.alias for c in target_before_exp] == ["alpha", "beta"]
+
+    target_after_exp = await load_party_autocomplete_candidates(
+        ctx=make_party_ctx(db, now=now + timedelta(minutes=6)),
+        user=admin,
+        scope="member",
+        member_user_id=USER_2_ID,
+    )
+    assert [c.alias for c in target_after_exp] == ["alpha"]
+
+    for unsupported_scope in ("all", "leader_or_admin"):
+        with pytest.raises(ValueError, match="member_user_id"):
+            await load_party_autocomplete_candidates(
+                ctx=make_party_ctx(db, now=now + timedelta(minutes=1)),
+                user=admin,
+                scope=unsupported_scope,
+                member_user_id=USER_2_ID,
+            )
 
     # load_server_parties_page member_user_id respects temporary expiration and category intersection.
     member_list_before_exp = await load_server_parties_page(
