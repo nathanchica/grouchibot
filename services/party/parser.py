@@ -26,6 +26,7 @@ PartyMentionAction = Literal[
     "self",
     "add",
     "remove",
+    "move",
     "edit",
     "promote",
     "demote",
@@ -56,6 +57,8 @@ class ParsedPartySyntax:
 
     action: PartyMentionAction
     alias: str | None = None
+    from_alias: str | None = None
+    to_alias: str | None = None
     target_user_ids: tuple[int, ...] = ()
 
 
@@ -65,6 +68,8 @@ class ParsedPartyMentionCommand:
 
     action: PartyMentionAction
     alias: str | None = None
+    from_alias: str | None = None
+    to_alias: str | None = None
     targets: tuple[discord.Member, ...] = ()
     target_user_id: int | None = None
     target_user_ids: tuple[int, ...] = ()
@@ -147,6 +152,60 @@ def extract_single_party_target_id(
     return extracted.user_ids[0]
 
 
+def _parse_move_syntax(*, rest: str) -> ParsedPartySyntax:
+    if not rest.strip():
+        raise PartyError.parse(code=PartyErrorCode.PARSE_MISSING_TARGETS, action="move")
+
+    target_token, after_target = _split_head(text=rest)
+    try:
+        extracted = extract_user_mentions(
+            text=target_token,
+            max_targets=1,
+            allow_trailing=False,
+        )
+    except UserMentionParseError as err:
+        raise PartyError.parse(
+            code=_PARTY_USER_MENTION_ERROR_CODES[err.reason],
+            action="move",
+        ) from err
+    target_id = extracted.user_ids[0]
+
+    if not after_target.strip():
+        raise PartyError.parse(code=PartyErrorCode.PARSE_MISSING_ALIAS, action="move")
+
+    from_token, after_from = _split_head(text=after_target)
+    try:
+        extract_user_mentions(
+            text=from_token,
+            max_targets=1,
+            allow_trailing=True,
+        )
+    except UserMentionParseError as err:
+        if err.reason in {"multiple", "role", "mass_mention"}:
+            raise PartyError.parse(
+                code=_PARTY_USER_MENTION_ERROR_CODES[err.reason],
+                action="move",
+            ) from err
+    else:
+        raise PartyError.parse(code=PartyErrorCode.PARSE_MULTIPLE_TARGETS, action="move")
+
+    if not after_from.strip():
+        raise PartyError.parse(code=PartyErrorCode.PARSE_MISSING_ALIAS, action="move")
+
+    to_token, trailing = _split_head(text=after_from)
+    if trailing.strip():
+        raise PartyError.parse(code=PartyErrorCode.PARSE_UNEXPECTED_ARGS, action="move")
+
+    from_alias = validate_party_alias(alias=from_token)
+    to_alias = validate_party_alias(alias=to_token)
+    return ParsedPartySyntax(
+        action="move",
+        from_alias=from_alias,
+        to_alias=to_alias,
+        target_user_ids=(target_id,),
+    )
+
+
 def parse_party_command_syntax(*, args: str | None) -> ParsedPartySyntax:
     """Parses `@grouchibot party ...` subcommand/alias routing and raw arguments."""
     if args is None or not args.strip():
@@ -168,6 +227,9 @@ def parse_party_command_syntax(*, args: str | None) -> ParsedPartySyntax:
             raise PartyError.parse(code=PartyErrorCode.PARSE_UNEXPECTED_ARGS, action=cmd0)
         alias = validate_party_alias(alias=alias_token)
         return ParsedPartySyntax(action=cmd0, alias=alias)
+
+    if cmd0 in {"move", "mv"}:
+        return _parse_move_syntax(rest=rest0)
 
     if cmd0 in _ALIAS_FIRST_ACTIONS:
         normalized_verb = "remove" if cmd0 == "kick" else cmd0
@@ -288,6 +350,22 @@ async def parse_party_mention_args(
                 action=syntax.action,
                 alias=syntax.alias,
                 targets=tuple(resolved_members),
+            )
+        )
+
+    if syntax.action == "move":
+        target_id = syntax.target_user_ids[0]
+        member = await _resolve_target_member(context=context, actor=actor, user_id=target_id)
+        if member is None:
+            return PartyMentionParseResult(error=PartyError.member_not_found(user_id=target_id))
+        if is_bot_or_system_user(member):
+            return PartyMentionParseResult(error=PartyError.bot_target(user=member, action="move"))
+        return PartyMentionParseResult(
+            command=ParsedPartyMentionCommand(
+                action="move",
+                from_alias=syntax.from_alias,
+                to_alias=syntax.to_alias,
+                targets=(member,),
             )
         )
 

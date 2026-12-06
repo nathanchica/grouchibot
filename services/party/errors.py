@@ -60,6 +60,7 @@ class PartyErrorCode(StrEnum):
     NOT_MEMBER = "party_not_member"
     TARGET_NOT_MEMBER = "party_target_not_member"
     TEMPORARY_LEADER = "party_temporary_leader"
+    SAME_PARTY = "party_same_party"
 
 
 _PARTY_PARSE_ERROR_CODES: Final[frozenset[PartyErrorCode]] = frozenset(
@@ -284,9 +285,14 @@ class PartyError(ServiceError[PartyCode, PartyContext]):
         )
 
     @classmethod
+    def same_party(cls, *, alias: str | None = None) -> Self:
+        return cls(code=PartyErrorCode.SAME_PARTY, context=PartyErrorContext(alias=alias))
+
+    @classmethod
     def capacity_reached(
         cls,
         *,
+        alias: str | None = None,
         max_members: int = PARTY_MAX_MEMBERS,
         current_count: int | None = None,
         requested_count: int | None = None,
@@ -294,6 +300,7 @@ class PartyError(ServiceError[PartyCode, PartyContext]):
         return cls(
             code=PartyErrorCode.CAPACITY_REACHED,
             context=PartyErrorContext(
+                alias=alias,
                 limit=max_members,
                 current_count=current_count,
                 requested_count=requested_count,

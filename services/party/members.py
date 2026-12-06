@@ -30,6 +30,7 @@ from services.party.common import (
     ensure_leader_or_admin,
     is_actor_server_admin,
     load_party,
+    resolve_guild_member_targets,
     to_party_ctx,
 )
 from services.party.errors import PartyError
@@ -299,43 +300,6 @@ async def leave_server_party(
     )
 
 
-def _ensure_guild_member_target(*, target: object, guild_id: int) -> int:
-    """Verifies `target` is a `discord.Member` belonging to `guild_id` and returns its user ID."""
-    if not isinstance(target, discord.Member):
-        raw_id = getattr(target, "id", None)
-        if isinstance(raw_id, int) and not isinstance(raw_id, bool):
-            raise PartyError.member_not_found(user_id=raw_id)
-        raise TypeError("targets must contain discord.Member instances")
-    target_guild_id = getattr(getattr(target, "guild", None), "id", None)
-    if isinstance(target_guild_id, int) and not isinstance(target_guild_id, bool) and target_guild_id != guild_id:
-        raise PartyError.member_not_found(user_id=target.id)
-    return target.id
-
-
-def _resolve_guild_member_targets(
-    *,
-    targets: Sequence[discord.Member],
-    guild_id: int,
-    action: str,
-) -> tuple[tuple[str, ...], dict[str, discord.Member]]:
-    if not targets:
-        raise ValueError("targets must contain at least one target")
-
-    deduped_ids: list[str] = []
-    targets_by_id: dict[str, discord.Member] = {}
-    seen_ids: set[str] = set()
-    for target in targets:
-        target_id = _ensure_guild_member_target(target=target, guild_id=guild_id)
-        if is_bot_or_system_user(target):
-            raise PartyError.bot_target(user=target, action=action)
-        target_id_str = str(target_id)
-        if target_id_str not in seen_ids:
-            seen_ids.add(target_id_str)
-            deduped_ids.append(target_id_str)
-            targets_by_id[target_id_str] = target
-    return tuple(deduped_ids), targets_by_id
-
-
 async def add_members_to_party(
     *,
     ctx: GuildContext,
@@ -344,7 +308,7 @@ async def add_members_to_party(
     targets: Sequence[discord.Member],
 ) -> AddPartyMembersOutcome:
     """Adds one or more guild members as permanent members and assigns the party role (leader/admin only)."""
-    deduped_ids, targets_by_id = _resolve_guild_member_targets(
+    deduped_ids, targets_by_id = resolve_guild_member_targets(
         targets=targets,
         guild_id=ctx.guild_id,
         action="add",
@@ -476,7 +440,7 @@ async def promote_members_to_leaders(
     targets: Sequence[discord.Member],
 ) -> PromotePartyLeadersOutcome:
     """Promotes one or more permanent active party members to leader (leader or server admin only)."""
-    deduped_ids, _ = _resolve_guild_member_targets(
+    deduped_ids, _ = resolve_guild_member_targets(
         targets=targets,
         guild_id=ctx.guild_id,
         action="promote",

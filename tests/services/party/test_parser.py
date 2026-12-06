@@ -404,3 +404,106 @@ async def test_parse_party_mention_args_resolves_add_promote_demote_and_remove()
     assert not bot_remove.success
     assert isinstance(bot_remove.error, PartyError)
     assert bot_remove.error.code is PartyErrorCode.BOT_TARGET
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (
+            f"move <@{TARGET_1_ID}> Src Dst",
+            ParsedPartySyntax(action="move", from_alias="src", to_alias="dst", target_user_ids=(TARGET_1_ID,)),
+        ),
+        (
+            f"MV <@!{TARGET_2_ID}>  Alpha_1   Beta-2  ",
+            ParsedPartySyntax(action="move", from_alias="alpha_1", to_alias="beta-2", target_user_ids=(TARGET_2_ID,)),
+        ),
+    ],
+)
+def test_parse_party_command_syntax_valid_move(args: str, expected: ParsedPartySyntax):
+    assert parse_party_command_syntax(args=args) == expected
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_code"),
+    [
+        ("move", PartyErrorCode.PARSE_MISSING_TARGETS),
+        ("mv   ", PartyErrorCode.PARSE_MISSING_TARGETS),
+        ("move Alice src dst", PartyErrorCode.PARSE_MISSING_TARGETS),
+        (f"move {TARGET_1_ID} src dst", PartyErrorCode.PARSE_MISSING_TARGETS),
+        (f"move <@{TARGET_1_ID}>src dst", PartyErrorCode.PARSE_INVALID_TARGET_USAGE),
+        (f"move <@{TARGET_1_ID}>, src dst", PartyErrorCode.PARSE_INVALID_TARGET_USAGE),
+        (f"move <@{TARGET_1_ID}> <@{TARGET_2_ID}> src dst", PartyErrorCode.PARSE_MULTIPLE_TARGETS),
+        (f"move <@{TARGET_1_ID}><@{TARGET_2_ID}> src dst", PartyErrorCode.PARSE_MULTIPLE_TARGETS),
+        (f"move <@{TARGET_1_ID}> <@{TARGET_2_ID}>", PartyErrorCode.PARSE_MULTIPLE_TARGETS),
+        (f"move <@{TARGET_1_ID}> <@{TARGET_2_ID}>, src dst", PartyErrorCode.PARSE_MULTIPLE_TARGETS),
+        (f"move <@{TARGET_1_ID}> <@{TARGET_2_ID}>, dst", PartyErrorCode.PARSE_MULTIPLE_TARGETS),
+        (f"move <@{TARGET_1_ID}> <@{TARGET_2_ID}>src dst", PartyErrorCode.PARSE_MULTIPLE_TARGETS),
+        (f"move <@&{ROLE_ID}> src dst", PartyErrorCode.PARSE_ROLE_TARGET),
+        (f"move <@{TARGET_1_ID}> <@&{ROLE_ID}> dst", PartyErrorCode.PARSE_ROLE_TARGET),
+        ("move @everyone src dst", PartyErrorCode.PARSE_MASS_MENTION_TARGET),
+        (f"move <@{TARGET_1_ID}> @here dst", PartyErrorCode.PARSE_MASS_MENTION_TARGET),
+        (f"move <@{TARGET_1_ID}>", PartyErrorCode.PARSE_MISSING_ALIAS),
+        (f"mv <@{TARGET_1_ID}> src", PartyErrorCode.PARSE_MISSING_ALIAS),
+        (f"move <@{TARGET_1_ID}> src dst extra", PartyErrorCode.PARSE_UNEXPECTED_ARGS),
+        (f"move <@{TARGET_1_ID}> bad! dst", PartyErrorCode.ALIAS_INVALID_FORMAT),
+        (f"move <@{TARGET_1_ID}> src too_long_9", PartyErrorCode.ALIAS_INVALID_FORMAT),
+        (f"move <@{TARGET_1_ID}> move dst", PartyErrorCode.ALIAS_RESERVED),
+        (f"move <@{TARGET_1_ID}> src mv", PartyErrorCode.ALIAS_RESERVED),
+    ],
+)
+def test_parse_party_command_syntax_rejects_invalid_move(args: str, expected_code: PartyErrorCode):
+    with pytest.raises(PartyError) as exc_info:
+        parse_party_command_syntax(args=args)
+    assert exc_info.value.code is expected_code
+    if expected_code.value.startswith("party_parse_"):
+        assert exc_info.value.context.action == "move"
+
+
+async def test_parse_party_mention_args_resolves_and_validates_move_targets():
+    actor = _make_member(user_id=ACTOR_ID, display_name="Alice")
+    bob = _make_member(user_id=TARGET_1_ID, display_name="Bob")
+    fetched_carol = _make_member(user_id=TARGET_2_ID, display_name="Carol")
+    bot_member = _make_member(user_id=BOT_ID, display_name="HelperBot", bot=True)
+    system_member = _make_member(user_id=SYSTEM_ID, display_name="Discord", system=True)
+    ctx = _make_context(
+        actor=actor,
+        guild_members=[actor, bob, bot_member, system_member],
+        fetched_members={TARGET_2_ID: fetched_carol},
+    )
+
+    self_move = await parse_party_mention_args(context=ctx, args=f"mv <@{ACTOR_ID}> Src Dst")
+    assert self_move.success is True
+    assert self_move.command == ParsedPartyMentionCommand(
+        action="move",
+        from_alias="src",
+        to_alias="dst",
+        targets=(actor,),
+    )
+    ctx.guild.fetch_member.assert_not_awaited()
+
+    fetched_move = await parse_party_mention_args(context=ctx, args=f"move <@!{TARGET_2_ID}> Src Dst")
+    assert fetched_move.success is True
+    assert fetched_move.command == ParsedPartyMentionCommand(
+        action="move",
+        from_alias="src",
+        to_alias="dst",
+        targets=(fetched_carol,),
+    )
+
+    missing_move = await parse_party_mention_args(context=ctx, args=f"move <@{DEPARTED_ID}> src dst")
+    assert not missing_move.success
+    assert isinstance(missing_move.error, PartyError)
+    assert missing_move.error.code is PartyErrorCode.MEMBER_NOT_FOUND
+    assert missing_move.error.context.user_id == str(DEPARTED_ID)
+
+    bot_move = await parse_party_mention_args(context=ctx, args=f"move <@{BOT_ID}> src dst")
+    assert not bot_move.success
+    assert isinstance(bot_move.error, PartyError)
+    assert bot_move.error.code is PartyErrorCode.BOT_TARGET
+    assert bot_move.error.context.is_system is False
+
+    sys_move = await parse_party_mention_args(context=ctx, args=f"move <@{SYSTEM_ID}> src dst")
+    assert not sys_move.success
+    assert isinstance(sys_move.error, PartyError)
+    assert sys_move.error.code is PartyErrorCode.BOT_TARGET
+    assert sys_move.error.context.is_system is True
