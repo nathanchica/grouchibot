@@ -2,7 +2,7 @@ import copy
 import re
 from datetime import datetime
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pymongo
 from bson import ObjectId
@@ -137,6 +137,7 @@ class InMemoryPartiesCollection:
         self.docs: list[dict[str, Any]] = []
         self.find_queries: list[dict[str, Any]] = []
         self.aggregate_pipelines: list[list[dict[str, Any]]] = []
+        self.sessions_seen: list[Any] = []
 
     def _has_duplicate_alias(self, *, server_id: str, alias: str, exclude_id: ObjectId | None = None) -> bool:
         return any(d["server_id"] == server_id and d["alias"] == alias and d["_id"] != exclude_id for d in self.docs)
@@ -150,7 +151,15 @@ class InMemoryPartiesCollection:
         self.docs.append(stored)
         return MagicMock(inserted_id=oid)
 
-    async def find_one(self, filt: dict[str, Any], projection: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    async def find_one(
+        self,
+        filt: dict[str, Any],
+        projection: dict[str, Any] | None = None,
+        *,
+        session: Any = None,
+    ) -> dict[str, Any] | None:
+        if session is not None:
+            self.sessions_seen.append(session)
         self.find_queries.append(copy.deepcopy(filt))
         for doc in self.docs:
             if _matches_filter(doc, filt):
@@ -163,7 +172,10 @@ class InMemoryPartiesCollection:
         update: dict[str, Any],
         *,
         return_document: ReturnDocument = ReturnDocument.AFTER,
+        session: Any = None,
     ) -> dict[str, Any] | None:
+        if session is not None:
+            self.sessions_seen.append(session)
         for idx, doc in enumerate(self.docs):
             if not _matches_filter(doc, filt):
                 continue
@@ -265,8 +277,29 @@ class InMemoryPartiesCollection:
         return InMemoryCursor(results)
 
 
+def attach_mock_party_transactions(mock_db: MagicMock, collection: InMemoryPartiesCollection) -> MagicMock:
+    """Attaches an ACID-like transaction session mock with rollback to `mock_db.client`."""
+    mock_session = MagicMock()
+    mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session.__aexit__ = AsyncMock(return_value=None)
+
+    async def fake_with_transaction(coro: Any) -> Any:
+        snapshot = copy.deepcopy(collection.docs)
+        try:
+            return await coro(mock_session)
+        except BaseException:
+            collection.docs = snapshot
+            raise
+
+    mock_session.with_transaction = AsyncMock(side_effect=fake_with_transaction)
+    mock_db.client.start_session = AsyncMock(return_value=mock_session)
+    return mock_session
+
+
 def mock_parties_db(collection: Any) -> MagicMock:
     """Returns a mock Motor database routing `COLLECTION_PARTIES` to `collection`."""
     mock_db = MagicMock()
     mock_db.__getitem__.side_effect = lambda name: collection if name == COLLECTION_PARTIES else MagicMock()
+    if isinstance(collection, InMemoryPartiesCollection):
+        attach_mock_party_transactions(mock_db, collection)
     return mock_db

@@ -165,6 +165,19 @@ class DeleteExpiredMembersResult:
 
 
 @dataclass(frozen=True, slots=True)
+class MovePartyMemberResult:
+    """Outcome of moving a member between parties (or adding to destination when absent from source)."""
+
+    from_party: Party
+    to_party: Party
+    removed_from_source: bool
+    added_to_destination: bool
+    was_source_leader: bool
+    source_became_leaderless: bool
+    expired_entries: tuple[ExpiredPartyMembers, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class PartyRoleSyncState:
     """Minimal authoritative DB snapshot for reconciling a party's Discord role."""
 

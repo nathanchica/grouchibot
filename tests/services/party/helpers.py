@@ -6,7 +6,7 @@ import discord
 from db.constants import COLLECTION_PARTIES, COLLECTION_SERVER_CONFIGS, EmbedColor
 from services.context import GuildContext
 from services.party.types import PartyActionContext
-from tests.db.parties.fake_collection import InMemoryPartiesCollection
+from tests.db.parties.fake_collection import InMemoryPartiesCollection, attach_mock_party_transactions
 from utils.lock import KeyedAsyncLock
 
 GUILD_ID = 111000000000000001
@@ -81,6 +81,7 @@ def make_fake_db(
     mock_db.__getitem__.side_effect = lambda name: (
         parties_col if name == COLLECTION_PARTIES else config_col if name == COLLECTION_SERVER_CONFIGS else MagicMock()
     )
+    attach_mock_party_transactions(mock_db, parties_col)
     return mock_db, parties_col
 
 

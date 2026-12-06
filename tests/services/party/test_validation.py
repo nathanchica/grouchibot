@@ -57,8 +57,8 @@ def test_validate_party_alias():
         assert exc_info.value.code is PartyErrorCode.ALIAS_INVALID_FORMAT
         assert exc_info.value.context.limit == PARTY_ALIAS_MAX_LENGTH
 
-    assert len(PARTY_RESERVED_ALIASES) == 14
-    assert {"promote", "demote"} <= PARTY_RESERVED_ALIASES
+    assert len(PARTY_RESERVED_ALIASES) == 16
+    assert {"promote", "demote", "move", "mv"} <= PARTY_RESERVED_ALIASES
     assert "host" not in PARTY_RESERVED_ALIASES
     assert "announce" not in PARTY_RESERVED_ALIASES
     assert validate_party_alias(alias=" Announce ") == "announce"
