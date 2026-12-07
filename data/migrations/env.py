@@ -4,7 +4,11 @@ from alembic import context
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, pool
 
-from data.migrations.config import build_migration_connect_args, resolve_migration_database_url
+from data.migrations.config import (
+    build_migration_connect_args,
+    render_migration_item,
+    resolve_migration_database_url,
+)
 from data.models import Base
 
 load_dotenv()
@@ -24,6 +28,7 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         compare_type=True,
         compare_server_default=True,
+        render_item=render_migration_item,
         dialect_opts={"paramstyle": "named"},
     )
 
@@ -52,6 +57,7 @@ def run_migrations_online() -> None:
                 target_metadata=target_metadata,
                 compare_type=True,
                 compare_server_default=True,
+                render_item=render_migration_item,
             )
 
             with context.begin_transaction():
