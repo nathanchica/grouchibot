@@ -1,0 +1,220 @@
+import io
+import logging
+import re
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.engine import make_url
+from sqlalchemy.schema import CreateIndex, CreateTable
+
+from data.client import DATABASE_URL_ENV_VAR, DEFAULT_CONNECT_TIMEOUT_SECONDS
+from data.migrations.config import (
+    DIRECT_DATABASE_URL_ENV_VAR,
+    build_migration_connect_args,
+    resolve_migration_database_url,
+)
+from data.models import Base
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+ALEMBIC_INI_PATH = REPO_ROOT / "alembic.ini"
+
+
+def _make_alembic_config(*, output_buffer: io.StringIO | None = None, configure_logger: bool = False) -> Config:
+    cfg = Config(str(ALEMBIC_INI_PATH), output_buffer=output_buffer)
+    cfg.attributes["configure_logger"] = configure_logger
+    return cfg
+
+
+def _parse_create_table_ddl(stmt: str) -> tuple[str, list[str], list[str]]:
+    match = re.match(r"^CREATE TABLE (\w+) \((.*)\)$", stmt)
+    assert match is not None, f"Unexpected CREATE TABLE DDL: {stmt}"
+    table_name, body = match.group(1), match.group(2)
+    parts: list[str] = []
+    depth = 0
+    current: list[str] = []
+    for ch in body:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append("".join(current).strip())
+            current = []
+            continue
+        current.append(ch)
+    if current:
+        parts.append("".join(current).strip())
+    columns = [part for part in parts if not part.startswith("CONSTRAINT ")]
+    constraints = sorted(part for part in parts if part.startswith("CONSTRAINT "))
+    return table_name, columns, constraints
+
+
+def _extract_migration_ddl(sql_text: str) -> tuple[dict[str, tuple[list[str], list[str]]], set[str]]:
+    cleaned = "\n".join(line for line in sql_text.splitlines() if not line.strip().startswith("--"))
+    statements = [re.sub(r"\s+", " ", stmt).strip() for stmt in cleaned.split(";") if stmt.strip()]
+    ddl_statements = [
+        stmt
+        for stmt in statements
+        if stmt.startswith(("CREATE TABLE ", "CREATE INDEX ", "CREATE UNIQUE INDEX "))
+        and not stmt.startswith("CREATE TABLE alembic_version")
+    ]
+    tables: dict[str, tuple[list[str], list[str]]] = {}
+    indexes: set[str] = set()
+    for stmt in ddl_statements:
+        if stmt.startswith("CREATE TABLE "):
+            table_name, columns, constraints = _parse_create_table_ddl(stmt)
+            tables[table_name] = (columns, constraints)
+        else:
+            indexes.add(stmt)
+    return tables, indexes
+
+
+def test_resolve_migration_database_url_precedence_and_normalization(monkeypatch: pytest.MonkeyPatch):
+    direct_url = (
+        "postgres://user:directpw@ep-cool-rain-123.us-east-2.aws.neon.tech"
+        "/neondb?sslmode=require&channel_binding=require"
+    )
+    pooled_url = (
+        "postgresql://user:poolpw@ep-cool-rain-123-pooler.us-east-2.aws.neon.tech"
+        "/neondb?sslmode=require&channel_binding=require"
+    )
+    fallback_url = "postgresql://user:cfgpw@localhost:5432/grouchibot"
+
+    monkeypatch.setenv(DIRECT_DATABASE_URL_ENV_VAR, direct_url)
+    monkeypatch.setenv(DATABASE_URL_ENV_VAR, pooled_url)
+    resolved = resolve_migration_database_url(config_url=fallback_url)
+    assert resolved is not None
+    assert resolved.drivername == "postgresql+psycopg"
+    assert resolved.host == "ep-cool-rain-123.us-east-2.aws.neon.tech"
+    assert resolved.query["sslmode"] == "require"
+    assert resolved.query["channel_binding"] == "require"
+
+    # Unset DIRECT_DATABASE_URL falls back cleanly to DATABASE_URL
+    monkeypatch.delenv(DIRECT_DATABASE_URL_ENV_VAR, raising=False)
+    resolved_from_db_url = resolve_migration_database_url(config_url=fallback_url)
+    assert resolved_from_db_url is not None
+    assert resolved_from_db_url.host == "ep-cool-rain-123-pooler.us-east-2.aws.neon.tech"
+
+    # Placeholder DIRECT_DATABASE_URL also falls back to DATABASE_URL
+    monkeypatch.setenv(DIRECT_DATABASE_URL_ENV_VAR, "your_database_url_here")
+    resolved_pooled = resolve_migration_database_url(config_url=fallback_url)
+    assert resolved_pooled is not None
+    assert resolved_pooled.host == "ep-cool-rain-123-pooler.us-east-2.aws.neon.tech"
+
+    monkeypatch.delenv(DIRECT_DATABASE_URL_ENV_VAR, raising=False)
+    monkeypatch.delenv(DATABASE_URL_ENV_VAR, raising=False)
+    resolved_cfg = resolve_migration_database_url(config_url=fallback_url)
+    assert resolved_cfg is not None
+    assert resolved_cfg.drivername == "postgresql+psycopg"
+    assert resolved_cfg.host == "localhost"
+
+    assert resolve_migration_database_url(config_url=None, allow_missing=True) is None
+    with pytest.raises(ValueError, match="Neither DIRECT_DATABASE_URL nor DATABASE_URL"):
+        resolve_migration_database_url(config_url="   ", allow_missing=False)
+
+
+def test_build_migration_connect_args_for_direct_and_pooled_neon_urls(caplog: pytest.LogCaptureFixture):
+    direct = make_url("postgresql+psycopg://u:p@ep-cool-rain-123.us-east-2.aws.neon.tech/neondb?sslmode=require")
+    pooled = make_url("postgresql+psycopg://u:p@ep-cool-rain-123-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require")
+
+    with caplog.at_level(logging.WARNING, logger="grouchibot.data.migrations"):
+        direct_args = build_migration_connect_args(direct)
+    assert direct_args == {"connect_timeout": DEFAULT_CONNECT_TIMEOUT_SECONDS}
+    assert caplog.records == []
+
+    with caplog.at_level(logging.WARNING, logger="grouchibot.data.migrations"):
+        pooled_args = build_migration_connect_args(pooled)
+    assert pooled_args == {
+        "connect_timeout": DEFAULT_CONNECT_TIMEOUT_SECONDS,
+        "prepare_threshold": None,
+    }
+    assert len(caplog.records) == 1
+    assert "DIRECT_DATABASE_URL" in caplog.records[0].message
+
+    with_url_timeout = make_url(
+        "postgresql+psycopg://u:p@ep-cool-rain-123.us-east-2.aws.neon.tech/neondb?sslmode=require&connect_timeout=30"
+    )
+    assert build_migration_connect_args(with_url_timeout) == {}
+
+    with_blank_timeout = make_url(
+        "postgresql+psycopg://u:p@ep-cool-rain-123.us-east-2.aws.neon.tech/neondb?connect_timeout=%20%20"
+    )
+    assert build_migration_connect_args(with_blank_timeout) == {
+        "connect_timeout": DEFAULT_CONNECT_TIMEOUT_SECONDS,
+    }
+
+
+def test_alembic_script_directory_has_single_head():
+    cfg = _make_alembic_config()
+    script = ScriptDirectory.from_config(cfg)
+    heads = script.get_heads()
+    assert heads == ["0001_initial_schema"]
+
+
+def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytest.MonkeyPatch):
+    # Setting DATABASE_URL while unsetting DIRECT_DATABASE_URL must never leak credentials into offline SQL
+    secret = "offline_secret_pw"
+    monkeypatch.delenv(DIRECT_DATABASE_URL_ENV_VAR, raising=False)
+    monkeypatch.setenv(DATABASE_URL_ENV_VAR, f"postgresql://user:{secret}@localhost:5432/grouchibot")
+
+    upgrade_buf = io.StringIO()
+    upgrade_cfg = _make_alembic_config(output_buffer=upgrade_buf)
+    command.upgrade(upgrade_cfg, "head", sql=True)
+    upgrade_sql = upgrade_buf.getvalue()
+    assert secret not in upgrade_sql
+
+    for table_name in Base.metadata.tables:
+        assert f"CREATE TABLE {table_name} (" in upgrade_sql
+        assert f"ck_{table_name}_ck_" not in upgrade_sql
+
+    assert "CREATE TABLE alembic_version (" in upgrade_sql
+    assert "id BIGINT GENERATED ALWAYS AS IDENTITY" in upgrade_sql
+    assert "sort_order BIGINT GENERATED ALWAYS AS IDENTITY" in upgrade_sql
+    assert "CREATE TABLE fame_card_targets (" in upgrade_sql
+    assert "CONSTRAINT pk_fame_card_targets PRIMARY KEY (card_id, target_id)" in upgrade_sql
+    assert "~ '[^[:space:]]'" in upgrade_sql
+    assert "btrim(" not in upgrade_sql
+    assert 'COLLATE "C"' in upgrade_sql
+    assert "INCLUDE (amount)" in upgrade_sql
+    assert "INCLUDE (expires_at)" in upgrade_sql
+    assert "expires_at > joined_at" in upgrade_sql
+    assert "ON DELETE CASCADE" in upgrade_sql
+    assert "WHERE source_id IS NOT NULL" in upgrade_sql
+    assert "WHERE idempotency_key IS NOT NULL" in upgrade_sql
+    assert "WHERE role_id IS NOT NULL" in upgrade_sql
+    assert "WHERE expires_at IS NOT NULL" in upgrade_sql
+    assert "total_fame DESC" in upgrade_sql
+    assert "timestamp DESC" in upgrade_sql
+
+    migration_tables, migration_indexes = _extract_migration_ddl(upgrade_sql)
+    dialect = postgresql.dialect()
+    metadata_tables: dict[str, tuple[list[str], list[str]]] = {}
+    metadata_indexes: set[str] = set()
+    for table in Base.metadata.sorted_tables:
+        table_ddl = re.sub(r"\s+", " ", str(CreateTable(table).compile(dialect=dialect))).strip()
+        table_name, columns, constraints = _parse_create_table_ddl(table_ddl)
+        metadata_tables[table_name] = (columns, constraints)
+        for idx in table.indexes:
+            metadata_indexes.add(re.sub(r"\s+", " ", str(CreateIndex(idx).compile(dialect=dialect))).strip())
+
+    assert set(migration_tables) == set(metadata_tables)
+    for table_name, expected_table in metadata_tables.items():
+        assert migration_tables[table_name] == expected_table, f"DDL mismatch for table {table_name}"
+    assert migration_indexes == metadata_indexes
+
+    downgrade_buf = io.StringIO()
+    downgrade_cfg = _make_alembic_config(output_buffer=downgrade_buf)
+    command.downgrade(downgrade_cfg, "head:base", sql=True)
+    downgrade_sql = downgrade_buf.getvalue()
+
+    for table_name in Base.metadata.tables:
+        assert f"DROP TABLE {table_name};" in downgrade_sql
+
+    assert downgrade_sql.index("DROP TABLE server_config_roles;") < downgrade_sql.index("DROP TABLE server_configs;")
+    assert downgrade_sql.index("DROP TABLE fame_card_targets;") < downgrade_sql.index("DROP TABLE fame_cards;")
+    assert downgrade_sql.index("DROP TABLE party_members;") < downgrade_sql.index("DROP TABLE parties;")
+    assert downgrade_sql.index("DROP TABLE party_leaders;") < downgrade_sql.index("DROP TABLE parties;")
