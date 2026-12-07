@@ -35,8 +35,8 @@ class ServerConfig(TimestampMixin, Base):
             "party_divider_role_id IS NULL OR party_divider_role_id > 0",
             name="party_divider_role_id_positive",
         ),
-        CheckConstraint("fame_emoji_id IS NULL OR btrim(fame_emoji_id) <> ''", name="fame_emoji_id_nonempty"),
-        CheckConstraint("defame_emoji_id IS NULL OR btrim(defame_emoji_id) <> ''", name="defame_emoji_id_nonempty"),
+        CheckConstraint("fame_emoji_id IS NULL OR fame_emoji_id ~ '[^[:space:]]'", name="fame_emoji_id_nonempty"),
+        CheckConstraint("defame_emoji_id IS NULL OR defame_emoji_id ~ '[^[:space:]]'", name="defame_emoji_id_nonempty"),
         CheckConstraint(
             "fame_emoji_id IS NULL OR defame_emoji_id IS NULL OR "
             "replace(replace(fame_emoji_id, chr(65039), ''), chr(65038), '') <> "

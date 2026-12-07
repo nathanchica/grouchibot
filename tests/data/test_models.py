@@ -1,14 +1,16 @@
 import ast
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
+from sqlalchemy import DateTime, insert, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import configure_mappers
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 import data.models as data_models
-from data.common.models import Base
+from data.common.models import Base, UTCDateTime, ensure_utc_datetime
 from data.config.constants import (
     DEFAULT_EMBED_COLOR,
     EMBED_COLOR_VALUES,
@@ -22,7 +24,7 @@ from data.fame.constants import (
     FameSource,
     FameTransactionType,
 )
-from data.fame.models import FameCard, FameTransaction, UserFameTotal
+from data.fame.models import FameCard, FameCardTarget, FameTransaction, UserFameTotal
 from data.party.constants import (
     PARTY_ALIAS_MAX_LENGTH,
     PARTY_ALIAS_PATTERN,
@@ -44,6 +46,7 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "user_fame_totals",
         "fame_transactions",
         "fame_cards",
+        "fame_card_targets",
         "parties",
         "party_leaders",
         "party_members",
@@ -105,6 +108,15 @@ def test_server_configs_and_roles_postgres_ddl():
     assert "CONSTRAINT pk_server_configs PRIMARY KEY (server_id)" in configs_sql
     assert "CONSTRAINT ck_server_configs_distinct_fame_emojis CHECK" in configs_sql
     assert "CONSTRAINT ck_server_configs_embed_color CHECK" in configs_sql
+    assert (
+        "CONSTRAINT ck_server_configs_fame_emoji_id_nonempty CHECK "
+        "(fame_emoji_id IS NULL OR fame_emoji_id ~ '[^[:space:]]')" in configs_sql
+    )
+    assert (
+        "CONSTRAINT ck_server_configs_defame_emoji_id_nonempty CHECK "
+        "(defame_emoji_id IS NULL OR defame_emoji_id ~ '[^[:space:]]')" in configs_sql
+    )
+    assert "btrim(" not in configs_sql
 
     roles_sql = _compile_table_ddl("server_config_roles")
     assert "server_id BIGINT NOT NULL" in roles_sql
@@ -140,8 +152,15 @@ def test_fame_postgres_ddl():
     assert "transaction_type VARCHAR(32) DEFAULT 'standard' NOT NULL" in tx_sql
     assert "CONSTRAINT pk_fame_transactions PRIMARY KEY (id)" in tx_sql
     assert "CONSTRAINT ck_fame_transactions_no_self_fame_standard CHECK" in tx_sql
-    assert "CONSTRAINT ck_fame_transactions_source_id_nonempty CHECK" in tx_sql
-    assert "CONSTRAINT ck_fame_transactions_idempotency_key_nonempty CHECK" in tx_sql
+    assert (
+        "CONSTRAINT ck_fame_transactions_source_id_nonempty CHECK (source_id IS NULL OR source_id ~ '[^[:space:]]')"
+        in tx_sql
+    )
+    assert (
+        "CONSTRAINT ck_fame_transactions_idempotency_key_nonempty CHECK "
+        "(idempotency_key IS NULL OR idempotency_key ~ '[^[:space:]]')" in tx_sql
+    )
+    assert "btrim(" not in tx_sql
 
     tx_indexes = _compile_index_ddls("fame_transactions")
     assert tx_indexes["uq_fame_transactions_server_source_source_id_giver_receiver"] == (
@@ -165,18 +184,30 @@ def test_fame_postgres_ddl():
 
     cards_sql = _compile_table_ddl("fame_cards")
     assert "card_id UUID NOT NULL" in cards_sql
-    assert "target_ids BIGINT[] NOT NULL" in cards_sql
+    assert "server_id BIGINT NOT NULL" in cards_sql
+    assert "actor_id BIGINT NOT NULL" in cards_sql
     assert "action VARCHAR(32) DEFAULT 'raise' NOT NULL" in cards_sql
     assert "CONSTRAINT pk_fame_cards PRIMARY KEY (card_id)" in cards_sql
-    assert (
-        "CONSTRAINT ck_fame_cards_target_ids_valid CHECK "
-        "(array_ndims(target_ids) = 1 AND cardinality(target_ids) >= 1 AND array_position(target_ids, NULL) IS NULL)"
-        in cards_sql
-    )
+    assert "CONSTRAINT ck_fame_cards_server_id_positive CHECK (server_id > 0)" in cards_sql
+    assert "CONSTRAINT ck_fame_cards_actor_id_positive CHECK (actor_id > 0)" in cards_sql
     assert "CONSTRAINT ck_fame_cards_expires_after_created CHECK (expires_at > created_at)" in cards_sql
 
     card_indexes = _compile_index_ddls("fame_cards")
     assert "ON fame_cards (expires_at)" in card_indexes["ix_fame_cards_expires_at"]
+
+    card_targets_sql = _compile_table_ddl("fame_card_targets")
+    assert "card_id UUID NOT NULL" in card_targets_sql
+    assert "target_id BIGINT NOT NULL" in card_targets_sql
+    assert "sort_order BIGINT GENERATED ALWAYS AS IDENTITY" in card_targets_sql
+    assert "CONSTRAINT pk_fame_card_targets PRIMARY KEY (card_id, target_id)" in card_targets_sql
+    assert "REFERENCES fame_cards (card_id) ON DELETE CASCADE" in card_targets_sql
+    assert "CONSTRAINT ck_fame_card_targets_target_id_positive CHECK (target_id > 0)" in card_targets_sql
+
+    card_target_indexes = _compile_index_ddls("fame_card_targets")
+    assert (
+        "ON fame_card_targets (card_id, sort_order, target_id)"
+        in card_target_indexes["ix_fame_card_targets_card_order"]
+    )
 
 
 def test_party_postgres_ddl():
@@ -189,7 +220,13 @@ def test_party_postgres_ddl():
     assert "role_id BIGINT NOT NULL" not in parties_sql
     assert "CONSTRAINT pk_parties PRIMARY KEY (id)" in parties_sql
     assert "CONSTRAINT uq_parties_server_id_alias UNIQUE (server_id, alias)" in parties_sql
+    assert "CONSTRAINT ck_parties_name_nonempty CHECK (name ~ '[^[:space:]]')" in parties_sql
     assert f"CONSTRAINT ck_parties_alias_format CHECK (alias ~ '{PARTY_ALIAS_PATTERN}')" in parties_sql
+    assert (
+        "CONSTRAINT ck_parties_description_nonempty CHECK (description IS NULL OR description ~ '[^[:space:]]')"
+        in parties_sql
+    )
+    assert "btrim(" not in parties_sql
 
     party_indexes = _compile_index_ddls("parties")
     assert "ix_parties_server_alias_prefix" not in party_indexes
@@ -221,6 +258,8 @@ def test_party_postgres_ddl():
     assert "expires_at TIMESTAMP WITH TIME ZONE" in members_sql
     assert "CONSTRAINT pk_party_members PRIMARY KEY (party_id, user_id)" in members_sql
     assert "REFERENCES parties (id) ON DELETE CASCADE" in members_sql
+    assert "CONSTRAINT ck_party_members_bio_nonempty CHECK (bio IS NULL OR bio ~ '[^[:space:]]')" in members_sql
+    assert "btrim(" not in members_sql
     assert (
         "CONSTRAINT ck_party_members_membership_expiration_consistency CHECK "
         "((membership_type = 'permanent' AND expires_at IS NULL) OR "
@@ -327,12 +366,17 @@ def test_orm_model_instantiation_repr_and_properties():
         card_id=card_id,
         server_id=111,
         actor_id=222,
-        target_ids=[333, 444],
         action=FameCardAction.RAISE,
         created_at=now,
         expires_at=now + timedelta(hours=24),
+        targets=[
+            FameCardTarget(card_id=card_id, target_id=333),
+            FameCardTarget(card_id=card_id, target_id=444),
+        ],
     )
+    assert card.target_ids == [333, 444]
     assert repr(card) == f"<FameCard card_id={card_id!r}>"
+    assert repr(card.targets[0]) == f"<FameCardTarget card_id={card_id!r}, target_id=333>"
 
     timeout = UserTimeout(
         server_id=111,
@@ -361,9 +405,90 @@ def test_all_relationships_use_lazy_raise():
     relationships = [
         (mapper.class_.__name__, rel.key, rel.lazy) for mapper in Base.registry.mappers for rel in mapper.relationships
     ]
-    assert len(relationships) == 6
+    assert len(relationships) == 8
     for model_name, rel_key, lazy_mode in relationships:
         assert lazy_mode == "raise", f"{model_name}.{rel_key} must use lazy='raise', got {lazy_mode!r}"
+
+
+def test_all_datetime_columns_use_utc_normalization():
+    configure_mappers()
+    assert isinstance(Base.type_annotation_map[datetime], UTCDateTime)
+
+    datetime_columns = {
+        f"{table.name}.{column.name}"
+        for table in Base.metadata.sorted_tables
+        for column in table.columns
+        if isinstance(column.type, DateTime | UTCDateTime)
+    }
+    assert datetime_columns == {
+        "server_configs.created_at",
+        "server_configs.updated_at",
+        "server_config_roles.created_at",
+        "user_fame_totals.last_famed_at",
+        "fame_transactions.timestamp",
+        "fame_cards.expires_at",
+        "fame_cards.created_at",
+        "parties.created_at",
+        "parties.updated_at",
+        "party_leaders.promoted_at",
+        "party_members.joined_at",
+        "party_members.expires_at",
+        "user_timeouts.expires_at",
+        "user_timeouts.created_at",
+    }
+    for table in Base.metadata.sorted_tables:
+        for column in table.columns:
+            if isinstance(column.type, DateTime | UTCDateTime):
+                assert isinstance(column.type, UTCDateTime), (
+                    f"{table.name}.{column.name} must use UTCDateTime, got {type(column.type).__name__}"
+                )
+
+    dialect = postgresql.dialect()
+    utc_type = UTCDateTime()
+    bind_proc = utc_type.bind_processor(dialect)
+    result_proc = utc_type.result_processor(dialect, None)
+    assert bind_proc is not None
+    assert result_proc is not None
+
+    naive_dt = datetime(2026, 12, 7, 12, 30, 0)
+    pst_dt = datetime(2026, 12, 7, 4, 30, 0, tzinfo=timezone(timedelta(hours=-8)))
+    expected_utc = datetime(2026, 12, 7, 12, 30, 0, tzinfo=UTC)
+
+    assert ensure_utc_datetime(naive_dt) == expected_utc
+    assert bind_proc(naive_dt) == expected_utc
+    assert bind_proc(pst_dt) == expected_utc
+    assert bind_proc(expected_utc) == expected_utc
+    assert bind_proc(None) is None
+
+    assert result_proc(pst_dt) == expected_utc
+    assert result_proc(naive_dt) == expected_utc
+    assert result_proc(None) is None
+
+    with pytest.raises(TypeError, match="Expected datetime or None"):
+        bind_proc(date(2026, 12, 7))  # type: ignore[arg-type]
+
+    # Verify Core insert and query predicate compilation run bind-time UTC normalization
+    insert_stmt = insert(UserTimeout).values(
+        server_id=111,
+        user_id=333,
+        moderator_id=222,
+        expires_at=naive_dt,
+    )
+    compiled_insert = insert_stmt.compile(dialect=dialect)
+    expires_param = compiled_insert.params["expires_at"]
+    expires_bound = UserTimeout.expires_at.type.bind_processor(dialect)(expires_param)
+    assert expires_bound == expected_utc
+    assert expires_bound.tzinfo == UTC
+
+    literal_query = (
+        select(UserTimeout)
+        .where(UserTimeout.expires_at > pst_dt)
+        .compile(
+            dialect=dialect,
+            compile_kwargs={"literal_binds": True},
+        )
+    )
+    assert "2026-12-07 12:30:00+00:00" in str(literal_query)
 
 
 def test_data_layer_is_fully_encapsulated_from_other_layers():

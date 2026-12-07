@@ -4,7 +4,6 @@ from uuid import UUID, uuid4
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
-    DateTime,
     ForeignKey,
     Identity,
     Index,
@@ -16,7 +15,15 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from data.common.models import Base, OptionalSnowflake, Snowflake, TimestampMixin, str_enum_column, utc_now
+from data.common.models import (
+    Base,
+    OptionalSnowflake,
+    Snowflake,
+    TimestampMixin,
+    UTCDateTime,
+    str_enum_column,
+    utc_now,
+)
 from data.party.constants import (
     PARTY_ALIAS_MAX_LENGTH,
     PARTY_ALIAS_PATTERN,
@@ -72,9 +79,9 @@ class Party(TimestampMixin, Base):
         CheckConstraint("server_id > 0", name="server_id_positive"),
         CheckConstraint("created_by > 0", name="created_by_positive"),
         CheckConstraint("role_id IS NULL OR role_id > 0", name="role_id_positive"),
-        CheckConstraint("char_length(btrim(name)) >= 1", name="name_nonempty"),
+        CheckConstraint("name ~ '[^[:space:]]'", name="name_nonempty"),
         CheckConstraint(f"alias ~ '{PARTY_ALIAS_PATTERN}'", name="alias_format"),
-        CheckConstraint("description IS NULL OR char_length(btrim(description)) >= 1", name="description_nonempty"),
+        CheckConstraint("description IS NULL OR description ~ '[^[:space:]]'", name="description_nonempty"),
         Index(
             "uq_parties_server_role_id",
             "server_id",
@@ -102,7 +109,7 @@ class PartyLeader(Base):
     )
     user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     promoted_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
+        UTCDateTime(),
         nullable=False,
         default=utc_now,
         server_default=func.now(),
@@ -137,18 +144,18 @@ class PartyMember(Base):
     )
     bio: Mapped[str | None] = mapped_column(String(PARTY_BIO_MAX_LENGTH), nullable=True, default=None)
     joined_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
+        UTCDateTime(),
         nullable=False,
         default=utc_now,
         server_default=func.now(),
     )
-    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, default=None)
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True, default=None)
 
     party: Mapped["Party"] = relationship(back_populates="members", lazy="raise")
 
     __table_args__ = (
         CheckConstraint("user_id > 0", name="user_id_positive"),
-        CheckConstraint("bio IS NULL OR char_length(btrim(bio)) >= 1", name="bio_nonempty"),
+        CheckConstraint("bio IS NULL OR bio ~ '[^[:space:]]'", name="bio_nonempty"),
         CheckConstraint(
             "(membership_type = 'permanent' AND expires_at IS NULL) OR "
             "(membership_type = 'temporary' AND expires_at IS NOT NULL AND expires_at > joined_at)",

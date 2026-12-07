@@ -1,9 +1,9 @@
 from datetime import datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, Index
+from sqlalchemy import BigInteger, CheckConstraint, Index
 from sqlalchemy.orm import Mapped, mapped_column
 
-from data.common.models import Base, CreatedAtMixin, Snowflake
+from data.common.models import Base, CreatedAtMixin, Snowflake, UTCDateTime
 
 
 class UserTimeout(CreatedAtMixin, Base):
@@ -14,7 +14,7 @@ class UserTimeout(CreatedAtMixin, Base):
     server_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     moderator_id: Mapped[Snowflake]
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 
     __table_args__ = (
         CheckConstraint("server_id > 0", name="server_id_positive"),

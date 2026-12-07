@@ -35,11 +35,11 @@ def upgrade() -> None:
             name=op.f("ck_server_configs_party_divider_role_id_positive"),
         ),
         sa.CheckConstraint(
-            "fame_emoji_id IS NULL OR btrim(fame_emoji_id) <> ''",
+            "fame_emoji_id IS NULL OR fame_emoji_id ~ '[^[:space:]]'",
             name=op.f("ck_server_configs_fame_emoji_id_nonempty"),
         ),
         sa.CheckConstraint(
-            "defame_emoji_id IS NULL OR btrim(defame_emoji_id) <> ''",
+            "defame_emoji_id IS NULL OR defame_emoji_id ~ '[^[:space:]]'",
             name=op.f("ck_server_configs_defame_emoji_id_nonempty"),
         ),
         sa.CheckConstraint(
@@ -117,11 +117,11 @@ def upgrade() -> None:
             name=op.f("ck_fame_transactions_no_self_fame_standard"),
         ),
         sa.CheckConstraint(
-            "source_id IS NULL OR btrim(source_id) <> ''",
+            "source_id IS NULL OR source_id ~ '[^[:space:]]'",
             name=op.f("ck_fame_transactions_source_id_nonempty"),
         ),
         sa.CheckConstraint(
-            "idempotency_key IS NULL OR btrim(idempotency_key) <> ''",
+            "idempotency_key IS NULL OR idempotency_key ~ '[^[:space:]]'",
             name=op.f("ck_fame_transactions_idempotency_key_nonempty"),
         ),
         sa.CheckConstraint(
@@ -179,21 +179,37 @@ def upgrade() -> None:
         sa.Column("card_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("server_id", sa.BigInteger(), nullable=False),
         sa.Column("actor_id", sa.BigInteger(), nullable=False),
-        sa.Column("target_ids", postgresql.ARRAY(sa.BigInteger()), nullable=False),
         sa.Column("action", sa.String(length=32), server_default=sa.text("'raise'"), nullable=False),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
         sa.PrimaryKeyConstraint("card_id", name="pk_fame_cards"),
         sa.CheckConstraint("server_id > 0", name=op.f("ck_fame_cards_server_id_positive")),
         sa.CheckConstraint("actor_id > 0", name=op.f("ck_fame_cards_actor_id_positive")),
-        sa.CheckConstraint(
-            "array_ndims(target_ids) = 1 AND cardinality(target_ids) >= 1 AND array_position(target_ids, NULL) IS NULL",
-            name=op.f("ck_fame_cards_target_ids_valid"),
-        ),
         sa.CheckConstraint("expires_at > created_at", name=op.f("ck_fame_cards_expires_after_created")),
         sa.CheckConstraint("action IN ('raise')", name=op.f("ck_fame_cards_action")),
     )
     op.create_index("ix_fame_cards_expires_at", "fame_cards", ["expires_at"], unique=False)
+
+    op.create_table(
+        "fame_card_targets",
+        sa.Column("card_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("target_id", sa.BigInteger(), autoincrement=False, nullable=False),
+        sa.Column("sort_order", sa.BigInteger(), sa.Identity(always=True), nullable=False),
+        sa.PrimaryKeyConstraint("card_id", "target_id", name="pk_fame_card_targets"),
+        sa.ForeignKeyConstraint(
+            ["card_id"],
+            ["fame_cards.card_id"],
+            name="fk_fame_card_targets_card_id_fame_cards",
+            ondelete="CASCADE",
+        ),
+        sa.CheckConstraint("target_id > 0", name=op.f("ck_fame_card_targets_target_id_positive")),
+    )
+    op.create_index(
+        "ix_fame_card_targets_card_order",
+        "fame_card_targets",
+        ["card_id", "sort_order", "target_id"],
+        unique=False,
+    )
 
     op.create_table(
         "parties",
@@ -213,10 +229,10 @@ def upgrade() -> None:
         sa.CheckConstraint("server_id > 0", name=op.f("ck_parties_server_id_positive")),
         sa.CheckConstraint("created_by > 0", name=op.f("ck_parties_created_by_positive")),
         sa.CheckConstraint("role_id IS NULL OR role_id > 0", name=op.f("ck_parties_role_id_positive")),
-        sa.CheckConstraint("char_length(btrim(name)) >= 1", name=op.f("ck_parties_name_nonempty")),
+        sa.CheckConstraint("name ~ '[^[:space:]]'", name=op.f("ck_parties_name_nonempty")),
         sa.CheckConstraint("alias ~ '^[a-z0-9_-]{1,8}$'", name=op.f("ck_parties_alias_format")),
         sa.CheckConstraint(
-            "description IS NULL OR char_length(btrim(description)) >= 1",
+            "description IS NULL OR description ~ '[^[:space:]]'",
             name=op.f("ck_parties_description_nonempty"),
         ),
         sa.CheckConstraint(
@@ -272,7 +288,7 @@ def upgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.CheckConstraint("user_id > 0", name=op.f("ck_party_members_user_id_positive")),
-        sa.CheckConstraint("bio IS NULL OR char_length(btrim(bio)) >= 1", name=op.f("ck_party_members_bio_nonempty")),
+        sa.CheckConstraint("bio IS NULL OR bio ~ '[^[:space:]]'", name=op.f("ck_party_members_bio_nonempty")),
         sa.CheckConstraint(
             "(membership_type = 'permanent' AND expires_at IS NULL) OR "
             "(membership_type = 'temporary' AND expires_at IS NOT NULL AND expires_at > joined_at)",
@@ -344,6 +360,9 @@ def downgrade() -> None:
 
     op.drop_index("uq_parties_server_role_id", table_name="parties")
     op.drop_table("parties")
+
+    op.drop_index("ix_fame_card_targets_card_order", table_name="fame_card_targets")
+    op.drop_table("fame_card_targets")
 
     op.drop_index("ix_fame_cards_expires_at", table_name="fame_cards")
     op.drop_table("fame_cards")

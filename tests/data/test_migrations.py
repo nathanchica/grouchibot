@@ -174,8 +174,10 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert "CREATE TABLE alembic_version (" in upgrade_sql
     assert "id BIGINT GENERATED ALWAYS AS IDENTITY" in upgrade_sql
     assert "sort_order BIGINT GENERATED ALWAYS AS IDENTITY" in upgrade_sql
-    assert "target_ids BIGINT[] NOT NULL" in upgrade_sql
-    assert "array_ndims(target_ids) = 1" in upgrade_sql
+    assert "CREATE TABLE fame_card_targets (" in upgrade_sql
+    assert "CONSTRAINT pk_fame_card_targets PRIMARY KEY (card_id, target_id)" in upgrade_sql
+    assert "~ '[^[:space:]]'" in upgrade_sql
+    assert "btrim(" not in upgrade_sql
     assert 'COLLATE "C"' in upgrade_sql
     assert "INCLUDE (amount)" in upgrade_sql
     assert "INCLUDE (expires_at)" in upgrade_sql
@@ -213,5 +215,6 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
         assert f"DROP TABLE {table_name};" in downgrade_sql
 
     assert downgrade_sql.index("DROP TABLE server_config_roles;") < downgrade_sql.index("DROP TABLE server_configs;")
+    assert downgrade_sql.index("DROP TABLE fame_card_targets;") < downgrade_sql.index("DROP TABLE fame_cards;")
     assert downgrade_sql.index("DROP TABLE party_members;") < downgrade_sql.index("DROP TABLE parties;")
     assert downgrade_sql.index("DROP TABLE party_leaders;") < downgrade_sql.index("DROP TABLE parties;")

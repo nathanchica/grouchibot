@@ -3,7 +3,7 @@ from enum import StrEnum
 from typing import Annotated, ClassVar, Final
 from uuid import UUID
 
-from sqlalchemy import BigInteger, DateTime, MetaData, func
+from sqlalchemy import BigInteger, DateTime, Dialect, MetaData, TypeDecorator, func
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
@@ -21,6 +21,32 @@ POSTGRES_NAMING_CONVENTION: Final[dict[str, str]] = {
 def utc_now() -> datetime:
     """Returns the current timezone-aware UTC timestamp."""
     return datetime.now(UTC)
+
+
+def ensure_utc_datetime(value: datetime) -> datetime:
+    """Normalizes a datetime to timezone-aware UTC (treating naive datetimes as UTC)."""
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+class UTCDateTime(TypeDecorator[datetime]):
+    """PostgreSQL `TIMESTAMP WITH TIME ZONE` type normalizing naive and non-UTC datetimes to UTC."""
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        """Normalizes bound Python datetimes to timezone-aware UTC (naive treated as UTC)."""
+        if value is None:
+            return None
+        if not isinstance(value, datetime):
+            raise TypeError(f"Expected datetime or None, got {type(value).__name__}")
+        return ensure_utc_datetime(value)
+
+    def process_result_value(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        """Normalizes retrieved datetimes to timezone-aware UTC."""
+        if value is None:
+            return None
+        return ensure_utc_datetime(value)
 
 
 Snowflake = Annotated[int, mapped_column(BigInteger, nullable=False)]
@@ -52,7 +78,7 @@ class Base(DeclarativeBase):
 
     metadata = MetaData(naming_convention=POSTGRES_NAMING_CONVENTION)
     type_annotation_map: ClassVar[dict[type[object], object]] = {
-        datetime: DateTime(timezone=True),
+        datetime: UTCDateTime(),
         UUID: PG_UUID(as_uuid=True),
     }
 
@@ -73,7 +99,7 @@ class CreatedAtMixin:
     """Mixin adding a timezone-aware UTC `created_at` column."""
 
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
+        UTCDateTime(),
         nullable=False,
         default=utc_now,
         server_default=func.now(),
@@ -90,7 +116,7 @@ class TimestampMixin(CreatedAtMixin):
     """
 
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
+        UTCDateTime(),
         nullable=False,
         default=utc_now,
         onupdate=utc_now,
