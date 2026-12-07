@@ -5,16 +5,22 @@ from pathlib import Path
 
 import pytest
 from alembic import command
+from alembic.autogenerate import render
+from alembic.autogenerate.api import AutogenContext
 from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from sqlalchemy import BigInteger
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 from data.client import DATABASE_URL_ENV_VAR, DEFAULT_CONNECT_TIMEOUT_SECONDS
+from data.common.models import UTCDateTime
 from data.migrations.config import (
     DIRECT_DATABASE_URL_ENV_VAR,
     build_migration_connect_args,
+    render_migration_item,
     resolve_migration_database_url,
 )
 from data.models import Base
@@ -146,6 +152,37 @@ def test_build_migration_connect_args_for_direct_and_pooled_neon_urls(caplog: py
     assert build_migration_connect_args(with_blank_timeout) == {
         "connect_timeout": DEFAULT_CONNECT_TIMEOUT_SECONDS,
     }
+
+
+def test_render_migration_item_renders_utc_datetime_as_sa_datetime():
+    utc_type = UTCDateTime()
+    assert render_migration_item("type", utc_type, object()) == "sa.DateTime(timezone=True)"
+    assert render_migration_item("type", BigInteger(), object()) is False
+    assert render_migration_item("server_default", utc_type, object()) is False
+
+    dialect = postgresql.dialect()
+    mig_ctx = MigrationContext.configure(
+        dialect=dialect,
+        opts={
+            "target_metadata": Base.metadata,
+            "user_module_prefix": None,
+            "sqlalchemy_module_prefix": "sa.",
+            "render_item": render_migration_item,
+        },
+    )
+    autogen_ctx = AutogenContext(mig_ctx)
+
+    utc_columns = [
+        column
+        for table in Base.metadata.sorted_tables
+        for column in table.columns
+        if isinstance(column.type, UTCDateTime)
+    ]
+    assert len(utc_columns) == 14
+    for column in utc_columns:
+        assert render._repr_type(column.type, autogen_ctx) == "sa.DateTime(timezone=True)"
+
+    assert autogen_ctx.imports == set()
 
 
 def test_alembic_script_directory_has_single_head():
