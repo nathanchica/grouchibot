@@ -24,7 +24,7 @@ max-positional-args = 2
 "tests/**" = ["PLR0917"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["bot", "cogs", "command_docs", "db", "handlers", "services", "utils", "views"]
+known-first-party = ["bot", "cogs", "command_docs", "data", "db", "handlers", "services", "utils", "views"]
 
 [tool.ruff.format]
 quote-style = "double"

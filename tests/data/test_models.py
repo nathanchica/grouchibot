@@ -1,0 +1,383 @@
+import ast
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
+
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.orm import configure_mappers
+from sqlalchemy.schema import CreateIndex, CreateTable
+
+import data.models as data_models
+from data.common.models import Base
+from data.config.constants import (
+    DEFAULT_EMBED_COLOR,
+    EMBED_COLOR_VALUES,
+    EmbedColor,
+    ServerConfigRoleType,
+)
+from data.config.models import ServerConfig, ServerConfigRole
+from data.fame.constants import (
+    MENTION_COMMAND_FAME_SOURCES,
+    FameCardAction,
+    FameSource,
+    FameTransactionType,
+)
+from data.fame.models import FameCard, FameTransaction, UserFameTotal
+from data.party.constants import (
+    PARTY_ALIAS_MAX_LENGTH,
+    PARTY_ALIAS_PATTERN,
+    PARTY_BIO_MAX_LENGTH,
+    PARTY_DESCRIPTION_MAX_LENGTH,
+    PARTY_NAME_MAX_LENGTH,
+    PARTY_RESERVED_ALIASES,
+    PartyAccess,
+    PartyCategory,
+    PartyMembershipType,
+)
+from data.party.models import Party, PartyLeader, PartyMember
+from data.timeout.models import UserTimeout
+
+EXPECTED_TABLES: frozenset[str] = frozenset(
+    {
+        "server_configs",
+        "server_config_roles",
+        "user_fame_totals",
+        "fame_transactions",
+        "fame_cards",
+        "parties",
+        "party_leaders",
+        "party_members",
+        "user_timeouts",
+    }
+)
+
+FORBIDDEN_IMPORT_ROOTS: frozenset[str] = frozenset(
+    {
+        "bot",
+        "cogs",
+        "command_docs",
+        "db",
+        "discord",
+        "handlers",
+        "services",
+        "utils",
+        "views",
+    }
+)
+
+
+def _compile_table_ddl(table_name: str) -> str:
+    table = Base.metadata.tables[table_name]
+    return str(CreateTable(table).compile(dialect=postgresql.dialect()))
+
+
+def _compile_index_ddls(table_name: str) -> dict[str, str]:
+    table = Base.metadata.tables[table_name]
+    dialect = postgresql.dialect()
+    return {idx.name: str(CreateIndex(idx).compile(dialect=dialect)) for idx in table.indexes if idx.name is not None}
+
+
+def test_all_domain_models_registered_and_compile_to_postgres_ddl():
+    configure_mappers()
+
+    assert data_models.Base is Base
+    assert set(Base.metadata.tables.keys()) == EXPECTED_TABLES
+
+    dialect = postgresql.dialect()
+    for table in Base.metadata.sorted_tables:
+        table_sql = str(CreateTable(table).compile(dialect=dialect))
+        assert f"CREATE TABLE {table.name}" in table_sql
+        for idx in table.indexes:
+            index_sql = str(CreateIndex(idx).compile(dialect=dialect))
+            assert f"INDEX {idx.name}" in index_sql
+
+
+def test_server_configs_and_roles_postgres_ddl():
+    configs_sql = _compile_table_ddl("server_configs")
+    assert "server_id BIGINT NOT NULL" in configs_sql
+    assert "embed_color VARCHAR(32) DEFAULT 'aqua' NOT NULL" in configs_sql
+    assert "party_divider_role_id BIGINT" in configs_sql
+    assert "party_divider_role_id BIGINT NOT NULL" not in configs_sql
+    assert "fame_emoji_id TEXT" in configs_sql
+    assert "defame_emoji_id TEXT" in configs_sql
+    assert "created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in configs_sql
+    assert "updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in configs_sql
+    assert "CONSTRAINT pk_server_configs PRIMARY KEY (server_id)" in configs_sql
+    assert "CONSTRAINT ck_server_configs_distinct_fame_emojis CHECK" in configs_sql
+    assert "CONSTRAINT ck_server_configs_embed_color CHECK" in configs_sql
+
+    roles_sql = _compile_table_ddl("server_config_roles")
+    assert "server_id BIGINT NOT NULL" in roles_sql
+    assert "role_id BIGINT NOT NULL" in roles_sql
+    assert "role_type VARCHAR(32) NOT NULL" in roles_sql
+    assert "sort_order BIGINT GENERATED ALWAYS AS IDENTITY" in roles_sql
+    assert "CONSTRAINT pk_server_config_roles PRIMARY KEY (server_id, role_id)" in roles_sql
+    assert "REFERENCES server_configs (server_id) ON DELETE CASCADE" in roles_sql
+    assert "CONSTRAINT ck_server_config_roles_role_id_positive CHECK (role_id > 0)" in roles_sql
+    assert "CONSTRAINT ck_server_config_roles_role_type CHECK (role_type IN ('admin', 'blocked'))" in roles_sql
+
+    role_indexes = _compile_index_ddls("server_config_roles")
+    assert "ix_server_config_roles_server_type" in role_indexes
+    assert "ON server_config_roles (server_id, role_type)" in role_indexes["ix_server_config_roles_server_type"]
+
+
+def test_fame_postgres_ddl():
+    totals_sql = _compile_table_ddl("user_fame_totals")
+    assert "server_id BIGINT NOT NULL" in totals_sql
+    assert "user_id BIGINT NOT NULL" in totals_sql
+    assert "total_fame BIGINT DEFAULT 0 NOT NULL" in totals_sql
+    assert "last_famed_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in totals_sql
+    assert "CONSTRAINT pk_user_fame_totals PRIMARY KEY (server_id, user_id)" in totals_sql
+
+    totals_indexes = _compile_index_ddls("user_fame_totals")
+    assert (
+        "ON user_fame_totals (server_id, total_fame DESC, user_id)"
+        in totals_indexes["ix_user_fame_totals_server_ranking"]
+    )
+
+    tx_sql = _compile_table_ddl("fame_transactions")
+    assert "id BIGINT GENERATED ALWAYS AS IDENTITY" in tx_sql
+    assert "transaction_type VARCHAR(32) DEFAULT 'standard' NOT NULL" in tx_sql
+    assert "CONSTRAINT pk_fame_transactions PRIMARY KEY (id)" in tx_sql
+    assert "CONSTRAINT ck_fame_transactions_no_self_fame_standard CHECK" in tx_sql
+    assert "CONSTRAINT ck_fame_transactions_source_id_nonempty CHECK" in tx_sql
+    assert "CONSTRAINT ck_fame_transactions_idempotency_key_nonempty CHECK" in tx_sql
+
+    tx_indexes = _compile_index_ddls("fame_transactions")
+    assert tx_indexes["uq_fame_transactions_server_source_source_id_giver_receiver"] == (
+        "CREATE UNIQUE INDEX uq_fame_transactions_server_source_source_id_giver_receiver "
+        "ON fame_transactions (server_id, source, source_id, giver_id, receiver_id) "
+        "WHERE source_id IS NOT NULL"
+    )
+    assert tx_indexes["uq_fame_transactions_server_idempotency_giver_receiver"] == (
+        "CREATE UNIQUE INDEX uq_fame_transactions_server_idempotency_giver_receiver "
+        "ON fame_transactions (server_id, idempotency_key, giver_id, receiver_id) "
+        "WHERE idempotency_key IS NOT NULL"
+    )
+    assert "timestamp DESC" in tx_indexes["ix_fame_transactions_server_timestamp"]
+    assert "timestamp DESC" in tx_indexes["ix_fame_transactions_server_type_timestamp"]
+    assert (
+        tx_indexes["ix_fame_transactions_server_receiver_timestamp"]
+        == "CREATE INDEX ix_fame_transactions_server_receiver_timestamp "
+        "ON fame_transactions (server_id, receiver_id, timestamp DESC) INCLUDE (amount)"
+    )
+    assert "timestamp DESC" in tx_indexes["ix_fame_transactions_server_giver_timestamp"]
+
+    cards_sql = _compile_table_ddl("fame_cards")
+    assert "card_id UUID NOT NULL" in cards_sql
+    assert "target_ids BIGINT[] NOT NULL" in cards_sql
+    assert "action VARCHAR(32) DEFAULT 'raise' NOT NULL" in cards_sql
+    assert "CONSTRAINT pk_fame_cards PRIMARY KEY (card_id)" in cards_sql
+    assert (
+        "CONSTRAINT ck_fame_cards_target_ids_valid CHECK "
+        "(array_ndims(target_ids) = 1 AND cardinality(target_ids) >= 1 AND array_position(target_ids, NULL) IS NULL)"
+        in cards_sql
+    )
+    assert "CONSTRAINT ck_fame_cards_expires_after_created CHECK (expires_at > created_at)" in cards_sql
+
+    card_indexes = _compile_index_ddls("fame_cards")
+    assert "ON fame_cards (expires_at)" in card_indexes["ix_fame_cards_expires_at"]
+
+
+def test_party_postgres_ddl():
+    parties_sql = _compile_table_ddl("parties")
+    assert "id UUID NOT NULL" in parties_sql
+    assert f"name VARCHAR({PARTY_NAME_MAX_LENGTH}) NOT NULL" in parties_sql
+    assert f'alias VARCHAR({PARTY_ALIAS_MAX_LENGTH}) COLLATE "C" NOT NULL' in parties_sql
+    assert f"description VARCHAR({PARTY_DESCRIPTION_MAX_LENGTH})" in parties_sql
+    assert "role_id BIGINT" in parties_sql
+    assert "role_id BIGINT NOT NULL" not in parties_sql
+    assert "CONSTRAINT pk_parties PRIMARY KEY (id)" in parties_sql
+    assert "CONSTRAINT uq_parties_server_id_alias UNIQUE (server_id, alias)" in parties_sql
+    assert f"CONSTRAINT ck_parties_alias_format CHECK (alias ~ '{PARTY_ALIAS_PATTERN}')" in parties_sql
+
+    party_indexes = _compile_index_ddls("parties")
+    assert "ix_parties_server_alias_prefix" not in party_indexes
+    assert (
+        party_indexes["uq_parties_server_role_id"]
+        == "CREATE UNIQUE INDEX uq_parties_server_role_id ON parties (server_id, role_id) WHERE role_id IS NOT NULL"
+    )
+
+    leaders_sql = _compile_table_ddl("party_leaders")
+    assert "party_id UUID NOT NULL" in leaders_sql
+    assert "user_id BIGINT NOT NULL" in leaders_sql
+    assert "promoted_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in leaders_sql
+    assert "sort_order BIGINT GENERATED ALWAYS AS IDENTITY" in leaders_sql
+    assert "CONSTRAINT pk_party_leaders PRIMARY KEY (party_id, user_id)" in leaders_sql
+    assert "REFERENCES parties (id) ON DELETE CASCADE" in leaders_sql
+
+    leader_indexes = _compile_index_ddls("party_leaders")
+    assert "ON party_leaders (user_id, party_id)" in leader_indexes["ix_party_leaders_user_party"]
+    assert (
+        "ON party_leaders (party_id, promoted_at, sort_order, user_id)"
+        in leader_indexes["ix_party_leaders_party_order"]
+    )
+
+    members_sql = _compile_table_ddl("party_members")
+    assert "party_id UUID NOT NULL" in members_sql
+    assert "user_id BIGINT NOT NULL" in members_sql
+    assert "membership_type VARCHAR(32) DEFAULT 'permanent' NOT NULL" in members_sql
+    assert f"bio VARCHAR({PARTY_BIO_MAX_LENGTH})" in members_sql
+    assert "expires_at TIMESTAMP WITH TIME ZONE" in members_sql
+    assert "CONSTRAINT pk_party_members PRIMARY KEY (party_id, user_id)" in members_sql
+    assert "REFERENCES parties (id) ON DELETE CASCADE" in members_sql
+    assert (
+        "CONSTRAINT ck_party_members_membership_expiration_consistency CHECK "
+        "((membership_type = 'permanent' AND expires_at IS NULL) OR "
+        "(membership_type = 'temporary' AND expires_at IS NOT NULL AND expires_at > joined_at))" in members_sql
+    )
+
+    member_indexes = _compile_index_ddls("party_members")
+    assert (
+        member_indexes["ix_party_members_user_party"]
+        == "CREATE INDEX ix_party_members_user_party ON party_members (user_id, party_id) INCLUDE (expires_at)"
+    )
+    assert "ON party_members (party_id, joined_at, user_id)" in member_indexes["ix_party_members_party_joined_at"]
+    assert (
+        member_indexes["ix_party_members_expires_at"]
+        == "CREATE INDEX ix_party_members_expires_at ON party_members (expires_at) WHERE expires_at IS NOT NULL"
+    )
+
+
+def test_user_timeouts_postgres_ddl():
+    timeouts_sql = _compile_table_ddl("user_timeouts")
+    assert "server_id BIGINT NOT NULL" in timeouts_sql
+    assert "user_id BIGINT NOT NULL" in timeouts_sql
+    assert "moderator_id BIGINT NOT NULL" in timeouts_sql
+    assert "expires_at TIMESTAMP WITH TIME ZONE NOT NULL" in timeouts_sql
+    assert "created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in timeouts_sql
+    assert "CONSTRAINT pk_user_timeouts PRIMARY KEY (server_id, user_id)" in timeouts_sql
+    assert "CONSTRAINT ck_user_timeouts_no_self_timeout CHECK (user_id <> moderator_id)" in timeouts_sql
+    assert "CONSTRAINT ck_user_timeouts_expires_after_created CHECK (expires_at > created_at)" in timeouts_sql
+
+    timeout_indexes = _compile_index_ddls("user_timeouts")
+    assert "ON user_timeouts (server_id, expires_at)" in timeout_indexes["ix_user_timeouts_server_expires_at"]
+    assert "ON user_timeouts (expires_at)" in timeout_indexes["ix_user_timeouts_expires_at"]
+
+
+def test_orm_model_instantiation_repr_and_properties():
+    now = datetime.now(UTC)
+    party_id = uuid4()
+    card_id = uuid4()
+
+    config = ServerConfig(
+        server_id=111,
+        embed_color=DEFAULT_EMBED_COLOR,
+        roles=[
+            ServerConfigRole(server_id=111, role_id=10, role_type=ServerConfigRoleType.ADMIN),
+            ServerConfigRole(server_id=111, role_id=20, role_type=ServerConfigRoleType.BLOCKED),
+            ServerConfigRole(server_id=111, role_id=30, role_type=ServerConfigRoleType.ADMIN),
+        ],
+    )
+    assert config.admin_role_ids == [10, 30]
+    assert config.blocked_role_ids == [20]
+    assert repr(config) == "<ServerConfig server_id=111>"
+    assert repr(config.roles[0]) == "<ServerConfigRole server_id=111, role_id=10>"
+
+    transient_party = Party(
+        server_id=111,
+        name="Boss Run",
+        alias="boss1",
+        category=PartyCategory.BOSS,
+        access=PartyAccess.PUBLIC,
+        created_by=222,
+    )
+    assert repr(transient_party) == "<Party (transient)>"
+
+    party = Party(
+        id=party_id,
+        server_id=111,
+        name="Boss Run",
+        alias="boss1",
+        category=PartyCategory.BOSS,
+        access=PartyAccess.PRIVATE,
+        created_by=222,
+        leaders=[
+            PartyLeader(party_id=party_id, user_id=222, promoted_at=now),
+            PartyLeader(party_id=party_id, user_id=333, promoted_at=now + timedelta(seconds=5)),
+        ],
+        members=[
+            PartyMember(
+                party_id=party_id,
+                user_id=222,
+                membership_type=PartyMembershipType.PERMANENT,
+                joined_at=now,
+            ),
+        ],
+    )
+    assert party.leader_ids == [222, 333]
+    assert repr(party) == f"<Party id={party_id!r}>"
+    assert repr(party.leaders[0]) == f"<PartyLeader party_id={party_id!r}, user_id=222>"
+    assert repr(party.members[0]) == f"<PartyMember party_id={party_id!r}, user_id=222>"
+
+    total = UserFameTotal(server_id=111, user_id=222, total_fame=5, last_famed_at=now)
+    assert repr(total) == "<UserFameTotal server_id=111, user_id=222>"
+
+    tx = FameTransaction(
+        server_id=111,
+        giver_id=222,
+        receiver_id=333,
+        amount=1,
+        transaction_type=FameTransactionType.STANDARD,
+        source=FameSource.FAME_RAISE_COMMAND,
+    )
+    assert repr(tx) == "<FameTransaction (transient)>"
+
+    card = FameCard(
+        card_id=card_id,
+        server_id=111,
+        actor_id=222,
+        target_ids=[333, 444],
+        action=FameCardAction.RAISE,
+        created_at=now,
+        expires_at=now + timedelta(hours=24),
+    )
+    assert repr(card) == f"<FameCard card_id={card_id!r}>"
+
+    timeout = UserTimeout(
+        server_id=111,
+        user_id=333,
+        moderator_id=222,
+        created_at=now,
+        expires_at=now + timedelta(minutes=15),
+    )
+    assert repr(timeout) == "<UserTimeout server_id=111, user_id=333>"
+
+
+def test_domain_constants_and_enums():
+    assert set(EmbedColor) == set(EMBED_COLOR_VALUES)
+    assert DEFAULT_EMBED_COLOR.hex_value == 0x00FFFF
+    assert isinstance(MENTION_COMMAND_FAME_SOURCES, frozenset)
+    assert set(MENTION_COMMAND_FAME_SOURCES) == {
+        FameSource.FAME_MENTION_COMMAND,
+        FameSource.DEFAME_MENTION_COMMAND,
+    }
+    assert len(PARTY_RESERVED_ALIASES) == 16
+    assert {"create", "list", "view", "join", "leave", "move", "mv"}.issubset(PARTY_RESERVED_ALIASES)
+
+
+def test_all_relationships_use_lazy_raise():
+    configure_mappers()
+    relationships = [
+        (mapper.class_.__name__, rel.key, rel.lazy) for mapper in Base.registry.mappers for rel in mapper.relationships
+    ]
+    assert len(relationships) == 6
+    for model_name, rel_key, lazy_mode in relationships:
+        assert lazy_mode == "raise", f"{model_name}.{rel_key} must use lazy='raise', got {lazy_mode!r}"
+
+
+def test_data_layer_is_fully_encapsulated_from_other_layers():
+    data_root = Path(__file__).resolve().parents[2] / "data"
+    py_files = sorted(data_root.rglob("*.py"))
+    assert len(py_files) > 0
+
+    for py_file in py_files:
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    root = alias.name.split(".", maxsplit=1)[0]
+                    assert root not in FORBIDDEN_IMPORT_ROOTS, f"{py_file} imports forbidden module {alias.name!r}"
+            elif isinstance(node, ast.ImportFrom) and node.module is not None:
+                root = node.module.split(".", maxsplit=1)[0]
+                assert root not in FORBIDDEN_IMPORT_ROOTS, f"{py_file} imports forbidden module {node.module!r}"
