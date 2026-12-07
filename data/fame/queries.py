@@ -1,0 +1,80 @@
+from datetime import timedelta
+
+from data.common.types import SnowflakeInput, UUIDInput
+from data.fame.constants import DEFAULT_FAME_BOARD_LOOKBACK, DEFAULT_FAME_BOARD_PAGE_SIZE
+from data.fame.models import FameCard, UserFameTotal
+from data.fame.types import UserFameTotalsPage
+
+
+async def get_user_fame_total(
+    *,
+    server_id: SnowflakeInput,
+    user_id: SnowflakeInput,
+) -> UserFameTotal | None:
+    """Fetches a user's running net fame total record for a server.
+
+    Args:
+        server_id: Server Discord snowflake ID.
+        user_id: Target user's Discord snowflake ID.
+
+    Returns:
+        The persisted `UserFameTotal` row, or `None` if the user has no fame record in `server_id`.
+    """
+    raise NotImplementedError
+
+
+async def get_user_fame_totals(
+    *,
+    server_id: SnowflakeInput,
+    page: int = 0,
+    page_size: int = DEFAULT_FAME_BOARD_PAGE_SIZE,
+    lookback: timedelta = DEFAULT_FAME_BOARD_LOOKBACK,
+) -> UserFameTotalsPage:
+    """Loads one ranked page of server fame totals with recent transaction deltas.
+
+    Args:
+        server_id: Server Discord snowflake ID.
+        page: Zero-based page index (clamped to the valid page range).
+        page_size: Maximum number of ranked entries per page (must be positive).
+        lookback: Positive time window before the current UTC time used to aggregate transaction
+            `delta` values.
+
+    Returns:
+        A `UserFameTotalsPage` ordered by `total_fame` descending, then `user_id` ascending.
+    """
+    raise NotImplementedError
+
+
+async def has_fame_transaction(
+    *,
+    server_id: SnowflakeInput,
+    idempotency_key: str,
+) -> bool:
+    """Checks whether a fame transaction has already been recorded for an idempotency key.
+
+    Args:
+        server_id: Server Discord snowflake ID.
+        idempotency_key: Non-empty idempotency key scoped to `server_id`.
+
+    Returns:
+        `True` if a matching `FameTransaction` exists, otherwise `False`.
+    """
+    raise NotImplementedError
+
+
+async def get_fame_card(
+    *,
+    card_id: UUIDInput,
+    include_expired: bool = False,
+) -> FameCard | None:
+    """Fetches a persisted fame action card by its UUID.
+
+    Args:
+        card_id: Fame card UUID (as a `UUID` instance or UUID string).
+        include_expired: Whether to return the card even if `expires_at` has passed.
+
+    Returns:
+        The `FameCard` with loaded `targets`, or `None` if missing or expired (when
+        `include_expired` is `False`).
+    """
+    raise NotImplementedError

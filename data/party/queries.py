@@ -1,0 +1,147 @@
+from collections.abc import Iterable, Sequence
+
+from data.common.types import SnowflakeInput, UUIDInput
+from data.party.constants import (
+    DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
+    DEFAULT_PARTY_PAGE_SIZE,
+    PartyCategory,
+)
+from data.party.models import Party
+from data.party.types import PartyListPage, PartyMembersPage, PartyRoleSnapshot, PartySummary
+
+
+async def get_party(
+    *,
+    server_id: SnowflakeInput | None = None,
+    party_id: UUIDInput | None = None,
+    alias: str | None = None,
+    include_expired: bool = False,
+) -> Party | None:
+    """Fetches a single party by UUID or `(server_id, alias)`.
+
+    Args:
+        server_id: Server Discord snowflake ID (required when looking up by `alias`, or an
+            optional server guard when looking up by `party_id`).
+        party_id: Party UUID primary key (provide either `party_id` or `alias`).
+        alias: Case-normalized party alias within `server_id` (used when `party_id` is `None`).
+        include_expired: Whether to include expired temporary members in `Party.members`.
+
+    Returns:
+        The matching `Party` with `leaders` and `members` loaded, or `None` if not found.
+    """
+    raise NotImplementedError
+
+
+async def get_parties(
+    *,
+    server_id: SnowflakeInput,
+    page: int = 0,
+    page_size: int = DEFAULT_PARTY_PAGE_SIZE,
+    categories: Sequence[PartyCategory | str] | None = None,
+    alias_prefix: str = "",
+    exclude_alias: str | None = None,
+    member_user_id: SnowflakeInput | None = None,
+    leader_user_id: SnowflakeInput | None = None,
+) -> PartyListPage:
+    """Loads a paginated, filtered list of parties for a server sorted by alias.
+
+    Args:
+        server_id: Server Discord snowflake ID.
+        page: Zero-based page index (clamped to the valid page range).
+        page_size: Maximum number of parties per page (must be positive).
+        categories: Optional sequence of `PartyCategory` values to restrict results to.
+        alias_prefix: Optional case-insensitive prefix filter matched against `Party.alias`.
+        exclude_alias: Optional party alias to exclude from results.
+        member_user_id: Optional user ID filtering to parties with active membership (combined
+            via union with `leader_user_id` when both are provided).
+        leader_user_id: Optional user ID filtering to parties where the user is a leader
+            (combined via union with `member_user_id` when both are provided).
+
+    Returns:
+        A `PartyListPage` ordered by `alias` ascending.
+    """
+    raise NotImplementedError
+
+
+async def get_party_summary(
+    *,
+    server_id: SnowflakeInput,
+    party_id: UUIDInput | None = None,
+    alias: str | None = None,
+) -> PartySummary | None:
+    """Loads compact metadata, leader IDs, and active member count for a party.
+
+    Args:
+        server_id: Server Discord snowflake ID.
+        party_id: Party UUID primary key (provide either `party_id` or `alias`).
+        alias: Party alias within `server_id` (used when `party_id` is `None`).
+
+    Returns:
+        A `PartySummary` for the matching party, or `None` if no matching party exists.
+    """
+    raise NotImplementedError
+
+
+async def get_party_members(
+    *,
+    server_id: SnowflakeInput,
+    party_id: UUIDInput | None = None,
+    alias: str | None = None,
+    page: int = 0,
+    page_size: int = DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
+    include_expired: bool = False,
+    leaders_first: bool = True,
+) -> PartyMembersPage | None:
+    """Loads one paginated slice of members belonging to a party.
+
+    Args:
+        server_id: Server Discord snowflake ID.
+        party_id: Party UUID primary key (provide either `party_id` or `alias`).
+        alias: Party alias within `server_id` (used when `party_id` is `None`).
+        page: Zero-based page index (clamped to the valid page range).
+        page_size: Maximum number of members per page (must be positive).
+        include_expired: Whether to include expired temporary members in the roster.
+        leaders_first: Whether to sort party leaders before non-leader members (ordered by
+            `joined_at` ascending, then `user_id` ascending within each group).
+
+    Returns:
+        A members-only `PartyMembersPage`, or `None` if the party does not exist.
+    """
+    raise NotImplementedError
+
+
+async def get_party_role_snapshot(
+    *,
+    party_id: UUIDInput,
+    server_id: SnowflakeInput,
+    user_ids: Sequence[SnowflakeInput] | None = None,
+) -> PartyRoleSnapshot | None:
+    """Fetches a lightweight authoritative snapshot for party role reconciliation.
+
+    Args:
+        party_id: Party UUID primary key.
+        server_id: Server Discord snowflake ID.
+        user_ids: Optional subset of user IDs to check for active membership.
+
+    Returns:
+        A `PartyRoleSnapshot` with the party's alias, `role_id`, and active subset of
+        `user_ids` (empty when `user_ids` is `None`), or `None` if the party does not exist.
+    """
+    raise NotImplementedError
+
+
+async def get_party_role_ids(
+    *,
+    server_id: SnowflakeInput,
+    role_ids: Iterable[SnowflakeInput] | None = None,
+) -> list[int]:
+    """Returns Discord role IDs managed by parties in a server.
+
+    Args:
+        server_id: Server Discord snowflake ID.
+        role_ids: Optional iterable of role IDs to filter against while preserving input order.
+
+    Returns:
+        List of matching managed party role IDs in `server_id`.
+    """
+    raise NotImplementedError

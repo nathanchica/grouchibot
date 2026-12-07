@@ -4,6 +4,7 @@ from typing import Final
 
 DEFAULT_FAME_CARD_TTL: Final[timedelta] = timedelta(hours=24)
 DEFAULT_FAME_BOARD_LOOKBACK: Final[timedelta] = timedelta(days=7)
+DEFAULT_FAME_BOARD_PAGE_SIZE: Final[int] = 25
 
 
 class FameTransactionType(StrEnum):
