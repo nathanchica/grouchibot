@@ -2,6 +2,11 @@ from datetime import datetime
 
 from data.common.types import SnowflakeInput
 from data.timeout.models import UserTimeout
+from data.timeout.mutation_handlers import (
+    handle_delete_expired_user_timeouts,
+    handle_delete_user_timeout,
+    handle_update_user_timeout,
+)
 
 
 async def update_user_timeout(
@@ -22,7 +27,12 @@ async def update_user_timeout(
     Returns:
         The persisted `UserTimeout` record.
     """
-    raise NotImplementedError
+    return await handle_update_user_timeout(
+        server_id=server_id,
+        user_id=user_id,
+        moderator_id=moderator_id,
+        expires_at=expires_at,
+    )
 
 
 async def delete_user_timeout(
@@ -41,7 +51,11 @@ async def delete_user_timeout(
     Returns:
         The deleted `UserTimeout` record, or `None` if no matching row existed.
     """
-    raise NotImplementedError
+    return await handle_delete_user_timeout(
+        server_id=server_id,
+        user_id=user_id,
+        include_expired=include_expired,
+    )
 
 
 async def delete_expired_user_timeouts() -> int:
@@ -50,4 +64,4 @@ async def delete_expired_user_timeouts() -> int:
     Returns:
         Number of expired `UserTimeout` rows deleted.
     """
-    raise NotImplementedError
+    return await handle_delete_expired_user_timeouts()

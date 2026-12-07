@@ -9,6 +9,12 @@ from data.fame.constants import (
     FameTransactionType,
 )
 from data.fame.models import FameCard
+from data.fame.mutation_handlers import (
+    handle_adjust_users_fame,
+    handle_create_fame_card,
+    handle_delete_expired_fame_cards,
+    handle_set_users_fame,
+)
 
 
 async def increment_users_fame(
@@ -35,7 +41,16 @@ async def increment_users_fame(
     Returns:
         Ordered mapping of `{user_id: new_total_fame}` for each unique receiver.
     """
-    raise NotImplementedError
+    return await handle_adjust_users_fame(
+        server_id=server_id,
+        giver_id=giver_id,
+        receiver_ids=receiver_ids,
+        amount=amount,
+        sign=1,
+        source=source,
+        source_id=source_id,
+        idempotency_key=idempotency_key,
+    )
 
 
 async def decrement_users_fame(
@@ -62,7 +77,16 @@ async def decrement_users_fame(
     Returns:
         Ordered mapping of `{user_id: new_total_fame}` for each unique receiver.
     """
-    raise NotImplementedError
+    return await handle_adjust_users_fame(
+        server_id=server_id,
+        giver_id=giver_id,
+        receiver_ids=receiver_ids,
+        amount=amount,
+        sign=-1,
+        source=source,
+        source_id=source_id,
+        idempotency_key=idempotency_key,
+    )
 
 
 async def set_users_fame(
@@ -90,7 +114,15 @@ async def set_users_fame(
     Returns:
         Ordered mapping of `{user_id: new_total_fame}` for each updated target user.
     """
-    raise NotImplementedError
+    return await handle_set_users_fame(
+        server_id=server_id,
+        giver_id=giver_id,
+        fame_by_user_id=fame_by_user_id,
+        source=source,
+        transaction_type=transaction_type,
+        source_id=source_id,
+        idempotency_key=idempotency_key,
+    )
 
 
 async def create_fame_card(
@@ -115,7 +147,14 @@ async def create_fame_card(
     Returns:
         The persisted `FameCard` with its ordered `targets` relationship loaded.
     """
-    raise NotImplementedError
+    return await handle_create_fame_card(
+        server_id=server_id,
+        actor_id=actor_id,
+        target_ids=target_ids,
+        action=action,
+        ttl=ttl,
+        card_id=card_id,
+    )
 
 
 async def delete_expired_fame_cards() -> int:
@@ -124,4 +163,4 @@ async def delete_expired_fame_cards() -> int:
     Returns:
         Number of expired `FameCard` rows deleted (with `fame_card_targets` cascaded).
     """
-    raise NotImplementedError
+    return await handle_delete_expired_fame_cards()

@@ -1,14 +1,21 @@
 import dataclasses
 import importlib
 import inspect
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import get_type_hints
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from data import client
 from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
+from data.config.cache import clear_server_config_cache
 from data.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE, FameSource
+from data.fame.models import FameCard, FameTransaction
 from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
 from data.party.constants import (
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
@@ -18,7 +25,7 @@ from data.party.constants import (
     PartyCategory,
     PartyMembershipType,
 )
-from data.party.models import Party, PartyMember
+from data.party.models import Party, PartyLeader, PartyMember
 from data.party.types import (
     CreatePartyLeadersResult,
     CreatePartyMemberInput,
@@ -38,6 +45,7 @@ from data.party.types import (
     TemporaryMembership,
     UpdatePartyMemberResult,
 )
+from data.timeout.cache import clear_timeouts_cache
 
 EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
     "data.config.queries": {
@@ -166,6 +174,219 @@ REQUIRED_KWARG_FIXTURES: dict[tuple[str, str], dict[str, object]] = {
     ("data.timeout.mutations", "delete_expired_user_timeouts"): {},
 }
 
+EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
+    "data.config.executors": {
+        "select_server_config",
+        "upsert_server_config_row",
+        "sync_server_config_roles",
+        "delete_server_config_row",
+    },
+    "data.fame.executors": {
+        "select_user_fame_total",
+        "count_server_fame_totals",
+        "select_server_fame_totals_page",
+        "select_fame_deltas_for_users",
+        "select_fame_transaction_exists",
+        "select_fame_card",
+        "insert_fame_transactions",
+        "increment_user_fame_totals",
+        "overwrite_user_fame_totals",
+        "insert_fame_card",
+        "delete_expired_fame_card_rows",
+    },
+    "data.party.executors": {
+        "select_party",
+        "count_parties",
+        "select_parties_page",
+        "select_party_summary",
+        "resolve_party_id",
+        "count_party_members",
+        "select_party_members_page",
+        "select_party_role_snapshot",
+        "select_party_role_ids",
+        "lock_party_for_update",
+        "lock_parties_for_update",
+        "insert_party",
+        "update_party_row",
+        "delete_party_row",
+        "delete_expired_party_member_rows",
+        "insert_party_member_rows",
+        "update_party_member_row",
+        "delete_party_member_row",
+        "insert_party_leader_rows",
+        "delete_party_leader_rows",
+        "touch_party_updated_at",
+    },
+    "data.timeout.executors": {
+        "select_user_timeout",
+        "select_server_timeouts",
+        "upsert_user_timeout_row",
+        "delete_user_timeout_row",
+        "delete_expired_user_timeout_rows",
+    },
+}
+
+
+def _dummy_session() -> MagicMock:
+    return MagicMock(spec=AsyncSession)
+
+
+def _make_executor_kwargs() -> dict[tuple[str, str], dict[str, object]]:
+    now = datetime.now(UTC)
+    party_id = uuid4()
+    card_id = uuid4()
+    session = _dummy_session()
+
+    dummy_party = Party(
+        id=party_id,
+        server_id=111,
+        name="Boss Run",
+        alias="boss1",
+        category=PartyCategory.BOSS,
+        access=PartyAccess.PUBLIC,
+        created_by=222,
+    )
+    dummy_card = FameCard(
+        card_id=card_id,
+        server_id=111,
+        actor_id=222,
+        expires_at=now + timedelta(hours=24),
+    )
+    dummy_tx = FameTransaction(
+        server_id=111,
+        giver_id=222,
+        receiver_id=333,
+        amount=1,
+        source=FameSource.FAME_RAISE_COMMAND,
+    )
+    dummy_member = PartyMember(party_id=party_id, user_id=222, joined_at=now)
+    dummy_leader = PartyLeader(party_id=party_id, user_id=222, promoted_at=now)
+
+    return {
+        ("data.config.executors", "select_server_config"): {"session": session, "server_id": 111},
+        ("data.config.executors", "upsert_server_config_row"): {"session": session, "server_id": 111},
+        ("data.config.executors", "sync_server_config_roles"): {"session": session, "server_id": 111},
+        ("data.config.executors", "delete_server_config_row"): {"session": session, "server_id": 111},
+        ("data.fame.executors", "select_user_fame_total"): {"session": session, "server_id": 111, "user_id": 222},
+        ("data.fame.executors", "count_server_fame_totals"): {"session": session, "server_id": 111},
+        ("data.fame.executors", "select_server_fame_totals_page"): {
+            "session": session,
+            "server_id": 111,
+            "offset": 0,
+            "limit": 25,
+        },
+        ("data.fame.executors", "select_fame_deltas_for_users"): {
+            "session": session,
+            "server_id": 111,
+            "user_ids": [222],
+            "since": now - timedelta(days=7),
+        },
+        ("data.fame.executors", "select_fame_transaction_exists"): {
+            "session": session,
+            "server_id": 111,
+            "idempotency_key": "mention_command:333",
+        },
+        ("data.fame.executors", "select_fame_card"): {"session": session, "card_id": card_id},
+        ("data.fame.executors", "insert_fame_transactions"): {"session": session, "transactions": [dummy_tx]},
+        ("data.fame.executors", "increment_user_fame_totals"): {
+            "session": session,
+            "server_id": 111,
+            "user_ids": [333],
+            "delta": 1,
+        },
+        ("data.fame.executors", "overwrite_user_fame_totals"): {
+            "session": session,
+            "server_id": 111,
+            "fame_by_user_id": {333: 10},
+        },
+        ("data.fame.executors", "insert_fame_card"): {"session": session, "card": dummy_card},
+        ("data.fame.executors", "delete_expired_fame_card_rows"): {"session": session},
+        ("data.party.executors", "select_party"): {"session": session, "party_id": party_id},
+        ("data.party.executors", "count_parties"): {"session": session, "server_id": 111},
+        ("data.party.executors", "select_parties_page"): {
+            "session": session,
+            "server_id": 111,
+            "offset": 0,
+            "limit": 25,
+        },
+        ("data.party.executors", "select_party_summary"): {
+            "session": session,
+            "server_id": 111,
+            "party_id": party_id,
+        },
+        ("data.party.executors", "resolve_party_id"): {"session": session, "server_id": 111, "party_id": party_id},
+        ("data.party.executors", "count_party_members"): {"session": session, "party_id": party_id},
+        ("data.party.executors", "select_party_members_page"): {
+            "session": session,
+            "party_id": party_id,
+            "offset": 0,
+            "limit": 15,
+        },
+        ("data.party.executors", "select_party_role_snapshot"): {
+            "session": session,
+            "party_id": party_id,
+            "server_id": 111,
+        },
+        ("data.party.executors", "select_party_role_ids"): {"session": session, "server_id": 111},
+        ("data.party.executors", "lock_party_for_update"): {"session": session, "party_id": party_id, "server_id": 111},
+        ("data.party.executors", "lock_parties_for_update"): {
+            "session": session,
+            "server_id": 111,
+            "party_ids": [party_id],
+        },
+        ("data.party.executors", "insert_party"): {"session": session, "party": dummy_party},
+        ("data.party.executors", "update_party_row"): {
+            "session": session,
+            "party_id": party_id,
+            "server_id": 111,
+        },
+        ("data.party.executors", "delete_party_row"): {"session": session, "party_id": party_id, "server_id": 111},
+        ("data.party.executors", "delete_expired_party_member_rows"): {"session": session},
+        ("data.party.executors", "insert_party_member_rows"): {"session": session, "members": [dummy_member]},
+        ("data.party.executors", "update_party_member_row"): {"session": session, "party_id": party_id, "user_id": 222},
+        ("data.party.executors", "delete_party_member_row"): {"session": session, "party_id": party_id, "user_id": 222},
+        ("data.party.executors", "insert_party_leader_rows"): {"session": session, "leaders": [dummy_leader]},
+        ("data.party.executors", "delete_party_leader_rows"): {
+            "session": session,
+            "party_id": party_id,
+            "user_ids": [222],
+        },
+        ("data.party.executors", "touch_party_updated_at"): {
+            "session": session,
+            "party_id": party_id,
+        },
+        ("data.timeout.executors", "select_user_timeout"): {"session": session, "server_id": 111, "user_id": 222},
+        ("data.timeout.executors", "select_server_timeouts"): {"session": session, "server_id": 111},
+        ("data.timeout.executors", "upsert_user_timeout_row"): {
+            "session": session,
+            "server_id": 111,
+            "user_id": 222,
+            "moderator_id": 333,
+            "expires_at": now + timedelta(minutes=10),
+        },
+        ("data.timeout.executors", "delete_user_timeout_row"): {"session": session, "server_id": 111, "user_id": 222},
+        ("data.timeout.executors", "delete_expired_user_timeout_rows"): {"session": session},
+    }
+
+
+EXECUTOR_KWARG_FIXTURES = _make_executor_kwargs()
+
+
+def _assert_google_docstring_complete(
+    *, func: object, module_path: str, func_name: str, sig: inspect.Signature
+) -> None:
+    doc = inspect.getdoc(func)
+    assert doc is not None, f"{module_path}.{func_name} must have a docstring"
+    assert "Returns:" in doc, f"{module_path}.{func_name} docstring must document Returns:"
+    if sig.parameters:
+        assert "Args:" in doc, f"{module_path}.{func_name} docstring must document Args:"
+        for param_name in sig.parameters:
+            assert f"    {param_name}:" in doc, (
+                f"{module_path}.{func_name} docstring missing Args entry for {param_name!r}"
+            )
+    else:
+        assert "Args:" not in doc, f"{module_path}.{func_name} has no parameters so docstring should omit Args:"
+
 
 @pytest.mark.parametrize("module_path", sorted(EXPECTED_MODULE_FUNCTIONS))
 def test_scaffold_module_exports_expected_public_functions(module_path: str):
@@ -182,7 +403,21 @@ def test_scaffold_module_exports_expected_public_functions(module_path: str):
     ("module_path", "func_name"),
     sorted((module_path, func_name) for module_path, names in EXPECTED_MODULE_FUNCTIONS.items() for func_name in names),
 )
-async def test_scaffold_functions_are_async_keyword_only_typed_stubs(module_path: str, func_name: str):
+async def test_scaffold_functions_orchestrate_to_executor_stubs(
+    monkeypatch: pytest.MonkeyPatch,
+    module_path: str,
+    func_name: str,
+):
+    clear_server_config_cache()
+    clear_timeouts_cache()
+
+    @asynccontextmanager
+    async def _fake_session_ctx() -> AsyncIterator[MagicMock]:
+        yield _dummy_session()
+
+    monkeypatch.setattr(client, "get_session", _fake_session_ctx)
+    monkeypatch.setattr(client, "get_transaction", _fake_session_ctx)
+
     module = importlib.import_module(module_path)
     func = getattr(module, func_name)
 
@@ -197,21 +432,59 @@ async def test_scaffold_functions_are_async_keyword_only_typed_stubs(module_path
         assert param.kind == inspect.Parameter.KEYWORD_ONLY, (
             f"{module_path}.{func_name} parameter {param_name!r} must be keyword-only"
         )
+        assert param_name not in {"now", "cutoff", "active_after", "created_at", "updated_at"}
         assert param_name not in {"db", "session", "now"}
 
-    doc = inspect.getdoc(func)
-    assert doc is not None, f"{module_path}.{func_name} must have a docstring"
-    assert "Returns:" in doc, f"{module_path}.{func_name} docstring must document Returns:"
-    if sig.parameters:
-        assert "Args:" in doc, f"{module_path}.{func_name} docstring must document Args:"
-        for param_name in sig.parameters:
-            assert f"    {param_name}:" in doc, (
-                f"{module_path}.{func_name} docstring missing Args entry for {param_name!r}"
-            )
-    else:
-        assert "Args:" not in doc, f"{module_path}.{func_name} has no parameters so docstring should omit Args:"
+    _assert_google_docstring_complete(func=func, module_path=module_path, func_name=func_name, sig=sig)
 
     kwargs = REQUIRED_KWARG_FIXTURES[(module_path, func_name)]
+    try:
+        with pytest.raises(NotImplementedError):
+            await func(**kwargs)
+    finally:
+        clear_server_config_cache()
+        clear_timeouts_cache()
+
+
+@pytest.mark.parametrize("module_path", sorted(EXPECTED_EXECUTOR_FUNCTIONS))
+def test_executor_modules_export_expected_public_functions(module_path: str):
+    module = importlib.import_module(module_path)
+    public_functions = {
+        name
+        for name, obj in inspect.getmembers(module, inspect.isfunction)
+        if obj.__module__ == module_path and not name.startswith("_")
+    }
+    assert public_functions == EXPECTED_EXECUTOR_FUNCTIONS[module_path]
+
+
+@pytest.mark.parametrize(
+    ("module_path", "func_name"),
+    sorted(
+        (module_path, func_name) for module_path, names in EXPECTED_EXECUTOR_FUNCTIONS.items() for func_name in names
+    ),
+)
+async def test_executor_functions_are_async_keyword_only_typed_stubs(module_path: str, func_name: str):
+    module = importlib.import_module(module_path)
+    func = getattr(module, func_name)
+
+    assert inspect.iscoroutinefunction(func)
+
+    sig = inspect.signature(func)
+    assert sig.return_annotation is not inspect.Signature.empty
+    type_hints = get_type_hints(func)
+    assert "return" in type_hints
+    assert "session" in sig.parameters
+    assert type_hints["session"] is AsyncSession
+
+    for param_name, param in sig.parameters.items():
+        assert param.kind == inspect.Parameter.KEYWORD_ONLY, (
+            f"{module_path}.{func_name} parameter {param_name!r} must be keyword-only"
+        )
+        assert param_name not in {"now", "cutoff", "active_after", "created_at", "updated_at"}
+
+    _assert_google_docstring_complete(func=func, module_path=module_path, func_name=func_name, sig=sig)
+
+    kwargs = EXECUTOR_KWARG_FIXTURES[(module_path, func_name)]
     with pytest.raises(NotImplementedError):
         await func(**kwargs)
 

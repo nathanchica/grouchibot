@@ -3,6 +3,7 @@ from collections.abc import Iterable
 from data.common.types import UNSET, SnowflakeInput, UnsetType
 from data.config.constants import EmbedColor
 from data.config.models import ServerConfig
+from data.config.mutation_handlers import handle_delete_server_config, handle_update_server_config
 
 
 async def update_server_config(
@@ -34,7 +35,15 @@ async def update_server_config(
     Returns:
         The persisted `ServerConfig` with updated `roles`.
     """
-    raise NotImplementedError
+    return await handle_update_server_config(
+        server_id=server_id,
+        embed_color=embed_color,
+        admin_role_ids=admin_role_ids,
+        blocked_role_ids=blocked_role_ids,
+        party_divider_role_id=party_divider_role_id,
+        fame_emoji_id=fame_emoji_id,
+        defame_emoji_id=defame_emoji_id,
+    )
 
 
 async def delete_server_config(
@@ -49,4 +58,4 @@ async def delete_server_config(
     Returns:
         The deleted `ServerConfig` (with its loaded `roles`), or `None` if no config row existed.
     """
-    raise NotImplementedError
+    return await handle_delete_server_config(server_id=server_id)

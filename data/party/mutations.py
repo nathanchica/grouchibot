@@ -3,6 +3,18 @@ from collections.abc import Iterable, Sequence
 from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
 from data.party.constants import PartyAccess, PartyCategory
 from data.party.models import Party
+from data.party.mutation_handlers import (
+    handle_create_party,
+    handle_create_party_leaders,
+    handle_create_party_members,
+    handle_delete_expired_party_members,
+    handle_delete_party,
+    handle_delete_party_leaders,
+    handle_delete_party_member,
+    handle_move_party_member,
+    handle_update_party,
+    handle_update_party_member,
+)
 from data.party.types import (
     CreatePartyLeadersResult,
     CreatePartyMemberInput,
@@ -44,7 +56,17 @@ async def create_party(
     Returns:
         The persisted `Party` with its initial `leaders` and `members` loaded.
     """
-    raise NotImplementedError
+    return await handle_create_party(
+        server_id=server_id,
+        name=name,
+        alias=alias,
+        category=category,
+        creator_id=creator_id,
+        access=access,
+        description=description,
+        creator_bio=creator_bio,
+        role_id=role_id,
+    )
 
 
 async def update_party(
@@ -73,7 +95,16 @@ async def update_party(
     Returns:
         The updated `Party` (with `leaders` and `members` loaded), or `None` if missing.
     """
-    raise NotImplementedError
+    return await handle_update_party(
+        party_id=party_id,
+        server_id=server_id,
+        name=name,
+        alias=alias,
+        category=category,
+        access=access,
+        description=description,
+        role_id=role_id,
+    )
 
 
 async def delete_party(
@@ -90,7 +121,7 @@ async def delete_party(
     Returns:
         The deleted `Party` (with `leaders` and `members` loaded), or `None` if missing.
     """
-    raise NotImplementedError
+    return await handle_delete_party(party_id=party_id, server_id=server_id)
 
 
 async def create_party_members(
@@ -110,7 +141,7 @@ async def create_party_members(
         A `CreatePartyMembersResult` containing the updated `Party`, `created_user_ids`, and
         `skipped_user_ids`, or `None` if the party does not exist.
     """
-    raise NotImplementedError
+    return await handle_create_party_members(party_id=party_id, server_id=server_id, members=members)
 
 
 async def update_party_member(
@@ -136,7 +167,13 @@ async def update_party_member(
         An `UpdatePartyMemberResult` with the updated `Party` and `found` status, or `None` if
         the party does not exist.
     """
-    raise NotImplementedError
+    return await handle_update_party_member(
+        party_id=party_id,
+        server_id=server_id,
+        user_id=user_id,
+        membership=membership,
+        bio=bio,
+    )
 
 
 async def delete_party_member(
@@ -156,7 +193,7 @@ async def delete_party_member(
         A `DeletePartyMemberResult` with the updated `Party` and `deleted` flag, or `None` if
         the party does not exist.
     """
-    raise NotImplementedError
+    return await handle_delete_party_member(party_id=party_id, server_id=server_id, user_id=user_id)
 
 
 async def create_party_leaders(
@@ -176,7 +213,7 @@ async def create_party_leaders(
         A `CreatePartyLeadersResult` with the updated `Party`, `created_user_ids`, and
         `skipped_user_ids`, or `None` if the party does not exist.
     """
-    raise NotImplementedError
+    return await handle_create_party_leaders(party_id=party_id, server_id=server_id, user_ids=user_ids)
 
 
 async def delete_party_leaders(
@@ -196,7 +233,7 @@ async def delete_party_leaders(
         A `DeletePartyLeadersResult` with the updated `Party`, `deleted_user_ids`, and
         `skipped_user_ids`, or `None` if the party does not exist.
     """
-    raise NotImplementedError
+    return await handle_delete_party_leaders(party_id=party_id, server_id=server_id, user_ids=user_ids)
 
 
 async def delete_expired_party_members(
@@ -214,7 +251,7 @@ async def delete_expired_party_members(
         A `DeleteExpiredPartyMembersResult` with `parties_updated`, `members_deleted`, and
         `expired_by_party` details.
     """
-    raise NotImplementedError
+    return await handle_delete_expired_party_members(server_id=server_id, party_id=party_id)
 
 
 async def move_party_member(
@@ -236,4 +273,9 @@ async def move_party_member(
         A `MovePartyMemberResult` describing both updated parties and any pruned expired members,
         or `None` if either party does not exist.
     """
-    raise NotImplementedError
+    return await handle_move_party_member(
+        from_party_id=from_party_id,
+        to_party_id=to_party_id,
+        server_id=server_id,
+        user_id=user_id,
+    )

@@ -66,3 +66,14 @@ def freeze_time(timestamp: datetime) -> Iterator[datetime]:
     frozen = ensure_utc_datetime(timestamp)
     with override_clock(lambda: frozen):
         yield frozen
+
+
+@contextmanager
+def pin_clock() -> Iterator[datetime]:
+    """Pins `utc_now()` to the current clock reading for the current async/thread context.
+
+    Returns:
+        Context manager yielding the pinned UTC `datetime` and restoring the clock on exit.
+    """
+    with freeze_time(utc_now()) as pinned:
+        yield pinned

@@ -1,5 +1,6 @@
 from data.common.types import SnowflakeInput
 from data.timeout.models import UserTimeout
+from data.timeout.query_handlers import handle_get_user_timeout, handle_get_user_timeouts
 
 
 async def get_user_timeout(
@@ -21,7 +22,12 @@ async def get_user_timeout(
         The matching `UserTimeout`, or `None` if missing or expired (when `include_expired` is
         `False`).
     """
-    raise NotImplementedError
+    return await handle_get_user_timeout(
+        server_id=server_id,
+        user_id=user_id,
+        include_expired=include_expired,
+        use_cache=use_cache,
+    )
 
 
 async def get_user_timeouts(
@@ -38,4 +44,7 @@ async def get_user_timeouts(
     Returns:
         List of `UserTimeout` rows for `server_id` sorted by `expires_at` ascending.
     """
-    raise NotImplementedError
+    return await handle_get_user_timeouts(
+        server_id=server_id,
+        include_expired=include_expired,
+    )

@@ -7,6 +7,14 @@ from data.party.constants import (
     PartyCategory,
 )
 from data.party.models import Party
+from data.party.query_handlers import (
+    handle_get_parties,
+    handle_get_party,
+    handle_get_party_members,
+    handle_get_party_role_ids,
+    handle_get_party_role_snapshot,
+    handle_get_party_summary,
+)
 from data.party.types import PartyListPage, PartyMembersPage, PartyRoleSnapshot, PartySummary
 
 
@@ -29,7 +37,12 @@ async def get_party(
     Returns:
         The matching `Party` with `leaders` and `members` loaded, or `None` if not found.
     """
-    raise NotImplementedError
+    return await handle_get_party(
+        server_id=server_id,
+        party_id=party_id,
+        alias=alias,
+        include_expired=include_expired,
+    )
 
 
 async def get_parties(
@@ -60,7 +73,16 @@ async def get_parties(
     Returns:
         A `PartyListPage` ordered by `alias` ascending.
     """
-    raise NotImplementedError
+    return await handle_get_parties(
+        server_id=server_id,
+        page=page,
+        page_size=page_size,
+        categories=categories,
+        alias_prefix=alias_prefix,
+        exclude_alias=exclude_alias,
+        member_user_id=member_user_id,
+        leader_user_id=leader_user_id,
+    )
 
 
 async def get_party_summary(
@@ -79,7 +101,11 @@ async def get_party_summary(
     Returns:
         A `PartySummary` for the matching party, or `None` if no matching party exists.
     """
-    raise NotImplementedError
+    return await handle_get_party_summary(
+        server_id=server_id,
+        party_id=party_id,
+        alias=alias,
+    )
 
 
 async def get_party_members(
@@ -107,7 +133,15 @@ async def get_party_members(
     Returns:
         A members-only `PartyMembersPage`, or `None` if the party does not exist.
     """
-    raise NotImplementedError
+    return await handle_get_party_members(
+        server_id=server_id,
+        party_id=party_id,
+        alias=alias,
+        page=page,
+        page_size=page_size,
+        include_expired=include_expired,
+        leaders_first=leaders_first,
+    )
 
 
 async def get_party_role_snapshot(
@@ -127,7 +161,11 @@ async def get_party_role_snapshot(
         A `PartyRoleSnapshot` with the party's alias, `role_id`, and active subset of
         `user_ids` (empty when `user_ids` is `None`), or `None` if the party does not exist.
     """
-    raise NotImplementedError
+    return await handle_get_party_role_snapshot(
+        party_id=party_id,
+        server_id=server_id,
+        user_ids=user_ids,
+    )
 
 
 async def get_party_role_ids(
@@ -144,4 +182,4 @@ async def get_party_role_ids(
     Returns:
         List of matching managed party role IDs in `server_id`.
     """
-    raise NotImplementedError
+    return await handle_get_party_role_ids(server_id=server_id, role_ids=role_ids)

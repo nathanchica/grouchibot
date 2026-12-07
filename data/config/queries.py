@@ -1,5 +1,6 @@
 from data.common.types import SnowflakeInput
 from data.config.models import ServerConfig
+from data.config.query_handlers import handle_get_server_config
 
 
 async def get_server_config(
@@ -17,4 +18,4 @@ async def get_server_config(
         The persisted `ServerConfig` (with loaded `roles`), or an unsaved default `ServerConfig`
         when no row exists for `server_id`.
     """
-    raise NotImplementedError
+    return await handle_get_server_config(server_id=server_id, use_cache=use_cache)

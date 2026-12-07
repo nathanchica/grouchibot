@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 import data.common.clock as clock_mod
 import data.common.models as models_mod
-from data.common.clock import ensure_utc_datetime, freeze_time, override_clock, utc_now
+from data.common.clock import ensure_utc_datetime, freeze_time, override_clock, pin_clock, utc_now
 from data.timeout.models import UserTimeout
 
 
@@ -74,6 +74,30 @@ def test_override_clock_supports_dynamic_callable_and_validates_type():
 
     with pytest.raises(TypeError, match="clock must be callable"), override_clock("not_callable"):  # type: ignore[arg-type]
         pass
+
+
+def test_pin_clock_pins_dynamic_clock_preserves_outer_freeze_and_restores():
+    t1 = datetime(2026, 12, 7, 10, 0, 0, tzinfo=UTC)
+    t2 = datetime(2026, 12, 7, 10, 0, 5, tzinfo=UTC)
+    t3 = datetime(2026, 12, 7, 10, 0, 10, tzinfo=UTC)
+    ticks = iter([t1, t2, t3])
+
+    with override_clock(lambda: next(ticks)):
+        with pin_clock() as pinned:
+            assert pinned == t1
+            assert utc_now() == t1
+            assert utc_now() == t1
+        assert utc_now() == t2
+
+        with pytest.raises(RuntimeError, match="boom"), pin_clock() as errored_pin:
+            assert errored_pin == t3
+            assert utc_now() == t3
+            raise RuntimeError("boom")
+
+    frozen = datetime(2026, 12, 7, 15, 0, 0, tzinfo=UTC)
+    with freeze_time(frozen), pin_clock() as pinned_in_freeze:
+        assert pinned_in_freeze == frozen
+        assert utc_now() == frozen
 
 
 async def test_freeze_time_is_isolated_across_concurrent_asyncio_tasks():
