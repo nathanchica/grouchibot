@@ -1,4 +1,5 @@
 from collections.abc import Iterable, Sequence
+from datetime import datetime
 
 from data.common.types import SnowflakeInput, UUIDInput
 from data.party.constants import (
@@ -7,11 +8,20 @@ from data.party.constants import (
     PartyCategory,
 )
 from data.party.models import Party
+from data.party.query_handlers import (
+    handle_get_parties,
+    handle_get_party,
+    handle_get_party_members,
+    handle_get_party_role_ids,
+    handle_get_party_role_snapshot,
+    handle_get_party_summary,
+)
 from data.party.types import PartyListPage, PartyMembersPage, PartyRoleSnapshot, PartySummary
 
 
 async def get_party(
     *,
+    curr_time: datetime,
     server_id: SnowflakeInput | None = None,
     party_id: UUIDInput | None = None,
     alias: str | None = None,
@@ -20,6 +30,7 @@ async def get_party(
     """Fetches a single party by UUID or `(server_id, alias)`.
 
     Args:
+        curr_time: Current UTC timestamp used to filter expired members when `include_expired` is `False`.
         server_id: Server Discord snowflake ID (required when looking up by `alias`, or an
             optional server guard when looking up by `party_id`).
         party_id: Party UUID primary key (provide either `party_id` or `alias`).
@@ -29,12 +40,19 @@ async def get_party(
     Returns:
         The matching `Party` with `leaders` and `members` loaded, or `None` if not found.
     """
-    raise NotImplementedError
+    return await handle_get_party(
+        curr_time=curr_time,
+        server_id=server_id,
+        party_id=party_id,
+        alias=alias,
+        include_expired=include_expired,
+    )
 
 
 async def get_parties(
     *,
     server_id: SnowflakeInput,
+    curr_time: datetime,
     page: int = 0,
     page_size: int = DEFAULT_PARTY_PAGE_SIZE,
     categories: Sequence[PartyCategory | str] | None = None,
@@ -47,6 +65,7 @@ async def get_parties(
 
     Args:
         server_id: Server Discord snowflake ID.
+        curr_time: Current UTC timestamp used to filter active memberships.
         page: Zero-based page index (clamped to the valid page range).
         page_size: Maximum number of parties per page (must be positive).
         categories: Optional sequence of `PartyCategory` values to restrict results to.
@@ -60,12 +79,23 @@ async def get_parties(
     Returns:
         A `PartyListPage` ordered by `alias` ascending.
     """
-    raise NotImplementedError
+    return await handle_get_parties(
+        server_id=server_id,
+        curr_time=curr_time,
+        page=page,
+        page_size=page_size,
+        categories=categories,
+        alias_prefix=alias_prefix,
+        exclude_alias=exclude_alias,
+        member_user_id=member_user_id,
+        leader_user_id=leader_user_id,
+    )
 
 
 async def get_party_summary(
     *,
     server_id: SnowflakeInput,
+    curr_time: datetime,
     party_id: UUIDInput | None = None,
     alias: str | None = None,
 ) -> PartySummary | None:
@@ -73,18 +103,25 @@ async def get_party_summary(
 
     Args:
         server_id: Server Discord snowflake ID.
+        curr_time: Current UTC timestamp used to count active (non-expired) members.
         party_id: Party UUID primary key (provide either `party_id` or `alias`).
         alias: Party alias within `server_id` (used when `party_id` is `None`).
 
     Returns:
         A `PartySummary` for the matching party, or `None` if no matching party exists.
     """
-    raise NotImplementedError
+    return await handle_get_party_summary(
+        server_id=server_id,
+        curr_time=curr_time,
+        party_id=party_id,
+        alias=alias,
+    )
 
 
 async def get_party_members(
     *,
     server_id: SnowflakeInput,
+    curr_time: datetime,
     party_id: UUIDInput | None = None,
     alias: str | None = None,
     page: int = 0,
@@ -96,6 +133,7 @@ async def get_party_members(
 
     Args:
         server_id: Server Discord snowflake ID.
+        curr_time: Current UTC timestamp used to filter expired members when `include_expired` is `False`.
         party_id: Party UUID primary key (provide either `party_id` or `alias`).
         alias: Party alias within `server_id` (used when `party_id` is `None`).
         page: Zero-based page index (clamped to the valid page range).
@@ -107,13 +145,23 @@ async def get_party_members(
     Returns:
         A members-only `PartyMembersPage`, or `None` if the party does not exist.
     """
-    raise NotImplementedError
+    return await handle_get_party_members(
+        server_id=server_id,
+        curr_time=curr_time,
+        party_id=party_id,
+        alias=alias,
+        page=page,
+        page_size=page_size,
+        include_expired=include_expired,
+        leaders_first=leaders_first,
+    )
 
 
 async def get_party_role_snapshot(
     *,
     party_id: UUIDInput,
     server_id: SnowflakeInput,
+    curr_time: datetime,
     user_ids: Sequence[SnowflakeInput] | None = None,
 ) -> PartyRoleSnapshot | None:
     """Fetches a lightweight authoritative snapshot for party role reconciliation.
@@ -121,13 +169,19 @@ async def get_party_role_snapshot(
     Args:
         party_id: Party UUID primary key.
         server_id: Server Discord snowflake ID.
+        curr_time: Current UTC timestamp used to filter active memberships.
         user_ids: Optional subset of user IDs to check for active membership.
 
     Returns:
         A `PartyRoleSnapshot` with the party's alias, `role_id`, and active subset of
         `user_ids` (empty when `user_ids` is `None`), or `None` if the party does not exist.
     """
-    raise NotImplementedError
+    return await handle_get_party_role_snapshot(
+        party_id=party_id,
+        server_id=server_id,
+        curr_time=curr_time,
+        user_ids=user_ids,
+    )
 
 
 async def get_party_role_ids(
@@ -144,4 +198,4 @@ async def get_party_role_ids(
     Returns:
         List of matching managed party role IDs in `server_id`.
     """
-    raise NotImplementedError
+    return await handle_get_party_role_ids(server_id=server_id, role_ids=role_ids)

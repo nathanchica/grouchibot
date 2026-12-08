@@ -1,0 +1,159 @@
+import unicodedata
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from typing import Annotated, Final
+from uuid import UUID
+
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
+
+
+def ensure_utc_datetime(value: datetime) -> datetime:
+    """Normalizes a datetime to timezone-aware UTC (treating naive datetimes as UTC).
+
+    Args:
+        value: Datetime instance to normalize.
+
+    Returns:
+        Timezone-aware UTC `datetime`.
+    """
+    if not isinstance(value, datetime):
+        raise TypeError(f"Expected datetime, got {type(value).__name__}")
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+MIN_BIGINT: Final[int] = -(1 << 63)
+MAX_BIGINT: Final[int] = (1 << 63) - 1
+
+
+class DataInputModel(BaseModel):
+    """Strict, frozen Pydantic base model for validating data-layer inputs."""
+
+    model_config = ConfigDict(
+        strict=True,
+        arbitrary_types_allowed=True,
+        extra="forbid",
+        frozen=True,
+    )
+
+
+def _coerce_snowflake(value: object) -> int:
+    if isinstance(value, bool) or value is None:
+        raise ValueError("snowflake must be a positive integer")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped and stripped.isascii() and stripped.isdigit():
+            return int(stripped)
+        raise ValueError(f"snowflake must be a positive integer, got {value!r}")
+    raise ValueError(f"snowflake must be a positive integer, got {value!r}")
+
+
+def _coerce_iterable_to_list(value: object) -> list[object]:
+    if isinstance(value, str | bytes) or not isinstance(value, Iterable):
+        raise ValueError("must be an iterable of snowflake IDs, not a single string, bytes, or non-iterable")
+    return list(value)
+
+
+def _dedupe_preserve_order(items: list[int]) -> list[int]:
+    return list(dict.fromkeys(items))
+
+
+def _coerce_uuid(value: object) -> UUID:
+    if isinstance(value, UUID):
+        return value
+    if not isinstance(value, str):
+        raise ValueError("must be a valid UUID or UUID string")
+    stripped = value.strip()
+    try:
+        return UUID(stripped)
+    except ValueError as err:
+        raise ValueError(f"must be a valid UUID, got {value!r}") from err
+
+
+def _coerce_source_id(value: object) -> str:
+    if isinstance(value, bool) or value is None:
+        raise ValueError("source_id must be a positive integer or non-empty string")
+    if isinstance(value, int):
+        if value <= 0 or value > MAX_BIGINT:
+            raise ValueError(f"source_id must be between 1 and {MAX_BIGINT}")
+        return str(value)
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("source_id must be a non-empty string")
+        return stripped
+    raise ValueError("source_id must be a positive integer or non-empty string")
+
+
+def _coerce_utc_datetime(value: object) -> datetime:
+    if not isinstance(value, datetime):
+        raise ValueError("must be a datetime")
+    return ensure_utc_datetime(value)
+
+
+def str_enum_validator[E: StrEnum](enum_cls: type[E]) -> BeforeValidator:
+    """Builds a Pydantic `BeforeValidator` accepting an `enum_cls` member or case-insensitive string."""
+    valid = ", ".join(member.value for member in enum_cls)
+
+    def _validate(value: object) -> E:
+        if isinstance(value, enum_cls):
+            return value
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            try:
+                return enum_cls(normalized)
+            except ValueError as err:
+                raise ValueError(f"Unsupported value {value!r}. Must be one of: {valid}") from err
+        raise ValueError(f"Must be a string ({valid}), got {value!r}")
+
+    return BeforeValidator(_validate)
+
+
+SnowflakeId = Annotated[int, BeforeValidator(_coerce_snowflake), Field(ge=1, le=MAX_BIGINT)]
+UniqueSnowflakes = Annotated[
+    list[SnowflakeId],
+    BeforeValidator(_coerce_iterable_to_list),
+    AfterValidator(_dedupe_preserve_order),
+]
+NormalizedUUID = Annotated[UUID, BeforeValidator(_coerce_uuid)]
+NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+SourceId = Annotated[str, BeforeValidator(_coerce_source_id)]
+BigInt = Annotated[int, Field(ge=MIN_BIGINT, le=MAX_BIGINT)]
+NonNegativeBigInt = Annotated[int, Field(ge=0, le=MAX_BIGINT)]
+PositiveBigInt = Annotated[int, Field(ge=1, le=MAX_BIGINT)]
+PositiveTimedelta = Annotated[timedelta, Field(gt=timedelta(0))]
+UtcDatetime = Annotated[datetime, BeforeValidator(_coerce_utc_datetime)]
+
+
+class CurrTimeInput(DataInputModel):
+    """Validated input parameters for operations requiring only a UTC `curr_time`."""
+
+    curr_time: UtcDatetime
+
+
+def strip_unsafe_chars(*, text: str) -> str:
+    """Removes control characters (except whitespace) and Unicode `Cf` format chars except ZWJ (`U+200D`)."""
+    cleaned_chars: list[str] = []
+    for ch in text:
+        category = unicodedata.category(ch)
+        if category == "Cf" and ch != "\u200d":
+            continue
+        if category == "Cc" and not ch.isspace():
+            continue
+        cleaned_chars.append(ch)
+    return "".join(cleaned_chars)
+
+
+def _has_visible_chars(*, text: str) -> bool:
+    return any(unicodedata.category(ch)[0] not in {"C", "Z", "M"} for ch in text)
+
+
+def normalize_single_line(*, text: str) -> str | None:
+    """Strips unsafe characters and collapses whitespace into single spaces, returning `None` if no visible chars."""
+    cleaned = strip_unsafe_chars(text=text)
+    collapsed = " ".join(cleaned.split())
+    if not collapsed or not _has_visible_chars(text=collapsed):
+        return None
+    return collapsed

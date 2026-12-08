@@ -1,24 +1,28 @@
 from collections.abc import Iterable
+from datetime import datetime
 
 from data.common.types import UNSET, SnowflakeInput, UnsetType
 from data.config.constants import EmbedColor
 from data.config.models import ServerConfig
+from data.config.mutation_handlers import handle_delete_server_config, handle_update_server_config
 
 
 async def update_server_config(
     *,
     server_id: SnowflakeInput,
+    curr_time: datetime,
     embed_color: EmbedColor | str | UnsetType = UNSET,
     admin_role_ids: Iterable[SnowflakeInput] | UnsetType = UNSET,
     blocked_role_ids: Iterable[SnowflakeInput] | UnsetType = UNSET,
     party_divider_role_id: SnowflakeInput | UnsetType | None = UNSET,
-    fame_emoji_id: str | UnsetType | None = UNSET,
-    defame_emoji_id: str | UnsetType | None = UNSET,
+    fame_emoji_id: SnowflakeInput | UnsetType | None = UNSET,
+    defame_emoji_id: SnowflakeInput | UnsetType | None = UNSET,
 ) -> ServerConfig:
     """Creates or partially updates a server's configuration.
 
     Args:
         server_id: Server Discord snowflake ID.
+        curr_time: Current UTC timestamp written to config `created_at`/`updated_at` fields.
         embed_color: Preset embed color or name to set, or `UNSET` to leave unchanged.
         admin_role_ids: Replacement admin role IDs (deduplicated, disjoint from blocked roles),
             or `UNSET` to leave unchanged.
@@ -34,7 +38,16 @@ async def update_server_config(
     Returns:
         The persisted `ServerConfig` with updated `roles`.
     """
-    raise NotImplementedError
+    return await handle_update_server_config(
+        server_id=server_id,
+        curr_time=curr_time,
+        embed_color=embed_color,
+        admin_role_ids=admin_role_ids,
+        blocked_role_ids=blocked_role_ids,
+        party_divider_role_id=party_divider_role_id,
+        fame_emoji_id=fame_emoji_id,
+        defame_emoji_id=defame_emoji_id,
+    )
 
 
 async def delete_server_config(
@@ -49,4 +62,4 @@ async def delete_server_config(
     Returns:
         The deleted `ServerConfig` (with its loaded `roles`), or `None` if no config row existed.
     """
-    raise NotImplementedError
+    return await handle_delete_server_config(server_id=server_id)

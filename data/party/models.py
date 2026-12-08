@@ -22,7 +22,6 @@ from data.common.models import (
     TimestampMixin,
     UTCDateTime,
     str_enum_column,
-    utc_now,
 )
 from data.party.constants import (
     PARTY_ALIAS_MAX_LENGTH,
@@ -111,7 +110,6 @@ class PartyLeader(Base):
     promoted_at: Mapped[datetime] = mapped_column(
         UTCDateTime(),
         nullable=False,
-        default=utc_now,
         server_default=func.now(),
     )
     sort_order: Mapped[int] = mapped_column(BigInteger, Identity(always=True), nullable=False)
@@ -146,7 +144,6 @@ class PartyMember(Base):
     joined_at: Mapped[datetime] = mapped_column(
         UTCDateTime(),
         nullable=False,
-        default=utc_now,
         server_default=func.now(),
     )
     expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True, default=None)

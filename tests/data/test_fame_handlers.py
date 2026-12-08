@@ -1,0 +1,417 @@
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
+
+from data import client
+from data.common.errors import DuplicateRecordError
+from data.common.validators import MAX_BIGINT, MIN_BIGINT
+from data.fame import executors
+from data.fame.constants import FameCardAction, FameSource, FameTransactionType
+from data.fame.models import FameCard, UserFameTotal
+from data.fame.mutations import (
+    create_fame_card,
+    decrement_users_fame,
+    delete_expired_fame_cards,
+    increment_users_fame,
+    set_users_fame,
+)
+from data.fame.queries import (
+    get_fame_card,
+    get_user_fame_total,
+    get_user_fame_totals,
+    has_fame_transaction,
+)
+
+
+@pytest.fixture(autouse=True)
+def _fake_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    @asynccontextmanager
+    async def _fake_session_ctx() -> AsyncIterator[MagicMock]:
+        yield MagicMock()
+
+    monkeypatch.setattr(client, "get_session", _fake_session_ctx)
+    monkeypatch.setattr(client, "get_transaction", _fake_session_ctx)
+    yield
+
+
+async def test_fame_queries_and_pagination(monkeypatch: pytest.MonkeyPatch):
+    t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    total_row = UserFameTotal(server_id=111, user_id=222, total_fame=10, last_famed_at=t0)
+    monkeypatch.setattr(executors, "select_user_fame_total", AsyncMock(return_value=total_row))
+    assert await get_user_fame_total(server_id="111", user_id="222") is total_row
+
+    exists_mock = AsyncMock(return_value=True)
+    monkeypatch.setattr(executors, "select_fame_transaction_exists", exists_mock)
+    assert await has_fame_transaction(server_id=111, idempotency_key="  mention_command:999 ") is True
+    assert exists_mock.await_args.kwargs["idempotency_key"] == "mention_command:999"
+
+    count_mock = AsyncMock(return_value=5)
+    page_mock = AsyncMock(return_value=[(222, 10), (333, 5)])
+    deltas_mock = AsyncMock(return_value={222: 3})
+    monkeypatch.setattr(executors, "count_server_fame_totals", count_mock)
+    monkeypatch.setattr(executors, "select_server_fame_totals_page", page_mock)
+    monkeypatch.setattr(executors, "select_fame_deltas_for_users", deltas_mock)
+
+    board = await get_user_fame_totals(
+        server_id=111,
+        curr_time=t0,
+        page=99,
+        page_size=2,
+        lookback=timedelta(days=7),
+    )
+    assert board.page == 2
+    assert board.total_pages == 3
+    assert board.total_count == 5
+    assert [(e.user_id, e.total_fame, e.delta) for e in board.entries] == [(222, 10, 3), (333, 5, 0)]
+    assert page_mock.await_args.kwargs["offset"] == 4
+    assert deltas_mock.await_args.kwargs["since"] == t0 - timedelta(days=7)
+    assert deltas_mock.await_args.kwargs["until"] == t0
+
+    # Empty board short-circuits without querying page/deltas
+    count_mock.return_value = 0
+    page_mock.reset_mock()
+    empty = await get_user_fame_totals(server_id=111, curr_time=t0, page=5, page_size=10)
+    assert empty.entries == ()
+    assert (empty.page, empty.total_pages, empty.total_count) == (0, 1, 0)
+    page_mock.assert_not_awaited()
+
+    card_id = uuid4()
+    expired_card = FameCard(card_id=card_id, server_id=111, actor_id=222, expires_at=t0)
+    card_mock = AsyncMock(return_value=expired_card)
+    monkeypatch.setattr(executors, "select_fame_card", card_mock)
+    assert await get_fame_card(card_id=str(card_id), curr_time=t0) is None
+    assert card_mock.await_args.kwargs["curr_time"] == t0
+    assert await get_fame_card(card_id=card_id, curr_time=t0, include_expired=True) is expired_card
+    assert card_mock.await_args.kwargs["curr_time"] == t0
+
+
+async def test_increment_and_decrement_users_fame(monkeypatch: pytest.MonkeyPatch):
+    t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    insert_tx_mock = AsyncMock(return_value=None)
+    inc_mock = AsyncMock(return_value={333: 4, 444: 1})
+    monkeypatch.setattr(executors, "insert_fame_transactions", insert_tx_mock)
+    monkeypatch.setattr(executors, "increment_user_fame_totals", inc_mock)
+
+    res = await increment_users_fame(
+        server_id="111",
+        giver_id="222",
+        receiver_ids=["333", 444, 333],
+        amount=2,
+        source="fame_mention_command",
+        curr_time=t0,
+        source_id=999,
+        idempotency_key="mention_command:999",
+    )
+    assert res == {333: 4, 444: 1}
+    txs = insert_tx_mock.await_args.kwargs["transactions"]
+    assert [tx.receiver_id for tx in txs] == [333, 444]
+    assert all(tx.amount == 2 and tx.source == FameSource.FAME_MENTION_COMMAND and tx.timestamp == t0 for tx in txs)
+    assert txs[0].source_id == "999"
+    assert inc_mock.await_args.kwargs["delta"] == 2
+    assert inc_mock.await_args.kwargs["curr_time"] == t0
+
+    inc_mock.return_value = {333: 3}
+    dec_res = await decrement_users_fame(
+        server_id=111,
+        giver_id=222,
+        receiver_ids=[333],
+        source=FameSource.FAME_DROP_COMMAND,
+        curr_time=t0,
+    )
+    assert dec_res == {333: 3}
+    assert inc_mock.await_args.kwargs["delta"] == -1
+    assert inc_mock.await_args.kwargs["curr_time"] == t0
+
+    with pytest.raises(ValueError, match="giver_id"):
+        await increment_users_fame(
+            server_id=111,
+            giver_id=222,
+            receiver_ids=[222],
+            source=FameSource.FAME_RAISE_COMMAND,
+            curr_time=t0,
+        )
+    with pytest.raises(ValueError, match="greater than or equal to 1"):
+        await decrement_users_fame(
+            server_id=111,
+            giver_id=222,
+            receiver_ids=[333],
+            amount=0,
+            source=FameSource.FAME_DROP_COMMAND,
+            curr_time=t0,
+        )
+
+    dup_orig = SimpleNamespace(sqlstate="23505", diag=SimpleNamespace(constraint_name="uq_fame"))
+    insert_tx_mock.side_effect = IntegrityError("stmt", {}, dup_orig)  # type: ignore[arg-type]
+    with pytest.raises(DuplicateRecordError):
+        await increment_users_fame(
+            server_id=111,
+            giver_id=222,
+            receiver_ids=[333],
+            source=FameSource.FAME_RAISE_COMMAND,
+            curr_time=t0,
+        )
+
+
+async def test_set_users_fame_computes_audit_deltas(monkeypatch: pytest.MonkeyPatch):
+    t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    overwrite_mock = AsyncMock(return_value={333: 4})
+    insert_tx_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(executors, "overwrite_user_fame_totals", overwrite_mock)
+    monkeypatch.setattr(executors, "insert_fame_transactions", insert_tx_mock)
+
+    result = await set_users_fame(
+        server_id="111",
+        giver_id="222",
+        fame_by_user_id={"333": 10, 222: -3},
+        source=FameSource.FAME_SET_COMMAND,
+        curr_time=t0,
+    )
+    assert result == {333: 10, 222: -3}
+    assert overwrite_mock.await_args.kwargs["curr_time"] == t0
+    txs = insert_tx_mock.await_args.kwargs["transactions"]
+    assert [(tx.receiver_id, tx.amount, tx.transaction_type, tx.timestamp) for tx in txs] == [
+        (333, 6, FameTransactionType.ADMIN_OVERRIDE, t0),
+        (222, -3, FameTransactionType.ADMIN_OVERRIDE, t0),
+    ]
+
+    with pytest.raises(ValueError, match="Duplicate"):
+        await set_users_fame(
+            server_id=111,
+            giver_id=222,
+            fame_by_user_id={333: 1, "333": 2},
+            source=FameSource.FAME_SET_COMMAND,
+            curr_time=t0,
+        )
+    with pytest.raises(ValueError, match="standard transactions"):
+        await set_users_fame(
+            server_id=111,
+            giver_id=222,
+            fame_by_user_id={222: 5},
+            source=FameSource.FAME_SET_COMMAND,
+            curr_time=t0,
+            transaction_type=FameTransactionType.STANDARD,
+        )
+
+
+async def test_create_and_prune_fame_cards(monkeypatch: pytest.MonkeyPatch):
+    t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    insert_card_mock = AsyncMock(side_effect=lambda *, session, card: card)
+    prune_mock = AsyncMock(return_value=4)
+    monkeypatch.setattr(executors, "insert_fame_card", insert_card_mock)
+    monkeypatch.setattr(executors, "delete_expired_fame_card_rows", prune_mock)
+
+    card_id = uuid4()
+    card = await create_fame_card(
+        server_id="111",
+        actor_id="222",
+        target_ids=["333", 444, 333],
+        curr_time=t0,
+        ttl=timedelta(hours=12),
+        card_id=str(card_id),
+    )
+    assert card.card_id == card_id
+    assert card.action == FameCardAction.RAISE
+    assert card.target_ids == [333, 444]
+    assert card.created_at == t0
+    assert card.expires_at == t0 + timedelta(hours=12)
+
+    assert await delete_expired_fame_cards(curr_time=t0) == 4
+    prune_mock.assert_awaited_once()
+    assert prune_mock.await_args.kwargs["curr_time"] == t0
+
+
+async def test_set_users_fame_forwards_curr_time_consistently_across_executors(monkeypatch: pytest.MonkeyPatch):
+    t1 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    observed: list[datetime] = []
+
+    async def _fake_overwrite(*, session, server_id, fame_by_user_id, curr_time):
+        del session, server_id, fame_by_user_id
+        observed.append(curr_time)
+        return {333: 5}
+
+    async def _fake_insert_tx(*, session, transactions):
+        del session
+        observed.extend(tx.timestamp for tx in transactions)
+
+    monkeypatch.setattr(executors, "overwrite_user_fame_totals", AsyncMock(side_effect=_fake_overwrite))
+    monkeypatch.setattr(executors, "insert_fame_transactions", AsyncMock(side_effect=_fake_insert_tx))
+
+    result = await set_users_fame(
+        server_id=111,
+        giver_id=222,
+        fame_by_user_id={333: 10},
+        source=FameSource.FAME_SET_COMMAND,
+        curr_time=t1,
+    )
+
+    assert result == {333: 10}
+    assert observed == [t1, t1]
+
+
+async def test_mention_source_auto_derives_idempotency_key_and_set_fame_checks_bigint_overflow(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    insert_tx_mock = AsyncMock(return_value=None)
+    inc_mock = AsyncMock(return_value={333: 1})
+    monkeypatch.setattr(executors, "insert_fame_transactions", insert_tx_mock)
+    monkeypatch.setattr(executors, "increment_user_fame_totals", inc_mock)
+
+    await increment_users_fame(
+        server_id=111,
+        giver_id=222,
+        receiver_ids=[333],
+        source=FameSource.FAME_MENTION_COMMAND,
+        curr_time=t0,
+        source_id=999,
+    )
+    assert insert_tx_mock.await_args.kwargs["transactions"][0].idempotency_key == "mention_command:999"
+
+    await decrement_users_fame(
+        server_id=111,
+        giver_id=222,
+        receiver_ids=[333],
+        source=FameSource.DEFAME_MENTION_COMMAND,
+        curr_time=t0,
+        source_id="888",
+    )
+    assert insert_tx_mock.await_args.kwargs["transactions"][0].idempotency_key == "mention_command:888"
+
+    await increment_users_fame(
+        server_id=111,
+        giver_id=222,
+        receiver_ids=[333],
+        source=FameSource.FAME_RAISE_COMMAND,
+        curr_time=t0,
+        source_id=777,
+    )
+    assert insert_tx_mock.await_args.kwargs["transactions"][0].idempotency_key is None
+
+    # Signed 64-bit BIGINT delta overflow in set_users_fame
+    monkeypatch.setattr(executors, "overwrite_user_fame_totals", AsyncMock(return_value={333: MIN_BIGINT}))
+    with pytest.raises(ValueError, match="BIGINT"):
+        await set_users_fame(
+            server_id=111,
+            giver_id=222,
+            fame_by_user_id={333: MAX_BIGINT},
+            source=FameSource.FAME_SET_COMMAND,
+            curr_time=t0,
+        )
+
+
+async def test_fame_validation_curr_time_and_error_translation(monkeypatch: pytest.MonkeyPatch):
+    expected_utc = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    naive = datetime(2026, 12, 7, 12, 0, 0)
+    pst = datetime(2026, 12, 7, 4, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
+
+    # Non-mapping fame_by_user_id raises Pydantic ValidationError (not raw TypeError)
+    with pytest.raises(ValidationError):
+        await set_users_fame(
+            server_id=111,
+            giver_id=222,
+            fame_by_user_id=[1, 2],  # type: ignore[arg-type]
+            source=FameSource.FAME_SET_COMMAND,
+            curr_time=expected_utc,
+        )
+
+    # Empty page slice when count_server_fame_totals > 0 returns empty entries safely
+    monkeypatch.setattr(executors, "count_server_fame_totals", AsyncMock(return_value=3))
+    monkeypatch.setattr(executors, "select_server_fame_totals_page", AsyncMock(return_value=[]))
+    deltas_mock = AsyncMock(return_value={})
+    monkeypatch.setattr(executors, "select_fame_deltas_for_users", deltas_mock)
+    empty_slice = await get_user_fame_totals(server_id=111, curr_time=naive, lookback=timedelta(days=1))
+    assert empty_slice.entries == ()
+    assert empty_slice.total_count == 3
+    deltas_mock.assert_not_awaited()
+
+    # Naive and non-UTC curr_time normalize cleanly across fame queries & mutations
+    card_id = uuid4()
+    active_card = FameCard(
+        card_id=card_id,
+        server_id=111,
+        actor_id=222,
+        expires_at=expected_utc + timedelta(hours=1),
+    )
+    select_card_mock = AsyncMock(return_value=active_card)
+    insert_card_mock = AsyncMock(side_effect=lambda *, session, card: card)
+    prune_mock = AsyncMock(return_value=1)
+    insert_tx_mock = AsyncMock(return_value=None)
+    inc_mock = AsyncMock(return_value={333: 1})
+    overwrite_mock = AsyncMock(return_value={333: 0})
+    monkeypatch.setattr(executors, "select_fame_card", select_card_mock)
+    monkeypatch.setattr(executors, "insert_fame_card", insert_card_mock)
+    monkeypatch.setattr(executors, "delete_expired_fame_card_rows", prune_mock)
+    monkeypatch.setattr(executors, "insert_fame_transactions", insert_tx_mock)
+    monkeypatch.setattr(executors, "increment_user_fame_totals", inc_mock)
+    monkeypatch.setattr(executors, "overwrite_user_fame_totals", overwrite_mock)
+
+    assert await get_fame_card(card_id=card_id, curr_time=pst) is active_card
+    assert select_card_mock.await_args.kwargs["curr_time"] == expected_utc
+
+    await increment_users_fame(
+        server_id=111,
+        giver_id=222,
+        receiver_ids=[333],
+        source=FameSource.FAME_RAISE_COMMAND,
+        curr_time=naive,
+    )
+    assert insert_tx_mock.await_args.kwargs["transactions"][0].timestamp == expected_utc
+    assert inc_mock.await_args.kwargs["curr_time"] == expected_utc
+
+    created_card = await create_fame_card(server_id=111, actor_id=222, target_ids=[333], curr_time=pst)
+    assert created_card.created_at == expected_utc
+    assert await delete_expired_fame_cards(curr_time=naive) == 1
+    assert prune_mock.await_args.kwargs["curr_time"] == expected_utc
+
+    # Invalid curr_time raises ValidationError
+    for bad_call in (
+        lambda: get_user_fame_totals(server_id=111, curr_time="bad"),  # type: ignore[arg-type]
+        lambda: get_fame_card(card_id=card_id, curr_time="bad"),  # type: ignore[arg-type]
+        lambda: increment_users_fame(
+            server_id=111,
+            giver_id=222,
+            receiver_ids=[333],
+            source=FameSource.FAME_RAISE_COMMAND,
+            curr_time="bad",  # type: ignore[arg-type]
+        ),
+        lambda: set_users_fame(
+            server_id=111,
+            giver_id=222,
+            fame_by_user_id={333: 1},
+            source=FameSource.FAME_SET_COMMAND,
+            curr_time="bad",  # type: ignore[arg-type]
+        ),
+        lambda: create_fame_card(server_id=111, actor_id=222, target_ids=[333], curr_time="bad"),  # type: ignore[arg-type]
+        lambda: delete_expired_fame_cards(curr_time="bad"),  # type: ignore[arg-type]
+    ):
+        with pytest.raises(ValidationError):
+            await bad_call()
+
+    # Unique violation translations for set_users_fame and create_fame_card
+    dup_orig = SimpleNamespace(sqlstate="23505", diag=SimpleNamespace(constraint_name="uq_fame"))
+    insert_tx_mock.side_effect = IntegrityError("stmt", {}, dup_orig)  # type: ignore[arg-type]
+    with pytest.raises(DuplicateRecordError):
+        await set_users_fame(
+            server_id=111,
+            giver_id=222,
+            fame_by_user_id={333: 5},
+            source=FameSource.FAME_SET_COMMAND,
+            curr_time=expected_utc,
+        )
+
+    insert_card_mock.side_effect = IntegrityError("stmt", {}, dup_orig)  # type: ignore[arg-type]
+    with pytest.raises(DuplicateRecordError):
+        await create_fame_card(
+            server_id=111,
+            actor_id=222,
+            target_ids=[333],
+            curr_time=expected_utc,
+            card_id=card_id,
+        )
