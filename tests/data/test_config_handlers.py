@@ -1,9 +1,11 @@
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from data import client
@@ -109,8 +111,10 @@ async def test_update_server_config_validates_syncs_roles_and_invalidates_cache(
     )
     select_mock.return_value = updated_with_roles
 
+    t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     saved = await update_server_config(
         server_id="111",
+        curr_time=t0,
         embed_color="gold",
         admin_role_ids=["10", 10],
         blocked_role_ids=[20],
@@ -121,9 +125,11 @@ async def test_update_server_config_validates_syncs_roles_and_invalidates_cache(
     assert saved.admin_role_ids == [10]
     assert saved.blocked_role_ids == [20]
     upsert_mock.assert_awaited_once()
+    assert upsert_mock.await_args.kwargs["curr_time"] == t0
     assert upsert_mock.await_args.kwargs["fame_emoji_id"] == "12345"
     assert upsert_mock.await_args.kwargs["defame_emoji_id"] == "💀"
     sync_mock.assert_awaited_once()
+    assert sync_mock.await_args.kwargs["curr_time"] == t0
     assert sync_mock.await_args.kwargs["admin_role_ids"] == [10]
     assert sync_mock.await_args.kwargs["blocked_role_ids"] == [20]
     fake_session.expire_all.assert_called_once_with()
@@ -131,6 +137,7 @@ async def test_update_server_config_validates_syncs_roles_and_invalidates_cache(
     # Also test int and leading-zero string emoji normalization
     saved_int = await update_server_config(
         server_id=111,
+        curr_time=t0,
         fame_emoji_id=98765,
         defame_emoji_id="00042",
     )
@@ -147,17 +154,18 @@ async def test_update_server_config_validates_syncs_roles_and_invalidates_cache(
 async def test_update_server_config_rejects_invalid_inputs_and_translates_pg_errors(
     monkeypatch: pytest.MonkeyPatch,
 ):
+    t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     with pytest.raises(RoleOverlapError):
-        await update_server_config(server_id=111, admin_role_ids=[10], blocked_role_ids=["10"])
+        await update_server_config(server_id=111, curr_time=t0, admin_role_ids=[10], blocked_role_ids=["10"])
 
     with pytest.raises(ValueError, match="must be different"):
-        await update_server_config(server_id=111, fame_emoji_id="⭐", defame_emoji_id="⭐️")
+        await update_server_config(server_id=111, curr_time=t0, fame_emoji_id="⭐", defame_emoji_id="⭐️")
 
     with pytest.raises(ValueError, match="at most 25"):
-        await update_server_config(server_id=111, admin_role_ids=list(range(1, 27)))
+        await update_server_config(server_id=111, curr_time=t0, admin_role_ids=list(range(1, 27)))
 
     with pytest.raises(ValueError, match="between 1 and"):
-        await update_server_config(server_id=111, fame_emoji_id="<:zero:000>")
+        await update_server_config(server_id=111, curr_time=t0, fame_emoji_id="<:zero:000>")
 
     # Translates DB check violation for distinct emojis when only one was supplied
     check_orig = SimpleNamespace(
@@ -169,7 +177,7 @@ async def test_update_server_config_rejects_invalid_inputs_and_translates_pg_err
         AsyncMock(side_effect=IntegrityError("stmt", {}, check_orig)),  # type: ignore[arg-type]
     )
     with pytest.raises(ValueError, match="must be different"):
-        await update_server_config(server_id=111, fame_emoji_id="⭐")
+        await update_server_config(server_id=111, curr_time=t0, fame_emoji_id="⭐")
 
     # Translates DB primary key violation on server_config_roles when only one role list was supplied
     monkeypatch.setattr(
@@ -184,7 +192,7 @@ async def test_update_server_config_rejects_invalid_inputs_and_translates_pg_err
         AsyncMock(side_effect=IntegrityError("stmt", {}, pk_orig)),  # type: ignore[arg-type]
     )
     with pytest.raises(RoleOverlapError):
-        await update_server_config(server_id=111, admin_role_ids=[10])
+        await update_server_config(server_id=111, curr_time=t0, admin_role_ids=[10])
 
 
 async def test_delete_server_config_invalidates_cache(monkeypatch: pytest.MonkeyPatch):
@@ -205,3 +213,27 @@ async def test_delete_server_config_invalidates_cache(monkeypatch: pytest.Monkey
     after = await get_server_config(server_id=111)
     assert after.embed_color == DEFAULT_EMBED_COLOR
     assert select_mock.await_count == 2
+
+
+async def test_update_server_config_normalizes_and_validates_curr_time(monkeypatch: pytest.MonkeyPatch):
+    upsert_mock = AsyncMock(return_value=ServerConfig(server_id=111, embed_color=EmbedColor.AQUA, roles=[]))
+    sync_mock = AsyncMock(return_value=None)
+    select_mock = AsyncMock(return_value=ServerConfig(server_id=111, embed_color=EmbedColor.AQUA, roles=[]))
+    monkeypatch.setattr(executors, "upsert_server_config_row", upsert_mock)
+    monkeypatch.setattr(executors, "sync_server_config_roles", sync_mock)
+    monkeypatch.setattr(executors, "select_server_config", select_mock)
+
+    expected_utc = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    naive = datetime(2026, 12, 7, 12, 0, 0)
+    pst = datetime(2026, 12, 7, 4, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
+
+    await update_server_config(server_id=111, curr_time=naive, embed_color=EmbedColor.BLUE)
+    assert upsert_mock.await_args.kwargs["curr_time"] == expected_utc
+    assert upsert_mock.await_args.kwargs["curr_time"].tzinfo == UTC
+
+    await update_server_config(server_id=111, curr_time=pst, admin_role_ids=[10])
+    assert upsert_mock.await_args.kwargs["curr_time"] == expected_utc
+    assert sync_mock.await_args.kwargs["curr_time"] == expected_utc
+
+    with pytest.raises(ValidationError):
+        await update_server_config(server_id=111, curr_time="2026-12-07T12:00:00Z")  # type: ignore[arg-type]

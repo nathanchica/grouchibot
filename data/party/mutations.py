@@ -1,4 +1,5 @@
 from collections.abc import Iterable, Sequence
+from datetime import datetime
 
 from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
 from data.party.constants import PartyAccess, PartyCategory
@@ -36,6 +37,7 @@ async def create_party(
     alias: str,
     category: PartyCategory | str,
     creator_id: SnowflakeInput,
+    curr_time: datetime,
     access: PartyAccess | str = PartyAccess.PUBLIC,
     description: str | None = None,
     creator_bio: str | None = None,
@@ -49,6 +51,7 @@ async def create_party(
         alias: Unique lowercase party alias within `server_id` (1-8 chars, non-reserved).
         category: Party category preset.
         creator_id: Discord snowflake ID of the user creating the party.
+        curr_time: Current UTC timestamp written to creation, leadership, and membership timestamps.
         access: Party join access mode (`PUBLIC` or `PRIVATE`).
         description: Optional single-line party description (up to 50 characters).
         creator_bio: Optional single-line member bio for the creator (up to 50 characters).
@@ -63,6 +66,7 @@ async def create_party(
         alias=alias,
         category=category,
         creator_id=creator_id,
+        curr_time=curr_time,
         access=access,
         description=description,
         creator_bio=creator_bio,
@@ -74,6 +78,7 @@ async def update_party(
     *,
     party_id: UUIDInput,
     server_id: SnowflakeInput,
+    curr_time: datetime,
     name: str | UnsetType = UNSET,
     alias: str | UnsetType = UNSET,
     category: PartyCategory | str | UnsetType = UNSET,
@@ -86,6 +91,7 @@ async def update_party(
     Args:
         party_id: Party UUID primary key.
         server_id: Server Discord snowflake ID.
+        curr_time: Current UTC timestamp used for pruning expired members and updating `updated_at`.
         name: Updated display name, or `UNSET` to leave unchanged.
         alias: Updated unique server alias, or `UNSET` to leave unchanged.
         category: Updated party category, or `UNSET` to leave unchanged.
@@ -100,6 +106,7 @@ async def update_party(
     return await handle_update_party(
         party_id=party_id,
         server_id=server_id,
+        curr_time=curr_time,
         name=name,
         alias=alias,
         category=category,
@@ -131,6 +138,7 @@ async def create_party_members(
     party_id: UUIDInput,
     server_id: SnowflakeInput,
     members: Sequence[CreatePartyMemberInput],
+    curr_time: datetime,
 ) -> CreatePartyMembersResult | None:
     """Adds one or more members to a party, pruning expired rows and enforcing capacity limits.
 
@@ -138,12 +146,18 @@ async def create_party_members(
         party_id: Party UUID primary key.
         server_id: Server Discord snowflake ID.
         members: Non-empty sequence of `CreatePartyMemberInput` specs to insert (deduplicated).
+        curr_time: Current UTC timestamp used for expiration checks, `joined_at`, and `updated_at`.
 
     Returns:
         A `CreatePartyMembersResult` containing the updated `Party`, `created_user_ids`, and
         `skipped_user_ids`, or `None` if the party does not exist.
     """
-    return await handle_create_party_members(party_id=party_id, server_id=server_id, members=members)
+    return await handle_create_party_members(
+        party_id=party_id,
+        server_id=server_id,
+        members=members,
+        curr_time=curr_time,
+    )
 
 
 async def update_party_member(
@@ -151,6 +165,7 @@ async def update_party_member(
     party_id: UUIDInput,
     server_id: SnowflakeInput,
     user_id: SnowflakeInput,
+    curr_time: datetime,
     membership: PartyMembershipUpdate | UnsetType = UNSET,
     bio: str | UnsetType | None = UNSET,
 ) -> UpdatePartyMemberResult | None:
@@ -160,6 +175,7 @@ async def update_party_member(
         party_id: Party UUID primary key.
         server_id: Server Discord snowflake ID.
         user_id: Target member's Discord snowflake ID.
+        curr_time: Current UTC timestamp used for expiration validation, pruning, and `updated_at`.
         membership: Coupled membership update (`PermanentMembership()` clears `expires_at`,
             `TemporaryMembership(expires_at=...)` sets a future UTC expiration), or `UNSET`
             to leave membership type and expiration unchanged.
@@ -173,6 +189,7 @@ async def update_party_member(
         party_id=party_id,
         server_id=server_id,
         user_id=user_id,
+        curr_time=curr_time,
         membership=membership,
         bio=bio,
     )
@@ -183,6 +200,7 @@ async def delete_party_member(
     party_id: UUIDInput,
     server_id: SnowflakeInput,
     user_id: SnowflakeInput,
+    curr_time: datetime,
 ) -> DeletePartyMemberResult | None:
     """Deletes a member row from a party while leaving party leaders untouched.
 
@@ -190,12 +208,18 @@ async def delete_party_member(
         party_id: Party UUID primary key.
         server_id: Server Discord snowflake ID.
         user_id: Target user's Discord snowflake ID.
+        curr_time: Current UTC timestamp used for pruning expired members and updating `updated_at`.
 
     Returns:
         A `DeletePartyMemberResult` with the updated `Party` and `deleted` flag, or `None` if
         the party does not exist.
     """
-    return await handle_delete_party_member(party_id=party_id, server_id=server_id, user_id=user_id)
+    return await handle_delete_party_member(
+        party_id=party_id,
+        server_id=server_id,
+        user_id=user_id,
+        curr_time=curr_time,
+    )
 
 
 async def create_party_leaders(
@@ -203,6 +227,7 @@ async def create_party_leaders(
     party_id: UUIDInput,
     server_id: SnowflakeInput,
     user_ids: Iterable[SnowflakeInput],
+    curr_time: datetime,
 ) -> CreatePartyLeadersResult | None:
     """Adds one or more leader rows to a party without requiring membership.
 
@@ -210,12 +235,18 @@ async def create_party_leaders(
         party_id: Party UUID primary key.
         server_id: Server Discord snowflake ID.
         user_ids: Non-empty iterable of user IDs to grant leadership (deduplicated).
+        curr_time: Current UTC timestamp written to `promoted_at`, `updated_at`, and pruning checks.
 
     Returns:
         A `CreatePartyLeadersResult` with the updated `Party`, `created_user_ids`, and
         `skipped_user_ids`, or `None` if the party does not exist.
     """
-    return await handle_create_party_leaders(party_id=party_id, server_id=server_id, user_ids=user_ids)
+    return await handle_create_party_leaders(
+        party_id=party_id,
+        server_id=server_id,
+        user_ids=user_ids,
+        curr_time=curr_time,
+    )
 
 
 async def delete_party_leaders(
@@ -223,6 +254,7 @@ async def delete_party_leaders(
     party_id: UUIDInput,
     server_id: SnowflakeInput,
     user_ids: Iterable[SnowflakeInput],
+    curr_time: datetime,
 ) -> DeletePartyLeadersResult | None:
     """Removes one or more leader rows from a party.
 
@@ -230,22 +262,30 @@ async def delete_party_leaders(
         party_id: Party UUID primary key.
         server_id: Server Discord snowflake ID.
         user_ids: Non-empty iterable of user IDs to remove from leadership (deduplicated).
+        curr_time: Current UTC timestamp used for pruning expired members and updating `updated_at`.
 
     Returns:
         A `DeletePartyLeadersResult` with the updated `Party`, `deleted_user_ids`, and
         `skipped_user_ids`, or `None` if the party does not exist.
     """
-    return await handle_delete_party_leaders(party_id=party_id, server_id=server_id, user_ids=user_ids)
+    return await handle_delete_party_leaders(
+        party_id=party_id,
+        server_id=server_id,
+        user_ids=user_ids,
+        curr_time=curr_time,
+    )
 
 
 async def delete_expired_party_members(
     *,
+    curr_time: datetime,
     server_id: SnowflakeInput | None = None,
     party_id: UUIDInput | None = None,
 ) -> DeleteExpiredPartyMembersResult:
     """Deletes expired temporary party members across all parties or a scoped target.
 
     Args:
+        curr_time: Current UTC timestamp used as the expiration cutoff and written to `updated_at`.
         server_id: Optional server Discord snowflake ID to restrict cleanup to one server.
         party_id: Optional party UUID to restrict cleanup to a single party.
 
@@ -253,7 +293,11 @@ async def delete_expired_party_members(
         A `DeleteExpiredPartyMembersResult` with `parties_updated`, `members_deleted`, and
         `expired_by_party` details.
     """
-    return await handle_delete_expired_party_members(server_id=server_id, party_id=party_id)
+    return await handle_delete_expired_party_members(
+        curr_time=curr_time,
+        server_id=server_id,
+        party_id=party_id,
+    )
 
 
 async def move_party_member(
@@ -262,6 +306,7 @@ async def move_party_member(
     to_party_id: UUIDInput,
     server_id: SnowflakeInput,
     user_id: SnowflakeInput,
+    curr_time: datetime,
 ) -> MovePartyMemberResult | None:
     """Atomically moves a member from one party to another inside a single transaction.
 
@@ -270,6 +315,7 @@ async def move_party_member(
         to_party_id: Destination party UUID primary key (must differ from `from_party_id`).
         server_id: Server Discord snowflake ID owning both parties.
         user_id: Target user's Discord snowflake ID.
+        curr_time: Current UTC timestamp used for pruning, `joined_at`, and `updated_at`.
 
     Returns:
         A `MovePartyMemberResult` describing both updated parties and any pruned expired members,
@@ -280,4 +326,5 @@ async def move_party_member(
         to_party_id=to_party_id,
         server_id=server_id,
         user_id=user_id,
+        curr_time=curr_time,
     )

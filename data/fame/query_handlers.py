@@ -1,7 +1,6 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from data import client
-from data.common.clock import pin_clock
 from data.common.pagination import compute_page_bounds
 from data.common.types import SnowflakeInput, UUIDInput
 from data.fame import executors
@@ -35,6 +34,7 @@ async def handle_get_user_fame_total(
 async def handle_get_user_fame_totals(
     *,
     server_id: SnowflakeInput,
+    curr_time: datetime,
     page: int = 0,
     page_size: int = DEFAULT_FAME_BOARD_PAGE_SIZE,
     lookback: timedelta = DEFAULT_FAME_BOARD_LOOKBACK,
@@ -42,53 +42,54 @@ async def handle_get_user_fame_totals(
     """Validates pagination/lookback inputs and loads ranked server fame totals with deltas."""
     params = GetUserFameTotalsInput(
         server_id=server_id,
+        curr_time=curr_time,
         page=page,
         page_size=page_size,
         lookback=lookback,
     )
 
-    with pin_clock() as now:
-        cutoff = now - params.lookback
-        async with client.get_session() as session:
-            total_count = await executors.count_server_fame_totals(
-                session=session,
-                server_id=params.server_id,
+    cutoff = params.curr_time - params.lookback
+    async with client.get_session() as session:
+        total_count = await executors.count_server_fame_totals(
+            session=session,
+            server_id=params.server_id,
+        )
+        bounds = compute_page_bounds(
+            total_count=total_count,
+            page=params.page,
+            page_size=params.page_size,
+        )
+        if bounds.total_count == 0:
+            return UserFameTotalsPage(
+                entries=(),
+                page=bounds.page,
+                page_size=bounds.page_size,
+                total_count=0,
+                total_pages=bounds.total_pages,
             )
-            bounds = compute_page_bounds(
-                total_count=total_count,
-                page=params.page,
-                page_size=params.page_size,
-            )
-            if bounds.total_count == 0:
-                return UserFameTotalsPage(
-                    entries=(),
-                    page=bounds.page,
-                    page_size=bounds.page_size,
-                    total_count=0,
-                    total_pages=bounds.total_pages,
-                )
 
-            rows = await executors.select_server_fame_totals_page(
-                session=session,
-                server_id=params.server_id,
-                offset=bounds.offset,
-                limit=bounds.page_size,
+        rows = await executors.select_server_fame_totals_page(
+            session=session,
+            server_id=params.server_id,
+            offset=bounds.offset,
+            limit=bounds.page_size,
+        )
+        if not rows:
+            return UserFameTotalsPage(
+                entries=(),
+                page=bounds.page,
+                page_size=bounds.page_size,
+                total_count=bounds.total_count,
+                total_pages=bounds.total_pages,
             )
-            if not rows:
-                return UserFameTotalsPage(
-                    entries=(),
-                    page=bounds.page,
-                    page_size=bounds.page_size,
-                    total_count=bounds.total_count,
-                    total_pages=bounds.total_pages,
-                )
 
-            deltas_by_user = await executors.select_fame_deltas_for_users(
-                session=session,
-                server_id=params.server_id,
-                user_ids=[uid for uid, _ in rows],
-                since=cutoff,
-            )
+        deltas_by_user = await executors.select_fame_deltas_for_users(
+            session=session,
+            server_id=params.server_id,
+            user_ids=[uid for uid, _ in rows],
+            since=cutoff,
+            until=params.curr_time,
+        )
 
     entries = tuple(
         sorted(
@@ -131,20 +132,21 @@ async def handle_has_fame_transaction(
 async def handle_get_fame_card(
     *,
     card_id: UUIDInput,
+    curr_time: datetime,
     include_expired: bool = False,
 ) -> FameCard | None:
     """Validates `card_id` and returns the matching `FameCard` if present and active."""
-    params = GetFameCardInput(card_id=card_id, include_expired=include_expired)
+    params = GetFameCardInput(card_id=card_id, curr_time=curr_time, include_expired=include_expired)
 
-    with pin_clock() as now:
-        async with client.get_session() as session:
-            card = await executors.select_fame_card(
-                session=session,
-                card_id=params.card_id,
-                include_expired=params.include_expired,
-            )
+    async with client.get_session() as session:
+        card = await executors.select_fame_card(
+            session=session,
+            card_id=params.card_id,
+            curr_time=params.curr_time,
+            include_expired=params.include_expired,
+        )
     if card is None:
         return None
-    if not params.include_expired and card.expires_at <= now:
+    if not params.include_expired and card.expires_at <= params.curr_time:
         return None
     return card

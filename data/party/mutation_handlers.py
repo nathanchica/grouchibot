@@ -8,14 +8,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data import client
-from data.common.clock import pin_clock
 from data.common.errors import (
     DuplicateRecordError,
     PartyCapacityError,
     PartyLeaderCapacityError,
+    is_check_violation,
     is_unique_violation,
 )
 from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
+from data.common.validators import ensure_utc_datetime
 from data.party import executors
 from data.party.constants import (
     PARTY_MAX_LEADERS,
@@ -69,11 +70,11 @@ def _translate_party_unique_error(
     return None
 
 
-def _active_member_ids(*, party: Party, expired_user_ids: set[int], now: datetime) -> list[int]:
+def _active_member_ids(*, party: Party, expired_user_ids: set[int], curr_time: datetime) -> list[int]:
     return [
         member.user_id
         for member in party.members
-        if member.user_id not in expired_user_ids and (member.expires_at is None or member.expires_at > now)
+        if member.user_id not in expired_user_ids and (member.expires_at is None or member.expires_at > curr_time)
     ]
 
 
@@ -107,7 +108,7 @@ def _filter_expired_entries(
 @dataclass(frozen=True, slots=True)
 class _LockedPartyContext:
     session: AsyncSession
-    now: datetime
+    curr_time: datetime
     party: Party
     expired: tuple[ExpiredPartyMembers, ...]
     expired_ids: set[int]
@@ -119,7 +120,7 @@ async def _locked_party_tx(
     *,
     party_id: UUID,
     server_id: int,
-    now: datetime,
+    curr_time: datetime,
 ) -> AsyncIterator[_LockedPartyContext | None]:
     async with client.get_transaction() as session:
         locked = await executors.lock_party_for_update(
@@ -133,14 +134,15 @@ async def _locked_party_tx(
 
         expired = await executors.delete_expired_party_member_rows(
             session=session,
+            curr_time=curr_time,
             server_id=server_id,
             party_id=party_id,
         )
         expired_ids = _extract_expired_user_ids(expired)
-        active_ids = set(_active_member_ids(party=locked, expired_user_ids=expired_ids, now=now))
+        active_ids = set(_active_member_ids(party=locked, expired_user_ids=expired_ids, curr_time=curr_time))
         yield _LockedPartyContext(
             session=session,
-            now=now,
+            curr_time=curr_time,
             party=locked,
             expired=expired,
             expired_ids=expired_ids,
@@ -153,10 +155,12 @@ async def _reload_party_after_write(
     session: AsyncSession,
     server_id: int,
     party_id: UUID,
+    curr_time: datetime,
 ) -> Party:
     session.expire_all()
     reloaded = await executors.select_party(
         session=session,
+        curr_time=curr_time,
         server_id=server_id,
         party_id=party_id,
         include_expired=False,
@@ -172,6 +176,7 @@ async def handle_create_party(
     alias: str,
     category: PartyCategory | str,
     creator_id: SnowflakeInput,
+    curr_time: datetime,
     access: PartyAccess | str = PartyAccess.PUBLIC,
     description: str | None = None,
     creator_bio: str | None = None,
@@ -184,64 +189,65 @@ async def handle_create_party(
         alias=alias,
         category=category,
         creator_id=creator_id,
+        curr_time=curr_time,
         access=access,
         description=description,
         creator_bio=creator_bio,
         role_id=role_id,
     )
 
-    with pin_clock() as now:
-        party_id = uuid4()
-        party = Party(
-            id=party_id,
-            server_id=params.server_id,
-            name=params.name,
-            alias=params.alias,
-            category=params.category,
-            access=params.access,
-            description=params.description,
-            role_id=params.role_id,
-            created_by=params.creator_id,
-            created_at=now,
-            updated_at=now,
-            leaders=[
-                PartyLeader(
-                    party_id=party_id,
-                    user_id=params.creator_id,
-                    promoted_at=now,
-                )
-            ],
-            members=[
-                PartyMember(
-                    party_id=party_id,
-                    user_id=params.creator_id,
-                    membership_type=PartyMembershipType.PERMANENT,
-                    bio=params.creator_bio,
-                    joined_at=now,
-                    expires_at=None,
-                )
-            ],
-        )
+    party_id = uuid4()
+    party = Party(
+        id=party_id,
+        server_id=params.server_id,
+        name=params.name,
+        alias=params.alias,
+        category=params.category,
+        access=params.access,
+        description=params.description,
+        role_id=params.role_id,
+        created_by=params.creator_id,
+        created_at=params.curr_time,
+        updated_at=params.curr_time,
+        leaders=[
+            PartyLeader(
+                party_id=party_id,
+                user_id=params.creator_id,
+                promoted_at=params.curr_time,
+            )
+        ],
+        members=[
+            PartyMember(
+                party_id=party_id,
+                user_id=params.creator_id,
+                membership_type=PartyMembershipType.PERMANENT,
+                bio=params.creator_bio,
+                joined_at=params.curr_time,
+                expires_at=None,
+            )
+        ],
+    )
 
-        async with client.get_transaction() as session:
-            try:
-                return await executors.insert_party(session=session, party=party)
-            except IntegrityError as err:
-                translated = _translate_party_unique_error(
-                    err=err,
-                    server_id=params.server_id,
-                    alias=params.alias,
-                    role_id=params.role_id,
-                )
-                if translated is not None:
-                    raise translated from err
-                raise
+    async with client.get_transaction() as session:
+        try:
+            return await executors.insert_party(session=session, party=party)
+        except IntegrityError as err:
+            translated = _translate_party_unique_error(
+                err=err,
+                server_id=params.server_id,
+                alias=params.alias,
+                role_id=params.role_id,
+            )
+            if translated is not None:
+                raise translated from err
+            raise
 
 
 async def handle_update_party(
     *,
     party_id: UUIDInput,
     server_id: SnowflakeInput,
+    curr_time: datetime,
     name: str | UnsetType = UNSET,
     alias: str | UnsetType = UNSET,
     category: PartyCategory | str | UnsetType = UNSET,
@@ -253,6 +259,7 @@ async def handle_update_party(
     params = UpdatePartyInput(
         party_id=party_id,
         server_id=server_id,
+        curr_time=curr_time,
         name=name,
         alias=alias,
         category=category,
@@ -261,43 +268,46 @@ async def handle_update_party(
         role_id=role_id,
     )
 
-    with pin_clock() as now:
-        async with _locked_party_tx(party_id=params.party_id, server_id=params.server_id, now=now) as ctx:
-            if ctx is None:
-                return None
+    async with _locked_party_tx(
+        party_id=params.party_id, server_id=params.server_id, curr_time=params.curr_time
+    ) as ctx:
+        if ctx is None:
+            return None
 
-            if not params.has_metadata_changes and not ctx.expired_ids:
-                return UpdatePartyResult(party=ctx.party, expired_entries=())
+        if not params.has_metadata_changes and not ctx.expired_ids:
+            return UpdatePartyResult(party=ctx.party, expired_entries=())
 
-            if params.has_metadata_changes:
-                try:
-                    await executors.update_party_row(
-                        session=ctx.session,
-                        party_id=params.party_id,
-                        server_id=params.server_id,
-                        name=params.name,
-                        alias=params.alias,
-                        category=params.category,
-                        access=params.access,
-                        description=params.description,
-                        role_id=params.role_id,
-                    )
-                except IntegrityError as err:
-                    translated = _translate_party_unique_error(
-                        err=err,
-                        server_id=params.server_id,
-                        alias=params.alias,
-                        role_id=params.role_id,
-                    )
-                    if translated is not None:
-                        raise translated from err
-                    raise
+        if params.has_metadata_changes:
+            try:
+                await executors.update_party_row(
+                    session=ctx.session,
+                    party_id=params.party_id,
+                    server_id=params.server_id,
+                    curr_time=params.curr_time,
+                    name=params.name,
+                    alias=params.alias,
+                    category=params.category,
+                    access=params.access,
+                    description=params.description,
+                    role_id=params.role_id,
+                )
+            except IntegrityError as err:
+                translated = _translate_party_unique_error(
+                    err=err,
+                    server_id=params.server_id,
+                    alias=params.alias,
+                    role_id=params.role_id,
+                )
+                if translated is not None:
+                    raise translated from err
+                raise
 
-            refreshed = await _reload_party_after_write(
-                session=ctx.session,
-                server_id=params.server_id,
-                party_id=params.party_id,
-            )
+        refreshed = await _reload_party_after_write(
+            session=ctx.session,
+            server_id=params.server_id,
+            party_id=params.party_id,
+            curr_time=params.curr_time,
+        )
 
     return UpdatePartyResult(party=refreshed, expired_entries=ctx.expired)
 
@@ -323,57 +333,66 @@ async def handle_create_party_members(
     party_id: UUIDInput,
     server_id: SnowflakeInput,
     members: Sequence[CreatePartyMemberInput],
+    curr_time: datetime,
 ) -> CreatePartyMembersResult | None:
     """Validates member inputs, enforces party capacity, and inserts new members transactionally."""
-    with pin_clock() as now:
-        params = CreatePartyMembersInput(party_id=party_id, server_id=server_id, members=members)
+    params = CreatePartyMembersInput(
+        party_id=party_id,
+        server_id=server_id,
+        members=members,
+        curr_time=curr_time,
+    )
 
-        async with _locked_party_tx(party_id=params.party_id, server_id=params.server_id, now=now) as ctx:
-            if ctx is None:
-                return None
+    async with _locked_party_tx(
+        party_id=params.party_id, server_id=params.server_id, curr_time=params.curr_time
+    ) as ctx:
+        if ctx is None:
+            return None
 
-            to_create = [item for item in params.members if item.user_id not in ctx.active_ids]
-            skipped_ids = tuple(item.user_id for item in params.members if item.user_id in ctx.active_ids)
+        to_create = [item for item in params.members if item.user_id not in ctx.active_ids]
+        skipped_ids = tuple(item.user_id for item in params.members if item.user_id in ctx.active_ids)
 
-            if to_create and len(ctx.active_ids) + len(to_create) > PARTY_MAX_MEMBERS:
-                raise PartyCapacityError(
-                    max_members=PARTY_MAX_MEMBERS,
-                    current_count=len(ctx.active_ids),
-                    requested_count=len(to_create),
-                )
-
-            if not to_create and not ctx.expired_ids:
-                return CreatePartyMembersResult(
-                    party=ctx.party,
-                    created_user_ids=(),
-                    skipped_user_ids=skipped_ids,
-                    expired_entries=(),
-                )
-
-            if to_create:
-                new_rows = [
-                    PartyMember(
-                        party_id=params.party_id,
-                        user_id=item.user_id,
-                        membership_type=item.membership_type,
-                        bio=item.bio,
-                        joined_at=now,
-                        expires_at=item.expires_at,
-                    )
-                    for item in to_create
-                ]
-                await executors.insert_party_member_rows(session=ctx.session, members=new_rows)
-                if not ctx.expired_ids:
-                    await executors.touch_party_updated_at(
-                        session=ctx.session,
-                        party_id=params.party_id,
-                    )
-
-            refreshed = await _reload_party_after_write(
-                session=ctx.session,
-                server_id=params.server_id,
-                party_id=params.party_id,
+        if to_create and len(ctx.active_ids) + len(to_create) > PARTY_MAX_MEMBERS:
+            raise PartyCapacityError(
+                max_members=PARTY_MAX_MEMBERS,
+                current_count=len(ctx.active_ids),
+                requested_count=len(to_create),
             )
+
+        if not to_create and not ctx.expired_ids:
+            return CreatePartyMembersResult(
+                party=ctx.party,
+                created_user_ids=(),
+                skipped_user_ids=skipped_ids,
+                expired_entries=(),
+            )
+
+        if to_create:
+            new_rows = [
+                PartyMember(
+                    party_id=params.party_id,
+                    user_id=item.user_id,
+                    membership_type=item.membership_type,
+                    bio=item.bio,
+                    joined_at=params.curr_time,
+                    expires_at=item.expires_at,
+                )
+                for item in to_create
+            ]
+            await executors.insert_party_member_rows(session=ctx.session, members=new_rows)
+            if not ctx.expired_ids:
+                await executors.touch_party_updated_at(
+                    session=ctx.session,
+                    party_id=params.party_id,
+                    curr_time=params.curr_time,
+                )
+
+        refreshed = await _reload_party_after_write(
+            session=ctx.session,
+            server_id=params.server_id,
+            party_id=params.party_id,
+            curr_time=params.curr_time,
+        )
 
     created_ids = tuple(item.user_id for item in to_create)
     expired_entries = _filter_expired_entries(entries=ctx.expired, exclude_user_ids=set(created_ids))
@@ -390,30 +409,43 @@ async def handle_update_party_member(
     party_id: UUIDInput,
     server_id: SnowflakeInput,
     user_id: SnowflakeInput,
+    curr_time: datetime,
     membership: PartyMembershipUpdate | UnsetType = UNSET,
     bio: str | UnsetType | None = UNSET,
 ) -> UpdatePartyMemberResult | None:
     """Validates coupled membership and bio updates for an active party member."""
-    with pin_clock() as now:
-        params = UpdatePartyMemberInput(
-            party_id=party_id,
-            server_id=server_id,
-            user_id=user_id,
-            membership=membership,
-            bio=bio,
-        )
-        next_type, next_expires_at = params.resolved_membership()
+    params = UpdatePartyMemberInput(
+        party_id=party_id,
+        server_id=server_id,
+        user_id=user_id,
+        curr_time=curr_time,
+        membership=membership,
+        bio=bio,
+    )
+    next_type, next_expires_at = params.resolved_membership()
 
-        async with _locked_party_tx(party_id=params.party_id, server_id=params.server_id, now=now) as ctx:
-            if ctx is None:
-                return None
+    async with _locked_party_tx(
+        party_id=params.party_id, server_id=params.server_id, curr_time=params.curr_time
+    ) as ctx:
+        if ctx is None:
+            return None
 
-            found = params.user_id in ctx.active_ids
-            if (not found or not params.has_changes) and not ctx.expired_ids:
-                return UpdatePartyMemberResult(party=ctx.party, found=found, expired_entries=())
+        found = params.user_id in ctx.active_ids
+        if found and isinstance(next_expires_at, datetime):
+            existing_member = next((m for m in ctx.party.members if m.user_id == params.user_id), None)
+            if (
+                existing_member is not None
+                and existing_member.joined_at is not None
+                and next_expires_at <= ensure_utc_datetime(existing_member.joined_at)
+            ):
+                raise ValueError("expires_at must be after joined_at")
 
-            updated = False
-            if found and params.has_changes:
+        if (not found or not params.has_changes) and not ctx.expired_ids:
+            return UpdatePartyMemberResult(party=ctx.party, found=found, expired_entries=())
+
+        updated = False
+        if found and params.has_changes:
+            try:
                 updated = await executors.update_party_member_row(
                     session=ctx.session,
                     party_id=params.party_id,
@@ -422,20 +454,30 @@ async def handle_update_party_member(
                     expires_at=next_expires_at,
                     bio=params.bio,
                 )
-                if updated and not ctx.expired_ids:
-                    await executors.touch_party_updated_at(
-                        session=ctx.session,
-                        party_id=params.party_id,
-                    )
+            except IntegrityError as err:
+                if is_check_violation(
+                    exc=err,
+                    constraint_name="ck_party_members_membership_expiration_consistency",
+                ):
+                    raise ValueError("expires_at must be after joined_at") from err
+                raise
+            found = updated
+            if updated and not ctx.expired_ids:
+                await executors.touch_party_updated_at(
+                    session=ctx.session,
+                    party_id=params.party_id,
+                    curr_time=params.curr_time,
+                )
 
-            if not updated and not ctx.expired_ids:
-                return UpdatePartyMemberResult(party=ctx.party, found=found, expired_entries=())
+        if not updated and not ctx.expired_ids:
+            return UpdatePartyMemberResult(party=ctx.party, found=found, expired_entries=())
 
-            refreshed = await _reload_party_after_write(
-                session=ctx.session,
-                server_id=params.server_id,
-                party_id=params.party_id,
-            )
+        refreshed = await _reload_party_after_write(
+            session=ctx.session,
+            server_id=params.server_id,
+            party_id=params.party_id,
+            curr_time=params.curr_time,
+        )
 
     return UpdatePartyMemberResult(party=refreshed, found=found, expired_entries=ctx.expired)
 
@@ -445,37 +487,41 @@ async def handle_delete_party_member(
     party_id: UUIDInput,
     server_id: SnowflakeInput,
     user_id: SnowflakeInput,
+    curr_time: datetime,
 ) -> DeletePartyMemberResult | None:
     """Validates IDs and removes a member from a party while preserving party leaders."""
-    params = DeletePartyMemberInput(party_id=party_id, server_id=server_id, user_id=user_id)
+    params = DeletePartyMemberInput(party_id=party_id, server_id=server_id, user_id=user_id, curr_time=curr_time)
 
-    with pin_clock() as now:
-        async with _locked_party_tx(party_id=params.party_id, server_id=params.server_id, now=now) as ctx:
-            if ctx is None:
-                return None
+    async with _locked_party_tx(
+        party_id=params.party_id, server_id=params.server_id, curr_time=params.curr_time
+    ) as ctx:
+        if ctx is None:
+            return None
 
-            was_active = params.user_id in ctx.active_ids
-            deleted = False
-            if was_active:
-                deleted = await executors.delete_party_member_row(
+        was_active = params.user_id in ctx.active_ids
+        deleted = False
+        if was_active:
+            deleted = await executors.delete_party_member_row(
+                session=ctx.session,
+                party_id=params.party_id,
+                user_id=params.user_id,
+            )
+            if deleted and not ctx.expired_ids:
+                await executors.touch_party_updated_at(
                     session=ctx.session,
                     party_id=params.party_id,
-                    user_id=params.user_id,
+                    curr_time=params.curr_time,
                 )
-                if deleted and not ctx.expired_ids:
-                    await executors.touch_party_updated_at(
-                        session=ctx.session,
-                        party_id=params.party_id,
-                    )
 
-            if not deleted and not ctx.expired_ids:
-                return DeletePartyMemberResult(party=ctx.party, deleted=False, expired_entries=())
+        if not deleted and not ctx.expired_ids:
+            return DeletePartyMemberResult(party=ctx.party, deleted=False, expired_entries=())
 
-            refreshed = await _reload_party_after_write(
-                session=ctx.session,
-                server_id=params.server_id,
-                party_id=params.party_id,
-            )
+        refreshed = await _reload_party_after_write(
+            session=ctx.session,
+            server_id=params.server_id,
+            party_id=params.party_id,
+            curr_time=params.curr_time,
+        )
 
     return DeletePartyMemberResult(party=refreshed, deleted=deleted, expired_entries=ctx.expired)
 
@@ -485,55 +531,59 @@ async def handle_create_party_leaders(
     party_id: UUIDInput,
     server_id: SnowflakeInput,
     user_ids: Iterable[SnowflakeInput],
+    curr_time: datetime,
 ) -> CreatePartyLeadersResult | None:
     """Validates leader IDs, enforces `PARTY_MAX_LEADERS`, and inserts new leader rows."""
-    params = PartyLeadersInput(party_id=party_id, server_id=server_id, user_ids=user_ids)
+    params = PartyLeadersInput(party_id=party_id, server_id=server_id, user_ids=user_ids, curr_time=curr_time)
 
-    with pin_clock() as now:
-        async with _locked_party_tx(party_id=params.party_id, server_id=params.server_id, now=now) as ctx:
-            if ctx is None:
-                return None
+    async with _locked_party_tx(
+        party_id=params.party_id, server_id=params.server_id, curr_time=params.curr_time
+    ) as ctx:
+        if ctx is None:
+            return None
 
-            existing_leader_ids = set(ctx.party.leader_ids)
-            to_create = [uid for uid in params.user_ids if uid not in existing_leader_ids]
-            skipped_ids = tuple(uid for uid in params.user_ids if uid in existing_leader_ids)
+        existing_leader_ids = set(ctx.party.leader_ids)
+        to_create = [uid for uid in params.user_ids if uid not in existing_leader_ids]
+        skipped_ids = tuple(uid for uid in params.user_ids if uid in existing_leader_ids)
 
-            if to_create and len(existing_leader_ids) + len(to_create) > PARTY_MAX_LEADERS:
-                raise PartyLeaderCapacityError(
-                    max_leaders=PARTY_MAX_LEADERS,
-                    current_count=len(existing_leader_ids),
-                    requested_count=len(to_create),
-                )
-
-            if not to_create and not ctx.expired_ids:
-                return CreatePartyLeadersResult(
-                    party=ctx.party,
-                    created_user_ids=(),
-                    skipped_user_ids=skipped_ids,
-                    expired_entries=(),
-                )
-
-            if to_create:
-                leader_rows = [
-                    PartyLeader(
-                        party_id=params.party_id,
-                        user_id=uid,
-                        promoted_at=now,
-                    )
-                    for uid in to_create
-                ]
-                await executors.insert_party_leader_rows(session=ctx.session, leaders=leader_rows)
-                if not ctx.expired_ids:
-                    await executors.touch_party_updated_at(
-                        session=ctx.session,
-                        party_id=params.party_id,
-                    )
-
-            refreshed = await _reload_party_after_write(
-                session=ctx.session,
-                server_id=params.server_id,
-                party_id=params.party_id,
+        if to_create and len(existing_leader_ids) + len(to_create) > PARTY_MAX_LEADERS:
+            raise PartyLeaderCapacityError(
+                max_leaders=PARTY_MAX_LEADERS,
+                current_count=len(existing_leader_ids),
+                requested_count=len(to_create),
             )
+
+        if not to_create and not ctx.expired_ids:
+            return CreatePartyLeadersResult(
+                party=ctx.party,
+                created_user_ids=(),
+                skipped_user_ids=skipped_ids,
+                expired_entries=(),
+            )
+
+        if to_create:
+            leader_rows = [
+                PartyLeader(
+                    party_id=params.party_id,
+                    user_id=uid,
+                    promoted_at=params.curr_time,
+                )
+                for uid in to_create
+            ]
+            await executors.insert_party_leader_rows(session=ctx.session, leaders=leader_rows)
+            if not ctx.expired_ids:
+                await executors.touch_party_updated_at(
+                    session=ctx.session,
+                    party_id=params.party_id,
+                    curr_time=params.curr_time,
+                )
+
+        refreshed = await _reload_party_after_write(
+            session=ctx.session,
+            server_id=params.server_id,
+            party_id=params.party_id,
+            curr_time=params.curr_time,
+        )
 
     return CreatePartyLeadersResult(
         party=refreshed,
@@ -548,55 +598,60 @@ async def handle_delete_party_leaders(
     party_id: UUIDInput,
     server_id: SnowflakeInput,
     user_ids: Iterable[SnowflakeInput],
+    curr_time: datetime,
 ) -> DeletePartyLeadersResult | None:
     """Validates leader IDs and deletes matching leader rows from a party."""
-    params = PartyLeadersInput(party_id=party_id, server_id=server_id, user_ids=user_ids)
+    params = PartyLeadersInput(party_id=party_id, server_id=server_id, user_ids=user_ids, curr_time=curr_time)
 
-    with pin_clock() as now:
-        async with _locked_party_tx(party_id=params.party_id, server_id=params.server_id, now=now) as ctx:
-            if ctx is None:
-                return None
+    async with _locked_party_tx(
+        party_id=params.party_id, server_id=params.server_id, curr_time=params.curr_time
+    ) as ctx:
+        if ctx is None:
+            return None
 
-            existing_leader_ids = set(ctx.party.leader_ids)
-            to_delete = [uid for uid in params.user_ids if uid in existing_leader_ids]
-            skipped_ids = tuple(uid for uid in params.user_ids if uid not in existing_leader_ids)
+        existing_leader_ids = set(ctx.party.leader_ids)
+        to_delete = [uid for uid in params.user_ids if uid in existing_leader_ids]
+        skipped_ids = tuple(uid for uid in params.user_ids if uid not in existing_leader_ids)
 
-            if not to_delete and not ctx.expired_ids:
-                return DeletePartyLeadersResult(
-                    party=ctx.party,
-                    deleted_user_ids=(),
-                    skipped_user_ids=skipped_ids,
-                    expired_entries=(),
-                )
+        if not to_delete and not ctx.expired_ids:
+            return DeletePartyLeadersResult(
+                party=ctx.party,
+                deleted_user_ids=(),
+                skipped_user_ids=skipped_ids,
+                expired_entries=(),
+            )
 
-            deleted_ids: tuple[int, ...] = ()
-            if to_delete:
-                deleted_list = await executors.delete_party_leader_rows(
+        deleted_ids: tuple[int, ...] = ()
+        if to_delete:
+            deleted_list = await executors.delete_party_leader_rows(
+                session=ctx.session,
+                party_id=params.party_id,
+                user_ids=to_delete,
+            )
+            deleted_set = set(deleted_list)
+            deleted_ids = tuple(uid for uid in to_delete if uid in deleted_set)
+            skipped_ids = tuple(uid for uid in params.user_ids if uid not in deleted_set)
+            if deleted_ids and not ctx.expired_ids:
+                await executors.touch_party_updated_at(
                     session=ctx.session,
                     party_id=params.party_id,
-                    user_ids=to_delete,
-                )
-                deleted_set = set(deleted_list)
-                deleted_ids = tuple(uid for uid in to_delete if uid in deleted_set)
-                if deleted_ids and not ctx.expired_ids:
-                    await executors.touch_party_updated_at(
-                        session=ctx.session,
-                        party_id=params.party_id,
-                    )
-
-            if not deleted_ids and not ctx.expired_ids:
-                return DeletePartyLeadersResult(
-                    party=ctx.party,
-                    deleted_user_ids=(),
-                    skipped_user_ids=skipped_ids,
-                    expired_entries=(),
+                    curr_time=params.curr_time,
                 )
 
-            refreshed = await _reload_party_after_write(
-                session=ctx.session,
-                server_id=params.server_id,
-                party_id=params.party_id,
+        if not deleted_ids and not ctx.expired_ids:
+            return DeletePartyLeadersResult(
+                party=ctx.party,
+                deleted_user_ids=(),
+                skipped_user_ids=skipped_ids,
+                expired_entries=(),
             )
+
+        refreshed = await _reload_party_after_write(
+            session=ctx.session,
+            server_id=params.server_id,
+            party_id=params.party_id,
+            curr_time=params.curr_time,
+        )
 
     return DeletePartyLeadersResult(
         party=refreshed,
@@ -608,19 +663,20 @@ async def handle_delete_party_leaders(
 
 async def handle_delete_expired_party_members(
     *,
+    curr_time: datetime,
     server_id: SnowflakeInput | None = None,
     party_id: UUIDInput | None = None,
 ) -> DeleteExpiredPartyMembersResult:
     """Validates optional scope filters and deletes expired temporary party members."""
-    params = DeleteExpiredPartyMembersInput(server_id=server_id, party_id=party_id)
+    params = DeleteExpiredPartyMembersInput(curr_time=curr_time, server_id=server_id, party_id=party_id)
 
-    with pin_clock():
-        async with client.get_transaction() as session:
-            expired_entries = await executors.delete_expired_party_member_rows(
-                session=session,
-                server_id=params.server_id,
-                party_id=params.party_id,
-            )
+    async with client.get_transaction() as session:
+        expired_entries = await executors.delete_expired_party_member_rows(
+            session=session,
+            curr_time=params.curr_time,
+            server_id=params.server_id,
+            party_id=params.party_id,
+        )
 
     return DeleteExpiredPartyMembersResult(
         parties_updated=len(expired_entries),
@@ -635,6 +691,7 @@ async def handle_move_party_member(
     to_party_id: UUIDInput,
     server_id: SnowflakeInput,
     user_id: SnowflakeInput,
+    curr_time: datetime,
 ) -> MovePartyMemberResult | None:
     """Atomically moves a member between two parties in `server_id` within one transaction."""
     params = MovePartyMemberInput(
@@ -642,102 +699,113 @@ async def handle_move_party_member(
         to_party_id=to_party_id,
         server_id=server_id,
         user_id=user_id,
+        curr_time=curr_time,
     )
 
-    with pin_clock() as now:
-        async with client.get_transaction() as session:
-            locked_by_id = await executors.lock_parties_for_update(
-                session=session,
-                server_id=params.server_id,
-                party_ids=sorted((params.from_party_id, params.to_party_id)),
-            )
-            from_party = locked_by_id.get(params.from_party_id)
-            to_party = locked_by_id.get(params.to_party_id)
-            if from_party is None or to_party is None:
-                return None
+    async with client.get_transaction() as session:
+        locked_by_id = await executors.lock_parties_for_update(
+            session=session,
+            server_id=params.server_id,
+            party_ids=sorted((params.from_party_id, params.to_party_id)),
+        )
+        from_party = locked_by_id.get(params.from_party_id)
+        to_party = locked_by_id.get(params.to_party_id)
+        if from_party is None or to_party is None:
+            return None
 
-            from_expired = await executors.delete_expired_party_member_rows(
+        from_expired = await executors.delete_expired_party_member_rows(
+            session=session,
+            curr_time=params.curr_time,
+            server_id=params.server_id,
+            party_id=params.from_party_id,
+        )
+        to_expired = await executors.delete_expired_party_member_rows(
+            session=session,
+            curr_time=params.curr_time,
+            server_id=params.server_id,
+            party_id=params.to_party_id,
+        )
+
+        from_expired_ids = _extract_expired_user_ids(from_expired)
+        to_expired_ids = _extract_expired_user_ids(to_expired)
+        from_active_ids = set(
+            _active_member_ids(party=from_party, expired_user_ids=from_expired_ids, curr_time=params.curr_time)
+        )
+        to_active_ids = set(
+            _active_member_ids(party=to_party, expired_user_ids=to_expired_ids, curr_time=params.curr_time)
+        )
+
+        added_to_destination = params.user_id not in to_active_ids
+        if added_to_destination and len(to_active_ids) >= PARTY_MAX_MEMBERS:
+            raise PartyCapacityError(
+                max_members=PARTY_MAX_MEMBERS,
+                current_count=len(to_active_ids),
+                requested_count=1,
+            )
+
+        removed_from_source = False
+        if params.user_id in from_active_ids:
+            removed_from_source = await executors.delete_party_member_row(
                 session=session,
+                party_id=params.from_party_id,
+                user_id=params.user_id,
+            )
+            if removed_from_source and not from_expired_ids:
+                await executors.touch_party_updated_at(
+                    session=session,
+                    party_id=params.from_party_id,
+                    curr_time=params.curr_time,
+                )
+
+        if added_to_destination:
+            await executors.insert_party_member_rows(
+                session=session,
+                members=[
+                    PartyMember(
+                        party_id=params.to_party_id,
+                        user_id=params.user_id,
+                        membership_type=PartyMembershipType.PERMANENT,
+                        bio=None,
+                        joined_at=params.curr_time,
+                        expires_at=None,
+                    )
+                ],
+            )
+            if not to_expired_ids:
+                await executors.touch_party_updated_at(
+                    session=session,
+                    party_id=params.to_party_id,
+                    curr_time=params.curr_time,
+                )
+
+        reload_from = removed_from_source or bool(from_expired_ids)
+        reload_to = added_to_destination or bool(to_expired_ids)
+
+        updated_from = from_party
+        if reload_from:
+            session.expire(from_party)
+            reloaded_from = await executors.select_party(
+                session=session,
+                curr_time=params.curr_time,
                 server_id=params.server_id,
                 party_id=params.from_party_id,
+                include_expired=False,
             )
-            to_expired = await executors.delete_expired_party_member_rows(
+            assert reloaded_from is not None
+            updated_from = reloaded_from
+
+        updated_to = to_party
+        if reload_to:
+            session.expire(to_party)
+            reloaded_to = await executors.select_party(
                 session=session,
+                curr_time=params.curr_time,
                 server_id=params.server_id,
                 party_id=params.to_party_id,
+                include_expired=False,
             )
-
-            from_expired_ids = _extract_expired_user_ids(from_expired)
-            to_expired_ids = _extract_expired_user_ids(to_expired)
-            from_active_ids = set(_active_member_ids(party=from_party, expired_user_ids=from_expired_ids, now=now))
-            to_active_ids = set(_active_member_ids(party=to_party, expired_user_ids=to_expired_ids, now=now))
-
-            removed_from_source = False
-            if params.user_id in from_active_ids:
-                removed_from_source = await executors.delete_party_member_row(
-                    session=session,
-                    party_id=params.from_party_id,
-                    user_id=params.user_id,
-                )
-                if removed_from_source and not from_expired_ids:
-                    await executors.touch_party_updated_at(
-                        session=session,
-                        party_id=params.from_party_id,
-                    )
-
-            added_to_destination = params.user_id not in to_active_ids
-            if added_to_destination:
-                if len(to_active_ids) >= PARTY_MAX_MEMBERS:
-                    raise PartyCapacityError(
-                        max_members=PARTY_MAX_MEMBERS,
-                        current_count=len(to_active_ids),
-                        requested_count=1,
-                    )
-                await executors.insert_party_member_rows(
-                    session=session,
-                    members=[
-                        PartyMember(
-                            party_id=params.to_party_id,
-                            user_id=params.user_id,
-                            membership_type=PartyMembershipType.PERMANENT,
-                            bio=None,
-                            joined_at=now,
-                            expires_at=None,
-                        )
-                    ],
-                )
-                if not to_expired_ids:
-                    await executors.touch_party_updated_at(
-                        session=session,
-                        party_id=params.to_party_id,
-                    )
-
-            reload_from = removed_from_source or bool(from_expired_ids)
-            reload_to = added_to_destination or bool(to_expired_ids)
-            if reload_from or reload_to:
-                session.expire_all()
-
-            updated_from = from_party
-            if reload_from:
-                reloaded_from = await executors.select_party(
-                    session=session,
-                    server_id=params.server_id,
-                    party_id=params.from_party_id,
-                    include_expired=False,
-                )
-                assert reloaded_from is not None
-                updated_from = reloaded_from
-
-            updated_to = to_party
-            if reload_to:
-                reloaded_to = await executors.select_party(
-                    session=session,
-                    server_id=params.server_id,
-                    party_id=params.to_party_id,
-                    include_expired=False,
-                )
-                assert reloaded_to is not None
-                updated_to = reloaded_to
+            assert reloaded_to is not None
+            updated_to = reloaded_to
 
     expired_entries: list[ExpiredPartyMembers] = list(from_expired)
     expired_entries.extend(

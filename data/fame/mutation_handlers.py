@@ -1,15 +1,14 @@
 from collections.abc import Iterable, Mapping
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Literal
 from uuid import uuid4
 
 from sqlalchemy.exc import IntegrityError
 
 from data import client
-from data.common.clock import pin_clock
 from data.common.errors import DuplicateRecordError, is_unique_violation
 from data.common.types import SnowflakeInput, UUIDInput
-from data.common.validators import MAX_BIGINT, MIN_BIGINT
+from data.common.validators import MAX_BIGINT, MIN_BIGINT, CurrTimeInput
 from data.fame import executors
 from data.fame.constants import (
     DEFAULT_FAME_CARD_TTL,
@@ -40,6 +39,7 @@ async def handle_adjust_users_fame(
     amount: int,
     sign: Literal[1, -1],
     source: FameSource | str,
+    curr_time: datetime,
     source_id: SnowflakeInput | None = None,
     idempotency_key: str | None = None,
 ) -> dict[int, int]:
@@ -51,41 +51,42 @@ async def handle_adjust_users_fame(
         amount=amount,
         sign=sign,
         source=source,
+        curr_time=curr_time,
         source_id=source_id,
         idempotency_key=idempotency_key,
     )
     delta = params.delta
     resolved_key = params.resolved_idempotency_key
 
-    with pin_clock() as now:
-        transactions = [
-            FameTransaction(
-                server_id=params.server_id,
-                giver_id=params.giver_id,
-                receiver_id=receiver_id,
-                amount=delta,
-                transaction_type=FameTransactionType.STANDARD,
-                source=params.source,
-                source_id=params.source_id,
-                idempotency_key=resolved_key,
-                timestamp=now,
-            )
-            for receiver_id in params.receiver_ids
-        ]
+    transactions = [
+        FameTransaction(
+            server_id=params.server_id,
+            giver_id=params.giver_id,
+            receiver_id=receiver_id,
+            amount=delta,
+            transaction_type=FameTransactionType.STANDARD,
+            source=params.source,
+            source_id=params.source_id,
+            idempotency_key=resolved_key,
+            timestamp=params.curr_time,
+        )
+        for receiver_id in params.receiver_ids
+    ]
 
-        async with client.get_transaction() as session:
-            try:
-                await executors.insert_fame_transactions(session=session, transactions=transactions)
-            except IntegrityError as err:
-                if is_unique_violation(exc=err):
-                    raise DuplicateRecordError("Duplicate fame transaction record") from err
-                raise
-            totals_by_user = await executors.increment_user_fame_totals(
-                session=session,
-                server_id=params.server_id,
-                user_ids=params.receiver_ids,
-                delta=delta,
-            )
+    async with client.get_transaction() as session:
+        try:
+            await executors.insert_fame_transactions(session=session, transactions=transactions)
+        except IntegrityError as err:
+            if is_unique_violation(exc=err):
+                raise DuplicateRecordError("Duplicate fame transaction record") from err
+            raise
+        totals_by_user = await executors.increment_user_fame_totals(
+            session=session,
+            server_id=params.server_id,
+            user_ids=params.receiver_ids,
+            delta=delta,
+            curr_time=params.curr_time,
+        )
 
     return {uid: totals_by_user.get(uid, delta) for uid in params.receiver_ids}
 
@@ -96,6 +97,7 @@ async def handle_set_users_fame(
     giver_id: SnowflakeInput,
     fame_by_user_id: Mapping[SnowflakeInput, int],
     source: FameSource | str,
+    curr_time: datetime,
     transaction_type: FameTransactionType | str = FameTransactionType.ADMIN_OVERRIDE,
     source_id: SnowflakeInput | None = None,
     idempotency_key: str | None = None,
@@ -106,42 +108,43 @@ async def handle_set_users_fame(
         giver_id=giver_id,
         fame_by_user_id=fame_by_user_id,
         source=source,
+        curr_time=curr_time,
         transaction_type=transaction_type,
         source_id=source_id,
         idempotency_key=idempotency_key,
     )
     resolved_key = params.resolved_idempotency_key
 
-    with pin_clock() as now:
-        async with client.get_transaction() as session:
-            previous_totals = await executors.overwrite_user_fame_totals(
-                session=session,
+    async with client.get_transaction() as session:
+        previous_totals = await executors.overwrite_user_fame_totals(
+            session=session,
+            server_id=params.server_id,
+            fame_by_user_id=params.fame_by_user_id,
+            curr_time=params.curr_time,
+        )
+        transactions = [
+            FameTransaction(
                 server_id=params.server_id,
-                fame_by_user_id=params.fame_by_user_id,
+                giver_id=params.giver_id,
+                receiver_id=uid,
+                amount=_checked_bigint_delta(
+                    new_total=new_total,
+                    previous_total=previous_totals.get(uid, 0),
+                ),
+                transaction_type=params.transaction_type,
+                source=params.source,
+                source_id=params.source_id,
+                idempotency_key=resolved_key,
+                timestamp=params.curr_time,
             )
-            transactions = [
-                FameTransaction(
-                    server_id=params.server_id,
-                    giver_id=params.giver_id,
-                    receiver_id=uid,
-                    amount=_checked_bigint_delta(
-                        new_total=new_total,
-                        previous_total=previous_totals.get(uid, 0),
-                    ),
-                    transaction_type=params.transaction_type,
-                    source=params.source,
-                    source_id=params.source_id,
-                    idempotency_key=resolved_key,
-                    timestamp=now,
-                )
-                for uid, new_total in params.fame_by_user_id.items()
-            ]
-            try:
-                await executors.insert_fame_transactions(session=session, transactions=transactions)
-            except IntegrityError as err:
-                if is_unique_violation(exc=err):
-                    raise DuplicateRecordError("Duplicate fame transaction record") from err
-                raise
+            for uid, new_total in params.fame_by_user_id.items()
+        ]
+        try:
+            await executors.insert_fame_transactions(session=session, transactions=transactions)
+        except IntegrityError as err:
+            if is_unique_violation(exc=err):
+                raise DuplicateRecordError("Duplicate fame transaction record") from err
+            raise
 
     return dict(params.fame_by_user_id)
 
@@ -151,6 +154,7 @@ async def handle_create_fame_card(
     server_id: SnowflakeInput,
     actor_id: SnowflakeInput,
     target_ids: Iterable[SnowflakeInput],
+    curr_time: datetime,
     action: FameCardAction | str = FameCardAction.RAISE,
     ttl: timedelta = DEFAULT_FAME_CARD_TTL,
     card_id: UUIDInput | None = None,
@@ -160,34 +164,34 @@ async def handle_create_fame_card(
         server_id=server_id,
         actor_id=actor_id,
         target_ids=target_ids,
+        curr_time=curr_time,
         action=action,
         ttl=ttl,
         card_id=card_id,
     )
     resolved_card_id = uuid4() if params.card_id is None else params.card_id
 
-    with pin_clock() as now:
-        card = FameCard(
-            card_id=resolved_card_id,
-            server_id=params.server_id,
-            actor_id=params.actor_id,
-            action=params.action,
-            created_at=now,
-            expires_at=now + params.ttl,
-            targets=[FameCardTarget(card_id=resolved_card_id, target_id=uid) for uid in params.target_ids],
-        )
+    card = FameCard(
+        card_id=resolved_card_id,
+        server_id=params.server_id,
+        actor_id=params.actor_id,
+        action=params.action,
+        created_at=params.curr_time,
+        expires_at=params.curr_time + params.ttl,
+        targets=[FameCardTarget(card_id=resolved_card_id, target_id=uid) for uid in params.target_ids],
+    )
 
-        async with client.get_transaction() as session:
-            try:
-                return await executors.insert_fame_card(session=session, card=card)
-            except IntegrityError as err:
-                if is_unique_violation(exc=err):
-                    raise DuplicateRecordError(f"Fame card '{resolved_card_id}' already exists") from err
-                raise
+    async with client.get_transaction() as session:
+        try:
+            return await executors.insert_fame_card(session=session, card=card)
+        except IntegrityError as err:
+            if is_unique_violation(exc=err):
+                raise DuplicateRecordError(f"Fame card '{resolved_card_id}' already exists") from err
+            raise
 
 
-async def handle_delete_expired_fame_cards() -> int:
-    """Deletes expired fame cards as of the current UTC timestamp."""
-    with pin_clock():
-        async with client.get_transaction() as session:
-            return await executors.delete_expired_fame_card_rows(session=session)
+async def handle_delete_expired_fame_cards(*, curr_time: datetime) -> int:
+    """Deletes expired fame cards as of `curr_time`."""
+    params = CurrTimeInput(curr_time=curr_time)
+    async with client.get_transaction() as session:
+        return await executors.delete_expired_fame_card_rows(session=session, curr_time=params.curr_time)

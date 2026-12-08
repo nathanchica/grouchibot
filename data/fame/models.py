@@ -5,7 +5,7 @@ from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Identity, Index,
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from data.common.models import Base, CreatedAtMixin, Snowflake, UTCDateTime, str_enum_column, utc_now
+from data.common.models import Base, CreatedAtMixin, Snowflake, UTCDateTime, str_enum_column
 from data.fame.constants import FameCardAction, FameSource, FameTransactionType
 
 
@@ -20,7 +20,6 @@ class UserFameTotal(Base):
     last_famed_at: Mapped[datetime] = mapped_column(
         UTCDateTime(),
         nullable=False,
-        default=utc_now,
         server_default=func.now(),
     )
 
@@ -56,7 +55,6 @@ class FameTransaction(Base):
     timestamp: Mapped[datetime] = mapped_column(
         UTCDateTime(),
         nullable=False,
-        default=utc_now,
         server_default=func.now(),
     )
 

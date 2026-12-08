@@ -23,6 +23,7 @@ from data.common.validators import (
     MAX_BIGINT,
     MIN_BIGINT,
     BigInt,
+    CurrTimeInput,
     DataInputModel,
     NonEmptyStr,
     NormalizedUUID,
@@ -32,6 +33,7 @@ from data.common.validators import (
     SourceId,
     UniqueSnowflakes,
     UtcDatetime,
+    ensure_utc_datetime,
     normalize_single_line,
     str_enum_validator,
     strip_unsafe_chars,
@@ -216,9 +218,8 @@ def test_pydantic_string_enum_number_timedelta_and_datetime_types():
     with pytest.raises(ValidationError):
         pos_adapter.validate_python(0)
 
-    bool_adapter = TypeAdapter(Annotated[bool, DataInputModel.model_fields]) if False else _Model
     with pytest.raises(ValidationError):
-        bool_adapter(
+        _Model(
             name="ok",
             color=EmbedColor.RED,
             amount=1,
@@ -237,6 +238,37 @@ def test_pydantic_string_enum_number_timedelta_and_datetime_types():
     for bad_dt in (date(2026, 12, 7), "2026-12-07T12:00:00Z"):
         with pytest.raises(ValidationError):
             dt_adapter.validate_python(bad_dt)
+
+
+def test_ensure_utc_datetime_normalizes_and_validates():
+    naive = datetime(2026, 12, 7, 12, 0, 0)
+    pst = datetime(2026, 12, 7, 4, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
+    expected = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+
+    assert ensure_utc_datetime(naive) == expected
+    assert ensure_utc_datetime(naive).tzinfo == UTC
+    assert ensure_utc_datetime(pst) == expected
+    assert ensure_utc_datetime(pst).tzinfo == UTC
+    assert ensure_utc_datetime(expected) == expected
+
+    with pytest.raises(TypeError, match="Expected datetime"):
+        ensure_utc_datetime(date(2026, 12, 7))  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError, match="Expected datetime"):
+        ensure_utc_datetime("2026-12-07T12:00:00Z")  # type: ignore[arg-type]
+
+
+def test_curr_time_input_normalizes_and_rejects_invalid_types():
+    naive = datetime(2026, 12, 7, 12, 0, 0)
+    pst = datetime(2026, 12, 7, 4, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
+    expected = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+
+    assert CurrTimeInput(curr_time=naive).curr_time == expected
+    assert CurrTimeInput(curr_time=pst).curr_time == expected
+
+    for bad in (None, "2026-12-07T12:00:00Z", date(2026, 12, 7), 123):
+        with pytest.raises(ValidationError):
+            CurrTimeInput(curr_time=bad)  # type: ignore[arg-type]
 
 
 def test_compute_page_bounds_clamps_and_handles_empty():

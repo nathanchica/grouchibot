@@ -13,6 +13,7 @@ from data.common.validators import (
     SnowflakeId,
     SourceId,
     UniqueSnowflakes,
+    UtcDatetime,
     str_enum_validator,
 )
 from data.fame.constants import (
@@ -45,7 +46,7 @@ def _resolve_idempotency_key(
 
 def _coerce_fame_by_user_map(value: object) -> dict[int, object]:
     if not isinstance(value, Mapping):
-        raise TypeError("fame_by_user_id must be a mapping of user_id to total_fame")
+        raise ValueError("fame_by_user_id must be a mapping of user_id to total_fame")
     normalized: dict[int, object] = {}
     for raw_uid, raw_total in value.items():
         uid = _SNOWFLAKE_ADAPTER.validate_python(raw_uid)
@@ -71,6 +72,7 @@ class GetUserFameTotalsInput(DataInputModel):
     """Validated input parameters for fetching a paginated fame leaderboard."""
 
     server_id: SnowflakeId
+    curr_time: UtcDatetime
     page: BigInt = 0
     page_size: PositiveBigInt = DEFAULT_FAME_BOARD_PAGE_SIZE
     lookback: PositiveTimedelta = DEFAULT_FAME_BOARD_LOOKBACK
@@ -87,6 +89,7 @@ class GetFameCardInput(DataInputModel):
     """Validated input parameters for fetching a persisted fame card."""
 
     card_id: NormalizedUUID
+    curr_time: UtcDatetime
     include_expired: bool = False
 
 
@@ -99,6 +102,7 @@ class AdjustUsersFameInput(DataInputModel):
     amount: PositiveBigInt
     sign: Literal[1, -1]
     source: FameSourceField
+    curr_time: UtcDatetime
     source_id: SourceId | None = None
     idempotency_key: NonEmptyStr | None = None
 
@@ -130,6 +134,7 @@ class SetUsersFameInput(DataInputModel):
     giver_id: SnowflakeId
     fame_by_user_id: FameByUserMap
     source: FameSourceField
+    curr_time: UtcDatetime
     transaction_type: FameTransactionTypeField = FameTransactionType.ADMIN_OVERRIDE
     source_id: SourceId | None = None
     idempotency_key: NonEmptyStr | None = None
@@ -156,6 +161,7 @@ class CreateFameCardInput(DataInputModel):
     server_id: SnowflakeId
     actor_id: SnowflakeId
     target_ids: Annotated[UniqueSnowflakes, Field(min_length=1)]
+    curr_time: UtcDatetime
     action: FameCardActionField = FameCardAction.RAISE
     ttl: PositiveTimedelta = DEFAULT_FAME_CARD_TTL
     card_id: NormalizedUUID | None = None

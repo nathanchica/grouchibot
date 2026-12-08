@@ -13,6 +13,7 @@ from data.party.types import ExpiredPartyMembers, PartyListEntry, PartyRoleSnaps
 async def select_party(
     *,
     session: AsyncSession,
+    curr_time: datetime,
     server_id: int | None = None,
     party_id: UUID | None = None,
     alias: str | None = None,
@@ -25,6 +26,7 @@ async def select_party(
 
     Args:
         session: Active SQLAlchemy async session.
+        curr_time: Current UTC timestamp used to filter expired members when `include_expired` is `False`.
         server_id: Optional normalized server ID (required when `alias` is provided).
         party_id: Normalized party UUID primary key (provide either `party_id` or `alias`).
         alias: Normalized lowercase party alias (used when `party_id` is `None`).
@@ -40,6 +42,7 @@ async def count_parties(
     *,
     session: AsyncSession,
     server_id: int,
+    curr_time: datetime,
     categories: Sequence[PartyCategory] | None = None,
     alias_prefix: str = "",
     exclude_alias: str | None = None,
@@ -51,6 +54,7 @@ async def count_parties(
     Args:
         session: Active SQLAlchemy async session.
         server_id: Normalized server Discord snowflake ID.
+        curr_time: Current UTC timestamp used to filter active memberships.
         categories: Optional sequence of `PartyCategory` filters.
         alias_prefix: Normalized lowercase prefix filter (`""` for no prefix filter).
         exclude_alias: Optional lowercase alias to exclude.
@@ -69,6 +73,7 @@ async def select_parties_page(
     server_id: int,
     offset: int,
     limit: int,
+    curr_time: datetime,
     categories: Sequence[PartyCategory] | None = None,
     alias_prefix: str = "",
     exclude_alias: str | None = None,
@@ -82,6 +87,7 @@ async def select_parties_page(
         server_id: Normalized server Discord snowflake ID.
         offset: Zero-based SQL row offset.
         limit: Maximum number of rows to return.
+        curr_time: Current UTC timestamp used to filter active members for counts and membership filters.
         categories: Optional sequence of `PartyCategory` filters.
         alias_prefix: Normalized lowercase prefix filter (`""` for no prefix filter).
         exclude_alias: Optional lowercase alias to exclude.
@@ -98,6 +104,7 @@ async def select_party_summary(
     *,
     session: AsyncSession,
     server_id: int,
+    curr_time: datetime,
     party_id: UUID | None = None,
     alias: str | None = None,
 ) -> PartySummary | None:
@@ -106,6 +113,7 @@ async def select_party_summary(
     Args:
         session: Active SQLAlchemy async session.
         server_id: Normalized server Discord snowflake ID.
+        curr_time: Current UTC timestamp used to count active (non-expired) members.
         party_id: Normalized party UUID primary key (provide either `party_id` or `alias`).
         alias: Normalized lowercase party alias (used when `party_id` is `None`).
 
@@ -140,6 +148,7 @@ async def count_party_members(
     *,
     session: AsyncSession,
     party_id: UUID,
+    curr_time: datetime,
     include_expired: bool = False,
 ) -> int:
     """Counts member rows for `party_id`, optionally including expired temporary members.
@@ -147,6 +156,7 @@ async def count_party_members(
     Args:
         session: Active SQLAlchemy async session.
         party_id: Normalized party UUID primary key.
+        curr_time: Current UTC timestamp used to filter expired members when `include_expired` is `False`.
         include_expired: When `True`, include expired rows; when `False`, count only active rows.
 
     Returns:
@@ -161,6 +171,7 @@ async def select_party_members_page(
     party_id: UUID,
     offset: int,
     limit: int,
+    curr_time: datetime,
     include_expired: bool = False,
     leaders_first: bool = True,
 ) -> list[PartyMember]:
@@ -171,6 +182,7 @@ async def select_party_members_page(
         party_id: Normalized party UUID primary key.
         offset: Zero-based SQL row offset.
         limit: Maximum number of rows to return.
+        curr_time: Current UTC timestamp used to filter expired members when `include_expired` is `False`.
         include_expired: When `True`, include expired rows; when `False`, select only active rows.
         leaders_first: Whether to sort party leaders before non-leader members.
 
@@ -185,6 +197,7 @@ async def select_party_role_snapshot(
     session: AsyncSession,
     party_id: UUID,
     server_id: int,
+    curr_time: datetime,
     user_ids: Sequence[int] | None = None,
 ) -> PartyRoleSnapshot | None:
     """Selects a lightweight `PartyRoleSnapshot` for Discord role reconciliation.
@@ -193,6 +206,7 @@ async def select_party_role_snapshot(
         session: Active SQLAlchemy async session.
         party_id: Normalized party UUID primary key.
         server_id: Normalized server Discord snowflake ID.
+        curr_time: Current UTC timestamp used to filter active memberships.
         user_ids: Optional subset of user IDs to check for active membership.
 
     Returns:
@@ -283,6 +297,7 @@ async def update_party_row(
     session: AsyncSession,
     party_id: UUID,
     server_id: int,
+    curr_time: datetime,
     name: str | UnsetType = UNSET,
     alias: str | UnsetType = UNSET,
     category: PartyCategory | UnsetType = UNSET,
@@ -296,6 +311,7 @@ async def update_party_row(
         session: Active SQLAlchemy async session inside a transaction.
         party_id: Normalized party UUID primary key.
         server_id: Normalized server Discord snowflake ID.
+        curr_time: Current UTC timestamp written to `updated_at`.
         name: Updated display name, or `UNSET` to leave unchanged.
         alias: Updated lowercase alias, or `UNSET` to leave unchanged.
         category: Updated `PartyCategory`, or `UNSET` to leave unchanged.
@@ -331,16 +347,21 @@ async def delete_party_row(
 async def delete_expired_party_member_rows(
     *,
     session: AsyncSession,
+    curr_time: datetime,
     server_id: int | None = None,
     party_id: UUID | None = None,
 ) -> tuple[ExpiredPartyMembers, ...]:
-    """Deletes expired `party_members` rows (`expires_at <= utc_now()`) and bumps affected parties' `updated_at`.
+    """Deletes expired `party_members` rows (`expires_at <= curr_time`) and bumps affected parties' `updated_at`.
 
-    Must bind `utc_now()` (never SQL `func.now()`) and avoid stale ORM identity-map
-    conflicts when subsequent writes in the same session re-insert a pruned `(party_id, user_id)`.
+    Must lock affected `parties` rows in deterministic `ORDER BY parties.id FOR UPDATE` order
+    before deleting from `party_members` and updating `parties.updated_at` so standalone cleanup
+    cannot deadlock with `_locked_party_tx` or `lock_parties_for_update`. Must bind `curr_time`
+    (never SQL `func.now()`) and avoid stale ORM identity-map conflicts when subsequent writes
+    in the same session re-insert a pruned `(party_id, user_id)`.
 
     Args:
         session: Active SQLAlchemy async session inside a transaction.
+        curr_time: Current UTC timestamp used as the expiration cutoff and written to `updated_at`.
         server_id: Optional server Discord snowflake ID filter.
         party_id: Optional party UUID primary key filter.
 
@@ -451,12 +472,14 @@ async def touch_party_updated_at(
     *,
     session: AsyncSession,
     party_id: UUID,
+    curr_time: datetime,
 ) -> None:
-    """Updates `parties.updated_at` to `utc_now()` for `party_id` after child-table mutations.
+    """Updates `parties.updated_at` to `curr_time` for `party_id` after child-table mutations.
 
     Args:
         session: Active SQLAlchemy async session inside a transaction.
         party_id: Normalized party UUID primary key.
+        curr_time: Current UTC timestamp written to `parties.updated_at`.
 
     Returns:
         `None`.

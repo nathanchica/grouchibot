@@ -1,4 +1,5 @@
 from collections.abc import Iterable
+from datetime import datetime
 
 from data.common.types import UNSET, SnowflakeInput, UnsetType
 from data.config.constants import EmbedColor
@@ -9,6 +10,7 @@ from data.config.mutation_handlers import handle_delete_server_config, handle_up
 async def update_server_config(
     *,
     server_id: SnowflakeInput,
+    curr_time: datetime,
     embed_color: EmbedColor | str | UnsetType = UNSET,
     admin_role_ids: Iterable[SnowflakeInput] | UnsetType = UNSET,
     blocked_role_ids: Iterable[SnowflakeInput] | UnsetType = UNSET,
@@ -20,6 +22,7 @@ async def update_server_config(
 
     Args:
         server_id: Server Discord snowflake ID.
+        curr_time: Current UTC timestamp written to config `created_at`/`updated_at` fields.
         embed_color: Preset embed color or name to set, or `UNSET` to leave unchanged.
         admin_role_ids: Replacement admin role IDs (deduplicated, disjoint from blocked roles),
             or `UNSET` to leave unchanged.
@@ -37,6 +40,7 @@ async def update_server_config(
     """
     return await handle_update_server_config(
         server_id=server_id,
+        curr_time=curr_time,
         embed_color=embed_color,
         admin_role_ids=admin_role_ids,
         blocked_role_ids=blocked_role_ids,

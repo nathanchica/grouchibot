@@ -9,7 +9,7 @@ from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from data.common.clock import ensure_utc_datetime, utc_now
+from data.common.validators import ensure_utc_datetime
 
 POSTGRES_NAMING_CONVENTION: Final[dict[str, str]] = {
     "ix": "ix_%(table_name)s_%(column_0_N_name)s",
@@ -93,7 +93,6 @@ class CreatedAtMixin:
     created_at: Mapped[datetime] = mapped_column(
         UTCDateTime(),
         nullable=False,
-        default=utc_now,
         server_default=func.now(),
     )
 
@@ -101,16 +100,11 @@ class CreatedAtMixin:
 class TimestampMixin(CreatedAtMixin):
     """Mixin adding timezone-aware UTC `created_at` and `updated_at` columns.
 
-    Note: `onupdate=utc_now` applies only to SQLAlchemy ORM/Core `UPDATE` statements
-    targeting the owning table directly; it does not fire on PostgreSQL
-    `INSERT ... ON CONFLICT DO UPDATE` upserts or child-table mutations, so
-    repositories must update `updated_at` explicitly in those paths.
+    Executors must set `created_at` and `updated_at` explicitly from `curr_time`.
     """
 
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime(),
         nullable=False,
-        default=utc_now,
-        onupdate=utc_now,
         server_default=func.now(),
     )

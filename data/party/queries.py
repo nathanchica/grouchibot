@@ -1,4 +1,5 @@
 from collections.abc import Iterable, Sequence
+from datetime import datetime
 
 from data.common.types import SnowflakeInput, UUIDInput
 from data.party.constants import (
@@ -20,6 +21,7 @@ from data.party.types import PartyListPage, PartyMembersPage, PartyRoleSnapshot,
 
 async def get_party(
     *,
+    curr_time: datetime,
     server_id: SnowflakeInput | None = None,
     party_id: UUIDInput | None = None,
     alias: str | None = None,
@@ -28,6 +30,7 @@ async def get_party(
     """Fetches a single party by UUID or `(server_id, alias)`.
 
     Args:
+        curr_time: Current UTC timestamp used to filter expired members when `include_expired` is `False`.
         server_id: Server Discord snowflake ID (required when looking up by `alias`, or an
             optional server guard when looking up by `party_id`).
         party_id: Party UUID primary key (provide either `party_id` or `alias`).
@@ -38,6 +41,7 @@ async def get_party(
         The matching `Party` with `leaders` and `members` loaded, or `None` if not found.
     """
     return await handle_get_party(
+        curr_time=curr_time,
         server_id=server_id,
         party_id=party_id,
         alias=alias,
@@ -48,6 +52,7 @@ async def get_party(
 async def get_parties(
     *,
     server_id: SnowflakeInput,
+    curr_time: datetime,
     page: int = 0,
     page_size: int = DEFAULT_PARTY_PAGE_SIZE,
     categories: Sequence[PartyCategory | str] | None = None,
@@ -60,6 +65,7 @@ async def get_parties(
 
     Args:
         server_id: Server Discord snowflake ID.
+        curr_time: Current UTC timestamp used to filter active memberships.
         page: Zero-based page index (clamped to the valid page range).
         page_size: Maximum number of parties per page (must be positive).
         categories: Optional sequence of `PartyCategory` values to restrict results to.
@@ -75,6 +81,7 @@ async def get_parties(
     """
     return await handle_get_parties(
         server_id=server_id,
+        curr_time=curr_time,
         page=page,
         page_size=page_size,
         categories=categories,
@@ -88,6 +95,7 @@ async def get_parties(
 async def get_party_summary(
     *,
     server_id: SnowflakeInput,
+    curr_time: datetime,
     party_id: UUIDInput | None = None,
     alias: str | None = None,
 ) -> PartySummary | None:
@@ -95,6 +103,7 @@ async def get_party_summary(
 
     Args:
         server_id: Server Discord snowflake ID.
+        curr_time: Current UTC timestamp used to count active (non-expired) members.
         party_id: Party UUID primary key (provide either `party_id` or `alias`).
         alias: Party alias within `server_id` (used when `party_id` is `None`).
 
@@ -103,6 +112,7 @@ async def get_party_summary(
     """
     return await handle_get_party_summary(
         server_id=server_id,
+        curr_time=curr_time,
         party_id=party_id,
         alias=alias,
     )
@@ -111,6 +121,7 @@ async def get_party_summary(
 async def get_party_members(
     *,
     server_id: SnowflakeInput,
+    curr_time: datetime,
     party_id: UUIDInput | None = None,
     alias: str | None = None,
     page: int = 0,
@@ -122,6 +133,7 @@ async def get_party_members(
 
     Args:
         server_id: Server Discord snowflake ID.
+        curr_time: Current UTC timestamp used to filter expired members when `include_expired` is `False`.
         party_id: Party UUID primary key (provide either `party_id` or `alias`).
         alias: Party alias within `server_id` (used when `party_id` is `None`).
         page: Zero-based page index (clamped to the valid page range).
@@ -135,6 +147,7 @@ async def get_party_members(
     """
     return await handle_get_party_members(
         server_id=server_id,
+        curr_time=curr_time,
         party_id=party_id,
         alias=alias,
         page=page,
@@ -148,6 +161,7 @@ async def get_party_role_snapshot(
     *,
     party_id: UUIDInput,
     server_id: SnowflakeInput,
+    curr_time: datetime,
     user_ids: Sequence[SnowflakeInput] | None = None,
 ) -> PartyRoleSnapshot | None:
     """Fetches a lightweight authoritative snapshot for party role reconciliation.
@@ -155,6 +169,7 @@ async def get_party_role_snapshot(
     Args:
         party_id: Party UUID primary key.
         server_id: Server Discord snowflake ID.
+        curr_time: Current UTC timestamp used to filter active memberships.
         user_ids: Optional subset of user IDs to check for active membership.
 
     Returns:
@@ -164,6 +179,7 @@ async def get_party_role_snapshot(
     return await handle_get_party_role_snapshot(
         party_id=party_id,
         server_id=server_id,
+        curr_time=curr_time,
         user_ids=user_ids,
     )
 

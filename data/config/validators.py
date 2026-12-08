@@ -12,6 +12,7 @@ from data.common.validators import (
     DataInputModel,
     SnowflakeId,
     UniqueSnowflakes,
+    UtcDatetime,
     str_enum_validator,
 )
 from data.config.constants import (
@@ -105,6 +106,7 @@ class UpdateServerConfigInput(DataInputModel):
     """Validated input parameters for upserting or partially updating a server configuration."""
 
     server_id: SnowflakeId
+    curr_time: UtcDatetime
     embed_color: EmbedColorField | UnsetType = UNSET
     admin_role_ids: AdminRoleIds | UnsetType = UNSET
     blocked_role_ids: BlockedRoleIds | UnsetType = UNSET

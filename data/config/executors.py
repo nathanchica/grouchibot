@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,6 +32,7 @@ async def upsert_server_config_row(
     *,
     session: AsyncSession,
     server_id: int,
+    curr_time: datetime,
     embed_color: EmbedColor | UnsetType = UNSET,
     party_divider_role_id: int | UnsetType | None = UNSET,
     fame_emoji_id: str | UnsetType | None = UNSET,
@@ -41,6 +43,7 @@ async def upsert_server_config_row(
     Args:
         session: Active SQLAlchemy async session inside a transaction.
         server_id: Normalized server Discord snowflake ID.
+        curr_time: Current UTC timestamp written to `created_at` (on insert) and `updated_at`.
         embed_color: Validated `EmbedColor` to set, or `UNSET` to leave unchanged on update.
         party_divider_role_id: Divider role ID, `None` to clear, or `UNSET` to leave unchanged.
         fame_emoji_id: Normalized fame emoji, `None` to clear, or `UNSET` to leave unchanged.
@@ -56,6 +59,7 @@ async def sync_server_config_roles(
     *,
     session: AsyncSession,
     server_id: int,
+    curr_time: datetime,
     admin_role_ids: Sequence[int] | UnsetType = UNSET,
     blocked_role_ids: Sequence[int] | UnsetType = UNSET,
 ) -> None:
@@ -67,6 +71,7 @@ async def sync_server_config_roles(
     Args:
         session: Active SQLAlchemy async session inside a transaction.
         server_id: Normalized server Discord snowflake ID.
+        curr_time: Current UTC timestamp written to `created_at` on newly inserted role rows.
         admin_role_ids: Ordered admin role IDs to persist, or `UNSET` to leave admin roles untouched.
         blocked_role_ids: Ordered blocked role IDs to persist, or `UNSET` to leave blocked roles untouched.
 

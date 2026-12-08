@@ -1,7 +1,7 @@
 from collections.abc import Iterable, Sequence
+from datetime import datetime
 
 from data import client
-from data.common.clock import pin_clock
 from data.common.pagination import compute_page_bounds
 from data.common.types import SnowflakeInput, UUIDInput
 from data.party import executors
@@ -20,6 +20,7 @@ from data.party.validators import (
 
 async def handle_get_party(
     *,
+    curr_time: datetime,
     server_id: SnowflakeInput | None = None,
     party_id: UUIDInput | None = None,
     alias: str | None = None,
@@ -27,6 +28,7 @@ async def handle_get_party(
 ) -> Party | None:
     """Validates lookup args and fetches a single `Party` by UUID or `(server_id, alias)`."""
     params = GetPartyInput(
+        curr_time=curr_time,
         server_id=server_id,
         party_id=party_id,
         alias=alias,
@@ -36,6 +38,7 @@ async def handle_get_party(
     async with client.get_session() as session:
         return await executors.select_party(
             session=session,
+            curr_time=params.curr_time,
             server_id=params.server_id,
             party_id=params.party_id,
             alias=params.alias,
@@ -46,6 +49,7 @@ async def handle_get_party(
 async def handle_get_parties(
     *,
     server_id: SnowflakeInput,
+    curr_time: datetime,
     page: int = 0,
     page_size: int = DEFAULT_PARTY_PAGE_SIZE,
     categories: Sequence[PartyCategory | str] | None = None,
@@ -57,6 +61,7 @@ async def handle_get_parties(
     """Validates list filters and loads a paginated slice of parties ordered by `alias`."""
     params = GetPartiesInput(
         server_id=server_id,
+        curr_time=curr_time,
         page=page,
         page_size=page_size,
         categories=categories,
@@ -75,42 +80,43 @@ async def handle_get_parties(
             total_pages=1,
         )
 
-    with pin_clock():
-        async with client.get_session() as session:
-            total_count = await executors.count_parties(
-                session=session,
-                server_id=params.server_id,
-                categories=params.categories,
-                alias_prefix=params.alias_prefix,
-                exclude_alias=params.exclude_alias,
-                member_user_id=params.member_user_id,
-                leader_user_id=params.leader_user_id,
+    async with client.get_session() as session:
+        total_count = await executors.count_parties(
+            session=session,
+            server_id=params.server_id,
+            curr_time=params.curr_time,
+            categories=params.categories,
+            alias_prefix=params.alias_prefix,
+            exclude_alias=params.exclude_alias,
+            member_user_id=params.member_user_id,
+            leader_user_id=params.leader_user_id,
+        )
+        bounds = compute_page_bounds(
+            total_count=total_count,
+            page=params.page,
+            page_size=params.page_size,
+        )
+        if bounds.total_count == 0:
+            return PartyListPage(
+                entries=(),
+                page=bounds.page,
+                page_size=bounds.page_size,
+                total_count=0,
+                total_pages=bounds.total_pages,
             )
-            bounds = compute_page_bounds(
-                total_count=total_count,
-                page=params.page,
-                page_size=params.page_size,
-            )
-            if bounds.total_count == 0:
-                return PartyListPage(
-                    entries=(),
-                    page=bounds.page,
-                    page_size=bounds.page_size,
-                    total_count=0,
-                    total_pages=bounds.total_pages,
-                )
 
-            entries = await executors.select_parties_page(
-                session=session,
-                server_id=params.server_id,
-                offset=bounds.offset,
-                limit=bounds.page_size,
-                categories=params.categories,
-                alias_prefix=params.alias_prefix,
-                exclude_alias=params.exclude_alias,
-                member_user_id=params.member_user_id,
-                leader_user_id=params.leader_user_id,
-            )
+        entries = await executors.select_parties_page(
+            session=session,
+            server_id=params.server_id,
+            offset=bounds.offset,
+            limit=bounds.page_size,
+            curr_time=params.curr_time,
+            categories=params.categories,
+            alias_prefix=params.alias_prefix,
+            exclude_alias=params.exclude_alias,
+            member_user_id=params.member_user_id,
+            leader_user_id=params.leader_user_id,
+        )
 
     return PartyListPage(
         entries=tuple(entries),
@@ -124,12 +130,14 @@ async def handle_get_parties(
 async def handle_get_party_summary(
     *,
     server_id: SnowflakeInput,
+    curr_time: datetime,
     party_id: UUIDInput | None = None,
     alias: str | None = None,
 ) -> PartySummary | None:
     """Validates lookup args and returns compact party metadata and active member count."""
     params = GetPartySummaryInput(
         server_id=server_id,
+        curr_time=curr_time,
         party_id=party_id,
         alias=alias,
     )
@@ -138,6 +146,7 @@ async def handle_get_party_summary(
         return await executors.select_party_summary(
             session=session,
             server_id=params.server_id,
+            curr_time=params.curr_time,
             party_id=params.party_id,
             alias=params.alias,
         )
@@ -146,6 +155,7 @@ async def handle_get_party_summary(
 async def handle_get_party_members(
     *,
     server_id: SnowflakeInput,
+    curr_time: datetime,
     party_id: UUIDInput | None = None,
     alias: str | None = None,
     page: int = 0,
@@ -156,6 +166,7 @@ async def handle_get_party_members(
     """Validates lookup/pagination args and returns a paginated slice of party members."""
     params = GetPartyMembersInput(
         server_id=server_id,
+        curr_time=curr_time,
         party_id=party_id,
         alias=alias,
         page=page,
@@ -164,44 +175,45 @@ async def handle_get_party_members(
         leaders_first=leaders_first,
     )
 
-    with pin_clock():
-        async with client.get_session() as session:
-            resolved_party_id = await executors.resolve_party_id(
-                session=session,
-                server_id=params.server_id,
-                party_id=params.party_id,
-                alias=params.alias,
-            )
-            if resolved_party_id is None:
-                return None
+    async with client.get_session() as session:
+        resolved_party_id = await executors.resolve_party_id(
+            session=session,
+            server_id=params.server_id,
+            party_id=params.party_id,
+            alias=params.alias,
+        )
+        if resolved_party_id is None:
+            return None
 
-            total_count = await executors.count_party_members(
-                session=session,
-                party_id=resolved_party_id,
-                include_expired=params.include_expired,
+        total_count = await executors.count_party_members(
+            session=session,
+            party_id=resolved_party_id,
+            curr_time=params.curr_time,
+            include_expired=params.include_expired,
+        )
+        bounds = compute_page_bounds(
+            total_count=total_count,
+            page=params.page,
+            page_size=params.page_size,
+        )
+        if bounds.total_count == 0:
+            return PartyMembersPage(
+                members=(),
+                page=bounds.page,
+                page_size=bounds.page_size,
+                total_count=0,
+                total_pages=bounds.total_pages,
             )
-            bounds = compute_page_bounds(
-                total_count=total_count,
-                page=params.page,
-                page_size=params.page_size,
-            )
-            if bounds.total_count == 0:
-                return PartyMembersPage(
-                    members=(),
-                    page=bounds.page,
-                    page_size=bounds.page_size,
-                    total_count=0,
-                    total_pages=bounds.total_pages,
-                )
 
-            members = await executors.select_party_members_page(
-                session=session,
-                party_id=resolved_party_id,
-                offset=bounds.offset,
-                limit=bounds.page_size,
-                include_expired=params.include_expired,
-                leaders_first=params.leaders_first,
-            )
+        members = await executors.select_party_members_page(
+            session=session,
+            party_id=resolved_party_id,
+            offset=bounds.offset,
+            limit=bounds.page_size,
+            curr_time=params.curr_time,
+            include_expired=params.include_expired,
+            leaders_first=params.leaders_first,
+        )
 
     return PartyMembersPage(
         members=tuple(members),
@@ -216,12 +228,14 @@ async def handle_get_party_role_snapshot(
     *,
     party_id: UUIDInput,
     server_id: SnowflakeInput,
+    curr_time: datetime,
     user_ids: Sequence[SnowflakeInput] | None = None,
 ) -> PartyRoleSnapshot | None:
     """Validates inputs and returns an authoritative snapshot for party role reconciliation."""
     params = GetPartyRoleSnapshotInput(
         party_id=party_id,
         server_id=server_id,
+        curr_time=curr_time,
         user_ids=user_ids,
     )
 
@@ -230,6 +244,7 @@ async def handle_get_party_role_snapshot(
             session=session,
             party_id=params.party_id,
             server_id=params.server_id,
+            curr_time=params.curr_time,
             user_ids=params.user_ids,
         )
 

@@ -1,13 +1,26 @@
 import unicodedata
 from collections.abc import Iterable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Final
 from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
-from data.common.clock import ensure_utc_datetime
+
+def ensure_utc_datetime(value: datetime) -> datetime:
+    """Normalizes a datetime to timezone-aware UTC (treating naive datetimes as UTC).
+
+    Args:
+        value: Datetime instance to normalize.
+
+    Returns:
+        Timezone-aware UTC `datetime`.
+    """
+    if not isinstance(value, datetime):
+        raise TypeError(f"Expected datetime, got {type(value).__name__}")
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
 
 MIN_BIGINT: Final[int] = -(1 << 63)
 MAX_BIGINT: Final[int] = (1 << 63) - 1
@@ -112,6 +125,12 @@ NonNegativeBigInt = Annotated[int, Field(ge=0, le=MAX_BIGINT)]
 PositiveBigInt = Annotated[int, Field(ge=1, le=MAX_BIGINT)]
 PositiveTimedelta = Annotated[timedelta, Field(gt=timedelta(0))]
 UtcDatetime = Annotated[datetime, BeforeValidator(_coerce_utc_datetime)]
+
+
+class CurrTimeInput(DataInputModel):
+    """Validated input parameters for operations requiring only a UTC `curr_time`."""
+
+    curr_time: UtcDatetime
 
 
 def strip_unsafe_chars(*, text: str) -> str:

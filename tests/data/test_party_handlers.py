@@ -1,15 +1,15 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from data import client
-from data.common.clock import freeze_time, override_clock, utc_now
 from data.common.errors import DuplicateRecordError, PartyCapacityError, PartyLeaderCapacityError
 from data.party import executors
 from data.party.constants import (
@@ -25,28 +25,52 @@ from data.party.mutations import (
     create_party_leaders,
     create_party_members,
     delete_expired_party_members,
+    delete_party,
     delete_party_leaders,
     delete_party_member,
     move_party_member,
     update_party,
     update_party_member,
 )
-from data.party.queries import get_parties, get_party, get_party_members, get_party_role_ids
+from data.party.queries import (
+    get_parties,
+    get_party,
+    get_party_members,
+    get_party_role_ids,
+    get_party_role_snapshot,
+    get_party_summary,
+)
 from data.party.types import (
     CreatePartyMemberInput,
     ExpiredPartyMembers,
     PartyListEntry,
+    PartyRoleSnapshot,
+    PartySummary,
     PermanentMembership,
     TemporaryMembership,
 )
 
 
+class _StatefulFakeSession:
+    def __init__(self) -> None:
+        self.expired_all_calls: int = 0
+        self.expired_object_ids: list[int] = []
+        self.expire_all = MagicMock(side_effect=self._on_expire_all)
+        self.expire = MagicMock(side_effect=self._on_expire)
+
+    def _on_expire_all(self) -> None:
+        self.expired_all_calls += 1
+
+    def _on_expire(self, obj: object) -> None:
+        self.expired_object_ids.append(id(obj))
+
+
 @pytest.fixture(autouse=True)
-def _fake_client(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    fake_session = MagicMock()
+def _fake_client(monkeypatch: pytest.MonkeyPatch) -> _StatefulFakeSession:
+    fake_session = _StatefulFakeSession()
 
     @asynccontextmanager
-    async def _fake_session_ctx() -> AsyncIterator[MagicMock]:
+    async def _fake_session_ctx() -> AsyncIterator[_StatefulFakeSession]:
         yield fake_session
 
     monkeypatch.setattr(client, "get_session", _fake_session_ctx)
@@ -84,32 +108,41 @@ async def test_party_query_handlers(monkeypatch: pytest.MonkeyPatch):
     select_party_mock = AsyncMock(return_value=party)
     monkeypatch.setattr(executors, "select_party", select_party_mock)
 
-    with freeze_time(t0):
-        assert await get_party(server_id="111", alias="  BOSS1 ") is party
+    assert await get_party(curr_time=t0, server_id="111", alias="  BOSS1 ") is party
     assert select_party_mock.await_args.kwargs["alias"] == "boss1"
+    assert select_party_mock.await_args.kwargs["curr_time"] == t0
     assert select_party_mock.await_args.kwargs["include_expired"] is False
 
     with pytest.raises(ValueError, match="not both"):
-        await get_party(server_id=111, party_id=uuid4(), alias="boss1")
+        await get_party(curr_time=t0, server_id=111, party_id=uuid4(), alias="boss1")
     with pytest.raises(ValueError, match="Either party_id or alias"):
-        await get_party(server_id=111)
+        await get_party(curr_time=t0, server_id=111)
 
     # Impossible alias_prefix short-circuits before hitting executors
     count_mock = AsyncMock(return_value=1)
     monkeypatch.setattr(executors, "count_parties", count_mock)
-    invalid_prefix_page = await get_parties(server_id=111, alias_prefix="not valid!")
+    invalid_prefix_page = await get_parties(server_id=111, curr_time=t0, alias_prefix="not valid!")
     assert invalid_prefix_page.entries == ()
     assert invalid_prefix_page.total_count == 0
     count_mock.assert_not_awaited()
 
     # Invalid sibling filters still raise even when alias_prefix is impossible
     with pytest.raises(ValueError):
-        await get_parties(server_id=111, alias_prefix="not valid!", member_user_id=0)
+        await get_parties(server_id=111, curr_time=t0, alias_prefix="not valid!", member_user_id=0)
     with pytest.raises(ValueError):
-        await get_parties(server_id=111, alias_prefix="not valid!", exclude_alias="bad!")
+        await get_parties(server_id=111, curr_time=t0, alias_prefix="not valid!", exclude_alias=123)  # type: ignore[arg-type]
+
+    # Blank or invalid exclude_alias strings normalize to None like alias_prefix
+    count_mock.return_value = 0
+    await get_parties(server_id=111, curr_time=t0, exclude_alias="   ")
+    assert count_mock.await_args.kwargs["exclude_alias"] is None
+    await get_parties(server_id=111, curr_time=t0, exclude_alias="bad!")
+    assert count_mock.await_args.kwargs["exclude_alias"] is None
+    count_mock.reset_mock()
+    count_mock.return_value = 1
 
     # Explicit empty categories=[] returns an empty page instead of dropping filter
-    empty_cat_page = await get_parties(server_id=111, categories=[])
+    empty_cat_page = await get_parties(server_id=111, curr_time=t0, categories=[])
     assert empty_cat_page.entries == ()
     assert empty_cat_page.total_count == 0
     count_mock.assert_not_awaited()
@@ -126,14 +159,16 @@ async def test_party_query_handlers(monkeypatch: pytest.MonkeyPatch):
     )
     select_page_mock = AsyncMock(return_value=[entry])
     monkeypatch.setattr(executors, "select_parties_page", select_page_mock)
-    page = await get_parties(server_id=111, categories=["boss", PartyCategory.BOSS], alias_prefix="bo")
+    page = await get_parties(server_id=111, curr_time=t0, categories=["boss", PartyCategory.BOSS], alias_prefix="bo")
     assert page.entries == (entry,)
+    assert count_mock.await_args.kwargs["curr_time"] == t0
+    assert select_page_mock.await_args.kwargs["curr_time"] == t0
     assert select_page_mock.await_args.kwargs["categories"] == [PartyCategory.BOSS]
     assert select_page_mock.await_args.kwargs["alias_prefix"] == "bo"
 
     # get_party_members returns None when party is missing
     monkeypatch.setattr(executors, "resolve_party_id", AsyncMock(return_value=None))
-    assert await get_party_members(server_id=111, alias="boss1") is None
+    assert await get_party_members(server_id=111, curr_time=t0, alias="boss1") is None
 
     # get_party_role_ids short-circuits on empty sequence
     role_ids_mock = AsyncMock(return_value=[999])
@@ -147,38 +182,48 @@ async def test_create_and_update_party_translating_duplicates(monkeypatch: pytes
     insert_mock = AsyncMock(side_effect=lambda *, session, party: party)
     monkeypatch.setattr(executors, "insert_party", insert_mock)
 
-    with freeze_time(t0):
-        created = await create_party(
-            server_id="111",
-            name="  Boss   Run ",
-            alias=" BOSS1 ",
-            category="boss",
-            creator_id="222",
-            access="private",
-            creator_bio="  tank  ",
-        )
+    created = await create_party(
+        server_id="111",
+        name="  Boss   Run ",
+        alias=" BOSS1 ",
+        category="boss",
+        creator_id="222",
+        curr_time=t0,
+        access="private",
+        creator_bio="  tank  ",
+    )
     assert created.name == "Boss Run"
     assert created.alias == "boss1"
     assert created.leader_ids == [222]
+    assert created.created_at == t0
+    assert created.updated_at == t0
+    assert created.leaders[0].promoted_at == t0
     assert created.members[0].bio == "tank"
+    assert created.members[0].joined_at == t0
 
     with pytest.raises(ValueError, match="reserved"):
-        await create_party(server_id=111, name="X", alias="create", category="boss", creator_id=222)
+        await create_party(server_id=111, name="X", alias="create", category="boss", creator_id=222, curr_time=t0)
 
     alias_dup = SimpleNamespace(sqlstate="23505", diag=SimpleNamespace(constraint_name="uq_parties_server_id_alias"))
     insert_mock.side_effect = IntegrityError("stmt", {}, alias_dup)  # type: ignore[arg-type]
     with pytest.raises(DuplicateRecordError, match="alias 'boss1'"):
-        await create_party(server_id=111, name="X", alias="boss1", category="boss", creator_id=222)
+        await create_party(server_id=111, name="X", alias="boss1", category="boss", creator_id=222, curr_time=t0)
 
     party = _make_party(now=t0)
     monkeypatch.setattr(executors, "lock_party_for_update", AsyncMock(return_value=party))
-    monkeypatch.setattr(executors, "delete_expired_party_member_rows", AsyncMock(return_value=()))
-    monkeypatch.setattr(executors, "update_party_row", AsyncMock(return_value=party))
-    monkeypatch.setattr(executors, "select_party", AsyncMock(return_value=party))
-    upd_res = await update_party(party_id=party.id, server_id=111, name="New Name")
+    prune_mock = AsyncMock(return_value=())
+    update_row_mock = AsyncMock(return_value=party)
+    select_mock = AsyncMock(return_value=party)
+    monkeypatch.setattr(executors, "delete_expired_party_member_rows", prune_mock)
+    monkeypatch.setattr(executors, "update_party_row", update_row_mock)
+    monkeypatch.setattr(executors, "select_party", select_mock)
+    upd_res = await update_party(party_id=party.id, server_id=111, curr_time=t0, name="New Name")
     assert upd_res is not None
     assert upd_res.party is party
     assert upd_res.expired_entries == ()
+    assert prune_mock.await_args.kwargs["curr_time"] == t0
+    assert update_row_mock.await_args.kwargs["curr_time"] == t0
+    assert select_mock.await_args.kwargs["curr_time"] == t0
 
 
 async def test_member_and_leader_mutations(monkeypatch: pytest.MonkeyPatch):
@@ -213,23 +258,25 @@ async def test_member_and_leader_mutations(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(executors, "touch_party_updated_at", touch_mock)
     monkeypatch.setattr(executors, "select_party", AsyncMock(return_value=party))
 
-    with freeze_time(t0):
-        res = await create_party_members(
-            party_id=pid,
-            server_id=111,
-            members=[
-                CreatePartyMemberInput(user_id=222),
-                CreatePartyMemberInput(
-                    user_id=333,
-                    membership_type=PartyMembershipType.TEMPORARY,
-                    expires_at=t0 + timedelta(minutes=30),
-                ),
-            ],
-        )
+    res = await create_party_members(
+        party_id=pid,
+        server_id=111,
+        members=[
+            CreatePartyMemberInput(user_id=222),
+            CreatePartyMemberInput(
+                user_id=333,
+                membership_type=PartyMembershipType.TEMPORARY,
+                expires_at=t0 + timedelta(minutes=30),
+            ),
+        ],
+        curr_time=t0,
+    )
     assert res is not None
     assert res.created_user_ids == (333,)
     assert res.skipped_user_ids == (222,)
     insert_members_mock.assert_awaited_once()
+    assert insert_members_mock.await_args.kwargs["members"][0].joined_at == t0
+    assert touch_mock.await_args.kwargs["curr_time"] == t0
 
     # Capacity check
     full_party = Party(
@@ -243,47 +290,54 @@ async def test_member_and_leader_mutations(monkeypatch: pytest.MonkeyPatch):
         members=[PartyMember(party_id=pid, user_id=uid, joined_at=t0) for uid in range(1, PARTY_MAX_MEMBERS + 1)],
     )
     monkeypatch.setattr(executors, "lock_party_for_update", AsyncMock(return_value=full_party))
-    with freeze_time(t0), pytest.raises(PartyCapacityError):
+    with pytest.raises(PartyCapacityError):
         await create_party_members(
             party_id=pid,
             server_id=111,
             members=[CreatePartyMemberInput(user_id=PARTY_MAX_MEMBERS + 99)],
+            curr_time=t0,
         )
 
     monkeypatch.setattr(executors, "lock_party_for_update", AsyncMock(return_value=party))
-    with freeze_time(t0):
-        upd_perm = await update_party_member(
+    upd_perm = await update_party_member(
+        party_id=pid,
+        server_id=111,
+        user_id=222,
+        curr_time=t0,
+        membership=PermanentMembership(),
+        bio="healer",
+    )
+    assert upd_perm is not None and upd_perm.found is True
+    assert update_member_mock.await_args.kwargs["membership_type"] == PartyMembershipType.PERMANENT
+    assert update_member_mock.await_args.kwargs["expires_at"] is None
+    assert update_member_mock.await_args.kwargs["bio"] == "healer"
+    assert touch_mock.await_args.kwargs["curr_time"] == t0
+
+    with pytest.raises(ValueError, match="in the future"):
+        await update_party_member(
             party_id=pid,
             server_id=111,
             user_id=222,
-            membership=PermanentMembership(),
-            bio="healer",
+            curr_time=t0,
+            membership=TemporaryMembership(expires_at=t0),
         )
-        assert upd_perm is not None and upd_perm.found is True
-        assert update_member_mock.await_args.kwargs["membership_type"] == PartyMembershipType.PERMANENT
-        assert update_member_mock.await_args.kwargs["expires_at"] is None
-        assert update_member_mock.await_args.kwargs["bio"] == "healer"
 
-        with pytest.raises(ValueError, match="in the future"):
-            await update_party_member(
-                party_id=pid,
-                server_id=111,
-                user_id=222,
-                membership=TemporaryMembership(expires_at=t0),
-            )
+    del_res = await delete_party_member(party_id=pid, server_id=111, user_id=222, curr_time=t0)
+    assert del_res is not None and del_res.deleted is True
+    assert touch_mock.await_args.kwargs["curr_time"] == t0
 
-        del_res = await delete_party_member(party_id=pid, server_id=111, user_id=222)
-        assert del_res is not None and del_res.deleted is True
+    lead_res = await create_party_leaders(party_id=pid, server_id=111, user_ids=[222, 333], curr_time=t0)
+    assert lead_res is not None
+    assert lead_res.created_user_ids == (333,)
+    assert lead_res.skipped_user_ids == (222,)
+    assert insert_leaders_mock.await_args.kwargs["leaders"][0].promoted_at == t0
+    assert touch_mock.await_args.kwargs["curr_time"] == t0
 
-        lead_res = await create_party_leaders(party_id=pid, server_id=111, user_ids=[222, 333])
-        assert lead_res is not None
-        assert lead_res.created_user_ids == (333,)
-        assert lead_res.skipped_user_ids == (222,)
-
-        dem_res = await delete_party_leaders(party_id=pid, server_id=111, user_ids=[222, 999])
-        assert dem_res is not None
-        assert dem_res.deleted_user_ids == (222,)
-        assert dem_res.skipped_user_ids == (999,)
+    dem_res = await delete_party_leaders(party_id=pid, server_id=111, user_ids=[222, 999], curr_time=t0)
+    assert dem_res is not None
+    assert dem_res.deleted_user_ids == (222,)
+    assert dem_res.skipped_user_ids == (999,)
+    assert touch_mock.await_args.kwargs["curr_time"] == t0
 
     # Leader capacity check
     full_leaders_party = Party(
@@ -298,7 +352,12 @@ async def test_member_and_leader_mutations(monkeypatch: pytest.MonkeyPatch):
     )
     monkeypatch.setattr(executors, "lock_party_for_update", AsyncMock(return_value=full_leaders_party))
     with pytest.raises(PartyLeaderCapacityError):
-        await create_party_leaders(party_id=pid, server_id=111, user_ids=[PARTY_MAX_LEADERS + 99])
+        await create_party_leaders(
+            party_id=pid,
+            server_id=111,
+            user_ids=[PARTY_MAX_LEADERS + 99],
+            curr_time=t0,
+        )
 
 
 async def test_move_party_member_and_delete_expired(monkeypatch: pytest.MonkeyPatch):
@@ -313,6 +372,7 @@ async def test_move_party_member_and_delete_expired(monkeypatch: pytest.MonkeyPa
             to_party_id=from_party.id,
             server_id=111,
             user_id=555,
+            curr_time=t0,
         )
 
     monkeypatch.setattr(
@@ -339,7 +399,8 @@ async def test_move_party_member_and_delete_expired(monkeypatch: pytest.MonkeyPa
         ),
     )
     monkeypatch.setattr(executors, "delete_party_member_row", AsyncMock(return_value=True))
-    monkeypatch.setattr(executors, "insert_party_member_rows", AsyncMock(return_value=None))
+    insert_members_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(executors, "insert_party_member_rows", insert_members_mock)
     monkeypatch.setattr(executors, "touch_party_updated_at", AsyncMock(return_value=None))
     monkeypatch.setattr(
         executors,
@@ -347,16 +408,17 @@ async def test_move_party_member_and_delete_expired(monkeypatch: pytest.MonkeyPa
         AsyncMock(side_effect=[from_party, to_party]),
     )
 
-    with freeze_time(t0):
-        move_res = await move_party_member(
-            from_party_id=from_party.id,
-            to_party_id=to_party.id,
-            server_id=111,
-            user_id=555,
-        )
+    move_res = await move_party_member(
+        from_party_id=from_party.id,
+        to_party_id=to_party.id,
+        server_id=111,
+        user_id=555,
+        curr_time=t0,
+    )
     assert move_res is not None
     assert move_res.removed_from_source is True
     assert move_res.added_to_destination is True
+    assert insert_members_mock.await_args.kwargs["members"][0].joined_at == t0
     # Destination expired entry excludes 555 since 555 was re-added as a permanent member
     assert len(move_res.expired_entries) == 1
     assert move_res.expired_entries[0].user_ids == (777,)
@@ -364,32 +426,32 @@ async def test_move_party_member_and_delete_expired(monkeypatch: pytest.MonkeyPa
     prune_entry = ExpiredPartyMembers(
         server_id=111, party_id=from_party.id, alias="from1", role_id=None, user_ids=(1, 2)
     )
-    monkeypatch.setattr(executors, "delete_expired_party_member_rows", AsyncMock(return_value=(prune_entry,)))
-    pruned = await delete_expired_party_members(server_id="111")
+    prune_mock = AsyncMock(return_value=(prune_entry,))
+    monkeypatch.setattr(executors, "delete_expired_party_member_rows", prune_mock)
+    pruned = await delete_expired_party_members(curr_time=t0, server_id="111")
     assert pruned.parties_updated == 1
     assert pruned.members_deleted == 2
+    assert prune_mock.await_args.kwargs["curr_time"] == t0
 
 
-async def test_update_party_pins_clock_across_executors_under_stepping_clock(monkeypatch: pytest.MonkeyPatch):
+async def test_update_party_forwards_curr_time_consistently_across_executors(monkeypatch: pytest.MonkeyPatch):
     t1 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
-    t2 = datetime(2026, 12, 7, 12, 5, 0, tzinfo=UTC)
-    ticks = iter([t1, t2])
     observed: list[datetime] = []
     party = _make_party(now=t1)
 
-    async def _fake_prune(*, session, server_id=None, party_id=None):
+    async def _fake_prune(*, session, curr_time, server_id=None, party_id=None):
         del session, server_id, party_id
-        observed.append(utc_now())
+        observed.append(curr_time)
         return ()
 
-    async def _fake_update(*, session, party_id, server_id, **kwargs):
+    async def _fake_update(*, session, party_id, server_id, curr_time, **kwargs):
         del session, party_id, server_id, kwargs
-        observed.append(utc_now())
+        observed.append(curr_time)
         return party
 
-    async def _fake_select(*, session, server_id=None, party_id=None, alias=None, include_expired=False):
+    async def _fake_select(*, session, curr_time, server_id=None, party_id=None, alias=None, include_expired=False):
         del session, server_id, party_id, alias, include_expired
-        observed.append(utc_now())
+        observed.append(curr_time)
         return party
 
     monkeypatch.setattr(executors, "lock_party_for_update", AsyncMock(return_value=party))
@@ -397,9 +459,7 @@ async def test_update_party_pins_clock_across_executors_under_stepping_clock(mon
     monkeypatch.setattr(executors, "update_party_row", AsyncMock(side_effect=_fake_update))
     monkeypatch.setattr(executors, "select_party", AsyncMock(side_effect=_fake_select))
 
-    with override_clock(lambda: next(ticks)):
-        updated = await update_party(party_id=party.id, server_id=111, name="Renamed")
-        assert utc_now() == t2
+    updated = await update_party(party_id=party.id, server_id=111, curr_time=t1, name="Renamed")
 
     assert updated is not None
     assert updated.party is party
@@ -408,7 +468,7 @@ async def test_update_party_pins_clock_across_executors_under_stepping_clock(mon
 
 async def test_party_mutations_surface_expired_entries_expire_session_skip_touch_and_sort_locks(
     monkeypatch: pytest.MonkeyPatch,
-    _fake_client: MagicMock,
+    _fake_client: _StatefulFakeSession,
 ):
     t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     pid = uuid4()
@@ -444,42 +504,42 @@ async def test_party_mutations_surface_expired_entries_expire_session_skip_touch
     monkeypatch.setattr(executors, "touch_party_updated_at", touch_mock)
     monkeypatch.setattr(executors, "select_party", AsyncMock(return_value=party))
 
-    with freeze_time(t0):
-        # 1. update_party surfaces expired_entries and expires session before reload
-        _fake_client.expire_all.reset_mock()
-        u_res = await update_party(party_id=pid, server_id=111, name="Updated")
-        assert u_res is not None and u_res.expired_entries == (expired_entry,)
-        _fake_client.expire_all.assert_called_once_with()
+    # 1. update_party surfaces expired_entries and expires session before reload
+    _fake_client.expire_all.reset_mock()
+    u_res = await update_party(party_id=pid, server_id=111, curr_time=t0, name="Updated")
+    assert u_res is not None and u_res.expired_entries == (expired_entry,)
+    _fake_client.expire_all.assert_called_once_with()
 
-        # 2. create_party_members filters re-added user 777 out of expired_entries and skips touch_party_updated_at
-        _fake_client.expire_all.reset_mock()
-        cm_res = await create_party_members(
-            party_id=pid,
-            server_id=111,
-            members=[CreatePartyMemberInput(user_id=777)],
-        )
-        assert cm_res is not None
-        assert cm_res.created_user_ids == (777,)
-        assert len(cm_res.expired_entries) == 1
-        assert cm_res.expired_entries[0].user_ids == (888,)
-        _fake_client.expire_all.assert_called_once_with()
+    # 2. create_party_members filters re-added user 777 out of expired_entries and skips touch_party_updated_at
+    _fake_client.expire_all.reset_mock()
+    cm_res = await create_party_members(
+        party_id=pid,
+        server_id=111,
+        members=[CreatePartyMemberInput(user_id=777)],
+        curr_time=t0,
+    )
+    assert cm_res is not None
+    assert cm_res.created_user_ids == (777,)
+    assert len(cm_res.expired_entries) == 1
+    assert cm_res.expired_entries[0].user_ids == (888,)
+    _fake_client.expire_all.assert_called_once_with()
 
-        # 3. update_party_member, delete_party_member, create_party_leaders, and
-        # delete_party_leaders surface expired_entries
-        um_res = await update_party_member(party_id=pid, server_id=111, user_id=222, bio="tank")
-        assert um_res is not None and um_res.expired_entries == (expired_entry,)
+    # 3. update_party_member, delete_party_member, create_party_leaders, and
+    # delete_party_leaders surface expired_entries
+    um_res = await update_party_member(party_id=pid, server_id=111, user_id=222, curr_time=t0, bio="tank")
+    assert um_res is not None and um_res.expired_entries == (expired_entry,)
 
-        dm_res = await delete_party_member(party_id=pid, server_id=111, user_id=222)
-        assert dm_res is not None and dm_res.expired_entries == (expired_entry,)
+    dm_res = await delete_party_member(party_id=pid, server_id=111, user_id=222, curr_time=t0)
+    assert dm_res is not None and dm_res.expired_entries == (expired_entry,)
 
-        cl_res = await create_party_leaders(party_id=pid, server_id=111, user_ids=[333])
-        assert cl_res is not None and cl_res.expired_entries == (expired_entry,)
+    cl_res = await create_party_leaders(party_id=pid, server_id=111, user_ids=[333], curr_time=t0)
+    assert cl_res is not None and cl_res.expired_entries == (expired_entry,)
 
-        dl_res = await delete_party_leaders(party_id=pid, server_id=111, user_ids=[222])
-        assert dl_res is not None and dl_res.expired_entries == (expired_entry,)
+    dl_res = await delete_party_leaders(party_id=pid, server_id=111, user_ids=[222], curr_time=t0)
+    assert dl_res is not None and dl_res.expired_entries == (expired_entry,)
 
-        # None of those mutations called touch_party_updated_at because pruning already updated updated_at
-        touch_mock.assert_not_awaited()
+    # None of those mutations called touch_party_updated_at because pruning already updated updated_at
+    touch_mock.assert_not_awaited()
 
     # 4. move_party_member passes sorted party_ids to lock_parties_for_update
     from_party = _make_party(now=t0, alias="from2")
@@ -490,12 +550,225 @@ async def test_party_mutations_surface_expired_entries_expire_session_skip_touch
     monkeypatch.setattr(executors, "lock_parties_for_update", lock_many_mock)
     monkeypatch.setattr(executors, "delete_expired_party_member_rows", AsyncMock(return_value=()))
 
-    with freeze_time(t0):
-        mv_res = await move_party_member(
-            from_party_id=unsorted_from.id,
-            to_party_id=unsorted_to.id,
-            server_id=111,
-            user_id=555,
-        )
+    mv_res = await move_party_member(
+        from_party_id=unsorted_from.id,
+        to_party_id=unsorted_to.id,
+        server_id=111,
+        user_id=555,
+        curr_time=t0,
+    )
     assert mv_res is not None
     assert lock_many_mock.await_args.kwargs["party_ids"] == sorted((unsorted_from.id, unsorted_to.id))
+
+
+async def test_move_party_member_selective_expire_and_capacity_short_circuit(
+    monkeypatch: pytest.MonkeyPatch,
+    _fake_client: _StatefulFakeSession,
+):
+    t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    from_party = _make_party(now=t0, alias="from3")
+    to_party = _make_party(now=t0, alias="to3")
+    from_party.members.append(PartyMember(party_id=from_party.id, user_id=555, joined_at=t0))
+
+    monkeypatch.setattr(executors, "delete_expired_party_member_rows", AsyncMock(return_value=()))
+    delete_member_mock = AsyncMock(return_value=True)
+    insert_members_mock = AsyncMock(return_value=None)
+    touch_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(executors, "delete_party_member_row", delete_member_mock)
+    monkeypatch.setattr(executors, "insert_party_member_rows", insert_members_mock)
+    monkeypatch.setattr(executors, "touch_party_updated_at", touch_mock)
+
+    # 1. reload_from=False, reload_to=True (user absent from source, added to destination)
+    _fake_client.expired_all_calls = 0
+    _fake_client.expired_object_ids.clear()
+    monkeypatch.setattr(
+        executors,
+        "lock_parties_for_update",
+        AsyncMock(return_value={from_party.id: from_party, to_party.id: to_party}),
+    )
+    reloaded_to = _make_party(now=t0, alias="to3")
+    select_mock = AsyncMock(return_value=reloaded_to)
+    monkeypatch.setattr(executors, "select_party", select_mock)
+
+    res_add_only = await move_party_member(
+        from_party_id=from_party.id,
+        to_party_id=to_party.id,
+        server_id=111,
+        user_id=999,
+        curr_time=t0,
+    )
+    assert res_add_only is not None
+    assert res_add_only.removed_from_source is False
+    assert res_add_only.added_to_destination is True
+    assert res_add_only.from_party is from_party
+    assert res_add_only.to_party is reloaded_to
+    assert _fake_client.expired_all_calls == 0
+    assert _fake_client.expired_object_ids == [id(to_party)]
+
+    # 2. reload_from=True, reload_to=False (user in source AND already active in destination)
+    _fake_client.expired_all_calls = 0
+    _fake_client.expired_object_ids.clear()
+    to_party.members.append(PartyMember(party_id=to_party.id, user_id=555, joined_at=t0))
+    reloaded_from = _make_party(now=t0, alias="from3")
+    monkeypatch.setattr(executors, "select_party", AsyncMock(return_value=reloaded_from))
+
+    res_remove_only = await move_party_member(
+        from_party_id=from_party.id,
+        to_party_id=to_party.id,
+        server_id=111,
+        user_id=555,
+        curr_time=t0,
+    )
+    assert res_remove_only is not None
+    assert res_remove_only.removed_from_source is True
+    assert res_remove_only.added_to_destination is False
+    assert res_remove_only.from_party is reloaded_from
+    assert res_remove_only.to_party is to_party
+    assert _fake_client.expired_all_calls == 0
+    assert _fake_client.expired_object_ids == [id(from_party)]
+
+    # 3. Destination at capacity raises PartyCapacityError BEFORE deleting from source
+    full_to = _make_party(
+        now=t0,
+        alias="fullto",
+        members=[
+            PartyMember(party_id=to_party.id, user_id=uid, joined_at=t0) for uid in range(1, PARTY_MAX_MEMBERS + 1)
+        ],
+    )
+    monkeypatch.setattr(
+        executors,
+        "lock_parties_for_update",
+        AsyncMock(return_value={from_party.id: from_party, full_to.id: full_to}),
+    )
+    delete_member_mock.reset_mock()
+    touch_mock.reset_mock()
+    with pytest.raises(PartyCapacityError):
+        await move_party_member(
+            from_party_id=from_party.id,
+            to_party_id=full_to.id,
+            server_id=111,
+            user_id=PARTY_MAX_MEMBERS + 50,
+            curr_time=t0,
+        )
+    delete_member_mock.assert_not_awaited()
+    touch_mock.assert_not_awaited()
+
+
+async def test_party_queries_validation_curr_time_and_edge_cases(monkeypatch: pytest.MonkeyPatch):
+    expected_utc = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    naive = datetime(2026, 12, 7, 12, 0, 0)
+    pst = datetime(2026, 12, 7, 4, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
+    pid = uuid4()
+    party = _make_party(now=expected_utc, leader_ids=[222, 333])
+    party.members.append(PartyMember(party_id=party.id, user_id=222, joined_at=expected_utc))
+
+    # Validation errors surface as ValidationError (not raw TypeError)
+    with pytest.raises(ValidationError):
+        await create_party_members(
+            party_id=pid,
+            server_id=111,
+            members={CreatePartyMemberInput(user_id=222)},  # type: ignore[arg-type]
+            curr_time=expected_utc,
+        )
+    with pytest.raises(ValidationError):
+        await create_party_members(
+            party_id=pid,
+            server_id=111,
+            members=[{"user_id": 222}],  # type: ignore[list-item]
+            curr_time=expected_utc,
+        )
+    with pytest.raises(ValidationError):
+        await update_party_member(
+            party_id=pid,
+            server_id=111,
+            user_id=222,
+            curr_time=expected_utc,
+            membership=TemporaryMembership(expires_at="2026-12-08T00:00:00Z"),  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValidationError):
+        await get_party(curr_time="bad", server_id=111, alias="boss1")  # type: ignore[arg-type]
+
+    # get_party_summary, get_party_role_snapshot, and delete_party normalize curr_time & delegate
+    summary = PartySummary(
+        party_id=party.id,
+        server_id=111,
+        name="Boss Run",
+        alias="boss1",
+        category=PartyCategory.BOSS,
+        access=PartyAccess.PUBLIC,
+        description=None,
+        leader_ids=(222, 333),
+        member_count=1,
+    )
+    summary_mock = AsyncMock(return_value=summary)
+    snapshot = PartyRoleSnapshot(alias="boss1", role_id=9001, active_member_ids=frozenset({222}))
+    snapshot_mock = AsyncMock(return_value=snapshot)
+    delete_party_mock = AsyncMock(return_value=party)
+    monkeypatch.setattr(executors, "select_party_summary", summary_mock)
+    monkeypatch.setattr(executors, "select_party_role_snapshot", snapshot_mock)
+    monkeypatch.setattr(executors, "delete_party_row", delete_party_mock)
+
+    assert await get_party_summary(server_id="111", curr_time=naive, alias=" BOSS1 ") is summary
+    assert summary_mock.await_args.kwargs["curr_time"] == expected_utc
+
+    assert (
+        await get_party_role_snapshot(party_id=str(party.id), server_id=111, curr_time=pst, user_ids=[222]) is snapshot
+    )
+    assert snapshot_mock.await_args.kwargs["curr_time"] == expected_utc
+
+    assert await delete_party(party_id=str(party.id), server_id="111") is party
+    delete_party_mock.assert_awaited_once()
+
+    # Naive/non-UTC curr_time works cleanly in create_party_members and update_party_member
+    monkeypatch.setattr(executors, "lock_party_for_update", AsyncMock(return_value=party))
+    monkeypatch.setattr(executors, "delete_expired_party_member_rows", AsyncMock(return_value=()))
+    monkeypatch.setattr(executors, "insert_party_member_rows", AsyncMock(return_value=None))
+    monkeypatch.setattr(executors, "touch_party_updated_at", AsyncMock(return_value=None))
+    monkeypatch.setattr(executors, "select_party", AsyncMock(return_value=party))
+
+    added = await create_party_members(
+        party_id=party.id,
+        server_id=111,
+        members=[
+            CreatePartyMemberInput(
+                user_id=444,
+                membership_type=PartyMembershipType.TEMPORARY,
+                expires_at=datetime(2026, 12, 7, 12, 30, 0),
+            )
+        ],
+        curr_time=pst,
+    )
+    assert added is not None and added.created_user_ids == (444,)
+
+    # update_party_member: expires_at <= joined_at raises ValueError even if > curr_time
+    with pytest.raises(ValueError, match="after joined_at"):
+        await update_party_member(
+            party_id=party.id,
+            server_id=111,
+            user_id=222,
+            curr_time=expected_utc - timedelta(hours=2),
+            membership=TemporaryMembership(expires_at=expected_utc - timedelta(minutes=1)),
+        )
+
+    # update_party_member: reflects updated=False in result.found
+    monkeypatch.setattr(executors, "update_party_member_row", AsyncMock(return_value=False))
+    not_updated = await update_party_member(
+        party_id=party.id,
+        server_id=111,
+        user_id=222,
+        curr_time=expected_utc,
+        bio="tank",
+    )
+    assert not_updated is not None and not_updated.found is False
+
+    # delete_party_leaders: skipped_user_ids partitions all input IDs when executor deletes subset
+    monkeypatch.setattr(executors, "delete_party_leader_rows", AsyncMock(return_value=[222]))
+    partial_demote = await delete_party_leaders(
+        party_id=party.id,
+        server_id=111,
+        user_ids=[222, 333, 999],
+        curr_time=expected_utc,
+    )
+    assert partial_demote is not None
+    assert partial_demote.deleted_user_ids == (222,)
+    assert partial_demote.skipped_user_ids == (333, 999)
