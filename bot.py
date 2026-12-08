@@ -9,18 +9,30 @@ from discord.ext import commands
 from dotenv import load_dotenv
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from data.client import (
+    close_client as close_postgres_client,
+)
+from data.client import (
+    init_client as init_postgres_client,
+)
+from data.client import (
+    is_configured_database_url,
+)
+from data.client import (
+    ping_database as ping_postgres_database,
+)
 from db.client import close_mongo_client, get_database, is_configured_mongo_uri, ping_database
-from db.errors import DatabaseUnavailableError, is_database_error
 from db.setup import init_db
 from handlers.common import is_mention_command_succeeded
 from services.common import UserRestriction, check_user_restriction
-from services.errors import RestrictionVerificationError
+from services.errors import DATABASE_UNAVAILABLE_ERRORS, RestrictionVerificationError, is_database_error
 from utils.alerting import (
     DiscordErrorAlertHandler,
     is_configured_alert_webhook_url,
     require_alert_webhook_url,
 )
 from utils.constants import GENERIC_ERROR
+from utils.experimentation import FeatureFlag, is_feature_enabled
 from utils.idempotency import IdempotencyGuard, extract_message_idempotency_key
 from utils.interactions import send_ephemeral_notice, send_non_pinging_reply
 from utils.text import escape_discord_text
@@ -109,7 +121,7 @@ class GrouchiCommandTree(app_commands.CommandTree):
                 user=interaction.user,
                 guild=getattr(interaction, "guild", None),
             )
-        except DatabaseUnavailableError as err:
+        except DATABASE_UNAVAILABLE_ERRORS as err:
             if is_autocomplete:
                 await self._send_empty_autocomplete(interaction=interaction)
                 return False
@@ -195,7 +207,7 @@ class GrouchiBot(commands.Bot):
                 guild=guild,
                 refresh_member=self._is_edited_message(context),
             )
-        except DatabaseUnavailableError as err:
+        except DATABASE_UNAVAILABLE_ERRORS as err:
             raise DatabaseUnavailableCommandError("Failed to verify user restriction status.") from err
         except RestrictionVerificationError as err:
             raise RestrictionVerificationCommandError("Failed to verify user restriction status.") from err
@@ -208,23 +220,39 @@ class GrouchiBot(commands.Bot):
         if self.enable_error_alerts:
             alert_webhook_url = require_alert_webhook_url()
 
-        # Require a live MongoDB connection on bot startup (sync.py passes connect_db=False).
+        # Require a live database connection on bot startup (sync.py passes connect_db=False).
         if self.connect_db:
-            if not is_configured_mongo_uri():
-                raise ValueError(
-                    "MONGODB_URI is missing or not set in .env! "
-                    "Please add your MongoDB connection string to .env before starting the bot."
-                )
-            try:
-                db = get_database()
-                await ping_database(db)
-                await init_db(db)
-                self.db = db
-                logger.info("MongoDB Atlas connected and initialized: %s", self.db.name)
-            except Exception as e:
-                self.db = None
-                logger.error("Failed to connect/initialize MongoDB: %s", e, exc_info=True)
-                raise
+            if is_feature_enabled(FeatureFlag.USE_POSTGRES):
+                if not is_configured_database_url():
+                    raise ValueError(
+                        "DATABASE_URL is missing or not set in .env! "
+                        "Please add your PostgreSQL connection string to .env before starting the bot."
+                    )
+                try:
+                    init_postgres_client()
+                    await ping_postgres_database()
+                    self.db = None
+                    logger.info("PostgreSQL connected and initialized.")
+                except Exception as e:
+                    self.db = None
+                    logger.error("Failed to connect/initialize PostgreSQL: %s", e, exc_info=True)
+                    raise
+            else:
+                if not is_configured_mongo_uri():
+                    raise ValueError(
+                        "MONGODB_URI is missing or not set in .env! "
+                        "Please add your MongoDB connection string to .env before starting the bot."
+                    )
+                try:
+                    db = get_database()
+                    await ping_database(db)
+                    await init_db(db)
+                    self.db = db
+                    logger.info("MongoDB Atlas connected and initialized: %s", self.db.name)
+                except Exception as e:
+                    self.db = None
+                    logger.error("Failed to connect/initialize MongoDB: %s", e, exc_info=True)
+                    raise
 
         # Dynamically load all cogs from the cogs/ directory
         cogs_dir = os.path.join(os.path.dirname(__file__), "cogs")
@@ -257,7 +285,10 @@ class GrouchiBot(commands.Bot):
             finally:
                 try:
                     if self.connect_db:
-                        await close_mongo_client()
+                        if is_feature_enabled(FeatureFlag.USE_POSTGRES):
+                            await close_postgres_client()
+                        else:
+                            await close_mongo_client()
                 finally:
                     self.db = None
 
@@ -339,7 +370,7 @@ class GrouchiBot(commands.Bot):
                         guild=guild,
                         refresh_member=self._is_edited_message(context),
                     )
-                except (DatabaseUnavailableError, RestrictionVerificationError):
+                except (*DATABASE_UNAVAILABLE_ERRORS, RestrictionVerificationError):
                     await send_non_pinging_reply(context=context, message=GENERIC_ERROR)
                     return
                 if restriction is not None:
@@ -374,7 +405,14 @@ def main():
         )
         sys.exit(1)
 
-    if not is_configured_mongo_uri():
+    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
+        if not is_configured_database_url():
+            logger.error(
+                "DATABASE_URL is missing or not set in .env! "
+                "Please create a .env file based on .env.example and add your PostgreSQL connection string."
+            )
+            sys.exit(1)
+    elif not is_configured_mongo_uri():
         logger.error(
             "MONGODB_URI is missing or not set in .env! "
             "Please create a .env file based on .env.example and add your MongoDB connection string."

@@ -969,3 +969,79 @@ def test_main_validates_token_and_mongo_uri_before_running(monkeypatch: pytest.M
     ):
         bot_module.main()
     mock_run.assert_called_once_with("valid_discord_token")
+
+
+async def test_bot_postgres_lifecycle_and_error_handling(monkeypatch: pytest.MonkeyPatch):
+    from data.common.errors import DatabaseUnavailableError as PgDatabaseUnavailableError
+    from utils.experimentation import FeatureFlag
+
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "true")
+
+    # main() checks DATABASE_URL instead of MONGODB_URI
+    monkeypatch.setattr(bot_module, "TOKEN", "valid_discord_token")
+    with (
+        patch("bot.is_configured_database_url", return_value=False),
+        patch("bot.is_configured_mongo_uri", return_value=True),
+        patch("bot.is_configured_alert_webhook_url", return_value=True),
+        patch.object(bot_module.bot, "run") as mock_run,
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        bot_module.main()
+    assert exc_info.value.code == 1
+    mock_run.assert_not_called()
+
+    with (
+        patch("bot.is_configured_database_url", return_value=True),
+        patch("bot.is_configured_mongo_uri", return_value=False),
+        patch("bot.is_configured_alert_webhook_url", return_value=True),
+        patch.object(bot_module.bot, "run") as mock_run,
+    ):
+        bot_module.main()
+    mock_run.assert_called_once_with("valid_discord_token")
+
+    # setup_hook / close use Postgres client and leave bot.db=None
+    monkeypatch.delenv("ALERT_WEBHOOK_URL", raising=False)
+    bot = bot_module.GrouchiBot(connect_db=True, enable_error_alerts=False)
+    with (
+        patch("bot.is_configured_database_url", return_value=True),
+        patch("bot.init_postgres_client") as mock_init,
+        patch("bot.ping_postgres_database", new=AsyncMock()) as mock_ping,
+        patch("bot.get_database") as mock_mongo,
+        patch("bot.os.path.exists", return_value=False),
+    ):
+        await bot.setup_hook()
+    mock_init.assert_called_once()
+    mock_ping.assert_awaited_once()
+    mock_mongo.assert_not_called()
+    assert bot.db is None
+
+    with (
+        patch("bot.close_postgres_client", new=AsyncMock()) as mock_pg_close,
+        patch("bot.close_mongo_client", new=AsyncMock()) as mock_mongo_close,
+    ):
+        await bot.close()
+    mock_pg_close.assert_awaited_once()
+    mock_mongo_close.assert_not_awaited()
+
+    # PgDatabaseUnavailableError is caught cleanly across interaction_check / check_mention_access
+    interaction = MagicMock(spec=discord.Interaction)
+    interaction.client = bot
+    interaction.guild = MagicMock(id=111)
+    interaction.guild_id = 111
+    interaction.user = MagicMock(id=222)
+    interaction.type = discord.InteractionType.application_command
+    with (
+        patch("bot.check_user_restriction", new=AsyncMock(side_effect=PgDatabaseUnavailableError("pg down"))),
+        pytest.raises(bot_module.DatabaseUnavailableAppError),
+    ):
+        await bot.tree.interaction_check(interaction)
+
+    context = MagicMock(spec=commands.Context)
+    context.guild = MagicMock(id=111)
+    context.author = MagicMock(id=222)
+    context.message = MagicMock(edited_at=None)
+    with (
+        patch("bot.check_user_restriction", new=AsyncMock(side_effect=PgDatabaseUnavailableError("pg down"))),
+        pytest.raises(bot_module.DatabaseUnavailableCommandError),
+    ):
+        await bot._check_user_not_restricted(context)
