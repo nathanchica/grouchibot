@@ -1,5 +1,7 @@
 from datetime import datetime
 
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.timeout.models import UserTimeout
@@ -25,7 +27,14 @@ async def select_user_timeout(
     Returns:
         The matching `UserTimeout`, or `None` if missing or expired.
     """
-    raise NotImplementedError
+    statement = (
+        select(UserTimeout)
+        .where(UserTimeout.server_id == server_id, UserTimeout.user_id == user_id)
+        .execution_options(populate_existing=True)
+    )
+    if not include_expired:
+        statement = statement.where(UserTimeout.expires_at > curr_time)
+    return await session.scalar(statement)
 
 
 async def select_server_timeouts(
@@ -46,7 +55,12 @@ async def select_server_timeouts(
     Returns:
         List of matching `UserTimeout` rows sorted by `expires_at` ascending.
     """
-    raise NotImplementedError
+    statement = select(UserTimeout).where(UserTimeout.server_id == server_id).execution_options(populate_existing=True)
+    if not include_expired:
+        statement = statement.where(UserTimeout.expires_at > curr_time)
+    statement = statement.order_by(UserTimeout.expires_at.asc(), UserTimeout.user_id.asc())
+    result = await session.scalars(statement)
+    return list(result.all())
 
 
 async def upsert_user_timeout_row(
@@ -71,7 +85,24 @@ async def upsert_user_timeout_row(
     Returns:
         The persisted `UserTimeout` row.
     """
-    raise NotImplementedError
+    insert_statement = pg_insert(UserTimeout).values(
+        server_id=server_id,
+        user_id=user_id,
+        moderator_id=moderator_id,
+        expires_at=expires_at,
+        created_at=curr_time,
+    )
+    upsert_statement = insert_statement.on_conflict_do_update(
+        index_elements=[UserTimeout.server_id, UserTimeout.user_id],
+        set_={
+            "moderator_id": insert_statement.excluded.moderator_id,
+            "expires_at": insert_statement.excluded.expires_at,
+            "created_at": insert_statement.excluded.created_at,
+        },
+    ).returning(UserTimeout)
+    statement = select(UserTimeout).from_statement(upsert_statement).execution_options(populate_existing=True)
+    result = await session.execute(statement)
+    return result.scalar_one()
 
 
 async def delete_user_timeout_row(
@@ -94,7 +125,30 @@ async def delete_user_timeout_row(
     Returns:
         The deleted `UserTimeout` row, or `None` if no matching row was deleted.
     """
-    raise NotImplementedError
+    delete_statement = (
+        delete(UserTimeout)
+        .where(UserTimeout.server_id == server_id, UserTimeout.user_id == user_id)
+        .execution_options(synchronize_session=False)
+    )
+    if not include_expired:
+        delete_statement = delete_statement.where(UserTimeout.expires_at > curr_time)
+    returning_statement = delete_statement.returning(
+        UserTimeout.server_id,
+        UserTimeout.user_id,
+        UserTimeout.moderator_id,
+        UserTimeout.created_at,
+        UserTimeout.expires_at,
+    )
+    row = (await session.execute(returning_statement)).one_or_none()
+    if row is None:
+        return None
+    return UserTimeout(
+        server_id=row.server_id,
+        user_id=row.user_id,
+        moderator_id=row.moderator_id,
+        created_at=row.created_at,
+        expires_at=row.expires_at,
+    )
 
 
 async def delete_expired_user_timeout_rows(
@@ -111,4 +165,8 @@ async def delete_expired_user_timeout_rows(
     Returns:
         Number of deleted rows.
     """
-    raise NotImplementedError
+    statement = (
+        delete(UserTimeout).where(UserTimeout.expires_at <= curr_time).execution_options(synchronize_session=False)
+    )
+    result = await session.execute(statement)
+    return int(result.rowcount or 0)

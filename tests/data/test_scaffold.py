@@ -262,6 +262,19 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
 }
 
 
+STUBBED_PUBLIC_MODULES: frozenset[str] = frozenset(
+    {
+        "data.party.queries",
+        "data.party.mutations",
+    }
+)
+STUBBED_EXECUTOR_MODULES: frozenset[str] = frozenset(
+    {
+        "data.party.executors",
+    }
+)
+
+
 def _dummy_session() -> MagicMock:
     return MagicMock(spec=AsyncSession)
 
@@ -511,11 +524,15 @@ async def test_scaffold_functions_orchestrate_to_executor_stubs(
 
     _assert_google_docstring_complete(func=func, module_path=module_path, func_name=func_name, sig=sig)
 
-    kwargs = REQUIRED_KWARG_FIXTURES[(module_path, func_name)]
-    try:
-        with pytest.raises(NotImplementedError):
-            await func(**kwargs)
-    finally:
+    if module_path in STUBBED_PUBLIC_MODULES:
+        kwargs = REQUIRED_KWARG_FIXTURES[(module_path, func_name)]
+        try:
+            with pytest.raises(NotImplementedError):
+                await func(**kwargs)
+        finally:
+            clear_server_config_cache()
+            clear_timeouts_cache()
+    else:
         clear_server_config_cache()
         clear_timeouts_cache()
 
@@ -561,9 +578,10 @@ async def test_executor_functions_are_async_keyword_only_typed_stubs(module_path
 
     _assert_google_docstring_complete(func=func, module_path=module_path, func_name=func_name, sig=sig)
 
-    kwargs = EXECUTOR_KWARG_FIXTURES[(module_path, func_name)]
-    with pytest.raises(NotImplementedError):
-        await func(**kwargs)
+    if module_path in STUBBED_EXECUTOR_MODULES:
+        kwargs = EXECUTOR_KWARG_FIXTURES[(module_path, func_name)]
+        with pytest.raises(NotImplementedError):
+            await func(**kwargs)
 
 
 def test_scaffold_constants_and_common_types():
