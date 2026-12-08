@@ -2,9 +2,9 @@ import logging
 from collections.abc import Awaitable, Callable
 
 import discord
-from bson import ObjectId
 
 from db.models import Party
+from db.parties.types import PartyId
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.mutations import delete_server_party
 from services.party.types import DeletePartyResult, PartyRef
@@ -181,7 +181,7 @@ class PartyDeleteConfirmView(ViewContextMixin, discord.ui.LayoutView):
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx
         self.party = party
-        self.party_id: ObjectId = party.id
+        self.party_id: PartyId = party.id
         self.is_ephemeral = is_ephemeral
         self.interaction: discord.Interaction | None = interaction
         self.on_confirmed = on_confirmed

@@ -18,6 +18,7 @@ from services.fame.actions import (
 from services.fame.common import FameActionSpec
 from services.fame.errors import FameError
 from utils.constants import GENERIC_ERROR
+from utils.experimentation import FeatureFlag, is_feature_enabled
 from utils.interactions import send_ephemeral_notice
 from utils.text import normalize_single_line
 from views.common import format_user_restriction_notice
@@ -60,7 +61,7 @@ class GiveFameButton(
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase,
+        db: AsyncIOMotorDatabase | None,
         card_id: str,
         actor_id: int | None = None,
         target_ids: Sequence[int] | None = None,
@@ -128,7 +129,7 @@ class GiveFameButton(
         card_id = match.group("card_id")
         disabled = bool(getattr(item, "disabled", False))
         db = getattr(interaction.client, "db", None)
-        if db is None:
+        if db is None and not is_feature_enabled(FeatureFlag.USE_POSTGRES):
             raise RuntimeError("Database handle is unavailable")
         return cls(
             db=db,
@@ -221,7 +222,7 @@ class FameActionView(discord.ui.LayoutView):
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase,
+        db: AsyncIOMotorDatabase | None,
         actor: discord.User | discord.Member,
         targets: Sequence[discord.Member],
         spec: FameActionSpec,

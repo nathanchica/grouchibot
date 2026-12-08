@@ -6,6 +6,8 @@ import discord
 from discord.ext import commands
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from utils.experimentation import FeatureFlag, is_feature_enabled
+
 UserTarget = discord.User | discord.Member | int
 
 
@@ -25,7 +27,7 @@ def resolve_user_target_id(*, target: UserTarget) -> int:
 class GuildContext:
     """Immutable per-request execution context for guild-scoped service operations."""
 
-    db: AsyncIOMotorDatabase
+    db: AsyncIOMotorDatabase | None
     guild_id: int
     guild: discord.Guild | None = None
     bot: discord.Client | None = None
@@ -48,7 +50,7 @@ class GuildContext:
     def from_guild(
         cls,
         *,
-        db: AsyncIOMotorDatabase,
+        db: AsyncIOMotorDatabase | None,
         guild: discord.Guild,
         bot: discord.Client | None = None,
         now: datetime | None = None,
@@ -60,7 +62,7 @@ class GuildContext:
     def from_interaction(
         cls,
         *,
-        db: AsyncIOMotorDatabase,
+        db: AsyncIOMotorDatabase | None,
         interaction: discord.Interaction,
         bot: discord.Client | None = None,
         now: datetime | None = None,
@@ -95,7 +97,7 @@ class GuildContext:
             raise ValueError("context.guild is required to build GuildContext")
         resolved_bot = bot if bot is not None else getattr(context, "bot", None)
         resolved_db = db if db is not None else getattr(resolved_bot, "db", None)
-        if resolved_db is None:
+        if resolved_db is None and not is_feature_enabled(FeatureFlag.USE_POSTGRES):
             raise RuntimeError("Database handle is unavailable")
         return cls(db=resolved_db, guild_id=guild_id, guild=guild, bot=resolved_bot, now=now)
 

@@ -8,11 +8,15 @@ from discord.ext import commands
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import DEFAULT_EMBED_COLOR
-from db.errors import DatabaseUnavailableError, is_database_error
 from db.models import ServerConfig
 from services.common import UserRestriction, UserRestrictionKind, authorize_server_admin, check_user_restriction
 from services.context import GuildContext
-from services.errors import AdminPermissionError, RestrictionVerificationError
+from services.errors import (
+    DATABASE_UNAVAILABLE_ERRORS,
+    AdminPermissionError,
+    RestrictionVerificationError,
+    is_database_error,
+)
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
     BOT_ACCESS_DENIED_ERROR,
@@ -26,6 +30,7 @@ from utils.duration import (
     DurationErrorCode,
     DurationErrorContext,
 )
+from utils.experimentation import FeatureFlag, is_feature_enabled
 from utils.interactions import send_ephemeral_notice
 from utils.text import format_code_preview, format_discord_timestamp
 
@@ -39,7 +44,7 @@ CALLER_ONLY_USER_CONTROL_ERROR: Final[str] = "Only the user who ran this command
 class ViewContext:
     """Immutable execution and theming context passed into caller-owned interactive views."""
 
-    db: AsyncIOMotorDatabase
+    db: AsyncIOMotorDatabase | None
     author_id: int
     embed_color: int = DEFAULT_EMBED_COLOR.hex_value
     guild: discord.Guild | None = None
@@ -53,7 +58,7 @@ class ViewContext:
     def from_interaction(
         cls,
         *,
-        db: AsyncIOMotorDatabase,
+        db: AsyncIOMotorDatabase | None,
         interaction: discord.Interaction,
         embed_color: int = DEFAULT_EMBED_COLOR.hex_value,
         bot: discord.Client | None = None,
@@ -80,7 +85,7 @@ class ViewContext:
         """Builds a ViewContext from a prefix/mention command Context."""
         resolved_bot = bot if bot is not None else getattr(context, "bot", None)
         resolved_db = db if db is not None else getattr(resolved_bot, "db", None)
-        if resolved_db is None:
+        if resolved_db is None and not is_feature_enabled(FeatureFlag.USE_POSTGRES):
             raise RuntimeError("Database handle is unavailable")
         return cls(
             db=resolved_db,
@@ -235,7 +240,7 @@ def sanitize_db_error_message(*, err: BaseException, fallback: str) -> str:
 async def _authorize_not_restricted(
     *,
     interaction: discord.Interaction,
-    db: AsyncIOMotorDatabase,
+    db: AsyncIOMotorDatabase | None,
     guild_id: int,
 ) -> bool:
     try:
@@ -245,7 +250,7 @@ async def _authorize_not_restricted(
             user=interaction.user,
             guild=interaction.guild,
         )
-    except (DatabaseUnavailableError, RestrictionVerificationError):
+    except (*DATABASE_UNAVAILABLE_ERRORS, RestrictionVerificationError):
         await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
         return False
     if restriction is not None:

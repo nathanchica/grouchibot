@@ -7,6 +7,7 @@ import pytest
 from discord.ext import commands
 
 from services.context import GuildContext, resolve_user_target_id
+from utils.experimentation import FeatureFlag
 
 
 def test_resolve_user_target_id_accepts_member_user_and_int_and_rejects_invalid() -> None:
@@ -107,3 +108,14 @@ def test_guild_context_validation_factories_and_with_now() -> None:
         GuildContext.from_command(context=SimpleNamespace(guild=None, bot=bot))  # type: ignore[arg-type]
     with pytest.raises(RuntimeError, match="Database handle is unavailable"):
         GuildContext.from_command(context=SimpleNamespace(guild=guild, bot=SimpleNamespace(db=None)))  # type: ignore[arg-type]
+
+
+def test_guild_context_from_command_allows_none_db_when_postgres_enabled(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "true")
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 111
+    pg_bot = SimpleNamespace(db=None)
+    ctx = GuildContext.from_command(context=SimpleNamespace(guild=guild, bot=pg_bot))  # type: ignore[arg-type]
+    assert ctx.db is None
+    assert ctx.guild_id == 111
+    assert ctx.server_id == "111"

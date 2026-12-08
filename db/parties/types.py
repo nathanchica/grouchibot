@@ -1,11 +1,14 @@
 import re
 from dataclasses import dataclass
 from typing import Final, Literal
+from uuid import UUID
 
 from bson import ObjectId
 
 from db.constants import PARTY_ALIAS_MAX_LENGTH, PARTY_MEMBERS_PAGE_SIZE, PartyAccess, PartyCategory
 from db.models import Party, PartyMember
+
+type PartyId = ObjectId | UUID
 
 DEFAULT_PARTY_PAGE_SIZE: Final[int] = 25
 DEFAULT_PARTY_MEMBERS_PAGE_SIZE: Final[int] = PARTY_MEMBERS_PAGE_SIZE
@@ -37,7 +40,7 @@ PARTY_LIST_PROJECTION: Final[dict[str, int]] = {
 class PartyListEntry:
     """Compact party summary row used for paginated server lists and autocomplete."""
 
-    party_id: ObjectId | None
+    party_id: PartyId | None
     server_id: str
     name: str
     alias: str
@@ -62,7 +65,7 @@ class PartyListPage:
 class PartyInfoSummary:
     """Metadata, leader IDs, and total member count for the Party Info card."""
 
-    party_id: ObjectId | None
+    party_id: PartyId | None
     server_id: str
     name: str
     alias: str
@@ -78,7 +81,7 @@ class PartyInfoSummary:
 class PartyMembersPage:
     """Paginated party details with a member roster slice and total member count."""
 
-    party_id: ObjectId | None
+    party_id: PartyId | None
     server_id: str
     name: str
     alias: str
@@ -144,7 +147,7 @@ class ExpiredPartyMembers:
     """Expired temporary member user IDs pruned from a single party."""
 
     server_id: str
-    party_id: ObjectId | None
+    party_id: PartyId | None
     alias: str
     role_id: str | None
     user_ids: tuple[str, ...]

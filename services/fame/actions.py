@@ -6,8 +6,20 @@ from typing import Final, Literal
 import discord
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from data.common.errors import DuplicateRecordError as PgDuplicateRecordError
+from data.fame.constants import FameSource as PgFameSource
+from data.fame.mutations import (
+    decrement_users_fame as pg_decrement_users_fame,
+)
+from data.fame.mutations import (
+    increment_users_fame as pg_increment_users_fame,
+)
+from data.fame.mutations import (
+    set_users_fame as pg_set_users_fame,
+)
+from data.fame.queries import get_fame_card as pg_get_fame_card
 from db.constants import DEFAULT_FAME_CARD_TTL, FameSource
-from db.errors import DatabaseUnavailableError, DuplicateRecordError
+from db.errors import DuplicateRecordError
 from db.fame import (
     get_fame_card_record,
     modify_user_fame,
@@ -19,9 +31,11 @@ from db.fame import (
 from db.validators import ensure_utc_datetime
 from services.common import UserRestriction, authorize_server_admin, check_user_restriction, get_embed_color
 from services.context import GuildContext, UserTarget, resolve_user_target_id
-from services.errors import RestrictionVerificationError
+from services.data_adapters import to_fame_card
+from services.errors import DATABASE_UNAVAILABLE_ERRORS, RestrictionVerificationError
 from services.fame.common import FameActionSpec, create_fame_card_safely
 from services.fame.errors import FameError
+from utils.experimentation import FeatureFlag, is_feature_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -95,15 +109,37 @@ async def adjust_user_fame(
     target_id_str = str(target_id)
 
     try:
-        new_totals = await modify_user_fame(
-            db=ctx.db,
-            server_id=ctx.server_id,
-            giver_id=actor_id_str,
-            receiver_id=target_id_str,
-            amount=spec.delta,
-            source=spec.source,
-        )
-    except DuplicateRecordError as err:
+        if is_feature_enabled(FeatureFlag.USE_POSTGRES):
+            curr_time = datetime.now(UTC) if ctx.now is None else ensure_utc_datetime(ctx.now)
+            if spec.delta >= 0:
+                pg_totals = await pg_increment_users_fame(
+                    server_id=ctx.server_id,
+                    giver_id=actor_id_str,
+                    receiver_ids=[target_id_str],
+                    source=spec.source.value,
+                    curr_time=curr_time,
+                    amount=spec.delta,
+                )
+            else:
+                pg_totals = await pg_decrement_users_fame(
+                    server_id=ctx.server_id,
+                    giver_id=actor_id_str,
+                    receiver_ids=[target_id_str],
+                    source=spec.source.value,
+                    curr_time=curr_time,
+                    amount=-spec.delta,
+                )
+            new_totals = {str(uid): total for uid, total in pg_totals.items()}
+        else:
+            new_totals = await modify_user_fame(
+                db=ctx.db,
+                server_id=ctx.server_id,
+                giver_id=actor_id_str,
+                receiver_id=target_id_str,
+                amount=spec.delta,
+                source=spec.source,
+            )
+    except (DuplicateRecordError, PgDuplicateRecordError) as err:
         raise FameError.duplicate_action(source=spec.source, target_ids=[target_id_str]) from err
 
     embed_color = await get_embed_color(db=ctx.db, guild_id=ctx.guild_id)
@@ -139,13 +175,24 @@ async def set_user_fame_as_admin(
     )
 
     target_id_str = str(target_id)
-    new_totals = await execute_set_user_fame_as_admin(
-        db=ctx.db,
-        server_id=ctx.server_id,
-        setter_id=str(actor.id),
-        target_id=target_id_str,
-        new_fame=new_fame,
-    )
+    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
+        curr_time = datetime.now(UTC) if ctx.now is None else ensure_utc_datetime(ctx.now)
+        pg_totals = await pg_set_users_fame(
+            server_id=ctx.server_id,
+            giver_id=actor.id,
+            fame_by_user_id={target_id: new_fame},
+            source=PgFameSource.FAME_SET_COMMAND,
+            curr_time=curr_time,
+        )
+        new_totals = {str(uid): total for uid, total in pg_totals.items()}
+    else:
+        new_totals = await execute_set_user_fame_as_admin(
+            db=ctx.db,
+            server_id=ctx.server_id,
+            setter_id=str(actor.id),
+            target_id=target_id_str,
+            new_fame=new_fame,
+        )
     return AdminSetFameResult(
         new_total=new_totals[target_id_str],
         embed_color=config.embed_color.hex_value,
@@ -170,7 +217,7 @@ async def prepare_give_fame_button_click(
             user=user,
             guild=ctx.guild,
         )
-    except (DatabaseUnavailableError, RestrictionVerificationError):
+    except (*DATABASE_UNAVAILABLE_ERRORS, RestrictionVerificationError):
         return GiveFameButtonPreparation(status="error")
     if restriction is not None:
         return GiveFameButtonPreparation(status="restricted", restriction=restriction)
@@ -180,7 +227,11 @@ async def prepare_give_fame_button_click(
         return GiveFameButtonPreparation(status="expired")
 
     try:
-        card = await get_fame_card_record(db=ctx.db, card_id=card_id)
+        if is_feature_enabled(FeatureFlag.USE_POSTGRES):
+            pg_card = await pg_get_fame_card(card_id=card_id, curr_time=current_now)
+            card = None if pg_card is None else to_fame_card(card=pg_card)
+        else:
+            card = await get_fame_card_record(db=ctx.db, card_id=card_id)
     except Exception:
         logger.exception("Failed to load fame card %s", card_id)
         return GiveFameButtonPreparation(status="error")
@@ -234,7 +285,7 @@ async def prepare_give_fame_button_click(
 
 async def execute_give_fame_button_click(
     *,
-    db: AsyncIOMotorDatabase,
+    db: AsyncIOMotorDatabase | None,
     click: GiveFameClickContext,
 ) -> GiveFameButtonResult:
     """Persists the fame adjustment for a validated Give fame button click."""
@@ -242,16 +293,39 @@ async def execute_give_fame_button_click(
         raise FameError.self_fame(action=click.action)
 
     try:
-        await modify_users_fame(
-            db=db,
-            server_id=click.server_id,
-            giver_id=click.giver_id,
-            receiver_ids=list(click.eligible_target_ids),
-            amount=click.delta,
-            source=click.source,
-            source_id=click.source_id,
-        )
-    except DuplicateRecordError as err:
+        if is_feature_enabled(FeatureFlag.USE_POSTGRES):
+            curr_time = datetime.now(UTC)
+            if click.delta >= 0:
+                await pg_increment_users_fame(
+                    server_id=click.server_id,
+                    giver_id=click.giver_id,
+                    receiver_ids=list(click.eligible_target_ids),
+                    source=click.source.value,
+                    curr_time=curr_time,
+                    amount=click.delta,
+                    source_id=click.source_id,
+                )
+            else:
+                await pg_decrement_users_fame(
+                    server_id=click.server_id,
+                    giver_id=click.giver_id,
+                    receiver_ids=list(click.eligible_target_ids),
+                    source=click.source.value,
+                    curr_time=curr_time,
+                    amount=-click.delta,
+                    source_id=click.source_id,
+                )
+        else:
+            await modify_users_fame(
+                db=db,
+                server_id=click.server_id,
+                giver_id=click.giver_id,
+                receiver_ids=list(click.eligible_target_ids),
+                amount=click.delta,
+                source=click.source,
+                source_id=click.source_id,
+            )
+    except (DuplicateRecordError, PgDuplicateRecordError) as err:
         raise FameError.duplicate_action(
             source=click.source,
             target_ids=click.eligible_target_ids,

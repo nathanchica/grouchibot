@@ -38,6 +38,7 @@ from services.party.types import (
     PartyRef,
 )
 from utils.constants import GENERIC_ERROR
+from utils.experimentation import FeatureFlag, is_feature_enabled
 from utils.interactions import send_ephemeral_followup_error, send_ephemeral_notice
 from views.common import ViewContext
 from views.party.delete_view import PartyDeleteConfirmView
@@ -95,7 +96,7 @@ async def handle_slash_party_alias_autocomplete(
     exclude_alias: str | None = None,
 ) -> list[app_commands.Choice[str]]:
     """Returns up to 25 context-aware party alias autocomplete choices for the active guild."""
-    if db is None:
+    if db is None and not is_feature_enabled(FeatureFlag.USE_POSTGRES):
         return []
     try:
         ctx = GuildContext.from_interaction(db=db, interaction=interaction)
