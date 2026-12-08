@@ -1,8 +1,10 @@
 from typing import Final
 
 from async_lru import alru_cache
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from data import client
+from data.common.retry import run_read
 from data.config import executors
 from data.config.constants import DEFAULT_EMBED_COLOR
 from data.config.models import ServerConfig, ServerConfigRole
@@ -42,8 +44,11 @@ def clone_server_config(*, config: ServerConfig) -> ServerConfig:
 @alru_cache(maxsize=SERVER_CONFIG_CACHE_MAXSIZE, ttl=SERVER_CONFIG_CACHE_TTL_SECONDS)
 async def _get_cached_server_config(*, scope: object, server_id: int) -> ServerConfig:
     del scope
-    async with client.get_session() as session:
-        loaded = await executors.select_server_config(session=session, server_id=server_id)
+
+    async def _read(session: AsyncSession) -> ServerConfig | None:
+        return await executors.select_server_config(session=session, server_id=server_id)
+
+    loaded = await run_read(_read)
     if loaded is None:
         return ServerConfig(server_id=server_id, embed_color=DEFAULT_EMBED_COLOR, roles=[])
     return loaded

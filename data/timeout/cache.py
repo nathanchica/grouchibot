@@ -4,7 +4,10 @@ from collections import OrderedDict
 from datetime import datetime
 from typing import Final
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from data import client
+from data.common.retry import run_read
 from data.common.validators import ensure_utc_datetime
 from data.timeout import executors
 from data.timeout.models import UserTimeout
@@ -62,17 +65,16 @@ async def _get_cached_server_timeouts(*, server_id: int, curr_time: datetime) ->
         else:
             _inflight.pop(key, None)
 
-    async def _load() -> dict[int, UserTimeout]:
-        async with client.get_session() as session:
-            active = await executors.select_server_timeouts(
-                session=session,
-                server_id=server_id,
-                curr_time=resolved_curr_time,
-                include_expired=False,
-            )
+    async def _read(session: AsyncSession) -> dict[int, UserTimeout]:
+        active = await executors.select_server_timeouts(
+            session=session,
+            server_id=server_id,
+            curr_time=resolved_curr_time,
+            include_expired=False,
+        )
         return {item.user_id: item for item in active if item.expires_at > resolved_curr_time}
 
-    task = loop.create_task(_load())
+    task = loop.create_task(run_read(_read))
     entry_token: _InflightEntry = (resolved_curr_time, task)
     _inflight[key] = entry_token
 

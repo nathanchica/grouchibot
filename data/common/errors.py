@@ -1,11 +1,48 @@
 from typing import Final
 
-from sqlalchemy.exc import SQLAlchemyError
+from psycopg import errors as psycopg_errors
+from sqlalchemy.exc import (
+    DataError,
+    DBAPIError,
+    DisconnectionError,
+    IntegrityError,
+    OperationalError,
+    ProgrammingError,
+    SQLAlchemyError,
+)
+from sqlalchemy.exc import (
+    TimeoutError as SATimeoutError,
+)
 
 from data.client import DatabaseNotInitializedError
 
 PG_UNIQUE_VIOLATION_SQLSTATE: Final[str] = "23505"
 PG_CHECK_VIOLATION_SQLSTATE: Final[str] = "23514"
+PG_SERIALIZATION_FAILURE_SQLSTATE: Final[str] = "40001"
+PG_DEADLOCK_DETECTED_SQLSTATE: Final[str] = "40P01"
+PG_ADMIN_SHUTDOWN_SQLSTATE: Final[str] = "57P01"
+PG_CRASH_SHUTDOWN_SQLSTATE: Final[str] = "57P02"
+PG_CANNOT_CONNECT_NOW_SQLSTATE: Final[str] = "57P03"
+PG_IDLE_SESSION_TIMEOUT_SQLSTATE: Final[str] = "57P05"
+PG_TOO_MANY_CONNECTIONS_SQLSTATE: Final[str] = "53300"
+PG_RETRYABLE_CONCURRENCY_SQLSTATES: Final[frozenset[str]] = frozenset(
+    {PG_SERIALIZATION_FAILURE_SQLSTATE, PG_DEADLOCK_DETECTED_SQLSTATE}
+)
+PG_RETRYABLE_CONNECTION_SQLSTATES: Final[frozenset[str]] = frozenset(
+    {
+        PG_ADMIN_SHUTDOWN_SQLSTATE,
+        PG_CRASH_SHUTDOWN_SQLSTATE,
+        PG_CANNOT_CONNECT_NOW_SQLSTATE,
+        PG_IDLE_SESSION_TIMEOUT_SQLSTATE,
+        PG_TOO_MANY_CONNECTIONS_SQLSTATE,
+    }
+)
+_NON_RETRYABLE_TIMEOUT_ERRORS: Final[tuple[type[BaseException], ...]] = (
+    TimeoutError,
+    SATimeoutError,
+    psycopg_errors.ConnectionTimeout,
+    psycopg_errors.CancellationTimeout,
+)
 
 
 class DatabaseUnavailableError(RuntimeError):
@@ -98,3 +135,53 @@ def is_database_error(*, exc: BaseException) -> bool:
         exc,
         DatabaseUnavailableError | DatabaseNotInitializedError | SQLAlchemyError | TimeoutError | ConnectionError,
     )
+
+
+def is_retryable_concurrency_error(*, exc: BaseException) -> bool:
+    """Returns True for transient PostgreSQL serialization failure (`40001`) or deadlock (`40P01`)."""
+    return get_pg_sqlstate(exc=exc) in PG_RETRYABLE_CONCURRENCY_SQLSTATES
+
+
+def is_retryable_connection_error(*, exc: BaseException) -> bool:
+    """Returns True for transient connection drops/outages, excluding integrity, syntax, and timeout failures."""
+    if isinstance(
+        exc,
+        DatabaseNotInitializedError
+        | DatabaseUnavailableError
+        | IntegrityError
+        | DataError
+        | ProgrammingError
+        | TimeoutError
+        | SATimeoutError
+        | psycopg_errors.ConnectionTimeout
+        | psycopg_errors.CancellationTimeout,
+    ):
+        return False
+
+    orig = getattr(exc, "orig", None)
+    if any(
+        isinstance(candidate, _NON_RETRYABLE_TIMEOUT_ERRORS)
+        for candidate in (orig, exc.__cause__, getattr(orig, "__cause__", None))
+    ):
+        return False
+
+    sqlstate = get_pg_sqlstate(exc=exc)
+    if sqlstate is not None:
+        if sqlstate in PG_RETRYABLE_CONCURRENCY_SQLSTATES:
+            return False
+        return sqlstate.startswith("08") or sqlstate in PG_RETRYABLE_CONNECTION_SQLSTATES
+
+    if isinstance(exc, DisconnectionError | ConnectionError):
+        return True
+    if isinstance(exc, DBAPIError) and exc.connection_invalidated:
+        return True
+    return isinstance(exc, OperationalError)
+
+
+def is_retryable_database_error(*, exc: BaseException, allow_connection_errors: bool = True) -> bool:
+    """Returns True when `exc` is safe to retry under concurrency and optional connection-loss rules."""
+    if is_retryable_concurrency_error(exc=exc):
+        return True
+    if allow_connection_errors:
+        return is_retryable_connection_error(exc=exc)
+    return False

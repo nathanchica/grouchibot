@@ -692,7 +692,7 @@ async def delete_expired_party_member_rows(
 
     Must lock affected `parties` rows in deterministic `ORDER BY parties.id FOR UPDATE` order
     before deleting from `party_members` and updating `parties.updated_at` so standalone cleanup
-    cannot deadlock with `_locked_party_tx` or `lock_parties_for_update`. Must bind `curr_time`
+    cannot deadlock with `_run_locked_party_tx` or `lock_parties_for_update`. Must bind `curr_time`
     (never SQL `func.now()`) and avoid stale ORM identity-map conflicts when subsequent writes
     in the same session re-insert a pruned `(party_id, user_id)`.
 

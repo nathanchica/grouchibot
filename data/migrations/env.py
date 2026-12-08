@@ -42,7 +42,8 @@ def run_migrations_online() -> None:
         config_url=config.get_main_option("sqlalchemy.url"),
         allow_missing=False,
     )
-    assert url is not None
+    if url is None:
+        raise RuntimeError("Migration database URL resolved to None")
     connect_args = build_migration_connect_args(url)
     connectable = create_engine(
         url,

@@ -1,8 +1,10 @@
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 
-from data import client
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from data.common.pagination import compute_page_bounds
+from data.common.retry import run_read
 from data.common.types import SnowflakeInput, UUIDInput
 from data.party import executors
 from data.party.constants import DEFAULT_PARTY_MEMBERS_PAGE_SIZE, DEFAULT_PARTY_PAGE_SIZE, PartyCategory
@@ -35,7 +37,7 @@ async def handle_get_party(
         include_expired=include_expired,
     )
 
-    async with client.get_session() as session:
+    async def _read(session: AsyncSession) -> Party | None:
         return await executors.select_party(
             session=session,
             curr_time=params.curr_time,
@@ -44,6 +46,8 @@ async def handle_get_party(
             alias=params.alias,
             include_expired=params.include_expired,
         )
+
+    return await run_read(_read)
 
 
 async def handle_get_parties(
@@ -80,7 +84,7 @@ async def handle_get_parties(
             total_pages=1,
         )
 
-    async with client.get_session() as session:
+    async def _read(session: AsyncSession) -> PartyListPage:
         total_count = await executors.count_parties(
             session=session,
             server_id=params.server_id,
@@ -117,14 +121,15 @@ async def handle_get_parties(
             member_user_id=params.member_user_id,
             leader_user_id=params.leader_user_id,
         )
+        return PartyListPage(
+            entries=tuple(entries),
+            page=bounds.page,
+            page_size=bounds.page_size,
+            total_count=bounds.total_count,
+            total_pages=bounds.total_pages,
+        )
 
-    return PartyListPage(
-        entries=tuple(entries),
-        page=bounds.page,
-        page_size=bounds.page_size,
-        total_count=bounds.total_count,
-        total_pages=bounds.total_pages,
-    )
+    return await run_read(_read)
 
 
 async def handle_get_party_summary(
@@ -142,7 +147,7 @@ async def handle_get_party_summary(
         alias=alias,
     )
 
-    async with client.get_session() as session:
+    async def _read(session: AsyncSession) -> PartySummary | None:
         return await executors.select_party_summary(
             session=session,
             server_id=params.server_id,
@@ -150,6 +155,8 @@ async def handle_get_party_summary(
             party_id=params.party_id,
             alias=params.alias,
         )
+
+    return await run_read(_read)
 
 
 async def handle_get_party_members(
@@ -175,7 +182,7 @@ async def handle_get_party_members(
         leaders_first=leaders_first,
     )
 
-    async with client.get_session() as session:
+    async def _read(session: AsyncSession) -> PartyMembersPage | None:
         resolved_party_id = await executors.resolve_party_id(
             session=session,
             server_id=params.server_id,
@@ -214,14 +221,15 @@ async def handle_get_party_members(
             include_expired=params.include_expired,
             leaders_first=params.leaders_first,
         )
+        return PartyMembersPage(
+            members=tuple(members),
+            page=bounds.page,
+            page_size=bounds.page_size,
+            total_count=bounds.total_count,
+            total_pages=bounds.total_pages,
+        )
 
-    return PartyMembersPage(
-        members=tuple(members),
-        page=bounds.page,
-        page_size=bounds.page_size,
-        total_count=bounds.total_count,
-        total_pages=bounds.total_pages,
-    )
+    return await run_read(_read)
 
 
 async def handle_get_party_role_snapshot(
@@ -239,7 +247,7 @@ async def handle_get_party_role_snapshot(
         user_ids=user_ids,
     )
 
-    async with client.get_session() as session:
+    async def _read(session: AsyncSession) -> PartyRoleSnapshot | None:
         return await executors.select_party_role_snapshot(
             session=session,
             party_id=params.party_id,
@@ -247,6 +255,8 @@ async def handle_get_party_role_snapshot(
             curr_time=params.curr_time,
             user_ids=params.user_ids,
         )
+
+    return await run_read(_read)
 
 
 async def handle_get_party_role_ids(
@@ -259,9 +269,11 @@ async def handle_get_party_role_ids(
     if params.role_ids == []:
         return []
 
-    async with client.get_session() as session:
+    async def _read(session: AsyncSession) -> list[int]:
         return await executors.select_party_role_ids(
             session=session,
             server_id=params.server_id,
             role_ids=params.role_ids,
         )
+
+    return await run_read(_read)

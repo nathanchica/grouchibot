@@ -220,12 +220,42 @@ async def get_transaction() -> AsyncIterator[AsyncSession]:
         yield session
 
 
-async def ping_database(engine: AsyncEngine | None = None) -> bool:
-    """Executes `SELECT 1` to confirm PostgreSQL connectivity and credentials."""
+async def ping_database(
+    engine: AsyncEngine | None = None,
+    *,
+    max_attempts: int | None = None,
+    initial_wait_seconds: float | None = None,
+    max_wait_seconds: float | None = None,
+    jitter_seconds: float | None = None,
+) -> bool:
+    """Executes `SELECT 1` with transient retries to confirm PostgreSQL connectivity and credentials."""
+    from data.common.retry import (
+        DEFAULT_PING_RETRY_INITIAL_WAIT_SECONDS,
+        DEFAULT_PING_RETRY_JITTER_SECONDS,
+        DEFAULT_PING_RETRY_MAX_ATTEMPTS,
+        DEFAULT_PING_RETRY_MAX_WAIT_SECONDS,
+        run_with_retry,
+    )
+
     active_engine = engine if engine is not None else get_engine()
-    try:
+
+    async def _ping() -> None:
         async with active_engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
+
+    try:
+        await run_with_retry(
+            _ping,
+            kind="DB ping",
+            allow_connection_errors=True,
+            max_attempts=DEFAULT_PING_RETRY_MAX_ATTEMPTS if max_attempts is None else max_attempts,
+            initial_wait_seconds=(
+                DEFAULT_PING_RETRY_INITIAL_WAIT_SECONDS if initial_wait_seconds is None else initial_wait_seconds
+            ),
+            max_wait_seconds=DEFAULT_PING_RETRY_MAX_WAIT_SECONDS if max_wait_seconds is None else max_wait_seconds,
+            jitter_seconds=DEFAULT_PING_RETRY_JITTER_SECONDS if jitter_seconds is None else jitter_seconds,
+            operation_name="data.client.ping_database",
+        )
         logger.info("Successfully connected and pinged PostgreSQL database.")
         return True
     except Exception as err:
