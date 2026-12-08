@@ -1,14 +1,30 @@
 from dataclasses import dataclass
 from typing import Final, Literal, Self
+from uuid import UUID
 
 from bson import ObjectId
 
 from db.constants import PartyAccess, PartyCategory, PartyMembershipType
 from db.models import Party, PartyMember
-from db.parties.common import normalize_party_object_id
-from db.parties.types import UNSET, PartyInfoSummary, PartyListPage, PartyMembersPage, UnsetType
+from db.parties.types import UNSET, PartyId, PartyInfoSummary, PartyListPage, PartyMembersPage, UnsetType
 from services.context import GuildContext
 from utils.lock import KeyedAsyncLock
+
+
+def normalize_party_id(value: object) -> PartyId:
+    """Normalizes a party identifier into either a Mongo `ObjectId` or Postgres `UUID`."""
+    if isinstance(value, ObjectId | UUID):
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if ObjectId.is_valid(stripped):
+            return ObjectId(stripped)
+        try:
+            return UUID(stripped)
+        except ValueError:
+            pass
+    raise ValueError(f"party_id must be a valid ObjectId or UUID, got {value!r}")
+
 
 PartyCommandScope = Literal["all", "member", "leader_or_admin"]
 
@@ -45,19 +61,19 @@ class PartyActionContext(GuildContext):
 class PartyRef:
     """Unambiguous party lookup target: either immutable `party_id` or user-supplied `alias`."""
 
-    party_id: ObjectId | None = None
+    party_id: PartyId | None = None
     alias: str | None = None
 
     def __post_init__(self) -> None:
         if (self.party_id is None) == (self.alias is None):
             raise ValueError("Exactly one of party_id or alias must be provided")
-        if self.party_id is not None and not isinstance(self.party_id, ObjectId):
-            object.__setattr__(self, "party_id", normalize_party_object_id(self.party_id))
+        if self.party_id is not None and not isinstance(self.party_id, ObjectId | UUID):
+            object.__setattr__(self, "party_id", normalize_party_id(self.party_id))
 
     @classmethod
-    def by_id(cls, party_id: ObjectId | str) -> Self:
-        """Creates a PartyRef targeting an immutable party ObjectId."""
-        return cls(party_id=normalize_party_object_id(party_id))
+    def by_id(cls, party_id: PartyId | str) -> Self:
+        """Creates a PartyRef targeting an immutable party ID."""
+        return cls(party_id=normalize_party_id(party_id))
 
     @classmethod
     def by_alias(cls, alias: str) -> Self:

@@ -138,3 +138,44 @@ async def test_fame_board_pagination_handles_db_error_and_timeout(
         side_effect=discord.NotFound(response=SimpleNamespace(status=404, reason="Not Found"), message="gone")  # type: ignore[arg-type]
     )
     await view.on_timeout()
+
+
+async def test_fame_board_pagination_uses_postgres_loader_when_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from data.common.errors import DatabaseUnavailableError as PgDatabaseUnavailableError
+    from utils.experimentation import FeatureFlag
+
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "true")
+
+    page0 = _make_board_page(page=0, page_size=2, total_count=4)
+    page1 = _make_board_page(page=1, page_size=2, total_count=4)
+    view = FameBoardView(
+        view_ctx=ViewContext(db=None, author_id=10, embed_color=0x112233),
+        board_page=page0,
+    )
+
+    monkeypatch.setattr(board_view_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    load_page_mock = AsyncMock(return_value=page1)
+    monkeypatch.setattr(board_view_module, "load_server_fame_board_page", load_page_mock)
+    monkeypatch.setattr(
+        board_view_module,
+        "resolve_display_names",
+        AsyncMock(return_value={"102": "Carol", "103": "Dave"}),
+    )
+
+    interaction = _make_interaction()
+    await view.next_button.callback(interaction)  # type: ignore[arg-type]
+    assert view.page == 1
+    load_page_mock.assert_awaited_once()
+
+    monkeypatch.setattr(
+        board_view_module,
+        "load_server_fame_board_page",
+        AsyncMock(side_effect=PgDatabaseUnavailableError("pg down")),
+    )
+    notice_mock = AsyncMock()
+    monkeypatch.setattr(board_view_module, "send_ephemeral_notice", notice_mock)
+    err_interaction = _make_interaction()
+    await view.prev_button.callback(err_interaction)  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once_with(interaction=err_interaction, message=GENERIC_ERROR)

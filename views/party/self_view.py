@@ -1,8 +1,8 @@
 import logging
 
 import discord
-from bson import ObjectId
 
+from db.parties.types import PartyId
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.members import get_party_self_info
 from services.party.types import PartyRef, PartySelfInfoResult, UpdatePartySelfResult
@@ -126,7 +126,7 @@ class PartySelfView(ViewContextMixin, discord.ui.LayoutView):
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx
         self.self_info = self_info
-        self.party_id: ObjectId = self_info.party.id
+        self.party_id: PartyId = self_info.party.id
         self.is_ephemeral = is_ephemeral
         self.interaction: discord.Interaction | None = interaction
         self.message: discord.Message | None = None

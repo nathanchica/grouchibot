@@ -2,9 +2,9 @@ import logging
 from typing import Final, Literal, Self
 
 import discord
-from bson import ObjectId
 
 from db.models import Party
+from db.parties.types import PartyId
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.members import prepare_party_join
 from services.party.mutations import prepare_party_delete, prepare_party_edit
@@ -261,7 +261,7 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
         self.view_ctx = view_ctx
         self.mode: LauncherMode = mode
         self.party = party
-        self.party_id: ObjectId | None = party.id if party is not None else None
+        self.party_id: PartyId | None = party.id if party is not None else None
         self.message: discord.Message | None = None
 
         self.primary_button = _OpenModalLauncherButton(mode=mode)

@@ -4,6 +4,9 @@ from datetime import UTC, datetime, timedelta
 from discord.ext import commands
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from data.timeout.mutations import delete_user_timeout as pg_delete_user_timeout
+from data.timeout.mutations import update_user_timeout as pg_update_user_timeout
+from data.timeout.queries import get_user_timeouts as pg_get_user_timeouts
 from db.models import UserTimeout
 from db.timeouts import (
     cancel_user_timeout,
@@ -12,8 +15,10 @@ from db.timeouts import (
     set_user_timeout,
 )
 from services.context import GuildContext, UserTarget, resolve_user_target_id
+from services.data_adapters import to_user_timeout
 from services.timeout.errors import TimeoutServiceError
 from services.timeout.parser import parse_timeout_duration, split_first_token
+from utils.experimentation import FeatureFlag, is_feature_enabled
 from utils.user import is_bot_or_system_user, resolve_guild_member, resolve_user_id
 
 
@@ -35,6 +40,10 @@ class CancelTimeoutResult:
 
 def _to_utc(*, dt: datetime) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+def _resolve_curr_time(*, ctx: GuildContext) -> datetime:
+    return datetime.now(UTC) if ctx.now is None else _to_utc(dt=ctx.now)
 
 
 def get_expires_at(*, duration: timedelta, now: datetime | None = None) -> datetime:
@@ -73,19 +82,29 @@ async def apply_user_timeout(
 
     duration = parse_timeout_duration(raw_duration=raw_duration)
     expires_at = get_expires_at(duration=duration, now=ctx.now)
-    saved = await set_user_timeout(
-        db=ctx.db,
-        server_id=ctx.server_id,
-        user_id=str(target_id),
-        moderator_id=str(moderator_id),
-        expires_at=expires_at,
-    )
+    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
+        pg_saved = await pg_update_user_timeout(
+            server_id=ctx.server_id,
+            user_id=target_id,
+            moderator_id=moderator_id,
+            expires_at=expires_at,
+            curr_time=_resolve_curr_time(ctx=ctx),
+        )
+        saved = to_user_timeout(timeout=pg_saved)
+    else:
+        saved = await set_user_timeout(
+            db=ctx.db,
+            server_id=ctx.server_id,
+            user_id=str(target_id),
+            moderator_id=str(moderator_id),
+            expires_at=expires_at,
+        )
     return ApplyTimeoutResult(timeout=saved)
 
 
 async def apply_mention_timeout(
     *,
-    db: AsyncIOMotorDatabase,
+    db: AsyncIOMotorDatabase | None,
     context: commands.Context,
     args: str,
 ) -> ApplyTimeoutResult:
@@ -120,11 +139,19 @@ async def cancel_timeout_for_user(
         raise TimeoutServiceError.self_cancel()
 
     target_id_str = str(target_user_id)
-    removed = await cancel_user_timeout(
-        db=ctx.db,
-        server_id=ctx.server_id,
-        user_id=target_id_str,
-    )
+    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
+        pg_removed = await pg_delete_user_timeout(
+            server_id=ctx.server_id,
+            user_id=target_id_str,
+            curr_time=_resolve_curr_time(ctx=ctx),
+        )
+        removed = None if pg_removed is None else to_user_timeout(timeout=pg_removed)
+    else:
+        removed = await cancel_user_timeout(
+            db=ctx.db,
+            server_id=ctx.server_id,
+            user_id=target_id_str,
+        )
     return CancelTimeoutResult(
         user_id=target_id_str,
         canceled=removed is not None,
@@ -134,7 +161,7 @@ async def cancel_timeout_for_user(
 
 async def cancel_mention_timeout(
     *,
-    db: AsyncIOMotorDatabase,
+    db: AsyncIOMotorDatabase | None,
     context: commands.Context,
     target: str | None,
 ) -> CancelTimeoutResult:
@@ -170,6 +197,12 @@ async def list_server_timeouts(
     if extra is not None and extra.strip():
         raise TimeoutServiceError.invalid_usage(subcommand="list")
 
+    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
+        pg_timeouts = await pg_get_user_timeouts(
+            server_id=ctx.server_id,
+            curr_time=_resolve_curr_time(ctx=ctx),
+        )
+        return [to_user_timeout(timeout=timeout) for timeout in pg_timeouts]
     return await list_active_timeouts(
         db=ctx.db,
         server_id=ctx.server_id,

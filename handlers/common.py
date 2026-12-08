@@ -5,10 +5,9 @@ import discord
 from discord.ext import commands
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db.errors import is_database_error
 from db.models import ServerConfig
 from services.common import authorize_server_admin, get_embed_color
-from services.errors import AdminPermissionError
+from services.errors import AdminPermissionError, is_database_error
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GUILD_ONLY_ERROR
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
 from utils.interactions import send_non_pinging_reply
@@ -46,7 +45,7 @@ async def validate_mention_guild(*, context: commands.Context) -> bool:
 
 async def authorize_guild_admin_config(
     *,
-    db: AsyncIOMotorDatabase,
+    db: AsyncIOMotorDatabase | None,
     context: commands.Context,
 ) -> ServerConfig | None:
     """Validates guild context and server admin access, returning the ServerConfig or None."""

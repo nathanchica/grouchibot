@@ -1,7 +1,7 @@
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Annotated, Any, Self
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from bson import ObjectId
 from pydantic import (
@@ -297,6 +297,12 @@ class PartyMember(BaseModel):
 
 class Party(_MongoModel):
     """Per-server party document stored in the `parties` collection."""
+
+    id: ObjectId | UUID | None = Field(default=None, alias="_id")
+
+    @property
+    def _id(self) -> ObjectId | UUID | None:
+        return self.id
 
     server_id: Annotated[str, BeforeValidator(lambda v: normalize_discord_id(v, field_name="server_id"))]
     name: Annotated[str, BeforeValidator(validate_party_name)]

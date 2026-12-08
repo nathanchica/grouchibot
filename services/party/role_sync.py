@@ -5,10 +5,12 @@ from dataclasses import dataclass
 from typing import Final
 
 import discord
-from bson import ObjectId
 
+from data.party.queries import get_party_role_snapshot as pg_get_party_role_snapshot
+from db.parties.common import resolve_now
 from db.parties.queries import get_party_role_sync_state
-from db.parties.types import ExpiredPartyMembers
+from db.parties.types import ExpiredPartyMembers, PartyId
+from services.data_adapters import to_party_role_sync_state
 from services.party.roles import (
     PARTY_ROLE_SYNC_CONCURRENCY,
     assign_party_role_to_members,
@@ -18,6 +20,7 @@ from services.party.roles import (
     unassign_party_role_from_members,
 )
 from services.party.types import PartyActionContext, PartyRoleWarningCode
+from utils.experimentation import FeatureFlag, is_feature_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +46,7 @@ def merge_role_warnings(*warning_groups: Sequence[PartyRoleWarningCode]) -> tupl
 class MemberRoleSyncSpec:
     """Parameters describing a reconciled per-member party role sync operation."""
 
-    party_id: ObjectId
+    party_id: PartyId
     fallback_role_id: str | None
     user_ids: Sequence[str]
     expected_member: bool
@@ -56,13 +59,21 @@ class MemberRoleSyncSpec:
 async def sync_party_role_rename(
     *,
     ctx: PartyActionContext,
-    party_id: ObjectId,
+    party_id: PartyId,
 ) -> tuple[PartyRoleWarningCode, ...]:
     """Reconciles a party's Discord role name with its current DB alias under the role-meta lock."""
     if ctx.guild is None:
         return ()
     async with ctx.locks.acquire((ctx.server_id, f"role-meta:{party_id}")):
-        state = await get_party_role_sync_state(db=ctx.db, party_id=party_id, server_id=ctx.server_id)
+        if is_feature_enabled(FeatureFlag.USE_POSTGRES):
+            snapshot = await pg_get_party_role_snapshot(
+                party_id=party_id,
+                server_id=ctx.server_id,
+                curr_time=resolve_now(now=ctx.now),
+            )
+            state = None if snapshot is None else to_party_role_sync_state(snapshot=snapshot)
+        else:
+            state = await get_party_role_sync_state(db=ctx.db, party_id=party_id, server_id=ctx.server_id)
         if state is None or state.role_id is None:
             return ()
         return await rename_party_role(
@@ -75,7 +86,7 @@ async def sync_party_role_rename(
 async def sync_party_role_delete(
     *,
     ctx: PartyActionContext,
-    party_id: ObjectId,
+    party_id: PartyId,
     role_id: str | None,
     alias: str,
 ) -> tuple[PartyRoleWarningCode, ...]:
@@ -117,13 +128,22 @@ async def sync_party_role_for_users(
             async with ctx.locks.acquire((ctx.server_id, f"role-member:{spec.party_id}:{user_id}")):
                 if aborted_warning is not None:
                     return
-                state = await get_party_role_sync_state(
-                    db=ctx.db,
-                    party_id=spec.party_id,
-                    server_id=ctx.server_id,
-                    user_ids=(user_id,),
-                    now=ctx.now,
-                )
+                if is_feature_enabled(FeatureFlag.USE_POSTGRES):
+                    snapshot = await pg_get_party_role_snapshot(
+                        party_id=spec.party_id,
+                        server_id=ctx.server_id,
+                        curr_time=resolve_now(now=ctx.now),
+                        user_ids=(user_id,),
+                    )
+                    state = None if snapshot is None else to_party_role_sync_state(snapshot=snapshot)
+                else:
+                    state = await get_party_role_sync_state(
+                        db=ctx.db,
+                        party_id=spec.party_id,
+                        server_id=ctx.server_id,
+                        user_ids=(user_id,),
+                        now=ctx.now,
+                    )
                 if state is None:
                     return
                 target_role_id = state.role_id or spec.fallback_role_id

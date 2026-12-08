@@ -3,11 +3,10 @@ from collections.abc import Mapping
 from typing import Literal, Self
 
 import discord
-from bson import ObjectId
 
 from db.models import Party
 from db.parties.queries import build_party_info_summary
-from db.parties.types import PartyInfoSummary, PartyMembersPage
+from db.parties.types import PartyId, PartyInfoSummary, PartyMembersPage
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.members import (
     get_party_self_info,
@@ -356,7 +355,7 @@ class PartyInfoView(ViewContextMixin, discord.ui.LayoutView):
             raise ValueError("members_page is required when mode='members'")
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx
-        self.party_id: ObjectId = summary.party_id
+        self.party_id: PartyId = summary.party_id
         self.summary = summary
         self.members_page = members_page
         self.display_names: dict[str, str] = dict(display_names) if display_names is not None else {}

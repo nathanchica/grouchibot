@@ -297,3 +297,26 @@ async def test_background_sweep_lifecycle_and_error_handling(caplog: pytest.LogC
     ):
         await cog.sweep_expired_members.coro(cog)
     assert any("Background party expiration sweep failed" in rec.message for rec in caplog.records)
+
+
+async def test_background_sweep_uses_postgres_client_check_when_enabled(monkeypatch: pytest.MonkeyPatch):
+    from utils.experimentation import FeatureFlag
+
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "true")
+    pg_bot = _make_bot(connect_db=True)
+    pg_bot.db = None
+    cog = PartyCog(pg_bot)
+
+    with (
+        patch("cogs.party.is_postgres_client_initialized", return_value=False),
+        patch("cogs.party.sweep_expired_party_members", new=AsyncMock()) as mock_sweep,
+    ):
+        await cog.sweep_expired_members.coro(cog)
+    mock_sweep.assert_not_awaited()
+
+    with (
+        patch("cogs.party.is_postgres_client_initialized", return_value=True),
+        patch("cogs.party.sweep_expired_party_members", new=AsyncMock()) as mock_sweep,
+    ):
+        await cog.sweep_expired_members.coro(cog)
+    mock_sweep.assert_awaited_once_with(db=None, bot=pg_bot)

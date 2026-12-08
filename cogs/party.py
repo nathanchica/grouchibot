@@ -5,6 +5,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from data.client import is_client_initialized as is_postgres_client_initialized
 from handlers.party.mention import handle_mention_party
 from handlers.party.slash import (
     handle_slash_party_add,
@@ -25,6 +26,7 @@ from handlers.party.slash import (
     handle_slash_party_view,
 )
 from services.party.members import sweep_expired_party_members
+from utils.experimentation import FeatureFlag, is_feature_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +57,10 @@ class PartyCog(
     @tasks.loop(seconds=PARTY_EXPIRATION_SWEEP_INTERVAL_SECONDS)
     async def sweep_expired_members(self) -> None:
         """Silently prunes expired temporary party members across all servers."""
-        if self.bot.db is None:
+        if is_feature_enabled(FeatureFlag.USE_POSTGRES):
+            if not is_postgres_client_initialized():
+                return
+        elif self.bot.db is None:
             return
         try:
             await sweep_expired_party_members(db=self.bot.db, bot=self.bot)

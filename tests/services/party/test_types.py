@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
+from uuid import UUID
 
 import pytest
 from bson import ObjectId
@@ -49,3 +50,8 @@ def test_party_ref_and_action_context_validation() -> None:
     assert updated_ctx.now == t0
     assert updated_ctx.locks is custom_locks
     assert custom_ctx.now is None
+
+    party_uuid = UUID("12345678-1234-5678-1234-567812345678")
+    assert PartyRef.by_id(party_uuid).party_id == party_uuid
+    assert PartyRef.by_id(str(party_uuid)).party_id == party_uuid
+    assert PartyRef(party_id=str(party_uuid)).party_id == party_uuid  # type: ignore[arg-type]

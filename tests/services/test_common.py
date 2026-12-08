@@ -279,3 +279,51 @@ async def test_check_user_restriction_resolves_and_refreshes_member_roles_only_w
             is None
         )
     idle_guild.fetch_member.assert_not_awaited()
+
+
+async def test_services_common_postgres_paths_and_fail_closed(monkeypatch: pytest.MonkeyPatch):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from data.config.constants import EmbedColor as PgEmbedColor
+    from db.errors import ServerConfigLookupError, TimeoutLookupError
+    from utils.experimentation import FeatureFlag
+
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "true")
+
+    pg_cfg = SimpleNamespace(
+        server_id=111,
+        embed_color=PgEmbedColor.TEAL,
+        admin_role_ids=[999],
+        blocked_role_ids=[],
+        party_divider_role_id=None,
+        fame_emoji_id=None,
+        defame_emoji_id=None,
+    )
+    with patch("services.common.pg_get_server_config", new=AsyncMock(return_value=pg_cfg)):
+        assert await get_embed_color(db=None, guild_id=111) == EmbedColor.TEAL.hex_value
+        authorized = await authorize_server_admin(db=None, guild_id=111, user=_make_member(roles=[999]))
+        assert authorized.embed_color is EmbedColor.TEAL
+
+    expires = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
+    pg_timeout = SimpleNamespace(server_id=111, user_id=222, moderator_id=333, created_at=expires, expires_at=expires)
+    with (
+        patch("services.common.pg_get_server_config", new=AsyncMock(return_value=pg_cfg)),
+        patch("services.common.pg_get_user_timeout", new=AsyncMock(return_value=pg_timeout)),
+    ):
+        restriction = await check_user_restriction(db=None, guild_id=111, user=_make_member(roles=[]))
+    assert restriction == UserRestriction.timeout(expires_at=expires)
+
+    with (
+        patch("services.common.pg_get_server_config", new=AsyncMock(side_effect=RuntimeError("boom"))),
+        patch("services.common.pg_get_user_timeout", new=AsyncMock(return_value=None)),
+        pytest.raises(ServerConfigLookupError),
+    ):
+        await check_user_restriction(db=None, guild_id=111, user=_make_member(roles=[]))
+
+    with (
+        patch("services.common.pg_get_server_config", new=AsyncMock(return_value=pg_cfg)),
+        patch("services.common.pg_get_user_timeout", new=AsyncMock(side_effect=RuntimeError("boom"))),
+        pytest.raises(TimeoutLookupError),
+    ):
+        await check_user_restriction(db=None, guild_id=111, user=_make_member(roles=[]))

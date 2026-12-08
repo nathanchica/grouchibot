@@ -5,7 +5,6 @@ from functools import partial
 from typing import Final
 
 import discord
-from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from db.constants import (
@@ -18,6 +17,7 @@ from db.constants import (
     PartyMembershipType,
 )
 from db.models import Party, PartyMember
+from db.parties.types import PartyId
 from services.context import GuildContext
 from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
 from services.party.members import join_server_party, update_party_self_info
@@ -114,7 +114,7 @@ class _BasePartyModal(discord.ui.Modal):
         self,
         *,
         title: str,
-        db: AsyncIOMotorDatabase,
+        db: AsyncIOMotorDatabase | None,
         author_id: int | None = None,
         on_party_deleted: PartyDeletedModalCallback | None = None,
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
@@ -237,7 +237,7 @@ class _PartyMetadataModalBase(_BasePartyModal):
         self,
         *,
         title: str,
-        db: AsyncIOMotorDatabase,
+        db: AsyncIOMotorDatabase | None,
         author_id: int | None = None,
         initial_party: Party | None = None,
         on_party_deleted: PartyDeletedModalCallback | None = None,
@@ -377,7 +377,7 @@ class EditPartyModal(_PartyMetadataModalBase):
             on_party_deleted=on_party_deleted,
             timeout=timeout,
         )
-        self.party_id: ObjectId = party.id
+        self.party_id: PartyId = party.id
         self.on_success = on_success
 
     async def _execute_submission(
@@ -422,7 +422,7 @@ class JoinPartyModal(_BasePartyModal):
         self,
         *,
         db: AsyncIOMotorDatabase,
-        party_id: ObjectId | str,
+        party_id: PartyId | str,
         party_alias: str,
         author_id: int | None = None,
         on_success: Callable[[discord.Interaction, JoinPartyResult], Awaitable[None]] | None = None,
@@ -505,7 +505,7 @@ class PartySelfModal(_BasePartyModal):
         self,
         *,
         db: AsyncIOMotorDatabase,
-        party_id: ObjectId | str,
+        party_id: PartyId | str,
         party_alias: str,
         member: PartyMember,
         author_id: int | None = None,
