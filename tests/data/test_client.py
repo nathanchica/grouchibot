@@ -1,9 +1,12 @@
 import logging
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from psycopg import errors as psycopg_errors
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
 
 import data.client as data_client
 from data.client import (
@@ -29,6 +32,7 @@ from data.client import (
     normalize_database_url,
     ping_database,
 )
+from data.common import retry as data_retry
 
 
 @pytest.fixture(autouse=True)
@@ -401,6 +405,82 @@ async def test_ping_database_success_failure_and_no_bool_evaluation():
 
     with pytest.raises(RuntimeError, match="connection refused"):
         await ping_database(FailingEngine())  # type: ignore[arg-type]
+
+
+async def test_ping_database_retries_transient_errors_and_skips_non_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    monkeypatch.setattr(data_retry, "DEFAULT_PING_RETRY_INITIAL_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(data_retry, "DEFAULT_PING_RETRY_MAX_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(data_retry, "DEFAULT_PING_RETRY_JITTER_SECONDS", 0.0)
+
+    class FlakyEngine:
+        def __init__(self) -> None:
+            self.connect_calls = 0
+            self.execute_calls = 0
+
+        @asynccontextmanager
+        async def connect(self):
+            self.connect_calls += 1
+            if self.connect_calls == 1:
+                raise OperationalError("connect", {}, SimpleNamespace(sqlstate="57P03"))  # type: ignore[arg-type]
+            yield self
+
+        async def execute(self, _stmt):
+            self.execute_calls += 1
+            if self.execute_calls == 1:
+                raise ConnectionResetError("socket reset")
+
+    flaky = FlakyEngine()
+    with caplog.at_level(logging.WARNING, logger="grouchibot.data.retry"):
+        assert await ping_database(flaky) is True  # type: ignore[arg-type]
+    assert flaky.connect_calls == 3
+    assert flaky.execute_calls == 2
+    retry_logs = [r.getMessage() for r in caplog.records if r.name == "grouchibot.data.retry"]
+    assert len(retry_logs) == 2
+    assert all("data.client.ping_database" in msg for msg in retry_logs)
+
+    # Exhausts default ping attempts (5) on persistent transient errors
+    class AlwaysTransientEngine:
+        def __init__(self) -> None:
+            self.attempts = 0
+
+        @asynccontextmanager
+        async def connect(self):
+            self.attempts += 1
+            raise OperationalError("connect", {}, SimpleNamespace(sqlstate="57P03"))  # type: ignore[arg-type]
+            yield  # pragma: no cover
+
+    always_transient = AlwaysTransientEngine()
+    with pytest.raises(OperationalError):
+        await ping_database(always_transient)  # type: ignore[arg-type]
+    assert always_transient.attempts == data_retry.DEFAULT_PING_RETRY_MAX_ATTEMPTS == 5
+
+    # Does not retry non-retryable auth/timeout failures or uninitialized client
+    for non_retryable in (
+        OperationalError("connect", {}, SimpleNamespace(sqlstate="28P01")),  # type: ignore[arg-type]
+        OperationalError("connect", {}, psycopg_errors.ConnectionTimeout("connect timeout")),
+    ):
+
+        class NonRetryableEngine:
+            def __init__(self, err: BaseException) -> None:
+                self.err = err
+                self.attempts = 0
+
+            @asynccontextmanager
+            async def connect(self):
+                self.attempts += 1
+                raise self.err
+                yield  # pragma: no cover
+
+        failing = NonRetryableEngine(non_retryable)
+        with pytest.raises(OperationalError):
+            await ping_database(failing)  # type: ignore[arg-type]
+        assert failing.attempts == 1
+
+    with pytest.raises(DatabaseNotInitializedError):
+        await ping_database()
 
 
 async def test_close_client_noop_disposes_and_resets_even_on_error():

@@ -4,8 +4,19 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 import pytest
+from psycopg import errors as psycopg_errors
 from pydantic import Field, TypeAdapter, ValidationError
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import (
+    DataError,
+    DBAPIError,
+    DisconnectionError,
+    IntegrityError,
+    OperationalError,
+    ProgrammingError,
+)
+from sqlalchemy.exc import (
+    TimeoutError as SATimeoutError,
+)
 
 from data.client import DatabaseNotInitializedError
 from data.common.errors import (
@@ -16,6 +27,9 @@ from data.common.errors import (
     get_pg_sqlstate,
     is_check_violation,
     is_database_error,
+    is_retryable_concurrency_error,
+    is_retryable_connection_error,
+    is_retryable_database_error,
     is_unique_violation,
 )
 from data.common.pagination import compute_page_bounds
@@ -64,6 +78,80 @@ def test_pg_error_inspection_and_database_error_detection():
     assert is_database_error(exc=TimeoutError())
     assert is_database_error(exc=ConnectionError())
     assert not is_database_error(exc=ValueError("bad input"))
+
+
+def test_retryable_error_classification_predicates():
+    serialization_err = OperationalError("stmt", {}, SimpleNamespace(sqlstate="40001"))  # type: ignore[arg-type]
+    deadlock_err = OperationalError("stmt", {}, SimpleNamespace(sqlstate="40P01"))  # type: ignore[arg-type]
+    unique_err = IntegrityError("stmt", {}, SimpleNamespace(sqlstate="23505"))  # type: ignore[arg-type]
+    conn_state_08 = OperationalError("stmt", {}, SimpleNamespace(sqlstate="08006"))  # type: ignore[arg-type]
+    admin_shutdown = OperationalError("stmt", {}, SimpleNamespace(sqlstate="57P01"))  # type: ignore[arg-type]
+    crash_shutdown = OperationalError("stmt", {}, SimpleNamespace(sqlstate="57P02"))  # type: ignore[arg-type]
+    cannot_connect = OperationalError("stmt", {}, SimpleNamespace(sqlstate="57P03"))  # type: ignore[arg-type]
+    too_many_conns = OperationalError("stmt", {}, SimpleNamespace(sqlstate="53300"))  # type: ignore[arg-type]
+    idle_session_timeout = OperationalError("stmt", {}, psycopg_errors.IdleSessionTimeout("idle timeout"))
+    query_canceled = OperationalError("stmt", {}, SimpleNamespace(sqlstate="57014"))  # type: ignore[arg-type]
+    undefined_table = ProgrammingError("stmt", {}, SimpleNamespace(sqlstate="42P01"))  # type: ignore[arg-type]
+    conn_no_sqlstate = OperationalError("stmt", {}, Exception("connection closed"))
+    timeout_wrapped = OperationalError("stmt", {}, TimeoutError("read timed out"))
+    psycopg_conn_timeout = psycopg_errors.ConnectionTimeout("connect timeout")
+    psycopg_conn_timeout_wrapped = OperationalError("stmt", {}, psycopg_conn_timeout)
+    psycopg_cancel_timeout_wrapped = OperationalError(
+        "stmt",
+        {},
+        psycopg_errors.CancellationTimeout("cancel timeout"),
+    )
+    sa_pool_timeout = SATimeoutError("QueuePool limit reached")
+    dbapi_invalidated = DBAPIError("stmt", {}, Exception("drop"), connection_invalidated=True)
+    dbapi_plain = DBAPIError("stmt", {}, Exception("other"), connection_invalidated=False)
+
+    assert is_retryable_concurrency_error(exc=serialization_err)
+    assert is_retryable_concurrency_error(exc=deadlock_err)
+    assert not is_retryable_concurrency_error(exc=unique_err)
+    assert not is_retryable_concurrency_error(exc=conn_state_08)
+    assert not is_retryable_concurrency_error(exc=conn_no_sqlstate)
+
+    for retryable_conn in (
+        conn_state_08,
+        admin_shutdown,
+        crash_shutdown,
+        cannot_connect,
+        too_many_conns,
+        idle_session_timeout,
+        conn_no_sqlstate,
+        DisconnectionError("disconnected"),
+        ConnectionResetError("reset"),
+        dbapi_invalidated,
+    ):
+        assert is_retryable_connection_error(exc=retryable_conn)
+        assert is_retryable_database_error(exc=retryable_conn, allow_connection_errors=True)
+        assert not is_retryable_database_error(exc=retryable_conn, allow_connection_errors=False)
+
+    for concurrency_err in (serialization_err, deadlock_err):
+        assert not is_retryable_connection_error(exc=concurrency_err)
+        assert is_retryable_database_error(exc=concurrency_err, allow_connection_errors=False)
+        assert is_retryable_database_error(exc=concurrency_err, allow_connection_errors=True)
+
+    for non_retryable in (
+        DatabaseNotInitializedError("uninitialized"),
+        DatabaseUnavailableError("unavailable"),
+        unique_err,
+        IntegrityError("stmt", {}, SimpleNamespace(sqlstate="08006")),  # type: ignore[arg-type]
+        DataError("stmt", {}, Exception("bad data")),
+        undefined_table,
+        TimeoutError("pool timeout"),
+        sa_pool_timeout,
+        timeout_wrapped,
+        psycopg_conn_timeout,
+        psycopg_conn_timeout_wrapped,
+        psycopg_cancel_timeout_wrapped,
+        query_canceled,
+        dbapi_plain,
+        ValueError("validation"),
+    ):
+        assert not is_retryable_connection_error(exc=non_retryable)
+        assert not is_retryable_database_error(exc=non_retryable, allow_connection_errors=True)
+        assert not is_retryable_database_error(exc=non_retryable, allow_connection_errors=False)
 
 
 def test_capacity_errors_record_metadata():

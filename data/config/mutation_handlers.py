@@ -1,10 +1,11 @@
 from collections.abc import Iterable
 from datetime import datetime
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, NoResultFound
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from data import client
 from data.common.errors import RoleOverlapError, is_check_violation, is_unique_violation
+from data.common.retry import run_transaction
 from data.common.types import UNSET, SnowflakeInput, UnsetType
 from data.config import executors
 from data.config.cache import invalidate_server_config_cache
@@ -47,7 +48,7 @@ async def handle_update_server_config(
 
     sync_roles = not isinstance(params.admin_role_ids, UnsetType) or not isinstance(params.blocked_role_ids, UnsetType)
 
-    async with client.get_transaction() as session:
+    async def _write(session: AsyncSession) -> ServerConfig:
         try:
             saved = await executors.upsert_server_config_row(
                 session=session,
@@ -78,17 +79,26 @@ async def handle_update_server_config(
                 raise
             session.expire_all()
             reloaded = await executors.select_server_config(session=session, server_id=params.server_id)
-            assert reloaded is not None
+            if reloaded is None:
+                raise NoResultFound(f"ServerConfig missing after upsert for server_id={params.server_id}")
             saved = reloaded
 
-    invalidate_server_config_cache(server_id=params.server_id)
-    return saved
+        return saved
+
+    try:
+        return await run_transaction(_write, idempotent=True)
+    finally:
+        invalidate_server_config_cache(server_id=params.server_id)
 
 
 async def handle_delete_server_config(*, server_id: SnowflakeInput) -> ServerConfig | None:
     """Validates `server_id`, deletes the server configuration, and invalidates cache."""
     params = DeleteServerConfigInput(server_id=server_id)
-    async with client.get_transaction() as session:
-        deleted = await executors.delete_server_config_row(session=session, server_id=params.server_id)
-    invalidate_server_config_cache(server_id=params.server_id)
-    return deleted
+
+    async def _write(session: AsyncSession) -> ServerConfig | None:
+        return await executors.delete_server_config_row(session=session, server_id=params.server_id)
+
+    try:
+        return await run_transaction(_write)
+    finally:
+        invalidate_server_config_cache(server_id=params.server_id)

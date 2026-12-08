@@ -1,6 +1,8 @@
 from datetime import datetime
 
-from data import client
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from data.common.retry import run_read
 from data.common.types import SnowflakeInput
 from data.timeout import executors
 from data.timeout.cache import get_cached_user_timeout
@@ -35,14 +37,16 @@ async def handle_get_user_timeout(
             return None
         return timeout
 
-    async with client.get_session() as session:
-        loaded = await executors.select_user_timeout(
+    async def _read(session: AsyncSession) -> UserTimeout | None:
+        return await executors.select_user_timeout(
             session=session,
             server_id=params.server_id,
             user_id=params.user_id,
             curr_time=params.curr_time,
             include_expired=params.include_expired,
         )
+
+    loaded = await run_read(_read)
     if loaded is None:
         return None
     if not params.include_expired and loaded.expires_at <= params.curr_time:
@@ -63,13 +67,15 @@ async def handle_get_user_timeouts(
         include_expired=include_expired,
     )
 
-    async with client.get_session() as session:
-        rows = await executors.select_server_timeouts(
+    async def _read(session: AsyncSession) -> list[UserTimeout]:
+        return await executors.select_server_timeouts(
             session=session,
             server_id=params.server_id,
             curr_time=params.curr_time,
             include_expired=params.include_expired,
         )
+
+    rows = await run_read(_read)
     if params.include_expired:
         return rows
     return [row for row in rows if row.expires_at > params.curr_time]

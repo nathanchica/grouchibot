@@ -4,9 +4,10 @@ from typing import Literal
 from uuid import uuid4
 
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from data import client
 from data.common.errors import DuplicateRecordError, is_unique_violation
+from data.common.retry import run_transaction
 from data.common.types import SnowflakeInput, UUIDInput
 from data.common.validators import MAX_BIGINT, MIN_BIGINT, CurrTimeInput
 from data.fame import executors
@@ -58,35 +59,36 @@ async def handle_adjust_users_fame(
     delta = params.delta
     resolved_key = params.resolved_idempotency_key
 
-    transactions = [
-        FameTransaction(
-            server_id=params.server_id,
-            giver_id=params.giver_id,
-            receiver_id=receiver_id,
-            amount=delta,
-            transaction_type=FameTransactionType.STANDARD,
-            source=params.source,
-            source_id=params.source_id,
-            idempotency_key=resolved_key,
-            timestamp=params.curr_time,
-        )
-        for receiver_id in params.receiver_ids
-    ]
-
-    async with client.get_transaction() as session:
+    async def _write(session: AsyncSession) -> dict[int, int]:
+        transactions = [
+            FameTransaction(
+                server_id=params.server_id,
+                giver_id=params.giver_id,
+                receiver_id=receiver_id,
+                amount=delta,
+                transaction_type=FameTransactionType.STANDARD,
+                source=params.source,
+                source_id=params.source_id,
+                idempotency_key=resolved_key,
+                timestamp=params.curr_time,
+            )
+            for receiver_id in params.receiver_ids
+        ]
         try:
             await executors.insert_fame_transactions(session=session, transactions=transactions)
         except IntegrityError as err:
             if is_unique_violation(exc=err):
                 raise DuplicateRecordError("Duplicate fame transaction record") from err
             raise
-        totals_by_user = await executors.increment_user_fame_totals(
+        return await executors.increment_user_fame_totals(
             session=session,
             server_id=params.server_id,
             user_ids=params.receiver_ids,
             delta=delta,
             curr_time=params.curr_time,
         )
+
+    totals_by_user = await run_transaction(_write)
 
     return {uid: totals_by_user.get(uid, delta) for uid in params.receiver_ids}
 
@@ -115,7 +117,7 @@ async def handle_set_users_fame(
     )
     resolved_key = params.resolved_idempotency_key
 
-    async with client.get_transaction() as session:
+    async def _write(session: AsyncSession) -> None:
         previous_totals = await executors.overwrite_user_fame_totals(
             session=session,
             server_id=params.server_id,
@@ -146,6 +148,8 @@ async def handle_set_users_fame(
                 raise DuplicateRecordError("Duplicate fame transaction record") from err
             raise
 
+    await run_transaction(_write)
+
     return dict(params.fame_by_user_id)
 
 
@@ -171,17 +175,16 @@ async def handle_create_fame_card(
     )
     resolved_card_id = uuid4() if params.card_id is None else params.card_id
 
-    card = FameCard(
-        card_id=resolved_card_id,
-        server_id=params.server_id,
-        actor_id=params.actor_id,
-        action=params.action,
-        created_at=params.curr_time,
-        expires_at=params.curr_time + params.ttl,
-        targets=[FameCardTarget(card_id=resolved_card_id, target_id=uid) for uid in params.target_ids],
-    )
-
-    async with client.get_transaction() as session:
+    async def _write(session: AsyncSession) -> FameCard:
+        card = FameCard(
+            card_id=resolved_card_id,
+            server_id=params.server_id,
+            actor_id=params.actor_id,
+            action=params.action,
+            created_at=params.curr_time,
+            expires_at=params.curr_time + params.ttl,
+            targets=[FameCardTarget(card_id=resolved_card_id, target_id=uid) for uid in params.target_ids],
+        )
         try:
             return await executors.insert_fame_card(session=session, card=card)
         except IntegrityError as err:
@@ -189,9 +192,14 @@ async def handle_create_fame_card(
                 raise DuplicateRecordError(f"Fame card '{resolved_card_id}' already exists") from err
             raise
 
+    return await run_transaction(_write)
+
 
 async def handle_delete_expired_fame_cards(*, curr_time: datetime) -> int:
     """Deletes expired fame cards as of `curr_time`."""
     params = CurrTimeInput(curr_time=curr_time)
-    async with client.get_transaction() as session:
+
+    async def _write(session: AsyncSession) -> int:
         return await executors.delete_expired_fame_card_rows(session=session, curr_time=params.curr_time)
+
+    return await run_transaction(_write)
