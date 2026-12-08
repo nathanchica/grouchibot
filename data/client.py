@@ -39,6 +39,7 @@ DATABASE_URL_PLACEHOLDERS: Final[frozenset[str]] = frozenset(
         "your_database_url_here",
         "postgresql://<username>:<password>@<host>/<database>?sslmode=require",
         "postgresql://<user>:<password>@<endpoint>.neon.tech/<database>?sslmode=require",
+        "postgresql://<username>:<password>@<host>:5432/<database>",
     }
 )
 
