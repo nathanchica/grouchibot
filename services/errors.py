@@ -2,6 +2,29 @@ from dataclasses import MISSING, dataclass, fields, is_dataclass
 from enum import StrEnum
 from typing import Final, Literal
 
+from data.common.errors import (
+    DatabaseUnavailableError as PostgresDatabaseUnavailableError,
+)
+from data.common.errors import (
+    is_database_error as is_postgres_database_error,
+)
+from db.errors import (
+    DatabaseUnavailableError as MongoDatabaseUnavailableError,
+)
+from db.errors import (
+    is_database_error as is_mongo_database_error,
+)
+
+DATABASE_UNAVAILABLE_ERRORS: Final[tuple[type[Exception], ...]] = (
+    MongoDatabaseUnavailableError,
+    PostgresDatabaseUnavailableError,
+)
+
+
+def is_database_error(*, exc: BaseException) -> bool:
+    """Returns whether `exc` represents a transient or wrapped database failure across backends."""
+    return is_mongo_database_error(exc=exc) or is_postgres_database_error(exc=exc)
+
 
 class CommonErrorCode(StrEnum):
     """Cross-domain error codes shared across features."""
