@@ -1,7 +1,12 @@
-import math
 from dataclasses import dataclass
 
-from data.common.validators import validate_int, validate_positive_int
+from data.common.validators import BigInt, DataInputModel, NonNegativeBigInt, PositiveBigInt
+
+
+class _PageBoundsInput(DataInputModel):
+    total_count: NonNegativeBigInt
+    page: BigInt
+    page_size: PositiveBigInt
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,27 +27,27 @@ def compute_page_bounds(
     page_size: int,
 ) -> PageBounds:
     """Computes clamped zero-based page bounds and SQL offset for paginated queries."""
-    validated_count = validate_int(total_count, field_name="total_count")
-    if validated_count < 0:
-        raise ValueError("total_count cannot be negative")
-    validated_page = validate_int(page, field_name="page")
-    validated_page_size = validate_positive_int(page_size, field_name="page_size")
+    params = _PageBoundsInput(
+        total_count=total_count,
+        page=page,
+        page_size=page_size,
+    )
 
-    if validated_count == 0:
+    if params.total_count == 0:
         return PageBounds(
             page=0,
-            page_size=validated_page_size,
+            page_size=params.page_size,
             total_count=0,
             total_pages=1,
             offset=0,
         )
 
-    total_pages = math.ceil(validated_count / validated_page_size)
-    clamped_page = max(0, min(validated_page, total_pages - 1))
+    total_pages = (params.total_count + params.page_size - 1) // params.page_size
+    clamped_page = max(0, min(params.page, total_pages - 1))
     return PageBounds(
         page=clamped_page,
-        page_size=validated_page_size,
-        total_count=validated_count,
+        page_size=params.page_size,
+        total_count=params.total_count,
         total_pages=total_pages,
-        offset=clamped_page * validated_page_size,
+        offset=clamped_page * params.page_size,
     )

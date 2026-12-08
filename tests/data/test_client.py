@@ -16,6 +16,7 @@ from data.client import (
     DEFAULT_POOL_TIMEOUT_SECONDS,
     DatabaseNotInitializedError,
     close_client,
+    get_client_generation,
     get_engine,
     get_session,
     get_session_factory,
@@ -433,3 +434,25 @@ async def test_close_client_noop_disposes_and_resets_even_on_error():
     assert data_client._engine is None
     assert data_client._session_factory is None
     assert is_client_initialized() is False
+
+
+async def test_client_generation_increments_on_init_and_close():
+    start_gen = get_client_generation()
+    mock_engine = MagicMock()
+    mock_engine.dispose = AsyncMock()
+
+    with (
+        patch("data.client.create_async_engine", return_value=mock_engine),
+        patch("data.client.async_sessionmaker", return_value=MagicMock()),
+    ):
+        init_client("postgresql://user:pass@localhost:5432/grouchibot")
+        after_init = get_client_generation()
+        assert after_init == start_gen + 1
+
+        # Subsequent init_client while initialized is a no-op
+        init_client("postgresql://user:pass@localhost:5432/grouchibot")
+        assert get_client_generation() == after_init
+
+    await close_client()
+    assert get_client_generation() == after_init + 1
+    assert data_client._engine is None

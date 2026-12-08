@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from data import client
-from data.common.clock import freeze_time
+from data.common.clock import freeze_time, override_clock, utc_now
+from data.timeout import cache as timeout_cache
 from data.timeout import executors
 from data.timeout.cache import clear_timeouts_cache
 from data.timeout.models import UserTimeout
@@ -155,3 +156,47 @@ async def test_update_delete_and_prune_timeouts(monkeypatch: pytest.MonkeyPatch)
         prune_mock.assert_awaited_once()
         await get_user_timeout(server_id=111, user_id=222)
         assert select_server_mock.await_count == 4
+
+
+async def test_get_user_timeout_clones_only_matching_entry_and_prune_pins_clock(monkeypatch: pytest.MonkeyPatch):
+    t1 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    t2 = datetime(2026, 12, 7, 12, 5, 0, tzinfo=UTC)
+    first_timeout = UserTimeout(
+        server_id=111,
+        user_id=222,
+        moderator_id=333,
+        created_at=t1,
+        expires_at=t1 + timedelta(minutes=10),
+    )
+    second_timeout = UserTimeout(
+        server_id=111,
+        user_id=444,
+        moderator_id=333,
+        created_at=t1,
+        expires_at=t1 + timedelta(minutes=20),
+    )
+    monkeypatch.setattr(executors, "select_server_timeouts", AsyncMock(return_value=[first_timeout, second_timeout]))
+
+    clone_spy = MagicMock(side_effect=timeout_cache.clone_user_timeout)
+    monkeypatch.setattr(timeout_cache, "clone_user_timeout", clone_spy)
+
+    with freeze_time(t1):
+        loaded = await get_user_timeout(server_id=111, user_id=222)
+    assert loaded is not None and loaded.user_id == 222
+    assert clone_spy.call_count == 1
+
+    # Verify delete_expired_user_timeouts pins clock across executors
+    ticks = iter([t1, t2])
+    observed: list[datetime] = []
+
+    async def _fake_prune(*, session):
+        del session
+        observed.append(utc_now())
+        observed.append(utc_now())
+        return 1
+
+    monkeypatch.setattr(executors, "delete_expired_user_timeout_rows", AsyncMock(side_effect=_fake_prune))
+    with override_clock(lambda: next(ticks)):
+        assert await delete_expired_user_timeouts() == 1
+        assert utc_now() == t2
+    assert observed == [t1, t1]

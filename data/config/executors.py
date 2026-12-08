@@ -14,6 +14,9 @@ async def select_server_config(
 ) -> ServerConfig | None:
     """Selects a `ServerConfig` row with its ordered `roles` relationship loaded.
 
+    Callers reloading inside a write session rely on `populate_existing=True` (or prior
+    `session.expire_all()`) so already-loaded `roles` collections are refreshed.
+
     Args:
         session: Active SQLAlchemy async session.
         server_id: Normalized server Discord snowflake ID.
@@ -57,6 +60,9 @@ async def sync_server_config_roles(
     blocked_role_ids: Sequence[int] | UnsetType = UNSET,
 ) -> None:
     """Replaces configured admin and/or blocked role rows for `server_id` in `server_config_roles`.
+
+    All replaced role types must be deleted before inserting new rows so swapping a role
+    between admin and blocked in one call does not raise `pk_server_config_roles`.
 
     Args:
         session: Active SQLAlchemy async session inside a transaction.

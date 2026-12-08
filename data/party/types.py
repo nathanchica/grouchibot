@@ -96,12 +96,32 @@ class PartyRoleSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class ExpiredPartyMembers:
+    """Expired temporary member user IDs deleted from a single party."""
+
+    server_id: int
+    party_id: UUID
+    alias: str
+    role_id: int | None
+    user_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class UpdatePartyResult:
+    """Outcome of updating party metadata and pruning any expired members."""
+
+    party: Party
+    expired_entries: tuple[ExpiredPartyMembers, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class CreatePartyMembersResult:
     """Outcome of creating one or more member rows on a party."""
 
     party: Party
     created_user_ids: tuple[int, ...]
     skipped_user_ids: tuple[int, ...]
+    expired_entries: tuple[ExpiredPartyMembers, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +130,7 @@ class DeletePartyMemberResult:
 
     party: Party
     deleted: bool
+    expired_entries: tuple[ExpiredPartyMembers, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +139,7 @@ class UpdatePartyMemberResult:
 
     party: Party
     found: bool
+    expired_entries: tuple[ExpiredPartyMembers, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +149,7 @@ class CreatePartyLeadersResult:
     party: Party
     created_user_ids: tuple[int, ...]
     skipped_user_ids: tuple[int, ...]
+    expired_entries: tuple[ExpiredPartyMembers, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,17 +159,7 @@ class DeletePartyLeadersResult:
     party: Party
     deleted_user_ids: tuple[int, ...]
     skipped_user_ids: tuple[int, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class ExpiredPartyMembers:
-    """Expired temporary member user IDs deleted from a single party."""
-
-    server_id: int
-    party_id: UUID
-    alias: str
-    role_id: int | None
-    user_ids: tuple[int, ...]
+    expired_entries: tuple[ExpiredPartyMembers, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

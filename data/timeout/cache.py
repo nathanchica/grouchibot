@@ -9,11 +9,10 @@ from data.timeout.models import UserTimeout
 
 TIMEOUT_CACHE_MAXSIZE: Final[int] = 1024
 TIMEOUT_CACHE_TTL_SECONDS: Final[int] = 60
-_UNINITIALIZED_SCOPE: Final[object] = object()
 
 
-def _get_cache_scope() -> object:
-    return client.get_session_factory() if client.is_client_initialized() else _UNINITIALIZED_SCOPE
+def _get_cache_scope() -> tuple[bool, int]:
+    return (client.is_client_initialized(), client.get_client_generation())
 
 
 def clone_user_timeout(*, timeout: UserTimeout) -> UserTimeout:
@@ -38,6 +37,13 @@ async def _get_cached_server_timeouts(*, scope: object, server_id: int) -> dict[
                 include_expired=False,
             )
     return {item.user_id: item for item in active if item.expires_at > now}
+
+
+async def get_cached_user_timeout(*, server_id: int, user_id: int) -> UserTimeout | None:
+    """Returns a cloned TTL-cached `UserTimeout` for `(server_id, user_id)` if present."""
+    cached = await _get_cached_server_timeouts(scope=_get_cache_scope(), server_id=server_id)
+    item = cached.get(user_id)
+    return clone_user_timeout(timeout=item) if item is not None else None
 
 
 async def get_cached_server_timeouts(*, server_id: int) -> dict[int, UserTimeout]:

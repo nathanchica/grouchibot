@@ -19,6 +19,7 @@ logger = logging.getLogger("grouchibot.data")
 
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
+_client_generation: int = 0
 
 DATABASE_URL_ENV_VAR: Final[str] = "DATABASE_URL"
 DEFAULT_POOL_SIZE: Final[int] = 5
@@ -128,7 +129,7 @@ def init_client(
     disable_prepared_statements: bool | None = None,
 ) -> AsyncEngine:
     """Initializes and caches the singleton SQLAlchemy async engine and session factory."""
-    global _engine, _session_factory
+    global _engine, _session_factory, _client_generation
 
     if _engine is not None:
         return _engine
@@ -177,7 +178,13 @@ def init_client(
     )
     _engine = engine
     _session_factory = session_factory
+    _client_generation += 1
     return _engine
+
+
+def get_client_generation() -> int:
+    """Returns the monotonic client lifecycle generation counter for cache scoping."""
+    return _client_generation
 
 
 def is_client_initialized() -> bool:
@@ -228,10 +235,11 @@ async def ping_database(engine: AsyncEngine | None = None) -> bool:
 
 async def close_client() -> None:
     """Disposes the active PostgreSQL engine pool and resets singleton state."""
-    global _engine, _session_factory
+    global _engine, _session_factory, _client_generation
     active_engine = _engine
     _engine = None
     _session_factory = None
+    _client_generation += 1
     if active_engine is None:
         return
     logger.info("Closing PostgreSQL client connection pool...")

@@ -20,6 +20,9 @@ async def select_party(
 ) -> Party | None:
     """Selects a `Party` with ordered `leaders` and `members` loaded.
 
+    Callers reloading inside a write session rely on `populate_existing=True` (or prior
+    `session.expire_all()`) so already-loaded `leaders`/`members` collections are refreshed.
+
     Args:
         session: Active SQLAlchemy async session.
         server_id: Optional normalized server ID (required when `alias` is provided).
@@ -244,6 +247,9 @@ async def lock_parties_for_update(
 ) -> dict[UUID, Party]:
     """Acquires deterministic `FOR UPDATE` row locks on multiple parties ordered by UUID.
 
+    Must execute with explicit `ORDER BY parties.id FOR UPDATE` in SQL so concurrent
+    transactions lock rows in deterministic UUID order and cannot deadlock.
+
     Args:
         session: Active SQLAlchemy async session inside a transaction.
         server_id: Normalized server Discord snowflake ID.
@@ -329,6 +335,9 @@ async def delete_expired_party_member_rows(
     party_id: UUID | None = None,
 ) -> tuple[ExpiredPartyMembers, ...]:
     """Deletes expired `party_members` rows (`expires_at <= utc_now()`) and bumps affected parties' `updated_at`.
+
+    Must bind `utc_now()` (never SQL `func.now()`) and avoid stale ORM identity-map
+    conflicts when subsequent writes in the same session re-insert a pruned `(party_id, user_id)`.
 
     Args:
         session: Active SQLAlchemy async session inside a transaction.

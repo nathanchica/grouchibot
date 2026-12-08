@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from data import client
 from data.common.clock import freeze_time, override_clock, utc_now
 from data.common.errors import DuplicateRecordError
+from data.common.validators import MAX_BIGINT, MIN_BIGINT
 from data.fame import executors
 from data.fame.constants import FameCardAction, FameSource, FameTransactionType
 from data.fame.models import FameCard, UserFameTotal
@@ -126,7 +127,7 @@ async def test_increment_and_decrement_users_fame(monkeypatch: pytest.MonkeyPatc
             receiver_ids=[222],
             source=FameSource.FAME_RAISE_COMMAND,
         )
-    with pytest.raises(ValueError, match="positive"):
+    with pytest.raises(ValueError, match="greater than or equal to 1"):
         await decrement_users_fame(
             server_id=111,
             giver_id=222,
@@ -240,3 +241,51 @@ async def test_set_users_fame_pins_clock_across_executors_under_stepping_clock(m
 
     assert result == {333: 10}
     assert observed == [t1, t1, t1]
+
+
+async def test_mention_source_auto_derives_idempotency_key_and_set_fame_checks_bigint_overflow(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    insert_tx_mock = AsyncMock(return_value=None)
+    inc_mock = AsyncMock(return_value={333: 1})
+    monkeypatch.setattr(executors, "insert_fame_transactions", insert_tx_mock)
+    monkeypatch.setattr(executors, "increment_user_fame_totals", inc_mock)
+
+    with freeze_time(t0):
+        await increment_users_fame(
+            server_id=111,
+            giver_id=222,
+            receiver_ids=[333],
+            source=FameSource.FAME_MENTION_COMMAND,
+            source_id=999,
+        )
+        assert insert_tx_mock.await_args.kwargs["transactions"][0].idempotency_key == "mention_command:999"
+
+        await decrement_users_fame(
+            server_id=111,
+            giver_id=222,
+            receiver_ids=[333],
+            source=FameSource.DEFAME_MENTION_COMMAND,
+            source_id="888",
+        )
+        assert insert_tx_mock.await_args.kwargs["transactions"][0].idempotency_key == "mention_command:888"
+
+        await increment_users_fame(
+            server_id=111,
+            giver_id=222,
+            receiver_ids=[333],
+            source=FameSource.FAME_RAISE_COMMAND,
+            source_id=777,
+        )
+        assert insert_tx_mock.await_args.kwargs["transactions"][0].idempotency_key is None
+
+    # Signed 64-bit BIGINT delta overflow in set_users_fame
+    monkeypatch.setattr(executors, "overwrite_user_fame_totals", AsyncMock(return_value={333: MIN_BIGINT}))
+    with pytest.raises(ValueError, match="BIGINT"):
+        await set_users_fame(
+            server_id=111,
+            giver_id=222,
+            fame_by_user_id={333: MAX_BIGINT},
+            source=FameSource.FAME_SET_COMMAND,
+        )

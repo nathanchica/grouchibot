@@ -25,6 +25,7 @@ from data.party.types import (
     MovePartyMemberResult,
     PartyMembershipUpdate,
     UpdatePartyMemberResult,
+    UpdatePartyResult,
 )
 
 
@@ -79,7 +80,7 @@ async def update_party(
     access: PartyAccess | str | UnsetType = UNSET,
     description: str | UnsetType | None = UNSET,
     role_id: SnowflakeInput | UnsetType | None = UNSET,
-) -> Party | None:
+) -> UpdatePartyResult | None:
     """Partially updates editable metadata on an existing party.
 
     Args:
@@ -93,7 +94,8 @@ async def update_party(
         role_id: Updated Discord role ID, `None` to clear, or `UNSET` to leave unchanged.
 
     Returns:
-        The updated `Party` (with `leaders` and `members` loaded), or `None` if missing.
+        An `UpdatePartyResult` with the updated `Party` and any `expired_entries`, or `None` if
+        missing.
     """
     return await handle_update_party(
         party_id=party_id,

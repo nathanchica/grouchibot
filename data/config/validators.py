@@ -1,31 +1,26 @@
 import re
 from collections.abc import Iterable
+from typing import Annotated
 
 import emoji
+from pydantic import BeforeValidator, Field, model_validator
 
 from data.common.errors import RoleOverlapError
-from data.common.validators import normalize_snowflakes, validate_str_enum
-from data.config.constants import EmbedColor
+from data.common.types import UNSET, UnsetType
+from data.common.validators import (
+    MAX_BIGINT,
+    DataInputModel,
+    SnowflakeId,
+    UniqueSnowflakes,
+    str_enum_validator,
+)
+from data.config.constants import (
+    SERVER_CONFIG_MAX_ADMIN_ROLES,
+    SERVER_CONFIG_MAX_BLOCKED_ROLES,
+    EmbedColor,
+)
 
 _CUSTOM_EMOJI_TAG_RE = re.compile(r"^<a?:[A-Za-z0-9_]+:(?P<id>[0-9]+)>$")
-
-
-def validate_embed_color(value: object) -> EmbedColor:
-    """Validates and normalizes an embed color preset name or enum to `EmbedColor`."""
-    return validate_str_enum(value, enum_cls=EmbedColor, field_name="embed_color")
-
-
-def normalize_config_role_ids(
-    role_ids: Iterable[object],
-    *,
-    max_roles: int,
-    param_name: str,
-) -> list[int]:
-    """Validates, deduplicates, and enforces max count on server config role IDs."""
-    normalized = normalize_snowflakes(role_ids, field_name="role_id", param_name=param_name)
-    if len(normalized) > max_roles:
-        raise ValueError(f"{param_name} cannot exceed {max_roles} roles")
-    return normalized
 
 
 def ensure_disjoint_roles(
@@ -57,54 +52,74 @@ def emoji_comparison_key(value: str) -> str:
     return value.replace("\ufe0f", "").replace("\ufe0e", "")
 
 
-def normalize_emoji(value: object, *, field_name: str = "emoji") -> str:
-    """Validates and normalizes a custom emoji ID, `<a?:name:id>` tag, or standard Unicode emoji."""
+def _normalize_custom_emoji_int(parsed: int) -> str:
+    if parsed <= 0 or parsed > MAX_BIGINT:
+        raise ValueError(f"emoji ID must be between 1 and {MAX_BIGINT}")
+    return str(parsed)
+
+
+def _coerce_emoji(value: object) -> str:
     if isinstance(value, bool) or not isinstance(value, str | int):
-        raise ValueError(f"{field_name} must be a valid emoji string or custom emoji ID")
+        raise ValueError("emoji must be a valid emoji string or custom emoji ID")
 
     if isinstance(value, int):
-        if value <= 0:
-            raise ValueError(f"{field_name} must be a positive custom emoji ID")
-        return str(value)
+        return _normalize_custom_emoji_int(value)
 
     normalized = value.strip()
     if not normalized:
-        raise ValueError(f"{field_name} must be a non-empty emoji or custom emoji ID")
+        raise ValueError("emoji must be a non-empty emoji or custom emoji ID")
 
     if normalized.isascii() and normalized.isdigit():
-        if int(normalized) <= 0:
-            raise ValueError(f"{field_name} must be a positive custom emoji ID")
-        return normalized
+        return _normalize_custom_emoji_int(int(normalized))
 
     tag_match = _CUSTOM_EMOJI_TAG_RE.match(normalized)
     if tag_match is not None:
-        emoji_id = tag_match.group("id")
-        if int(emoji_id) <= 0:
-            raise ValueError(f"{field_name} must be a positive custom emoji ID")
-        return emoji_id
+        return _normalize_custom_emoji_int(int(tag_match.group("id")))
 
     if is_single_unicode_emoji(normalized):
         return normalized
 
-    raise ValueError(f"{field_name} must be a standard Unicode emoji, custom emoji ID, or <:name:id> tag")
+    raise ValueError("emoji must be a standard Unicode emoji, custom emoji ID, or <:name:id> tag")
 
 
-def normalize_optional_emoji(value: object, *, field_name: str = "emoji") -> str | None:
-    """Validates and normalizes an optional emoji, returning `None` if unset."""
-    if value is None:
-        return None
-    return normalize_emoji(value, field_name=field_name)
+EmbedColorField = Annotated[EmbedColor, str_enum_validator(EmbedColor)]
+AdminRoleIds = Annotated[UniqueSnowflakes, Field(max_length=SERVER_CONFIG_MAX_ADMIN_ROLES)]
+BlockedRoleIds = Annotated[UniqueSnowflakes, Field(max_length=SERVER_CONFIG_MAX_BLOCKED_ROLES)]
+NormalizedEmoji = Annotated[str, BeforeValidator(_coerce_emoji)]
 
 
-def ensure_distinct_fame_emojis(
-    *,
-    fame_emoji_id: str | None,
-    defame_emoji_id: str | None,
-) -> None:
-    """Raises `ValueError` if both emojis are configured and resolve to the same comparison key."""
-    if (
-        fame_emoji_id is not None
-        and defame_emoji_id is not None
-        and emoji_comparison_key(fame_emoji_id) == emoji_comparison_key(defame_emoji_id)
-    ):
-        raise ValueError("fame_emoji_id and defame_emoji_id must be different")
+class GetServerConfigInput(DataInputModel):
+    """Validated input parameters for fetching a server configuration."""
+
+    server_id: SnowflakeId
+    use_cache: bool = True
+
+
+class DeleteServerConfigInput(DataInputModel):
+    """Validated input parameters for deleting a server configuration."""
+
+    server_id: SnowflakeId
+
+
+class UpdateServerConfigInput(DataInputModel):
+    """Validated input parameters for upserting or partially updating a server configuration."""
+
+    server_id: SnowflakeId
+    embed_color: EmbedColorField | UnsetType = UNSET
+    admin_role_ids: AdminRoleIds | UnsetType = UNSET
+    blocked_role_ids: BlockedRoleIds | UnsetType = UNSET
+    party_divider_role_id: SnowflakeId | UnsetType | None = UNSET
+    fame_emoji_id: NormalizedEmoji | UnsetType | None = UNSET
+    defame_emoji_id: NormalizedEmoji | UnsetType | None = UNSET
+
+    @model_validator(mode="after")
+    def _validate_distinct_fame_emojis(self) -> "UpdateServerConfigInput":
+        if (
+            not isinstance(self.fame_emoji_id, UnsetType)
+            and not isinstance(self.defame_emoji_id, UnsetType)
+            and self.fame_emoji_id is not None
+            and self.defame_emoji_id is not None
+            and emoji_comparison_key(self.fame_emoji_id) == emoji_comparison_key(self.defame_emoji_id)
+        ):
+            raise ValueError("fame_emoji_id and defame_emoji_id must be different")
+        return self

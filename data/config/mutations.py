@@ -13,8 +13,8 @@ async def update_server_config(
     admin_role_ids: Iterable[SnowflakeInput] | UnsetType = UNSET,
     blocked_role_ids: Iterable[SnowflakeInput] | UnsetType = UNSET,
     party_divider_role_id: SnowflakeInput | UnsetType | None = UNSET,
-    fame_emoji_id: str | UnsetType | None = UNSET,
-    defame_emoji_id: str | UnsetType | None = UNSET,
+    fame_emoji_id: SnowflakeInput | UnsetType | None = UNSET,
+    defame_emoji_id: SnowflakeInput | UnsetType | None = UNSET,
 ) -> ServerConfig:
     """Creates or partially updates a server's configuration.
 

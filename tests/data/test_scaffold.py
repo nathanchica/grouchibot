@@ -44,6 +44,7 @@ from data.party.types import (
     PermanentMembership,
     TemporaryMembership,
     UpdatePartyMemberResult,
+    UpdatePartyResult,
 )
 from data.timeout.cache import clear_timeouts_cache
 
@@ -606,6 +607,14 @@ def test_fame_and_party_result_dataclasses_are_frozen():
             DeleteExpiredPartyMembersResult(parties_updated=1, members_deleted=1, expired_by_party=(expired,)),
             "members_deleted",
             0,
+        ),
+        (
+            UpdatePartyResult(
+                party=party,
+                expired_entries=(expired,),
+            ),
+            "expired_entries",
+            (),
         ),
         (
             MovePartyMemberResult(

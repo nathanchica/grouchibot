@@ -4,24 +4,17 @@ from data import client
 from data.common.clock import pin_clock
 from data.common.pagination import compute_page_bounds
 from data.common.types import SnowflakeInput, UUIDInput
-from data.common.validators import (
-    normalize_optional_snowflake,
-    normalize_snowflake,
-    normalize_snowflakes,
-    normalize_uuid,
-    validate_bool,
-    validate_int,
-    validate_positive_int,
-)
 from data.party import executors
 from data.party.constants import DEFAULT_PARTY_MEMBERS_PAGE_SIZE, DEFAULT_PARTY_PAGE_SIZE, PartyCategory
 from data.party.models import Party
 from data.party.types import PartyListPage, PartyMembersPage, PartyRoleSnapshot, PartySummary
 from data.party.validators import (
-    resolve_party_lookup_args,
-    validate_party_alias,
-    validate_party_alias_prefix,
-    validate_party_category,
+    GetPartiesInput,
+    GetPartyInput,
+    GetPartyMembersInput,
+    GetPartyRoleIdsInput,
+    GetPartyRoleSnapshotInput,
+    GetPartySummaryInput,
 )
 
 
@@ -33,21 +26,20 @@ async def handle_get_party(
     include_expired: bool = False,
 ) -> Party | None:
     """Validates lookup args and fetches a single `Party` by UUID or `(server_id, alias)`."""
-    normalized_server_id, normalized_party_id, normalized_alias = resolve_party_lookup_args(
+    params = GetPartyInput(
         server_id=server_id,
         party_id=party_id,
         alias=alias,
-        require_server_id=False,
+        include_expired=include_expired,
     )
-    validated_include_expired = validate_bool(include_expired, field_name="include_expired")
 
     async with client.get_session() as session:
         return await executors.select_party(
             session=session,
-            server_id=normalized_server_id,
-            party_id=normalized_party_id,
-            alias=normalized_alias,
-            include_expired=validated_include_expired,
+            server_id=params.server_id,
+            party_id=params.party_id,
+            alias=params.alias,
+            include_expired=params.include_expired,
         )
 
 
@@ -63,46 +55,41 @@ async def handle_get_parties(
     leader_user_id: SnowflakeInput | None = None,
 ) -> PartyListPage:
     """Validates list filters and loads a paginated slice of parties ordered by `alias`."""
-    normalized_server_id = normalize_snowflake(server_id, field_name="server_id")
-    validated_page = validate_int(page, field_name="page")
-    validated_page_size = validate_positive_int(page_size, field_name="page_size")
+    params = GetPartiesInput(
+        server_id=server_id,
+        page=page,
+        page_size=page_size,
+        categories=categories,
+        alias_prefix=alias_prefix,
+        exclude_alias=exclude_alias,
+        member_user_id=member_user_id,
+        leader_user_id=leader_user_id,
+    )
 
-    normalized_categories: list[PartyCategory] | None = None
-    if categories is not None:
-        if isinstance(categories, str | bytes) or not isinstance(categories, Sequence):
-            raise TypeError("categories must be a sequence of PartyCategory values, not a string")
-        deduped = list(dict.fromkeys(validate_party_category(cat) for cat in categories))
-        normalized_categories = deduped or None
-
-    normalized_prefix = validate_party_alias_prefix(alias_prefix)
-    if normalized_prefix is None:
+    if params.alias_prefix is None or params.categories == []:
         return PartyListPage(
             entries=(),
             page=0,
-            page_size=validated_page_size,
+            page_size=params.page_size,
             total_count=0,
             total_pages=1,
         )
-
-    normalized_exclude = validate_party_alias(exclude_alias, allow_reserved=True) if exclude_alias is not None else None
-    normalized_member_id = normalize_optional_snowflake(member_user_id, field_name="member_user_id")
-    normalized_leader_id = normalize_optional_snowflake(leader_user_id, field_name="leader_user_id")
 
     with pin_clock():
         async with client.get_session() as session:
             total_count = await executors.count_parties(
                 session=session,
-                server_id=normalized_server_id,
-                categories=normalized_categories,
-                alias_prefix=normalized_prefix,
-                exclude_alias=normalized_exclude,
-                member_user_id=normalized_member_id,
-                leader_user_id=normalized_leader_id,
+                server_id=params.server_id,
+                categories=params.categories,
+                alias_prefix=params.alias_prefix,
+                exclude_alias=params.exclude_alias,
+                member_user_id=params.member_user_id,
+                leader_user_id=params.leader_user_id,
             )
             bounds = compute_page_bounds(
                 total_count=total_count,
-                page=validated_page,
-                page_size=validated_page_size,
+                page=params.page,
+                page_size=params.page_size,
             )
             if bounds.total_count == 0:
                 return PartyListPage(
@@ -115,14 +102,14 @@ async def handle_get_parties(
 
             entries = await executors.select_parties_page(
                 session=session,
-                server_id=normalized_server_id,
+                server_id=params.server_id,
                 offset=bounds.offset,
                 limit=bounds.page_size,
-                categories=normalized_categories,
-                alias_prefix=normalized_prefix,
-                exclude_alias=normalized_exclude,
-                member_user_id=normalized_member_id,
-                leader_user_id=normalized_leader_id,
+                categories=params.categories,
+                alias_prefix=params.alias_prefix,
+                exclude_alias=params.exclude_alias,
+                member_user_id=params.member_user_id,
+                leader_user_id=params.leader_user_id,
             )
 
     return PartyListPage(
@@ -141,20 +128,18 @@ async def handle_get_party_summary(
     alias: str | None = None,
 ) -> PartySummary | None:
     """Validates lookup args and returns compact party metadata and active member count."""
-    normalized_server_id, normalized_party_id, normalized_alias = resolve_party_lookup_args(
+    params = GetPartySummaryInput(
         server_id=server_id,
         party_id=party_id,
         alias=alias,
-        require_server_id=True,
     )
-    assert normalized_server_id is not None
 
     async with client.get_session() as session:
         return await executors.select_party_summary(
             session=session,
-            server_id=normalized_server_id,
-            party_id=normalized_party_id,
-            alias=normalized_alias,
+            server_id=params.server_id,
+            party_id=params.party_id,
+            alias=params.alias,
         )
 
 
@@ -169,25 +154,23 @@ async def handle_get_party_members(
     leaders_first: bool = True,
 ) -> PartyMembersPage | None:
     """Validates lookup/pagination args and returns a paginated slice of party members."""
-    normalized_server_id, normalized_party_id, normalized_alias = resolve_party_lookup_args(
+    params = GetPartyMembersInput(
         server_id=server_id,
         party_id=party_id,
         alias=alias,
-        require_server_id=True,
+        page=page,
+        page_size=page_size,
+        include_expired=include_expired,
+        leaders_first=leaders_first,
     )
-    assert normalized_server_id is not None
-    validated_page = validate_int(page, field_name="page")
-    validated_page_size = validate_positive_int(page_size, field_name="page_size")
-    validated_include_expired = validate_bool(include_expired, field_name="include_expired")
-    validated_leaders_first = validate_bool(leaders_first, field_name="leaders_first")
 
     with pin_clock():
         async with client.get_session() as session:
             resolved_party_id = await executors.resolve_party_id(
                 session=session,
-                server_id=normalized_server_id,
-                party_id=normalized_party_id,
-                alias=normalized_alias,
+                server_id=params.server_id,
+                party_id=params.party_id,
+                alias=params.alias,
             )
             if resolved_party_id is None:
                 return None
@@ -195,12 +178,12 @@ async def handle_get_party_members(
             total_count = await executors.count_party_members(
                 session=session,
                 party_id=resolved_party_id,
-                include_expired=validated_include_expired,
+                include_expired=params.include_expired,
             )
             bounds = compute_page_bounds(
                 total_count=total_count,
-                page=validated_page,
-                page_size=validated_page_size,
+                page=params.page,
+                page_size=params.page_size,
             )
             if bounds.total_count == 0:
                 return PartyMembersPage(
@@ -216,8 +199,8 @@ async def handle_get_party_members(
                 party_id=resolved_party_id,
                 offset=bounds.offset,
                 limit=bounds.page_size,
-                include_expired=validated_include_expired,
-                leaders_first=validated_leaders_first,
+                include_expired=params.include_expired,
+                leaders_first=params.leaders_first,
             )
 
     return PartyMembersPage(
@@ -236,18 +219,18 @@ async def handle_get_party_role_snapshot(
     user_ids: Sequence[SnowflakeInput] | None = None,
 ) -> PartyRoleSnapshot | None:
     """Validates inputs and returns an authoritative snapshot for party role reconciliation."""
-    normalized_party_id = normalize_uuid(party_id, field_name="party_id")
-    normalized_server_id = normalize_snowflake(server_id, field_name="server_id")
-    normalized_user_ids = (
-        normalize_snowflakes(user_ids, field_name="user_id", param_name="user_ids") if user_ids is not None else None
+    params = GetPartyRoleSnapshotInput(
+        party_id=party_id,
+        server_id=server_id,
+        user_ids=user_ids,
     )
 
     async with client.get_session() as session:
         return await executors.select_party_role_snapshot(
             session=session,
-            party_id=normalized_party_id,
-            server_id=normalized_server_id,
-            user_ids=normalized_user_ids,
+            party_id=params.party_id,
+            server_id=params.server_id,
+            user_ids=params.user_ids,
         )
 
 
@@ -257,16 +240,13 @@ async def handle_get_party_role_ids(
     role_ids: Iterable[SnowflakeInput] | None = None,
 ) -> list[int]:
     """Validates inputs and returns managed party role IDs in `server_id`."""
-    normalized_server_id = normalize_snowflake(server_id, field_name="server_id")
-    normalized_roles: list[int] | None = None
-    if role_ids is not None:
-        normalized_roles = normalize_snowflakes(role_ids, field_name="role_id", param_name="role_ids")
-        if not normalized_roles:
-            return []
+    params = GetPartyRoleIdsInput(server_id=server_id, role_ids=role_ids)
+    if params.role_ids == []:
+        return []
 
     async with client.get_session() as session:
         return await executors.select_party_role_ids(
             session=session,
-            server_id=normalized_server_id,
-            role_ids=normalized_roles,
+            server_id=params.server_id,
+            role_ids=params.role_ids,
         )

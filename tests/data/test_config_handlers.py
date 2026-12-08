@@ -19,10 +19,11 @@ from data.config.queries import get_server_config
 @pytest.fixture(autouse=True)
 def _clean_config_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     clear_server_config_cache()
+    fake_session = MagicMock()
 
     @asynccontextmanager
     async def _fake_session_ctx() -> AsyncIterator[MagicMock]:
-        yield MagicMock()
+        yield fake_session
 
     monkeypatch.setattr(client, "get_session", _fake_session_ctx)
     monkeypatch.setattr(client, "get_transaction", _fake_session_ctx)
@@ -55,7 +56,36 @@ async def test_get_server_config_defaults_and_cache_cloning(monkeypatch: pytest.
     assert select_mock.await_count == 2
 
 
+async def test_get_server_config_cache_scope_isolates_across_client_generations(monkeypatch: pytest.MonkeyPatch):
+    gen = 1
+    monkeypatch.setattr(client, "is_client_initialized", lambda: True)
+    monkeypatch.setattr(client, "get_client_generation", lambda: gen)
+
+    first_cfg = ServerConfig(server_id=111, embed_color=EmbedColor.AQUA, roles=[])
+    second_cfg = ServerConfig(server_id=111, embed_color=EmbedColor.RED, roles=[])
+    select_mock = AsyncMock(side_effect=[first_cfg, second_cfg])
+    monkeypatch.setattr(executors, "select_server_config", select_mock)
+
+    loaded_1 = await get_server_config(server_id=111)
+    assert loaded_1.embed_color == EmbedColor.AQUA
+    assert select_mock.await_count == 1
+
+    # Advancing client generation forces a fresh DB read under the new cache scope
+    gen = 2
+    loaded_2 = await get_server_config(server_id=111)
+    assert loaded_2.embed_color == EmbedColor.RED
+    assert select_mock.await_count == 2
+
+
 async def test_update_server_config_validates_syncs_roles_and_invalidates_cache(monkeypatch: pytest.MonkeyPatch):
+    fake_session = MagicMock()
+
+    @asynccontextmanager
+    async def _fake_tx_ctx() -> AsyncIterator[MagicMock]:
+        yield fake_session
+
+    monkeypatch.setattr(client, "get_transaction", _fake_tx_ctx)
+
     initial = ServerConfig(server_id=111, embed_color=EmbedColor.AQUA, roles=[])
     select_mock = AsyncMock(return_value=initial)
     upsert_mock = AsyncMock(return_value=ServerConfig(server_id=111, embed_color=EmbedColor.GOLD, roles=[]))
@@ -84,7 +114,7 @@ async def test_update_server_config_validates_syncs_roles_and_invalidates_cache(
         embed_color="gold",
         admin_role_ids=["10", 10],
         blocked_role_ids=[20],
-        fame_emoji_id="<:star:12345>",
+        fame_emoji_id="<:star:00012345>",
         defame_emoji_id="💀",
     )
     assert saved.embed_color == EmbedColor.GOLD
@@ -96,6 +126,17 @@ async def test_update_server_config_validates_syncs_roles_and_invalidates_cache(
     sync_mock.assert_awaited_once()
     assert sync_mock.await_args.kwargs["admin_role_ids"] == [10]
     assert sync_mock.await_args.kwargs["blocked_role_ids"] == [20]
+    fake_session.expire_all.assert_called_once_with()
+
+    # Also test int and leading-zero string emoji normalization
+    saved_int = await update_server_config(
+        server_id=111,
+        fame_emoji_id=98765,
+        defame_emoji_id="00042",
+    )
+    assert saved_int.embed_color == EmbedColor.GOLD
+    assert upsert_mock.await_args.kwargs["fame_emoji_id"] == "98765"
+    assert upsert_mock.await_args.kwargs["defame_emoji_id"] == "42"
 
     # Cache was invalidated so next read hits DB again
     refetched = await get_server_config(server_id=111)
@@ -112,8 +153,11 @@ async def test_update_server_config_rejects_invalid_inputs_and_translates_pg_err
     with pytest.raises(ValueError, match="must be different"):
         await update_server_config(server_id=111, fame_emoji_id="⭐", defame_emoji_id="⭐️")
 
-    with pytest.raises(ValueError, match="cannot exceed 25"):
+    with pytest.raises(ValueError, match="at most 25"):
         await update_server_config(server_id=111, admin_role_ids=list(range(1, 27)))
+
+    with pytest.raises(ValueError, match="between 1 and"):
+        await update_server_config(server_id=111, fame_emoji_id="<:zero:000>")
 
     # Translates DB check violation for distinct emojis when only one was supplied
     check_orig = SimpleNamespace(

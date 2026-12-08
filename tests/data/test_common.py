@@ -1,8 +1,10 @@
-from datetime import timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from types import SimpleNamespace
+from typing import Annotated
 from uuid import UUID, uuid4
 
 import pytest
+from pydantic import Field, TypeAdapter, ValidationError
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from data.client import DatabaseNotInitializedError
@@ -20,21 +22,19 @@ from data.common.pagination import compute_page_bounds
 from data.common.validators import (
     MAX_BIGINT,
     MIN_BIGINT,
-    normalize_nonempty_str,
-    normalize_optional_nonempty_str,
-    normalize_optional_snowflake,
-    normalize_optional_source_id,
-    normalize_optional_uuid,
+    BigInt,
+    DataInputModel,
+    NonEmptyStr,
+    NormalizedUUID,
+    PositiveBigInt,
+    PositiveTimedelta,
+    SnowflakeId,
+    SourceId,
+    UniqueSnowflakes,
+    UtcDatetime,
     normalize_single_line,
-    normalize_snowflake,
-    normalize_snowflakes,
-    normalize_uuid,
+    str_enum_validator,
     strip_unsafe_chars,
-    validate_bool,
-    validate_int,
-    validate_positive_int,
-    validate_positive_timedelta,
-    validate_str_enum,
 )
 from data.config.constants import EmbedColor
 
@@ -78,75 +78,165 @@ def test_capacity_errors_record_metadata():
     assert "25" in str(leader_err)
 
 
-def test_snowflake_and_uuid_normalizers():
-    assert normalize_snowflake(12345) == 12345
-    assert normalize_snowflake(" 67890 ") == 67890
-    assert normalize_optional_snowflake(None) is None
-    assert normalize_optional_snowflake("42") == 42
-
-    for bad in (None, True, False, 0, -5, MAX_BIGINT + 1, "", "abc", "12.3", 12.5):
-        with pytest.raises(ValueError):
-            normalize_snowflake(bad)
-
-    assert normalize_snowflakes([111, "111", 222, "333", 222]) == [111, 222, 333]
-    with pytest.raises(TypeError):
-        normalize_snowflakes("12345")
-    with pytest.raises(TypeError):
-        normalize_snowflakes(b"12345")
+def test_pydantic_snowflake_and_uuid_types():
+    class _Model(DataInputModel):
+        sf: SnowflakeId
+        opt_sf: SnowflakeId | None = None
+        sfs: UniqueSnowflakes = Field(default_factory=list)
+        uid: NormalizedUUID
+        opt_uid: NormalizedUUID | None = None
 
     uid = uuid4()
-    assert normalize_uuid(uid) == uid
-    assert normalize_uuid(f"  {uid}  ") == uid
-    assert isinstance(normalize_uuid(uid.hex), UUID)
-    assert normalize_optional_uuid(None) is None
-    assert normalize_optional_uuid(str(uid)) == uid
+    parsed = _Model(
+        sf=" 67890 ",
+        opt_sf="42",
+        sfs=[111, "111", 222, "333", 222],
+        uid=f"  {uid}  ",
+        opt_uid=uid.hex,
+    )
+    assert parsed.sf == 67890
+    assert parsed.opt_sf == 42
+    assert parsed.sfs == [111, 222, 333]
+    assert parsed.uid == uid
+    assert isinstance(parsed.opt_uid, UUID) and parsed.opt_uid == uid
+
+    none_opt = _Model(sf=12345, uid=uid)
+    assert none_opt.opt_sf is None
+    assert none_opt.opt_uid is None
+
+    sf_adapter = TypeAdapter(SnowflakeId)
+    for bad in (None, True, False, 0, -5, MAX_BIGINT + 1, "", "abc", "12.3", 12.5):
+        with pytest.raises(ValidationError):
+            sf_adapter.validate_python(bad)
+
+    sfs_adapter = TypeAdapter(UniqueSnowflakes)
+    with pytest.raises(ValidationError):
+        sfs_adapter.validate_python("12345")
+    with pytest.raises(ValidationError):
+        sfs_adapter.validate_python(b"12345")
+
+    uuid_adapter = TypeAdapter(NormalizedUUID)
     for bad_uuid in (None, 123, "not-a-uuid"):
-        with pytest.raises(ValueError):
-            normalize_uuid(bad_uuid)
+        with pytest.raises(ValidationError):
+            uuid_adapter.validate_python(bad_uuid)
 
 
-def test_string_enum_number_and_timedelta_validators():
-    assert normalize_nonempty_str("  hello  ", field_name="name") == "hello"
-    assert normalize_optional_nonempty_str(None, field_name="name") is None
-    assert normalize_optional_nonempty_str("  ok ", field_name="name") == "ok"
+def test_pydantic_string_enum_number_timedelta_and_datetime_types():
+    ColorField = Annotated[EmbedColor, str_enum_validator(EmbedColor)]
+
+    class _Model(DataInputModel):
+        name: NonEmptyStr
+        opt_name: NonEmptyStr | None = None
+        source_id: SourceId | None = None
+        color: ColorField
+        amount: BigInt
+        pos_amount: PositiveBigInt
+        flag: bool
+        ttl: PositiveTimedelta
+        dt: UtcDatetime
+
+    pst = timezone(timedelta(hours=-8))
+    parsed = _Model(
+        name="  hello  ",
+        opt_name="  ok ",
+        source_id=999,
+        color=" BLURPLE ",
+        amount=MIN_BIGINT,
+        pos_amount=1,
+        flag=True,
+        ttl=timedelta(seconds=1),
+        dt=datetime(2026, 12, 7, 4, 0, 0, tzinfo=pst),
+    )
+    assert parsed.name == "hello"
+    assert parsed.opt_name == "ok"
+    assert parsed.source_id == "999"
+    assert parsed.color == EmbedColor.BLURPLE
+    assert parsed.amount == MIN_BIGINT
+    assert parsed.pos_amount == 1
+    assert parsed.flag is True
+    assert parsed.dt == datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+
+    assert _Model(
+        name="a",
+        source_id=" msg-1 ",
+        color=EmbedColor.RED,
+        amount=-5,
+        pos_amount=1,
+        flag=False,
+        ttl=timedelta(seconds=1),
+        dt=datetime(2026, 12, 7, 12, 0, 0),
+    ).dt == datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+
     for bad_str in (None, 123, "", "   "):
-        with pytest.raises(ValueError):
-            normalize_nonempty_str(bad_str, field_name="name")
+        with pytest.raises(ValidationError):
+            _Model.model_validate(
+                {
+                    "name": bad_str,
+                    "color": EmbedColor.RED,
+                    "amount": 1,
+                    "pos_amount": 1,
+                    "flag": True,
+                    "ttl": timedelta(seconds=1),
+                    "dt": datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC),
+                }
+            )
 
-    assert normalize_optional_source_id(None) is None
-    assert normalize_optional_source_id(999) == "999"
-    assert normalize_optional_source_id(" msg-1 ") == "msg-1"
+    src_adapter = TypeAdapter(SourceId | None)
+    assert src_adapter.validate_python(None) is None
     for bad_src in (True, 0, -1, MAX_BIGINT + 1, "   "):
-        with pytest.raises(ValueError):
-            normalize_optional_source_id(bad_src)
+        with pytest.raises(ValidationError):
+            src_adapter.validate_python(bad_src)
 
     # Preserves ZWJ (\u200d) while stripping other Cf/Cc chars
     assert strip_unsafe_chars(text="a\u200db\u200ec\x00d") == "a\u200dbcd"
     assert normalize_single_line(text="  hello\n\t world  ") == "hello world"
     assert normalize_single_line(text="\u200b   \u200d") is None
 
-    assert validate_str_enum(" BLURPLE ", enum_cls=EmbedColor, field_name="embed_color") == EmbedColor.BLURPLE
-    assert validate_str_enum(EmbedColor.RED, enum_cls=EmbedColor, field_name="embed_color") == EmbedColor.RED
-    with pytest.raises(ValueError):
-        validate_str_enum("magenta", enum_cls=EmbedColor, field_name="embed_color")
+    color_adapter = TypeAdapter(ColorField)
+    with pytest.raises(ValidationError):
+        color_adapter.validate_python("magenta")
 
-    assert validate_int(-5, field_name="amount") == -5
-    assert validate_int(MIN_BIGINT, field_name="amount") == MIN_BIGINT
-    assert validate_positive_int(1, field_name="amount") == 1
+    int_adapter = TypeAdapter(BigInt)
     for bad_int in (True, False, "1", MIN_BIGINT - 1, MAX_BIGINT + 1):
-        with pytest.raises(ValueError):
-            validate_int(bad_int, field_name="amount")
-    with pytest.raises(ValueError):
-        validate_positive_int(0, field_name="amount")
+        with pytest.raises(ValidationError):
+            _Model.model_validate(
+                {
+                    "name": "ok",
+                    "color": EmbedColor.RED,
+                    "amount": bad_int,
+                    "pos_amount": 1,
+                    "flag": True,
+                    "ttl": timedelta(seconds=1),
+                    "dt": datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC),
+                }
+            )
+    assert int_adapter.validate_python(MIN_BIGINT) == MIN_BIGINT
 
-    assert validate_bool(True, field_name="flag") is True
-    with pytest.raises(ValueError):
-        validate_bool(1, field_name="flag")
+    pos_adapter = TypeAdapter(PositiveBigInt)
+    with pytest.raises(ValidationError):
+        pos_adapter.validate_python(0)
 
-    assert validate_positive_timedelta(timedelta(seconds=1), field_name="ttl") == timedelta(seconds=1)
+    bool_adapter = TypeAdapter(Annotated[bool, DataInputModel.model_fields]) if False else _Model
+    with pytest.raises(ValidationError):
+        bool_adapter(
+            name="ok",
+            color=EmbedColor.RED,
+            amount=1,
+            pos_amount=1,
+            flag=1,  # type: ignore[arg-type]
+            ttl=timedelta(seconds=1),
+            dt=datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC),
+        )
+
+    ttl_adapter = TypeAdapter(PositiveTimedelta, config=DataInputModel.model_config)
     for bad_td in (timedelta(0), timedelta(seconds=-1), 10):
-        with pytest.raises(ValueError):
-            validate_positive_timedelta(bad_td, field_name="ttl")
+        with pytest.raises(ValidationError):
+            ttl_adapter.validate_python(bad_td)
+
+    dt_adapter = TypeAdapter(UtcDatetime, config=DataInputModel.model_config)
+    for bad_dt in (date(2026, 12, 7), "2026-12-07T12:00:00Z"):
+        with pytest.raises(ValidationError):
+            dt_adapter.validate_python(bad_dt)
 
 
 def test_compute_page_bounds_clamps_and_handles_empty():
@@ -159,5 +249,12 @@ def test_compute_page_bounds_clamps_and_handles_empty():
     clamped = compute_page_bounds(total_count=51, page=99, page_size=25)
     assert (clamped.page, clamped.total_pages, clamped.offset) == (2, 3, 50)
 
-    with pytest.raises(ValueError, match="total_count cannot be negative"):
+    bigint = compute_page_bounds(total_count=9007199254740993, page=9007199254740992, page_size=1)
+    assert (bigint.page, bigint.total_pages, bigint.offset) == (
+        9007199254740992,
+        9007199254740993,
+        9007199254740992,
+    )
+
+    with pytest.raises(ValueError):
         compute_page_bounds(total_count=-1, page=0, page_size=25)

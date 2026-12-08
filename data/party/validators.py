@@ -1,19 +1,26 @@
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import datetime
-from uuid import UUID
+from typing import Annotated
+
+from pydantic import BeforeValidator, Field, TypeAdapter, model_validator
 
 from data.common.clock import ensure_utc_datetime, utc_now
-from data.common.types import SnowflakeInput, UUIDInput
+from data.common.types import UNSET, UnsetType
 from data.common.validators import (
-    normalize_optional_snowflake,
+    BigInt,
+    DataInputModel,
+    NormalizedUUID,
+    PositiveBigInt,
+    SnowflakeId,
+    UniqueSnowflakes,
+    UtcDatetime,
     normalize_single_line,
-    normalize_snowflake,
-    normalize_uuid,
-    validate_str_enum,
+    str_enum_validator,
 )
 from data.party.constants import (
+    DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
+    DEFAULT_PARTY_PAGE_SIZE,
     PARTY_ALIAS_MAX_LENGTH,
     PARTY_ALIAS_PATTERN,
     PARTY_BIO_MAX_LENGTH,
@@ -34,33 +41,7 @@ from data.party.types import (
 _PARTY_ALIAS_RE = re.compile(PARTY_ALIAS_PATTERN)
 
 
-@dataclass(frozen=True, slots=True)
-class NormalizedPartyMemberInput:
-    """Validated and normalized payload for creating a party member row."""
-
-    user_id: int
-    membership_type: PartyMembershipType
-    bio: str | None
-    expires_at: datetime | None
-
-
-def validate_party_category(value: object) -> PartyCategory:
-    """Validates and normalizes a party category value to `PartyCategory`."""
-    return validate_str_enum(value, enum_cls=PartyCategory, field_name="category")
-
-
-def validate_party_access(value: object) -> PartyAccess:
-    """Validates and normalizes a party access value to `PartyAccess`."""
-    return validate_str_enum(value, enum_cls=PartyAccess, field_name="access")
-
-
-def validate_party_membership_type(value: object) -> PartyMembershipType:
-    """Validates and normalizes a party membership type value to `PartyMembershipType`."""
-    return validate_str_enum(value, enum_cls=PartyMembershipType, field_name="membership_type")
-
-
-def validate_party_name(value: object) -> str:
-    """Validates and single-line normalizes a required party display name (1-50 chars)."""
+def _coerce_party_name(value: object) -> str:
     if not isinstance(value, str):
         raise ValueError("name must be a string")
     normalized = normalize_single_line(text=value)
@@ -71,8 +52,7 @@ def validate_party_name(value: object) -> str:
     return normalized
 
 
-def validate_party_alias(value: object, *, allow_reserved: bool = False) -> str:
-    """Validates and lowercases a party alias (`^[a-z0-9_-]{1,8}$`), optionally rejecting reserved words."""
+def _coerce_party_alias_value(value: object, *, allow_reserved: bool) -> str:
     if not isinstance(value, str):
         raise ValueError("alias must be a string")
     normalized = value.strip().lower()
@@ -86,8 +66,15 @@ def validate_party_alias(value: object, *, allow_reserved: bool = False) -> str:
     return normalized
 
 
-def validate_party_alias_prefix(value: object) -> str | None:
-    """Normalizes an alias search prefix; returns `""` if empty or `None` if syntactically impossible."""
+def _coerce_party_alias(value: object) -> str:
+    return _coerce_party_alias_value(value, allow_reserved=False)
+
+
+def _coerce_party_lookup_alias(value: object) -> str:
+    return _coerce_party_alias_value(value, allow_reserved=True)
+
+
+def _coerce_party_alias_prefix(value: object) -> str | None:
     if not isinstance(value, str):
         raise ValueError("alias_prefix must be a string")
     normalized = value.strip().lower()
@@ -98,7 +85,7 @@ def validate_party_alias_prefix(value: object) -> str | None:
     return normalized
 
 
-def _normalize_optional_party_text(value: object, *, field_name: str, max_length: int) -> str | None:
+def _coerce_optional_party_text(value: object, *, field_name: str, max_length: int) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
@@ -111,107 +98,288 @@ def _normalize_optional_party_text(value: object, *, field_name: str, max_length
     return normalized
 
 
-def validate_party_description(value: object) -> str | None:
-    """Validates and single-line normalizes an optional party description (max 50 chars)."""
-    return _normalize_optional_party_text(
+def _coerce_party_description(value: object) -> str | None:
+    return _coerce_optional_party_text(
         value,
         field_name="description",
         max_length=PARTY_DESCRIPTION_MAX_LENGTH,
     )
 
 
-def validate_party_bio(value: object) -> str | None:
-    """Validates and single-line normalizes an optional party member bio (max 50 chars)."""
-    return _normalize_optional_party_text(
+def _coerce_party_bio(value: object) -> str | None:
+    return _coerce_optional_party_text(
         value,
         field_name="bio",
         max_length=PARTY_BIO_MAX_LENGTH,
     )
 
 
-def normalize_create_party_member_inputs(
-    *,
-    members: Sequence[CreatePartyMemberInput],
-) -> list[NormalizedPartyMemberInput]:
-    """Validates, normalizes, and deduplicates `CreatePartyMemberInput` specs."""
-    if isinstance(members, str | bytes) or not isinstance(members, Sequence):
+PartyCategoryField = Annotated[PartyCategory, str_enum_validator(PartyCategory)]
+PartyAccessField = Annotated[PartyAccess, str_enum_validator(PartyAccess)]
+PartyMembershipTypeField = Annotated[PartyMembershipType, str_enum_validator(PartyMembershipType)]
+PartyName = Annotated[str, BeforeValidator(_coerce_party_name)]
+PartyAlias = Annotated[str, BeforeValidator(_coerce_party_alias)]
+PartyLookupAlias = Annotated[str, BeforeValidator(_coerce_party_lookup_alias)]
+PartyAliasPrefix = Annotated[str | None, BeforeValidator(_coerce_party_alias_prefix)]
+PartyDescription = Annotated[str | None, BeforeValidator(_coerce_party_description)]
+PartyBio = Annotated[str | None, BeforeValidator(_coerce_party_bio)]
+
+_PARTY_CATEGORY_ADAPTER = TypeAdapter(PartyCategoryField)
+
+
+def _coerce_party_categories(value: object) -> list[PartyCategory]:
+    if isinstance(value, str | bytes) or not isinstance(value, Sequence):
+        raise ValueError("categories must be a sequence of PartyCategory values, not a string")
+    return list(dict.fromkeys(_PARTY_CATEGORY_ADAPTER.validate_python(cat) for cat in value))
+
+
+PartyCategoryList = Annotated[list[PartyCategory], BeforeValidator(_coerce_party_categories)]
+
+
+class NormalizedPartyMemberInput(DataInputModel):
+    """Validated and normalized payload for creating a party member row."""
+
+    user_id: SnowflakeId
+    membership_type: PartyMembershipTypeField = PartyMembershipType.PERMANENT
+    bio: PartyBio | None = None
+    expires_at: UtcDatetime | None = None
+
+    @model_validator(mode="after")
+    def _validate_expiration(self) -> "NormalizedPartyMemberInput":
+        if self.membership_type == PartyMembershipType.PERMANENT:
+            if self.expires_at is not None:
+                raise ValueError("Permanent party members cannot have expires_at")
+        else:
+            if self.expires_at is None:
+                raise ValueError("Temporary party members must have expires_at")
+            if self.expires_at <= utc_now():
+                raise ValueError("expires_at must be in the future")
+        return self
+
+
+def _coerce_party_member_inputs(value: object) -> list[NormalizedPartyMemberInput]:
+    if isinstance(value, str | bytes) or not isinstance(value, Sequence):
         raise TypeError("members must be a sequence of CreatePartyMemberInput entries")
-    if not members:
+    if not value:
         raise ValueError("members must contain at least one entry")
 
-    now = utc_now()
     normalized_by_user: dict[int, NormalizedPartyMemberInput] = {}
-    for item in members:
+    for item in value:
         if not isinstance(item, CreatePartyMemberInput):
             raise TypeError(f"Expected CreatePartyMemberInput, got {type(item).__name__}")
-        user_id = normalize_snowflake(item.user_id, field_name="user_id")
-        membership_type = validate_party_membership_type(item.membership_type)
-        bio = validate_party_bio(item.bio)
-
-        if membership_type == PartyMembershipType.PERMANENT:
-            if item.expires_at is not None:
-                raise ValueError("Permanent party members cannot have expires_at")
-            expires_at: datetime | None = None
-        else:
-            if item.expires_at is None:
-                raise ValueError("Temporary party members must have expires_at")
-            expires_at = ensure_utc_datetime(item.expires_at)
-            if expires_at <= now:
-                raise ValueError("expires_at must be in the future")
-
-        if user_id not in normalized_by_user:
-            normalized_by_user[user_id] = NormalizedPartyMemberInput(
-                user_id=user_id,
-                membership_type=membership_type,
-                bio=bio,
-                expires_at=expires_at,
-            )
-
+        normalized = NormalizedPartyMemberInput(
+            user_id=item.user_id,
+            membership_type=item.membership_type,
+            bio=item.bio,
+            expires_at=item.expires_at,
+        )
+        if normalized.user_id not in normalized_by_user:
+            normalized_by_user[normalized.user_id] = normalized
     return list(normalized_by_user.values())
 
 
-def normalize_party_membership_update(
-    *,
-    membership: PartyMembershipUpdate,
-) -> tuple[PartyMembershipType, datetime | None]:
-    """Validates and converts a coupled `PartyMembershipUpdate` into `(membership_type, expires_at)`."""
-    if isinstance(membership, PermanentMembership):
-        return PartyMembershipType.PERMANENT, None
-    if isinstance(membership, TemporaryMembership):
-        expires_at = ensure_utc_datetime(membership.expires_at)
+NormalizedPartyMemberInputs = Annotated[list[NormalizedPartyMemberInput], BeforeValidator(_coerce_party_member_inputs)]
+
+
+def _coerce_membership_update(value: object) -> PartyMembershipUpdate:
+    if isinstance(value, PermanentMembership):
+        return value
+    if isinstance(value, TemporaryMembership):
+        expires_at = ensure_utc_datetime(value.expires_at)
         if expires_at <= utc_now():
             raise ValueError("expires_at must be in the future")
-        return PartyMembershipType.TEMPORARY, expires_at
-    raise TypeError("membership must be PermanentMembership, TemporaryMembership, or UNSET")
+        return TemporaryMembership(expires_at=expires_at)
+    raise ValueError("membership must be PermanentMembership, TemporaryMembership, or UNSET")
 
 
-def resolve_party_lookup_args(
-    *,
-    server_id: SnowflakeInput | None,
-    party_id: UUIDInput | None,
-    alias: str | None,
-    require_server_id: bool = True,
-) -> tuple[int | None, UUID | None, str | None]:
-    """Validates and normalizes `(server_id, party_id, alias)` lookup parameters."""
-    if party_id is not None and alias is not None:
-        raise ValueError("Provide either party_id or alias, not both")
-    if party_id is None and alias is None:
-        raise ValueError("Either party_id or alias must be provided")
+PartyMembershipUpdateField = Annotated[PartyMembershipUpdate, BeforeValidator(_coerce_membership_update)]
 
-    if alias is not None:
-        if server_id is None:
+
+class _PartyLookupMixin(DataInputModel):
+    @model_validator(mode="after")
+    def _validate_party_selector(self) -> "_PartyLookupMixin":
+        party_id = getattr(self, "party_id", None)
+        alias = getattr(self, "alias", None)
+        server_id = getattr(self, "server_id", None)
+        if party_id is not None and alias is not None:
+            raise ValueError("Provide either party_id or alias, not both")
+        if party_id is None and alias is None:
+            raise ValueError("Either party_id or alias must be provided")
+        if alias is not None and server_id is None:
             raise ValueError("server_id is required when looking up a party by alias")
-        return (
-            normalize_snowflake(server_id, field_name="server_id"),
-            None,
-            validate_party_alias(alias, allow_reserved=True),
+        return self
+
+
+class GetPartyInput(_PartyLookupMixin):
+    """Validated input parameters for fetching a party by UUID or `(server_id, alias)`."""
+
+    server_id: SnowflakeId | None = None
+    party_id: NormalizedUUID | None = None
+    alias: PartyLookupAlias | None = None
+    include_expired: bool = False
+
+
+class GetPartiesInput(DataInputModel):
+    """Validated input parameters for listing and filtering server parties."""
+
+    server_id: SnowflakeId
+    page: BigInt = 0
+    page_size: PositiveBigInt = DEFAULT_PARTY_PAGE_SIZE
+    categories: PartyCategoryList | None = None
+    alias_prefix: PartyAliasPrefix = ""
+    exclude_alias: PartyLookupAlias | None = None
+    member_user_id: SnowflakeId | None = None
+    leader_user_id: SnowflakeId | None = None
+
+
+class GetPartySummaryInput(_PartyLookupMixin):
+    """Validated input parameters for fetching a compact party summary."""
+
+    server_id: SnowflakeId
+    party_id: NormalizedUUID | None = None
+    alias: PartyLookupAlias | None = None
+
+
+class GetPartyMembersInput(_PartyLookupMixin):
+    """Validated input parameters for fetching paginated party members."""
+
+    server_id: SnowflakeId
+    party_id: NormalizedUUID | None = None
+    alias: PartyLookupAlias | None = None
+    page: BigInt = 0
+    page_size: PositiveBigInt = DEFAULT_PARTY_MEMBERS_PAGE_SIZE
+    include_expired: bool = False
+    leaders_first: bool = True
+
+
+class GetPartyRoleSnapshotInput(DataInputModel):
+    """Validated input parameters for fetching a party role reconciliation snapshot."""
+
+    party_id: NormalizedUUID
+    server_id: SnowflakeId
+    user_ids: UniqueSnowflakes | None = None
+
+
+class GetPartyRoleIdsInput(DataInputModel):
+    """Validated input parameters for listing managed party role IDs in a server."""
+
+    server_id: SnowflakeId
+    role_ids: UniqueSnowflakes | None = None
+
+
+class CreatePartyInput(DataInputModel):
+    """Validated input parameters for creating a server party."""
+
+    server_id: SnowflakeId
+    name: PartyName
+    alias: PartyAlias
+    category: PartyCategoryField
+    creator_id: SnowflakeId
+    access: PartyAccessField = PartyAccess.PUBLIC
+    description: PartyDescription | None = None
+    creator_bio: PartyBio | None = None
+    role_id: SnowflakeId | None = None
+
+
+class UpdatePartyInput(DataInputModel):
+    """Validated input parameters for partially updating party metadata."""
+
+    party_id: NormalizedUUID
+    server_id: SnowflakeId
+    name: PartyName | UnsetType = UNSET
+    alias: PartyAlias | UnsetType = UNSET
+    category: PartyCategoryField | UnsetType = UNSET
+    access: PartyAccessField | UnsetType = UNSET
+    description: PartyDescription | UnsetType | None = UNSET
+    role_id: SnowflakeId | UnsetType | None = UNSET
+
+    @property
+    def has_metadata_changes(self) -> bool:
+        """Returns True when at least one metadata field was explicitly provided."""
+        return any(
+            not isinstance(val, UnsetType)
+            for val in (
+                self.name,
+                self.alias,
+                self.category,
+                self.access,
+                self.description,
+                self.role_id,
+            )
         )
 
-    normalized_party_id = normalize_uuid(party_id, field_name="party_id")
-    if require_server_id:
-        if server_id is None:
-            raise ValueError("server_id is required")
-        normalized_server_id: int | None = normalize_snowflake(server_id, field_name="server_id")
-    else:
-        normalized_server_id = normalize_optional_snowflake(server_id, field_name="server_id")
-    return normalized_server_id, normalized_party_id, None
+
+class DeletePartyInput(DataInputModel):
+    """Validated input parameters for deleting a party."""
+
+    party_id: NormalizedUUID
+    server_id: SnowflakeId
+
+
+class CreatePartyMembersInput(DataInputModel):
+    """Validated input parameters for adding members to a party."""
+
+    party_id: NormalizedUUID
+    server_id: SnowflakeId
+    members: NormalizedPartyMemberInputs
+
+
+class UpdatePartyMemberInput(DataInputModel):
+    """Validated input parameters for updating an active party member."""
+
+    party_id: NormalizedUUID
+    server_id: SnowflakeId
+    user_id: SnowflakeId
+    membership: PartyMembershipUpdateField | UnsetType = UNSET
+    bio: PartyBio | UnsetType | None = UNSET
+
+    def resolved_membership(self) -> tuple[PartyMembershipType | UnsetType, datetime | UnsetType | None]:
+        """Returns `(membership_type, expires_at)` with `UNSET` preserved when omitted."""
+        if isinstance(self.membership, UnsetType):
+            return UNSET, UNSET
+        if isinstance(self.membership, PermanentMembership):
+            return PartyMembershipType.PERMANENT, None
+        return PartyMembershipType.TEMPORARY, self.membership.expires_at
+
+    @property
+    def has_changes(self) -> bool:
+        """Returns True when either membership or bio was explicitly provided."""
+        return not isinstance(self.membership, UnsetType) or not isinstance(self.bio, UnsetType)
+
+
+class DeletePartyMemberInput(DataInputModel):
+    """Validated input parameters for removing a member from a party."""
+
+    party_id: NormalizedUUID
+    server_id: SnowflakeId
+    user_id: SnowflakeId
+
+
+class PartyLeadersInput(DataInputModel):
+    """Validated input parameters for adding or removing party leaders."""
+
+    party_id: NormalizedUUID
+    server_id: SnowflakeId
+    user_ids: Annotated[UniqueSnowflakes, Field(min_length=1)]
+
+
+class DeleteExpiredPartyMembersInput(DataInputModel):
+    """Validated input parameters for pruning expired temporary party members."""
+
+    server_id: SnowflakeId | None = None
+    party_id: NormalizedUUID | None = None
+
+
+class MovePartyMemberInput(DataInputModel):
+    """Validated input parameters for atomically moving a member between two parties."""
+
+    from_party_id: NormalizedUUID
+    to_party_id: NormalizedUUID
+    server_id: SnowflakeId
+    user_id: SnowflakeId
+
+    @model_validator(mode="after")
+    def _validate_distinct_parties(self) -> "MovePartyMemberInput":
+        if self.from_party_id == self.to_party_id:
+            raise ValueError("from_party_id and to_party_id must be different")
+        return self

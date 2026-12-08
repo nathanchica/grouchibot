@@ -9,11 +9,10 @@ from data.config.models import ServerConfig, ServerConfigRole
 
 SERVER_CONFIG_CACHE_MAXSIZE: Final[int] = 1024
 SERVER_CONFIG_CACHE_TTL_SECONDS: Final[int] = 60
-_UNINITIALIZED_SCOPE: Final[object] = object()
 
 
-def _get_cache_scope() -> object:
-    return client.get_session_factory() if client.is_client_initialized() else _UNINITIALIZED_SCOPE
+def _get_cache_scope() -> tuple[bool, int]:
+    return (client.is_client_initialized(), client.get_client_generation())
 
 
 def clone_server_config(*, config: ServerConfig) -> ServerConfig:
