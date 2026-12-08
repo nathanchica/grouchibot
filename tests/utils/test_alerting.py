@@ -266,6 +266,70 @@ def test_build_error_fingerprint_deduplicates_dynamic_args_and_distinguishes_roo
     assert build_error_fingerprint(record=tree_err_a) != build_error_fingerprint(record=tree_err_b)
 
 
+@pytest.mark.parametrize(
+    ("raw_text", "expected_redacted", "has_credentials"),
+    [
+        (
+            "connect failed: postgres://appuser:s3cr3t@localhost:5432/grouchibot",
+            "connect failed: postgres://[REDACTED]@localhost:5432/grouchibot",
+            True,
+        ),
+        (
+            "connect failed: postgresql://appuser:s3cr3t@ep-cool-rain-123456-pooler.us-east-2.aws.neon.tech"
+            "/neondb?sslmode=require&channel_binding=require",
+            "connect failed: postgresql://[REDACTED]@ep-cool-rain-123456-pooler.us-east-2.aws.neon.tech"
+            "/neondb?sslmode=require&channel_binding=require",
+            True,
+        ),
+        (
+            "connect failed: postgresql+psycopg://appuser:s3cr3t@db.example.com:5432/grouchibot",
+            "connect failed: postgresql+psycopg://[REDACTED]@db.example.com:5432/grouchibot",
+            True,
+        ),
+        (
+            "connect failed: postgresql+psycopg://appuser:s3cr3t@/grouchibot?host=/var/run/postgresql",
+            "connect failed: postgresql+psycopg://[REDACTED]@/grouchibot?host=/var/run/postgresql",
+            True,
+        ),
+        (
+            "connect failed: postgresql:///grouchibot?host=/var/run/postgresql",
+            "connect failed: postgresql:///grouchibot?host=/var/run/postgresql",
+            False,
+        ),
+        (
+            "connect failed: POSTGRES://appuser:s3cr3t@host/db",
+            "connect failed: POSTGRES://[REDACTED]@host/db",
+            True,
+        ),
+        (
+            "connect failed: POSTGRESQL://appuser:s3cr3t@host/db",
+            "connect failed: POSTGRESQL://[REDACTED]@host/db",
+            True,
+        ),
+        (
+            "connect failed: PostgreSQL+Psycopg://appuser:s3cr3t@host:5432/db?sslmode=require",
+            "connect failed: PostgreSQL+Psycopg://[REDACTED]@host:5432/db?sslmode=require",
+            True,
+        ),
+        (
+            "connect failed: POSTGRESQL+PSYCOPG://appuser:s3cr3t@host:5432/db",
+            "connect failed: POSTGRESQL+PSYCOPG://[REDACTED]@host:5432/db",
+            True,
+        ),
+    ],
+)
+def test_redact_sensitive_text_redacts_postgres_urls(
+    raw_text: str,
+    expected_redacted: str,
+    has_credentials: bool,
+):
+    redacted = redact_sensitive_text(text=raw_text)
+    assert redacted == expected_redacted
+    if has_credentials:
+        assert "appuser" not in redacted
+        assert "s3cr3t" not in redacted
+
+
 def test_redact_sensitive_text_and_build_alert_embed_payload():
     raw = (
         f"Failed posting to {VALID_WEBHOOK_URL} with "

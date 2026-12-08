@@ -1,5 +1,6 @@
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -51,6 +52,24 @@ def test_is_configured_database_url_rejects_empty_and_placeholders(monkeypatch: 
 
     monkeypatch.setenv(DATABASE_URL_ENV_VAR, "postgresql://user:pass@localhost:5432/grouchibot")
     assert is_configured_database_url(bad_url) is False
+
+
+def test_is_configured_database_url_rejects_env_example_placeholder(monkeypatch: pytest.MonkeyPatch):
+    env_example_path = Path(__file__).resolve().parents[2] / ".env.example"
+    database_url_line = next(
+        line for line in env_example_path.read_text(encoding="utf-8").splitlines() if line.startswith("DATABASE_URL=")
+    )
+    env_example_placeholder = database_url_line.split("=", maxsplit=1)[1].strip()
+
+    assert env_example_placeholder
+    assert env_example_placeholder in DATABASE_URL_PLACEHOLDERS
+    assert is_configured_database_url(env_example_placeholder) is False
+
+    monkeypatch.setenv(DATABASE_URL_ENV_VAR, env_example_placeholder)
+    assert is_configured_database_url() is False
+    with pytest.raises(ValueError, match="DATABASE_URL is not set"):
+        init_client()
+    assert is_client_initialized() is False
 
 
 def test_is_configured_database_url_checks_env_and_explicit_url(monkeypatch: pytest.MonkeyPatch):
