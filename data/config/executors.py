@@ -1,11 +1,14 @@
 from collections.abc import Sequence
 from datetime import datetime
 
+from sqlalchemy import delete, insert, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from data.common.types import UNSET, UnsetType
-from data.config.constants import EmbedColor
-from data.config.models import ServerConfig
+from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
+from data.config.models import ServerConfig, ServerConfigRole
 
 
 async def select_server_config(
@@ -25,7 +28,13 @@ async def select_server_config(
     Returns:
         The matching `ServerConfig` with `roles` loaded, or `None` if no row exists.
     """
-    raise NotImplementedError
+    statement = (
+        select(ServerConfig)
+        .where(ServerConfig.server_id == server_id)
+        .options(selectinload(ServerConfig.roles))
+        .execution_options(populate_existing=True)
+    )
+    return await session.scalar(statement)
 
 
 async def upsert_server_config_row(
@@ -52,7 +61,40 @@ async def upsert_server_config_row(
     Returns:
         The persisted `ServerConfig` row (with `roles` loaded).
     """
-    raise NotImplementedError
+    optional_updates: dict[str, object] = {}
+    if not isinstance(embed_color, UnsetType):
+        optional_updates["embed_color"] = embed_color
+    if not isinstance(party_divider_role_id, UnsetType):
+        optional_updates["party_divider_role_id"] = party_divider_role_id
+    if not isinstance(fame_emoji_id, UnsetType):
+        optional_updates["fame_emoji_id"] = fame_emoji_id
+    if not isinstance(defame_emoji_id, UnsetType):
+        optional_updates["defame_emoji_id"] = defame_emoji_id
+
+    insert_values: dict[str, object] = {
+        "server_id": server_id,
+        "embed_color": DEFAULT_EMBED_COLOR if isinstance(embed_color, UnsetType) else embed_color,
+        "created_at": curr_time,
+        "updated_at": curr_time,
+        **optional_updates,
+    }
+    insert_statement = pg_insert(ServerConfig).values(**insert_values)
+    update_values: dict[str, object] = {
+        "updated_at": insert_statement.excluded.updated_at,
+        **{col_name: insert_statement.excluded[col_name] for col_name in optional_updates},
+    }
+    upsert_statement = insert_statement.on_conflict_do_update(
+        index_elements=[ServerConfig.server_id],
+        set_=update_values,
+    ).returning(ServerConfig)
+    statement = (
+        select(ServerConfig)
+        .from_statement(upsert_statement)
+        .options(selectinload(ServerConfig.roles))
+        .execution_options(populate_existing=True)
+    )
+    result = await session.execute(statement)
+    return result.scalar_one()
 
 
 async def sync_server_config_roles(
@@ -78,7 +120,39 @@ async def sync_server_config_roles(
     Returns:
         `None`.
     """
-    raise NotImplementedError
+    role_types_to_replace: list[ServerConfigRoleType] = []
+    rows_to_insert: list[dict[str, object]] = []
+
+    for role_type, role_ids in (
+        (ServerConfigRoleType.ADMIN, admin_role_ids),
+        (ServerConfigRoleType.BLOCKED, blocked_role_ids),
+    ):
+        if isinstance(role_ids, UnsetType):
+            continue
+        role_types_to_replace.append(role_type)
+        rows_to_insert.extend(
+            {
+                "server_id": server_id,
+                "role_id": role_id,
+                "role_type": role_type,
+                "created_at": curr_time,
+            }
+            for role_id in role_ids
+        )
+
+    if not role_types_to_replace:
+        return None
+
+    await session.execute(
+        delete(ServerConfigRole)
+        .where(
+            ServerConfigRole.server_id == server_id,
+            ServerConfigRole.role_type.in_(role_types_to_replace),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if rows_to_insert:
+        await session.execute(insert(ServerConfigRole).values(rows_to_insert))
 
 
 async def delete_server_config_row(
@@ -95,4 +169,19 @@ async def delete_server_config_row(
     Returns:
         The deleted `ServerConfig` (with `roles` loaded), or `None` if no row existed.
     """
-    raise NotImplementedError
+    statement = (
+        select(ServerConfig)
+        .where(ServerConfig.server_id == server_id)
+        .with_for_update()
+        .options(selectinload(ServerConfig.roles))
+        .execution_options(populate_existing=True)
+    )
+    existing = await session.scalar(statement)
+    if existing is None:
+        return None
+
+    session.expunge(existing)
+    await session.execute(
+        delete(ServerConfig).where(ServerConfig.server_id == server_id).execution_options(synchronize_session=False)
+    )
+    return existing
