@@ -2,12 +2,114 @@ from collections.abc import Sequence
 from datetime import datetime
 from uuid import UUID
 
+from sqlalchemy import case, delete, exists, func, insert, or_, select, update
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from data.common.types import UNSET, UnsetType
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party, PartyLeader, PartyMember
 from data.party.types import ExpiredPartyMembers, PartyListEntry, PartyRoleSnapshot, PartySummary
+
+
+def _active_member_predicate(*, curr_time: datetime) -> object:
+    return or_(PartyMember.expires_at.is_(None), PartyMember.expires_at > curr_time)
+
+
+def _escape_like_prefix(*, prefix: str) -> str:
+    return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _party_lookup_filters(
+    *,
+    server_id: int | None,
+    party_id: UUID | None,
+    alias: str | None,
+) -> list[object]:
+    if party_id is not None:
+        filters: list[object] = [Party.id == party_id]
+        if server_id is not None:
+            filters.append(Party.server_id == server_id)
+        return filters
+    if alias is not None:
+        if server_id is None:
+            raise ValueError("server_id is required when looking up a party by alias")
+        return [Party.server_id == server_id, Party.alias == alias]
+    raise ValueError("Either party_id or alias must be provided")
+
+
+def _party_list_filters(
+    *,
+    server_id: int,
+    curr_time: datetime,
+    categories: Sequence[PartyCategory] | None,
+    alias_prefix: str,
+    exclude_alias: str | None,
+    member_user_id: int | None,
+    leader_user_id: int | None,
+) -> list[object]:
+    filters: list[object] = [Party.server_id == server_id]
+    if categories is not None:
+        filters.append(Party.category.in_(list(dict.fromkeys(categories))))
+    if alias_prefix:
+        escaped = _escape_like_prefix(prefix=alias_prefix)
+        filters.append(Party.alias.like(f"{escaped}%", escape="\\"))
+    if exclude_alias is not None:
+        filters.append(Party.alias != exclude_alias)
+
+    relation_clauses: list[object] = []
+    if member_user_id is not None:
+        relation_clauses.append(
+            exists().where(
+                PartyMember.party_id == Party.id,
+                PartyMember.user_id == member_user_id,
+                _active_member_predicate(curr_time=curr_time),
+            )
+        )
+    if leader_user_id is not None:
+        relation_clauses.append(
+            exists().where(
+                PartyLeader.party_id == Party.id,
+                PartyLeader.user_id == leader_user_id,
+            )
+        )
+    if len(relation_clauses) == 1:
+        filters.append(relation_clauses[0])
+    elif len(relation_clauses) > 1:
+        filters.append(or_(*relation_clauses))
+    return filters
+
+
+def _active_member_count_subquery(*, curr_time: datetime) -> object:
+    return (
+        select(func.count())
+        .select_from(PartyMember)
+        .where(
+            PartyMember.party_id == Party.id,
+            _active_member_predicate(curr_time=curr_time),
+        )
+        .correlate(Party)
+        .scalar_subquery()
+    )
+
+
+def _ordered_leader_ids_subquery() -> object:
+    return (
+        select(
+            func.array_agg(
+                aggregate_order_by(
+                    PartyLeader.user_id,
+                    PartyLeader.promoted_at.asc(),
+                    PartyLeader.sort_order.asc(),
+                    PartyLeader.user_id.asc(),
+                )
+            )
+        )
+        .where(PartyLeader.party_id == Party.id)
+        .correlate(Party)
+        .scalar_subquery()
+    )
 
 
 async def select_party(
@@ -35,7 +137,19 @@ async def select_party(
     Returns:
         The matching `Party` with `leaders` and `members` loaded, or `None` if missing.
     """
-    raise NotImplementedError
+    filters = _party_lookup_filters(server_id=server_id, party_id=party_id, alias=alias)
+    members_loader = (
+        selectinload(Party.members)
+        if include_expired
+        else selectinload(Party.members.and_(_active_member_predicate(curr_time=curr_time)))
+    )
+    statement = (
+        select(Party)
+        .where(*filters)
+        .options(selectinload(Party.leaders), members_loader)
+        .execution_options(populate_existing=True)
+    )
+    return await session.scalar(statement)
 
 
 async def count_parties(
@@ -64,7 +178,20 @@ async def count_parties(
     Returns:
         Total number of matching `Party` rows.
     """
-    raise NotImplementedError
+    if categories is not None and len(categories) == 0:
+        return 0
+    filters = _party_list_filters(
+        server_id=server_id,
+        curr_time=curr_time,
+        categories=categories,
+        alias_prefix=alias_prefix,
+        exclude_alias=exclude_alias,
+        member_user_id=member_user_id,
+        leader_user_id=leader_user_id,
+    )
+    statement = select(func.count()).select_from(Party).where(*filters)
+    count = await session.scalar(statement)
+    return int(count or 0)
 
 
 async def select_parties_page(
@@ -97,7 +224,47 @@ async def select_parties_page(
     Returns:
         List of `PartyListEntry` rows ordered by `alias` ascending.
     """
-    raise NotImplementedError
+    if (categories is not None and len(categories) == 0) or limit <= 0:
+        return []
+    filters = _party_list_filters(
+        server_id=server_id,
+        curr_time=curr_time,
+        categories=categories,
+        alias_prefix=alias_prefix,
+        exclude_alias=exclude_alias,
+        member_user_id=member_user_id,
+        leader_user_id=leader_user_id,
+    )
+    statement = (
+        select(
+            Party.id,
+            Party.server_id,
+            Party.name,
+            Party.alias,
+            Party.category,
+            Party.access,
+            _active_member_count_subquery(curr_time=curr_time).label("member_count"),
+            _ordered_leader_ids_subquery().label("leader_ids"),
+        )
+        .where(*filters)
+        .order_by(Party.alias.asc())
+        .offset(offset)
+        .limit(limit)
+    )
+    result = await session.execute(statement)
+    return [
+        PartyListEntry(
+            party_id=row.id,
+            server_id=int(row.server_id),
+            name=row.name,
+            alias=row.alias,
+            category=row.category,
+            access=row.access,
+            member_count=int(row.member_count or 0),
+            leader_ids=tuple(int(uid) for uid in (row.leader_ids or ())),
+        )
+        for row in result.all()
+    ]
 
 
 async def select_party_summary(
@@ -120,7 +287,34 @@ async def select_party_summary(
     Returns:
         A `PartySummary`, or `None` if no matching party exists.
     """
-    raise NotImplementedError
+    filters = _party_lookup_filters(server_id=server_id, party_id=party_id, alias=alias)
+    statement = select(
+        Party.id,
+        Party.server_id,
+        Party.name,
+        Party.alias,
+        Party.category,
+        Party.access,
+        Party.description,
+        Party.role_id,
+        _active_member_count_subquery(curr_time=curr_time).label("member_count"),
+        _ordered_leader_ids_subquery().label("leader_ids"),
+    ).where(*filters)
+    row = (await session.execute(statement)).one_or_none()
+    if row is None:
+        return None
+    return PartySummary(
+        party_id=row.id,
+        server_id=int(row.server_id),
+        name=row.name,
+        alias=row.alias,
+        category=row.category,
+        access=row.access,
+        description=row.description,
+        leader_ids=tuple(int(uid) for uid in (row.leader_ids or ())),
+        member_count=int(row.member_count or 0),
+        role_id=int(row.role_id) if row.role_id is not None else None,
+    )
 
 
 async def resolve_party_id(
@@ -141,7 +335,9 @@ async def resolve_party_id(
     Returns:
         The matching party `UUID`, or `None` if no matching party exists.
     """
-    raise NotImplementedError
+    filters = _party_lookup_filters(server_id=server_id, party_id=party_id, alias=alias)
+    statement = select(Party.id).where(*filters)
+    return await session.scalar(statement)
 
 
 async def count_party_members(
@@ -162,7 +358,11 @@ async def count_party_members(
     Returns:
         Number of matching `PartyMember` rows.
     """
-    raise NotImplementedError
+    statement = select(func.count()).select_from(PartyMember).where(PartyMember.party_id == party_id)
+    if not include_expired:
+        statement = statement.where(_active_member_predicate(curr_time=curr_time))
+    count = await session.scalar(statement)
+    return int(count or 0)
 
 
 async def select_party_members_page(
@@ -189,7 +389,25 @@ async def select_party_members_page(
     Returns:
         List of `PartyMember` rows ordered by leadership (when enabled), `joined_at`, and `user_id`.
     """
-    raise NotImplementedError
+    if limit <= 0:
+        return []
+    statement = select(PartyMember).where(PartyMember.party_id == party_id).execution_options(populate_existing=True)
+    if not include_expired:
+        statement = statement.where(_active_member_predicate(curr_time=curr_time))
+    if leaders_first:
+        statement = statement.outerjoin(
+            PartyLeader,
+            (PartyLeader.party_id == PartyMember.party_id) & (PartyLeader.user_id == PartyMember.user_id),
+        ).order_by(
+            case((PartyLeader.user_id.is_not(None), 0), else_=1).asc(),
+            PartyMember.joined_at.asc(),
+            PartyMember.user_id.asc(),
+        )
+    else:
+        statement = statement.order_by(PartyMember.joined_at.asc(), PartyMember.user_id.asc())
+    statement = statement.offset(offset).limit(limit)
+    result = await session.scalars(statement)
+    return list(result.all())
 
 
 async def select_party_role_snapshot(
@@ -212,7 +430,41 @@ async def select_party_role_snapshot(
     Returns:
         A `PartyRoleSnapshot`, or `None` if the party does not exist.
     """
-    raise NotImplementedError
+    if not user_ids:
+        statement = select(Party.alias, Party.role_id).where(Party.id == party_id, Party.server_id == server_id)
+        row = (await session.execute(statement)).one_or_none()
+        if row is None:
+            return None
+        return PartyRoleSnapshot(
+            alias=row.alias,
+            role_id=int(row.role_id) if row.role_id is not None else None,
+            active_member_ids=frozenset(),
+        )
+
+    target_user_ids = list(dict.fromkeys(user_ids))
+    active_members_subquery = (
+        select(func.array_agg(PartyMember.user_id))
+        .where(
+            PartyMember.party_id == Party.id,
+            PartyMember.user_id.in_(target_user_ids),
+            _active_member_predicate(curr_time=curr_time),
+        )
+        .correlate(Party)
+        .scalar_subquery()
+    )
+    statement = select(
+        Party.alias,
+        Party.role_id,
+        active_members_subquery.label("active_member_ids"),
+    ).where(Party.id == party_id, Party.server_id == server_id)
+    row = (await session.execute(statement)).one_or_none()
+    if row is None:
+        return None
+    return PartyRoleSnapshot(
+        alias=row.alias,
+        role_id=int(row.role_id) if row.role_id is not None else None,
+        active_member_ids=frozenset(int(uid) for uid in (row.active_member_ids or ())),
+    )
 
 
 async def select_party_role_ids(
@@ -231,7 +483,26 @@ async def select_party_role_ids(
     Returns:
         List of matching managed party role IDs.
     """
-    raise NotImplementedError
+    if role_ids is not None:
+        if not role_ids:
+            return []
+        ordered_role_ids = list(dict.fromkeys(role_ids))
+        statement = select(Party.role_id).where(
+            Party.server_id == server_id,
+            Party.role_id.is_not(None),
+            Party.role_id.in_(ordered_role_ids),
+        )
+        result = await session.scalars(statement)
+        matched = {int(rid) for rid in result.all() if rid is not None}
+        return [rid for rid in ordered_role_ids if rid in matched]
+
+    statement = (
+        select(Party.role_id)
+        .where(Party.server_id == server_id, Party.role_id.is_not(None))
+        .order_by(Party.role_id.asc())
+    )
+    result = await session.scalars(statement)
+    return [int(rid) for rid in result.all() if rid is not None]
 
 
 async def lock_party_for_update(
@@ -250,7 +521,14 @@ async def lock_party_for_update(
     Returns:
         The locked `Party` with `leaders` and `members` loaded, or `None` if missing.
     """
-    raise NotImplementedError
+    statement = (
+        select(Party)
+        .where(Party.id == party_id, Party.server_id == server_id)
+        .with_for_update()
+        .options(selectinload(Party.leaders), selectinload(Party.members))
+        .execution_options(populate_existing=True)
+    )
+    return await session.scalar(statement)
 
 
 async def lock_parties_for_update(
@@ -272,7 +550,19 @@ async def lock_parties_for_update(
     Returns:
         Mapping of `{party_id: locked_Party}` for all found parties.
     """
-    raise NotImplementedError
+    if not party_ids:
+        return {}
+    sorted_party_ids = sorted(set(party_ids))
+    statement = (
+        select(Party)
+        .where(Party.server_id == server_id, Party.id.in_(sorted_party_ids))
+        .order_by(Party.id.asc())
+        .with_for_update()
+        .options(selectinload(Party.leaders), selectinload(Party.members))
+        .execution_options(populate_existing=True)
+    )
+    result = await session.scalars(statement)
+    return {party.id: party for party in result.all()}
 
 
 async def insert_party(
@@ -289,7 +579,16 @@ async def insert_party(
     Returns:
         The persisted `Party` with relationships loaded.
     """
-    raise NotImplementedError
+    session.add(party)
+    await session.flush()
+    statement = (
+        select(Party)
+        .where(Party.id == party.id)
+        .options(selectinload(Party.leaders), selectinload(Party.members))
+        .execution_options(populate_existing=True)
+    )
+    result = await session.execute(statement)
+    return result.scalar_one()
 
 
 async def update_party_row(
@@ -322,7 +621,28 @@ async def update_party_row(
     Returns:
         The updated `Party`, or `None` if no matching party exists.
     """
-    raise NotImplementedError
+    update_values: dict[str, object] = {"updated_at": curr_time}
+    for column_name, value in (
+        ("name", name),
+        ("alias", alias),
+        ("category", category),
+        ("access", access),
+        ("description", description),
+        ("role_id", role_id),
+    ):
+        if not isinstance(value, UnsetType):
+            update_values[column_name] = value
+
+    update_statement = (
+        update(Party).where(Party.id == party_id, Party.server_id == server_id).values(**update_values).returning(Party)
+    )
+    statement = (
+        select(Party)
+        .from_statement(update_statement)
+        .options(selectinload(Party.leaders), selectinload(Party.members))
+        .execution_options(populate_existing=True)
+    )
+    return await session.scalar(statement)
 
 
 async def delete_party_row(
@@ -341,7 +661,24 @@ async def delete_party_row(
     Returns:
         The deleted `Party` with `leaders` and `members` loaded, or `None` if missing.
     """
-    raise NotImplementedError
+    statement = (
+        select(Party)
+        .where(Party.id == party_id, Party.server_id == server_id)
+        .with_for_update()
+        .options(selectinload(Party.leaders), selectinload(Party.members))
+        .execution_options(populate_existing=True)
+    )
+    existing = await session.scalar(statement)
+    if existing is None:
+        return None
+
+    session.expunge(existing)
+    await session.execute(
+        delete(Party)
+        .where(Party.id == party_id, Party.server_id == server_id)
+        .execution_options(synchronize_session=False)
+    )
+    return existing
 
 
 async def delete_expired_party_member_rows(
@@ -368,7 +705,72 @@ async def delete_expired_party_member_rows(
     Returns:
         Tuple of `ExpiredPartyMembers` grouped by affected party.
     """
-    raise NotImplementedError
+    has_expired_member = exists(
+        select(1).where(
+            PartyMember.party_id == Party.id,
+            PartyMember.expires_at.is_not(None),
+            PartyMember.expires_at <= curr_time,
+        )
+    )
+    lock_filters: list[object] = [has_expired_member]
+    if server_id is not None:
+        lock_filters.append(Party.server_id == server_id)
+    if party_id is not None:
+        lock_filters.append(Party.id == party_id)
+
+    lock_statement = (
+        select(Party.id, Party.server_id, Party.alias, Party.role_id)
+        .where(*lock_filters)
+        .order_by(Party.id.asc())
+        .with_for_update()
+    )
+    locked_rows = (await session.execute(lock_statement)).all()
+    if not locked_rows:
+        return ()
+
+    locked_party_meta: dict[UUID, tuple[int, str, int | None]] = {
+        row.id: (int(row.server_id), row.alias, int(row.role_id) if row.role_id is not None else None)
+        for row in locked_rows
+    }
+    locked_party_ids = list(locked_party_meta)
+
+    delete_statement = (
+        delete(PartyMember)
+        .where(
+            PartyMember.party_id.in_(locked_party_ids),
+            PartyMember.expires_at.is_not(None),
+            PartyMember.expires_at <= curr_time,
+        )
+        .returning(PartyMember.party_id, PartyMember.user_id)
+        .execution_options(synchronize_session=False)
+    )
+    deleted_rows = (await session.execute(delete_statement)).all()
+    if not deleted_rows:
+        return ()
+
+    deleted_by_party: dict[UUID, list[int]] = {}
+    for row in deleted_rows:
+        deleted_by_party.setdefault(row.party_id, []).append(int(row.user_id))
+
+    affected_party_ids = [pid for pid in locked_party_ids if pid in deleted_by_party]
+    update_statement = (
+        update(Party)
+        .where(Party.id.in_(affected_party_ids))
+        .values(updated_at=curr_time)
+        .execution_options(synchronize_session=False)
+    )
+    await session.execute(update_statement)
+
+    return tuple(
+        ExpiredPartyMembers(
+            server_id=locked_party_meta[pid][0],
+            party_id=pid,
+            alias=locked_party_meta[pid][1],
+            role_id=locked_party_meta[pid][2],
+            user_ids=tuple(sorted(deleted_by_party[pid])),
+        )
+        for pid in affected_party_ids
+    )
 
 
 async def insert_party_member_rows(
@@ -385,7 +787,22 @@ async def insert_party_member_rows(
     Returns:
         `None`.
     """
-    raise NotImplementedError
+    if not members:
+        return None
+    rows = [
+        {
+            "party_id": member.party_id,
+            "user_id": member.user_id,
+            "membership_type": (
+                PartyMembershipType.PERMANENT if member.membership_type is None else member.membership_type
+            ),
+            "bio": member.bio,
+            "joined_at": member.joined_at if member.joined_at is not None else func.now(),
+            "expires_at": member.expires_at,
+        }
+        for member in members
+    ]
+    await session.execute(insert(PartyMember).values(rows))
 
 
 async def update_party_member_row(
@@ -410,7 +827,26 @@ async def update_party_member_row(
     Returns:
         `True` if a row was updated, otherwise `False`.
     """
-    raise NotImplementedError
+    update_values: dict[str, object] = {}
+    for column_name, value in (
+        ("membership_type", membership_type),
+        ("expires_at", expires_at),
+        ("bio", bio),
+    ):
+        if not isinstance(value, UnsetType):
+            update_values[column_name] = value
+
+    if not update_values:
+        return False
+
+    statement = (
+        update(PartyMember)
+        .where(PartyMember.party_id == party_id, PartyMember.user_id == user_id)
+        .values(**update_values)
+        .execution_options(synchronize_session=False)
+    )
+    result = await session.execute(statement)
+    return int(result.rowcount or 0) > 0
 
 
 async def delete_party_member_row(
@@ -429,7 +865,13 @@ async def delete_party_member_row(
     Returns:
         `True` if the member row was deleted, otherwise `False`.
     """
-    raise NotImplementedError
+    statement = (
+        delete(PartyMember)
+        .where(PartyMember.party_id == party_id, PartyMember.user_id == user_id)
+        .execution_options(synchronize_session=False)
+    )
+    result = await session.execute(statement)
+    return int(result.rowcount or 0) > 0
 
 
 async def insert_party_leader_rows(
@@ -446,7 +888,17 @@ async def insert_party_leader_rows(
     Returns:
         `None`.
     """
-    raise NotImplementedError
+    if not leaders:
+        return None
+    rows = [
+        {
+            "party_id": leader.party_id,
+            "user_id": leader.user_id,
+            "promoted_at": leader.promoted_at if leader.promoted_at is not None else func.now(),
+        }
+        for leader in leaders
+    ]
+    await session.execute(insert(PartyLeader).values(rows))
 
 
 async def delete_party_leader_rows(
@@ -465,7 +917,18 @@ async def delete_party_leader_rows(
     Returns:
         List of deleted leader user IDs.
     """
-    raise NotImplementedError
+    if not user_ids:
+        return []
+    unique_user_ids = list(dict.fromkeys(user_ids))
+    statement = (
+        delete(PartyLeader)
+        .where(PartyLeader.party_id == party_id, PartyLeader.user_id.in_(unique_user_ids))
+        .returning(PartyLeader.user_id)
+        .execution_options(synchronize_session=False)
+    )
+    result = await session.execute(statement)
+    deleted_set = {int(uid) for uid in result.scalars().all()}
+    return [uid for uid in unique_user_ids if uid in deleted_set]
 
 
 async def touch_party_updated_at(
@@ -484,4 +947,10 @@ async def touch_party_updated_at(
     Returns:
         `None`.
     """
-    raise NotImplementedError
+    statement = (
+        update(Party)
+        .where(Party.id == party_id)
+        .values(updated_at=curr_time)
+        .execution_options(synchronize_session=False)
+    )
+    await session.execute(statement)
