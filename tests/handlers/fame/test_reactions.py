@@ -855,3 +855,161 @@ async def test_handle_fame_reaction_waits_for_inflight_bot_mention_idempotency_l
     mock_edit.assert_awaited_once_with(bot=bot, update=update)
     mock_record_general.assert_not_awaited()
     assert len(bot.mention_idempotency.locks) == 0
+
+
+async def test_reaction_fast_path_and_debouncer_record_metrics():
+    from data.metrics.constants import MetricUserType
+    from data.metrics.types import FlushUsageMetricsResult
+    from utils.metrics import MetricsCollector, set_metrics_collector
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    bot = _make_bot(bot_id=999, guild=MagicMock(spec=discord.Guild))
+    cfg = make_server_config(server_id=111, fame_emoji_id="⭐")
+    unrelated_payload = _make_payload(
+        channel_id=444,
+        message_id=123456,
+        user_id=444,
+        message_author_id=222,
+        emoji=discord.PartialEmoji(name="🎉"),
+        member_bot=False,
+    )
+    with patch("handlers.fame.reactions.load_reaction_server_config", new=AsyncMock(return_value=cfg)):
+        await handle_fame_reaction(bot=bot, payload=unrelated_payload)
+
+    debouncer = FameMessageEditDebouncer(delay_seconds=0.01)
+    u1 = FameReplyReactionUpdate(
+        server_id=111,
+        channel_id=444,
+        reply_message_id=789,
+        actor_id=222,
+        display_target_ids=(333,),
+        emoji_display="👍",
+        join_count=1,
+    )
+    u2 = FameReplyReactionUpdate(
+        server_id=111,
+        channel_id=444,
+        reply_message_id=789,
+        actor_id=222,
+        display_target_ids=(333,),
+        emoji_display="👍",
+        join_count=2,
+    )
+    with patch(
+        "handlers.fame.reactions.edit_fame_reply_message",
+        new=AsyncMock(return_value=FameReplyEditOutcome.APPLIED),
+    ):
+        debouncer.schedule(bot=bot, update=u1)
+        debouncer.schedule(bot=bot, update=u2)
+        await asyncio.sleep(0.05)
+    await debouncer.aclose()
+
+    await collector.flush_once()
+    counters, _, _ = flush_mock.await_args.args
+    counter_map = {c.metric_key: (c.delta, c.user_type) for c in counters}
+    assert counter_map["reaction.fast_path.dropped"] == (1, MetricUserType.SYSTEM)
+    assert counter_map["debouncer.fame_edit.scheduled"] == (2, MetricUserType.SYSTEM)
+    assert counter_map["debouncer.fame_edit.coalesced"] == (1, MetricUserType.SYSTEM)
+    assert counter_map["debouncer.fame_edit.sent_ok"] == (1, MetricUserType.SYSTEM)
+
+    # Matching fame emoji emits reaction.fast_path.passed
+    from types import SimpleNamespace
+
+    flush_mock.reset_mock()
+    matching_payload = _make_payload(
+        channel_id=444,
+        message_id=123456,
+        user_id=444,
+        message_author_id=222,
+        emoji=discord.PartialEmoji(name="⭐"),
+        member_bot=False,
+    )
+    with (
+        patch("handlers.fame.reactions.load_reaction_server_config", new=AsyncMock(return_value=cfg)),
+        patch(
+            "handlers.fame.reactions.resolve_fame_join_reaction",
+            new=AsyncMock(return_value=SimpleNamespace(status="not_found")),
+        ),
+        patch("handlers.fame.reactions.resolve_reaction_fame_delta", new=AsyncMock(return_value=None)),
+    ):
+        await handle_fame_reaction(bot=bot, payload=matching_payload)
+
+    await collector.flush_once()
+    counters_passed, _, _ = flush_mock.await_args.args
+    assert {c.metric_key: c.delta for c in counters_passed}["reaction.fast_path.passed"] == 1
+
+    # Self-reaction, bot-authored message reaction, and >24h old defame reaction drop in memory;
+    # reactions added by the bot itself are silently ignored without inflating fast-path drops.
+    flush_mock.reset_mock()
+    cfg_with_defame = make_server_config(server_id=111, fame_emoji_id="⭐", defame_emoji_id="👎")
+    bot_self_reaction = _make_payload(
+        channel_id=444,
+        message_id=123456,
+        user_id=999,
+        message_author_id=222,
+        emoji=discord.PartialEmoji(name="👍"),
+        member_bot=True,
+    )
+    self_reaction = _make_payload(
+        channel_id=444,
+        message_id=123456,
+        user_id=222,
+        message_author_id=222,
+        emoji=discord.PartialEmoji(name="⭐"),
+        member_bot=False,
+    )
+    bot_msg_reaction = _make_payload(
+        channel_id=444,
+        message_id=123456,
+        user_id=444,
+        message_author_id=999,
+        emoji=discord.PartialEmoji(name="⭐"),
+        member_bot=False,
+    )
+    old_defame_reaction = _make_payload(
+        channel_id=444,
+        message_id=123456,
+        user_id=444,
+        message_author_id=222,
+        emoji=discord.PartialEmoji(name="👎"),
+        member_bot=False,
+    )
+    with patch("handlers.fame.reactions.load_reaction_server_config", new=AsyncMock(return_value=cfg_with_defame)):
+        await handle_fame_reaction(bot=bot, payload=bot_self_reaction)
+        await handle_fame_reaction(bot=bot, payload=self_reaction)
+        await handle_fame_reaction(bot=bot, payload=bot_msg_reaction)
+        await handle_fame_reaction(bot=bot, payload=old_defame_reaction)
+
+    # Out-of-order debouncer schedule (1 -> 3 -> 2) still counts 3 scheduled and 2 coalesced
+    ooo_debouncer = FameMessageEditDebouncer(delay_seconds=0.01)
+    u3 = FameReplyReactionUpdate(
+        server_id=111,
+        channel_id=444,
+        reply_message_id=789,
+        actor_id=222,
+        display_target_ids=(333,),
+        emoji_display="👍",
+        join_count=3,
+    )
+    with patch(
+        "handlers.fame.reactions.edit_fame_reply_message",
+        new=AsyncMock(return_value=FameReplyEditOutcome.APPLIED),
+    ):
+        ooo_debouncer.schedule(bot=bot, update=u1)
+        ooo_debouncer.schedule(bot=bot, update=u3)
+        ooo_debouncer.schedule(bot=bot, update=u2)
+        await asyncio.sleep(0.05)
+    await ooo_debouncer.aclose()
+
+    await collector.flush_once()
+    counters_extra, _, _ = flush_mock.await_args.args
+    extra_map = {c.metric_key: c.delta for c in counters_extra}
+    assert extra_map["reaction.fast_path.dropped"] == 3
+    assert "reaction.fast_path.passed" not in extra_map
+    assert extra_map["debouncer.fame_edit.scheduled"] == 3
+    assert extra_map["debouncer.fame_edit.coalesced"] == 2
+    assert extra_map["debouncer.fame_edit.sent_ok"] == 1

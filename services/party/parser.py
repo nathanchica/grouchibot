@@ -33,6 +33,23 @@ PartyMentionAction = Literal[
     "delete",
 ]
 
+_CANONICAL_PARTY_MENTION_ACTIONS: Final[dict[str, PartyMentionAction]] = {
+    "help": "help",
+    "create": "create",
+    "list": "list",
+    "view": "view",
+    "join": "join",
+    "leave": "leave",
+    "self": "self",
+    "add": "add",
+    "remove": "remove",
+    "move": "move",
+    "edit": "edit",
+    "promote": "promote",
+    "demote": "demote",
+    "delete": "delete",
+}
+
 _HEAD_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"^(\S+)(?:\s+([\s\S]*))?$")
 
 _PARTY_USER_MENTION_ERROR_CODES: Final[dict[UserMentionErrorReason, PartyErrorCode]] = {
@@ -81,11 +98,17 @@ class PartyMentionParseResult:
 
     command: ParsedPartyMentionCommand | None = None
     error: PartyError | None = None
+    action: PartyMentionAction | None = None
 
     @property
     def success(self) -> bool:
         """Returns True when parsing and resolution succeeded without errors."""
         return self.error is None and self.command is not None
+
+    @property
+    def resolved_action(self) -> PartyMentionAction | None:
+        """Returns the canonical party subcommand action when known (even on parse rejection)."""
+        return self.command.action if self.command is not None else self.action
 
 
 def _split_head(*, text: str) -> tuple[str, str]:
@@ -336,70 +359,98 @@ async def parse_party_mention_args(
     try:
         syntax = parse_party_command_syntax(args=args)
     except PartyError as err:
-        return PartyMentionParseResult(error=err)
+        resolved_action: PartyMentionAction | None = None
+        if err.code is not PartyErrorCode.PARSE_UNKNOWN_ACTION:
+            err_action = getattr(err.context, "action", None)
+            if isinstance(err_action, str):
+                resolved_action = _CANONICAL_PARTY_MENTION_ACTIONS.get(err_action)
+        return PartyMentionParseResult(error=err, action=resolved_action)
 
     if syntax.action in {"add", "promote"}:
         resolved_members: list[discord.Member] = []
         for user_id in syntax.target_user_ids:
             member = await _resolve_target_member(context=context, actor=actor, user_id=user_id)
             if member is None:
-                return PartyMentionParseResult(error=PartyError.member_not_found(user_id=user_id))
+                return PartyMentionParseResult(
+                    error=PartyError.member_not_found(user_id=user_id),
+                    action=syntax.action,
+                )
             if is_bot_or_system_user(member):
-                return PartyMentionParseResult(error=PartyError.bot_target(user=member, action=syntax.action))
+                return PartyMentionParseResult(
+                    error=PartyError.bot_target(user=member, action=syntax.action),
+                    action=syntax.action,
+                )
             resolved_members.append(member)
         return PartyMentionParseResult(
             command=ParsedPartyMentionCommand(
                 action=syntax.action,
                 alias=syntax.alias,
                 targets=tuple(resolved_members),
-            )
+            ),
+            action=syntax.action,
         )
 
     if syntax.action == "move":
         target_id = syntax.target_user_ids[0]
         member = await _resolve_target_member(context=context, actor=actor, user_id=target_id)
         if member is None:
-            return PartyMentionParseResult(error=PartyError.member_not_found(user_id=target_id))
+            return PartyMentionParseResult(
+                error=PartyError.member_not_found(user_id=target_id),
+                action="move",
+            )
         if is_bot_or_system_user(member):
-            return PartyMentionParseResult(error=PartyError.bot_target(user=member, action="move"))
+            return PartyMentionParseResult(
+                error=PartyError.bot_target(user=member, action="move"),
+                action="move",
+            )
         return PartyMentionParseResult(
             command=ParsedPartyMentionCommand(
                 action="move",
                 from_alias=syntax.from_alias,
                 to_alias=syntax.to_alias,
                 targets=(member,),
-            )
+            ),
+            action="move",
         )
 
     if syntax.action == "demote":
         for user_id in syntax.target_user_ids:
             local_user = _find_local_user_object(context=context, user_id=user_id)
             if local_user is not None and is_bot_or_system_user(local_user):
-                return PartyMentionParseResult(error=PartyError.bot_target(user=local_user, action="demote"))
+                return PartyMentionParseResult(
+                    error=PartyError.bot_target(user=local_user, action="demote"),
+                    action="demote",
+                )
         return PartyMentionParseResult(
             command=ParsedPartyMentionCommand(
                 action="demote",
                 alias=syntax.alias,
                 target_user_ids=syntax.target_user_ids,
-            )
+            ),
+            action="demote",
         )
 
     if syntax.action == "remove":
         target_id = syntax.target_user_ids[0]
         local_user = _find_local_user_object(context=context, user_id=target_id)
         if local_user is not None and is_bot_or_system_user(local_user):
-            return PartyMentionParseResult(error=PartyError.bot_target(user=local_user, action="remove"))
+            return PartyMentionParseResult(
+                error=PartyError.bot_target(user=local_user, action="remove"),
+                action="remove",
+            )
         return PartyMentionParseResult(
             command=ParsedPartyMentionCommand(
                 action="remove",
                 alias=syntax.alias,
                 target_user_id=target_id,
-            )
+            ),
+            action="remove",
         )
 
     return PartyMentionParseResult(
         command=ParsedPartyMentionCommand(
             action=syntax.action,
             alias=syntax.alias,
-        )
+        ),
+        action=syntax.action,
     )

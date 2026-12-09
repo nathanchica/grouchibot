@@ -658,3 +658,27 @@ async def test_handle_mention_party_service_errors_stay_unmarked_and_unexpected_
     ):
         await handle_mention_party(bot=bot, context=foreign_err_ctx, args="list")
     assert is_mention_command_succeeded(context=foreign_err_ctx) is False
+
+
+async def test_handle_mention_party_attributes_known_subcommand_on_parse_rejections():
+    from data.metrics.constants import MetricOutcome
+    from handlers.common import get_command_metric_outcome, get_mention_metric_command
+
+    bot = _make_bot()
+
+    missing_alias_ctx = _make_context()
+    await handle_mention_party(bot=bot, context=missing_alias_ctx, args="join")
+    assert get_mention_metric_command(context=missing_alias_ctx) == "party.join"
+    assert get_command_metric_outcome(target=missing_alias_ctx) is MetricOutcome.REJECTED
+
+    missing_target_ctx = _make_context()
+    missing_target_ctx.guild.get_member = MagicMock(return_value=None)
+    missing_target_ctx.guild.fetch_member = AsyncMock(side_effect=discord.NotFound(MagicMock(), "missing"))
+    await handle_mention_party(bot=bot, context=missing_target_ctx, args="kpq promote <@999>")
+    assert get_mention_metric_command(context=missing_target_ctx) == "party.promote"
+    assert get_command_metric_outcome(target=missing_target_ctx) is MetricOutcome.REJECTED
+
+    unknown_action_ctx = _make_context()
+    await handle_mention_party(bot=bot, context=unknown_action_ctx, args="kpq bogus")
+    assert get_mention_metric_command(context=unknown_action_ctx) is None
+    assert get_command_metric_outcome(target=unknown_action_ctx) is MetricOutcome.REJECTED

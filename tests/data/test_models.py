@@ -24,6 +24,14 @@ from data.fame.constants import (
     FameTransactionType,
 )
 from data.fame.models import FameMessage, FameMessageTarget, FameTransaction, UserFameTotal
+from data.metrics.constants import (
+    GLOBAL_METRIC_SERVER_ID,
+    METRIC_KEY_MAX_LENGTH,
+    METRIC_KEY_PATTERN,
+    MetricActorType,
+    MetricUserType,
+)
+from data.metrics.models import UsageDailyActor, UsageDailyCounter, UsageDailySnapshot
 from data.party.constants import (
     PARTY_ALIAS_MAX_LENGTH,
     PARTY_ALIAS_PATTERN,
@@ -50,6 +58,9 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "party_leaders",
         "party_members",
         "user_timeouts",
+        "usage_daily_counters",
+        "usage_daily_actors",
+        "usage_daily_snapshots",
     }
 )
 
@@ -303,6 +314,75 @@ def test_user_timeouts_postgres_ddl():
     assert "ON user_timeouts (expires_at)" in timeout_indexes["ix_user_timeouts_expires_at"]
 
 
+def test_metrics_postgres_ddl():
+    counters_sql = _compile_table_ddl("usage_daily_counters")
+    assert "day DATE NOT NULL" in counters_sql
+    assert "server_id BIGINT NOT NULL" in counters_sql
+    assert f"metric_key VARCHAR({METRIC_KEY_MAX_LENGTH}) NOT NULL" in counters_sql
+    assert "user_type VARCHAR(32) NOT NULL" in counters_sql
+    assert "count BIGINT DEFAULT 0 NOT NULL" in counters_sql
+    assert "updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in counters_sql
+    assert "CONSTRAINT pk_usage_daily_counters PRIMARY KEY (day, server_id, metric_key, user_type)" in counters_sql
+    assert "CONSTRAINT ck_usage_daily_counters_server_id_nonnegative CHECK (server_id >= 0)" in counters_sql
+    assert (
+        f"CONSTRAINT ck_usage_daily_counters_metric_key_format CHECK (metric_key ~ '{METRIC_KEY_PATTERN}')"
+        in counters_sql
+    )
+    assert "CONSTRAINT ck_usage_daily_counters_count_nonnegative CHECK (count >= 0)" in counters_sql
+    assert (
+        "CONSTRAINT ck_usage_daily_counters_user_type CHECK (user_type IN ('admin', 'regular', 'system', 'unknown'))"
+        in counters_sql
+    )
+
+    counter_indexes = _compile_index_ddls("usage_daily_counters")
+    assert (
+        "ON usage_daily_counters (day, metric_key, user_type)" in counter_indexes["ix_usage_daily_counters_day_metric"]
+    )
+    assert "day DESC" in counter_indexes["ix_usage_daily_counters_server_day"]
+
+    actors_sql = _compile_table_ddl("usage_daily_actors")
+    assert "day DATE NOT NULL" in actors_sql
+    assert "server_id BIGINT NOT NULL" in actors_sql
+    assert "user_id BIGINT NOT NULL" in actors_sql
+    assert "user_type VARCHAR(32) NOT NULL" in actors_sql
+    assert "first_seen_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in actors_sql
+    assert "last_seen_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in actors_sql
+    assert "CONSTRAINT pk_usage_daily_actors PRIMARY KEY (day, server_id, user_id)" in actors_sql
+    assert "CONSTRAINT ck_usage_daily_actors_server_id_positive CHECK (server_id > 0)" in actors_sql
+    assert "CONSTRAINT ck_usage_daily_actors_user_id_positive CHECK (user_id > 0)" in actors_sql
+    assert (
+        "CONSTRAINT ck_usage_daily_actors_last_seen_after_first_seen CHECK (last_seen_at >= first_seen_at)"
+        in actors_sql
+    )
+    assert (
+        "CONSTRAINT ck_usage_daily_actors_user_type CHECK (user_type IN ('admin', 'regular', 'unknown'))" in actors_sql
+    )
+
+    actor_indexes = _compile_index_ddls("usage_daily_actors")
+    assert "ON usage_daily_actors (day, user_type, user_id)" in actor_indexes["ix_usage_daily_actors_day_user_type"]
+    assert "ON usage_daily_actors (user_id, day)" in actor_indexes["ix_usage_daily_actors_user_day"]
+
+    snapshots_sql = _compile_table_ddl("usage_daily_snapshots")
+    assert "day DATE NOT NULL" in snapshots_sql
+    assert "server_id BIGINT NOT NULL" in snapshots_sql
+    assert "member_count BIGINT DEFAULT 0 NOT NULL" in snapshots_sql
+    assert "active_parties BIGINT DEFAULT 0 NOT NULL" in snapshots_sql
+    assert "active_party_members BIGINT DEFAULT 0 NOT NULL" in snapshots_sql
+    assert "has_custom_config BOOLEAN DEFAULT false NOT NULL" in snapshots_sql
+    assert "captured_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in snapshots_sql
+    assert "CONSTRAINT pk_usage_daily_snapshots PRIMARY KEY (day, server_id)" in snapshots_sql
+    assert "CONSTRAINT ck_usage_daily_snapshots_server_id_positive CHECK (server_id > 0)" in snapshots_sql
+    assert "CONSTRAINT ck_usage_daily_snapshots_member_count_nonnegative CHECK (member_count >= 0)" in snapshots_sql
+    assert "CONSTRAINT ck_usage_daily_snapshots_active_parties_nonnegative CHECK (active_parties >= 0)" in snapshots_sql
+    assert (
+        "CONSTRAINT ck_usage_daily_snapshots_active_party_members_nonnegative CHECK (active_party_members >= 0)"
+        in snapshots_sql
+    )
+
+    snapshot_indexes = _compile_index_ddls("usage_daily_snapshots")
+    assert snapshot_indexes == {}
+
+
 def test_orm_model_instantiation_repr_and_properties():
     now = datetime.now(UTC)
     party_id = uuid4()
@@ -400,6 +480,40 @@ def test_orm_model_instantiation_repr_and_properties():
     )
     assert repr(timeout) == "<UserTimeout server_id=111, user_id=333>"
 
+    counter = UsageDailyCounter(
+        day=date(2026, 12, 9),
+        server_id=GLOBAL_METRIC_SERVER_ID,
+        metric_key="db.retry.attempted",
+        user_type=MetricUserType.SYSTEM,
+        count=2,
+        updated_at=now,
+    )
+    assert repr(counter) == (
+        "<UsageDailyCounter day=datetime.date(2026, 12, 9), server_id=0, "
+        "metric_key='db.retry.attempted', user_type=<MetricUserType.SYSTEM: 'system'>>"
+    )
+
+    actor = UsageDailyActor(
+        day=date(2026, 12, 9),
+        server_id=111,
+        user_id=222,
+        user_type=MetricActorType.REGULAR,
+        first_seen_at=now,
+        last_seen_at=now,
+    )
+    assert repr(actor) == "<UsageDailyActor day=datetime.date(2026, 12, 9), server_id=111, user_id=222>"
+
+    snapshot = UsageDailySnapshot(
+        day=date(2026, 12, 9),
+        server_id=111,
+        member_count=50,
+        active_parties=3,
+        active_party_members=12,
+        has_custom_config=True,
+        captured_at=now,
+    )
+    assert repr(snapshot) == "<UsageDailySnapshot day=datetime.date(2026, 12, 9), server_id=111>"
+
 
 def test_domain_constants_and_enums():
     assert set(EmbedColor) == set(EMBED_COLOR_VALUES)
@@ -447,6 +561,10 @@ def test_all_datetime_columns_use_utc_normalization():
         "party_members.expires_at",
         "user_timeouts.expires_at",
         "user_timeouts.created_at",
+        "usage_daily_counters.updated_at",
+        "usage_daily_actors.first_seen_at",
+        "usage_daily_actors.last_seen_at",
+        "usage_daily_snapshots.captured_at",
     }
     for table in Base.metadata.sorted_tables:
         for column in table.columns:

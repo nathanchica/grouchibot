@@ -7,8 +7,11 @@ from typing import Final
 
 import aiohttp
 import discord
-from async_lru import alru_cache
 from PIL import Image, ImageChops, ImageDraw, ImageOps, UnidentifiedImageError
+
+from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
+from utils.cache import AsyncTTLCache
+from utils.metrics import increment_metric
 
 logger = logging.getLogger(__name__)
 
@@ -92,15 +95,33 @@ async def _download_avatar_url(*, url: str, timeout_seconds: float) -> bytes:
         return data
 
 
-@alru_cache(maxsize=AVATAR_CACHE_MAXSIZE, ttl=AVATAR_CACHE_TTL_SECONDS)
+_avatar_cache: AsyncTTLCache[str, bytes] = AsyncTTLCache(
+    maxsize=AVATAR_CACHE_MAXSIZE,
+    ttl=AVATAR_CACHE_TTL_SECONDS,
+)
+
+
 async def _fetch_cached_avatar_bytes(*, url: str) -> bytes:
     """Fetches and caches avatar bytes by URL; transient failures are left uncached."""
-    return await _download_avatar_url(url=url, timeout_seconds=AVATAR_FETCH_TIMEOUT_SECONDS)
+    return await _avatar_cache.get_or_load(
+        url,
+        loader=lambda: _download_avatar_url(url=url, timeout_seconds=AVATAR_FETCH_TIMEOUT_SECONDS),
+        on_hit=lambda: increment_metric(
+            server_id=GLOBAL_METRIC_SERVER_ID,
+            metric_key=MetricName.CACHE_AVATAR_HIT,
+            user_type=MetricUserType.SYSTEM,
+        ),
+        on_miss=lambda: increment_metric(
+            server_id=GLOBAL_METRIC_SERVER_ID,
+            metric_key=MetricName.CACHE_AVATAR_MISS,
+            user_type=MetricUserType.SYSTEM,
+        ),
+    )
 
 
 def clear_avatar_cache() -> None:
     """Clears all cached avatar image downloads."""
-    _fetch_cached_avatar_bytes.cache_clear()
+    _avatar_cache.clear()
 
 
 async def _fetch_member_avatar(

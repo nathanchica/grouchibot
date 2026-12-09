@@ -5,7 +5,13 @@ from contextlib import nullcontext
 import discord
 from discord.ext import commands
 
-from handlers.common import mark_mention_command_succeeded, reply_mention_usage, validate_mention_guild
+from data.metrics.constants import MetricOutcome
+from handlers.common import (
+    mark_mention_command_succeeded,
+    reply_mention_usage,
+    set_command_metric_outcome,
+    validate_mention_guild,
+)
 from services.context import GuildContext
 from services.fame.common import FameActionSpec, persist_fame_message_safely
 from services.fame.errors import FameError
@@ -39,6 +45,10 @@ async def _send_fame_mention_failure(
     error: FameError | None,
 ) -> None:
     """Replies with a formatted fame error or generic fallback for rejected/failed mention outcomes."""
+    set_command_metric_outcome(
+        target=context,
+        outcome=MetricOutcome.REJECTED if status == "rejected" else MetricOutcome.ERROR,
+    )
     message = format_fame_error_message(error=error) if status == "rejected" and error is not None else GENERIC_ERROR
     await send_non_pinging_reply(context=context, message=message)
 

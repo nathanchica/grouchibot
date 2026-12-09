@@ -11,6 +11,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
 from data.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
 from data.fame.types import FameMessageReactionResult, UserFameTotalEntry, UserFameTotalsPage
+from data.metrics.constants import MetricActorType, MetricUserType
+from data.metrics.types import (
+    ActorActivityInput,
+    ActorDayRecord,
+    CounterIncrementInput,
+    DomainUsageTotals,
+    FlushUsageMetricsResult,
+    GuildSnapshotInput,
+)
 from data.party.constants import (
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     DEFAULT_PARTY_PAGE_SIZE,
@@ -91,6 +100,18 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "delete_user_timeout",
         "delete_expired_user_timeouts",
     },
+    "data.metrics.queries": {
+        "get_usage_counters",
+        "get_usage_counter_totals",
+        "get_usage_actors",
+        "get_usage_actor_days",
+        "get_usage_snapshots",
+        "get_domain_usage_totals",
+    },
+    "data.metrics.mutations": {
+        "flush_usage_metrics",
+        "record_daily_guild_snapshots",
+    },
 }
 
 EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
@@ -142,6 +163,17 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "upsert_user_timeout_row",
         "delete_user_timeout_row",
         "delete_expired_user_timeout_rows",
+    },
+    "data.metrics.executors": {
+        "upsert_daily_counter_rows",
+        "upsert_daily_actor_rows",
+        "upsert_daily_snapshot_rows",
+        "select_usage_counters",
+        "select_usage_counter_totals",
+        "select_usage_actors",
+        "select_usage_actor_days",
+        "select_usage_snapshots",
+        "select_domain_usage_totals",
     },
 }
 
@@ -399,6 +431,49 @@ def test_fame_and_party_result_dataclasses_are_frozen():
     ]
 
     for obj, field_name, new_value in instances:
+        assert dataclasses.is_dataclass(obj)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(obj, field_name, new_value)
+
+
+def test_metrics_result_and_input_dataclasses_are_frozen():
+    now = datetime.now(UTC)
+    day = now.date()
+    counter_in = CounterIncrementInput(
+        day=day,
+        server_id=111,
+        metric_key="cmd.slash.time.ok",
+        user_type=MetricUserType.REGULAR,
+        delta=1,
+    )
+    actor_in = ActorActivityInput(
+        day=day,
+        server_id=111,
+        user_id=222,
+        user_type=MetricActorType.ADMIN,
+        seen_at=now,
+    )
+    actor_day = ActorDayRecord(day=day, user_id=222, user_type=MetricActorType.REGULAR)
+    guild_in = GuildSnapshotInput(server_id=111, member_count=50)
+    flush_res = FlushUsageMetricsResult(counters_upserted=1, actors_upserted=1)
+    domain_totals = DomainUsageTotals(
+        fame_transactions_by_source=(("fame_raise_command", 3),),
+        unique_fame_givers=2,
+        unique_fame_receivers=2,
+        fame_messages_created=1,
+        avg_fame_message_joins=1.5,
+        active_parties_by_category=(("boss", 1),),
+        active_party_members=4,
+    )
+
+    for obj, field_name, new_value in (
+        (counter_in, "delta", 5),
+        (actor_in, "user_id", 999),
+        (actor_day, "user_id", 999),
+        (guild_in, "member_count", 100),
+        (flush_res, "counters_upserted", 9),
+        (domain_totals, "unique_fame_givers", 9),
+    ):
         assert dataclasses.is_dataclass(obj)
         with pytest.raises(dataclasses.FrozenInstanceError):
             setattr(obj, field_name, new_value)

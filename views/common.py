@@ -8,6 +8,7 @@ from discord.ext import commands
 
 from data.config.constants import DEFAULT_EMBED_COLOR
 from data.config.models import ServerConfig
+from data.metrics.constants import MetricName
 from services.common import UserRestriction, UserRestrictionKind, authorize_server_admin, check_user_restriction
 from services.context import GuildContext
 from services.errors import (
@@ -16,6 +17,7 @@ from services.errors import (
     RestrictionVerificationError,
     is_database_error,
 )
+from services.metrics import resolve_metric_user_type, to_metric_actor_type
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
     BOT_ACCESS_DENIED_ERROR,
@@ -30,9 +32,17 @@ from utils.duration import (
     DurationErrorContext,
 )
 from utils.interactions import send_ephemeral_notice
+from utils.metrics import (
+    get_target_metric_metadata,
+    increment_metric,
+    record_actor_activity,
+    set_target_metric_metadata,
+)
 from utils.text import format_code_preview, format_discord_timestamp
 
 logger = logging.getLogger(__name__)
+
+_UI_METRIC_RECORDED_KEY: Final[str] = "_grouchibot_ui_metric_recorded"
 
 CALLER_ONLY_CONTROL_ERROR: Final[str] = "Only the admin who ran this command can use these controls."
 CALLER_ONLY_USER_CONTROL_ERROR: Final[str] = "Only the user who ran this command can use these controls."
@@ -236,6 +246,11 @@ async def _authorize_not_restricted(
         await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
         return False
     if restriction is not None:
+        increment_metric(
+            server_id=guild_id,
+            metric_key=MetricName.UI_INTERACTION_RESTRICTED,
+            user_type=resolve_metric_user_type(guild_id=guild_id, user=getattr(interaction, "user", None)),
+        )
         await send_ephemeral_notice(
             interaction=interaction,
             message=format_user_restriction_notice(restriction=restriction),
@@ -245,6 +260,41 @@ async def _authorize_not_restricted(
     return True
 
 
+def _record_authorized_ui_interaction(
+    *,
+    interaction: discord.Interaction,
+    guild_id: int,
+    config: ServerConfig | None = None,
+) -> None:
+    if get_target_metric_metadata(target=interaction, key=_UI_METRIC_RECORDED_KEY) is True:
+        return
+    interaction_type = getattr(interaction, "type", None)
+    if interaction_type not in (discord.InteractionType.component, discord.InteractionType.modal_submit):
+        return
+    set_target_metric_metadata(target=interaction, key=_UI_METRIC_RECORDED_KEY, value=True)
+    user = getattr(interaction, "user", None)
+    user_type = resolve_metric_user_type(guild_id=guild_id, user=user, config=config)
+    metric_key = (
+        MetricName.UI_COMPONENT_INVOKED
+        if interaction_type is discord.InteractionType.component
+        else MetricName.UI_MODAL_SUBMITTED
+    )
+    increment_metric(
+        server_id=guild_id,
+        metric_key=metric_key,
+        user_type=user_type,
+    )
+    if user is None or getattr(user, "bot", False) is True:
+        return
+    user_id = getattr(user, "id", None)
+    if isinstance(user_id, int) and not isinstance(user_id, bool) and user_id > 0:
+        record_actor_activity(
+            server_id=guild_id,
+            user_id=user_id,
+            user_type=to_metric_actor_type(user_type=user_type),
+        )
+
+
 async def authorize_guild_user_interaction(
     *,
     interaction: discord.Interaction,
@@ -252,6 +302,34 @@ async def authorize_guild_user_interaction(
     """Verifies guild presence and restriction status for shared interactive controls and modals."""
     if interaction.guild is None:
         await send_ephemeral_notice(interaction=interaction, message=GUILD_ONLY_ERROR)
+        return False
+
+    if not await _authorize_not_restricted(
+        interaction=interaction,
+        guild_id=interaction.guild.id,
+    ):
+        return False
+    _record_authorized_ui_interaction(interaction=interaction, guild_id=interaction.guild.id)
+    return True
+
+
+async def _authorize_caller_not_restricted(
+    *,
+    interaction: discord.Interaction,
+    author_id: int,
+    caller_error: str,
+) -> bool:
+    if interaction.guild is None:
+        await send_ephemeral_notice(interaction=interaction, message=GUILD_ONLY_ERROR)
+        return False
+
+    if interaction.user.id != author_id:
+        increment_metric(
+            server_id=interaction.guild.id,
+            metric_key=MetricName.UI_INTERACTION_CALLER_DENIED,
+            user_type=resolve_metric_user_type(guild_id=interaction.guild.id, user=interaction.user),
+        )
+        await send_ephemeral_notice(interaction=interaction, message=caller_error)
         return False
 
     return await _authorize_not_restricted(
@@ -267,18 +345,15 @@ async def authorize_caller_interaction(
     caller_error: str = CALLER_ONLY_CONTROL_ERROR,
 ) -> bool:
     """Verifies guild, caller identity, and restriction status without checking admin permissions."""
-    if interaction.guild is None:
-        await send_ephemeral_notice(interaction=interaction, message=GUILD_ONLY_ERROR)
-        return False
-
-    if interaction.user.id != author_id:
-        await send_ephemeral_notice(interaction=interaction, message=caller_error)
-        return False
-
-    return await _authorize_not_restricted(
+    if not await _authorize_caller_not_restricted(
         interaction=interaction,
-        guild_id=interaction.guild.id,
-    )
+        author_id=author_id,
+        caller_error=caller_error,
+    ):
+        return False
+    assert interaction.guild is not None
+    _record_authorized_ui_interaction(interaction=interaction, guild_id=interaction.guild.id)
+    return True
 
 
 async def authorize_admin_config(
@@ -287,14 +362,16 @@ async def authorize_admin_config(
     author_id: int,
 ) -> ServerConfig | None:
     """Verifies caller, restriction status, and current admin permission, returning the latest ServerConfig or None."""
-    if not await authorize_caller_interaction(
+    if not await _authorize_caller_not_restricted(
         interaction=interaction,
         author_id=author_id,
+        caller_error=CALLER_ONLY_CONTROL_ERROR,
     ):
         return None
+    assert interaction.guild is not None
 
     try:
-        return await authorize_server_admin(
+        config = await authorize_server_admin(
             guild_id=interaction.guild.id,
             user=interaction.user,
         )
@@ -308,6 +385,8 @@ async def authorize_admin_config(
             message=sanitize_db_error_message(err=err, fallback=CONFIG_LOAD_ERROR),
         )
         return None
+    _record_authorized_ui_interaction(interaction=interaction, guild_id=interaction.guild.id, config=config)
+    return config
 
 
 async def authorize_admin_interaction(

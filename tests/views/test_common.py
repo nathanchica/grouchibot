@@ -410,3 +410,95 @@ def test_view_context_factories_backfill_and_to_guild_context() -> None:
     assert sync_dummy.bot is bot
     assert resynced_ctx.guild is new_guild
     assert resynced_ctx.bot is bot
+
+
+async def test_ui_interaction_metrics_and_dau_recorded_post_authorization_and_deduplicated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import discord
+
+    from data.metrics.constants import MetricName, MetricUserType
+    from data.metrics.types import FlushUsageMetricsResult
+    from utils.metrics import MetricsCollector, set_metrics_collector
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    monkeypatch.setattr(common_views, "send_ephemeral_notice", AsyncMock())
+
+    # 1. Restricted user is NOT counted in ui.component.invoked or DAU
+    restricted_ix = SimpleNamespace(
+        guild=SimpleNamespace(id=111),
+        user=SimpleNamespace(id=10, bot=False, roles=[], guild_permissions=discord.Permissions.none()),
+        type=discord.InteractionType.component,
+        extras={},
+        response=SimpleNamespace(is_done=MagicMock(return_value=False), send_message=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=UserRestriction.blocked_role()))
+    assert await authorize_guild_user_interaction(interaction=restricted_ix) is False  # type: ignore[arg-type]
+
+    # 2. Caller-denied user is NOT counted in ui.component.invoked or DAU
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    denied_ix = SimpleNamespace(
+        guild=SimpleNamespace(id=111),
+        user=SimpleNamespace(id=20, bot=False, roles=[], guild_permissions=discord.Permissions.none()),
+        type=discord.InteractionType.component,
+        extras={},
+        response=SimpleNamespace(is_done=MagicMock(return_value=False), send_message=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+    assert await authorize_caller_interaction(interaction=denied_ix, author_id=10) is False  # type: ignore[arg-type]
+
+    # 3. Revoked admin is NOT counted in ui.component.invoked or DAU
+    revoked_admin_ix = SimpleNamespace(
+        guild=SimpleNamespace(id=111),
+        user=SimpleNamespace(id=30, bot=False, roles=[], guild_permissions=discord.Permissions.none()),
+        type=discord.InteractionType.component,
+        extras={},
+        response=SimpleNamespace(is_done=MagicMock(return_value=False), send_message=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+    monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(side_effect=AdminPermissionError()))
+    assert await authorize_admin_config(interaction=revoked_admin_ix, author_id=30) is None  # type: ignore[arg-type]
+
+    # 4. Authorized modal interaction checked twice (interaction_check + on_submit) is recorded once
+    modal_ix = SimpleNamespace(
+        guild=SimpleNamespace(id=111),
+        user=SimpleNamespace(id=40, bot=False, roles=[], guild_permissions=discord.Permissions.none()),
+        type=discord.InteractionType.modal_submit,
+        extras={},
+        response=SimpleNamespace(is_done=MagicMock(return_value=False), send_message=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+    assert await authorize_guild_user_interaction(interaction=modal_ix) is True  # type: ignore[arg-type]
+    assert await authorize_guild_user_interaction(interaction=modal_ix) is True  # type: ignore[arg-type]
+
+    # 5. Authorized admin component interaction uses returned ServerConfig for ADMIN classification
+    admin_cfg = make_server_config(server_id=111, admin_role_ids=[999])
+    admin_ix = SimpleNamespace(
+        guild=SimpleNamespace(id=111),
+        user=SimpleNamespace(
+            id=50,
+            bot=False,
+            roles=[SimpleNamespace(id=999)],
+            guild_permissions=discord.Permissions.none(),
+        ),
+        type=discord.InteractionType.component,
+        extras={},
+        response=SimpleNamespace(is_done=MagicMock(return_value=False), send_message=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+    monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(return_value=admin_cfg))
+    assert await authorize_admin_config(interaction=admin_ix, author_id=50) is admin_cfg  # type: ignore[arg-type]
+
+    await collector.flush_once()
+    counters, actors, _ = flush_mock.await_args.args
+    counter_map = {(c.metric_key, c.user_type): c.delta for c in counters}
+    assert counter_map[(MetricName.UI_INTERACTION_RESTRICTED, MetricUserType.REGULAR)] == 1
+    assert counter_map[(MetricName.UI_INTERACTION_CALLER_DENIED, MetricUserType.REGULAR)] == 1
+    assert counter_map[(MetricName.UI_MODAL_SUBMITTED, MetricUserType.REGULAR)] == 1
+    assert counter_map[(MetricName.UI_COMPONENT_INVOKED, MetricUserType.ADMIN)] == 1
+    assert {a.user_id for a in actors} == {40, 50}

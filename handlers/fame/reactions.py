@@ -1,12 +1,13 @@
 import asyncio
 import logging
-from collections import OrderedDict
 from datetime import UTC, datetime
 from enum import StrEnum
 
 import discord
+from cachetools import LRUCache
 
 from data.config.models import ServerConfig
+from data.metrics.constants import MetricName, MetricUserType
 from services.fame.reactions import (
     REACTION_FAME_MAX_AGE,
     FameReplyReactionUpdate,
@@ -18,9 +19,11 @@ from services.fame.reactions import (
     resolve_fame_join_reaction,
     resolve_reaction_fame_delta,
 )
+from services.metrics import resolve_metric_user_type, to_metric_actor_type
 from utils.emoji import extract_reaction_emoji
 from utils.idempotency import IdempotencyGuard, build_message_idempotency_key
 from utils.lock import KeyedAsyncLock
+from utils.metrics import increment_metric, record_actor_activity
 from utils.user import is_bot_or_system_user, is_bot_or_unresolvable, resolve_reaction_author_id
 from views.fame.formatting import format_fame_reply_message
 
@@ -101,25 +104,49 @@ class FameMessageEditDebouncer:
         self.max_tracked_counts = max_tracked_counts
         self._pending: dict[int, FameReplyReactionUpdate] = {}
         self._tasks: dict[int, asyncio.Task[None]] = {}
-        self._last_applied_counts: OrderedDict[int, int] = OrderedDict()
+        self._last_applied_counts: LRUCache[int, int] = LRUCache(maxsize=max_tracked_counts)
 
     def _record_applied_count(self, *, reply_message_id: int, join_count: int) -> None:
         self._last_applied_counts[reply_message_id] = join_count
-        self._last_applied_counts.move_to_end(reply_message_id)
-        while len(self._last_applied_counts) > self.max_tracked_counts:
-            self._last_applied_counts.popitem(last=False)
 
     def schedule(self, *, bot: discord.Client, update: FameReplyReactionUpdate) -> None:
         """Queues a debounced edit for `update.reply_message_id`, ignoring stale/lower `join_count`s."""
-        applied_count = self._last_applied_counts.get(update.reply_message_id)
-        if applied_count is not None and update.join_count <= applied_count:
+        if update.join_count <= 0:
             return
 
+        applied_count = self._last_applied_counts.get(update.reply_message_id)
         existing = self._pending.get(update.reply_message_id)
-        if existing is not None and update.join_count <= existing.join_count:
+        if update.join_count == applied_count or (existing is not None and update.join_count == existing.join_count):
+            return
+
+        is_stale_out_of_order = (applied_count is not None and update.join_count < applied_count) or (
+            existing is not None and update.join_count < existing.join_count
+        )
+        if is_stale_out_of_order:
+            increment_metric(
+                server_id=update.server_id,
+                metric_key=MetricName.DEBOUNCER_FAME_EDIT_SCHEDULED,
+                user_type=MetricUserType.SYSTEM,
+            )
+            increment_metric(
+                server_id=update.server_id,
+                metric_key=MetricName.DEBOUNCER_FAME_EDIT_COALESCED,
+                user_type=MetricUserType.SYSTEM,
+            )
             return
 
         self._pending[update.reply_message_id] = update
+        increment_metric(
+            server_id=update.server_id,
+            metric_key=MetricName.DEBOUNCER_FAME_EDIT_SCHEDULED,
+            user_type=MetricUserType.SYSTEM,
+        )
+        if existing is not None:
+            increment_metric(
+                server_id=update.server_id,
+                metric_key=MetricName.DEBOUNCER_FAME_EDIT_COALESCED,
+                user_type=MetricUserType.SYSTEM,
+            )
         existing_task = self._tasks.get(update.reply_message_id)
         if existing_task is None or existing_task.done():
             self._tasks[update.reply_message_id] = asyncio.create_task(
@@ -139,6 +166,18 @@ class FameMessageEditDebouncer:
                 if applied_count is not None and update.join_count <= applied_count:
                     continue
                 outcome = await edit_fame_reply_message(bot=bot, update=update)
+                if outcome is FameReplyEditOutcome.APPLIED:
+                    increment_metric(
+                        server_id=update.server_id,
+                        metric_key=MetricName.DEBOUNCER_FAME_EDIT_SENT_OK,
+                        user_type=MetricUserType.SYSTEM,
+                    )
+                else:
+                    increment_metric(
+                        server_id=update.server_id,
+                        metric_key=MetricName.DEBOUNCER_FAME_EDIT_SENT_ERROR,
+                        user_type=MetricUserType.SYSTEM,
+                    )
                 if outcome is FameReplyEditOutcome.TERMINAL_ERROR:
                     self._pending.pop(reply_message_id, None)
                     break
@@ -235,6 +274,21 @@ async def _handle_tracked_fame_join_reaction(
         giver_id=payload.user_id,
     )
     if update is not None:
+        user_type = resolve_metric_user_type(
+            guild_id=payload.guild_id,
+            user=payload.member,
+            config=config,
+        )
+        increment_metric(
+            server_id=payload.guild_id,
+            metric_key=MetricName.REACTION_FAME_JOIN_APPLIED,
+            user_type=user_type,
+        )
+        record_actor_activity(
+            server_id=payload.guild_id,
+            user_id=payload.user_id,
+            user_type=to_metric_actor_type(user_type=user_type),
+        )
         if debouncer is not None:
             debouncer.schedule(bot=bot, update=update)
         else:
@@ -281,13 +335,29 @@ async def _handle_general_reaction_fame(
     if receiver_id is None or receiver_id == payload.user_id:
         return
 
-    await record_reaction_fame(
+    applied = await record_reaction_fame(
         server_id=payload.guild_id,
         giver_id=payload.user_id,
         receiver_id=receiver_id,
         message_id=payload.message_id,
         delta=delta,
     )
+    if applied is not False:
+        user_type = resolve_metric_user_type(
+            guild_id=payload.guild_id,
+            user=payload.member,
+            config=config,
+        )
+        increment_metric(
+            server_id=payload.guild_id,
+            metric_key=MetricName.REACTION_FAME_GENERAL_RAISE if delta > 0 else MetricName.REACTION_FAME_GENERAL_DROP,
+            user_type=user_type,
+        )
+        record_actor_activity(
+            server_id=payload.guild_id,
+            user_id=payload.user_id,
+            user_type=to_metric_actor_type(user_type=user_type),
+        )
 
 
 async def handle_fame_reaction(
@@ -305,16 +375,21 @@ async def handle_fame_reaction(
     if reaction_emoji is None:
         return
 
-    # Ignore reactions added by the bot itself and reactions on messages authored by the bot.
-    if bot.user is not None and (payload.user_id == bot.user.id or payload.message_author_id == bot.user.id):
+    # Ignore reactions added by the bot itself (such as seeded join-in prompts).
+    if bot.user is not None and payload.user_id == bot.user.id:
         return
 
-    # Ignore self-reactions when Discord includes message_author_id in the gateway payload.
-    if payload.message_author_id is not None and payload.message_author_id == payload.user_id:
-        return
-
-    # Ignore reactions from bots or Discord system accounts (when member payload is present).
-    if payload.member is not None and is_bot_or_system_user(payload.member):
+    # Drop reactions on bot-authored messages, self-reactions, and bot/system reactors in memory.
+    if (
+        (bot.user is not None and payload.message_author_id == bot.user.id)
+        or (payload.message_author_id is not None and payload.message_author_id == payload.user_id)
+        or (payload.member is not None and is_bot_or_system_user(payload.member))
+    ):
+        increment_metric(
+            server_id=payload.guild_id,
+            metric_key=MetricName.REACTION_FAST_PATH_DROPPED,
+            user_type=MetricUserType.SYSTEM,
+        )
         return
 
     config = await load_reaction_server_config(server_id=payload.guild_id)
@@ -325,8 +400,23 @@ async def handle_fame_reaction(
     is_join_emoji = matches_fame_join_emoji(config=config, reaction_emoji=reaction_emoji, guild=guild)
     general_delta = get_reaction_fame_delta(config=config, reaction_emoji=reaction_emoji)
     should_check_tracked_fame = is_join_emoji or general_delta == 1
-    if not should_check_tracked_fame and general_delta is None:
+    is_within_general_window = (
+        datetime.now(UTC) - discord.utils.snowflake_time(payload.message_id)
+    ) <= REACTION_FAME_MAX_AGE
+    has_eligible_general_path = general_delta is not None and is_within_general_window
+    if not should_check_tracked_fame and not has_eligible_general_path:
+        increment_metric(
+            server_id=payload.guild_id,
+            metric_key=MetricName.REACTION_FAST_PATH_DROPPED,
+            user_type=MetricUserType.SYSTEM,
+        )
         return
+
+    increment_metric(
+        server_id=payload.guild_id,
+        metric_key=MetricName.REACTION_FAST_PATH_PASSED,
+        user_type=MetricUserType.SYSTEM,
+    )
 
     if should_check_tracked_fame and await _handle_tracked_fame_join_reaction(
         bot=bot,
@@ -339,7 +429,7 @@ async def handle_fame_reaction(
     ):
         return
 
-    if general_delta is None:
+    if not has_eligible_general_path:
         return
 
     await _handle_general_reaction_fame(

@@ -43,10 +43,24 @@ _NON_RETRYABLE_TIMEOUT_ERRORS: Final[tuple[type[BaseException], ...]] = (
     psycopg_errors.ConnectionTimeout,
     psycopg_errors.CancellationTimeout,
 )
+_DEFINITE_ROLLBACK_SQLSTATES: Final[frozenset[str]] = frozenset(
+    {
+        "40000",
+        PG_SERIALIZATION_FAILURE_SQLSTATE,
+        "40002",
+        PG_DEADLOCK_DETECTED_SQLSTATE,
+    }
+)
+_DEFINITE_ROLLBACK_SQLSTATE_PREFIXES: Final[tuple[str, ...]] = ("22", "23", "25", "42")
+_COMMIT_AMBIGUOUS_ATTR: Final[str] = "_grouchibot_commit_ambiguous"
 
 
 class DatabaseUnavailableError(RuntimeError):
     """Raised when a required database operation cannot complete because the database is unreachable or unconfigured."""
+
+
+class CommitAmbiguousError(DatabaseUnavailableError):
+    """Raised when a transaction fails during COMMIT with an ambiguous server outcome."""
 
 
 class DuplicateRecordError(Exception):
@@ -184,4 +198,35 @@ def is_retryable_database_error(*, exc: BaseException, allow_connection_errors: 
         return True
     if allow_connection_errors:
         return is_retryable_connection_error(exc=exc)
+    return False
+
+
+def is_definite_rollback_error(*, exc: BaseException) -> bool:
+    """Returns True when PostgreSQL explicitly reported that the transaction rolled back."""
+    sqlstate = get_pg_sqlstate(exc=exc)
+    if sqlstate is None:
+        return False
+    return sqlstate in _DEFINITE_ROLLBACK_SQLSTATES or sqlstate.startswith(_DEFINITE_ROLLBACK_SQLSTATE_PREFIXES)
+
+
+def mark_commit_ambiguous(exc: BaseException) -> BaseException:
+    """Marks `exc` as having failed during COMMIT with an ambiguous server outcome."""
+    try:
+        setattr(exc, _COMMIT_AMBIGUOUS_ATTR, True)
+        return exc
+    except AttributeError:
+        wrapped = CommitAmbiguousError("Transaction commit outcome is ambiguous")
+        wrapped.__cause__ = exc
+        return wrapped
+
+
+def is_commit_ambiguous_error(*, exc: BaseException) -> bool:
+    """Returns True when `exc` (or its cause/context chain) has an ambiguous transaction commit outcome."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, CommitAmbiguousError) or getattr(current, _COMMIT_AMBIGUOUS_ATTR, False) is True:
+            return True
+        current = current.__cause__ if current.__cause__ is not None else current.__context__
     return False

@@ -15,11 +15,13 @@ from data.fame.mutations import (
     record_fame_message_reaction,
 )
 from data.fame.queries import get_fame_message
+from data.metrics.constants import MetricName, MetricUserType
 from services.common import check_user_restriction
 from services.errors import DatabaseUnavailableError, RestrictionVerificationError
 from services.fame.common import DEFAULT_FAME_JOIN_EMOJI, get_available_guild_emoji
 from services.fame.errors import FameError
 from utils.emoji import emoji_comparison_key
+from utils.metrics import increment_metric
 
 logger = logging.getLogger(__name__)
 
@@ -173,7 +175,14 @@ async def record_fame_join_reaction(
             giver_id=giver_id,
             curr_time=datetime.now(UTC),
         )
-    except (DuplicateRecordError, FameError):
+    except DuplicateRecordError:
+        increment_metric(
+            server_id=guild_id,
+            metric_key=MetricName.SAFETY_FAME_REACTION_DUPLICATE_BLOCKED,
+            user_type=MetricUserType.SYSTEM,
+        )
+        return None
+    except FameError:
         return None
     except Exception:
         logger.exception(
@@ -235,8 +244,8 @@ async def record_reaction_fame(
     receiver_id: int,
     message_id: int,
     delta: int,
-) -> None:
-    """Persists a single reaction fame adjustment, ignoring expected duplicates/domain rejections."""
+) -> bool:
+    """Persists a single reaction fame adjustment, returning True when applied."""
     source = FameSource.FAME_REACTION if delta > 0 else FameSource.DEFAME_REACTION
     curr_time = datetime.now(UTC)
     try:
@@ -260,8 +269,16 @@ async def record_reaction_fame(
                 amount=-delta,
                 source_id=message_id,
             )
-    except (DuplicateRecordError, FameError):
-        return
+        return True
+    except DuplicateRecordError:
+        increment_metric(
+            server_id=server_id,
+            metric_key=MetricName.SAFETY_FAME_REACTION_DUPLICATE_BLOCKED,
+            user_type=MetricUserType.SYSTEM,
+        )
+        return False
+    except FameError:
+        return False
     except Exception:
         logger.exception(
             "Failed to apply reaction fame (delta=%s) from user %s to %s in server %s",
@@ -270,3 +287,4 @@ async def record_reaction_fame(
             receiver_id,
             server_id,
         )
+        return False

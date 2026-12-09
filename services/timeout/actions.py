@@ -3,13 +3,16 @@ from datetime import datetime, timedelta
 
 from discord.ext import commands
 
+from data.metrics.constants import MetricName
 from data.timeout.models import UserTimeout
 from data.timeout.mutations import delete_user_timeout, update_user_timeout
 from data.timeout.queries import get_user_timeouts
 from services.common import resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
+from services.metrics import resolve_metric_user_type
 from services.timeout.errors import TimeoutServiceError
 from services.timeout.parser import parse_timeout_duration, split_first_token
+from utils.metrics import increment_metric
 from utils.user import is_bot_or_system_user, resolve_guild_member, resolve_user_id
 
 
@@ -72,6 +75,11 @@ async def apply_user_timeout(
         expires_at=expires_at,
         curr_time=resolve_now(now=ctx.now),
     )
+    increment_metric(
+        server_id=ctx.guild_id,
+        metric_key=MetricName.TIMEOUT_CREATED,
+        user_type=resolve_metric_user_type(guild_id=ctx.guild_id, user=moderator),
+    )
     return ApplyTimeoutResult(timeout=saved)
 
 
@@ -115,6 +123,12 @@ async def cancel_timeout_for_user(
         user_id=target_user_id,
         curr_time=resolve_now(now=ctx.now),
     )
+    if removed is not None:
+        increment_metric(
+            server_id=ctx.guild_id,
+            metric_key=MetricName.TIMEOUT_CANCELLED,
+            user_type=resolve_metric_user_type(guild_id=ctx.guild_id, user=moderator),
+        )
     return CancelTimeoutResult(
         user_id=target_user_id,
         canceled=removed is not None,
