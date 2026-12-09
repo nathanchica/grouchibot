@@ -82,10 +82,11 @@ async def test_handle_help_shows_all_top_level_commands_without_permission_filte
     assert [(field.name, field.value) for field in embed.fields[1:]] == [
         ("@ServerGrouchi fame", HELP_COMMAND_DOCS.get_child(name="fame").summary),
         ("@ServerGrouchi defame", HELP_COMMAND_DOCS.get_child(name="defame").summary),
-        ("@ServerGrouchi config [settings]", HELP_COMMAND_DOCS.get_child(name="config").summary),
+        ("@ServerGrouchi config", HELP_COMMAND_DOCS.get_child(name="config").summary),
         ("@ServerGrouchi profile", HELP_COMMAND_DOCS.get_child(name="profile").summary),
         ("@ServerGrouchi timeout", HELP_COMMAND_DOCS.get_child(name="timeout").summary),
         ("@ServerGrouchi party [p]", HELP_COMMAND_DOCS.get_child(name="party").summary),
+        ("@ServerGrouchi settings", HELP_COMMAND_DOCS.get_child(name="settings").summary),
         ("@ServerGrouchi help", HELP_COMMAND_DOCS.get_child(name="help").summary),
     ]
 

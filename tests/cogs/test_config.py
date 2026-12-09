@@ -22,10 +22,10 @@ async def test_setup_registers_config_cog_and_commands():
 
     config_cmd = bot.get_command("config")
     assert isinstance(config_cmd, commands.Group)
-    assert config_cmd.aliases == ["settings"]
+    assert config_cmd.aliases == []
     assert config_cmd.invoke_without_command is True
     assert config_cmd.case_insensitive is True
-    assert bot.get_command("settings") is config_cmd
+    assert bot.get_command("settings") is None
 
     show_cmd = config_cmd.get_command("show")
     edit_cmd = config_cmd.get_command("edit")

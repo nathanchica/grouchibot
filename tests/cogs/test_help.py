@@ -103,9 +103,10 @@ async def test_process_commands_dispatches_help_for_non_admin_user():
         "@grouchibot",
         "@grouchibot fame",
         "@grouchibot defame",
-        "@grouchibot config [settings]",
+        "@grouchibot config",
         "@grouchibot profile",
         "@grouchibot timeout",
         "@grouchibot party [p]",
+        "@grouchibot settings",
         "@grouchibot help",
     ]

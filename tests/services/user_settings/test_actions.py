@@ -10,7 +10,7 @@ from data.metrics.types import FlushUsageMetricsResult
 from data.user_settings.models import UserSettings
 from services.context import GuildContext
 from services.user_settings import actions
-from services.user_settings.errors import UserSettingsError, UserSettingsErrorCode
+from services.user_settings.errors import UserSettingsError
 from services.user_settings.types import UpdateTimezoneResult, UserSettingsSnapshot
 from utils.metrics import MetricsCollector, set_metrics_collector
 from utils.timezone import (
@@ -41,14 +41,6 @@ def test_user_settings_error_constructors_and_frozen_dtos() -> None:
     )
     assert converted.code is TimezoneErrorCode.TOO_LONG
     assert converted.context.max_length == 100
-
-    unknown_err = UserSettingsError.unknown_setting(raw_value="theme")
-    assert unknown_err.code is UserSettingsErrorCode.UNKNOWN_SETTING
-    assert unknown_err.context.raw_value == "theme"
-
-    usage_err = UserSettingsError.invalid_usage(setting="timezone")
-    assert usage_err.code is UserSettingsErrorCode.INVALID_USAGE
-    assert usage_err.context.setting == "timezone"
 
     settings = UserSettings(user_id=222, timezone="UTC")
     tz_info = get_timezone_info(iana="UTC", now=datetime(2026, 1, 15, 12, 0, tzinfo=UTC))
@@ -150,7 +142,7 @@ async def test_set_user_timezone_invalid_input_raises_without_db_write(monkeypat
     update_mock.assert_not_awaited()
 
 
-async def test_clear_user_timezone_and_update_from_input(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_clear_user_timezone_handles_unset_and_persists_clear(monkeypatch: pytest.MonkeyPatch) -> None:
     t0 = datetime(2026, 1, 15, 18, 0, tzinfo=UTC)
     flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
     collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
@@ -168,38 +160,19 @@ async def test_clear_user_timezone_and_update_from_input(monkeypatch: pytest.Mon
     assert no_op.timezone_info is None
     update_mock.assert_not_awaited()
 
-    # Blank input clears when previously set
+    # Clearing when previously set persists None and emits USER_SETTINGS_TIMEZONE_CLEARED
     get_mock.return_value = UserSettings(user_id=222, timezone="Asia/Tokyo")
-    cleared = await actions.update_user_timezone_from_input(user=222, raw_timezone="   ", now=t0)
+    ctx = GuildContext(guild_id=111, now=t0)
+    cleared = await actions.clear_user_timezone(user=222, ctx=ctx)
     assert cleared.changed is True
     assert cleared.previous_timezone == "Asia/Tokyo"
     assert cleared.timezone_info is None
     update_mock.assert_awaited_once_with(user_id=222, curr_time=t0, timezone=None)
 
-    # None input also clears
-    get_mock.return_value = UserSettings(user_id=222, timezone=None)
-    update_mock.reset_mock()
-    cleared_none = await actions.update_user_timezone_from_input(user=222, raw_timezone=None, now=t0)
-    assert cleared_none.changed is False
-    update_mock.assert_not_awaited()
-
-    # Non-empty input delegates to set_user_timezone
-    update_mock.return_value = UserSettings(user_id=222, timezone="Europe/London")
-    updated = await actions.update_user_timezone_from_input(user=222, raw_timezone="London", now=t0)
-    assert updated.changed is True
-    assert updated.settings.timezone == "Europe/London"
-    assert updated.timezone_info is not None
-    assert updated.timezone_info.iana == "Europe/London"
-
-    with pytest.raises(UserSettingsError) as exc_info:
-        await actions.update_user_timezone_from_input(user=222, raw_timezone="zzzzzznotazone", now=t0)
-    assert exc_info.value.code is TimezoneErrorCode.NOT_FOUND
-
     await collector.flush_once()
     counters, _, _ = flush_mock.await_args.args
-    counter_map = {(c.server_id, c.metric_key): c.delta for c in counters}
-    assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.USER_SETTINGS_TIMEZONE_CLEARED)] == 1
-    assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.USER_SETTINGS_TIMEZONE_UPDATED)] == 1
+    counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
+    assert counter_map[(111, MetricName.USER_SETTINGS_TIMEZONE_CLEARED)] == (1, MetricUserType.UNKNOWN)
 
 
 def test_search_timezone_candidates_forwards_arguments(monkeypatch: pytest.MonkeyPatch) -> None:

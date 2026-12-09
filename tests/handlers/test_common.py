@@ -189,7 +189,7 @@ async def test_reply_mention_usage_in_guild_and_dm():
     assert args == ()
     embed = kwargs["embed"]
     assert isinstance(embed, discord.Embed)
-    assert embed.title == "config [settings]"
+    assert embed.title == "config"
     assert embed.color is not None and embed.color.value == EmbedColor.BLURPLE.hex_value
     assert embed.fields[0].name == "@GuildBot config"
 
@@ -220,7 +220,7 @@ async def test_reply_mention_usage_top_level_omits_command_path():
     assert args == ()
     embed = kwargs["embed"]
     assert isinstance(embed, discord.Embed)
-    assert embed.title == "config [settings]"
+    assert embed.title == "config"
     assert embed.color is not None and embed.color.value == EmbedColor.GREEN.hex_value
     assert embed.fields[0].name == "@GuildBot"
     assert embed.fields[0].value.startswith("```\n@GuildBot\n")
@@ -266,7 +266,7 @@ async def test_reply_admin_group_usage_authorizes_and_uses_config_color():
     assert args == ()
     embed = kwargs["embed"]
     assert isinstance(embed, discord.Embed)
-    assert embed.title == "config [settings]"
+    assert embed.title == "config"
     assert embed.color is not None and embed.color.value == EmbedColor.GOLD.hex_value
     assert embed.fields[0].name == "@CustomBot config"
 
