@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
-from db.constants import PartyAccess, PartyCategory, PartyMembershipType
-from db.parties.types import UNSET
+from data.common.types import UNSET
+from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.members import add_members_to_party
 from services.party.mutations import (
@@ -24,21 +24,15 @@ from tests.services.party.helpers import (
     LEADER_ID,
     USER_2_ID,
     USER_3_ID,
-    make_fake_db,
     make_member,
     make_party_ctx,
     make_role_obj,
+    patch_party_data_store,
 )
-from utils.experimentation import FeatureFlag
 
 
-@pytest.fixture(autouse=True)
-def _disable_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
-
-
-async def test_create_and_edit_server_party_rules_and_permissions():
-    db, _ = make_fake_db()
+async def test_create_and_edit_server_party_rules_and_permissions(monkeypatch: pytest.MonkeyPatch):
+    patch_party_data_store(monkeypatch)
     leader = make_member(user_id=LEADER_ID)
     admin = make_member(user_id=ADMIN_ID, role_ids=[ADMIN_ROLE_ID])
     outsider = make_member(user_id=USER_2_ID)
@@ -46,14 +40,14 @@ async def test_create_and_edit_server_party_rules_and_permissions():
 
     with pytest.raises(PartyError) as reserved_exc:
         await create_server_party(
-            ctx=make_party_ctx(db),
+            ctx=make_party_ctx(),
             creator=LEADER_ID,
             data=CreatePartyInput(name="Lucid", alias="CREATE", category="boss"),
         )
     assert reserved_exc.value.code is PartyErrorCode.ALIAS_RESERVED
 
     created = await create_server_party(
-        ctx=make_party_ctx(db, now=now),
+        ctx=make_party_ctx(now=now),
         creator=LEADER_ID,
         data=CreatePartyInput(
             name="  Hard   Lucid\nRun ",
@@ -67,13 +61,13 @@ async def test_create_and_edit_server_party_rules_and_permissions():
     assert created.party.name == "Hard Lucid Run"
     assert created.party.alias == "lucid_1"
     assert created.party.description == "Min clear run"
-    assert created.party.leader_ids == [str(LEADER_ID)]
+    assert created.party.leader_ids == [LEADER_ID]
     assert created.party.members[0].bio == "Bishop 270"
     assert created.party.members[0].membership_type == PartyMembershipType.PERMANENT
 
     with pytest.raises(PartyError) as dup_exc:
         await create_server_party(
-            ctx=make_party_ctx(db),
+            ctx=make_party_ctx(),
             creator=USER_2_ID,
             data=CreatePartyInput(name="Other", alias="LUCID_1", category="boss"),
         )
@@ -81,33 +75,33 @@ async def test_create_and_edit_server_party_rules_and_permissions():
     assert dup_exc.value.context.alias == "lucid_1"
 
     await create_server_party(
-        ctx=make_party_ctx(db, now=now),
+        ctx=make_party_ctx(now=now),
         creator=USER_2_ID,
         data=CreatePartyInput(name="Will Run", alias="will", category="boss"),
     )
 
     with pytest.raises(PartyError) as perm_exc:
-        await prepare_party_edit(ctx=make_party_ctx(db), actor=outsider, party=PartyRef.by_alias("lucid_1"))
+        await prepare_party_edit(ctx=make_party_ctx(), actor=outsider, party=PartyRef.by_alias("lucid_1"))
     assert perm_exc.value.code is PartyErrorCode.PERMISSION_DENIED
     assert perm_exc.value.context.action == "edit"
     assert perm_exc.value.context.is_leaderless is False
 
     with pytest.raises(PartyError) as edit_perm_exc:
         await edit_server_party(
-            ctx=make_party_ctx(db),
+            ctx=make_party_ctx(),
             actor=outsider,
-            party_id=created.party.id,  # type: ignore[arg-type]
+            party_id=created.party.id,
             changes=EditPartyInput(name="Hijacked"),
         )
     assert edit_perm_exc.value.code is PartyErrorCode.PERMISSION_DENIED
 
     # Leader can keep same normalized alias and clear description.
-    edit_ctx = await prepare_party_edit(ctx=make_party_ctx(db), actor=leader, party=PartyRef.by_alias("LUCID_1"))
+    edit_ctx = await prepare_party_edit(ctx=make_party_ctx(), actor=leader, party=PartyRef.by_alias("LUCID_1"))
     assert edit_ctx.party.alias == "lucid_1"
     edited_leader = await edit_server_party(
-        ctx=make_party_ctx(db, now=now + timedelta(minutes=1)),
+        ctx=make_party_ctx(now=now + timedelta(minutes=1)),
         actor=leader,
-        party_id=created.party.id,  # type: ignore[arg-type]
+        party_id=created.party.id,
         changes=EditPartyInput(
             name="Chaos Lucid",
             alias="LUCID_1",
@@ -126,9 +120,9 @@ async def test_create_and_edit_server_party_rules_and_permissions():
     # Renaming to an existing server alias fails cleanly.
     with pytest.raises(PartyError) as rename_dup:
         await edit_server_party(
-            ctx=make_party_ctx(db),
+            ctx=make_party_ctx(),
             actor=leader,
-            party_id=created.party.id,  # type: ignore[arg-type]
+            party_id=created.party.id,
             changes=EditPartyInput(alias="will"),
         )
     assert rename_dup.value.code is PartyErrorCode.ALREADY_EXISTS
@@ -136,62 +130,64 @@ async def test_create_and_edit_server_party_rules_and_permissions():
 
     # Server admin can edit too even without being a party leader.
     edited_admin = await edit_server_party(
-        ctx=make_party_ctx(db),
+        ctx=make_party_ctx(),
         actor=admin,
-        party_id=created.party.id,  # type: ignore[arg-type]
+        party_id=created.party.id,
         changes=EditPartyInput(alias="lucid2", name=UNSET),
     )
     assert edited_admin.party.alias == "lucid2"
     assert edited_admin.party.name == "Chaos Lucid"
 
 
-async def test_delete_server_party_permissions_and_cleanup():
-    db, _ = make_fake_db()
+async def test_delete_server_party_permissions_and_cleanup(monkeypatch: pytest.MonkeyPatch):
+    patch_party_data_store(monkeypatch)
     leader = make_member(user_id=LEADER_ID)
     member = make_member(user_id=USER_3_ID)
     admin = make_member(user_id=ADMIN_ID, role_ids=[ADMIN_ROLE_ID])
     now = datetime(2026, 12, 4, 15, 0, 0, tzinfo=UTC)
 
     created = await create_server_party(
-        ctx=make_party_ctx(db, now=now),
+        ctx=make_party_ctx(now=now),
         creator=LEADER_ID,
         data=CreatePartyInput(name="Quest Party", alias="quest", category="quest"),
     )
     assert created.party.id is not None
     await add_members_to_party(
-        ctx=make_party_ctx(db, now=now + timedelta(seconds=1)),
+        ctx=make_party_ctx(now=now + timedelta(seconds=1)),
         actor=leader,
         party=PartyRef.by_id(created.party.id),
         targets=[member],
     )
 
     with pytest.raises(PartyError) as prep_del_perm:
-        await prepare_party_delete(ctx=make_party_ctx(db, now=now), actor=member, party=PartyRef.by_alias("quest"))
+        await prepare_party_delete(ctx=make_party_ctx(now=now), actor=member, party=PartyRef.by_alias("quest"))
     assert prep_del_perm.value.code is PartyErrorCode.PERMISSION_DENIED
     with pytest.raises(PartyError) as del_perm_exc:
-        await delete_server_party(ctx=make_party_ctx(db, now=now), actor=member, party=PartyRef.by_alias("quest"))
+        await delete_server_party(ctx=make_party_ctx(now=now), actor=member, party=PartyRef.by_alias("quest"))
     assert del_perm_exc.value.code is PartyErrorCode.PERMISSION_DENIED
 
-    del_ctx = await prepare_party_delete(ctx=make_party_ctx(db, now=now), actor=admin, party=PartyRef.by_alias("quest"))
+    del_ctx = await prepare_party_delete(ctx=make_party_ctx(now=now), actor=admin, party=PartyRef.by_alias("quest"))
     assert del_ctx.party.alias == "quest"
     assert del_ctx.party.id is not None
     deleted = await delete_server_party(
-        ctx=make_party_ctx(db, now=now),
+        ctx=make_party_ctx(now=now),
         actor=admin,
         party=PartyRef.by_id(del_ctx.party.id),
     )
     assert deleted.party.alias == "quest"
 
     with pytest.raises(PartyError) as info_nf:
-        await load_party_info_card(ctx=make_party_ctx(db, now=now), party=PartyRef.by_alias("quest"))
+        await load_party_info_card(ctx=make_party_ctx(now=now), party=PartyRef.by_alias("quest"))
     assert info_nf.value.code is PartyErrorCode.PARTY_NOT_FOUND
     with pytest.raises(PartyError) as members_nf:
-        await load_party_members_page(ctx=make_party_ctx(db, now=now), party=PartyRef.by_alias("quest"))
+        await load_party_members_page(ctx=make_party_ctx(now=now), party=PartyRef.by_alias("quest"))
     assert members_nf.value.code is PartyErrorCode.PARTY_NOT_FOUND
 
 
-async def test_create_raises_party_not_found_on_concurrent_delete_and_delete_fetches_uncached_role():
-    db, _ = make_fake_db()
+async def test_create_raises_party_not_found_on_concurrent_delete_and_delete_fetches_uncached_role(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    patch_party_data_store(monkeypatch)
     t0 = datetime(2026, 12, 5, 14, 0, 0, tzinfo=UTC)
     leader = make_member(user_id=LEADER_ID)
     bot_top = make_role_obj(role_id=888000000000000099, name="GrouchiBot", position=10)
@@ -215,7 +211,7 @@ async def test_create_raises_party_not_found_on_concurrent_delete_and_delete_fet
         pytest.raises(PartyError) as exc_info,
     ):
         await create_server_party(
-            ctx=make_party_ctx(db, guild=guild, now=t0),
+            ctx=make_party_ctx(guild=guild, now=t0),
             creator=leader,
             data=CreatePartyInput(name="Deleted Mid Create", alias="gone", category="other"),
         )
@@ -228,13 +224,13 @@ async def test_create_raises_party_not_found_on_concurrent_delete_and_delete_fet
     created_role.delete.reset_mock()
     leader.add_roles = AsyncMock()
     created = await create_server_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=1)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(seconds=1)),
         creator=leader,
         data=CreatePartyInput(name="Quick Delete", alias="qdel", category="other"),
     )
     assert created.party.id is not None
     del_res = await delete_server_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=2)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(seconds=2)),
         actor=leader,
         party=PartyRef.by_id(created.party.id),
     )

@@ -3,13 +3,13 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pytest
-from bson import ObjectId
 
-from db.constants import PartyAccess, PartyCategory, PartyMembershipType
-from db.models import Party, PartyMember
-from db.parties.types import PartyInfoSummary, PartyListEntry, PartyListPage, PartyMembersPage
+from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
+from data.party.models import Party, PartyMember
+from data.party.types import PartyListEntry, PartyListPage, PartyMembersPage, PartySummary
 from services.errors import (
     EMPTY_ERROR_CONTEXT,
     AdminPermissionError,
@@ -29,6 +29,7 @@ from services.party.types import (
     RemovePartyMemberResult,
     UpdatePartySelfResult,
 )
+from tests.factories import make_party, make_party_member
 from utils.constants import GUILD_ONLY_ERROR
 from utils.duration import DurationErrorCode
 from views.party.formatting import (
@@ -73,23 +74,22 @@ from views.party.formatting import (
 
 def _make_party(**overrides: Any) -> Party:
     now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
-    leader_member = PartyMember(user_id="100", joined_at=now, bio="Bishop Lv 265")
-    data: dict[str, Any] = {
-        "_id": ObjectId(),
-        "server_id": "1",
+    leader_member = make_party_member(user_id=100, joined_at=now, bio="Bishop Lv 265")
+    defaults: dict[str, Any] = {
+        "server_id": 1,
         "name": "Zakum Run",
         "alias": "zak",
         "category": PartyCategory.BOSS,
         "access": PartyAccess.PUBLIC,
         "description": "Bring all-cures",
-        "leader_ids": ["100"],
-        "members": [leader_member],
-        "created_by": "100",
+        "leader_ids": (100,),
+        "members": (leader_member,),
+        "created_by": 100,
         "created_at": now,
         "updated_at": now,
     }
-    data.update(overrides)
-    return Party(**data)
+    defaults.update(overrides)
+    return make_party(**defaults)
 
 
 def test_category_access_and_member_name_formatting() -> None:
@@ -115,9 +115,9 @@ def test_category_access_and_member_name_formatting() -> None:
 def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
     joined = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
     expires = datetime(2026, 5, 1, 13, 0, tzinfo=UTC)
-    perm_leader = PartyMember(user_id="100", joined_at=joined, bio="[Click](https://x.test)")
+    perm_leader = PartyMember(user_id=100, joined_at=joined, bio="[Click](https://x.test)")
     temp_member = PartyMember(
-        user_id="200",
+        user_id=200,
         membership_type=PartyMembershipType.TEMPORARY,
         joined_at=joined,
         expires_at=expires,
@@ -125,47 +125,47 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
 
     leader_row = format_party_member_row(
         member=perm_leader,
-        leader_ids=("100",),
+        leader_ids=(100,),
         display_names={"100": "Alice"},
     )
     assert leader_row == "• [Alice](https://discord.com/users/100) (Leader): \\[Click\\](https://x.test)"
 
     leader_no_bio_row = format_party_member_row(
-        member=PartyMember(user_id="100", joined_at=joined),
-        leader_ids=("100",),
+        member=PartyMember(user_id=100, joined_at=joined),
+        leader_ids=(100,),
         display_names={"100": "Nate"},
     )
     assert leader_no_bio_row == "• [Nate](https://discord.com/users/100) (Leader)"
 
     temp_row = format_party_member_row(
         member=temp_member,
-        leader_ids=("100",),
+        leader_ids=(100,),
         display_names={"200": "Bob"},
     )
     assert temp_row == "• [Bob](https://discord.com/users/200)"
 
     member_bio_row = format_party_member_row(
         member=PartyMember(
-            user_id="200",
+            user_id=200,
             membership_type=PartyMembershipType.TEMPORARY,
             joined_at=joined,
             expires_at=expires,
             bio="Tank",
         ),
-        leader_ids=("100",),
+        leader_ids=(100,),
         display_names={"200": "Bob"},
     )
     assert member_bio_row == "• [Bob](https://discord.com/users/200): Tank"
 
-    summary = PartyInfoSummary(
-        party_id=ObjectId(),
-        server_id="1",
+    summary = PartySummary(
+        party_id=uuid4(),
+        server_id=1,
         name="Zakum Run",
         alias="zak",
         category=PartyCategory.BOSS,
         access=PartyAccess.PRIVATE,
         description="Bring potions",
-        leader_ids=("100",),
+        leader_ids=(100,),
         member_count=2,
     )
     assert (
@@ -173,33 +173,21 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
         == "## [zak] Zakum Run `Boss`\n-# 2 members *(Invite-only)*\n\nBring potions"
     )
     assert (
-        format_party_info_leaders(leader_ids=("100",), display_names={"100": "Alice"})
+        format_party_info_leaders(leader_ids=(100,), display_names={"100": "Alice"})
         == "### Leaders\n• [Alice](https://discord.com/users/100)"
     )
     assert format_party_info_leaders(leader_ids=()) == f"### Leaders\n{LEADERLESS_PARTY_NOTICE}"
 
     page = PartyMembersPage(
-        party_id=summary.party_id,
-        server_id="1",
-        name="Zakum Run",
-        alias="zak",
-        category=PartyCategory.BOSS,
-        access=PartyAccess.PRIVATE,
-        description="Bring potions",
-        leader_ids=("100",),
         members=(perm_leader, temp_member),
         page=0,
         page_size=15,
         total_count=2,
         total_pages=1,
     )
-    assert (
-        format_party_info_header(party=page)
-        == "## [zak] Zakum Run `Boss`\n-# 2 members *(Invite-only)*\n\nBring potions"
-    )
 
     # Role pill appears to the left of member count when present (or known_role_id matches) and hides when deleted.
-    role_summary = replace(summary, role_id="555")
+    role_summary = replace(summary, role_id=555)
     guild_with_role = SimpleNamespace(get_role=MagicMock(return_value=SimpleNamespace(id=555)))
     assert (
         format_party_info_header(party=role_summary, guild=guild_with_role)  # type: ignore[arg-type]
@@ -214,12 +202,16 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
         format_party_info_header(
             party=replace(role_summary, access=PartyAccess.PUBLIC, description=None, member_count=1),
             guild=guild_missing_role,  # type: ignore[arg-type]
-            known_role_id="555",
+            known_role_id=555,
         )
         == "## [zak] Zakum Run `Boss`\n-# <@&555> • 1 member"
     )
 
-    roster = format_party_members_roster(page=page, display_names={"100": "Alice", "200": "Bob"})
+    roster = format_party_members_roster(
+        page=page,
+        leader_ids=summary.leader_ids,
+        display_names={"100": "Alice", "200": "Bob"},
+    )
     assert roster.startswith("### Members\n")
     assert "[Alice](https://discord.com/users/100) (Leader): \\[Click\\](https://x.test)" in roster
     assert "• [Bob](https://discord.com/users/200)" in roster
@@ -227,27 +219,32 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
     assert "Permanent" not in roster
     assert "Temp" not in roster
 
-    empty_page = PartyMembersPage(
-        party_id=ObjectId(),
-        server_id="1",
+    empty_summary = PartySummary(
+        party_id=uuid4(),
+        server_id=1,
         name="Empty",
         alias="emp",
         category=PartyCategory.OTHER,
         access=PartyAccess.PUBLIC,
         description=None,
         leader_ids=(),
+        member_count=0,
+    )
+    empty_page = PartyMembersPage(
         members=(),
         page=0,
         page_size=15,
         total_count=0,
         total_pages=1,
     )
-    assert format_party_info_header(party=empty_page) == "## [emp] Empty `Other`\n-# 0 members"
+    assert format_party_info_header(party=empty_summary) == "## [emp] Empty `Other`\n-# 0 members"
     assert (
-        format_party_info_header(party=replace(empty_page, alias="__foo__", total_count=1))
+        format_party_info_header(party=replace(empty_summary, alias="__foo__", member_count=1))
         == "## [\\_\\_foo\\_\\_] Empty `Other`\n-# 1 member"
     )
-    assert format_party_members_roster(page=empty_page) == "### Members\n*No active members in this party.*"
+    assert (
+        format_party_members_roster(page=empty_page, leader_ids=()) == "### Members\n*No active members in this party.*"
+    )
 
     assert (
         format_party_pagination_footer(page=1, total_pages=3, total_count=55, singular="member", plural="members")
@@ -267,24 +264,24 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
 
     entries = (
         PartyListEntry(
-            party_id=ObjectId(),
-            server_id="1",
+            party_id=uuid4(),
+            server_id=1,
             name="Alpha Grinding",
             alias="alpha",
             category=PartyCategory.TRAINING,
             access=PartyAccess.PUBLIC,
             member_count=1,
-            leader_ids=("100",),
+            leader_ids=(100,),
         ),
         PartyListEntry(
-            party_id=ObjectId(),
-            server_id="1",
+            party_id=uuid4(),
+            server_id=1,
             name="Secret Boss",
             alias="sec",
             category=PartyCategory.BOSS,
             access=PartyAccess.PRIVATE,
             member_count=4,
-            leader_ids=("200",),
+            leader_ids=(200,),
         ),
     )
     assert format_party_list_row(entry=entries[0]) == "• [alpha] **Alpha Grinding**  `Training`"
@@ -292,14 +289,14 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
     assert (
         format_party_list_row(
             entry=PartyListEntry(
-                party_id=ObjectId(),
-                server_id="1",
+                party_id=uuid4(),
+                server_id=1,
                 name="Underscore Party",
                 alias="__foo__",
                 category=PartyCategory.OTHER,
                 access=PartyAccess.PUBLIC,
                 member_count=1,
-                leader_ids=("100",),
+                leader_ids=(100,),
             )
         )
         == "• [\\_\\_foo\\_\\_] **Underscore Party**  `Other`"
@@ -311,7 +308,7 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
 
     assert format_party_title(alias="__zak__", name="Zakum *Run* [1]") == "## [\\_\\_zak\\_\\_] Zakum \\*Run\\* \\[1\\]"
 
-    party_with_temp = _make_party(leader_ids=["200"], members=[temp_member])
+    party_with_temp = _make_party(leader_ids=(200,), members=(temp_member,))
     self_info = PartySelfInfoResult(party=party_with_temp, member=temp_member, is_leader=True)
     assert format_party_self_header(party=party_with_temp, note="Saved!") == "## [zak] Zakum Run\nSaved!"
     assert (
@@ -348,7 +345,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     expires = datetime(2026, 5, 1, 12, 30, tzinfo=UTC)
     party = _make_party()
     temp_member = PartyMember(
-        user_id="200",
+        user_id=200,
         membership_type=PartyMembershipType.TEMPORARY,
         joined_at=now,
         expires_at=expires,
@@ -357,7 +354,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
 
     join_msg = format_party_joined_message(
         result=JoinPartyResult(party=party, member=temp_member),
-        actor_id="200",
+        actor_id=200,
     )
     assert "<@200> joined **Zakum Run** (`zak`) as a **temporary** member" in join_msg
     assert "**Bio:** Tank" in join_msg
@@ -378,7 +375,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     assert "(renamed from `zak`)" in edit_msg
     assert "Invite-only" in edit_msg
 
-    perm_member = PartyMember(user_id="100", joined_at=now, bio="New bio")
+    perm_member = PartyMember(user_id=100, joined_at=now, bio="New bio")
     assert (
         format_party_self_updated_note(
             result=UpdatePartySelfResult(party=party, member=perm_member, upgraded=True, bio_changed=True, changed=True)
@@ -410,7 +407,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         == "No changes were made."
     )
 
-    empty_private = _make_party(access=PartyAccess.PRIVATE, leader_ids=[], members=[])
+    empty_private = _make_party(access=PartyAccess.PRIVATE, leader_ids=(), members=())
     leave_msg = format_party_left_message(
         result=LeavePartyResult(
             party=empty_private,
@@ -418,7 +415,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             became_empty=True,
             is_private=True,
         ),
-        actor_id="100",
+        actor_id=100,
     )
     assert PRIVATE_EMPTY_PARTY_NOTICE in leave_msg
 
@@ -429,7 +426,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
             became_empty=True,
             is_private=True,
         ),
-        actor_id="100",
+        actor_id=100,
     )
     assert "The party is now empty." in leave_empty_with_leader
     assert PRIVATE_EMPTY_PARTY_NOTICE not in leave_empty_with_leader
@@ -448,7 +445,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         outcome=AddPartyMembersOutcome(
             party=party,
             added_user_ids=(),
-            skipped_user_ids=("100",),
+            skipped_user_ids=(100,),
         )
     )
     assert all_skipped == "<@100> is already in **Zakum Run** (`zak`)."
@@ -456,8 +453,8 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     partial_added = format_party_members_added_message(
         outcome=AddPartyMembersOutcome(
             party=party,
-            added_user_ids=("200", "300"),
-            skipped_user_ids=("100",),
+            added_user_ids=(200, 300),
+            skipped_user_ids=(100,),
         )
     )
     assert "<@200> and <@300>" in partial_added
@@ -466,7 +463,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     removed_msg = format_party_member_removed_message(
         result=RemovePartyMemberResult(
             party=empty_private,
-            removed_user_id="100",
+            removed_user_id=100,
             self_removed=False,
             is_leaderless=True,
             became_empty=True,
@@ -478,7 +475,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     removed_empty_with_leader = format_party_member_removed_message(
         result=RemovePartyMemberResult(
             party=party,
-            removed_user_id="100",
+            removed_user_id=100,
             self_removed=False,
             is_leaderless=False,
             became_empty=True,
@@ -491,7 +488,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     removed_non_empty_leaderless = format_party_member_removed_message(
         result=RemovePartyMemberResult(
             party=party,
-            removed_user_id="100",
+            removed_user_id=100,
             self_removed=False,
             is_leaderless=True,
             became_empty=False,
@@ -506,7 +503,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         outcome=MovePartyMemberOutcome(
             from_party=src_party,
             to_party=dst_party,
-            target_user_id="200",
+            target_user_id=200,
             removed_from_source=True,
             added_to_destination=True,
             source_is_leaderless=False,
@@ -527,7 +524,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         outcome=MovePartyMemberOutcome(
             from_party=src_party,
             to_party=dst_party,
-            target_user_id="200",
+            target_user_id=200,
             removed_from_source=True,
             added_to_destination=True,
             source_is_leaderless=False,
@@ -546,7 +543,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         outcome=MovePartyMemberOutcome(
             from_party=src_party,
             to_party=dst_party,
-            target_user_id="200",
+            target_user_id=200,
             removed_from_source=True,
             added_to_destination=True,
             source_is_leaderless=False,
@@ -576,7 +573,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         outcome=MovePartyMemberOutcome(
             from_party=src_party,
             to_party=dst_party,
-            target_user_id="200",
+            target_user_id=200,
             removed_from_source=True,
             added_to_destination=False,
             source_is_leaderless=True,
@@ -598,7 +595,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         outcome=MovePartyMemberOutcome(
             from_party=src_party,
             to_party=dst_party,
-            target_user_id="100",
+            target_user_id=100,
             removed_from_source=True,
             added_to_destination=True,
             source_is_leaderless=False,
@@ -613,7 +610,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         outcome=MovePartyMemberOutcome(
             from_party=src_party,
             to_party=dst_party,
-            target_user_id="200",
+            target_user_id=200,
             removed_from_source=False,
             added_to_destination=True,
             source_is_leaderless=False,
@@ -629,7 +626,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         outcome=MovePartyMemberOutcome(
             from_party=src_party,
             to_party=dst_party,
-            target_user_id="200",
+            target_user_id=200,
             removed_from_source=False,
             added_to_destination=False,
             source_is_leaderless=False,
@@ -640,13 +637,13 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     assert moved_absent_already_dest == "<@200> is already in **Boss \\*Dst\\* \\[2\\]** (`dst`)."
 
     assert "already party leader(s)" in format_party_leaders_promoted_message(
-        outcome=PromotePartyLeadersOutcome(party=party, promoted_user_ids=(), skipped_leader_ids=("100",))
+        outcome=PromotePartyLeadersOutcome(party=party, promoted_user_ids=(), skipped_leader_ids=(100,))
     )
     promoted_msg = format_party_leaders_promoted_message(
         outcome=PromotePartyLeadersOutcome(
             party=party,
-            promoted_user_ids=("200", "300"),
-            skipped_leader_ids=("100",),
+            promoted_user_ids=(200, 300),
+            skipped_leader_ids=(100,),
         )
     )
     assert "Promoted <@200> and <@300> to leader" in promoted_msg
@@ -656,15 +653,15 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         outcome=DemotePartyLeadersOutcome(
             party=party,
             demoted_user_ids=(),
-            skipped_non_leader_ids=("200",),
+            skipped_non_leader_ids=(200,),
             became_leaderless=False,
         )
     )
     demoted_msg = format_party_leaders_demoted_message(
         outcome=DemotePartyLeadersOutcome(
             party=party,
-            demoted_user_ids=("100",),
-            skipped_non_leader_ids=("200",),
+            demoted_user_ids=(100,),
+            skipped_non_leader_ids=(200,),
             became_leaderless=True,
         )
     )
@@ -674,8 +671,8 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
 
     demoted_empty_private_msg = format_party_leaders_demoted_message(
         outcome=DemotePartyLeadersOutcome(
-            party=_make_party(access=PartyAccess.PRIVATE, leader_ids=[], members=[]),
-            demoted_user_ids=("100",),
+            party=_make_party(access=PartyAccess.PRIVATE, leader_ids=(), members=()),
+            demoted_user_ids=(100,),
             skipped_non_leader_ids=(),
             became_leaderless=True,
         )
@@ -685,8 +682,8 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
 
     demoted_non_empty_private_msg = format_party_leaders_demoted_message(
         outcome=DemotePartyLeadersOutcome(
-            party=_make_party(access=PartyAccess.PRIVATE, leader_ids=[]),
-            demoted_user_ids=("100",),
+            party=_make_party(access=PartyAccess.PRIVATE, leader_ids=()),
+            demoted_user_ids=(100,),
             skipped_non_leader_ids=(),
             became_leaderless=True,
         )
@@ -696,8 +693,8 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
 
     demoted_empty_public_msg = format_party_leaders_demoted_message(
         outcome=DemotePartyLeadersOutcome(
-            party=_make_party(access=PartyAccess.PUBLIC, leader_ids=[], members=[]),
-            demoted_user_ids=("100",),
+            party=_make_party(access=PartyAccess.PUBLIC, leader_ids=(), members=()),
+            demoted_user_ids=(100,),
             skipped_non_leader_ids=(),
             became_leaderless=True,
         )
@@ -770,7 +767,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     assert "Could not assign the party role" in format_party_members_added_message(
         outcome=AddPartyMembersOutcome(
             party=party,
-            added_user_ids=("200",),
+            added_user_ids=(200,),
             skipped_user_ids=(),
             role_warnings=("role_assign_failed",),
         )
@@ -779,14 +776,14 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         outcome=AddPartyMembersOutcome(
             party=party,
             added_user_ids=(),
-            skipped_user_ids=("100",),
+            skipped_user_ids=(100,),
             role_warnings=("expired_role_unassign_missing_permissions",),
         )
     )
     assert "Could not remove the party role" in format_party_member_removed_message(
         result=RemovePartyMemberResult(
             party=party,
-            removed_user_id="200",
+            removed_user_id=200,
             self_removed=False,
             is_leaderless=False,
             became_empty=False,
@@ -798,14 +795,14 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         outcome=PromotePartyLeadersOutcome(
             party=party,
             promoted_user_ids=(),
-            skipped_leader_ids=("100",),
+            skipped_leader_ids=(100,),
             role_warnings=("expired_role_unassign_failed",),
         )
     )
     assert "expired temporary member(s)" in format_party_leaders_demoted_message(
         outcome=DemotePartyLeadersOutcome(
             party=party,
-            demoted_user_ids=("100",),
+            demoted_user_ids=(100,),
             skipped_non_leader_ids=(),
             became_leaderless=True,
             role_warnings=("expired_role_unassign_missing_permissions",),

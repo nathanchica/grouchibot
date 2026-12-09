@@ -3,25 +3,19 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import discord
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from data.common.errors import DuplicateRecordError as PgDuplicateRecordError
-from data.config.queries import get_server_config as pg_get_server_config
+from data.common.errors import DuplicateRecordError
+from data.config.models import ServerConfig
+from data.config.queries import get_server_config
+from data.fame.constants import FameSource
 from data.fame.mutations import (
-    decrement_users_fame as pg_decrement_users_fame,
+    decrement_users_fame,
+    increment_users_fame,
+    record_fame_message_reaction,
 )
-from data.fame.mutations import (
-    increment_users_fame as pg_increment_users_fame,
-)
-from data.fame.mutations import (
-    record_fame_message_reaction as pg_record_fame_message_reaction,
-)
-from data.fame.queries import get_fame_message as pg_get_fame_message
-from db.constants import FameSource
-from db.models import ServerConfig
+from data.fame.queries import get_fame_message
 from services.common import check_user_restriction
-from services.data_adapters import to_server_config
-from services.errors import DATABASE_UNAVAILABLE_ERRORS, RestrictionVerificationError
+from services.errors import DatabaseUnavailableError, RestrictionVerificationError
 from services.fame.errors import FameError
 from utils.emoji import emoji_comparison_key
 
@@ -72,7 +66,7 @@ async def resolve_fame_reply_reaction(
 ) -> FameReplyReactionCheck:
     """Checks whether `message_id` is a tracked fame reply and `user_id` is eligible to join in."""
     try:
-        post = await pg_get_fame_message(message_id=message_id)
+        post = await get_fame_message(message_id=message_id)
     except Exception:
         logger.exception(
             "Failed to load tracked fame message %s in server %s",
@@ -95,13 +89,11 @@ async def resolve_fame_reply_reaction(
 
     try:
         restriction = await check_user_restriction(
-            db=None,
             guild_id=guild_id,
             user=reactor if reactor is not None else user_id,
             guild=guild,
-            use_postgres=True,
         )
-    except (*DATABASE_UNAVAILABLE_ERRORS, RestrictionVerificationError):
+    except (DatabaseUnavailableError, RestrictionVerificationError):
         return FameReplyReactionCheck(is_fame_message=True, ready=False)
     if restriction is not None:
         return FameReplyReactionCheck(is_fame_message=True, ready=False)
@@ -117,13 +109,13 @@ async def record_fame_reply_reaction(
 ) -> FameReplyReactionUpdate | None:
     """Persists a single join-in reaction on a tracked fame reply, ignoring duplicate/domain rejections."""
     try:
-        result = await pg_record_fame_message_reaction(
+        result = await record_fame_message_reaction(
             message_id=message_id,
             server_id=guild_id,
             giver_id=giver_id,
             curr_time=datetime.now(UTC),
         )
-    except (PgDuplicateRecordError, FameError):
+    except (DuplicateRecordError, FameError):
         return None
     except Exception:
         logger.exception(
@@ -150,17 +142,15 @@ async def record_fame_reply_reaction(
 
 async def resolve_reaction_fame_delta(
     *,
-    db: AsyncIOMotorDatabase | None = None,
-    server_id: str,
+    server_id: int,
     user_id: int,
     reaction_emoji: str,
     reactor: discord.Member | discord.User | None = None,
     guild: discord.Guild | None = None,
 ) -> int | None:
     """Loads server config, matches configured reaction emoji, and verifies no user restriction."""
-    del db
     try:
-        config = to_server_config(config=await pg_get_server_config(server_id=server_id))
+        config = await get_server_config(server_id=server_id)
     except Exception:
         logger.exception(
             "Failed to load server config for reaction fame in server %s",
@@ -174,14 +164,12 @@ async def resolve_reaction_fame_delta(
 
     try:
         restriction = await check_user_restriction(
-            db=None,
             guild_id=server_id,
             user=reactor if reactor is not None else user_id,
             config=config,
             guild=guild,
-            use_postgres=True,
         )
-    except (*DATABASE_UNAVAILABLE_ERRORS, RestrictionVerificationError):
+    except (DatabaseUnavailableError, RestrictionVerificationError):
         return None
     if restriction is not None:
         return None
@@ -191,39 +179,37 @@ async def resolve_reaction_fame_delta(
 
 async def record_reaction_fame(
     *,
-    db: AsyncIOMotorDatabase | None = None,
-    server_id: str,
+    server_id: int,
     giver_id: int,
     receiver_id: int,
     message_id: int,
     delta: int,
 ) -> None:
     """Persists a single reaction fame adjustment, ignoring expected duplicates/domain rejections."""
-    del db
     source = FameSource.FAME_REACTION if delta > 0 else FameSource.DEFAME_REACTION
     curr_time = datetime.now(UTC)
     try:
         if delta >= 0:
-            await pg_increment_users_fame(
+            await increment_users_fame(
                 server_id=server_id,
                 giver_id=giver_id,
                 receiver_ids=[receiver_id],
-                source=source.value,
+                source=source,
                 curr_time=curr_time,
                 amount=delta,
                 source_id=message_id,
             )
         else:
-            await pg_decrement_users_fame(
+            await decrement_users_fame(
                 server_id=server_id,
                 giver_id=giver_id,
                 receiver_ids=[receiver_id],
-                source=source.value,
+                source=source,
                 curr_time=curr_time,
                 amount=-delta,
                 source_id=message_id,
             )
-    except (PgDuplicateRecordError, FameError):
+    except (DuplicateRecordError, FameError):
         return
     except Exception:
         logger.exception(

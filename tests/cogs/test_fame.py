@@ -19,9 +19,7 @@ from utils.lock import KeyedAsyncLock
 
 
 def _make_bot() -> MagicMock:
-    bot = MagicMock(spec=commands.Bot)
-    bot.db = MagicMock()
-    return bot
+    return MagicMock(spec=commands.Bot)
 
 
 async def test_setup_registers_fame_cog_commands_and_debouncer():
@@ -107,7 +105,6 @@ async def test_slash_adjust_fame_commands_delegate_to_handler(
         await command.callback(cog, interaction, target)
 
     mock_handler.assert_awaited_once_with(
-        db=bot.db,
         interaction=interaction,
         user=target,
         spec=expected_spec,
@@ -124,7 +121,6 @@ async def test_slash_set_fame_delegates_to_handler():
         await cog.set_fame.callback(cog, interaction, user=target, value=42)
 
     mock_handler.assert_awaited_once_with(
-        db=bot.db,
         interaction=interaction,
         user=target,
         value=42,
@@ -145,7 +141,6 @@ async def test_slash_check_fame_delegates_to_handler(use_default: bool):
             await cog.check_fame.callback(cog, interaction, target)
 
     mock_handler.assert_awaited_once_with(
-        db=bot.db,
         interaction=interaction,
         user=target,
     )
@@ -160,7 +155,6 @@ async def test_slash_board_delegates_to_handler():
         await cog.board.callback(cog, interaction)
 
     mock_handler.assert_awaited_once_with(
-        db=bot.db,
         interaction=interaction,
     )
 
@@ -230,7 +224,7 @@ async def test_mention_fame_subcommands_delegate_to_handlers(
         kwargs = {} if value is None else {param_name: value}
         await getattr(cog, method_name).callback(cog, context, **kwargs)
 
-    expected_kwargs = {"bot": bot} if uses_bot else {"db": bot.db}
+    expected_kwargs: dict[str, object] = {"bot": bot} if uses_bot else {}
     expected_kwargs["context"] = context
     expected_kwargs[param_name] = value
     mock_handler.assert_awaited_once_with(**expected_kwargs)
@@ -246,7 +240,6 @@ async def test_on_raw_reaction_add_delegates_to_handler():
 
     mock_handler.assert_awaited_once_with(
         bot=bot,
-        db=bot.db,
         payload=payload,
         debouncer=cog._edit_debouncer,
     )

@@ -6,7 +6,7 @@ from typing import Final
 
 import discord
 
-from db.parties.types import ExpiredPartyMembers
+from data.party.types import ExpiredPartyMembers
 from services.common import is_role_at_or_above
 from services.party.types import PartyRoleWarningCode
 
@@ -27,7 +27,7 @@ _EXPIRED_UNASSIGN_WARNING_MAP: Final[dict[PartyRoleWarningCode, PartyRoleWarning
 class PartyRoleCreateResult:
     """Outcome of creating and optionally positioning a Discord party role."""
 
-    role_id: str | None
+    role_id: int | None
     role: discord.Role | None = None
     warnings: tuple[PartyRoleWarningCode, ...] = ()
 
@@ -60,30 +60,29 @@ def _can_manage_role(*, guild: discord.Guild, role: discord.Role) -> bool:
     return not is_role_at_or_above(role=role, other=bot_top)
 
 
-def _resolve_guild_role(*, guild: discord.Guild, role_id: str | None) -> discord.Role | None:
-    if role_id is None or not role_id.isdigit():
+def _resolve_guild_role(*, guild: discord.Guild, role_id: int | None) -> discord.Role | None:
+    if role_id is None:
         return None
     get_role = getattr(guild, "get_role", None)
     if not callable(get_role):
         return None
-    return get_role(int(role_id))
+    return get_role(role_id)
 
 
-async def _resolve_or_fetch_guild_role(*, guild: discord.Guild, role_id: str | None) -> discord.Role | None:
+async def _resolve_or_fetch_guild_role(*, guild: discord.Guild, role_id: int | None) -> discord.Role | None:
     """Resolves a role from guild cache, falling back to REST `guild.fetch_role` on cache miss."""
-    if role_id is None or not role_id.isdigit():
+    if role_id is None:
         return None
-    numeric_id = int(role_id)
     get_role = getattr(guild, "get_role", None)
     if callable(get_role):
-        cached = get_role(numeric_id)
+        cached = get_role(role_id)
         if cached is not None:
             return cached
     fetch_role = getattr(guild, "fetch_role", None)
     if not callable(fetch_role):
         return None
     try:
-        fetched = await fetch_role(numeric_id)
+        fetched = await fetch_role(role_id)
     except discord.NotFound:
         return None
     return fetched if isinstance(fetched, discord.Role) else None
@@ -92,25 +91,22 @@ async def _resolve_or_fetch_guild_role(*, guild: discord.Guild, role_id: str | N
 async def _resolve_member(
     *,
     guild: discord.Guild,
-    user_id: str,
-    members_by_id: Mapping[str, discord.Member] | None = None,
+    user_id: int,
+    members_by_id: Mapping[int, discord.Member] | None = None,
 ) -> discord.Member | None:
     """Resolves a current guild member from `members_by_id`, cache, or REST (returning None if departed)."""
     if members_by_id is not None and user_id in members_by_id:
         return members_by_id[user_id]
-    if not user_id.isdigit():
-        return None
-    numeric_id = int(user_id)
     get_member = getattr(guild, "get_member", None)
     if callable(get_member):
-        cached = get_member(numeric_id)
+        cached = get_member(user_id)
         if cached is not None:
             return cached
     fetch_member = getattr(guild, "fetch_member", None)
     if not callable(fetch_member):
         return None
     try:
-        return await fetch_member(numeric_id)
+        return await fetch_member(user_id)
     except discord.NotFound:
         return None
 
@@ -127,7 +123,7 @@ async def create_party_role(
     *,
     guild: discord.Guild,
     alias: str,
-    divider_role_id: str | None = None,
+    divider_role_id: int | None = None,
     reason: str | None = None,
 ) -> PartyRoleCreateResult:
     """Creates a mentionable `Party-<alias>` role and optionally positions it below `divider_role_id`."""
@@ -200,13 +196,13 @@ async def create_party_role(
                             )
                             warnings.append("role_position_failed")
 
-    return PartyRoleCreateResult(role_id=str(role.id), role=role, warnings=tuple(warnings))
+    return PartyRoleCreateResult(role_id=role.id, role=role, warnings=tuple(warnings))
 
 
 async def rename_party_role(
     *,
     guild: discord.Guild,
-    role_id: str | None,
+    role_id: int | None,
     new_alias: str,
     reason: str | None = None,
 ) -> tuple[PartyRoleWarningCode, ...]:
@@ -241,7 +237,7 @@ async def rename_party_role(
 async def delete_party_role(
     *,
     guild: discord.Guild,
-    role_id: str | None,
+    role_id: int | None,
     role: discord.Role | None = None,
     reason: str | None = None,
 ) -> tuple[PartyRoleWarningCode, ...]:
@@ -274,8 +270,8 @@ async def _sync_role_for_members(
     *,
     guild: discord.Guild,
     role: discord.Role,
-    user_ids: Sequence[str],
-    members_by_id: Mapping[str, discord.Member] | None,
+    user_ids: Sequence[int],
+    members_by_id: Mapping[int, discord.Member] | None,
     should_apply: Callable[[bool | None], bool],
     apply_role: Callable[[discord.Member], Awaitable[None]],
     missing_perm_warning: PartyRoleWarningCode,
@@ -290,7 +286,7 @@ async def _sync_role_for_members(
     aborted_warning: PartyRoleWarningCode | None = None
     had_failure = False
 
-    async def _process_one(user_id: str) -> None:
+    async def _process_one(user_id: int) -> None:
         nonlocal aborted_warning, had_failure
         if aborted_warning is not None:
             return
@@ -312,7 +308,7 @@ async def _sync_role_for_members(
                 err.code == _DISCORD_UNKNOWN_ROLE_CODE
                 or (
                     err.code not in _DISCORD_UNKNOWN_MEMBER_CODES
-                    and _resolve_guild_role(guild=guild, role_id=str(role.id)) is None
+                    and _resolve_guild_role(guild=guild, role_id=role.id) is None
                 )
             ):
                 aborted_warning = missing_role_warning
@@ -338,10 +334,10 @@ async def _sync_role_for_members(
 async def assign_party_role_to_members(
     *,
     guild: discord.Guild,
-    role_id: str | None,
-    user_ids: Sequence[str],
+    role_id: int | None,
+    user_ids: Sequence[int],
     role: discord.Role | None = None,
-    members_by_id: Mapping[str, discord.Member] | None = None,
+    members_by_id: Mapping[int, discord.Member] | None = None,
     reason: str | None = None,
     force: bool = False,
 ) -> tuple[PartyRoleWarningCode, ...]:
@@ -383,9 +379,9 @@ async def assign_party_role_to_members(
 async def unassign_party_role_from_members(
     *,
     guild: discord.Guild,
-    role_id: str | None,
-    user_ids: Sequence[str],
-    members_by_id: Mapping[str, discord.Member] | None = None,
+    role_id: int | None,
+    user_ids: Sequence[int],
+    members_by_id: Mapping[int, discord.Member] | None = None,
     reason: str | None = None,
     force: bool = False,
 ) -> tuple[PartyRoleWarningCode, ...]:
@@ -471,9 +467,9 @@ async def unassign_expired_party_roles_for_bot(
         return ()
     warnings: list[PartyRoleWarningCode] = []
     for entry in expired_entries:
-        if entry.role_id is None or not entry.user_ids or not entry.server_id.isdigit():
+        if entry.role_id is None or not entry.user_ids:
             continue
-        guild = get_guild(int(entry.server_id))
+        guild = get_guild(entry.server_id)
         if guild is None:
             continue
         entry_warnings = await unassign_expired_party_roles(

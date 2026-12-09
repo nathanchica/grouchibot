@@ -2,14 +2,18 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
+from data.common.errors import DatabaseUnavailableError as DataDatabaseUnavailableError
 from services.config.errors import ConfigError
 from services.errors import (
     EMPTY_ERROR_CONTEXT,
     AdminPermissionError,
     CommonErrorCode,
+    DatabaseUnavailableError,
     EmptyErrorContext,
     ServiceError,
+    is_database_error,
 )
 from services.fame.errors import FameError
 from services.party.errors import PartyError
@@ -67,3 +71,11 @@ def test_domain_error_classes_inherit_service_error_and_are_disjoint() -> None:
     party_err = PartyError.name_missing()
     for other_cls in (FameError, TimeoutServiceError, ConfigError, ProfileError, AdminPermissionError):
         assert not isinstance(party_err, other_cls)
+
+
+def test_is_database_error_matches_data_and_sqlalchemy_errors() -> None:
+    pg_exc = DataDatabaseUnavailableError("pg down")
+    assert isinstance(pg_exc, DatabaseUnavailableError)
+    assert is_database_error(exc=pg_exc) is True
+    assert is_database_error(exc=OperationalError("SELECT 1", {}, Exception("down"))) is True
+    assert is_database_error(exc=ValueError("not a db error")) is False

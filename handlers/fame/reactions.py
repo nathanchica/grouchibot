@@ -5,7 +5,6 @@ from datetime import UTC, datetime
 from enum import StrEnum
 
 import discord
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from handlers.fame.common import FAME_MESSAGE_LOCKS, PENDING_FAME_REPLY_SENDS, PendingFameReplyTracker
 from services.fame.reactions import (
@@ -173,7 +172,6 @@ class FameMessageEditDebouncer:
 async def handle_fame_reaction(
     *,
     bot: discord.Client,
-    db: AsyncIOMotorDatabase | None = None,
     payload: discord.RawReactionActionEvent,
     debouncer: FameMessageEditDebouncer | None = None,
     pending_sends: PendingFameReplyTracker = PENDING_FAME_REPLY_SENDS,
@@ -241,10 +239,8 @@ async def handle_fame_reaction(
     if payload.message_author_id is not None and payload.message_author_id == payload.user_id:
         return
 
-    server_id = str(payload.guild_id)
     delta = await resolve_reaction_fame_delta(
-        db=db,
-        server_id=server_id,
+        server_id=payload.guild_id,
         user_id=payload.user_id,
         reaction_emoji=reaction_emoji,
         reactor=payload.member,
@@ -269,8 +265,7 @@ async def handle_fame_reaction(
         return
 
     await record_reaction_fame(
-        db=db,
-        server_id=server_id,
+        server_id=payload.guild_id,
         giver_id=payload.user_id,
         receiver_id=receiver_id,
         message_id=payload.message_id,

@@ -5,7 +5,7 @@ from typing import Literal
 
 import discord
 
-from db.models import ServerConfig
+from data.config.models import ServerConfig
 from services.config.actions import process_emoji_picker_reaction
 from services.context import GuildContext
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
@@ -304,7 +304,7 @@ class ConfigEditView(ViewContextMixin, discord.ui.LayoutView):
                     self.view_ctx = replace(self.view_ctx, guild=guild)
 
                 actor = await self._resolve_reaction_member(guild=guild, payload=payload)
-                ctx = GuildContext.from_guild(db=self.db, guild=guild, bot=self.bot)
+                ctx = GuildContext.from_guild(guild=guild, bot=self.bot)
                 outcome = await process_emoji_picker_reaction(
                     ctx=ctx,
                     user_id=payload.user_id,

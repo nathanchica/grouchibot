@@ -11,12 +11,8 @@ _FALSY_ENV_VALUES: Final[frozenset[str]] = frozenset({"0", "false", "no", "off"}
 class FeatureFlag(StrEnum):
     """Experimentation feature flags backed by boolean environment variables."""
 
-    USE_POSTGRES = "FEAT_USE_POSTGRES"
 
-
-_FEATURE_FLAG_DEFAULTS: Final[dict[FeatureFlag, bool]] = {
-    FeatureFlag.USE_POSTGRES: True,
-}
+_FEATURE_FLAG_DEFAULTS: Final[dict[FeatureFlag, bool]] = {}
 
 
 def parse_bool_env(*, value: str | None, default: bool = False, env_var: str = "") -> bool:

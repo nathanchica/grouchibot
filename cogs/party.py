@@ -5,7 +5,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from data.client import is_client_initialized as is_postgres_client_initialized
+from data.client import is_client_initialized
 from handlers.party.mention import handle_mention_party
 from handlers.party.slash import (
     handle_slash_party_add,
@@ -26,7 +26,6 @@ from handlers.party.slash import (
     handle_slash_party_view,
 )
 from services.party.members import sweep_expired_party_members
-from utils.experimentation import FeatureFlag, is_feature_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -57,13 +56,10 @@ class PartyCog(
     @tasks.loop(seconds=PARTY_EXPIRATION_SWEEP_INTERVAL_SECONDS)
     async def sweep_expired_members(self) -> None:
         """Silently prunes expired temporary party members across all servers."""
-        if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-            if not is_postgres_client_initialized():
-                return
-        elif self.bot.db is None:
+        if not is_client_initialized():
             return
         try:
-            await sweep_expired_party_members(db=self.bot.db, bot=self.bot)
+            await sweep_expired_party_members(bot=self.bot)
         except Exception:
             logger.exception("Background party expiration sweep failed")
 
@@ -78,7 +74,6 @@ class PartyCog(
         current: str,
     ) -> list[app_commands.Choice[str]]:
         return await handle_slash_party_alias_autocomplete(
-            db=self.bot.db,
             interaction=interaction,
             current=current,
             scope="all",
@@ -90,7 +85,6 @@ class PartyCog(
         current: str,
     ) -> list[app_commands.Choice[str]]:
         return await handle_slash_party_alias_autocomplete(
-            db=self.bot.db,
             interaction=interaction,
             current=current,
             scope="member",
@@ -102,7 +96,6 @@ class PartyCog(
         current: str,
     ) -> list[app_commands.Choice[str]]:
         return await handle_slash_party_alias_autocomplete(
-            db=self.bot.db,
             interaction=interaction,
             current=current,
             scope="leader_or_admin",
@@ -114,7 +107,6 @@ class PartyCog(
         current: str,
     ) -> list[app_commands.Choice[str]]:
         return await handle_slash_party_move_from_autocomplete(
-            db=self.bot.db,
             interaction=interaction,
             current=current,
         )
@@ -125,7 +117,6 @@ class PartyCog(
         current: str,
     ) -> list[app_commands.Choice[str]]:
         return await handle_slash_party_move_to_autocomplete(
-            db=self.bot.db,
             interaction=interaction,
             current=current,
         )
@@ -138,7 +129,7 @@ class PartyCog(
     @app_commands.command(name="list", description="List all parties in this server")
     async def list_parties_slash(self, interaction: discord.Interaction) -> None:
         """Displays a paginated list of all server parties sorted alphabetically by alias."""
-        await handle_slash_party_list(db=self.bot.db, interaction=interaction)
+        await handle_slash_party_list(interaction=interaction)
 
     @app_commands.command(name="view", description="View a party's details and members")
     @app_commands.describe(alias="The party alias to view")
@@ -152,21 +143,21 @@ class PartyCog(
     @app_commands.autocomplete(alias=_autocomplete_all_parties)
     async def join_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
         """Opens the Join Party modal for `<alias>`."""
-        await handle_slash_party_join(db=self.bot.db, interaction=interaction, alias=alias)
+        await handle_slash_party_join(interaction=interaction, alias=alias)
 
     @app_commands.command(name="leave", description="Leave a party")
     @app_commands.describe(alias="The party alias to leave")
     @app_commands.autocomplete(alias=_autocomplete_member_parties)
     async def leave_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
         """Removes you from `<alias>`."""
-        await handle_slash_party_leave(db=self.bot.db, interaction=interaction, alias=alias)
+        await handle_slash_party_leave(interaction=interaction, alias=alias)
 
     @app_commands.command(name="self", description="View or edit your membership details in a party")
     @app_commands.describe(alias="The party alias to inspect")
     @app_commands.autocomplete(alias=_autocomplete_member_parties)
     async def self_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
         """Shows your membership card with an Edit My Info modal button."""
-        await handle_slash_party_self(db=self.bot.db, interaction=interaction, alias=alias)
+        await handle_slash_party_self(interaction=interaction, alias=alias)
 
     @app_commands.command(name="add", description="(Leader/Admin) Add a server member to a party")
     @app_commands.describe(alias="The party alias", user="The server member to add")
@@ -179,7 +170,7 @@ class PartyCog(
         user: discord.Member,
     ) -> None:
         """Adds `user` to `<alias>` as a permanent member."""
-        await handle_slash_party_add(db=self.bot.db, interaction=interaction, alias=alias, user=user)
+        await handle_slash_party_add(interaction=interaction, alias=alias, user=user)
 
     @app_commands.command(name="remove", description="(Leader/Admin) Remove a member from a party")
     @app_commands.describe(alias="The party alias", user="The member to remove")
@@ -192,7 +183,7 @@ class PartyCog(
         user: discord.User,
     ) -> None:
         """Removes `user` from `<alias>`."""
-        await handle_slash_party_remove(db=self.bot.db, interaction=interaction, alias=alias, user=user)
+        await handle_slash_party_remove(interaction=interaction, alias=alias, user=user)
 
     @app_commands.command(name="move", description="(Leader/Admin) Move a server member from one party to another")
     @app_commands.describe(
@@ -214,7 +205,6 @@ class PartyCog(
     ) -> None:
         """Moves `user` from `from_party` to `to_party` as a permanent member."""
         await handle_slash_party_move(
-            db=self.bot.db,
             interaction=interaction,
             user=user,
             from_party=from_party,
@@ -226,7 +216,7 @@ class PartyCog(
     @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
     async def edit_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
         """Opens the pre-filled Edit Party modal for `<alias>`."""
-        await handle_slash_party_edit(db=self.bot.db, interaction=interaction, alias=alias)
+        await handle_slash_party_edit(interaction=interaction, alias=alias)
 
     @app_commands.command(name="promote", description="(Leader/Admin) Promote a server member to party leader")
     @app_commands.describe(alias="The party alias", user="The server member to promote")
@@ -239,7 +229,7 @@ class PartyCog(
         user: discord.Member,
     ) -> None:
         """Promotes `user` to leader of `<alias>`."""
-        await handle_slash_party_promote(db=self.bot.db, interaction=interaction, alias=alias, user=user)
+        await handle_slash_party_promote(interaction=interaction, alias=alias, user=user)
 
     @app_commands.command(name="demote", description="(Leader/Admin) Remove party leader status from a user")
     @app_commands.describe(alias="The party alias", user="The party leader to demote")
@@ -252,14 +242,14 @@ class PartyCog(
         user: discord.User,
     ) -> None:
         """Demotes `user` from leader of `<alias>`."""
-        await handle_slash_party_demote(db=self.bot.db, interaction=interaction, alias=alias, user=user)
+        await handle_slash_party_demote(interaction=interaction, alias=alias, user=user)
 
     @app_commands.command(name="delete", description="(Leader/Admin) Delete a party")
     @app_commands.describe(alias="The party alias to delete")
     @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
     async def delete_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
         """Prompts ephemerally to confirm deleting `<alias>`."""
-        await handle_slash_party_delete(db=self.bot.db, interaction=interaction, alias=alias)
+        await handle_slash_party_delete(interaction=interaction, alias=alias)
 
     @commands.group(name="party", aliases=["p"], invoke_without_command=True, case_insensitive=True)
     async def party_group(self, context: commands.Context, *, args: str | None = None) -> None:

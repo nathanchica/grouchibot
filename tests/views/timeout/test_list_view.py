@@ -1,11 +1,12 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import discord
 import pytest
 
-from db.models import UserTimeout
+from data.timeout.models import UserTimeout
+from tests.factories import make_user_timeout
 from views.common import ViewContext
 from views.timeout import list_view as timeout_list_module
 from views.timeout.list_view import TimeoutListView
@@ -14,9 +15,7 @@ from views.timeout.list_view import TimeoutListView
 def _make_timeouts(count: int) -> list[UserTimeout]:
     base = datetime(2025, 5, 1, 12, 0, tzinfo=UTC)
     return [
-        UserTimeout(
-            server_id="1", user_id=str(100 + idx), moderator_id="999", expires_at=base + timedelta(hours=idx + 1)
-        )
+        make_user_timeout(server_id=1, user_id=100 + idx, moderator_id=999, expires_at=base + timedelta(hours=idx + 1))
         for idx in range(count)
     ]
 
@@ -31,16 +30,15 @@ def _make_interaction() -> SimpleNamespace:
 
 
 async def test_timeout_list_view_validates_page_size_and_tracks_page_state() -> None:
-    db = MagicMock()
     with pytest.raises(ValueError, match="page_size must be positive"):
         TimeoutListView(
-            view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
+            view_ctx=ViewContext(author_id=10, embed_color=0x112233),
             timeouts=[],
             page_size=0,
         )
 
     view = TimeoutListView(
-        view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
+        view_ctx=ViewContext(author_id=10, embed_color=0x112233),
         timeouts=_make_timeouts(5),
         page_size=2,
     )
@@ -66,9 +64,8 @@ async def test_timeout_list_view_validates_page_size_and_tracks_page_state() -> 
 async def test_pagination_buttons_require_authorization_and_update_pages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = MagicMock()
     view = TimeoutListView(
-        view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
+        view_ctx=ViewContext(author_id=10, embed_color=0x112233),
         timeouts=_make_timeouts(4),
         page_size=2,
     )
@@ -101,30 +98,15 @@ async def test_pagination_buttons_require_authorization_and_update_pages(
     assert view.next_button.disabled is False
     prev_interaction.response.edit_message.assert_awaited_once()
 
-
-async def test_on_timeout_disables_buttons_and_tolerates_discord_edit_errors() -> None:
-    db = MagicMock()
-    view = TimeoutListView(
-        view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
-        timeouts=_make_timeouts(3),
-        page_size=2,
-    )
+    # Timeout disables all buttons and updates bound message, swallowing NotFound.
+    message = SimpleNamespace(id=555, edit=AsyncMock())
+    view.message = message  # type: ignore[assignment]
     await view.on_timeout()
     assert view.prev_button.disabled is True
     assert view.next_button.disabled is True
+    message.edit.assert_awaited_once_with(view=view)
 
-    message = SimpleNamespace(id=555, edit=AsyncMock())
-    view2 = TimeoutListView(
-        view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
-        timeouts=_make_timeouts(3),
-        page_size=2,
+    message.edit = AsyncMock(
+        side_effect=discord.NotFound(response=SimpleNamespace(status=404, reason="Not Found"), message="gone")  # type: ignore[arg-type]
     )
-    view2.message = message  # type: ignore[assignment]
-    await view2.on_timeout()
-    assert view2.prev_button.disabled is True
-    assert view2.next_button.disabled is True
-    message.edit.assert_awaited_once_with(view=view2)
-
-    not_found = discord.NotFound(response=SimpleNamespace(status=404, reason="Not Found"), message="gone")  # type: ignore[arg-type]
-    message.edit = AsyncMock(side_effect=not_found)
-    await view2.on_timeout()
+    await view.on_timeout()

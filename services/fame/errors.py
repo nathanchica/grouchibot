@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final, Literal, Self
 
-from db.constants import FameSource
+from data.fame.constants import FameSource
 from services.errors import EMPTY_ERROR_CONTEXT, CommonErrorCode, EmptyErrorContext, ServiceError
 
 
@@ -103,8 +103,8 @@ class FameError(ServiceError[FameCode, FameContext]):
         )
 
     @classmethod
-    def duplicate_action(cls, *, source: FameSource, target_ids: Sequence[str]) -> Self:
+    def duplicate_action(cls, *, source: FameSource, target_ids: Sequence[int | str]) -> Self:
         return cls(
             code=FameErrorCode.DUPLICATE_ACTION,
-            context=FameErrorContext(source=source, target_ids=tuple(target_ids)),
+            context=FameErrorContext(source=source, target_ids=tuple(str(uid) for uid in target_ids)),
         )

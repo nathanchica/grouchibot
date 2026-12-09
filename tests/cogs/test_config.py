@@ -8,9 +8,7 @@ from cogs.config import ConfigCog, setup
 
 
 def _make_bot() -> MagicMock:
-    bot = MagicMock(spec=commands.Bot)
-    bot.db = MagicMock()
-    return bot
+    return MagicMock(spec=commands.Bot)
 
 
 async def test_setup_registers_config_cog_and_commands():
@@ -55,5 +53,5 @@ async def test_config_commands_delegate_to_handlers(method_name: str, handler_at
         command = getattr(cog, method_name)
         await command.callback(cog, context)
 
-    expected_kwargs = {"bot": bot, "context": context} if uses_bot else {"db": bot.db, "context": context}
+    expected_kwargs = {"bot": bot, "context": context} if uses_bot else {"context": context}
     mock_handler.assert_awaited_once_with(**expected_kwargs)

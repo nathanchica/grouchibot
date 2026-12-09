@@ -5,7 +5,7 @@ from typing import Final, Literal
 import discord
 from discord.ext import commands
 
-from db.constants import PARTY_MAX_LEADERS, PARTY_MAX_MEMBERS
+from data.party.constants import PARTY_MAX_LEADERS, PARTY_MAX_MEMBERS
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.validation import validate_party_alias
 from utils.user import (

@@ -10,13 +10,11 @@ from discord.ext import commands
 from bot import GrouchiBot
 from cogs.help import HelpCog, setup
 from command_docs.help import HELP_COMMAND_DOCS
-from db.constants import EmbedColor
+from data.config.constants import EmbedColor
 
 
 def _make_bot() -> MagicMock:
-    bot = MagicMock(spec=commands.Bot)
-    bot.db = MagicMock()
-    return bot
+    return MagicMock(spec=commands.Bot)
 
 
 async def test_setup_registers_help_cog_and_command():
@@ -61,7 +59,6 @@ async def test_help_command_docs_cover_all_registered_top_level_mention_commands
 
 async def test_process_commands_dispatches_help_for_non_admin_user():
     bot = GrouchiBot(connect_db=False)
-    bot.db = MagicMock()
     bot.loop = asyncio.get_running_loop()
     await setup(bot)
 

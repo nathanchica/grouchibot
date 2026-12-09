@@ -6,11 +6,11 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from db.constants import EmbedColor
-from db.models import ServerConfig
+from data.config.constants import EmbedColor
 from services.common import UserRestriction
 from services.config.actions import EmojiPickerReactionOutcome
 from services.config.errors import ConfigError
+from tests.factories import make_server_config
 from utils.constants import ADMIN_PERMISSION_ERROR, BOT_ACCESS_DENIED_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
 from views.common import ViewContext, format_timeout_notice
 from views.config import editor as editor_module
@@ -54,10 +54,9 @@ def _collect_text(item: object) -> list[str]:
 
 
 async def test_enter_emoji_picker_requires_message_and_wait_for_capable_bot() -> None:
-    db = MagicMock()
-    config = ServerConfig(server_id="1")
+    config = make_server_config(server_id=1)
     view = ConfigEditView(
-        view_ctx=ViewContext(db=db, author_id=10, embed_color=config.embed_color.hex_value),
+        view_ctx=ViewContext(author_id=10, embed_color=config.embed_color.hex_value),
         config=config,
     )
     interaction = _make_interaction(client=SimpleNamespace())
@@ -72,7 +71,6 @@ async def test_enter_emoji_picker_requires_message_and_wait_for_capable_bot() ->
 async def test_emoji_picker_handles_retry_then_saved_reaction_and_cleans_up_reaction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = MagicMock()
     guild = MagicMock(spec=discord.Guild)
     guild.id = 1
     guild.get_role.return_value = None
@@ -89,8 +87,8 @@ async def test_emoji_picker_handles_retry_then_saved_reaction_and_cleans_up_reac
     wait_for_mock = AsyncMock(side_effect=[bad_payload, good_payload])
     bot = SimpleNamespace(wait_for=wait_for_mock)
 
-    initial = ServerConfig(server_id="1", fame_emoji_id=None)
-    saved = ServerConfig(server_id="1", fame_emoji_id="⭐")
+    initial = make_server_config(server_id=1, fame_emoji_id=None)
+    saved = make_server_config(server_id=1, fame_emoji_id="⭐")
     process_mock = AsyncMock(
         side_effect=[
             EmojiPickerReactionOutcome(
@@ -105,7 +103,6 @@ async def test_emoji_picker_handles_retry_then_saved_reaction_and_cleans_up_reac
 
     view = ConfigEditView(
         view_ctx=ViewContext(
-            db=db,
             author_id=10,
             guild=guild,
             bot=bot,  # type: ignore[arg-type]
@@ -164,7 +161,6 @@ async def test_emoji_picker_exits_with_expected_note_for_terminal_outcomes(
     outcome: EmojiPickerReactionOutcome,
     expected_note: str,
 ) -> None:
-    db = MagicMock()
     guild = MagicMock(spec=discord.Guild)
     guild.id = 1
     guild.get_role.return_value = None
@@ -183,10 +179,9 @@ async def test_emoji_picker_exits_with_expected_note_for_terminal_outcomes(
     bot = SimpleNamespace(wait_for=AsyncMock(return_value=_make_payload(member=SimpleNamespace(id=10))))
     monkeypatch.setattr(editor_module, "process_emoji_picker_reaction", AsyncMock(return_value=outcome))
 
-    config = ServerConfig(server_id="1")
+    config = make_server_config(server_id=1)
     view = ConfigEditView(
         view_ctx=ViewContext(
-            db=db,
             author_id=10,
             guild=guild,
             bot=bot,  # type: ignore[arg-type]
@@ -207,7 +202,6 @@ async def test_emoji_picker_exits_with_expected_note_for_terminal_outcomes(
 
 
 async def test_emoji_picker_handles_timeout_and_resolves_member_fallbacks() -> None:
-    db = MagicMock()
     guild = MagicMock(spec=discord.Guild)
     guild.id = 1
     guild.get_role.return_value = None
@@ -218,10 +212,9 @@ async def test_emoji_picker_handles_timeout_and_resolves_member_fallbacks() -> N
 
     message = SimpleNamespace(id=500, guild=guild, edit=AsyncMock())
     bot = SimpleNamespace(wait_for=AsyncMock(side_effect=TimeoutError()))
-    config = ServerConfig(server_id="1")
+    config = make_server_config(server_id=1)
     view = ConfigEditView(
         view_ctx=ViewContext(
-            db=db,
             author_id=10,
             guild=guild,
             bot=bot,  # type: ignore[arg-type]
@@ -246,7 +239,6 @@ async def test_emoji_picker_handles_timeout_and_resolves_member_fallbacks() -> N
 
 
 async def test_handle_reset_confirmed_and_on_timeout_clean_up_and_edit_message() -> None:
-    db = MagicMock()
     guild = MagicMock(spec=discord.Guild)
     guild.id = 1
     guild.get_role.return_value = None
@@ -254,10 +246,9 @@ async def test_handle_reset_confirmed_and_on_timeout_clean_up_and_edit_message()
     message = SimpleNamespace(id=500, guild=guild, edit=AsyncMock())
     bot = SimpleNamespace(wait_for=AsyncMock(side_effect=lambda *args, **kwargs: asyncio.Future()))
 
-    initial = ServerConfig(server_id="1", embed_color=EmbedColor.RED, fame_emoji_id="⭐")
+    initial = make_server_config(server_id=1, embed_color=EmbedColor.RED, fame_emoji_id="⭐")
     view = ConfigEditView(
         view_ctx=ViewContext(
-            db=db,
             author_id=10,
             guild=guild,
             bot=bot,  # type: ignore[arg-type]
@@ -267,7 +258,7 @@ async def test_handle_reset_confirmed_and_on_timeout_clean_up_and_edit_message()
     )
     view.message = message  # type: ignore[assignment]
 
-    defaults = ServerConfig(server_id="1")
+    defaults = make_server_config(server_id=1)
     await view.handle_reset_confirmed(defaults)
     assert view.config is defaults
     assert any("All settings reset to defaults." in text for text in _collect_text(view.container))

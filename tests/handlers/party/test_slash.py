@@ -1,15 +1,15 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import discord
-from bson import ObjectId
 from discord import app_commands
 from discord.ext import commands
 
-from db.constants import PartyAccess, PartyCategory, PartyMembershipType
-from db.models import Party, PartyMember
-from db.parties.types import PartyInfoSummary, PartyListEntry, PartyListPage
+from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
+from data.party.models import Party
+from data.party.types import PartyListEntry, PartyListPage, PartySummary
 from handlers.party.slash import (
     handle_slash_party_add,
     handle_slash_party_alias_autocomplete,
@@ -50,6 +50,7 @@ from services.party.types import (
     PromotePartyLeadersOutcome,
     RemovePartyMemberResult,
 )
+from tests.factories import make_party, make_party_member
 from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.info_view import PartyInfoView
@@ -60,7 +61,6 @@ from views.party.self_view import PartySelfView
 
 def _make_bot() -> MagicMock:
     bot = MagicMock(spec=commands.Bot)
-    bot.db = MagicMock()
     bot.get_user = MagicMock(return_value=None)
     return bot
 
@@ -112,67 +112,56 @@ def _make_interaction(
 
 def _make_party(*, alias: str = "zak") -> Party:
     now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
-    member = PartyMember(
-        user_id="222",
+    member = make_party_member(
+        user_id=222,
         membership_type=PartyMembershipType.PERMANENT,
         joined_at=now,
         expires_at=None,
         bio="Bishop",
     )
-    return Party(
-        _id=ObjectId(),
-        server_id="111",
+    return make_party(
+        id=uuid4(),
+        server_id=111,
         name="Zakum Run",
         alias=alias,
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
         description="Bring potions",
-        leader_ids=["222"],
+        leader_ids=[222],
         members=[member],
-        created_by="222",
+        created_by=222,
         created_at=now,
         updated_at=now,
     )
 
 
 async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_cases():
-    db = MagicMock()
-
-    # Missing DB or DM guild returns [].
+    # DM guild returns [].
     dm_ix = _make_interaction(guild_id=None, raw_guild_id=None)
-    assert (
-        await handle_slash_party_alias_autocomplete(
-            db=None,
-            interaction=_make_interaction(),
-            current="z",
-            scope="all",
-        )
-        == []
-    )
-    assert await handle_slash_party_alias_autocomplete(db=db, interaction=dm_ix, current="z", scope="all") == []
+    assert await handle_slash_party_alias_autocomplete(interaction=dm_ix, current="z", scope="all") == []
 
     # Uncached guild uses interaction.guild_id, formats private lock, truncates at 100 chars, caps at 25.
     entries = [
         PartyListEntry(
-            party_id=ObjectId(),
-            server_id="999",
+            party_id=uuid4(),
+            server_id=999,
             name="Private Long Name " + ("x" * 120),
             alias="priv1",
             category=PartyCategory.BOSS,
             access=PartyAccess.PRIVATE,
             member_count=3,
-            leader_ids=("222",),
+            leader_ids=(222,),
         )
     ] + [
         PartyListEntry(
-            party_id=ObjectId(),
-            server_id="999",
+            party_id=uuid4(),
+            server_id=999,
             name=f"Party {i}",
             alias=f"p{i:02d}",
             category=PartyCategory.OTHER,
             access=PartyAccess.PUBLIC,
             member_count=1,
-            leader_ids=("222",),
+            leader_ids=(222,),
         )
         for i in range(30)
     ]
@@ -182,14 +171,13 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
         new=AsyncMock(return_value=entries),
     ) as mock_load:
         choices = await handle_slash_party_alias_autocomplete(
-            db=db,
             interaction=uncached_ix,
             current="p",
             scope="leader_or_admin",
         )
 
     mock_load.assert_awaited_once_with(
-        ctx=GuildContext(db=db, guild_id=999, guild=None, bot=uncached_ix.client),
+        ctx=GuildContext(guild_id=999, guild=None, bot=uncached_ix.client),
         user=uncached_ix.user,
         scope="leader_or_admin",
         prefix="p",
@@ -212,7 +200,6 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
     ):
         assert (
             await handle_slash_party_alias_autocomplete(
-                db=db,
                 interaction=_make_interaction(),
                 current="",
                 scope="member",
@@ -226,7 +213,6 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
         new=AsyncMock(return_value=entries[1:3]),
     ) as mock_load_excl:
         excluded_choices = await handle_slash_party_alias_autocomplete(
-            db=db,
             interaction=_make_interaction(),
             current="",
             scope="all",
@@ -234,7 +220,6 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
         )
     mock_load_excl.assert_awaited_once_with(
         ctx=GuildContext(
-            db=db,
             guild_id=111,
             guild=mock_load_excl.await_args.kwargs["ctx"].guild,
             bot=mock_load_excl.await_args.kwargs["ctx"].bot,
@@ -257,12 +242,11 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
         new=AsyncMock(return_value=entries[1:2]),
     ) as mock_load_move_from:
         move_choices = await handle_slash_party_move_from_autocomplete(
-            db=db,
             interaction=move_member_ix,
             current="pr",
         )
     mock_load_move_from.assert_awaited_once_with(
-        ctx=GuildContext(db=db, guild_id=111, guild=move_member_ix.guild, bot=move_member_ix.client),
+        ctx=GuildContext(guild_id=111, guild=move_member_ix.guild, bot=move_member_ix.client),
         user=move_member_ix.user,
         scope="member",
         prefix="pr",
@@ -282,9 +266,9 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
             "handlers.party.slash.load_party_autocomplete_candidates",
             new=AsyncMock(return_value=[]),
         ) as mock_load_user:
-            await handle_slash_party_move_from_autocomplete(db=db, interaction=move_user_ix, current="")
+            await handle_slash_party_move_from_autocomplete(interaction=move_user_ix, current="")
         mock_load_user.assert_awaited_once_with(
-            ctx=GuildContext(db=db, guild_id=111, guild=move_user_ix.guild, bot=move_user_ix.client),
+            ctx=GuildContext(guild_id=111, guild=move_user_ix.guild, bot=move_user_ix.client),
             user=move_user_ix.user,
             scope="member",
             prefix="",
@@ -299,9 +283,9 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
             "handlers.party.slash.load_party_autocomplete_candidates",
             new=AsyncMock(return_value=[]),
         ) as mock_load_fallback:
-            await handle_slash_party_move_from_autocomplete(db=db, interaction=move_fallback_ix, current="z")
+            await handle_slash_party_move_from_autocomplete(interaction=move_fallback_ix, current="z")
         mock_load_fallback.assert_awaited_once_with(
-            ctx=GuildContext(db=db, guild_id=111, guild=move_fallback_ix.guild, bot=move_fallback_ix.client),
+            ctx=GuildContext(guild_id=111, guild=move_fallback_ix.guild, bot=move_fallback_ix.client),
             user=move_fallback_ix.user,
             scope="all",
             prefix="z",
@@ -316,9 +300,9 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
         "handlers.party.slash.load_party_autocomplete_candidates",
         new=AsyncMock(return_value=entries[1:2]),
     ) as mock_load_to:
-        to_choices = await handle_slash_party_move_to_autocomplete(db=db, interaction=move_to_ix, current="p")
+        to_choices = await handle_slash_party_move_to_autocomplete(interaction=move_to_ix, current="p")
     mock_load_to.assert_awaited_once_with(
-        ctx=GuildContext(db=db, guild_id=111, guild=move_to_ix.guild, bot=move_to_ix.client),
+        ctx=GuildContext(guild_id=111, guild=move_to_ix.guild, bot=move_to_ix.client),
         user=move_to_ix.user,
         scope="leader_or_admin",
         prefix="p",
@@ -334,12 +318,11 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
         new=AsyncMock(return_value=entries[:2]),
     ) as mock_load_blank:
         to_choices_all = await handle_slash_party_move_to_autocomplete(
-            db=db,
             interaction=move_to_blank_ix,
             current="",
         )
     mock_load_blank.assert_awaited_once_with(
-        ctx=GuildContext(db=db, guild_id=111, guild=move_to_blank_ix.guild, bot=move_to_blank_ix.client),
+        ctx=GuildContext(guild_id=111, guild=move_to_blank_ix.guild, bot=move_to_blank_ix.client),
         user=move_to_blank_ix.user,
         scope="leader_or_admin",
         prefix="",
@@ -351,30 +334,28 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
 
 async def test_slash_handlers_reject_outside_guild():
     bot = _make_bot()
-    db = bot.db
     member = _make_member(333)
     user = MagicMock(spec=discord.User, id=333)
 
     calls = [
         handle_slash_party_create(bot=bot, interaction=_make_interaction(guild_id=None)),
-        handle_slash_party_list(db=db, interaction=_make_interaction(guild_id=None)),
+        handle_slash_party_list(interaction=_make_interaction(guild_id=None)),
         handle_slash_party_view(bot=bot, interaction=_make_interaction(guild_id=None), alias="zak"),
-        handle_slash_party_join(db=db, interaction=_make_interaction(guild_id=None), alias="zak"),
-        handle_slash_party_leave(db=db, interaction=_make_interaction(guild_id=None), alias="zak"),
-        handle_slash_party_self(db=db, interaction=_make_interaction(guild_id=None), alias="zak"),
-        handle_slash_party_add(db=db, interaction=_make_interaction(guild_id=None), alias="zak", user=member),
-        handle_slash_party_remove(db=db, interaction=_make_interaction(guild_id=None), alias="zak", user=user),
+        handle_slash_party_join(interaction=_make_interaction(guild_id=None), alias="zak"),
+        handle_slash_party_leave(interaction=_make_interaction(guild_id=None), alias="zak"),
+        handle_slash_party_self(interaction=_make_interaction(guild_id=None), alias="zak"),
+        handle_slash_party_add(interaction=_make_interaction(guild_id=None), alias="zak", user=member),
+        handle_slash_party_remove(interaction=_make_interaction(guild_id=None), alias="zak", user=user),
         handle_slash_party_move(
-            db=db,
             interaction=_make_interaction(guild_id=None),
             user=member,
             from_party="src",
             to_party="dst",
         ),
-        handle_slash_party_edit(db=db, interaction=_make_interaction(guild_id=None), alias="zak"),
-        handle_slash_party_promote(db=db, interaction=_make_interaction(guild_id=None), alias="zak", user=member),
-        handle_slash_party_demote(db=db, interaction=_make_interaction(guild_id=None), alias="zak", user=user),
-        handle_slash_party_delete(db=db, interaction=_make_interaction(guild_id=None), alias="zak"),
+        handle_slash_party_edit(interaction=_make_interaction(guild_id=None), alias="zak"),
+        handle_slash_party_promote(interaction=_make_interaction(guild_id=None), alias="zak", user=member),
+        handle_slash_party_demote(interaction=_make_interaction(guild_id=None), alias="zak", user=user),
+        handle_slash_party_delete(interaction=_make_interaction(guild_id=None), alias="zak"),
     ]
     for coro in calls:
         await coro
@@ -442,7 +423,7 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
             side_effect=PartyError.private_join(alias="zak"),
         ),
     ):
-        await handle_slash_party_join(db=bot.db, interaction=bad_join_ix, alias="zak")
+        await handle_slash_party_join(interaction=bad_join_ix, alias="zak")
     bad_join_ix.response.send_message.assert_awaited_once()
     assert bad_join_ix.response.send_message.await_args.kwargs["ephemeral"] is True
     bad_join_ix.response.send_modal.assert_not_awaited()
@@ -450,7 +431,7 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
     # /party join success -> opens modal, submits public non-pinging embed
     join_ix = _make_interaction()
     with patch("handlers.party.slash.prepare_party_join", new=AsyncMock(return_value=PartyJoinContext(party=party))):
-        await handle_slash_party_join(db=bot.db, interaction=join_ix, alias="zak")
+        await handle_slash_party_join(interaction=join_ix, alias="zak")
     join_ix.response.defer.assert_not_awaited()
     join_modal = join_ix.response.send_modal.await_args.args[0]
     assert isinstance(join_modal, JoinPartyModal)
@@ -469,12 +450,12 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
     # /party edit unexpected error -> generic ephemeral notice; success -> opens modal + public embed
     err_edit_ix = _make_interaction()
     with patch("handlers.party.slash.prepare_party_edit", new=AsyncMock(side_effect=RuntimeError("db down"))):
-        await handle_slash_party_edit(db=bot.db, interaction=err_edit_ix, alias="zak")
+        await handle_slash_party_edit(interaction=err_edit_ix, alias="zak")
     err_edit_ix.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
 
     edit_ix = _make_interaction()
     with patch("handlers.party.slash.prepare_party_edit", new=AsyncMock(return_value=PartyEditContext(party=party))):
-        await handle_slash_party_edit(db=bot.db, interaction=edit_ix, alias="zak")
+        await handle_slash_party_edit(interaction=edit_ix, alias="zak")
     edit_ix.response.defer.assert_not_awaited()
     edit_modal = edit_ix.response.send_modal.await_args.args[0]
     assert isinstance(edit_modal, EditPartyModal)
@@ -488,17 +469,16 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
 
 async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote_demote_and_errors():
     bot = _make_bot()
-    db = bot.db
     party = _make_party()
     entry = PartyListEntry(
-        party_id=ObjectId(),
-        server_id="111",
+        party_id=uuid4(),
+        server_id=111,
         name="Zakum Run",
         alias="zak",
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
         member_count=1,
-        leader_ids=("222",),
+        leader_ids=(222,),
     )
 
     # /party list (single page stays active for filter/create controls and wires bot)
@@ -514,7 +494,7 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
         ),
         patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x112233)),
     ):
-        await handle_slash_party_list(db=db, interaction=list_ix)
+        await handle_slash_party_list(interaction=list_ix)
     list_ix.response.defer.assert_awaited_once_with()
     list_view = list_ix.followup.send.await_args.kwargs["view"]
     assert isinstance(list_view, PartyListView)
@@ -527,15 +507,15 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
     view_ix.response.defer = AsyncMock(
         side_effect=lambda **_k: view_ix.response.is_done.configure_mock(return_value=True)
     )
-    summary = PartyInfoSummary(
+    summary = PartySummary(
         party_id=party.id,
-        server_id="111",
+        server_id=111,
         name=party.name,
         alias="zak",
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
         description=party.description,
-        leader_ids=("222",),
+        leader_ids=(222,),
         member_count=1,
     )
     with (
@@ -586,7 +566,7 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
         patch("handlers.party.slash.leave_server_party", new=AsyncMock(return_value=leave_res)),
         patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x112233)),
     ):
-        await handle_slash_party_leave(db=db, interaction=leave_ix, alias="zak")
+        await handle_slash_party_leave(interaction=leave_ix, alias="zak")
     assert "only a server admin can join" in leave_ix.followup.send.await_args.kwargs["embed"].description
 
     # /party add
@@ -594,16 +574,16 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
     target_member = _make_member(333, display_name="Bob")
     add_res = AddPartyMembersOutcome(
         party=party,
-        added_user_ids=("333",),
+        added_user_ids=(333,),
         skipped_user_ids=(),
     )
     with (
         patch("handlers.party.slash.add_members_to_party", new=AsyncMock(return_value=add_res)) as mock_add,
         patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x112233)),
     ):
-        await handle_slash_party_add(db=db, interaction=add_ix, alias="zak", user=target_member)
+        await handle_slash_party_add(interaction=add_ix, alias="zak", user=target_member)
     mock_add.assert_awaited_once_with(
-        ctx=GuildContext(db=db, guild_id=111, guild=add_ix.guild, bot=add_ix.client),
+        ctx=GuildContext(guild_id=111, guild=add_ix.guild, bot=add_ix.client),
         actor=add_ix.user,
         party=PartyRef.by_alias("zak"),
         targets=(target_member,),
@@ -618,7 +598,7 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
     departed_user.system = False
     remove_res = RemovePartyMemberResult(
         party=party,
-        removed_user_id="444",
+        removed_user_id=444,
         self_removed=False,
         is_leaderless=False,
         became_empty=False,
@@ -628,23 +608,23 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
         patch("handlers.party.slash.remove_member_from_party", new=AsyncMock(return_value=remove_res)),
         patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x112233)),
     ):
-        await handle_slash_party_remove(db=db, interaction=remove_ix, alias="zak", user=departed_user)
+        await handle_slash_party_remove(interaction=remove_ix, alias="zak", user=departed_user)
     assert "Removed <@444>" in remove_ix.followup.send.await_args.kwargs["embed"].description
 
     # /party promote + /party demote + unexpected exception fallback
     promote_ix = _make_interaction()
-    promote_res = PromotePartyLeadersOutcome(party=party, promoted_user_ids=("333",), skipped_leader_ids=())
+    promote_res = PromotePartyLeadersOutcome(party=party, promoted_user_ids=(333,), skipped_leader_ids=())
     with (
         patch("handlers.party.slash.promote_members_to_leaders", new=AsyncMock(return_value=promote_res)),
         patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x112233)),
     ):
-        await handle_slash_party_promote(db=db, interaction=promote_ix, alias="zak", user=target_member)
+        await handle_slash_party_promote(interaction=promote_ix, alias="zak", user=target_member)
     assert "Promoted <@333> to leader" in promote_ix.followup.send.await_args.kwargs["embed"].description
 
     demote_ix = _make_interaction()
     demote_res = DemotePartyLeadersOutcome(
         party=party,
-        demoted_user_ids=("444",),
+        demoted_user_ids=(444,),
         skipped_non_leader_ids=(),
         became_leaderless=False,
     )
@@ -652,12 +632,12 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
         patch("handlers.party.slash.demote_leaders_from_party", new=AsyncMock(return_value=demote_res)),
         patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x112233)),
     ):
-        await handle_slash_party_demote(db=db, interaction=demote_ix, alias="zak", user=departed_user)
+        await handle_slash_party_demote(interaction=demote_ix, alias="zak", user=departed_user)
     assert "Demoted <@444> from leader" in demote_ix.followup.send.await_args.kwargs["embed"].description
 
     err_promote_ix = _make_interaction()
     with patch("handlers.party.slash.promote_members_to_leaders", new=AsyncMock(side_effect=RuntimeError("db err"))):
-        await handle_slash_party_promote(db=db, interaction=err_promote_ix, alias="zak", user=target_member)
+        await handle_slash_party_promote(interaction=err_promote_ix, alias="zak", user=target_member)
     err_promote_ix.delete_original_response.assert_awaited_once()
     err_promote_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
 
@@ -667,7 +647,7 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
     move_res = MovePartyMemberOutcome(
         from_party=party,
         to_party=dst_party,
-        target_user_id="333",
+        target_user_id=333,
         removed_from_source=True,
         added_to_destination=True,
         source_is_leaderless=False,
@@ -679,7 +659,6 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
         patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x112233)),
     ):
         await handle_slash_party_move(
-            db=db,
             interaction=move_ix,
             user=target_member,
             from_party="zak",
@@ -687,7 +666,7 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
         )
     move_ix.response.defer.assert_awaited_once_with()
     mock_mv.assert_awaited_once_with(
-        ctx=GuildContext(db=db, guild_id=111, guild=move_ix.guild, bot=move_ix.client),
+        ctx=GuildContext(guild_id=111, guild=move_ix.guild, bot=move_ix.client),
         actor=move_ix.user,
         from_party=PartyRef.by_alias("zak"),
         to_party=PartyRef.by_alias("ht"),
@@ -704,7 +683,6 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
         new=AsyncMock(side_effect=PartyError.permission_denied(action="move", alias="ht")),
     ):
         await handle_slash_party_move(
-            db=db,
             interaction=party_err_move_ix,
             user=target_member,
             from_party="zak",
@@ -717,7 +695,6 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
     exc_move_ix = _make_interaction()
     with patch("handlers.party.slash.move_member_between_parties", new=AsyncMock(side_effect=RuntimeError("db err"))):
         await handle_slash_party_move(
-            db=db,
             interaction=exc_move_ix,
             user=target_member,
             from_party="zak",
@@ -728,7 +705,6 @@ async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote
 
 
 async def test_slash_ephemeral_self_and_delete_handlers():
-    db = MagicMock()
     party = _make_party()
 
     # /party self success
@@ -738,7 +714,7 @@ async def test_slash_ephemeral_self_and_delete_handlers():
         patch("handlers.party.slash.get_party_self_info", new=AsyncMock(return_value=self_info)),
         patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x445566)),
     ):
-        await handle_slash_party_self(db=db, interaction=self_ix, alias="zak")
+        await handle_slash_party_self(interaction=self_ix, alias="zak")
     self_ix.response.defer.assert_awaited_once_with(ephemeral=True)
     self_view = self_ix.edit_original_response.await_args.kwargs["view"]
     assert isinstance(self_view, PartySelfView)
@@ -754,10 +730,10 @@ async def test_slash_ephemeral_self_and_delete_handlers():
     with patch(
         "handlers.party.slash.get_party_self_info",
         new=AsyncMock(
-            side_effect=PartyError.not_member(alias="zak", user_id="222", action="self"),
+            side_effect=PartyError.not_member(alias="zak", user_id=222, action="self"),
         ),
     ):
-        await handle_slash_party_self(db=db, interaction=err_self_ix, alias="zak")
+        await handle_slash_party_self(interaction=err_self_ix, alias="zak")
     err_self_ix.response.defer.assert_awaited_once_with(ephemeral=True)
     err_self_ix.edit_original_response.assert_awaited_once()
     assert "You are not a member of `zak`." in err_self_ix.edit_original_response.await_args.kwargs["content"]
@@ -769,7 +745,7 @@ async def test_slash_ephemeral_self_and_delete_handlers():
     exc_self_ix = _make_interaction(response_done=True)
     exc_self_ix.edit_original_response = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "edit err"))
     with patch("handlers.party.slash.get_party_self_info", new=AsyncMock(side_effect=RuntimeError("db down"))):
-        await handle_slash_party_self(db=db, interaction=exc_self_ix, alias="zak")
+        await handle_slash_party_self(interaction=exc_self_ix, alias="zak")
     exc_self_ix.response.defer.assert_awaited_once_with(ephemeral=True)
     exc_self_ix.edit_original_response.assert_awaited_once()
     assert exc_self_ix.edit_original_response.await_args.kwargs["content"] == GENERIC_ERROR
@@ -781,7 +757,7 @@ async def test_slash_ephemeral_self_and_delete_handlers():
         patch("handlers.party.slash.prepare_party_delete", new=AsyncMock(return_value=PartyDeleteContext(party=party))),
         patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x445566)),
     ):
-        await handle_slash_party_delete(db=db, interaction=del_ix, alias="zak")
+        await handle_slash_party_delete(interaction=del_ix, alias="zak")
     del_ix.response.defer.assert_awaited_once_with(ephemeral=True)
     del_view = del_ix.edit_original_response.await_args.kwargs["view"]
     assert isinstance(del_view, PartyDeleteConfirmView)
@@ -812,7 +788,7 @@ async def test_slash_ephemeral_self_and_delete_handlers():
             side_effect=PartyError.permission_denied(action="delete", alias="zak"),
         ),
     ):
-        await handle_slash_party_delete(db=db, interaction=perm_del_ix, alias="zak")
+        await handle_slash_party_delete(interaction=perm_del_ix, alias="zak")
     perm_del_ix.response.defer.assert_awaited_once_with(ephemeral=True)
     perm_del_ix.edit_original_response.assert_awaited_once()
     assert (
@@ -826,7 +802,7 @@ async def test_slash_ephemeral_self_and_delete_handlers():
     # /party delete unexpected error edits deferred ephemeral response without sending a second followup
     err_del_ix = _make_interaction(response_done=True)
     with patch("handlers.party.slash.prepare_party_delete", new=AsyncMock(side_effect=RuntimeError("db down"))):
-        await handle_slash_party_delete(db=db, interaction=err_del_ix, alias="zak")
+        await handle_slash_party_delete(interaction=err_del_ix, alias="zak")
     err_del_ix.response.defer.assert_awaited_once_with(ephemeral=True)
     err_del_ix.edit_original_response.assert_awaited_once()
     assert err_del_ix.edit_original_response.await_args.kwargs["content"] == GENERIC_ERROR
@@ -837,7 +813,7 @@ async def test_slash_ephemeral_self_and_delete_handlers():
         "handlers.party.slash.prepare_party_delete",
         new=AsyncMock(side_effect=AdminPermissionError()),
     ):
-        await handle_slash_party_delete(db=db, interaction=foreign_del_ix, alias="zak")
+        await handle_slash_party_delete(interaction=foreign_del_ix, alias="zak")
     assert foreign_del_ix.edit_original_response.await_args.kwargs["content"] == GENERIC_ERROR
     err_del_allowed = err_del_ix.edit_original_response.await_args.kwargs["allowed_mentions"]
     assert not err_del_allowed.users and not err_del_allowed.roles and not err_del_allowed.everyone

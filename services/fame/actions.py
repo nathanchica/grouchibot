@@ -1,22 +1,16 @@
 import logging
 from dataclasses import dataclass
-from datetime import UTC, datetime
 
 import discord
 
-from data.common.errors import DuplicateRecordError as PgDuplicateRecordError
-from data.common.validators import ensure_utc_datetime
-from data.fame.constants import FameSource as PgFameSource
+from data.common.errors import DuplicateRecordError
+from data.fame.constants import FameSource
 from data.fame.mutations import (
-    decrement_users_fame as pg_decrement_users_fame,
+    decrement_users_fame,
+    increment_users_fame,
+    set_users_fame,
 )
-from data.fame.mutations import (
-    increment_users_fame as pg_increment_users_fame,
-)
-from data.fame.mutations import (
-    set_users_fame as pg_set_users_fame,
-)
-from services.common import authorize_server_admin
+from services.common import authorize_server_admin, resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.fame.common import FameActionSpec, ResolvedFameReactionEmoji, resolve_fame_join_emoji
 from services.fame.errors import FameError
@@ -28,7 +22,7 @@ logger = logging.getLogger(__name__)
 class FameActionResult:
     """Outcome of a single-target raise/drop fame command."""
 
-    new_totals: dict[str, int]
+    new_totals: dict[int, int]
     join_emoji: ResolvedFameReactionEmoji | None = None
 
 
@@ -53,31 +47,29 @@ async def adjust_user_fame(
     if actor_id == target_id:
         raise FameError.self_fame(action=spec.action)
 
-    target_id_str = str(target_id)
-    curr_time = datetime.now(UTC) if ctx.now is None else ensure_utc_datetime(ctx.now)
+    curr_time = resolve_now(now=ctx.now)
 
     try:
         if spec.delta >= 0:
-            pg_totals = await pg_increment_users_fame(
+            new_totals = await increment_users_fame(
                 server_id=ctx.guild_id,
                 giver_id=actor_id,
                 receiver_ids=[target_id],
-                source=spec.source.value,
+                source=spec.source,
                 curr_time=curr_time,
                 amount=spec.delta,
             )
         else:
-            pg_totals = await pg_decrement_users_fame(
+            new_totals = await decrement_users_fame(
                 server_id=ctx.guild_id,
                 giver_id=actor_id,
                 receiver_ids=[target_id],
-                source=spec.source.value,
+                source=spec.source,
                 curr_time=curr_time,
                 amount=-spec.delta,
             )
-        new_totals = {str(uid): total for uid, total in pg_totals.items()}
-    except PgDuplicateRecordError as err:
-        raise FameError.duplicate_action(source=spec.source, target_ids=[target_id_str]) from err
+    except DuplicateRecordError as err:
+        raise FameError.duplicate_action(source=spec.source, target_ids=[target_id]) from err
 
     join_emoji = await resolve_fame_join_emoji(ctx=ctx) if spec.include_join_in_reaction else None
     return FameActionResult(
@@ -96,23 +88,19 @@ async def set_user_fame_as_admin(
     """Authorizes server admin access and sets `target`'s fame level."""
     target_id = resolve_user_target_id(target=target)
     config = await authorize_server_admin(
-        db=ctx.db,
         guild_id=ctx.guild_id,
         user=actor,
-        use_postgres=True,
     )
 
-    target_id_str = str(target_id)
-    curr_time = datetime.now(UTC) if ctx.now is None else ensure_utc_datetime(ctx.now)
-    pg_totals = await pg_set_users_fame(
+    curr_time = resolve_now(now=ctx.now)
+    new_totals = await set_users_fame(
         server_id=ctx.guild_id,
         giver_id=actor.id,
         fame_by_user_id={target_id: new_fame},
-        source=PgFameSource.FAME_SET_COMMAND,
+        source=FameSource.FAME_SET_COMMAND,
         curr_time=curr_time,
     )
-    new_totals = {str(uid): total for uid, total in pg_totals.items()}
     return AdminSetFameResult(
-        new_total=new_totals[target_id_str],
+        new_total=new_totals[target_id],
         embed_color=config.embed_color.hex_value,
     )

@@ -1,24 +1,24 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import discord
 import pytest
 
-from db.errors import DatabaseUnavailableError
-from db.fame import FameBoardEntry, FameBoardPage
+from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
+from services.errors import DatabaseUnavailableError
 from utils.constants import GENERIC_ERROR
 from views.common import ViewContext
 from views.fame import board_view as board_view_module
 from views.fame.board_view import FameBoardView
 
 
-def _make_board_page(*, page: int = 0, page_size: int = 2, total_count: int = 4) -> FameBoardPage:
+def _make_board_page(*, page: int = 0, page_size: int = 2, total_count: int = 4) -> UserFameTotalsPage:
     total_pages = max(1, (total_count + page_size - 1) // page_size)
     entries = tuple(
-        FameBoardEntry(user_id=str(100 + page * page_size + idx), total_fame=10 - idx, delta_7d=2)
+        UserFameTotalEntry(user_id=100 + page * page_size + idx, total_fame=10 - idx, delta=2)
         for idx in range(page_size)
     )
-    return FameBoardPage(
+    return UserFameTotalsPage(
         entries=entries,
         page=page,
         page_size=page_size,
@@ -39,15 +39,14 @@ def _make_interaction(*, guild_id: int = 1) -> SimpleNamespace:
 
 
 async def test_fame_board_view_validates_page_size_and_renders_embed() -> None:
-    db = MagicMock()
     with pytest.raises(ValueError, match="page_size must be positive"):
         FameBoardView(
-            view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
-            board_page=FameBoardPage(entries=(), page=0, page_size=0, total_count=0, total_pages=1),
+            view_ctx=ViewContext(author_id=10, embed_color=0x112233),
+            board_page=UserFameTotalsPage(entries=(), page=0, page_size=0, total_count=0, total_pages=1),
         )
 
     view = FameBoardView(
-        view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
+        view_ctx=ViewContext(author_id=10, embed_color=0x112233),
         board_page=_make_board_page(page=0, page_size=2, total_count=3),
         display_names={"100": "Alice"},
     )
@@ -60,11 +59,10 @@ async def test_fame_board_view_validates_page_size_and_renders_embed() -> None:
 async def test_fame_board_pagination_requires_caller_and_loads_next_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = MagicMock()
     page0 = _make_board_page(page=0, page_size=2, total_count=4)
     page1 = _make_board_page(page=1, page_size=2, total_count=4)
     view = FameBoardView(
-        view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
+        view_ctx=ViewContext(author_id=10, embed_color=0x112233),
         board_page=page0,
         display_names={"100": "Alice", "101": "Bob"},
     )
@@ -90,7 +88,7 @@ async def test_fame_board_pagination_requires_caller_and_loads_next_page(
     assert view.prev_button.disabled is False
     assert view.next_button.disabled is True
     assert view.display_names == {"100": "Alice", "101": "Bob", "102": "Carol", "103": "Dave"}
-    load_page_mock.assert_awaited_once_with(db=db, server_id=1, page=1, page_size=2, curr_time=None)
+    load_page_mock.assert_awaited_once_with(server_id=1, page=1, page_size=2, curr_time=None)
     next_interaction.response.defer.assert_awaited_once_with()
     next_interaction.edit_original_response.assert_awaited_once()
 
@@ -104,10 +102,9 @@ async def test_fame_board_pagination_requires_caller_and_loads_next_page(
 async def test_fame_board_pagination_handles_db_error_and_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = MagicMock()
     page0 = _make_board_page(page=0, page_size=2, total_count=4)
     view = FameBoardView(
-        view_ctx=ViewContext(db=db, author_id=10, embed_color=0x112233),
+        view_ctx=ViewContext(author_id=10, embed_color=0x112233),
         board_page=page0,
     )
 
@@ -138,41 +135,3 @@ async def test_fame_board_pagination_handles_db_error_and_timeout(
         side_effect=discord.NotFound(response=SimpleNamespace(status=404, reason="Not Found"), message="gone")  # type: ignore[arg-type]
     )
     await view.on_timeout()
-
-
-async def test_fame_board_pagination_uses_postgres_loader_when_db_is_none(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from data.common.errors import DatabaseUnavailableError as PgDatabaseUnavailableError
-
-    page0 = _make_board_page(page=0, page_size=2, total_count=4)
-    page1 = _make_board_page(page=1, page_size=2, total_count=4)
-    view = FameBoardView(
-        view_ctx=ViewContext(db=None, author_id=10, embed_color=0x112233),
-        board_page=page0,
-    )
-
-    monkeypatch.setattr(board_view_module, "authorize_caller_interaction", AsyncMock(return_value=True))
-    load_page_mock = AsyncMock(return_value=page1)
-    monkeypatch.setattr(board_view_module, "load_server_fame_board_page", load_page_mock)
-    monkeypatch.setattr(
-        board_view_module,
-        "resolve_display_names",
-        AsyncMock(return_value={"102": "Carol", "103": "Dave"}),
-    )
-
-    interaction = _make_interaction()
-    await view.next_button.callback(interaction)  # type: ignore[arg-type]
-    assert view.page == 1
-    load_page_mock.assert_awaited_once()
-
-    monkeypatch.setattr(
-        board_view_module,
-        "load_server_fame_board_page",
-        AsyncMock(side_effect=PgDatabaseUnavailableError("pg down")),
-    )
-    notice_mock = AsyncMock()
-    monkeypatch.setattr(board_view_module, "send_ephemeral_notice", notice_mock)
-    err_interaction = _make_interaction()
-    await view.prev_button.callback(err_interaction)  # type: ignore[arg-type]
-    notice_mock.assert_awaited_once_with(interaction=err_interaction, message=GENERIC_ERROR)

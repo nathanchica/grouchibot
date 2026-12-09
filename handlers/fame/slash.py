@@ -1,7 +1,6 @@
 import logging
 
 import discord
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from handlers.common import validate_interaction_guild
 from handlers.fame.common import send_fame_reply_message
@@ -60,7 +59,6 @@ async def _validate_slash_target(
 
 async def handle_slash_adjust_fame(
     *,
-    db: AsyncIOMotorDatabase | None,
     interaction: discord.Interaction,
     user: discord.Member,
     spec: FameActionSpec,
@@ -70,7 +68,7 @@ async def handle_slash_adjust_fame(
         return
 
     await interaction.response.defer()
-    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
+    ctx = GuildContext.from_interaction(interaction=interaction)
     try:
         result = await adjust_user_fame(
             ctx=ctx,
@@ -114,7 +112,6 @@ async def handle_slash_adjust_fame(
 
 async def handle_slash_set_fame(
     *,
-    db: AsyncIOMotorDatabase | None,
     interaction: discord.Interaction,
     user: discord.Member,
     value: int,
@@ -124,7 +121,7 @@ async def handle_slash_set_fame(
         return
 
     await interaction.response.defer()
-    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
+    ctx = GuildContext.from_interaction(interaction=interaction)
     try:
         result = await set_user_fame_as_admin(
             ctx=ctx,
@@ -155,7 +152,6 @@ async def handle_slash_set_fame(
 
 async def handle_slash_check_fame(
     *,
-    db: AsyncIOMotorDatabase | None,
     interaction: discord.Interaction,
     user: discord.Member | None = None,
 ) -> None:
@@ -164,7 +160,7 @@ async def handle_slash_check_fame(
         return
 
     target = user or interaction.user
-    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
+    ctx = GuildContext.from_interaction(interaction=interaction)
     summary = await get_user_fame_summary(
         ctx=ctx,
         user=target,
@@ -179,11 +175,10 @@ async def handle_slash_check_fame(
 
 async def handle_slash_fame_board(
     *,
-    db: AsyncIOMotorDatabase | None,
     interaction: discord.Interaction,
 ) -> None:
     """Handles the `/fame board` placeholder command."""
     guild_id = interaction.guild.id if interaction.guild is not None else None
-    embed_color = await get_embed_color(db=db, guild_id=guild_id, use_postgres=True)
+    embed_color = await get_embed_color(guild_id=guild_id)
     embed = build_fame_board_embed(embed_color=embed_color)
     await interaction.response.send_message(embed=embed)

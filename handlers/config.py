@@ -1,5 +1,4 @@
 from discord.ext import commands
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from command_docs.config import CONFIG_COMMAND_DOCS
 from handlers.common import (
@@ -32,11 +31,10 @@ async def handle_config_usage(*, bot: commands.Bot, context: commands.Context) -
 
 async def handle_show_config(
     *,
-    db: AsyncIOMotorDatabase,
     context: commands.Context,
 ) -> None:
     """Displays the server's current configuration."""
-    config = await authorize_guild_admin_config(db=db, context=context)
+    config = await authorize_guild_admin_config(context=context)
     if config is None:
         return
     embed = build_config_embed(config=config, guild=context.guild)
@@ -47,13 +45,12 @@ async def handle_show_config(
 
 async def handle_edit_config(*, bot: commands.Bot, context: commands.Context) -> None:
     """Opens an interactive Discord UI panel for configuring server settings."""
-    config = await authorize_guild_admin_config(db=bot.db, context=context)
+    config = await authorize_guild_admin_config(context=context)
     if config is None:
         return
     view = ConfigEditView(
         view_ctx=ViewContext.from_command(
             context=context,
-            db=bot.db,
             bot=bot,
             embed_color=config.embed_color.hex_value,
         ),
@@ -69,11 +66,10 @@ async def handle_edit_config(*, bot: commands.Bot, context: commands.Context) ->
 
 async def handle_reset_config(
     *,
-    db: AsyncIOMotorDatabase,
     context: commands.Context,
 ) -> None:
     """Prompts for confirmation before resetting all server settings to defaults."""
-    config = await authorize_guild_admin_config(db=db, context=context)
+    config = await authorize_guild_admin_config(context=context)
     if config is None:
         return
 
@@ -89,7 +85,6 @@ async def handle_reset_config(
     view = ConfigResetConfirmView(
         view_ctx=ViewContext.from_command(
             context=context,
-            db=db,
             embed_color=config.embed_color.hex_value,
         ),
         config=config,

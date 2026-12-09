@@ -1,50 +1,28 @@
 import logging
 from collections.abc import Mapping, Sequence
-from typing import NoReturn
+from dataclasses import replace
+from typing import Final, Literal, NoReturn
 
 import discord
 
-from data.party.mutations import delete_expired_party_members as pg_delete_expired_party_members
-from data.party.queries import (
-    get_parties as pg_get_parties,
-)
-from data.party.queries import (
-    get_party_members as pg_get_party_members,
-)
-from data.party.queries import (
-    get_party_summary as pg_get_party_summary,
-)
-from db.constants import PartyCategory
-from db.parties.common import resolve_now
-from db.parties.queries import (
-    get_party_autocomplete_candidates,
-    get_party_info,
-    get_party_members_page,
-    get_server_parties_page,
-)
-from db.parties.types import (
+from data.party.constants import (
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     DEFAULT_PARTY_PAGE_SIZE,
-    MAX_PARTY_AUTOCOMPLETE_RESULTS,
-    ExpiredPartyMembers,
-    PartyAutocompleteScope,
-    PartyId,
-    PartyListEntry,
+    PartyCategory,
 )
+from data.party.models import Party
+from data.party.mutations import delete_expired_party_members
+from data.party.queries import get_parties, get_party_members, get_party_summary
+from data.party.types import ExpiredPartyMembers, PartyListEntry, PartySummary
+from services.common import resolve_now
 from services.context import GuildContext
-from services.data_adapters import (
-    to_expired_party_members_tuple,
-    to_party_info_summary,
-    to_party_list_entry,
-    to_party_list_page,
-    to_party_members_page,
-)
 from services.party.common import is_actor_server_admin, to_party_ctx
 from services.party.errors import PartyError
 from services.party.role_sync import unassign_expired_entries_reconciled
 from services.party.types import (
     PartyActionContext,
     PartyCommandScope,
+    PartyId,
     PartyInfoCardData,
     PartyListViewData,
     PartyMembersViewData,
@@ -52,10 +30,28 @@ from services.party.types import (
     PartyRoleWarningCode,
 )
 from services.party.validation import validate_party_alias
-from utils.experimentation import FeatureFlag, is_feature_enabled
 from utils.user import resolve_display_names
 
 logger = logging.getLogger(__name__)
+
+MAX_PARTY_AUTOCOMPLETE_RESULTS: Final[int] = 25
+PartyAutocompleteScope = Literal["all", "member", "leader"]
+
+
+def build_party_summary(*, party: Party) -> PartySummary:
+    """Builds a `PartySummary` directly from an in-memory `Party` ORM model."""
+    return PartySummary(
+        party_id=party.id,
+        server_id=party.server_id,
+        name=party.name,
+        alias=party.alias,
+        category=party.category,
+        access=party.access,
+        description=party.description,
+        leader_ids=tuple(party.leader_ids),
+        member_count=len(party.members),
+        role_id=party.role_id,
+    )
 
 
 async def load_server_parties_page(
@@ -72,32 +68,14 @@ async def load_server_parties_page(
     When both `member_user_id` and `leader_user_id` are provided, they combine as a union
     (active membership OR leadership), intersected with `categories` if provided.
     """
-    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-        normalized_categories = (
-            [category.value if isinstance(category, PartyCategory) else category for category in categories]
-            if categories is not None
-            else None
-        )
-        pg_page = await pg_get_parties(
-            server_id=ctx.server_id,
-            curr_time=resolve_now(now=ctx.now),
-            page=page,
-            page_size=page_size,
-            categories=normalized_categories,
-            member_user_id=member_user_id,
-            leader_user_id=leader_user_id,
-        )
-        return PartyListViewData(page=to_party_list_page(page=pg_page))
-
-    list_page = await get_server_parties_page(
-        db=ctx.db,
-        server_id=ctx.server_id,
+    list_page = await get_parties(
+        server_id=ctx.guild_id,
+        curr_time=resolve_now(now=ctx.now),
         page=page,
         page_size=page_size,
         categories=categories,
-        member_user_id=str(member_user_id) if member_user_id is not None else None,
-        leader_user_id=str(leader_user_id) if leader_user_id is not None else None,
-        now=ctx.now,
+        member_user_id=member_user_id,
+        leader_user_id=leader_user_id,
     )
     return PartyListViewData(page=list_page)
 
@@ -120,7 +98,7 @@ def _raise_party_read_not_found(
         logger.warning(
             "Failed to unassign expired party role for missing/renamed party %r in server %s: %s",
             alias or str(party_oid),
-            ctx.server_id,
+            ctx.guild_id,
             ", ".join(role_warnings),
         )
     resolved_party_id = None if alias is not None else str(party_oid)
@@ -138,36 +116,23 @@ async def load_party_info_card(
     normalized_oid, validated_alias = _normalize_party_lookup_args(party=party)
 
     expired_out: list[ExpiredPartyMembers] = []
-    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-        curr_time = resolve_now(now=party_ctx.now)
-        pg_summary = await pg_get_party_summary(
-            server_id=party_ctx.server_id,
-            curr_time=curr_time,
-            party_id=normalized_oid,
-            alias=validated_alias,
-        )
-        if pg_summary is None:
-            summary = None
-        else:
-            async with party_ctx.locks.acquire((party_ctx.server_id, str(pg_summary.party_id))):
-                prune_res = await pg_delete_expired_party_members(
-                    curr_time=curr_time,
-                    server_id=party_ctx.server_id,
-                    party_id=pg_summary.party_id,
-                )
-            if prune_res.expired_by_party:
-                expired_out.extend(to_expired_party_members_tuple(entries=prune_res.expired_by_party))
-            summary = to_party_info_summary(summary=pg_summary)
-    else:
-        summary = await get_party_info(
-            db=party_ctx.db,
-            server_id=party_ctx.server_id,
-            party_id=normalized_oid,
-            alias=validated_alias,
-            now=party_ctx.now,
-            party_locks=party_ctx.locks,
-            expired_out=expired_out,
-        )
+    curr_time = resolve_now(now=party_ctx.now)
+    summary = await get_party_summary(
+        server_id=party_ctx.guild_id,
+        curr_time=curr_time,
+        party_id=normalized_oid,
+        alias=validated_alias,
+    )
+    if summary is not None:
+        async with party_ctx.locks.acquire((party_ctx.guild_id, str(summary.party_id))):
+            prune_res = await delete_expired_party_members(
+                curr_time=curr_time,
+                server_id=party_ctx.guild_id,
+                party_id=summary.party_id,
+            )
+        if prune_res.expired_by_party:
+            expired_out.extend(prune_res.expired_by_party)
+
     role_warnings = await unassign_expired_entries_reconciled(
         ctx=party_ctx,
         expired_entries=expired_out,
@@ -201,59 +166,44 @@ async def load_party_members_page(
     page_size: int = DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     existing_display_names: Mapping[str, str] | None = None,
 ) -> PartyMembersViewData:
-    """Loads one 15-member roster page (leaders first) from db and resolves names only for that page."""
+    """Loads one 15-member roster page (leaders first) from the database and resolves names only for that page."""
     if isinstance(page_size, bool) or page_size <= 0:
         raise ValueError("page_size must be positive")
 
     party_ctx = to_party_ctx(ctx=ctx)
     normalized_oid, validated_alias = _normalize_party_lookup_args(party=party)
     expired_out: list[ExpiredPartyMembers] = []
-    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-        curr_time = resolve_now(now=party_ctx.now)
-        pg_summary = await pg_get_party_summary(
-            server_id=party_ctx.server_id,
-            curr_time=curr_time,
-            party_id=normalized_oid,
-            alias=validated_alias,
-        )
-        if pg_summary is None:
-            members_page = None
-        else:
-            async with party_ctx.locks.acquire((party_ctx.server_id, str(pg_summary.party_id))):
-                prune_res = await pg_delete_expired_party_members(
-                    curr_time=curr_time,
-                    server_id=party_ctx.server_id,
-                    party_id=pg_summary.party_id,
-                )
-            if prune_res.expired_by_party:
-                expired_out.extend(to_expired_party_members_tuple(entries=prune_res.expired_by_party))
-            pg_members_page = await pg_get_party_members(
-                server_id=party_ctx.server_id,
-                curr_time=curr_time,
-                party_id=pg_summary.party_id,
-                page=page,
-                page_size=page_size,
-            )
-            members_page = (
-                None if pg_members_page is None else to_party_members_page(summary=pg_summary, page=pg_members_page)
-            )
+    curr_time = resolve_now(now=party_ctx.now)
+    summary = await get_party_summary(
+        server_id=party_ctx.guild_id,
+        curr_time=curr_time,
+        party_id=normalized_oid,
+        alias=validated_alias,
+    )
+    if summary is None:
+        members_page = None
     else:
-        members_page = await get_party_members_page(
-            db=party_ctx.db,
-            server_id=party_ctx.server_id,
-            party_id=normalized_oid,
-            alias=validated_alias,
+        async with party_ctx.locks.acquire((party_ctx.guild_id, str(summary.party_id))):
+            prune_res = await delete_expired_party_members(
+                curr_time=curr_time,
+                server_id=party_ctx.guild_id,
+                party_id=summary.party_id,
+            )
+        if prune_res.expired_by_party:
+            expired_out.extend(prune_res.expired_by_party)
+        members_page = await get_party_members(
+            server_id=party_ctx.guild_id,
+            curr_time=curr_time,
+            party_id=summary.party_id,
             page=page,
             page_size=page_size,
-            now=party_ctx.now,
-            party_locks=party_ctx.locks,
-            expired_out=expired_out,
         )
+
     role_warnings = await unassign_expired_entries_reconciled(
         ctx=party_ctx,
         expired_entries=expired_out,
     )
-    if members_page is None:
+    if summary is None or members_page is None:
         _raise_party_read_not_found(
             ctx=party_ctx,
             party_oid=normalized_oid,
@@ -269,6 +219,7 @@ async def load_party_members_page(
         existing=existing_display_names,
     )
     return PartyMembersViewData(
+        summary=replace(summary, member_count=members_page.total_count),
         page=members_page,
         display_names=display_names,
         role_warnings=role_warnings,
@@ -299,26 +250,15 @@ async def load_party_autocomplete_candidates(
     else:
         raise ValueError(f"Unsupported autocomplete scope {scope!r}")
 
-    target_user_id = str(member_user_id) if member_user_id is not None else str(user.id)
-    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-        pg_page = await pg_get_parties(
-            server_id=ctx.server_id,
-            curr_time=resolve_now(now=ctx.now),
-            page=0,
-            page_size=limit,
-            alias_prefix=prefix,
-            exclude_alias=exclude_alias,
-            member_user_id=target_user_id if db_scope == "member" else None,
-            leader_user_id=target_user_id if db_scope == "leader" else None,
-        )
-        return [to_party_list_entry(entry=entry) for entry in pg_page.entries]
-    return await get_party_autocomplete_candidates(
-        db=ctx.db,
-        server_id=ctx.server_id,
-        prefix=prefix,
-        scope=db_scope,
-        user_id=target_user_id,
-        limit=limit,
+    target_user_id = member_user_id if member_user_id is not None else user.id
+    list_page = await get_parties(
+        server_id=ctx.guild_id,
+        curr_time=resolve_now(now=ctx.now),
+        page=0,
+        page_size=limit,
+        alias_prefix=prefix,
         exclude_alias=exclude_alias,
-        now=ctx.now,
+        member_user_id=target_user_id if db_scope == "member" else None,
+        leader_user_id=target_user_id if db_scope == "leader" else None,
     )
+    return list(list_page.entries)

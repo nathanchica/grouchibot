@@ -3,10 +3,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from db.constants import EmbedColor
-from db.models import ServerConfig
+from data.config.constants import EmbedColor
 from services.config.errors import ConfigError, ConfigErrorCode
 from services.errors import AdminPermissionError
+from tests.factories import make_server_config
 from views.config.formatting import (
     SELF_LOCKOUT_ERROR,
     build_config_embed,
@@ -144,12 +144,12 @@ def test_build_config_and_reset_prompt_embeds() -> None:
     guild.get_role.side_effect = lambda rid: SimpleNamespace(id=rid) if rid in {111, 333, 555} else None
     guild.get_emoji.return_value = None
 
-    config = ServerConfig(
-        server_id="1",
+    config = make_server_config(
+        server_id=1,
         embed_color=EmbedColor.RED,
-        admin_role_ids=["111"],
-        blocked_role_ids=["333"],
-        party_divider_role_id="555",
+        admin_role_ids=[111],
+        blocked_role_ids=[333],
+        party_divider_role_id=555,
         fame_emoji_id="⭐",
         defame_emoji_id="999",
     )

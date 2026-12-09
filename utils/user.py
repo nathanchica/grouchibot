@@ -301,7 +301,7 @@ def resolve_cached_display_names(
     *,
     guild: discord.Guild | None,
     bot: discord.Client | None,
-    user_ids: Sequence[str],
+    user_ids: Sequence[int | str],
     existing: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, str], list[str]]:
     """Resolves display names available locally and returns `(resolved_map, uncached_user_ids)`."""
@@ -336,7 +336,7 @@ async def resolve_display_names(
     *,
     guild: discord.Guild | None,
     bot: discord.Client | None,
-    user_ids: Sequence[str],
+    user_ids: Sequence[int | str],
     existing: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Resolves display names for `user_ids` from caches first, fetching uncached IDs concurrently."""

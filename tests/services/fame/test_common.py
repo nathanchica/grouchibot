@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
+from data.config.constants import EmbedColor
+from data.fame.constants import FameSource
 from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
-from db.constants import EmbedColor, FameSource
-from db.fame import FameBoardEntry, FameBoardPage
 from services.context import GuildContext
 from services.fame.common import (
     DEFAULT_FAME_JOIN_EMOJI,
@@ -73,7 +73,7 @@ async def test_resolve_fame_join_emoji_fallbacks_and_custom_emoji(caplog: pytest
     unavailable_emoji.available = False
     guild.get_emoji = MagicMock(side_effect=lambda eid: {777: custom_emoji, 888: unavailable_emoji}.get(eid))
 
-    ctx = GuildContext(db=None, guild_id=111, guild=guild)
+    ctx = GuildContext(guild_id=111, guild=guild)
     default_expected = ResolvedFameReactionEmoji(
         reaction_emoji=DEFAULT_FAME_JOIN_EMOJI,
         emoji_display=DEFAULT_FAME_JOIN_EMOJI,
@@ -82,18 +82,18 @@ async def test_resolve_fame_join_emoji_fallbacks_and_custom_emoji(caplog: pytest
 
     with (
         caplog.at_level(logging.WARNING),
-        patch("services.fame.common.pg_get_server_config", new=AsyncMock(side_effect=RuntimeError("db down"))),
+        patch("services.fame.common.get_server_config", new=AsyncMock(side_effect=RuntimeError("db down"))),
     ):
         assert await resolve_fame_join_emoji(ctx=ctx) == default_expected
     assert "falling back to 👍" in caplog.text
 
     with patch(
-        "services.fame.common.pg_get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id=None))
+        "services.fame.common.get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id=None))
     ):
         assert await resolve_fame_join_emoji(ctx=ctx) == default_expected
 
     with patch(
-        "services.fame.common.pg_get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id="⭐"))
+        "services.fame.common.get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id="⭐"))
     ):
         assert await resolve_fame_join_emoji(ctx=ctx) == ResolvedFameReactionEmoji(
             reaction_emoji="⭐",
@@ -102,7 +102,7 @@ async def test_resolve_fame_join_emoji_fallbacks_and_custom_emoji(caplog: pytest
         )
 
     with patch(
-        "services.fame.common.pg_get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id="777"))
+        "services.fame.common.get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id="777"))
     ):
         resolved_custom = await resolve_fame_join_emoji(ctx=ctx)
     assert resolved_custom.reaction_emoji == "777"
@@ -112,9 +112,9 @@ async def test_resolve_fame_join_emoji_fallbacks_and_custom_emoji(caplog: pytest
     # Falls back to bot.get_guild(ctx.guild_id) when ctx.guild is None
     bot = MagicMock(spec=discord.Client)
     bot.get_guild = MagicMock(return_value=guild)
-    guildless_ctx = GuildContext(db=None, guild_id=111, guild=None, bot=bot)
+    guildless_ctx = GuildContext(guild_id=111, guild=None, bot=bot)
     with patch(
-        "services.fame.common.pg_get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id="777"))
+        "services.fame.common.get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id="777"))
     ):
         resolved_via_bot = await resolve_fame_join_emoji(ctx=guildless_ctx)
     assert resolved_via_bot == resolved_custom
@@ -122,20 +122,20 @@ async def test_resolve_fame_join_emoji_fallbacks_and_custom_emoji(caplog: pytest
 
     # Unavailable or missing custom emoji falls back to 👍
     with patch(
-        "services.fame.common.pg_get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id="888"))
+        "services.fame.common.get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id="888"))
     ):
         assert await resolve_fame_join_emoji(ctx=ctx) == default_expected
     with patch(
-        "services.fame.common.pg_get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id="999"))
+        "services.fame.common.get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id="999"))
     ):
         assert await resolve_fame_join_emoji(ctx=ctx) == default_expected
 
 
 async def test_persist_fame_message_safely_success_and_error_fallback(caplog: pytest.LogCaptureFixture):
     now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
-    ctx = GuildContext(db=None, guild_id=111, now=now)
+    ctx = GuildContext(guild_id=111, now=now)
 
-    with patch("services.fame.common.pg_create_fame_message", new=AsyncMock(return_value=MagicMock())) as mock_create:
+    with patch("services.fame.common.create_fame_message", new=AsyncMock(return_value=MagicMock())) as mock_create:
         ok = await persist_fame_message_safely(
             ctx=ctx,
             message_id=999,
@@ -160,7 +160,7 @@ async def test_persist_fame_message_safely_success_and_error_fallback(caplog: py
 
     with (
         caplog.at_level(logging.ERROR),
-        patch("services.fame.common.pg_create_fame_message", new=AsyncMock(side_effect=RuntimeError("db error"))),
+        patch("services.fame.common.create_fame_message", new=AsyncMock(side_effect=RuntimeError("db error"))),
     ):
         fallback = await persist_fame_message_safely(
             ctx=ctx,
@@ -177,11 +177,11 @@ async def test_persist_fame_message_safely_success_and_error_fallback(caplog: py
 
 
 async def test_get_user_fame_summary_loads_profile_and_embed_color():
-    ctx = GuildContext(db=None, guild_id=111)
+    ctx = GuildContext(guild_id=111)
     pg_total = SimpleNamespace(total_fame=42)
 
     with (
-        patch("services.fame.common.pg_get_user_fame_total", new=AsyncMock(return_value=pg_total)) as mock_total,
+        patch("services.fame.common.get_user_fame_total", new=AsyncMock(return_value=pg_total)) as mock_total,
         patch(
             "services.fame.common.get_embed_color",
             new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
@@ -191,26 +191,26 @@ async def test_get_user_fame_summary_loads_profile_and_embed_color():
 
     assert summary == FameProfileSummary(total_fame=42, embed_color=EmbedColor.BLURPLE.hex_value)
     mock_total.assert_awaited_once_with(server_id=111, user_id=333)
-    mock_color.assert_awaited_once_with(db=None, guild_id=111, use_postgres=True)
+    mock_color.assert_awaited_once_with(guild_id=111)
 
     with (
-        patch("services.fame.common.pg_get_user_fame_total", new=AsyncMock(return_value=None)),
+        patch("services.fame.common.get_user_fame_total", new=AsyncMock(return_value=None)),
         patch("services.fame.common.get_embed_color", new=AsyncMock(return_value=EmbedColor.AQUA.hex_value)),
     ):
         missing_summary = await get_user_fame_summary(ctx=ctx, user=444)
     assert missing_summary == FameProfileSummary(total_fame=0, embed_color=EmbedColor.AQUA.hex_value)
 
 
-async def test_load_server_fame_board_page_loads_from_postgres():
+async def test_load_server_fame_board_page_loads_from_data():
     now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
-    pg_page = UserFameTotalsPage(
+    expected_page = UserFameTotalsPage(
         entries=(UserFameTotalEntry(user_id=333, total_fame=15, delta=3),),
         page=1,
         page_size=25,
         total_count=26,
         total_pages=2,
     )
-    with patch("services.fame.common.pg_get_user_fame_totals", new=AsyncMock(return_value=pg_page)) as mock_totals:
+    with patch("services.fame.common.get_user_fame_totals", new=AsyncMock(return_value=expected_page)) as mock_totals:
         board_page = await load_server_fame_board_page(
             server_id=111,
             page=1,
@@ -218,13 +218,7 @@ async def test_load_server_fame_board_page_loads_from_postgres():
             curr_time=now,
         )
 
-    assert board_page == FameBoardPage(
-        entries=(FameBoardEntry(user_id="333", total_fame=15, delta_7d=3),),
-        page=1,
-        page_size=25,
-        total_count=26,
-        total_pages=2,
-    )
+    assert board_page == expected_page
     mock_totals.assert_awaited_once()
     assert mock_totals.await_args.kwargs["server_id"] == 111
     assert mock_totals.await_args.kwargs["curr_time"] == now

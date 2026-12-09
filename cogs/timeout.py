@@ -17,12 +17,12 @@ class TimeoutCog(commands.Cog):
     @timeout_group.command(name="cancel")
     async def cancel_timeout(self, context: commands.Context, *, target: str | None = None) -> None:
         """Ends a user's active timeout early."""
-        await handle_cancel_timeout(db=self.bot.db, context=context, target=target)
+        await handle_cancel_timeout(context=context, target=target)
 
     @timeout_group.command(name="list")
     async def list_timeouts(self, context: commands.Context, *, extra: str | None = None) -> None:
         """Lists all currently timed-out users and when their timeouts expire."""
-        await handle_list_timeouts(db=self.bot.db, context=context, extra=extra)
+        await handle_list_timeouts(context=context, extra=extra)
 
 
 async def setup(bot: commands.Bot) -> None:

@@ -2,9 +2,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from db.models import UserTimeout
 from services.errors import EMPTY_ERROR_CONTEXT, AdminPermissionError
 from services.timeout.errors import TimeoutCode, TimeoutErrorCode, TimeoutErrorContext, TimeoutServiceError
+from tests.factories import make_user_timeout
 from utils.duration import DurationErrorCode, DurationErrorContext
 from views.timeout.formatting import (
     build_timeout_list_embed,
@@ -95,7 +95,7 @@ def test_build_timeout_list_embed_empty_singular_and_paginated() -> None:
 
     base = datetime(2025, 1, 1, 0, 0, tzinfo=UTC)
     single = [
-        UserTimeout(server_id="1", user_id="101", moderator_id="999", expires_at=base + timedelta(minutes=10)),
+        make_user_timeout(server_id=1, user_id=101, moderator_id=999, expires_at=base + timedelta(minutes=10)),
     ]
     single_embed = build_timeout_list_embed(timeouts=single, embed_color=0x112233, page=0, page_size=5)
     assert single_embed.footer.text == "1 active timeout"
@@ -103,7 +103,7 @@ def test_build_timeout_list_embed_empty_singular_and_paginated() -> None:
     assert "> **1.** <@101>" in single_embed.description
 
     many = [
-        UserTimeout(server_id="1", user_id=str(100 + i), moderator_id="999", expires_at=base + timedelta(minutes=i + 1))
+        make_user_timeout(server_id=1, user_id=100 + i, moderator_id=999, expires_at=base + timedelta(minutes=i + 1))
         for i in range(5)
     ]
     page2 = build_timeout_list_embed(timeouts=many, embed_color=0x112233, page=99, page_size=2)

@@ -31,9 +31,7 @@ _UNSET = object()
 
 
 def _make_bot() -> MagicMock:
-    bot = MagicMock(spec=commands.Bot)
-    bot.db = MagicMock()
-    return bot
+    return MagicMock(spec=commands.Bot)
 
 
 def _make_context(*, bot_member: MagicMock | object | None = _UNSET) -> MagicMock:
@@ -118,7 +116,7 @@ async def test_profile_handlers_return_early_when_unauthorized_or_missing_bot_me
     unauth_context = _make_context()
     with patch("handlers.profile.is_authorized_admin", new=AsyncMock(return_value=False)) as mock_auth:
         await call_fn(bot, unauth_context)
-    mock_auth.assert_awaited_once_with(db=bot.db, context=unauth_context)
+    mock_auth.assert_awaited_once_with(context=unauth_context)
     unauth_context.guild.me.edit.assert_not_awaited()
     unauth_context.reply.assert_not_awaited()
 

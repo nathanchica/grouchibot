@@ -2,10 +2,9 @@ import logging
 
 import discord
 
-from db.parties.types import PartyId
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.members import get_party_self_info
-from services.party.types import PartyRef, PartySelfInfoResult, UpdatePartySelfResult
+from services.party.types import PartyId, PartyRef, PartySelfInfoResult, UpdatePartySelfResult
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from views.common import (
@@ -59,7 +58,6 @@ class _EditSelfButton(discord.ui.Button["PartySelfView"]):
         if not await authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
         ):
             return
@@ -97,7 +95,6 @@ class _EditSelfButton(discord.ui.Button["PartySelfView"]):
         view._capture_user_identity(user=interaction.user)
         view.self_info = fresh_info
         modal = PartySelfModal(
-            db=view.db,
             party_id=view.party_id,
             party_alias=fresh_info.party.alias,
             member=fresh_info.member,
@@ -122,7 +119,7 @@ class PartySelfView(ViewContextMixin, discord.ui.LayoutView):
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> None:
         if self_info.party.id is None:
-            raise ValueError("party._id is required for PartySelfView")
+            raise ValueError("party.id is required for PartySelfView")
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx
         self.self_info = self_info
@@ -199,7 +196,7 @@ class PartySelfView(ViewContextMixin, discord.ui.LayoutView):
         self.self_info = PartySelfInfoResult(
             party=result.party,
             member=result.member,
-            is_leader=(str(self.author_id) in result.party.leader_ids),
+            is_leader=(self.author_id in result.party.leader_ids),
         )
         self.render_self_layout(note=format_party_self_updated_note(result=result))
         await edit_view_from_interaction(interaction=interaction, view=self)

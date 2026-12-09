@@ -4,11 +4,16 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from db.constants import DEFAULT_EMBED_COLOR
-from db.errors import DatabaseUnavailableError, ServerConfigLookupError, TimeoutLookupError
-from db.models import ServerConfig
+from data.config.constants import DEFAULT_EMBED_COLOR
 from services.common import UserRestriction
-from services.errors import AdminPermissionError, RestrictionVerificationError
+from services.errors import (
+    AdminPermissionError,
+    DatabaseUnavailableError,
+    RestrictionVerificationError,
+    ServerConfigLookupError,
+    TimeoutLookupError,
+)
+from tests.factories import make_server_config
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
     BOT_ACCESS_DENIED_ERROR,
@@ -62,7 +67,6 @@ def test_format_timeout_notice_and_sanitize_db_error_message() -> None:
 async def test_authorize_caller_interaction_rejects_dm_wrong_caller_lookup_error_and_restrictions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = MagicMock()
     notices: list[str] = []
 
     async def fake_send_notice(*, interaction: object, message: str) -> None:
@@ -73,17 +77,14 @@ async def test_authorize_caller_interaction_rejects_dm_wrong_caller_lookup_error
     assert not await authorize_caller_interaction(
         interaction=_make_interaction(guild_id=None, user_id=10),  # type: ignore[arg-type]
         author_id=10,
-        db=db,
     )
     assert not await authorize_caller_interaction(
         interaction=_make_interaction(guild_id=1, user_id=99),  # type: ignore[arg-type]
         author_id=10,
-        db=db,
     )
     assert not await authorize_caller_interaction(
         interaction=_make_interaction(guild_id=1, user_id=99),  # type: ignore[arg-type]
         author_id=10,
-        db=db,
         caller_error="Custom caller error.",
     )
 
@@ -91,7 +92,6 @@ async def test_authorize_caller_interaction_rejects_dm_wrong_caller_lookup_error
     assert not await authorize_caller_interaction(
         interaction=_make_interaction(guild_id=1, user_id=10),  # type: ignore[arg-type]
         author_id=10,
-        db=db,
     )
 
     monkeypatch.setattr(
@@ -100,7 +100,6 @@ async def test_authorize_caller_interaction_rejects_dm_wrong_caller_lookup_error
     assert not await authorize_caller_interaction(
         interaction=_make_interaction(guild_id=1, user_id=10),  # type: ignore[arg-type]
         author_id=10,
-        db=db,
     )
 
     monkeypatch.setattr(
@@ -109,7 +108,6 @@ async def test_authorize_caller_interaction_rejects_dm_wrong_caller_lookup_error
     assert not await authorize_caller_interaction(
         interaction=_make_interaction(guild_id=1, user_id=10),  # type: ignore[arg-type]
         author_id=10,
-        db=db,
     )
 
     expires_at = datetime(2025, 6, 1, 12, 0, tzinfo=UTC)
@@ -121,7 +119,6 @@ async def test_authorize_caller_interaction_rejects_dm_wrong_caller_lookup_error
     assert not await authorize_caller_interaction(
         interaction=_make_interaction(guild_id=1, user_id=10),  # type: ignore[arg-type]
         author_id=10,
-        db=db,
     )
 
     monkeypatch.setattr(
@@ -132,7 +129,6 @@ async def test_authorize_caller_interaction_rejects_dm_wrong_caller_lookup_error
     assert not await authorize_caller_interaction(
         interaction=_make_interaction(guild_id=1, user_id=10),  # type: ignore[arg-type]
         author_id=10,
-        db=db,
     )
 
     assert notices == [
@@ -150,7 +146,6 @@ async def test_authorize_caller_interaction_rejects_dm_wrong_caller_lookup_error
 async def test_authorize_guild_user_interaction_allows_any_unrestricted_guild_user(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = MagicMock()
     notices: list[str] = []
 
     async def fake_send_notice(*, interaction: object, message: str) -> None:
@@ -160,13 +155,11 @@ async def test_authorize_guild_user_interaction_allows_any_unrestricted_guild_us
 
     assert not await authorize_guild_user_interaction(
         interaction=_make_interaction(guild_id=None, user_id=42),  # type: ignore[arg-type]
-        db=db,
     )
 
     monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(side_effect=TimeoutLookupError("db err")))
     assert not await authorize_guild_user_interaction(
         interaction=_make_interaction(guild_id=1, user_id=42),  # type: ignore[arg-type]
-        db=db,
     )
 
     monkeypatch.setattr(
@@ -174,7 +167,6 @@ async def test_authorize_guild_user_interaction_allows_any_unrestricted_guild_us
     )
     assert not await authorize_guild_user_interaction(
         interaction=_make_interaction(guild_id=1, user_id=42),  # type: ignore[arg-type]
-        db=db,
     )
 
     expires_at = datetime(2025, 6, 1, 12, 0, tzinfo=UTC)
@@ -185,7 +177,6 @@ async def test_authorize_guild_user_interaction_allows_any_unrestricted_guild_us
     )
     assert not await authorize_guild_user_interaction(
         interaction=_make_interaction(guild_id=1, user_id=42),  # type: ignore[arg-type]
-        db=db,
     )
 
     monkeypatch.setattr(
@@ -195,13 +186,11 @@ async def test_authorize_guild_user_interaction_allows_any_unrestricted_guild_us
     )
     assert not await authorize_guild_user_interaction(
         interaction=_make_interaction(guild_id=1, user_id=42),  # type: ignore[arg-type]
-        db=db,
     )
 
     monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
     assert await authorize_guild_user_interaction(
         interaction=_make_interaction(guild_id=1, user_id=999),  # type: ignore[arg-type]
-        db=db,
     )
 
     assert notices == [
@@ -214,7 +203,6 @@ async def test_authorize_guild_user_interaction_allows_any_unrestricted_guild_us
 
 
 async def test_authorize_caller_interaction_allows_valid_caller(monkeypatch: pytest.MonkeyPatch) -> None:
-    db = MagicMock()
     send_notice = AsyncMock()
     monkeypatch.setattr(common_views, "send_ephemeral_notice", send_notice)
     monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
@@ -222,7 +210,6 @@ async def test_authorize_caller_interaction_allows_valid_caller(monkeypatch: pyt
     allowed = await authorize_caller_interaction(
         interaction=_make_interaction(guild_id=1, user_id=10),  # type: ignore[arg-type]
         author_id=10,
-        db=db,
     )
 
     assert allowed is True
@@ -232,7 +219,6 @@ async def test_authorize_caller_interaction_allows_valid_caller(monkeypatch: pyt
 async def test_authorize_admin_config_and_interaction_handle_caller_perms_db_and_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = MagicMock()
     interaction = _make_interaction(guild_id=123, user_id=10)
     notices: list[str] = []
 
@@ -245,18 +231,17 @@ async def test_authorize_admin_config_and_interaction_handle_caller_perms_db_and
     wrong_user_config = await authorize_admin_config(
         interaction=_make_interaction(guild_id=123, user_id=99),  # type: ignore[arg-type]
         author_id=10,
-        db=db,
     )
     assert wrong_user_config is None
 
     monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(side_effect=AdminPermissionError()))
-    assert await authorize_admin_config(interaction=interaction, author_id=10, db=db) is None  # type: ignore[arg-type]
+    assert await authorize_admin_config(interaction=interaction, author_id=10) is None  # type: ignore[arg-type]
 
     monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(side_effect=DatabaseUnavailableError("down")))
-    assert await authorize_admin_config(interaction=interaction, author_id=10, db=db) is None  # type: ignore[arg-type]
+    assert await authorize_admin_config(interaction=interaction, author_id=10) is None  # type: ignore[arg-type]
 
     monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(side_effect=RuntimeError("corrupt")))
-    assert await authorize_admin_config(interaction=interaction, author_id=10, db=db) is None  # type: ignore[arg-type]
+    assert await authorize_admin_config(interaction=interaction, author_id=10) is None  # type: ignore[arg-type]
 
     assert notices == [
         CALLER_ONLY_CONTROL_ERROR,
@@ -265,10 +250,10 @@ async def test_authorize_admin_config_and_interaction_handle_caller_perms_db_and
         CONFIG_LOAD_ERROR,
     ]
 
-    expected_config = ServerConfig(server_id="123")
+    expected_config = make_server_config(server_id=123)
     monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(return_value=expected_config))
-    assert await authorize_admin_config(interaction=interaction, author_id=10, db=db) is expected_config  # type: ignore[arg-type]
-    assert await authorize_admin_interaction(interaction=interaction, author_id=10, db=db) is True  # type: ignore[arg-type]
+    assert await authorize_admin_config(interaction=interaction, author_id=10) is expected_config  # type: ignore[arg-type]
+    assert await authorize_admin_interaction(interaction=interaction, author_id=10) is True  # type: ignore[arg-type]
 
 
 _DURATION_ERROR_FORMAT_CASES: list[tuple[DurationErrorCode, DurationErrorContext | None, str]] = [
@@ -345,21 +330,16 @@ def test_format_duration_error_covers_every_enum_code() -> None:
     assert covered == set(DurationErrorCode)
 
 
-def test_view_context_factories_backfill_and_to_guild_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    from utils.experimentation import FeatureFlag
-
-    db = MagicMock()
+def test_view_context_factories_backfill_and_to_guild_context() -> None:
     bot = MagicMock()
-    bot.db = db
     guild = SimpleNamespace(id=111)
     user = SimpleNamespace(id=222)
 
     with pytest.raises(TypeError, match="author_id must be an int"):
-        ViewContext(db=db, author_id=True)
+        ViewContext(author_id=True)
 
     ix = SimpleNamespace(guild=guild, user=user, client=bot)
-    from_ix = ViewContext.from_interaction(db=db, interaction=ix, embed_color=0xABCDEF)  # type: ignore[arg-type]
-    assert from_ix.db is db
+    from_ix = ViewContext.from_interaction(interaction=ix, embed_color=0xABCDEF)  # type: ignore[arg-type]
     assert from_ix.author_id == 222
     assert from_ix.embed_color == 0xABCDEF
     assert from_ix.guild is guild
@@ -367,31 +347,17 @@ def test_view_context_factories_backfill_and_to_guild_context(monkeypatch: pytes
 
     cmd = SimpleNamespace(guild=guild, author=user, bot=bot)
     from_cmd = ViewContext.from_command(context=cmd)  # type: ignore[arg-type]
-    assert from_cmd.db is db
     assert from_cmd.author_id == 222
     assert from_cmd.embed_color == DEFAULT_EMBED_COLOR.hex_value
     assert from_cmd.guild is guild
     assert from_cmd.bot is bot
 
-    override_db = MagicMock()
-    from_cmd_override = ViewContext.from_command(
+    from_cmd_minimal = ViewContext.from_command(
         context=SimpleNamespace(guild=None, author=user, bot=None),  # type: ignore[arg-type]
-        db=override_db,
     )
-    assert from_cmd_override.db is override_db
-    assert from_cmd_override.guild is None
+    assert from_cmd_minimal.guild is None
 
-    default_pg_cmd = ViewContext.from_command(
-        context=SimpleNamespace(guild=guild, author=user, bot=SimpleNamespace(db=None)),  # type: ignore[arg-type]
-    )
-    assert default_pg_cmd.db is None
-
-    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
-    with pytest.raises(RuntimeError, match="Database handle is unavailable"):
-        ViewContext.from_command(context=SimpleNamespace(guild=guild, author=user, bot=SimpleNamespace(db=None)))  # type: ignore[arg-type]
-    monkeypatch.delenv(FeatureFlag.USE_POSTGRES.value, raising=False)
-
-    unset_ctx = ViewContext(db=db, author_id=222)
+    unset_ctx = ViewContext(author_id=222)
     with pytest.raises(ValueError, match="guild is required"):
         unset_ctx.to_guild_context()
 
@@ -409,13 +375,12 @@ def test_view_context_factories_backfill_and_to_guild_context(monkeypatch: pytes
 
     guildless_ix = SimpleNamespace(guild=None, user=user, client=other_bot)
     assert from_ix.with_interaction(interaction=guildless_ix) is from_ix  # type: ignore[arg-type]
-    backfilled_bot = ViewContext(db=db, author_id=222, guild=guild).with_interaction(interaction=guildless_ix)  # type: ignore[arg-type]
+    backfilled_bot = ViewContext(author_id=222, guild=guild).with_interaction(interaction=guildless_ix)  # type: ignore[arg-type]
     assert backfilled_bot.guild is guild
     assert backfilled_bot.bot is other_bot
 
     t0 = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     guild_ctx = unset_ctx.to_guild_context(interaction=ix, now=t0)  # type: ignore[arg-type]
-    assert guild_ctx.db is db
     assert guild_ctx.guild_id == 111
     assert guild_ctx.guild is guild
     assert guild_ctx.bot is bot
@@ -426,17 +391,15 @@ def test_view_context_factories_backfill_and_to_guild_context(monkeypatch: pytes
             self.view_ctx = view_ctx
 
     dummy = _DummyView(view_ctx=from_ix)
-    assert dummy.db is db
     assert dummy.author_id == 222
     assert dummy.embed_color == 0xABCDEF
     assert dummy.guild is guild
     assert dummy.bot is bot
 
-    sync_dummy = _DummyView(view_ctx=ViewContext(db=db, author_id=222, embed_color=0xABCDEF))
+    sync_dummy = _DummyView(view_ctx=ViewContext(author_id=222, embed_color=0xABCDEF))
     synced_ctx = sync_dummy.sync_guild_context(interaction=ix, now=t0)  # type: ignore[arg-type]
     assert sync_dummy.guild is guild
     assert sync_dummy.bot is bot
-    assert synced_ctx.db is db
     assert synced_ctx.guild_id == 111
     assert synced_ctx.guild is guild
     assert synced_ctx.bot is bot

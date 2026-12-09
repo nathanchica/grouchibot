@@ -3,7 +3,7 @@ from collections.abc import Iterable
 import discord
 
 
-def _materialize_role_ids(role_ids: Iterable[str]) -> set[str]:
+def _materialize_role_ids(role_ids: Iterable[int | str]) -> set[str]:
     """Converts an iterable of role IDs into a set of strings, rejecting raw strings/bytes."""
     if isinstance(role_ids, str | bytes):
         raise TypeError("role_ids must be an iterable of role ID strings, not a single string or bytes")
@@ -29,12 +29,12 @@ def _user_has_role_id(*, user: object, role_id_set: set[str]) -> bool:
     return False
 
 
-def has_any_role(*, user: object, role_ids: Iterable[str]) -> bool:
+def has_any_role(*, user: object, role_ids: Iterable[int | str]) -> bool:
     """Returns True if the user holds at least one of the given role IDs."""
     return _user_has_role_id(user=user, role_id_set=_materialize_role_ids(role_ids))
 
 
-def is_role_blocked(*, user: object, blocked_role_ids: Iterable[str]) -> bool:
+def is_role_blocked(*, user: object, blocked_role_ids: Iterable[int | str]) -> bool:
     """Returns True if the user holds at least one configured blocked role ID."""
     return _user_has_role_id(user=user, role_id_set=_materialize_role_ids(blocked_role_ids))
 
@@ -48,7 +48,7 @@ def has_moderate_members_permission(*, user: discord.User | discord.Member) -> b
     )
 
 
-def is_server_admin(*, user: discord.User | discord.Member, admin_role_ids: Iterable[str]) -> bool:
+def is_server_admin(*, user: discord.User | discord.Member, admin_role_ids: Iterable[int | str]) -> bool:
     """Returns True if the user is authorized as a server admin.
 
     When `admin_role_ids` is non-empty, the user must hold at least one configured role.

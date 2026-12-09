@@ -58,7 +58,6 @@ FORBIDDEN_IMPORT_ROOTS: frozenset[str] = frozenset(
         "bot",
         "cogs",
         "command_docs",
-        "db",
         "discord",
         "handlers",
         "services",

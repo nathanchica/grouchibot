@@ -1,24 +1,15 @@
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from discord.ext import commands
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from data.timeout.mutations import delete_user_timeout as pg_delete_user_timeout
-from data.timeout.mutations import update_user_timeout as pg_update_user_timeout
-from data.timeout.queries import get_user_timeouts as pg_get_user_timeouts
-from db.models import UserTimeout
-from db.timeouts import (
-    cancel_user_timeout,
-    fetch_active_timeout,
-    list_active_timeouts,
-    set_user_timeout,
-)
+from data.timeout.models import UserTimeout
+from data.timeout.mutations import delete_user_timeout, update_user_timeout
+from data.timeout.queries import get_user_timeouts
+from services.common import resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
-from services.data_adapters import to_user_timeout
 from services.timeout.errors import TimeoutServiceError
 from services.timeout.parser import parse_timeout_duration, split_first_token
-from utils.experimentation import FeatureFlag, is_feature_enabled
 from utils.user import is_bot_or_system_user, resolve_guild_member, resolve_user_id
 
 
@@ -33,26 +24,18 @@ class ApplyTimeoutResult:
 class CancelTimeoutResult:
     """Outcome of canceling a user's active bot timeout."""
 
-    user_id: str
+    user_id: int
     canceled: bool
     timeout: UserTimeout | None = None
-
-
-def _to_utc(*, dt: datetime) -> datetime:
-    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
-
-
-def _resolve_curr_time(*, ctx: GuildContext) -> datetime:
-    return datetime.now(UTC) if ctx.now is None else _to_utc(dt=ctx.now)
 
 
 def get_expires_at(*, duration: timedelta, now: datetime | None = None) -> datetime:
     """Computes a whole-second UTC expiration timestamp for `duration`.
 
     Zeroes microseconds so the stored deadline matches second-precision Discord
-    `<t:epoch:F>` tags and survives database BSON millisecond truncation unchanged.
+    `<t:epoch:F>` tags.
     """
-    base = datetime.now(UTC) if now is None else _to_utc(dt=now)
+    base = resolve_now(now=now)
     return (base + duration).replace(microsecond=0)
 
 
@@ -82,29 +65,18 @@ async def apply_user_timeout(
 
     duration = parse_timeout_duration(raw_duration=raw_duration)
     expires_at = get_expires_at(duration=duration, now=ctx.now)
-    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-        pg_saved = await pg_update_user_timeout(
-            server_id=ctx.server_id,
-            user_id=target_id,
-            moderator_id=moderator_id,
-            expires_at=expires_at,
-            curr_time=_resolve_curr_time(ctx=ctx),
-        )
-        saved = to_user_timeout(timeout=pg_saved)
-    else:
-        saved = await set_user_timeout(
-            db=ctx.db,
-            server_id=ctx.server_id,
-            user_id=str(target_id),
-            moderator_id=str(moderator_id),
-            expires_at=expires_at,
-        )
+    saved = await update_user_timeout(
+        server_id=ctx.guild_id,
+        user_id=target_id,
+        moderator_id=moderator_id,
+        expires_at=expires_at,
+        curr_time=resolve_now(now=ctx.now),
+    )
     return ApplyTimeoutResult(timeout=saved)
 
 
 async def apply_mention_timeout(
     *,
-    db: AsyncIOMotorDatabase | None,
     context: commands.Context,
     args: str,
 ) -> ApplyTimeoutResult:
@@ -117,7 +89,7 @@ async def apply_mention_timeout(
     if target_member is None:
         raise TimeoutServiceError.member_not_found(token=target_token, has_duration=bool(duration_str))
 
-    ctx = GuildContext.from_command(context=context, db=db)
+    ctx = GuildContext.from_command(context=context)
     return await apply_user_timeout(
         ctx=ctx,
         moderator=context.author,
@@ -138,22 +110,13 @@ async def cancel_timeout_for_user(
     if target_user_id == moderator_id:
         raise TimeoutServiceError.self_cancel()
 
-    target_id_str = str(target_user_id)
-    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-        pg_removed = await pg_delete_user_timeout(
-            server_id=ctx.server_id,
-            user_id=target_id_str,
-            curr_time=_resolve_curr_time(ctx=ctx),
-        )
-        removed = None if pg_removed is None else to_user_timeout(timeout=pg_removed)
-    else:
-        removed = await cancel_user_timeout(
-            db=ctx.db,
-            server_id=ctx.server_id,
-            user_id=target_id_str,
-        )
+    removed = await delete_user_timeout(
+        server_id=ctx.guild_id,
+        user_id=target_user_id,
+        curr_time=resolve_now(now=ctx.now),
+    )
     return CancelTimeoutResult(
-        user_id=target_id_str,
+        user_id=target_user_id,
         canceled=removed is not None,
         timeout=removed,
     )
@@ -161,7 +124,6 @@ async def cancel_timeout_for_user(
 
 async def cancel_mention_timeout(
     *,
-    db: AsyncIOMotorDatabase | None,
     context: commands.Context,
     target: str | None,
 ) -> CancelTimeoutResult:
@@ -180,7 +142,7 @@ async def cancel_mention_timeout(
     if resolved_user_id is None:
         raise TimeoutServiceError.user_not_found()
 
-    ctx = GuildContext.from_command(context=context, db=db)
+    ctx = GuildContext.from_command(context=context)
     return await cancel_timeout_for_user(
         ctx=ctx,
         moderator=context.author,
@@ -197,15 +159,9 @@ async def list_server_timeouts(
     if extra is not None and extra.strip():
         raise TimeoutServiceError.invalid_usage(subcommand="list")
 
-    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-        pg_timeouts = await pg_get_user_timeouts(
-            server_id=ctx.server_id,
-            curr_time=_resolve_curr_time(ctx=ctx),
-        )
-        return [to_user_timeout(timeout=timeout) for timeout in pg_timeouts]
-    return await list_active_timeouts(
-        db=ctx.db,
-        server_id=ctx.server_id,
+    return await get_user_timeouts(
+        server_id=ctx.guild_id,
+        curr_time=resolve_now(now=ctx.now),
     )
 
 
@@ -216,7 +172,6 @@ __all__ = [
     "apply_user_timeout",
     "cancel_mention_timeout",
     "cancel_timeout_for_user",
-    "fetch_active_timeout",
     "get_expires_at",
     "list_server_timeouts",
 ]

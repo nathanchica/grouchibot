@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final, Literal, Self
 
-from db.constants import (
+from data.party.constants import (
     MAX_TEMP_PARTY_SECONDS,
     MIN_TEMP_PARTY_SECONDS,
     PARTY_ALIAS_MAX_LENGTH,
@@ -245,9 +245,9 @@ class PartyError(ServiceError[PartyCode, PartyContext]):
         *,
         alias: str,
         action: str,
-        user_ids: Sequence[str],
+        user_ids: Sequence[int | str],
     ) -> Self:
-        resolved_ids = tuple(dict.fromkeys(user_ids))
+        resolved_ids = tuple(dict.fromkeys(str(uid) for uid in user_ids))
         if not resolved_ids:
             raise ValueError("user_ids must contain at least one user ID")
         return cls(

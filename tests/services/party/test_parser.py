@@ -4,7 +4,7 @@ import discord
 import pytest
 from discord.ext import commands
 
-from db.constants import PARTY_MAX_LEADERS, PARTY_MAX_MEMBERS, PARTY_RESERVED_ALIASES
+from data.party.constants import PARTY_MAX_LEADERS, PARTY_MAX_MEMBERS, PARTY_RESERVED_ALIASES
 from services.errors import CommonErrorCode
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.parser import (

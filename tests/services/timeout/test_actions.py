@@ -5,7 +5,6 @@ import discord
 import pytest
 from discord.ext import commands
 
-from db.models import UserTimeout
 from services.context import GuildContext
 from services.timeout.actions import (
     ApplyTimeoutResult,
@@ -18,17 +17,12 @@ from services.timeout.actions import (
     list_server_timeouts,
 )
 from services.timeout.errors import TimeoutErrorCode, TimeoutServiceError
+from tests.factories import make_user_timeout
 from utils.duration import DurationErrorCode
-from utils.experimentation import FeatureFlag
-
-
-@pytest.fixture(autouse=True)
-def _disable_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
-
 
 ADMIN_ID = 222000000000000001
 TARGET_ID = 333000000000000002
+NOW = datetime(2026, 2, 1, 12, 0, tzinfo=UTC)
 
 
 def _make_member(
@@ -59,18 +53,15 @@ def test_get_expires_at_zeroes_microseconds_and_normalizes_utc():
     assert get_expires_at(duration=timedelta(hours=1), now=pst_now) == datetime(2026, 12, 1, 11, 0, 5, tzinfo=UTC)
 
     fixed_now = datetime(2026, 12, 1, 12, 0, 10, 500000, tzinfo=UTC)
-    mock_datetime = MagicMock(wraps=datetime)
-    mock_datetime.now.return_value = fixed_now
-    with patch("services.timeout.actions.datetime", mock_datetime):
+    with patch("services.timeout.actions.resolve_now", return_value=fixed_now):
         assert get_expires_at(duration=timedelta(minutes=2)) == datetime(2026, 12, 1, 12, 2, 10, tzinfo=UTC)
 
 
 async def test_apply_user_timeout_validation_and_persistence():
-    db = MagicMock()
-    ctx = GuildContext(db=db, guild_id=111)
+    ctx = GuildContext(guild_id=111, now=NOW)
 
     with (
-        patch("services.timeout.actions.set_user_timeout", new=AsyncMock()) as mock_set,
+        patch("services.timeout.actions.update_user_timeout", new=AsyncMock()) as mock_set,
         pytest.raises(TimeoutServiceError) as bot_exc,
     ):
         await apply_user_timeout(
@@ -145,8 +136,8 @@ async def test_apply_user_timeout_validation_and_persistence():
     mock_set.assert_not_awaited()
 
     expires = datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC)
-    saved = UserTimeout(server_id="111", user_id=str(TARGET_ID), moderator_id=str(ADMIN_ID), expires_at=expires)
-    with patch("services.timeout.actions.set_user_timeout", new=AsyncMock(return_value=saved)) as mock_set:
+    saved = make_user_timeout(server_id=111, user_id=TARGET_ID, moderator_id=ADMIN_ID, expires_at=expires)
+    with patch("services.timeout.actions.update_user_timeout", new=AsyncMock(return_value=saved)) as mock_set:
         result = await apply_user_timeout(
             ctx=ctx,
             moderator=ADMIN_ID,
@@ -157,16 +148,15 @@ async def test_apply_user_timeout_validation_and_persistence():
     assert result == ApplyTimeoutResult(timeout=saved)
     mock_set.assert_awaited_once()
     kwargs = mock_set.await_args.kwargs
-    assert kwargs["db"] is db
-    assert kwargs["server_id"] == "111"
-    assert kwargs["user_id"] == str(TARGET_ID)
-    assert kwargs["moderator_id"] == str(ADMIN_ID)
+    assert kwargs["server_id"] == 111
+    assert kwargs["user_id"] == TARGET_ID
+    assert kwargs["moderator_id"] == ADMIN_ID
     assert kwargs["expires_at"].tzinfo == UTC
     assert kwargs["expires_at"].microsecond == 0
 
     fixed_now = datetime(2026, 12, 2, 10, 0, 0, 500000, tzinfo=UTC)
-    now_ctx = GuildContext(db=db, guild_id=111, now=fixed_now)
-    with patch("services.timeout.actions.set_user_timeout", new=AsyncMock(return_value=saved)) as mock_set_now:
+    now_ctx = GuildContext(guild_id=111, now=fixed_now)
+    with patch("services.timeout.actions.update_user_timeout", new=AsyncMock(return_value=saved)) as mock_set_now:
         await apply_user_timeout(
             ctx=now_ctx,
             moderator=_make_member(user_id=ADMIN_ID),
@@ -177,22 +167,20 @@ async def test_apply_user_timeout_validation_and_persistence():
 
 
 async def test_apply_mention_timeout_resolves_member_and_validates():
-    db = MagicMock()
-
     dm_ctx = _make_context(guild_id=None)
     with pytest.raises(ValueError, match=r"context\.guild is required"):
-        await apply_mention_timeout(db=db, context=dm_ctx, args=f"<@{TARGET_ID}> 15m")
+        await apply_mention_timeout(context=dm_ctx, args=f"<@{TARGET_ID}> 15m")
 
     ctx = _make_context()
     with pytest.raises(TimeoutServiceError) as quote_exc:
-        await apply_mention_timeout(db=db, context=ctx, args='"unclosed quote 15m')
+        await apply_mention_timeout(context=ctx, args='"unclosed quote 15m')
     assert quote_exc.value.code is TimeoutErrorCode.INVALID_QUOTES
 
     with (
         patch("services.timeout.actions.resolve_guild_member", new=AsyncMock(return_value=None)),
         pytest.raises(TimeoutServiceError) as subcmd_exc,
     ):
-        await apply_mention_timeout(db=db, context=ctx, args="lsit")
+        await apply_mention_timeout(context=ctx, args="lsit")
     assert subcmd_exc.value.code is TimeoutErrorCode.MEMBER_NOT_FOUND
     assert subcmd_exc.value.context.token == "lsit"
     assert subcmd_exc.value.context.has_duration is False
@@ -201,7 +189,7 @@ async def test_apply_mention_timeout_resolves_member_and_validates():
         patch("services.timeout.actions.resolve_guild_member", new=AsyncMock(return_value=None)),
         pytest.raises(TimeoutServiceError) as missing_exc,
     ):
-        await apply_mention_timeout(db=db, context=ctx, args="missing_user 15m")
+        await apply_mention_timeout(context=ctx, args="missing_user 15m")
     assert missing_exc.value.code is TimeoutErrorCode.MEMBER_NOT_FOUND
     assert missing_exc.value.context.token == "missing_user"
     assert missing_exc.value.context.has_duration is True
@@ -210,21 +198,21 @@ async def test_apply_mention_timeout_resolves_member_and_validates():
     sys_member = _make_member(user_id=TARGET_ID, system=True)
     with patch("services.timeout.actions.resolve_guild_member", new=AsyncMock(side_effect=[bot_member, sys_member])):
         with pytest.raises(TimeoutServiceError) as bot_err:
-            await apply_mention_timeout(db=db, context=ctx, args=f"<@{TARGET_ID}> 15m")
+            await apply_mention_timeout(context=ctx, args=f"<@{TARGET_ID}> 15m")
         assert bot_err.value.code is TimeoutErrorCode.BOT_TARGET
         assert bot_err.value.context.is_system is False
 
         with pytest.raises(TimeoutServiceError) as sys_err:
-            await apply_mention_timeout(db=db, context=ctx, args=f"<@{TARGET_ID}> 15m")
+            await apply_mention_timeout(context=ctx, args=f"<@{TARGET_ID}> 15m")
         assert sys_err.value.code is TimeoutErrorCode.BOT_TARGET
         assert sys_err.value.context.is_system is True
 
     target_member = _make_member(user_id=TARGET_ID)
     expected_result = ApplyTimeoutResult(
-        timeout=UserTimeout(
-            server_id=str(ctx.guild.id),
-            user_id=str(TARGET_ID),
-            moderator_id=str(ADMIN_ID),
+        timeout=make_user_timeout(
+            server_id=ctx.guild.id,
+            user_id=TARGET_ID,
+            moderator_id=ADMIN_ID,
             expires_at=datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC),
         )
     )
@@ -234,12 +222,12 @@ async def test_apply_mention_timeout_resolves_member_and_validates():
         ) as mock_resolve,
         patch("services.timeout.actions.apply_user_timeout", new=AsyncMock(return_value=expected_result)) as mock_apply,
     ):
-        result = await apply_mention_timeout(db=db, context=ctx, args='"Jake Smith" 1h 30m')
+        result = await apply_mention_timeout(context=ctx, args='"Jake Smith" 1h 30m')
 
     assert result == expected_result
     mock_resolve.assert_awaited_once_with(context=ctx, token="Jake Smith")
     mock_apply.assert_awaited_once_with(
-        ctx=GuildContext.from_command(context=ctx, db=db),
+        ctx=GuildContext.from_command(context=ctx),
         moderator=ctx.author,
         target=target_member,
         raw_duration="1h 30m",
@@ -247,48 +235,47 @@ async def test_apply_mention_timeout_resolves_member_and_validates():
 
 
 async def test_cancel_timeout_for_user_and_cancel_mention_timeout():
-    db = MagicMock()
-    service_ctx = GuildContext(db=db, guild_id=111)
+    service_ctx = GuildContext(guild_id=111, now=NOW)
 
     with (
-        patch("services.timeout.actions.cancel_user_timeout", new=AsyncMock()) as mock_cancel,
+        patch("services.timeout.actions.delete_user_timeout", new=AsyncMock()) as mock_cancel,
         pytest.raises(TimeoutServiceError) as self_cancel_exc,
     ):
         await cancel_timeout_for_user(ctx=service_ctx, moderator=ADMIN_ID, target=ADMIN_ID)
     assert self_cancel_exc.value.code is TimeoutErrorCode.SELF_CANCEL
     mock_cancel.assert_not_awaited()
 
-    removed = UserTimeout(
-        server_id="111",
-        user_id=str(TARGET_ID),
-        moderator_id=str(ADMIN_ID),
+    removed = make_user_timeout(
+        server_id=111,
+        user_id=TARGET_ID,
+        moderator_id=ADMIN_ID,
         expires_at=datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC),
     )
     with patch(
-        "services.timeout.actions.cancel_user_timeout", new=AsyncMock(side_effect=[removed, None])
+        "services.timeout.actions.delete_user_timeout", new=AsyncMock(side_effect=[removed, None])
     ) as mock_cancel:
         canceled = await cancel_timeout_for_user(ctx=service_ctx, moderator=ADMIN_ID, target=TARGET_ID)
         not_active = await cancel_timeout_for_user(ctx=service_ctx, moderator=ADMIN_ID, target=TARGET_ID)
 
-    assert canceled == CancelTimeoutResult(user_id=str(TARGET_ID), canceled=True, timeout=removed)
-    assert not_active == CancelTimeoutResult(user_id=str(TARGET_ID), canceled=False, timeout=None)
+    assert canceled == CancelTimeoutResult(user_id=TARGET_ID, canceled=True, timeout=removed)
+    assert not_active == CancelTimeoutResult(user_id=TARGET_ID, canceled=False, timeout=None)
 
     dm_ctx = _make_context(guild_id=None)
     with pytest.raises(ValueError, match=r"context\.guild is required"):
-        await cancel_mention_timeout(db=db, context=dm_ctx, target=str(TARGET_ID))
+        await cancel_mention_timeout(context=dm_ctx, target=str(TARGET_ID))
 
     ctx = _make_context()
     for missing in (None, "", "   "):
         with pytest.raises(TimeoutServiceError) as missing_cancel_exc:
-            await cancel_mention_timeout(db=db, context=ctx, target=missing)
+            await cancel_mention_timeout(context=ctx, target=missing)
         assert missing_cancel_exc.value.code is TimeoutErrorCode.MISSING_CANCEL_TARGET
 
     with pytest.raises(TimeoutServiceError) as cancel_quote_exc:
-        await cancel_mention_timeout(db=db, context=ctx, target='"unclosed')
+        await cancel_mention_timeout(context=ctx, target='"unclosed')
     assert cancel_quote_exc.value.code is TimeoutErrorCode.INVALID_QUOTES
 
     with pytest.raises(TimeoutServiceError) as usage_exc:
-        await cancel_mention_timeout(db=db, context=ctx, target=f"<@{TARGET_ID}> extra")
+        await cancel_mention_timeout(context=ctx, target=f"<@{TARGET_ID}> extra")
     assert usage_exc.value.code is TimeoutErrorCode.INVALID_USAGE
     assert usage_exc.value.context.subcommand == "cancel"
 
@@ -296,7 +283,7 @@ async def test_cancel_timeout_for_user_and_cancel_mention_timeout():
         patch("services.timeout.actions.resolve_user_id", new=AsyncMock(return_value=None)),
         pytest.raises(TimeoutServiceError) as not_found_exc,
     ):
-        await cancel_mention_timeout(db=db, context=ctx, target="nobody")
+        await cancel_mention_timeout(context=ctx, target="nobody")
     assert not_found_exc.value.code is TimeoutErrorCode.USER_NOT_FOUND
 
     with (
@@ -305,23 +292,22 @@ async def test_cancel_timeout_for_user_and_cancel_mention_timeout():
             "services.timeout.actions.cancel_timeout_for_user", new=AsyncMock(return_value=canceled)
         ) as mock_cancel_user,
     ):
-        res = await cancel_mention_timeout(db=db, context=ctx, target='"Jake Smith"')
+        res = await cancel_mention_timeout(context=ctx, target='"Jake Smith"')
 
     assert res == canceled
     mock_resolve.assert_awaited_once_with(context=ctx, token="Jake Smith")
     mock_cancel_user.assert_awaited_once_with(
-        ctx=GuildContext.from_command(context=ctx, db=db),
+        ctx=GuildContext.from_command(context=ctx),
         moderator=ctx.author,
         target=TARGET_ID,
     )
 
 
 async def test_list_server_timeouts():
-    db = MagicMock()
-    ctx = GuildContext(db=db, guild_id=111)
+    ctx = GuildContext(guild_id=111, now=NOW)
 
     with (
-        patch("services.timeout.actions.list_active_timeouts", new=AsyncMock()) as mock_list,
+        patch("services.timeout.actions.get_user_timeouts", new=AsyncMock()) as mock_list,
         pytest.raises(TimeoutServiceError) as usage_exc,
     ):
         await list_server_timeouts(ctx=ctx, extra="stray")
@@ -330,14 +316,14 @@ async def test_list_server_timeouts():
     mock_list.assert_not_awaited()
 
     expected = [
-        UserTimeout(
-            server_id="111",
-            user_id=str(TARGET_ID),
-            moderator_id=str(ADMIN_ID),
+        make_user_timeout(
+            server_id=111,
+            user_id=TARGET_ID,
+            moderator_id=ADMIN_ID,
             expires_at=datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC),
         )
     ]
-    with patch("services.timeout.actions.list_active_timeouts", new=AsyncMock(return_value=expected)) as mock_list:
+    with patch("services.timeout.actions.get_user_timeouts", new=AsyncMock(return_value=expected)) as mock_list:
         assert await list_server_timeouts(ctx=ctx, extra="   ") == expected
 
-    mock_list.assert_awaited_once_with(db=db, server_id="111")
+    mock_list.assert_awaited_once_with(server_id=111, curr_time=NOW)

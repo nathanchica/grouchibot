@@ -8,9 +8,7 @@ from cogs.profile import ProfileCog, setup
 
 
 def _make_bot() -> MagicMock:
-    bot = MagicMock(spec=commands.Bot)
-    bot.db = MagicMock()
-    return bot
+    return MagicMock(spec=commands.Bot)
 
 
 async def test_setup_registers_profile_cog_and_command_tree():

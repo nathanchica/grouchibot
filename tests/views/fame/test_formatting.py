@@ -2,8 +2,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from db.constants import FameSource
-from db.fame import FameBoardEntry
+from data.fame.constants import FameSource
+from data.fame.types import UserFameTotalEntry
 from services.errors import AdminPermissionError, CommonErrorCode
 from services.fame.errors import FameCode, FameError, FameErrorCode, FameErrorContext
 from utils.constants import GUILD_ONLY_ERROR
@@ -209,7 +209,7 @@ def test_build_fame_board_table_embed_empty_paginated_and_chunked_overflow() -> 
     assert empty.author.icon_url == "https://cdn.example/guild.png"
     assert empty.description == "No fame has been recorded in this server yet."
 
-    entries = [FameBoardEntry(user_id=str(100 + i), total_fame=50 - i, delta_7d=5 if i == 0 else -1) for i in range(3)]
+    entries = [UserFameTotalEntry(user_id=100 + i, total_fame=50 - i, delta=5 if i == 0 else -1) for i in range(3)]
     embed = build_fame_board_table_embed(
         entries=entries,
         display_names={"100": "Alice", "101": "Bob"},
@@ -226,8 +226,8 @@ def test_build_fame_board_table_embed_empty_paginated_and_chunked_overflow() -> 
     assert embed.fields[2].value == "-1"
 
     # Many rows in one page split cleanly across multiple 3-column field chunks under 1024 chars.
-    dense_entries = [FameBoardEntry(user_id=str(10**17 + i), total_fame=i, delta_7d=i) for i in range(30)]
-    dense_names = {entry.user_id: "VeryLongDisplayName" for entry in dense_entries}
+    dense_entries = [UserFameTotalEntry(user_id=10**17 + i, total_fame=i, delta=i) for i in range(30)]
+    dense_names = {str(entry.user_id): "VeryLongDisplayName" for entry in dense_entries}
     dense_embed = build_fame_board_table_embed(
         entries=dense_entries,
         display_names=dense_names,

@@ -11,7 +11,6 @@ from cogs.party import PARTY_EXPIRATION_SWEEP_INTERVAL_SECONDS, PartyCog, setup
 
 def _make_bot(*, connect_db: bool = False) -> MagicMock:
     bot = MagicMock(spec=commands.Bot)
-    bot.db = MagicMock()
     bot.connect_db = connect_db
     bot.wait_until_ready = AsyncMock()
     return bot
@@ -129,7 +128,6 @@ async def test_autocomplete_callbacks_delegate_to_handler(method_name: str, expe
 
     assert result == sentinel
     mock_ac.assert_awaited_once_with(
-        db=bot.db,
         interaction=interaction,
         current="za",
         scope=expected_scope,
@@ -150,7 +148,6 @@ async def test_move_from_autocomplete_callback_delegates_to_handler():
 
     assert result == sentinel
     mock_ac.assert_awaited_once_with(
-        db=bot.db,
         interaction=interaction,
         current="za",
     )
@@ -170,7 +167,6 @@ async def test_move_to_autocomplete_callback_delegates_to_handler():
 
     assert result == sentinel
     mock_ac.assert_awaited_once_with(
-        db=bot.db,
         interaction=interaction,
         current="ht",
     )
@@ -189,7 +185,7 @@ async def test_slash_and_mention_callbacks_delegate_to_handlers():
 
     with patch("cogs.party.handle_slash_party_list", new=AsyncMock()) as mock_h:
         await cog.list_parties_slash.callback(cog, interaction)
-    mock_h.assert_awaited_once_with(db=bot.db, interaction=interaction)
+    mock_h.assert_awaited_once_with(interaction=interaction)
 
     with patch("cogs.party.handle_slash_party_view", new=AsyncMock()) as mock_h:
         await cog.view_party_slash.callback(cog, interaction, alias="zak")
@@ -197,28 +193,27 @@ async def test_slash_and_mention_callbacks_delegate_to_handlers():
 
     with patch("cogs.party.handle_slash_party_join", new=AsyncMock()) as mock_h:
         await cog.join_party_slash.callback(cog, interaction, alias="zak")
-    mock_h.assert_awaited_once_with(db=bot.db, interaction=interaction, alias="zak")
+    mock_h.assert_awaited_once_with(interaction=interaction, alias="zak")
 
     with patch("cogs.party.handle_slash_party_leave", new=AsyncMock()) as mock_h:
         await cog.leave_party_slash.callback(cog, interaction, alias="zak")
-    mock_h.assert_awaited_once_with(db=bot.db, interaction=interaction, alias="zak")
+    mock_h.assert_awaited_once_with(interaction=interaction, alias="zak")
 
     with patch("cogs.party.handle_slash_party_self", new=AsyncMock()) as mock_h:
         await cog.self_party_slash.callback(cog, interaction, alias="zak")
-    mock_h.assert_awaited_once_with(db=bot.db, interaction=interaction, alias="zak")
+    mock_h.assert_awaited_once_with(interaction=interaction, alias="zak")
 
     with patch("cogs.party.handle_slash_party_add", new=AsyncMock()) as mock_h:
         await cog.add_party_member_slash.callback(cog, interaction, alias="zak", user=member)
-    mock_h.assert_awaited_once_with(db=bot.db, interaction=interaction, alias="zak", user=member)
+    mock_h.assert_awaited_once_with(interaction=interaction, alias="zak", user=member)
 
     with patch("cogs.party.handle_slash_party_remove", new=AsyncMock()) as mock_h:
         await cog.remove_party_member_slash.callback(cog, interaction, alias="zak", user=user)
-    mock_h.assert_awaited_once_with(db=bot.db, interaction=interaction, alias="zak", user=user)
+    mock_h.assert_awaited_once_with(interaction=interaction, alias="zak", user=user)
 
     with patch("cogs.party.handle_slash_party_move", new=AsyncMock()) as mock_h:
         await cog.move_party_member_slash.callback(cog, interaction, user=member, from_party="src", to_party="dst")
     mock_h.assert_awaited_once_with(
-        db=bot.db,
         interaction=interaction,
         user=member,
         from_party="src",
@@ -227,19 +222,19 @@ async def test_slash_and_mention_callbacks_delegate_to_handlers():
 
     with patch("cogs.party.handle_slash_party_edit", new=AsyncMock()) as mock_h:
         await cog.edit_party_slash.callback(cog, interaction, alias="zak")
-    mock_h.assert_awaited_once_with(db=bot.db, interaction=interaction, alias="zak")
+    mock_h.assert_awaited_once_with(interaction=interaction, alias="zak")
 
     with patch("cogs.party.handle_slash_party_promote", new=AsyncMock()) as mock_h:
         await cog.promote_party_leader_slash.callback(cog, interaction, alias="zak", user=member)
-    mock_h.assert_awaited_once_with(db=bot.db, interaction=interaction, alias="zak", user=member)
+    mock_h.assert_awaited_once_with(interaction=interaction, alias="zak", user=member)
 
     with patch("cogs.party.handle_slash_party_demote", new=AsyncMock()) as mock_h:
         await cog.demote_party_leader_slash.callback(cog, interaction, alias="zak", user=user)
-    mock_h.assert_awaited_once_with(db=bot.db, interaction=interaction, alias="zak", user=user)
+    mock_h.assert_awaited_once_with(interaction=interaction, alias="zak", user=user)
 
     with patch("cogs.party.handle_slash_party_delete", new=AsyncMock()) as mock_h:
         await cog.delete_party_slash.callback(cog, interaction, alias="zak")
-    mock_h.assert_awaited_once_with(db=bot.db, interaction=interaction, alias="zak")
+    mock_h.assert_awaited_once_with(interaction=interaction, alias="zak")
 
     context = MagicMock(spec=commands.Context)
     with patch("cogs.party.handle_mention_party", new=AsyncMock()) as mock_m:
@@ -247,13 +242,7 @@ async def test_slash_and_mention_callbacks_delegate_to_handlers():
     mock_m.assert_awaited_once_with(bot=bot, context=context, args="list")
 
 
-async def test_background_sweep_lifecycle_and_error_handling(
-    caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    from utils.experimentation import FeatureFlag
-
-    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
+async def test_background_sweep_lifecycle_and_error_handling(caplog: pytest.LogCaptureFixture):
     # Does not start when connect_db=False or attribute missing
     bot_no_db = _make_bot(connect_db=False)
     cog_no_db = PartyCog(bot_no_db)
@@ -261,7 +250,6 @@ async def test_background_sweep_lifecycle_and_error_handling(
     assert cog_no_db.sweep_expired_members.is_running() is False
 
     bot_no_attr = MagicMock(spec=commands.Bot)
-    bot_no_attr.db = MagicMock()
     cog_no_attr = PartyCog(bot_no_attr)
     await cog_no_attr.cog_load()
     assert cog_no_attr.sweep_expired_members.is_running() is False
@@ -284,45 +272,27 @@ async def test_background_sweep_lifecycle_and_error_handling(
     await cog.before_sweep_expired_members()
     bot_with_db.wait_until_ready.assert_awaited_once()
 
-    # Skips sweep when bot.db is None
-    bot_with_db.db = None
-    with patch("cogs.party.sweep_expired_party_members", new=AsyncMock()) as mock_sweep:
+    # Skips sweep when client is uninitialized
+    with (
+        patch("cogs.party.is_client_initialized", return_value=False),
+        patch("cogs.party.sweep_expired_party_members", new=AsyncMock()) as mock_sweep,
+    ):
         await cog.sweep_expired_members.coro(cog)
     mock_sweep.assert_not_awaited()
 
-    # Calls sweep_expired_party_members with bot.db and bot
-    bot_with_db.db = MagicMock()
-    with patch("cogs.party.sweep_expired_party_members", new=AsyncMock()) as mock_sweep:
+    # Calls sweep_expired_party_members with bot when client is initialized
+    with (
+        patch("cogs.party.is_client_initialized", return_value=True),
+        patch("cogs.party.sweep_expired_party_members", new=AsyncMock()) as mock_sweep,
+    ):
         await cog.sweep_expired_members.coro(cog)
-    mock_sweep.assert_awaited_once_with(db=bot_with_db.db, bot=bot_with_db)
+    mock_sweep.assert_awaited_once_with(bot=bot_with_db)
 
     # Logs and suppresses exceptions so the background loop never dies
     with (
         caplog.at_level(logging.ERROR, logger="cogs.party"),
+        patch("cogs.party.is_client_initialized", return_value=True),
         patch("cogs.party.sweep_expired_party_members", new=AsyncMock(side_effect=RuntimeError("db hiccup"))),
     ):
         await cog.sweep_expired_members.coro(cog)
     assert any("Background party expiration sweep failed" in rec.message for rec in caplog.records)
-
-
-async def test_background_sweep_uses_postgres_client_check_when_enabled(monkeypatch: pytest.MonkeyPatch):
-    from utils.experimentation import FeatureFlag
-
-    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "true")
-    pg_bot = _make_bot(connect_db=True)
-    pg_bot.db = None
-    cog = PartyCog(pg_bot)
-
-    with (
-        patch("cogs.party.is_postgres_client_initialized", return_value=False),
-        patch("cogs.party.sweep_expired_party_members", new=AsyncMock()) as mock_sweep,
-    ):
-        await cog.sweep_expired_members.coro(cog)
-    mock_sweep.assert_not_awaited()
-
-    with (
-        patch("cogs.party.is_postgres_client_initialized", return_value=True),
-        patch("cogs.party.sweep_expired_party_members", new=AsyncMock()) as mock_sweep,
-    ):
-        await cog.sweep_expired_members.coro(cog)
-    mock_sweep.assert_awaited_once_with(db=None, bot=pg_bot)

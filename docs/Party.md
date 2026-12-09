@@ -9,7 +9,54 @@ This document defines the complete specification, Discord UI architecture, lifec
 ## 1. Core Rules & Constraints
 
 - **Server-scoped:** All parties belong to a single Discord server (`server_id`), matching `fame`, `config`, and `timeout`. No DM support.
-- **Name rules:**
+- **Global user restriction enforcement:** Restricted users (configured blocked roles or active `@grouchibot timeout`) are blocked from all mention commands (`GrouchiBot._check_user_not_restricted`), slash commands and autocomplete (`GrouchiCommandTree.interaction_check`), and interactive component clicks and `Modal` submissions (`Modal.interaction_check` / `on_submit` via `views/common.py`, including a non-caller-restricted guild + restriction check for shared buttons and modals).
+
+---
+
+## 2. Data Model & PostgreSQL Design
+
+### `parties` Table
+
+| Column | Type / Constraint | Notes |
+| :--- | :--- | :--- |
+| `id` | `UUID` (`PK`, `uuid4`) | Stable internal party ID used by interactive views/buttons (safe across alias renames). |
+| `server_id` | `BIGINT` (`CHECK > 0`) | Discord guild snowflake ID. |
+| `name` | `VARCHAR(50)` (`NOT NULL`) | Required display name of the party (single-line, non-whitespace). |
+| `alias` | `VARCHAR(8)` (`COLLATE "C"`, `NOT NULL`) | Required unique short identifier, normalized to lowercase (`^[a-z0-9_-]{1,8}$`). |
+| `category` | `VARCHAR` check enum (`training \| boss \| quest \| movie \| series \| other`) | Required. |
+| `access` | `VARCHAR` check enum (`public \| private`, default `public`) | Join access mode. |
+| `description` | `VARCHAR(50) \| NULL` | Optional single-line description. |
+| `role_id` | `BIGINT \| NULL` (`CHECK > 0`) | Optional Discord role ID for the party's `Party-<alias>` role (`NULL` if unprovisioned or creation failed). |
+| `created_by` | `BIGINT` (`CHECK > 0`) | Original creator's Discord user ID. |
+| `created_at` | `TIMESTAMPTZ` | Creation timestamp (UTC). |
+| `updated_at` | `TIMESTAMPTZ` | Last metadata or membership update timestamp (UTC). |
+
+### `party_leaders` Table
+
+| Column | Type / Constraint | Notes |
+| :--- | :--- | :--- |
+| `party_id` | `UUID` (`PK`, `FK -> parties.id ON DELETE CASCADE`) | Owning party ID. |
+| `user_id` | `BIGINT` (`PK`, `CHECK > 0`) | Discord user ID of a party leader (independent of `party_members`; max **25** leaders per party). |
+| `promoted_at` | `TIMESTAMPTZ` | Promotion timestamp (UTC). |
+| `sort_order` | `BIGINT` (`IDENTITY ALWAYS`) | Preserves promotion order when multiple leaders share the same `promoted_at`. |
+
+### `party_members` Table
+
+| Column | Type / Constraint | Notes |
+| :--- | :--- | :--- |
+| `party_id` | `UUID` (`PK`, `FK -> parties.id ON DELETE CASCADE`) | Owning party ID. |
+| `user_id` | `BIGINT` (`PK`, `CHECK > 0`) | Discord user ID of the member (max **1000** active members per party). |
+| `membership_type` | `VARCHAR` check enum (`permanent \| temporary`, default `permanent`) | Chosen on `join`. `self` edit only allows **upgrading** `temporary` → `permanent` (no in-place downgrade or duration editing; users leave & rejoin to set a new temp timer). Defaults to `permanent` on `create` and `add`. |
+| `bio` | `VARCHAR(50) \| NULL` | Optional single-line note (e.g., `Cleric Lv 70 / Top-platform`). |
+| `joined_at` | `TIMESTAMPTZ` | Join timestamp (UTC). |
+| `expires_at` | `TIMESTAMPTZ \| NULL` | `NULL` when `permanent`; UTC expiration timestamp (`> joined_at`) when `temporary` (`30 minutes` default, min `1 minute`, max `5 years`). |
+
+### Indexes & Constraints
+
+- Unique constraint: `uq_parties_server_id_alias` on `(server_id, alias)` — backs per-server alias uniqueness, exact lookups, prefix autocomplete, and alphabetical `party list` pagination.
+- Partial unique index: `uq_parties_server_role_id` on `(server_id, role_id) WHERE role_id IS NOT NULL` — prevents two parties in a server from referencing the same Discord role.
+- Membership & expiration indexes: `ix_party_members_user_party` (including `expires_at`), `ix_party_members_party_joined_at`, and partial index `ix_party_members_expires_at` (`WHERE expires_at IS NOT NULL`) for fast background expiration sweeps.
+- Leader indexes: `ix_party_leaders_user_party` and `ix_party_leaders_party_order` (`party_id, promoted_at, sort_order, user_id`).
   - Required display name of the party, **1–50 characters** (trimmed, single-line spaces allowed, newlines rejected/normalized; does **not** need to be unique).
 - **Alias rules:**
   - Required short identifier, **1–8 characters**, no whitespace, alphanumeric plus hyphens and underscores.
@@ -36,40 +83,35 @@ This document defines the complete specification, Discord UI architecture, lifec
 
 ---
 
-## 2. Data Model & MongoDB Design
+## 2. Data Model & PostgreSQL Design
 
-### Party Document (`parties` collection)
+### Party Table (`parties`)
 
-| Field | Type / Constraint | Notes |
+| Column | Type / Constraint | Notes |
 | :--- | :--- | :--- |
-| `_id` | `ObjectId` | Stable internal party ID used by interactive views/buttons (safe across alias renames). |
-| `server_id` | `str` (Discord guild ID) | Normalized via `db/validators.py`. |
-| `name` | `str` (`1–50` chars, single-line) | Required display name of the party (spaces allowed, non-unique). |
-| `alias` | `str` (`1–8` chars, `[a-z0-9_-]`) | Required unique short identifier, normalized to lowercase in code. |
+| `id` | `UUID` (`primary_key`) | Stable internal party ID used by interactive views/buttons (safe across alias renames). |
+| `server_id` | `BIGINT` (`server_id > 0`) | Discord guild snowflake ID validated via `data/common/validators.py`. |
+| `name` | `VARCHAR(50)` (non-empty, single-line) | Required display name of the party (spaces allowed, non-unique). |
+| `alias` | `VARCHAR(8)` (`[a-z0-9_-]`, `C` collation) | Required unique short identifier, normalized to lowercase in code. |
 | `category` | Enum: `training \| boss \| quest \| movie \| series \| other` | Required. |
 | `access` | Enum: `public \| private` | Join access mode; defaults to `public`. |
-| `description` | `str \| None` | Optional, max **50** characters (single-line). |
-| `leader_ids` | `list[str]` (max **25** items, unique) | Discord user IDs of current party leaders (`[]` when leaderless). Leaders do not need to be in `members`. |
-| `members` | `list[PartyMember]` | Stored ordered by `joined_at` ascending (max **1000** members). |
-| `role_id` | `str \| None` | Optional Discord role ID for the party's `Party-<alias>` role (`None` for pre-existing parties or if role creation failed). |
-| `created_by` | `str` | Original creator's Discord user ID. |
-| `created_at` | `datetime` (UTC) | Creation timestamp. |
-| `updated_at` | `datetime` (UTC) | Last metadata or membership update timestamp. |
+| `description` | `VARCHAR(50) \| None` | Optional, max **50** characters (single-line). |
+| `role_id` | `BIGINT \| None` (`role_id > 0`) | Optional Discord role ID for the party's `Party-<alias>` role (`None` if unprovisioned or if role creation failed). |
+| `created_by` | `BIGINT` (`created_by > 0`) | Original creator's Discord user ID. |
+| `created_at` | `TIMESTAMPTZ` (UTC) | Creation timestamp. |
+| `updated_at` | `TIMESTAMPTZ` (UTC) | Last metadata or membership update timestamp. |
 
-### `PartyMember` Subdocument
+### Party Leaders (`party_leaders`) & Members (`party_members`)
 
-| Field | Type / Constraint | Notes |
-| :--- | :--- | :--- |
-| `user_id` | `str` (Discord user ID) | Unique within `party.members`. |
-| `membership_type` | Enum: `permanent \| temporary` | Chosen on `join` (`permanent` or `temporary`). `self` edit only allows **upgrading** `temporary` → `permanent` (no in-place downgrade or duration editing; users leave & rejoin to set a new temp timer). Defaults to `permanent` on `create` and `add`. |
-| `bio` | `str \| None` | Optional note (e.g., `Cleric Lv 70 / Top-platform`), max **50** characters (single-line normalized). |
-| `joined_at` | `datetime` (UTC) | Join timestamp. |
-| `expires_at` | `datetime \| None` | `None` when `permanent`; UTC expiration timestamp when `temporary` (`30 minutes` default, min `1 minute`, max `5 years`, set at join time). |
+- **`PartyLeader` (`party_leaders`):** `(party_id, user_id)` composite primary key with `promoted_at` (`TIMESTAMPTZ`) and `sort_order` (`IDENTITY`) preserving leader promotion order (max **25** leaders via `party.leader_ids`; `[]` when leaderless; leaders do not need to be in `members`).
+- **`PartyMember` (`party_members`):** `(party_id, user_id)` composite primary key, `membership_type` (`permanent \| temporary`), optional `bio` (`VARCHAR(50)` single-line), `joined_at` (`TIMESTAMPTZ`), and `expires_at` (`TIMESTAMPTZ \| None`: `NULL` when `permanent`, UTC expiration timestamp when `temporary` with `30 minutes` default, min `1 minute`, max `5 years`; max **1000** members per party). Note: `self` edit only allows **upgrading** `temporary` → `permanent` (no in-place downgrade or duration editing; users leave & rejoin to set a new temp timer).
 
-### Indexes
+### Indexes & Constraints
 
-- Unique compound index: `(server_id, alias)` (`uniq_server_alias`) — backs per-server alias uniqueness, exact lookups, prefix autocomplete, and alphabetical `party list` pagination.
-- Expiration sweep partial index: `members.expires_at` (`idx_member_expires_at`, `partialFilterExpression={"members.expires_at": {"$type": "date"}}`) — indexes only party documents containing at least one date-valued `expires_at` (avoiding `sparse=True` indexing BSON `null` on permanent members).
+- Unique constraint: `(server_id, alias)` (`uq_parties_server_id_alias`) — backs per-server alias uniqueness, exact lookups, prefix autocomplete, and alphabetical `party list` pagination.
+- Partial unique index: `(server_id, role_id)` (`uq_parties_server_role_id`, `WHERE role_id IS NOT NULL`) — ensures at most one party per Discord role within a server.
+- Expiration sweep partial index: `party_members(expires_at)` (`ix_party_members_expires_at`, `WHERE expires_at IS NOT NULL`) — indexes only temporary memberships with a non-null `expires_at`.
+- Ordered leader index: `party_leaders(party_id, promoted_at, sort_order, user_id)` (`ix_party_leaders_party_order`) and member roster index `party_members(party_id, joined_at, user_id)` (`ix_party_members_party_joined_at`).
 
 ---
 
@@ -94,7 +136,7 @@ All commands must run in a **server channel**. "Admin" follows `utils/perms.py` 
 | `@grouchibot party <alias> edit` | Leader or Server Admin | Posts a caller-only launcher card with **Edit Party**, **Delete**, and **Cancel** buttons. **Edit Party** opens the pre-populated Edit Party modal (renaming `Party-<alias>` if `alias` changes); **Delete** opens an ephemeral delete confirmation prompt. |
 | `@grouchibot party <alias> promote @user...` | Leader or Server Admin | Promotes one or more mentioned current server members (non-member, permanent, or temporary) to leader (up to 25 leaders total; skips already-leaders; does not add them to `members` or assign the party role). |
 | `@grouchibot party <alias> demote @user...` | Leader or Server Admin | Removes party leader status from one or more mentioned users (allows demoting other leaders, non-member leaders, departed leaders, or self; skips non-leaders; notes if party becomes leaderless or requires admin-only recovery if empty and private). |
-| `@grouchibot party <alias> delete` | Leader or Server Admin | Prompts for confirmation, then deletes the party document and its Discord role. |
+| `@grouchibot party <alias> delete` | Leader or Server Admin | Prompts for confirmation, then deletes the party record and its Discord role. |
 
 ### Slash Commands (`/party ...`)
 
@@ -166,7 +208,7 @@ For `@grouchibot party create`, `@grouchibot party <alias> edit`, and `@grouchib
 
 ### Party View Card (`@grouchibot party <alias>` / `/party view <alias>`)
 
-Displays a dual-mode `LayoutView` card keyed by `party._id` (so alias renames during the card's lifetime stay consistent) with `accent_color` from `ServerConfig.embed_color` and a 5-minute timeout:
+Displays a dual-mode `LayoutView` card keyed by `party.id` (so alias renames during the card's lifetime stay consistent) with `accent_color` from `ServerConfig.embed_color` and a 5-minute timeout:
 
 1. **Party Info Mode *(default)*:**
    - **Header & metadata:** ``## [alias] Name `Category` `` title (with markdown-escaped `alias` and `name`, plus inline category pill), `-# [<@&role_id> • ]X member(s)` subtext line showing a non-pinging `<@&role_id>` pill on the left when the party's role exists (omitted for roleless or deleted-role parties; `*(Invite-only)*` appended only when `access == "private"`), and description (if set).
@@ -175,11 +217,11 @@ Displays a dual-mode `LayoutView` card keyed by `party._id` (so alias renames du
      - **Join** *(shared)* — Validates party is `public` (or clicker is a party leader or server admin for `private`) and clicker is not already a member; opens **Join Party Modal**, and refreshes the card in-place on submit.
      - **View members** *(caller-only)* — Loads the 15-member paginated roster (member leaders first, sorted oldest-first by join date; non-member leaders are omitted) and switches the card in-place to **Members Mode**.
      - **My info** *(shared)* — Validates clicker is a member; immediately opens the pre-populated **Edit My Info Modal** in 1 click, and refreshes the card in-place on submit.
-     - **Leave** *(shared)* — Validates clicker is a member; removes them (preserving `leader_ids`) and refreshes the card live (sending an ephemeral notice if an empty `private` party is also leaderless).
+     - **Leave** *(shared)* — Validates clicker is a member; removes them (preserving leadership) and refreshes the card live (sending an ephemeral notice if an empty `private` party is also leaderless).
    - *(If the party was deleted externally, any button click replies ephemerally with `"This party no longer exists"` and updates/disables the card in-place.)*
 
 2. **Members Mode *(when caller clicks `View members`)*:**
-   - **DB-sliced paginated roster (15 per page):** Uses `get_party_members_page` (`$size` + `$slice` over **leaders first, then regular members**, sorted by join date oldest first within each group) so each page click fetches at most **15** member entries from MongoDB and resolves Discord display names **only for the active page**. Each row uses a clickable masked profile link (`[Name](https://discord.com/users/{id})`), `(Leader)` badge if applicable, and `bio` if set (omitting permanent/temporary membership type, staying strictly under Discord's 4000-char `LayoutView` total text budget).
+   - **DB-sliced paginated roster (15 per page):** Uses `get_party_members` (`LIMIT`/`OFFSET` over **leaders first, then regular members**, sorted by `joined_at` ascending within each group) so each page click fetches at most **15** member rows from PostgreSQL and resolves Discord display names **only for the active page**. Each row uses a clickable masked profile link (`[Name](https://discord.com/users/{id})`), `(Leader)` badge if applicable, and `bio` if set (omitting permanent/temporary membership type, staying strictly under Discord's 4000-char `LayoutView` total text budget).
    - **Caller-only navigation controls (single `ActionRow`):**
      - When `total_pages > 1`: `[◀ Previous]` | `[Party info]` | `[Next ▶]` (`page` clamps automatically if roster size shrinks).
      - When `total_pages <= 1`: `[Party info]` only.
@@ -187,7 +229,7 @@ Displays a dual-mode `LayoutView` card keyed by `party._id` (so alias renames du
 
 ### Party List View (`@grouchibot party list` / `/party list`)
 
-- **Alphabetical (`alias` ascending), 25 parties per page, on-demand DB fetch:** Uses `get_server_parties_page` (`count_documents` + `.sort("alias", ASCENDING).skip(page * 25).limit(25)` backed by `uniq_server_alias`) so each page click loads at most 25 party documents from MongoDB. Under the `## Party List` heading, a caller-only multi-select dropdown sits above the list (`Member` for active memberships and `Leading` for leadership at the top — combined with `$or` when both are selected — followed by all 6 party categories), and each row compactly renders `` • [alias] **Name** [*(Invite-only)*] `Category` `` (markdown-escaped `alias` and `name`, showing `*(Invite-only)*` only when `access == "private"` and omitting per-party member counts) — keeping full `description` on the individual party card so 25 rows always fit comfortably within the 4000-char `LayoutView` limit.
+- **Alphabetical (`alias` ascending), 25 parties per page, on-demand DB fetch:** Uses `get_parties` (`COUNT(*)` + `ORDER BY alias ASC` + `LIMIT`/`OFFSET` backed by `uq_parties_server_id_alias`) so each page click loads at most 25 party entries from PostgreSQL. Under the `## Party List` heading, a caller-only multi-select dropdown sits above the list (`Member` for active memberships and `Leading` for leadership at the top — combined via union when both are selected — followed by all 6 party categories), and each row compactly renders `` • [alias] **Name** [*(Invite-only)*] `Category` `` (markdown-escaped `alias` and `name`, showing `*(Invite-only)*` only when `access == "private"` and omitting per-party member counts) — keeping full `description` on the individual party card so 25 rows always fit comfortably within the 4000-char `LayoutView` limit.
 - **Caller-only filter, create & pagination controls:** The filter dropdown (`authorize_caller_interaction`, 5-minute timeout) resets to page `0` when updated and preserves active filters across page changes. A caller-only **Create** button sits in the bottom `ActionRow` (centered as `[◀ Previous]` | `[Create]` | `[Next ▶]` when total matching parties exceed `25`, or `[Create]` alone on a single page); clicking **Create** opens the **Create Party** modal immediately and transforms the list card in-place into the new party's `PartyInfoView` on submit. `◀ Previous` / `Next ▶` pagination buttons clamp `page` if matching party count shrinks and trigger an on-demand DB fetch for the target page.
 
 ### `@grouchibot party <alias> self` / `/party self <alias>` Card
@@ -218,8 +260,8 @@ Displays a dual-mode `LayoutView` card keyed by `party._id` (so alias renames du
 - **Departed server members (`intents.members` is off):** `GrouchiBot` runs with `discord.Intents.default()`, so `on_member_remove` does not fire when someone leaves Discord. `remove`/`kick` and `demote` match against `party.members`/`party.leader_ids` without requiring the target to still be in `guild.members` (and `/party remove` & `/party demote` accept `discord.User`) so leaders/admins can always remove or demote departed users (and if a leader leaves and rejoins the server, they retain `leader_ids` unless demoted). Conversely, mention `add @user...`, `promote @user...`, and `move @user ...` (plus `/party move`) resolve targets against the guild (`get_member` / `fetch_member`) so non-server users cannot be added, promoted, or moved.
 - **Partial multi-target `add` / `promote` / `demote`:** Deduplicate mentions; if some targets are already in the desired state (already a member on `add`, already a leader on `promote`, or not a leader on `demote`), skip them cleanly (or notify if all are skipped). `remove @self` behaves like removing self; timed-out users (`@grouchibot timeout`) can still be `add`ed by a leader/admin, though they remain blocked from using commands/buttons until their timeout expires.
 - **Message-edit idempotency (`on_message_edit`):** `GrouchiBot.on_message_edit` re-runs mention commands edited within 15 minutes (`COMMAND_EDIT_MAX_AGE`). `GrouchiBot.invoke` serializes and deduplicates mention commands via a shared 20-minute TTL `IdempotencyGuard` (`utils/idempotency.py`) keyed by `(server_id, message_id)` once a handler marks execution succeeded (`mark_mention_command_succeeded`), so `@grouchibot party` mention commands never double-execute on subsequent edits while failed validations or failed sends remain editable within 15 minutes.
-- **Concurrency:** Serialize per-party DB mutations (`KeyedAsyncLock` + atomic MongoDB CAS updates) so simultaneous button clicks, commands, and the 60s expiration sweep cannot overwrite `members` or `leader_ids`. Discord role mutations run under separate per-party metadata (`role-meta`) and per-member (`role-member`) locks on `KeyedAsyncLock` with an authoritative DB snapshot re-read (`get_party_role_sync_state`) so role renames and role assignments/unassignments converge to current database state without holding DB locks across network I/O.
-- **NoSQL & mention safety:** MongoDB queries receive validated scalar strings (`server_id`, `alias`, `user_id`) enforced by Pydantic (`_MongoModel`), `db/validators.py`, and JSON Schema validation (`db/schemas.py`) — never raw user dicts, `$where`, or unescaped `$regex`. User-supplied text (`name`, `alias`, `description`, `bio`) is sanitized against Discord markdown/mention injection, and `LayoutView` renders (`PartyInfoView`) send/edit with `allowed_mentions=discord.AllowedMentions.none()` so `<@&role_id>` never pings.
+- **Concurrency:** Serialize per-party mutations (`KeyedAsyncLock` + PostgreSQL row locks / serializable transactions) so simultaneous button clicks, commands, and the 60s expiration sweep cannot overwrite `party_members` or `party_leaders`. Discord role mutations run under separate per-party metadata (`role-meta`) and per-member (`role-member`) locks on `KeyedAsyncLock` with an authoritative DB snapshot re-read (`get_party_role_snapshot`) so role renames and role assignments/unassignments converge to current database state without holding DB transactions across network I/O.
+- **SQL & mention safety:** Database queries receive Pydantic-validated inputs (`data/party/validators.py`) via parameterized SQLAlchemy statements — never raw interpolated SQL. User-supplied text (`name`, `alias`, `description`, `bio`) is sanitized against Discord markdown/mention injection, and `LayoutView` renders (`PartyInfoView`) send/edit with `allowed_mentions=discord.AllowedMentions.none()` so `<@&role_id>` never pings.
 
 ---
 
@@ -230,7 +272,7 @@ Each newly created party provisions a companion Discord role so members can ment
 - **Role naming & defaults:** `Party-<alias>` with `mentionable=True`, default/no color (`discord.Colour.default()`), `hoist=False`, and `permissions=discord.Permissions.none()`.
 - **Divider role positioning (`ServerConfig.party_divider_role_id`):** Server admins can configure an optional **Party Divider Role** via `@grouchibot config edit` (selecting `@everyone` or any role at or above the bot's highest role is rejected). Newly created party roles are positioned directly below the configured divider role when valid; if the divider role was later deleted or moved above the bot's highest role, the party role is still created at the default position with a non-blocking warning.
 - **Role lifecycle:** (Roles are strictly attached to `members`, not `leader_ids` — promoting a non-member leader does not assign the role, and a leader who leaves/expires/is removed loses the role.)
-  - **Create:** Creates `Party-<alias>`, persists `role_id` on the party document (rolling back the role if persistence fails or the party was concurrently deleted), and assigns the role to the creator.
+  - **Create:** Creates `Party-<alias>`, persists `role_id` on the party record (rolling back the role if persistence fails or the party was concurrently deleted), and assigns the role to the creator.
   - **Join / Add:** Assigns the party role to joining or added members.
   - **Leave / Remove (`kick`) / Temp-member expiration:** Unassigns the party role on `leave`, `remove`, lazy expiration pruning, and the 60-second background expiration sweep.
   - **Move:** Unassigns `from_party`'s role when removed from `from_party` and assigns `to_party`'s role when added to `to_party`.
@@ -248,10 +290,10 @@ Following `docs/Architecture.md`:
 | Layer | Files | Responsibility |
 | :--- | :--- | :--- |
 | **`utils/`** | `utils/duration.py` | Shared `pytimeparse2` natural-language duration parser & bounds validation for both `timeout` and `party`. |
-| **`db/`** | `db/models.py`, `db/schemas.py`, `db/setup.py`, `db/constants.py`, `db/errors.py`, `db/parties/` | `Party` (`leader_ids`, max 25, `role_id`) & `PartyMember` Pydantic models, JSON schema validator, indexes, atomic create/edit/join/leave/add/remove/move/promote/demote/delete/expired-member CRUD (with multi-party ACID transactions in `db/parties/move.py` and expired-member tracking) and `$size`/`$slice` summary/list/member-page queries. |
+| **`data/`** | `data/party/` (`constants.py`, `models.py`, `types.py`, `validators.py`, `queries.py`, `query_handlers.py`, `mutations.py`, `mutation_handlers.py`, `executors.py`) | `Party`, `PartyLeader`, & `PartyMember` SQLAlchemy ORM models, partial/unique indexes, transactional CRUD (including multi-party move in `mutation_handlers.py` and expired-member pruning), and paginated summary/list/member-page queries. |
 | **`services/`** | `services/context.py`, `services/party/` (`types.py`, `errors.py`, `parser.py`, `validation.py`, `roles.py`, `role_sync.py`, `common.py`, `mutations.py`, `members.py`, `move.py`, `queries.py`) | Shared `GuildContext` execution context, `PartyActionContext`/`PartyRef`/input/result DTOs, name/alias/blocklist/bio/description/mention validation, leader/admin/member authorization, two-party sorted locking, Discord role provisioning/positioning/sync/cleanup, per-page display-name resolution, lazy pruning, and party business logic. |
-| **`views/`** | `views/common.py`, `views/party/` (`formatting.py`, `modals.py`, `launcher_view.py`, `info_view.py`, `self_view.py`, `list_view.py`, `delete_view.py`) | Shared non-caller-restricted guild+timeout interaction helper (`views/common.py`), launcher `LayoutView`s (including `Delete` in edit mode), `Create/Edit`, `Join`, and upgrade-only `Self` `Modal`s, dual-mode `PartyInfoView` (Leaders Info ↔ 15-member paginated Roster with non-pinging role pill and masked profile links), `PartySelfView`, alphabetical `PartyListView`, delete confirmation. |
+| **`views/`** | `views/common.py`, `views/party/` (`formatting.py`, `modals.py`, `launcher_view.py`, `info_view.py`, `self_view.py`, `list_view.py`, `delete_view.py`) | Shared non-caller-restricted guild+restriction interaction helper (`views/common.py`), launcher `LayoutView`s (including `Delete` in edit mode), `Create/Edit`, `Join`, and upgrade-only `Self` `Modal`s, dual-mode `PartyInfoView` (Leaders Info ↔ 15-member paginated Roster with non-pinging role pill and masked profile links), `PartySelfView`, alphabetical `PartyListView`, delete confirmation. |
 | **`command_docs/`** | `command_docs/party.py`, `command_docs/help.py` | `PARTY_COMMAND_DOCS` usage tree and top-level help integration. |
 | **`handlers/`** | `handlers/party/` (`mention.py`, `slash.py`, `common.py`) | Context/guild checks, `<alias>` vs. static subcommand routing, slash autocomplete, modal public embed delivery. |
 | **`cogs/`** | `cogs/party.py` | `@commands.group(name="party")` + `@app_commands` `/party` commands + `discord.ext.tasks` 60s silent expiration sweep. |
-| **`tests/`** | `tests/db/parties/`, `tests/services/party/`, `tests/views/party/`, `tests/handlers/party/`, `tests/cogs/test_party.py` | Full unit/async test coverage matching existing test suites. |
+| **`tests/`** | `tests/data/`, `tests/services/party/`, `tests/views/party/`, `tests/handlers/party/`, `tests/cogs/test_party.py` | Full unit/async test coverage across persistence, services, views, handlers, and cogs. |

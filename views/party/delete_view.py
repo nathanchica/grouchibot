@@ -3,11 +3,10 @@ from collections.abc import Awaitable, Callable
 
 import discord
 
-from db.models import Party
-from db.parties.types import PartyId
+from data.party.models import Party
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.mutations import delete_server_party
-from services.party.types import DeletePartyResult, PartyRef
+from services.party.types import DeletePartyResult, PartyId, PartyRef
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from utils.text import escape_discord_text
@@ -84,7 +83,6 @@ class _ConfirmDeleteButton(discord.ui.Button["PartyDeleteConfirmView"]):
         if not await authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
         ):
             return
@@ -147,7 +145,6 @@ class _CancelDeleteButton(discord.ui.Button["PartyDeleteConfirmView"]):
         if not await authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
         ):
             return
@@ -177,7 +174,7 @@ class PartyDeleteConfirmView(ViewContextMixin, discord.ui.LayoutView):
         timeout: float = PARTY_DELETE_TIMEOUT_SECONDS,
     ) -> None:
         if party.id is None:
-            raise ValueError("party._id is required for PartyDeleteConfirmView")
+            raise ValueError("party.id is required for PartyDeleteConfirmView")
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx
         self.party = party

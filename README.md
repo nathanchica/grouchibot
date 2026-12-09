@@ -32,7 +32,7 @@ A simple Python Discord bot with various features
 
 ### Technical Features
 
-- **Modular Cog & View Architecture**: Slash and mention commands are organized in `cogs/`, interactive Discord Views in `views/`, and database persistence in `data/` (PostgreSQL + SQLAlchemy + Alembic, replacing the deprecated `db/` layer).
+- **Modular Cog & View Architecture**: Slash and mention commands are organized in `cogs/`, interactive Discord Views in `views/`, and database persistence in `data/` (PostgreSQL + SQLAlchemy + Alembic).
 - **Atomic PostgreSQL Persistence & Debounced Edits**: Uses SQLAlchemy async transactions (`data/`), Alembic migrations (`data/migrations/`), persistent `fame_messages` tracking, partial unique indexing on `fame_transactions` (`(server_id, source, source_id, giver_id, receiver_id)` and `idempotency_key`) to enforce one-time per-user fame actions, and per-message async debouncing for live reaction-count message edits.
 - **Pillow Group Avatar Compositing**: Concurrently downloads, caches, and composites circular RGBA avatar grids in worker threads (`utils/avatars.py`).
 - **In-Memory Caching**: Uses `async-lru` TTL caching in `data/` for server configurations and user timeouts (minimizing PostgreSQL reads) and in `utils/` for Discord user/webhook bot checks and display names (alongside `bot.cached_messages` lookups to minimize REST calls).
@@ -70,20 +70,21 @@ cp .env.example .env
 DISCORD_TOKEN=your_bot_token_here
 DISCORD_GUILD_ID=your_testing_server_id
 
-# MongoDB Atlas
-MONGODB_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/?retryWrites=true&w=majority
-MONGODB_DATABASE=grouchibot
+# PostgreSQL
+DATABASE_URL=postgresql://<username>:<password>@<host>:5432/<database>
+# Optional direct connection string for migrations (defaults to DATABASE_URL when unset)
+# DIRECT_DATABASE_URL=postgresql://<username>:<password>@<host>:5432/<database>
 
 # Discord Error & Health Alerts
 ALERT_WEBHOOK_URL=https://discord.com/api/webhooks/<webhook_id>/<webhook_token>
 ```
 
-### 3. Initialize MongoDB Atlas (Optional / Initial Setup)
+### 3. Run Database Migrations
 
-To test your connection to MongoDB Atlas and ensure all collections and indexes are created:
+To apply the PostgreSQL schema and indexes via Alembic:
 
 ```bash
-python setup_db.py
+alembic upgrade head
 ```
 
 ### 4. Sync Slash Commands

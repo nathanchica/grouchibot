@@ -22,7 +22,7 @@ class ConfigCog(commands.Cog):
     @config_group.command(name="show", aliases=["view"])
     async def show_config(self, context: commands.Context) -> None:
         """Displays the server's current configuration."""
-        await handle_show_config(db=self.bot.db, context=context)
+        await handle_show_config(context=context)
 
     @config_group.command(name="edit", aliases=["ui"])
     async def edit_config(self, context: commands.Context) -> None:
@@ -32,7 +32,7 @@ class ConfigCog(commands.Cog):
     @config_group.command(name="reset")
     async def reset_config(self, context: commands.Context) -> None:
         """Prompts for confirmation before resetting all server settings to defaults."""
-        await handle_reset_config(db=self.bot.db, context=context)
+        await handle_reset_config(context=context)
 
 
 async def setup(bot: commands.Bot) -> None:

@@ -4,7 +4,7 @@ from typing import Final
 
 import discord
 
-from db.fame import FameBoardPage
+from data.fame.types import UserFameTotalsPage
 from services.fame.common import load_server_fame_board_page
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
@@ -36,7 +36,6 @@ class _PaginationButton(discord.ui.Button["FameBoardView"]):
         if not await authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
         ):
             return
@@ -51,7 +50,6 @@ class _PaginationButton(discord.ui.Button["FameBoardView"]):
         await interaction.response.defer()
         try:
             new_board_page = await load_server_fame_board_page(
-                db=ctx.db,
                 server_id=ctx.guild_id,
                 page=target_page,
                 page_size=view.page_size,
@@ -83,7 +81,7 @@ class FameBoardView(ViewContextMixin, discord.ui.View):
         self,
         *,
         view_ctx: ViewContext,
-        board_page: FameBoardPage,
+        board_page: UserFameTotalsPage,
         display_names: Mapping[str, str] | None = None,
         timeout: float = FAME_BOARD_TIMEOUT_SECONDS,
     ) -> None:
@@ -108,7 +106,7 @@ class FameBoardView(ViewContextMixin, discord.ui.View):
         self.prev_button.disabled = self.page <= 0
         self.next_button.disabled = self.page >= self.total_pages - 1
 
-    def set_page_data(self, *, board_page: FameBoardPage) -> None:
+    def set_page_data(self, *, board_page: UserFameTotalsPage) -> None:
         self.board_page = board_page
         self.page_size = board_page.page_size
         self.total_pages = board_page.total_pages

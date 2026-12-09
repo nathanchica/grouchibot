@@ -5,15 +5,14 @@ from typing import Final, Self, assert_never
 
 import discord
 from discord.ext import commands
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db.constants import DEFAULT_EMBED_COLOR
-from db.models import ServerConfig
+from data.config.constants import DEFAULT_EMBED_COLOR
+from data.config.models import ServerConfig
 from services.common import UserRestriction, UserRestrictionKind, authorize_server_admin, check_user_restriction
 from services.context import GuildContext
 from services.errors import (
-    DATABASE_UNAVAILABLE_ERRORS,
     AdminPermissionError,
+    DatabaseUnavailableError,
     RestrictionVerificationError,
     is_database_error,
 )
@@ -30,7 +29,6 @@ from utils.duration import (
     DurationErrorCode,
     DurationErrorContext,
 )
-from utils.experimentation import FeatureFlag, is_feature_enabled
 from utils.interactions import send_ephemeral_notice
 from utils.text import format_code_preview, format_discord_timestamp
 
@@ -44,7 +42,6 @@ CALLER_ONLY_USER_CONTROL_ERROR: Final[str] = "Only the user who ran this command
 class ViewContext:
     """Immutable execution and theming context passed into caller-owned interactive views."""
 
-    db: AsyncIOMotorDatabase | None
     author_id: int
     embed_color: int = DEFAULT_EMBED_COLOR.hex_value
     guild: discord.Guild | None = None
@@ -58,7 +55,6 @@ class ViewContext:
     def from_interaction(
         cls,
         *,
-        db: AsyncIOMotorDatabase | None,
         interaction: discord.Interaction,
         embed_color: int = DEFAULT_EMBED_COLOR.hex_value,
         bot: discord.Client | None = None,
@@ -66,7 +62,6 @@ class ViewContext:
         """Builds a ViewContext from a Discord Interaction."""
         resolved_bot = bot if bot is not None else getattr(interaction, "client", None)
         return cls(
-            db=db,
             author_id=interaction.user.id,
             embed_color=embed_color,
             guild=getattr(interaction, "guild", None),
@@ -78,17 +73,12 @@ class ViewContext:
         cls,
         *,
         context: commands.Context,
-        db: AsyncIOMotorDatabase | None = None,
         bot: discord.Client | None = None,
         embed_color: int = DEFAULT_EMBED_COLOR.hex_value,
     ) -> Self:
         """Builds a ViewContext from a prefix/mention command Context."""
         resolved_bot = bot if bot is not None else getattr(context, "bot", None)
-        resolved_db = db if db is not None else getattr(resolved_bot, "db", None)
-        if resolved_db is None and not is_feature_enabled(FeatureFlag.USE_POSTGRES):
-            raise RuntimeError("Database handle is unavailable")
         return cls(
-            db=resolved_db,
             author_id=context.author.id,
             embed_color=embed_color,
             guild=getattr(context, "guild", None),
@@ -115,7 +105,6 @@ class ViewContext:
         if refreshed.guild is None:
             raise ValueError("guild is required to build GuildContext")
         return GuildContext.from_guild(
-            db=refreshed.db,
             guild=refreshed.guild,
             bot=refreshed.bot,
             now=now,
@@ -136,11 +125,6 @@ class ViewContextMixin:
         """Updates `self.view_ctx` from `interaction` and returns the resulting `GuildContext`."""
         self.view_ctx = self.view_ctx.with_interaction(interaction=interaction)
         return self.view_ctx.to_guild_context(now=now)
-
-    @property
-    def db(self) -> AsyncIOMotorDatabase:
-        """Returns the database handle from `view_ctx`."""
-        return self.view_ctx.db
 
     @property
     def author_id(self) -> int:
@@ -240,17 +224,15 @@ def sanitize_db_error_message(*, err: BaseException, fallback: str) -> str:
 async def _authorize_not_restricted(
     *,
     interaction: discord.Interaction,
-    db: AsyncIOMotorDatabase | None,
     guild_id: int,
 ) -> bool:
     try:
         restriction = await check_user_restriction(
-            db=db,
             guild_id=guild_id,
             user=interaction.user,
             guild=interaction.guild,
         )
-    except (*DATABASE_UNAVAILABLE_ERRORS, RestrictionVerificationError):
+    except (DatabaseUnavailableError, RestrictionVerificationError):
         await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
         return False
     if restriction is not None:
@@ -266,7 +248,6 @@ async def _authorize_not_restricted(
 async def authorize_guild_user_interaction(
     *,
     interaction: discord.Interaction,
-    db: AsyncIOMotorDatabase,
 ) -> bool:
     """Verifies guild presence and restriction status for shared interactive controls and modals."""
     if interaction.guild is None:
@@ -275,7 +256,6 @@ async def authorize_guild_user_interaction(
 
     return await _authorize_not_restricted(
         interaction=interaction,
-        db=db,
         guild_id=interaction.guild.id,
     )
 
@@ -284,7 +264,6 @@ async def authorize_caller_interaction(
     *,
     interaction: discord.Interaction,
     author_id: int,
-    db: AsyncIOMotorDatabase,
     caller_error: str = CALLER_ONLY_CONTROL_ERROR,
 ) -> bool:
     """Verifies guild, caller identity, and restriction status without checking admin permissions."""
@@ -298,7 +277,6 @@ async def authorize_caller_interaction(
 
     return await _authorize_not_restricted(
         interaction=interaction,
-        db=db,
         guild_id=interaction.guild.id,
     )
 
@@ -307,19 +285,16 @@ async def authorize_admin_config(
     *,
     interaction: discord.Interaction,
     author_id: int,
-    db: AsyncIOMotorDatabase,
 ) -> ServerConfig | None:
     """Verifies caller, restriction status, and current admin permission, returning the latest ServerConfig or None."""
     if not await authorize_caller_interaction(
         interaction=interaction,
         author_id=author_id,
-        db=db,
     ):
         return None
 
     try:
         return await authorize_server_admin(
-            db=db,
             guild_id=interaction.guild.id,
             user=interaction.user,
         )
@@ -339,14 +314,12 @@ async def authorize_admin_interaction(
     *,
     interaction: discord.Interaction,
     author_id: int,
-    db: AsyncIOMotorDatabase,
 ) -> bool:
     """Verifies guild, caller identity, restriction status, and current admin permission."""
     return (
         await authorize_admin_config(
             interaction=interaction,
             author_id=author_id,
-            db=db,
         )
         is not None
     )
