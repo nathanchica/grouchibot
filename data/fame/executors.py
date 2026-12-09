@@ -1,13 +1,12 @@
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from uuid import UUID
 
-from sqlalchemy import delete, exists, func, select
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from data.fame.models import FameCard, FameTransaction, UserFameTotal
+from data.fame.models import FameMessage, FameTransaction, UserFameTotal
 
 
 async def select_user_fame_total(
@@ -146,32 +145,26 @@ async def select_fame_transaction_exists(
     return bool(await session.scalar(statement))
 
 
-async def select_fame_card(
+async def select_fame_message(
     *,
     session: AsyncSession,
-    card_id: UUID,
-    curr_time: datetime,
-    include_expired: bool = False,
-) -> FameCard | None:
-    """Selects a `FameCard` with its ordered `targets` relationship loaded.
+    message_id: int,
+) -> FameMessage | None:
+    """Selects a `FameMessage` with its ordered `targets` relationship loaded.
 
     Args:
         session: Active SQLAlchemy async session.
-        card_id: Normalized card UUID primary key.
-        curr_time: Current UTC timestamp used to filter expired cards when `include_expired` is `False`.
-        include_expired: When `True`, include expired rows; when `False`, require `expires_at > curr_time`.
+        message_id: Normalized Discord message snowflake ID.
 
     Returns:
-        The matching `FameCard` with `targets` loaded, or `None` if missing or expired.
+        The matching `FameMessage` with `targets` loaded, or `None` if missing.
     """
     statement = (
-        select(FameCard)
-        .where(FameCard.card_id == card_id)
-        .options(selectinload(FameCard.targets))
+        select(FameMessage)
+        .where(FameMessage.message_id == message_id)
+        .options(selectinload(FameMessage.targets))
         .execution_options(populate_existing=True)
     )
-    if not include_expired:
-        statement = statement.where(FameCard.expires_at > curr_time)
     return await session.scalar(statement)
 
 
@@ -317,46 +310,53 @@ async def overwrite_user_fame_totals(
     return {user_id: previous_totals.get(user_id, 0) for user_id in sorted_user_ids}
 
 
-async def insert_fame_card(
+async def insert_fame_message(
     *,
     session: AsyncSession,
-    card: FameCard,
-) -> FameCard:
-    """Persists a `FameCard` and its ordered `targets` inside an active transaction.
+    fame_message: FameMessage,
+) -> FameMessage:
+    """Persists a `FameMessage` and its ordered `targets` inside an active transaction.
 
     Args:
         session: Active SQLAlchemy async session inside a transaction.
-        card: Constructed `FameCard` instance with populated `targets`.
+        fame_message: Constructed `FameMessage` instance with populated `targets`.
 
     Returns:
-        The persisted `FameCard` with `targets` loaded.
+        The persisted `FameMessage` with `targets` loaded.
     """
-    session.add(card)
+    session.add(fame_message)
     await session.flush()
     statement = (
-        select(FameCard)
-        .where(FameCard.card_id == card.card_id)
-        .options(selectinload(FameCard.targets))
+        select(FameMessage)
+        .where(FameMessage.message_id == fame_message.message_id)
+        .options(selectinload(FameMessage.targets))
         .execution_options(populate_existing=True)
     )
     result = await session.execute(statement)
     return result.scalar_one()
 
 
-async def delete_expired_fame_card_rows(
+async def increment_fame_message_join_count(
     *,
     session: AsyncSession,
-    curr_time: datetime,
+    message_id: int,
+    delta: int = 1,
 ) -> int:
-    """Deletes all `fame_cards` rows where `expires_at <= curr_time`.
+    """Atomically increments `fame_messages.join_count` by `delta` and returns the new count.
 
     Args:
         session: Active SQLAlchemy async session inside a transaction.
-        curr_time: Current UTC timestamp used as the expiration cutoff.
+        message_id: Normalized Discord message snowflake ID.
+        delta: Integer increment added to `join_count`.
 
     Returns:
-        Number of deleted `FameCard` rows.
+        Updated `join_count` value for `message_id`.
     """
-    statement = delete(FameCard).where(FameCard.expires_at <= curr_time).execution_options(synchronize_session=False)
+    statement = (
+        update(FameMessage)
+        .where(FameMessage.message_id == message_id)
+        .values(join_count=FameMessage.join_count + delta)
+        .returning(FameMessage.join_count)
+    )
     result = await session.execute(statement)
-    return int(result.rowcount or 0)
+    return int(result.scalar_one())

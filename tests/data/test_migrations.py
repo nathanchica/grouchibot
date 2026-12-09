@@ -62,21 +62,40 @@ def _parse_create_table_ddl(stmt: str) -> tuple[str, list[str], list[str]]:
 def _extract_migration_ddl(sql_text: str) -> tuple[dict[str, tuple[list[str], list[str]]], set[str]]:
     cleaned = "\n".join(line for line in sql_text.splitlines() if not line.strip().startswith("--"))
     statements = [re.sub(r"\s+", " ", stmt).strip() for stmt in cleaned.split(";") if stmt.strip()]
-    ddl_statements = [
-        stmt
-        for stmt in statements
-        if stmt.startswith(("CREATE TABLE ", "CREATE INDEX ", "CREATE UNIQUE INDEX "))
-        and not stmt.startswith("CREATE TABLE alembic_version")
-    ]
     tables: dict[str, tuple[list[str], list[str]]] = {}
-    indexes: set[str] = set()
-    for stmt in ddl_statements:
-        if stmt.startswith("CREATE TABLE "):
+    indexes_by_name: dict[str, str] = {}
+    for stmt in statements:
+        if stmt.startswith("CREATE TABLE ") and not stmt.startswith("CREATE TABLE alembic_version"):
             table_name, columns, constraints = _parse_create_table_ddl(stmt)
             tables[table_name] = (columns, constraints)
-        else:
-            indexes.add(stmt)
-    return tables, indexes
+        elif stmt.startswith(("CREATE INDEX ", "CREATE UNIQUE INDEX ")):
+            idx_match = re.match(r"^CREATE (?:UNIQUE )?INDEX (\w+) ", stmt)
+            assert idx_match is not None, f"Unexpected CREATE INDEX DDL: {stmt}"
+            indexes_by_name[idx_match.group(1)] = stmt
+        elif stmt.startswith("DROP TABLE "):
+            drop_match = re.match(r"^DROP TABLE (\w+)$", stmt)
+            assert drop_match is not None, f"Unexpected DROP TABLE DDL: {stmt}"
+            tables.pop(drop_match.group(1), None)
+        elif stmt.startswith("DROP INDEX "):
+            drop_idx_match = re.match(r"^DROP INDEX (\w+)$", stmt)
+            assert drop_idx_match is not None, f"Unexpected DROP INDEX DDL: {stmt}"
+            indexes_by_name.pop(drop_idx_match.group(1), None)
+        elif stmt.startswith("ALTER TABLE "):
+            drop_ck = re.match(r"^ALTER TABLE (\w+) DROP CONSTRAINT (\w+)$", stmt)
+            if drop_ck is not None:
+                table_name, constraint_name = drop_ck.group(1), drop_ck.group(2)
+                columns, constraints = tables[table_name]
+                tables[table_name] = (
+                    columns,
+                    [c for c in constraints if not c.startswith(f"CONSTRAINT {constraint_name} ")],
+                )
+                continue
+            add_ck = re.match(r"^ALTER TABLE (\w+) ADD (CONSTRAINT \w+ .*)$", stmt)
+            if add_ck is not None:
+                table_name, constraint_sql = add_ck.group(1), add_ck.group(2)
+                columns, constraints = tables[table_name]
+                tables[table_name] = (columns, sorted([*constraints, constraint_sql]))
+    return tables, set(indexes_by_name.values())
 
 
 def test_resolve_migration_database_url_precedence_and_normalization(monkeypatch: pytest.MonkeyPatch):
@@ -178,7 +197,7 @@ def test_render_migration_item_renders_utc_datetime_as_sa_datetime():
         for column in table.columns
         if isinstance(column.type, UTCDateTime)
     ]
-    assert len(utc_columns) == 14
+    assert len(utc_columns) == 13
     for column in utc_columns:
         assert render._repr_type(column.type, autogen_ctx) == "sa.DateTime(timezone=True)"
 
@@ -189,7 +208,7 @@ def test_alembic_script_directory_has_single_head():
     cfg = _make_alembic_config()
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0001_initial_schema"]
+    assert heads == ["0002_fame_reply_messages"]
 
 
 def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytest.MonkeyPatch):
@@ -211,8 +230,8 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert "CREATE TABLE alembic_version (" in upgrade_sql
     assert "id BIGINT GENERATED ALWAYS AS IDENTITY" in upgrade_sql
     assert "sort_order BIGINT GENERATED ALWAYS AS IDENTITY" in upgrade_sql
-    assert "CREATE TABLE fame_card_targets (" in upgrade_sql
-    assert "CONSTRAINT pk_fame_card_targets PRIMARY KEY (card_id, target_id)" in upgrade_sql
+    assert "CREATE TABLE fame_message_targets (" in upgrade_sql
+    assert "CONSTRAINT pk_fame_message_targets PRIMARY KEY (message_id, target_id)" in upgrade_sql
     assert "~ '[^[:space:]]'" in upgrade_sql
     assert "btrim(" not in upgrade_sql
     assert 'COLLATE "C"' in upgrade_sql
@@ -252,6 +271,17 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
         assert f"DROP TABLE {table_name};" in downgrade_sql
 
     assert downgrade_sql.index("DROP TABLE server_config_roles;") < downgrade_sql.index("DROP TABLE server_configs;")
+    assert downgrade_sql.index("DROP TABLE fame_message_targets;") < downgrade_sql.index("DROP TABLE fame_messages;")
     assert downgrade_sql.index("DROP TABLE fame_card_targets;") < downgrade_sql.index("DROP TABLE fame_cards;")
     assert downgrade_sql.index("DROP TABLE party_members;") < downgrade_sql.index("DROP TABLE parties;")
     assert downgrade_sql.index("DROP TABLE party_leaders;") < downgrade_sql.index("DROP TABLE parties;")
+
+    step_down_buf = io.StringIO()
+    step_down_cfg = _make_alembic_config(output_buffer=step_down_buf)
+    command.downgrade(step_down_cfg, "0002_fame_reply_messages:0001_initial_schema", sql=True)
+    step_down_sql = step_down_buf.getvalue()
+    assert "DROP TABLE fame_message_targets;" in step_down_sql
+    assert "DROP TABLE fame_messages;" in step_down_sql
+    assert "CREATE TABLE fame_cards (" in step_down_sql
+    assert "CREATE TABLE fame_card_targets (" in step_down_sql
+    assert "ck_fame_transactions_source" not in step_down_sql

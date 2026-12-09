@@ -32,7 +32,13 @@ from tests.services.party.helpers import (
     make_party_ctx,
     make_role_obj,
 )
+from utils.experimentation import FeatureFlag
 from utils.lock import KeyedAsyncLock
+
+
+@pytest.fixture(autouse=True)
+def _disable_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
 
 
 async def test_move_permissions_same_party_missing_and_target_validation():

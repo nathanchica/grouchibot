@@ -22,11 +22,8 @@ class FameErrorCode(StrEnum):
 
     # Domain & validation
     MEMBER_NOT_FOUND = "fame_member_not_found"
-    MESSAGE_TOO_LONG = "fame_message_too_long"
-    MESSAGE_CONTAINS_URL_OR_INVITE = "fame_message_contains_url_or_invite"
     SELF_FAME = "fame_self_fame"
     BOT_TARGET = "fame_bot_target"
-    ALREADY_GAVE_BUTTON = "fame_already_gave_button"
     DUPLICATE_ACTION = "fame_duplicate_action"
 
 
@@ -51,7 +48,6 @@ class FameErrorContext:
     action: str | None = None
     user_id: int | None = None
     max_targets: int | None = None
-    max_length: int | None = None
     is_system: bool = False
     source: FameSource | None = None
     target_ids: tuple[str, ...] = ()
@@ -93,20 +89,6 @@ class FameError(ServiceError[FameCode, FameContext]):
         )
 
     @classmethod
-    def message_too_long(cls, *, max_length: int) -> Self:
-        return cls(
-            code=FameErrorCode.MESSAGE_TOO_LONG,
-            context=FameErrorContext(max_length=max_length),
-        )
-
-    @classmethod
-    def message_contains_url_or_invite(cls) -> Self:
-        return cls(
-            code=FameErrorCode.MESSAGE_CONTAINS_URL_OR_INVITE,
-            context=FameErrorContext(),
-        )
-
-    @classmethod
     def self_fame(cls, *, action: str) -> Self:
         return cls(
             code=FameErrorCode.SELF_FAME,
@@ -118,13 +100,6 @@ class FameError(ServiceError[FameCode, FameContext]):
         return cls(
             code=FameErrorCode.BOT_TARGET,
             context=FameErrorContext(action=action, is_system=is_system),
-        )
-
-    @classmethod
-    def already_gave_button(cls) -> Self:
-        return cls(
-            code=FameErrorCode.ALREADY_GAVE_BUTTON,
-            context=FameErrorContext(),
         )
 
     @classmethod

@@ -80,8 +80,8 @@ While a user's timeout is active, **grouchibot** blocks them across every bot fe
 | :--- | :--- |
 | **Slash commands** (`/time`, `/fame raise`, `/fame drop`, `/fame check`, `/fame board`, `/fame set`) | Blocked. The user sees a **private (ephemeral)** message visible only to them: *"You are timed out from using bot commands until \<localized timestamp\>."* |
 | **Mention commands** (`@grouchibot fame`, `@grouchibot defame`, `@grouchibot config`, `@grouchibot profile`, `@grouchibot timeout`, including message edits within 15 minutes) | Blocked. Because Discord does not support private ephemeral replies on regular chat messages, the bot sends a non-pinging reply that **auto-deletes after 10 seconds**. |
-| **Interactive buttons** (such as **Give fame** on `/fame raise` cards, or controls on open `config edit` / `config reset` panels) | Blocked. The user sees a **private (ephemeral)** timeout notice, and open config emoji pickers exit without saving changes. |
-| **Reaction-based fame** (reacting with the server's configured Fame or Defame emoji) | Silently ignored — no fame points are added or removed. |
+| **Interactive buttons & controls** (such as controls on `fame board`, `party`, or open `config edit` / `config reset` panels) | Blocked. The user sees a **private (ephemeral)** timeout notice, and open config emoji pickers exit without saving changes. |
+| **Reaction-based fame** (reacting to bot fame replies or with the server's configured Fame/Defame emoji) | Silently ignored — no fame points are added or removed. |
 
 ### Persistence & Expiration
 - **Survives bot restarts:** Timeouts are saved with their exact end time, so bot restarts do not clear them.

@@ -4,11 +4,11 @@ from typing import Final, assert_never
 
 import discord
 
-from db.constants import DEFAULT_EMBED_COLOR, FameSource
+from db.constants import DEFAULT_EMBED_COLOR
 from db.fame import FameBoardEntry
 from services.errors import CommonErrorCode, EmptyErrorContext
 from services.fame.errors import FameError, FameErrorCode, FameErrorContext
-from utils.constants import GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
+from utils.constants import GUILD_ONLY_ERROR
 from utils.text import (
     escape_discord_text,
     format_english_list,
@@ -16,7 +16,6 @@ from utils.text import (
 )
 
 FAME_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
-FAME_ACTION_PROMPT: Final[str] = "-# Join in:"
 FAME_BOARD_PAGE_SIZE: Final[int] = 25
 MAX_FAME_BOARD_NAME_LENGTH: Final[int] = 16
 MAX_EMBED_FIELD_VALUE_LENGTH: Final[int] = 1024
@@ -72,37 +71,32 @@ def format_action_headline(
     return f"{actor.mention} has {action_past} {targets_text}'s level of fame!"
 
 
-def format_action_prompt(
+def format_fame_reply_message(
     *,
-    actor: discord.User | discord.Member,
-    include_actor: bool = False,
+    actor_id: int | str,
+    target_ids: Sequence[int | str],
+    action_past: str,
+    emoji_display: str | None = None,
+    join_count: int = 0,
 ) -> str:
-    """Formats the join-in prompt displayed above the Give fame button."""
-    if include_actor:
-        return f"-# Join in (includes {actor.mention}):"
-    return FAME_ACTION_PROMPT
-
-
-def format_action_message(message: str) -> str:
-    """Formats an optional user fame message as an escaped single-line quoted heading."""
-    normalized = normalize_single_line(text=message)
-    if not normalized:
-        return ""
-    escaped = escape_discord_text(text=normalized)
-    return f'### "{escaped}"'
-
-
-def format_give_fame_success_message(
-    *,
-    target_ids: Sequence[str | int],
-    action_past: str = "raised",
-) -> str:
-    """Formats the confirmation message shown after giving fame via a fame card button."""
+    """Formats a plain non-pinging fame/defame reply with an optional reaction join-in prompt."""
     unique_target_ids = list(dict.fromkeys(str(target_id) for target_id in target_ids))
     if not unique_target_ids:
         raise ValueError("target_ids must contain at least one target user ID")
+    if join_count < 0:
+        raise ValueError("join_count must be non-negative")
+
     targets_text = format_english_list(items=[f"<@{target_id}>" for target_id in unique_target_ids])
-    return f"You have {action_past} {targets_text}'s level of fame."
+    if join_count == 0:
+        headline = f"<@{actor_id}> has {action_past} {targets_text}'s level of fame."
+    elif join_count == 1:
+        headline = f"<@{actor_id}> and 1 other member have {action_past} {targets_text}'s level of fame."
+    else:
+        headline = f"<@{actor_id}> and {join_count} other members have {action_past} {targets_text}'s level of fame."
+
+    if emoji_display is None:
+        return headline
+    return f"{headline} React to this message with {emoji_display} to also raise their level of fame."
 
 
 def format_fame_error_message(*, error: FameError) -> str:
@@ -142,23 +136,12 @@ def format_fame_error_message(*, error: FameError) -> str:
             return "Usage: `fame board`"
         case FameErrorCode.MEMBER_NOT_FOUND:
             return f"Could not find server member <@{ctx.user_id}>."
-        case FameErrorCode.MESSAGE_TOO_LONG:
-            max_len = ctx.max_length if ctx.max_length is not None else MAX_FAME_MESSAGE_LENGTH
-            return f"Message must be {max_len} characters or fewer."
-        case FameErrorCode.MESSAGE_CONTAINS_URL_OR_INVITE:
-            return "Message cannot contain links or server invites."
         case FameErrorCode.SELF_FAME:
             return f"You cannot {ctx.action} your own fame!"
         case FameErrorCode.BOT_TARGET:
             target_label = "a system account" if ctx.is_system else "a bot"
             return f"You cannot {ctx.action} fame for {target_label}!"
-        case FameErrorCode.ALREADY_GAVE_BUTTON:
-            return "You already gave fame when running this command!"
         case FameErrorCode.DUPLICATE_ACTION:
-            if ctx.source == FameSource.GIVE_FAME_BUTTON:
-                if len(ctx.target_ids) == 1:
-                    return f"You have already used this button to give fame to <@{ctx.target_ids[0]}>!"
-                return "You have already used this button to give fame!"
             if len(ctx.target_ids) == 1:
                 return f"You have already performed this fame action for <@{ctx.target_ids[0]}>!"
             return "You have already performed this fame action!"

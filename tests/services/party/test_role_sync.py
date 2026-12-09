@@ -36,7 +36,13 @@ from tests.services.party.helpers import (
     make_party_ctx,
     make_role_obj,
 )
+from utils.experimentation import FeatureFlag
 from utils.lock import KeyedAsyncLock
+
+
+@pytest.fixture(autouse=True)
+def _disable_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
 
 
 async def test_party_role_lifecycle_across_actions_lazy_prune_and_sweep():

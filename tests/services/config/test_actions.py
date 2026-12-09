@@ -22,6 +22,12 @@ from services.config.actions import (
 from services.config.errors import ConfigError, ConfigErrorCode
 from services.context import GuildContext
 from services.errors import AdminPermissionError, RestrictionVerificationError
+from utils.experimentation import FeatureFlag
+
+
+@pytest.fixture(autouse=True)
+def _disable_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
 
 
 def _make_role(role_id: int) -> MagicMock:

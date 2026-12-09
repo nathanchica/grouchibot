@@ -8,7 +8,7 @@ from handlers.fame.mention import (
     handle_mention_fame_board,
     handle_mention_fame_check,
 )
-from handlers.fame.reactions import handle_fame_reaction
+from handlers.fame.reactions import FameMessageEditDebouncer, handle_fame_reaction
 from handlers.fame.slash import (
     handle_slash_adjust_fame,
     handle_slash_check_fame,
@@ -21,9 +21,7 @@ from services.fame.common import (
     SLASH_DROP_FAME,
     SLASH_RAISE_FAME,
 )
-from utils.constants import MAX_FAME_MESSAGE_LENGTH
 from utils.lock import KeyedAsyncLock
-from views.fame.card import GiveFameButton
 
 
 @app_commands.guild_only()
@@ -31,22 +29,18 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self._mention_locks: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
+        self._edit_debouncer = FameMessageEditDebouncer()
 
-    async def cog_load(self) -> None:
-        """Registers persistent fame UI components when the cog loads."""
-        self.bot.add_dynamic_items(GiveFameButton)
+    async def cog_unload(self) -> None:
+        """Cancels any pending debounced fame message edits on cog unload."""
+        await self._edit_debouncer.aclose()
 
     @app_commands.command(name="raise", description="Raise a user's fame level by 1")
-    @app_commands.describe(
-        user="The server member to give fame to",
-        message=f"Optional message to include (max {MAX_FAME_MESSAGE_LENGTH} characters)",
-    )
+    @app_commands.describe(user="The server member to give fame to")
     async def raise_fame(
         self,
         interaction: discord.Interaction,
         user: discord.Member,
-        *,
-        message: app_commands.Range[str, 1, MAX_FAME_MESSAGE_LENGTH] | None = None,
     ) -> None:
         """Increments the target user's fame level by 1."""
         await handle_slash_adjust_fame(
@@ -54,20 +48,14 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             interaction=interaction,
             user=user,
             spec=SLASH_RAISE_FAME,
-            message=message,
         )
 
     @app_commands.command(name="drop", description="Decrease a user's fame level by 1")
-    @app_commands.describe(
-        user="The server member to drop fame for",
-        message=f"Optional message to include (max {MAX_FAME_MESSAGE_LENGTH} characters)",
-    )
+    @app_commands.describe(user="The server member to drop fame for")
     async def drop_fame(
         self,
         interaction: discord.Interaction,
         user: discord.Member,
-        *,
-        message: app_commands.Range[str, 1, MAX_FAME_MESSAGE_LENGTH] | None = None,
     ) -> None:
         """Decrements the target user's fame level by 1."""
         await handle_slash_adjust_fame(
@@ -75,7 +63,6 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             interaction=interaction,
             user=user,
             spec=SLASH_DROP_FAME,
-            message=message,
         )
 
     @app_commands.command(name="set", description="(Admin only) Set a user's fame level to a specified value")
@@ -157,8 +144,13 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
-        """Silently adjusts a message author's fame when a configured fame/defame reaction is added."""
-        await handle_fame_reaction(bot=self.bot, db=self.bot.db, payload=payload)
+        """Handles join-in reactions on bot fame replies and 24h reaction fame on user messages."""
+        await handle_fame_reaction(
+            bot=self.bot,
+            db=self.bot.db,
+            payload=payload,
+            debouncer=self._edit_debouncer,
+        )
 
 
 async def setup(bot: commands.Bot) -> None:

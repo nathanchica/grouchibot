@@ -40,6 +40,7 @@ from data.common.validators import (
     CurrTimeInput,
     DataInputModel,
     NonEmptyStr,
+    NormalizedEmoji,
     NormalizedUUID,
     PositiveBigInt,
     PositiveTimedelta,
@@ -326,6 +327,22 @@ def test_pydantic_string_enum_number_timedelta_and_datetime_types():
     for bad_dt in (date(2026, 12, 7), "2026-12-07T12:00:00Z"):
         with pytest.raises(ValidationError):
             dt_adapter.validate_python(bad_dt)
+
+
+def test_pydantic_normalized_emoji_type():
+    adapter = TypeAdapter(NormalizedEmoji)
+
+    assert adapter.validate_python("👍") == "👍"
+    assert adapter.validate_python(" ⭐ ") == "⭐"
+    assert adapter.validate_python("⭐️") == "⭐️"
+    assert adapter.validate_python(98765) == "98765"
+    assert adapter.validate_python("00042") == "42"
+    assert adapter.validate_python("<:star:00012345>") == "12345"
+    assert adapter.validate_python("<a:party_star:987654321>") == "987654321"
+
+    for bad_emoji in (0, -1, MAX_BIGINT + 1, "<:zero:000>", "", "   ", ":star:", True, False, None):
+        with pytest.raises(ValidationError):
+            adapter.validate_python(bad_emoji)
 
 
 def test_ensure_utc_datetime_normalizes_and_validates():

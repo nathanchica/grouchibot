@@ -21,8 +21,9 @@ This guide outlines how **grouchibot** is structured, how commands and events fl
 | **`command_docs/`** | Immutable `CommandDoc` metadata trees used for mention usage embeds. |
 | **`handlers/`** | Discord orchestration (`handle_*`): guild/context checks, admin mention authorization, `defer()`, calling `services/`, mapping errors/outcomes to embeds or `views/`, and sending replies. |
 | **`services/`** | Argument parsing, input validation, domain invariants and permissions (`ServiceError` subclasses — `PartyError`, `FameError`, `TimeoutServiceError`, `ConfigError`, `ProfileError`, and `AdminPermissionError` — carrying `StrEnum` error codes, frozen context dataclasses, and typed `@classmethod` constructors with zero user-facing message formatting), and database orchestration returning typed dataclasses. Guild-scoped services accept `GuildContext` (`services/context.py`, with `UserTarget` / `resolve_user_target_id`) and frozen domain input/spec DTOs (such as `PartyRef`, `CreatePartyInput`, `EditPartyInput`, `JoinPartyInput`, `FameActionSpec`) rather than loose `(db, guild_id)` or repeated action parameters. Never imports `cogs/`, `handlers/`, or `views/`, and never sends Discord messages. |
-| **`views/`** | Embed builders, exhaustive `match` + `assert_never` error formatters (`views/*/formatting.py`, shared helpers in `views/common.py`), and `discord.ui` views/components. Caller-owned interactive views inherit `ViewContextMixin` and accept `ViewContext` (`views/common.py`), verify callers/admins/user restrictions via `views/common.py`, sync `GuildContext` from interactions via `sync_guild_context(...)`, and delegate mutations to `services/`. |
-| **`db/`** | Motor async persistence, Pydantic models, JSON schemas, indexes, atomic transactions, and TTL-cached server config/timeout lookups. Never imports `discord.py` or `GuildContext`. |
+| **`views/`** | Embed builders, plain-text reply formatters, exhaustive `match` + `assert_never` error formatters (`views/*/formatting.py`, shared helpers in `views/common.py`), and `discord.ui` views/components. Caller-owned interactive views inherit `ViewContextMixin` and accept `ViewContext` (`views/common.py`), verify callers/admins/user restrictions via `views/common.py`, sync `GuildContext` from interactions via `sync_guild_context(...)`, and delegate mutations to `services/`. |
+| **`data/`** | PostgreSQL persistence via SQLAlchemy async models, Alembic migrations (`data/migrations/`), Pydantic input validators, executors, query/mutation handlers, and TTL-cached server config/timeout lookups. Never imports `discord.py` or other app layers. |
+| **`db/` *(deprecated)*** | Legacy MongoDB persistence layer retained temporarily for cleanup; new features and updated fame flows build directly on `data/`. |
 | **`utils/`** | Shared reply helpers (`utils/interactions.py`), runtime error webhook alerting (`utils/alerting.py`), formatting, text/emoji utilities, locks, TTL idempotency cache/guards (`utils/idempotency.py`), avatar compositing, and Discord user/name resolution. |
 
 ---
@@ -46,16 +47,15 @@ Trivial commands with a single static embed and no service logic or branching (s
 
 ### Reactions (`on_raw_reaction_add` -> `handle_fame_reaction`)
 
-Reaction fame interleaves cheap gateway checks with service calls to avoid unnecessary MongoDB reads and Discord REST lookups:
+Reaction fame handles both persistent join-in reactions on bot fame replies and 24-hour general reaction fame on user messages:
 
-1. **Payload fast-path (`handlers/fame/reactions.py`)**: Reject DMs, messages older than 24 hours, invalid emojis, bot/system reactors in `payload.member`, and obvious self/bot reactions.
-2. **Service authorization (`services/fame/reactions.py`)**: Load cached `ServerConfig`, match configured fame/defame emoji, and verify the reactor is not restricted (`check_user_restriction` via `resolve_reaction_fame_delta`).
-3. **Discord author lookup (`handlers/fame/reactions.py`)**: Resolve uncached reactor/author info via cache or REST and reject bots, webhooks, or self-reactions.
-4. **Service persistence (`services/fame/reactions.py`)**: Record the fame transaction (`record_reaction_fame`), silently ignoring expected duplicates or domain rejections.
+1. **Payload fast-path (`handlers/fame/reactions.py`)**: Reject DMs, invalid emojis, reactions by the bot itself, and bot/system reactors in `payload.member`.
+2. **Tracked bot fame replies (`resolve_fame_reply_reaction` -> `record_fame_reply_reaction`)**: When `payload.message_author_id` is absent or matches `bot.user.id`, check `fame_messages` in PostgreSQL (no 24-hour age limit). Eligible reactors (matching the stored emoji, excluding `@actor`, sole targets, bots/system accounts, and restricted users) atomically award `+1` fame and increment `join_count`, then schedule a debounced `PartialMessage.edit` (`FameMessageEditDebouncer`) with `allowed_mentions=AllowedMentions.none()`.
+3. **General 24-hour reaction fame (`services/fame/reactions.py`)**: For non-fame messages within 24 hours, load cached `ServerConfig` from `data/`, match configured fame/defame emoji, verify no user restriction (`check_user_restriction`), resolve uncached author info, and record the transaction (`record_reaction_fame`).
 
 ### Interactive Views (`views/`)
 
-Component interactions (`GiveFameButton`, `FameBoardView`, `ConfigEditView`, `TimeoutListView`) run directly inside `views/` callbacks: caller-owned views use `ViewContext` / `ViewContextMixin`, verify callers/admins/user restrictions via `views/common.py`, sync `GuildContext` when needed, call `services/` for validation and persistence (except `FameBoardView` pagination, which calls `db.fame.get_server_fame_board_page`), and update the message or reply ephemerally.
+Component interactions (`FameBoardView`, `ConfigEditView`, `TimeoutListView`, party views) run directly inside `views/` callbacks: caller-owned views use `ViewContext` / `ViewContextMixin`, verify callers/admins/user restrictions via `views/common.py`, sync `GuildContext` when needed, call `services/` for validation and persistence, and update the message or reply ephemerally.
 
 ---
 

@@ -1,12 +1,10 @@
 from datetime import datetime
-from uuid import UUID, uuid4
 
 from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Identity, Index, Text, desc, func, text
-from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from data.common.models import Base, CreatedAtMixin, Snowflake, UTCDateTime, str_enum_column
-from data.fame.constants import FameCardAction, FameSource, FameTransactionType
+from data.fame.constants import FameSource, FameTransactionType
 
 
 class UserFameTotal(Base):
@@ -97,59 +95,65 @@ class FameTransaction(Base):
     )
 
 
-class FameCard(CreatedAtMixin, Base):
-    """Persisted 24-hour interactive fame card metadata stored in `fame_cards`."""
+class FameMessage(CreatedAtMixin, Base):
+    """Persisted bot fame reply metadata stored in `fame_messages`."""
 
-    __tablename__ = "fame_cards"
+    __tablename__ = "fame_messages"
 
-    card_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
+    message_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     server_id: Mapped[Snowflake]
+    channel_id: Mapped[Snowflake]
     actor_id: Mapped[Snowflake]
-    action: Mapped[FameCardAction] = mapped_column(
-        str_enum_column(FameCardAction, constraint_name="action"),
-        nullable=False,
-        default=FameCardAction.RAISE,
-        server_default=text(f"'{FameCardAction.RAISE.value}'"),
-    )
-    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    reaction_emoji: Mapped[str] = mapped_column(Text, nullable=False)
+    emoji_display: Mapped[str] = mapped_column(Text, nullable=False)
+    join_count: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default=text("0"))
 
-    targets: Mapped[list["FameCardTarget"]] = relationship(
-        back_populates="card",
+    targets: Mapped[list["FameMessageTarget"]] = relationship(
+        back_populates="message",
         cascade="all, delete-orphan",
         passive_deletes=True,
         lazy="raise",
-        order_by="[FameCardTarget.sort_order, FameCardTarget.target_id]",
+        order_by="[FameMessageTarget.sort_order, FameMessageTarget.target_id]",
     )
 
     __table_args__ = (
+        CheckConstraint("message_id > 0", name="message_id_positive"),
         CheckConstraint("server_id > 0", name="server_id_positive"),
+        CheckConstraint("channel_id > 0", name="channel_id_positive"),
         CheckConstraint("actor_id > 0", name="actor_id_positive"),
-        CheckConstraint("expires_at > created_at", name="expires_after_created"),
-        Index("ix_fame_cards_expires_at", "expires_at"),
+        CheckConstraint("reaction_emoji ~ '[^[:space:]]'", name="reaction_emoji_nonempty"),
+        CheckConstraint("emoji_display ~ '[^[:space:]]'", name="emoji_display_nonempty"),
+        CheckConstraint("join_count >= 0", name="join_count_nonnegative"),
     )
 
     @property
     def target_ids(self) -> list[int]:
-        """Returns card target user IDs in loaded order."""
+        """Returns all tracked target user IDs in loaded order."""
         return [target.target_id for target in self.targets]
 
+    @property
+    def display_target_ids(self) -> list[int]:
+        """Returns initial non-actor target user IDs displayed in the reply message."""
+        return [target.target_id for target in self.targets if target.target_id != self.actor_id]
 
-class FameCardTarget(Base):
-    """Unique ordered target user entry for a persisted fame card stored in `fame_card_targets`."""
 
-    __tablename__ = "fame_card_targets"
+class FameMessageTarget(Base):
+    """Unique ordered target user entry for a persisted fame reply stored in `fame_message_targets`."""
 
-    card_id: Mapped[UUID] = mapped_column(
-        PG_UUID(as_uuid=True),
-        ForeignKey("fame_cards.card_id", ondelete="CASCADE"),
+    __tablename__ = "fame_message_targets"
+
+    message_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("fame_messages.message_id", ondelete="CASCADE"),
         primary_key=True,
+        autoincrement=False,
     )
     target_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     sort_order: Mapped[int] = mapped_column(BigInteger, Identity(always=True), nullable=False)
 
-    card: Mapped["FameCard"] = relationship(back_populates="targets", lazy="raise")
+    message: Mapped["FameMessage"] = relationship(back_populates="targets", lazy="raise")
 
     __table_args__ = (
         CheckConstraint("target_id > 0", name="target_id_positive"),
-        Index("ix_fame_card_targets_card_order", "card_id", "sort_order", "target_id"),
+        Index("ix_fame_message_targets_message_order", "message_id", "sort_order", "target_id"),
     )

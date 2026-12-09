@@ -1,7 +1,6 @@
 from typing import Final
 
 from services.fame.parser import MAX_FAME_TARGETS
-from utils.constants import MAX_FAME_MESSAGE_LENGTH
 from utils.documentation import CommandDoc
 
 FAME_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
@@ -9,11 +8,11 @@ FAME_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     summary="Give +1 fame to mentioned users, check a user's fame level, or view the fame board.",
     children=(
         CommandDoc(
-            name="@user... [message]",
+            name="@user...",
             summary=(
                 f"Raise fame by 1 for up to {MAX_FAME_TARGETS} mentioned users "
-                f"(optional message up to {MAX_FAME_MESSAGE_LENGTH} chars). "
-                "Mention yourself alongside others to include yourself in the 24-hour Give fame button."
+                "(any trailing text after targets is ignored). "
+                "Others can react to the bot's reply to also raise their fame."
             ),
         ),
         CommandDoc(
@@ -30,13 +29,13 @@ FAME_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
 
 DEFAME_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     name="defame",
-    summary="Drop fame by 1 for one or more mentioned users, with an optional message.",
+    summary="Drop fame by 1 for one or more mentioned users.",
     children=(
         CommandDoc(
-            name="@user... [message]",
+            name="@user...",
             summary=(
                 f"Drop fame by 1 for up to {MAX_FAME_TARGETS} mentioned users "
-                f"(optional message up to {MAX_FAME_MESSAGE_LENGTH} chars)."
+                "(any trailing text after targets is ignored)."
             ),
         ),
     ),

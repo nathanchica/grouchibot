@@ -2,7 +2,6 @@ from datetime import timedelta
 from enum import StrEnum
 from typing import Final
 
-DEFAULT_FAME_CARD_TTL: Final[timedelta] = timedelta(hours=24)
 DEFAULT_FAME_BOARD_LOOKBACK: Final[timedelta] = timedelta(days=7)
 DEFAULT_FAME_BOARD_PAGE_SIZE: Final[int] = 25
 
@@ -14,12 +13,6 @@ class FameTransactionType(StrEnum):
     ADMIN_OVERRIDE = "admin_override"
 
 
-class FameCardAction(StrEnum):
-    """Supported interactive action types for fame cards."""
-
-    RAISE = "raise"
-
-
 class FameSource(StrEnum):
     """Supported trigger sources for fame transactions."""
 
@@ -29,6 +22,7 @@ class FameSource(StrEnum):
     DEFAME_MENTION_COMMAND = "defame_mention_command"
     FAME_SET_COMMAND = "fame_set_command"
     GIVE_FAME_BUTTON = "give_fame_button"
+    FAME_REPLY_REACTION = "fame_reply_reaction"
     FAME_REACTION = "fame_reaction"
     DEFAME_REACTION = "defame_reaction"
 

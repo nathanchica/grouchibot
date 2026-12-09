@@ -20,11 +20,10 @@ from data.config.constants import (
 from data.config.models import ServerConfig, ServerConfigRole
 from data.fame.constants import (
     MENTION_COMMAND_FAME_SOURCES,
-    FameCardAction,
     FameSource,
     FameTransactionType,
 )
-from data.fame.models import FameCard, FameCardTarget, FameTransaction, UserFameTotal
+from data.fame.models import FameMessage, FameMessageTarget, FameTransaction, UserFameTotal
 from data.party.constants import (
     PARTY_ALIAS_MAX_LENGTH,
     PARTY_ALIAS_PATTERN,
@@ -45,8 +44,8 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "server_config_roles",
         "user_fame_totals",
         "fame_transactions",
-        "fame_cards",
-        "fame_card_targets",
+        "fame_messages",
+        "fame_message_targets",
         "parties",
         "party_leaders",
         "party_members",
@@ -63,7 +62,6 @@ FORBIDDEN_IMPORT_ROOTS: frozenset[str] = frozenset(
         "discord",
         "handlers",
         "services",
-        "utils",
         "views",
     }
 )
@@ -182,31 +180,37 @@ def test_fame_postgres_ddl():
     )
     assert "timestamp DESC" in tx_indexes["ix_fame_transactions_server_giver_timestamp"]
 
-    cards_sql = _compile_table_ddl("fame_cards")
-    assert "card_id UUID NOT NULL" in cards_sql
-    assert "server_id BIGINT NOT NULL" in cards_sql
-    assert "actor_id BIGINT NOT NULL" in cards_sql
-    assert "action VARCHAR(32) DEFAULT 'raise' NOT NULL" in cards_sql
-    assert "CONSTRAINT pk_fame_cards PRIMARY KEY (card_id)" in cards_sql
-    assert "CONSTRAINT ck_fame_cards_server_id_positive CHECK (server_id > 0)" in cards_sql
-    assert "CONSTRAINT ck_fame_cards_actor_id_positive CHECK (actor_id > 0)" in cards_sql
-    assert "CONSTRAINT ck_fame_cards_expires_after_created CHECK (expires_at > created_at)" in cards_sql
+    assert "fame_reply_reaction" in tx_sql
 
-    card_indexes = _compile_index_ddls("fame_cards")
-    assert "ON fame_cards (expires_at)" in card_indexes["ix_fame_cards_expires_at"]
+    messages_sql = _compile_table_ddl("fame_messages")
+    assert "message_id BIGINT NOT NULL" in messages_sql
+    assert "server_id BIGINT NOT NULL" in messages_sql
+    assert "channel_id BIGINT NOT NULL" in messages_sql
+    assert "actor_id BIGINT NOT NULL" in messages_sql
+    assert "reaction_emoji TEXT NOT NULL" in messages_sql
+    assert "emoji_display TEXT NOT NULL" in messages_sql
+    assert "join_count BIGINT DEFAULT 0 NOT NULL" in messages_sql
+    assert "CONSTRAINT pk_fame_messages PRIMARY KEY (message_id)" in messages_sql
+    assert "CONSTRAINT ck_fame_messages_message_id_positive CHECK (message_id > 0)" in messages_sql
+    assert "CONSTRAINT ck_fame_messages_server_id_positive CHECK (server_id > 0)" in messages_sql
+    assert "CONSTRAINT ck_fame_messages_channel_id_positive CHECK (channel_id > 0)" in messages_sql
+    assert "CONSTRAINT ck_fame_messages_actor_id_positive CHECK (actor_id > 0)" in messages_sql
+    assert "CONSTRAINT ck_fame_messages_reaction_emoji_nonempty CHECK (reaction_emoji ~ '[^[:space:]]')" in messages_sql
+    assert "CONSTRAINT ck_fame_messages_emoji_display_nonempty CHECK (emoji_display ~ '[^[:space:]]')" in messages_sql
+    assert "CONSTRAINT ck_fame_messages_join_count_nonnegative CHECK (join_count >= 0)" in messages_sql
 
-    card_targets_sql = _compile_table_ddl("fame_card_targets")
-    assert "card_id UUID NOT NULL" in card_targets_sql
-    assert "target_id BIGINT NOT NULL" in card_targets_sql
-    assert "sort_order BIGINT GENERATED ALWAYS AS IDENTITY" in card_targets_sql
-    assert "CONSTRAINT pk_fame_card_targets PRIMARY KEY (card_id, target_id)" in card_targets_sql
-    assert "REFERENCES fame_cards (card_id) ON DELETE CASCADE" in card_targets_sql
-    assert "CONSTRAINT ck_fame_card_targets_target_id_positive CHECK (target_id > 0)" in card_targets_sql
+    message_targets_sql = _compile_table_ddl("fame_message_targets")
+    assert "message_id BIGINT NOT NULL" in message_targets_sql
+    assert "target_id BIGINT NOT NULL" in message_targets_sql
+    assert "sort_order BIGINT GENERATED ALWAYS AS IDENTITY" in message_targets_sql
+    assert "CONSTRAINT pk_fame_message_targets PRIMARY KEY (message_id, target_id)" in message_targets_sql
+    assert "REFERENCES fame_messages (message_id) ON DELETE CASCADE" in message_targets_sql
+    assert "CONSTRAINT ck_fame_message_targets_target_id_positive CHECK (target_id > 0)" in message_targets_sql
 
-    card_target_indexes = _compile_index_ddls("fame_card_targets")
+    message_target_indexes = _compile_index_ddls("fame_message_targets")
     assert (
-        "ON fame_card_targets (card_id, sort_order, target_id)"
-        in card_target_indexes["ix_fame_card_targets_card_order"]
+        "ON fame_message_targets (message_id, sort_order, target_id)"
+        in message_target_indexes["ix_fame_message_targets_message_order"]
     )
 
 
@@ -297,7 +301,6 @@ def test_user_timeouts_postgres_ddl():
 def test_orm_model_instantiation_repr_and_properties():
     now = datetime.now(UTC)
     party_id = uuid4()
-    card_id = uuid4()
 
     config = ServerConfig(
         server_id=111,
@@ -362,21 +365,25 @@ def test_orm_model_instantiation_repr_and_properties():
     )
     assert repr(tx) == "<FameTransaction (transient)>"
 
-    card = FameCard(
-        card_id=card_id,
+    fame_message = FameMessage(
+        message_id=999,
         server_id=111,
+        channel_id=555,
         actor_id=222,
-        action=FameCardAction.RAISE,
+        reaction_emoji="👍",
+        emoji_display="👍",
+        join_count=0,
         created_at=now,
-        expires_at=now + timedelta(hours=24),
         targets=[
-            FameCardTarget(card_id=card_id, target_id=333),
-            FameCardTarget(card_id=card_id, target_id=444),
+            FameMessageTarget(message_id=999, target_id=222),
+            FameMessageTarget(message_id=999, target_id=333),
+            FameMessageTarget(message_id=999, target_id=444),
         ],
     )
-    assert card.target_ids == [333, 444]
-    assert repr(card) == f"<FameCard card_id={card_id!r}>"
-    assert repr(card.targets[0]) == f"<FameCardTarget card_id={card_id!r}, target_id=333>"
+    assert fame_message.target_ids == [222, 333, 444]
+    assert fame_message.display_target_ids == [333, 444]
+    assert repr(fame_message) == "<FameMessage message_id=999>"
+    assert repr(fame_message.targets[0]) == "<FameMessageTarget message_id=999, target_id=222>"
 
     timeout = UserTimeout(
         server_id=111,
@@ -426,8 +433,7 @@ def test_all_datetime_columns_use_utc_normalization():
         "server_config_roles.created_at",
         "user_fame_totals.last_famed_at",
         "fame_transactions.timestamp",
-        "fame_cards.expires_at",
-        "fame_cards.created_at",
+        "fame_messages.created_at",
         "parties.created_at",
         "parties.updated_at",
         "party_leaders.promoted_at",

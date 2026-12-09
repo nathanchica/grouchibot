@@ -19,3 +19,18 @@ class UserFameTotalsPage:
     page_size: int
     total_count: int
     total_pages: int
+
+
+@dataclass(frozen=True, slots=True)
+class FameMessageReactionResult:
+    """Outcome of recording a join-in reaction on a persisted fame reply message."""
+
+    applied: bool
+    message_id: int
+    server_id: int
+    channel_id: int
+    actor_id: int
+    display_target_ids: tuple[int, ...]
+    receiver_ids: tuple[int, ...]
+    emoji_display: str
+    join_count: int

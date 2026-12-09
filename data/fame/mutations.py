@@ -1,20 +1,19 @@
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timedelta
+from datetime import datetime
 
-from data.common.types import SnowflakeInput, UUIDInput
+from data.common.types import SnowflakeInput
 from data.fame.constants import (
-    DEFAULT_FAME_CARD_TTL,
-    FameCardAction,
     FameSource,
     FameTransactionType,
 )
-from data.fame.models import FameCard
+from data.fame.models import FameMessage
 from data.fame.mutation_handlers import (
     handle_adjust_users_fame,
-    handle_create_fame_card,
-    handle_delete_expired_fame_cards,
+    handle_create_fame_message,
+    handle_record_fame_message_reaction,
     handle_set_users_fame,
 )
+from data.fame.types import FameMessageReactionResult
 
 
 async def increment_users_fame(
@@ -134,48 +133,66 @@ async def set_users_fame(
     )
 
 
-async def create_fame_card(
+async def create_fame_message(
     *,
+    message_id: SnowflakeInput,
     server_id: SnowflakeInput,
+    channel_id: SnowflakeInput,
     actor_id: SnowflakeInput,
     target_ids: Iterable[SnowflakeInput],
+    reaction_emoji: SnowflakeInput,
+    emoji_display: str,
     curr_time: datetime,
-    action: FameCardAction | str = FameCardAction.RAISE,
-    ttl: timedelta = DEFAULT_FAME_CARD_TTL,
-    card_id: UUIDInput | None = None,
-) -> FameCard:
-    """Persists a fame action card record for interactive button state across restarts.
+) -> FameMessage:
+    """Persists a bot fame reply message for reaction join-in tracking across restarts.
 
     Args:
+        message_id: Discord message snowflake ID of the bot's reply.
         server_id: Server Discord snowflake ID.
-        actor_id: Discord snowflake ID of the user who triggered the card.
-        target_ids: Non-empty iterable of target user IDs (deduplicated preserving order).
-        curr_time: Current UTC timestamp used for `created_at` and computing `expires_at`.
-        action: Interactive action type stored on the card.
-        ttl: Positive lifetime from creation until the card expires.
-        card_id: Optional explicit UUID for the card (generated automatically if `None`).
+        channel_id: Channel Discord snowflake ID containing the reply.
+        actor_id: Discord snowflake ID of the user who ran the fame command.
+        target_ids: Non-empty iterable of tracked target user IDs (deduplicated preserving order).
+        reaction_emoji: Normalized configured emoji (Unicode emoji or custom emoji ID).
+        emoji_display: Rendered emoji string used in the reply text (e.g. `👍` or `<:name:id>`).
+        curr_time: Current UTC timestamp written to `created_at`.
 
     Returns:
-        The persisted `FameCard` with its ordered `targets` relationship loaded.
+        The persisted `FameMessage` with its ordered `targets` relationship loaded.
     """
-    return await handle_create_fame_card(
+    return await handle_create_fame_message(
+        message_id=message_id,
         server_id=server_id,
+        channel_id=channel_id,
         actor_id=actor_id,
         target_ids=target_ids,
+        reaction_emoji=reaction_emoji,
+        emoji_display=emoji_display,
         curr_time=curr_time,
-        action=action,
-        ttl=ttl,
-        card_id=card_id,
     )
 
 
-async def delete_expired_fame_cards(*, curr_time: datetime) -> int:
-    """Deletes expired fame cards and cascades to their target rows.
+async def record_fame_message_reaction(
+    *,
+    message_id: SnowflakeInput,
+    server_id: SnowflakeInput,
+    giver_id: SnowflakeInput,
+    curr_time: datetime,
+) -> FameMessageReactionResult | None:
+    """Atomically applies +1 fame from a join-in reaction and increments `join_count`.
 
     Args:
-        curr_time: Current UTC timestamp used as the expiration cutoff.
+        message_id: Discord message snowflake ID of the bot's fame reply.
+        server_id: Server Discord snowflake ID.
+        giver_id: Discord snowflake ID of the reacting user.
+        curr_time: Current UTC timestamp written to audit transactions and `last_famed_at`.
 
     Returns:
-        Number of expired `FameCard` rows deleted (with `fame_card_targets` cascaded).
+        A `FameMessageReactionResult` when `message_id` exists for `server_id`, or `None` if
+        missing or belonging to another server.
     """
-    return await handle_delete_expired_fame_cards(curr_time=curr_time)
+    return await handle_record_fame_message_reaction(
+        message_id=message_id,
+        server_id=server_id,
+        giver_id=giver_id,
+        curr_time=curr_time,
+    )

@@ -13,18 +13,28 @@ from handlers.fame.slash import (
 from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.fame.actions import AdminSetFameResult, FameActionResult
-from services.fame.common import SLASH_DROP_FAME, SLASH_RAISE_FAME, FameActionSpec, FameProfileSummary
+from services.fame.common import (
+    SLASH_DROP_FAME,
+    SLASH_RAISE_FAME,
+    FameActionSpec,
+    FameProfileSummary,
+    ResolvedFameReactionEmoji,
+)
 from services.fame.errors import FameError
-from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR, MAX_FAME_MESSAGE_LENGTH
-from views.fame.card import FameActionView, GiveFameButton
-
-TEST_CARD_ID = "0123456789abcdef0123456789abcdef"
+from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
 
 
-def _make_member(user_id: int, *, display_name: str = "Member", bot: bool = False) -> MagicMock:
+def _make_member(
+    user_id: int,
+    *,
+    display_name: str = "Member",
+    bot: bool = False,
+    system: bool = False,
+) -> MagicMock:
     member = MagicMock(spec=discord.Member)
     member.id = user_id
     member.bot = bot
+    member.system = system
     member.display_name = display_name
     member.mention = f"<@{user_id}>"
     member.display_avatar = MagicMock()
@@ -44,13 +54,17 @@ def _make_interaction(
     else:
         interaction.guild = MagicMock(spec=discord.Guild)
         interaction.guild.id = guild_id
+    interaction.channel_id = 555
     interaction.user = _make_member(actor_id, display_name="Alice")
     interaction.response = MagicMock()
     interaction.response.send_message = AsyncMock()
     interaction.response.defer = AsyncMock()
     interaction.delete_original_response = AsyncMock()
     interaction.followup = MagicMock()
-    interaction.followup.send = AsyncMock(return_value=followup_message or MagicMock(spec=discord.Message))
+    msg = followup_message or MagicMock(spec=discord.Message, id=999, channel=MagicMock(id=555))
+    if not isinstance(getattr(msg, "add_reaction", None), AsyncMock):
+        msg.add_reaction = AsyncMock()
+    interaction.followup.send = AsyncMock(return_value=msg)
     return interaction
 
 
@@ -96,39 +110,48 @@ async def test_handle_slash_adjust_fame_rejects_outside_guild_and_invalid_inputs
     bot_interaction.response.defer.assert_not_awaited()
     mock_adjust.assert_not_awaited()
 
-    for bad_message, expected_msg in (
-        ("a" * (MAX_FAME_MESSAGE_LENGTH + 1), f"Message must be {MAX_FAME_MESSAGE_LENGTH} characters or fewer."),
-        ("join https://example.com", "Message cannot contain links or server invites."),
-    ):
-        msg_interaction = _make_interaction()
-        with patch("handlers.fame.slash.adjust_user_fame", new=AsyncMock()) as mock_adjust:
-            await handle_slash_adjust_fame(
-                db=db,
-                interaction=msg_interaction,
-                user=bob,
-                spec=SLASH_RAISE_FAME,
-                message=bad_message,
-            )
-        msg_interaction.response.send_message.assert_awaited_once_with(expected_msg, ephemeral=True)
-        msg_interaction.response.defer.assert_not_awaited()
-        mock_adjust.assert_not_awaited()
+    system_interaction = _make_interaction()
+    system_target = _make_member(555, display_name="Discord", system=True)
+    with patch("handlers.fame.slash.adjust_user_fame", new=AsyncMock()) as mock_adjust:
+        await handle_slash_adjust_fame(
+            db=db,
+            interaction=system_interaction,
+            user=system_target,
+            spec=SLASH_RAISE_FAME,
+        )
+    system_interaction.response.send_message.assert_awaited_once_with(
+        "You cannot raise fame for a system account!",
+        ephemeral=True,
+    )
+    system_interaction.response.defer.assert_not_awaited()
+    mock_adjust.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
-    ("spec", "raw_message", "expected_message", "card_id"),
+    ("spec", "join_emoji", "expected_text"),
     [
-        (SLASH_RAISE_FAME, "  Great carry!  ", '### "Great carry!"', TEST_CARD_ID),
-        (SLASH_DROP_FAME, "   \t ", None, None),
+        (
+            SLASH_RAISE_FAME,
+            ResolvedFameReactionEmoji(reaction_emoji="👍", emoji_display="👍", react_arg="👍"),
+            (
+                "<@222> has raised <@333>'s level of fame. "
+                "React to this message with 👍 to also raise their level of fame."
+            ),
+        ),
+        (
+            SLASH_DROP_FAME,
+            None,
+            "<@222> has dropped <@333>'s level of fame.",
+        ),
     ],
 )
-async def test_handle_slash_adjust_fame_success_defers_and_sends_action_view(
+async def test_handle_slash_adjust_fame_success_defers_and_sends_plain_reply(
     spec: FameActionSpec,
-    raw_message: str,
-    expected_message: str | None,
-    card_id: str | None,
+    join_emoji: ResolvedFameReactionEmoji | None,
+    expected_text: str,
 ):
-    db = MagicMock()
-    sent_message = MagicMock(spec=discord.Message)
+    sent_message = MagicMock(spec=discord.Message, id=999, channel=MagicMock(id=555))
+    sent_message.add_reaction = AsyncMock()
     interaction = _make_interaction(followup_message=sent_message)
     bob = _make_member(333, display_name="Bob")
 
@@ -136,57 +159,57 @@ async def test_handle_slash_adjust_fame_success_defers_and_sends_action_view(
     interaction.response.defer.side_effect = lambda **kwargs: events.append("defer")
     result = FameActionResult(
         new_totals={"333": 10},
-        embed_color=EmbedColor.BLURPLE.hex_value,
-        card_id=card_id,
+        join_emoji=join_emoji,
     )
 
     async def fake_adjust(**kwargs):
         events.append("service")
         return result
 
-    with patch("handlers.fame.slash.adjust_user_fame", new=AsyncMock(side_effect=fake_adjust)) as mock_adjust:
+    with (
+        patch("handlers.fame.slash.adjust_user_fame", new=AsyncMock(side_effect=fake_adjust)) as mock_adjust,
+        patch("handlers.fame.common.persist_fame_message_safely", new=AsyncMock(return_value=True)) as mock_save,
+    ):
         await handle_slash_adjust_fame(
-            db=db,
+            db=None,
             interaction=interaction,
             user=bob,
             spec=spec,
-            message=raw_message,
         )
 
     assert events == ["defer", "service"]
     interaction.response.defer.assert_awaited_once_with()
     mock_adjust.assert_awaited_once_with(
-        ctx=GuildContext.from_interaction(db=db, interaction=interaction),
+        ctx=GuildContext.from_interaction(db=None, interaction=interaction),
         actor=interaction.user,
         target=bob,
         spec=spec,
     )
 
     interaction.followup.send.assert_awaited_once()
+    send_args = interaction.followup.send.await_args.args
     send_kwargs = interaction.followup.send.await_args.kwargs
-    view = send_kwargs["view"]
-    assert isinstance(view, FameActionView)
-    assert view.message is sent_message
-    assert view.db is db
-    assert view.actor_id == 222
-    assert view.target_ids == (333,)
-    assert view.container.accent_colour == EmbedColor.BLURPLE.hex_value
-    assert spec.action_past in view.text_display.content
-    if expected_message is None:
-        assert view.message_display is None
-    else:
-        assert view.message_display is not None
-        assert view.message_display.content == expected_message
-    if card_id is not None:
-        assert isinstance(view.action_button, GiveFameButton)
-    else:
-        assert view.action_button is None
-
+    assert send_args == (expected_text,)
+    assert send_kwargs["wait"] is True
+    assert "view" not in send_kwargs
     allowed_mentions = send_kwargs["allowed_mentions"]
     assert isinstance(allowed_mentions, discord.AllowedMentions)
     assert allowed_mentions.everyone is False
     assert allowed_mentions.roles is False
-    assert allowed_mentions.users == [interaction.user, bob]
+    assert allowed_mentions.users is False
+
+    if join_emoji is not None:
+        mock_save.assert_awaited_once()
+        assert mock_save.await_args.kwargs["message_id"] == 999
+        assert mock_save.await_args.kwargs["channel_id"] == 555
+        assert mock_save.await_args.kwargs["actor_id"] == 222
+        assert mock_save.await_args.kwargs["target_ids"] == [333]
+        assert mock_save.await_args.kwargs["reaction_emoji"] == join_emoji.reaction_emoji
+        assert mock_save.await_args.kwargs["emoji_display"] == join_emoji.emoji_display
+        sent_message.add_reaction.assert_awaited_once_with(join_emoji.react_arg)
+    else:
+        mock_save.assert_not_awaited()
+        sent_message.add_reaction.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -350,7 +373,7 @@ async def test_handle_slash_fame_board_with_and_without_guild(guild_id: int | No
     with patch("handlers.fame.slash.get_embed_color", new=AsyncMock(return_value=expected_color)) as mock_color:
         await handle_slash_fame_board(db=db, interaction=interaction)
 
-    mock_color.assert_awaited_once_with(db=db, guild_id=guild_id)
+    mock_color.assert_awaited_once_with(db=db, guild_id=guild_id, use_postgres=True)
     interaction.response.send_message.assert_awaited_once()
     embed = interaction.response.send_message.await_args.kwargs["embed"]
     assert isinstance(embed, discord.Embed)

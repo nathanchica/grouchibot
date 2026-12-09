@@ -9,6 +9,7 @@ from discord.ext import commands
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from data.common.errors import DuplicateRecordError as PgDuplicateRecordError
+from data.common.validators import ensure_utc_datetime
 from data.fame.mutations import (
     decrement_users_fame as pg_decrement_users_fame,
 )
@@ -16,24 +17,18 @@ from data.fame.mutations import (
     increment_users_fame as pg_increment_users_fame,
 )
 from data.fame.queries import has_fame_transaction as pg_has_fame_transaction
-from db.errors import DuplicateRecordError
-from db.fame import (
-    FameBoardPage,
-    build_mention_idempotency_key,
-    get_server_fame_board_page,
-    has_mention_command_executed,
-    modify_users_fame,
-)
-from db.validators import ensure_utc_datetime
+from data.fame.validators import build_mention_idempotency_key
+from db.fame import FameBoardPage
 from services.common import get_embed_color
 from services.context import GuildContext
 from services.errors import is_database_error
 from services.fame.common import (
     FameActionSpec,
     FameProfileSummary,
-    create_fame_card_safely,
+    ResolvedFameReactionEmoji,
     get_user_fame_summary,
     load_server_fame_board_page,
+    resolve_fame_join_emoji,
 )
 from services.fame.errors import FameError, FameErrorCode
 from services.fame.parser import (
@@ -41,8 +36,6 @@ from services.fame.parser import (
     parse_fame_check_args,
     parse_fame_mention_args,
 )
-from utils.avatars import build_group_avatar_file
-from utils.experimentation import FeatureFlag, is_feature_enabled
 from utils.lock import KeyedAsyncLock
 from utils.user import resolve_display_names
 
@@ -56,9 +49,7 @@ class MentionFameResult:
     status: Literal["already_executed", "show_usage", "rejected", "error", "success"]
     error: FameError | None = None
     parsed: FameMentionParseResult | None = None
-    embed_color: int | None = None
-    card_id: str | None = None
-    avatar_file: discord.File | None = None
+    join_emoji: ResolvedFameReactionEmoji | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,42 +73,6 @@ class MentionFameBoardResult:
     embed_color: int | None = None
 
 
-async def prepare_mention_reply_assets(
-    *,
-    ctx: GuildContext,
-    spec: FameActionSpec,
-    actor_id: str,
-    all_targets: tuple[discord.Member, ...],
-) -> tuple[int, str | None, discord.File | None]:
-    """Concurrently resolves embed color, optional FameCard ID, and optional group avatar banner."""
-    card_target_ids = [str(member.id) for member in all_targets]
-
-    async def _maybe_create_card() -> str | None:
-        if not spec.include_join_in_button:
-            return None
-        return await create_fame_card_safely(
-            ctx=ctx,
-            actor_id=actor_id,
-            target_ids=card_target_ids,
-        )
-
-    async def _maybe_build_avatars() -> discord.File | None:
-        if len(all_targets) < 2:
-            return None
-        try:
-            return await build_group_avatar_file(members=all_targets)
-        except Exception:
-            logger.warning("Failed to build group avatar banner in server %s", ctx.guild_id, exc_info=True)
-            return None
-
-    embed_color, card_id, avatar_file = await asyncio.gather(
-        get_embed_color(db=ctx.db, guild_id=ctx.guild_id),
-        _maybe_create_card(),
-        _maybe_build_avatars(),
-    )
-    return embed_color, card_id, avatar_file
-
-
 async def execute_mention_fame(
     *,
     db: AsyncIOMotorDatabase | None,
@@ -126,23 +81,15 @@ async def execute_mention_fame(
     args: str | None,
     spec: FameActionSpec,
 ) -> MentionFameResult:
-    """Runs idempotency locking, argument parsing, batch fame mutation, and asset prep."""
-    ctx = GuildContext.from_command(context=context, db=db)
+    """Runs idempotency locking, argument parsing, batch fame mutation, and emoji resolution."""
+    ctx = GuildContext.from_command(context=context, db=db, require_db=False)
     source_message_id = str(context.message.id)
 
     async with mention_locks.acquire((ctx.server_id, source_message_id)):
-        use_postgres = is_feature_enabled(FeatureFlag.USE_POSTGRES)
-        if use_postgres:
-            already_executed = await pg_has_fame_transaction(
-                server_id=ctx.server_id,
-                idempotency_key=build_mention_idempotency_key(message_id=source_message_id),
-            )
-        else:
-            already_executed = await has_mention_command_executed(
-                db=ctx.db,
-                server_id=ctx.server_id,
-                message_id=source_message_id,
-            )
+        already_executed = await pg_has_fame_transaction(
+            server_id=ctx.guild_id,
+            idempotency_key=build_mention_idempotency_key(message_id=source_message_id),
+        )
         if already_executed:
             return MentionFameResult(status="already_executed")
 
@@ -153,45 +100,34 @@ async def execute_mention_fame(
         if not parsed.success:
             return MentionFameResult(status="rejected", error=parsed.error)
 
-        actor_id = str(context.author.id)
-        receiver_ids = [str(member.id) for member in parsed.targets]
+        actor_id = context.author.id
+        receiver_ids = [member.id for member in parsed.targets]
         if actor_id in receiver_ids:
             return MentionFameResult(status="rejected", error=FameError.self_fame(action=spec.action))
 
+        curr_time = datetime.now(UTC) if ctx.now is None else ensure_utc_datetime(ctx.now)
         try:
-            if use_postgres:
-                curr_time = datetime.now(UTC) if ctx.now is None else ensure_utc_datetime(ctx.now)
-                if spec.delta >= 0:
-                    await pg_increment_users_fame(
-                        server_id=ctx.server_id,
-                        giver_id=actor_id,
-                        receiver_ids=receiver_ids,
-                        source=spec.source.value,
-                        curr_time=curr_time,
-                        amount=spec.delta,
-                        source_id=source_message_id,
-                    )
-                else:
-                    await pg_decrement_users_fame(
-                        server_id=ctx.server_id,
-                        giver_id=actor_id,
-                        receiver_ids=receiver_ids,
-                        source=spec.source.value,
-                        curr_time=curr_time,
-                        amount=-spec.delta,
-                        source_id=source_message_id,
-                    )
-            else:
-                await modify_users_fame(
-                    db=ctx.db,
-                    server_id=ctx.server_id,
+            if spec.delta >= 0:
+                await pg_increment_users_fame(
+                    server_id=ctx.guild_id,
                     giver_id=actor_id,
                     receiver_ids=receiver_ids,
+                    source=spec.source.value,
+                    curr_time=curr_time,
                     amount=spec.delta,
-                    source=spec.source,
                     source_id=source_message_id,
                 )
-        except (DuplicateRecordError, PgDuplicateRecordError):
+            else:
+                await pg_decrement_users_fame(
+                    server_id=ctx.guild_id,
+                    giver_id=actor_id,
+                    receiver_ids=receiver_ids,
+                    source=spec.source.value,
+                    curr_time=curr_time,
+                    amount=-spec.delta,
+                    source_id=source_message_id,
+                )
+        except PgDuplicateRecordError:
             return MentionFameResult(status="already_executed")
         except FameError as err:
             if err.code is FameErrorCode.DUPLICATE_ACTION:
@@ -203,18 +139,11 @@ async def execute_mention_fame(
             logger.exception("Failed to %s fame for targets %s via mention command", spec.action, receiver_ids)
             return MentionFameResult(status="error")
 
-        embed_color, card_id, avatar_file = await prepare_mention_reply_assets(
-            ctx=ctx,
-            spec=spec,
-            actor_id=actor_id,
-            all_targets=parsed.all_targets,
-        )
+        join_emoji = await resolve_fame_join_emoji(ctx=ctx) if spec.include_join_in_reaction else None
         return MentionFameResult(
             status="success",
             parsed=parsed,
-            embed_color=embed_color,
-            card_id=card_id,
-            avatar_file=avatar_file,
+            join_emoji=join_emoji,
         )
 
 
@@ -229,7 +158,7 @@ async def execute_mention_fame_check(
     if not parsed.success or parsed.target is None:
         return MentionFameCheckResult(status="rejected", error=parsed.error)
 
-    ctx = GuildContext.from_command(context=context, db=db)
+    ctx = GuildContext.from_command(context=context, db=db, require_db=False)
     try:
         summary = await get_user_fame_summary(
             ctx=ctx,
@@ -268,22 +197,17 @@ async def execute_mention_fame_board(
             error=FameError.parse(code=FameErrorCode.PARSE_INVALID_BOARD_USAGE, action="board"),
         )
 
-    ctx = GuildContext.from_command(context=context, db=db)
-    board_lookup = (
-        load_server_fame_board_page(
-            db=ctx.db,
-            server_id=ctx.server_id,
-            page=0,
-            page_size=page_size,
-            curr_time=ctx.now,
-        )
-        if is_feature_enabled(FeatureFlag.USE_POSTGRES)
-        else get_server_fame_board_page(db=ctx.db, server_id=ctx.server_id, page=0, page_size=page_size)
-    )
+    ctx = GuildContext.from_command(context=context, db=db, require_db=False)
     try:
         board_page, embed_color = await asyncio.gather(
-            board_lookup,
-            get_embed_color(db=ctx.db, guild_id=ctx.guild_id),
+            load_server_fame_board_page(
+                db=ctx.db,
+                server_id=ctx.guild_id,
+                page=0,
+                page_size=page_size,
+                curr_time=ctx.now,
+            ),
+            get_embed_color(db=ctx.db, guild_id=ctx.guild_id, use_postgres=True),
         )
     except Exception as err:
         if is_database_error(exc=err):

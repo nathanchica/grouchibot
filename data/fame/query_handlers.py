@@ -4,13 +4,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.pagination import compute_page_bounds
 from data.common.retry import run_read
-from data.common.types import SnowflakeInput, UUIDInput
+from data.common.types import SnowflakeInput
 from data.fame import executors
 from data.fame.constants import DEFAULT_FAME_BOARD_LOOKBACK, DEFAULT_FAME_BOARD_PAGE_SIZE
-from data.fame.models import FameCard, UserFameTotal
+from data.fame.models import FameMessage, UserFameTotal
 from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
 from data.fame.validators import (
-    GetFameCardInput,
+    GetFameMessageInput,
     GetUserFameTotalInput,
     GetUserFameTotalsInput,
     HasFameTransactionInput,
@@ -137,26 +137,17 @@ async def handle_has_fame_transaction(
     return await run_read(_read)
 
 
-async def handle_get_fame_card(
+async def handle_get_fame_message(
     *,
-    card_id: UUIDInput,
-    curr_time: datetime,
-    include_expired: bool = False,
-) -> FameCard | None:
-    """Validates `card_id` and returns the matching `FameCard` if present and active."""
-    params = GetFameCardInput(card_id=card_id, curr_time=curr_time, include_expired=include_expired)
+    message_id: SnowflakeInput,
+) -> FameMessage | None:
+    """Validates `message_id` and returns the matching `FameMessage` if present."""
+    params = GetFameMessageInput(message_id=message_id)
 
-    async def _read(session: AsyncSession) -> FameCard | None:
-        return await executors.select_fame_card(
+    async def _read(session: AsyncSession) -> FameMessage | None:
+        return await executors.select_fame_message(
             session=session,
-            card_id=params.card_id,
-            curr_time=params.curr_time,
-            include_expired=params.include_expired,
+            message_id=params.message_id,
         )
 
-    card = await run_read(_read)
-    if card is None:
-        return None
-    if not params.include_expired and card.expires_at <= params.curr_time:
-        return None
-    return card
+    return await run_read(_read)

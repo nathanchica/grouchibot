@@ -4,7 +4,6 @@ from collections.abc import Sequence
 
 from data.common.types import UNSET as PG_UNSET
 from data.config.models import ServerConfig as PgServerConfig
-from data.fame.models import FameCard as PgFameCard
 from data.fame.types import UserFameTotalsPage
 from data.party.models import Party as PgParty
 from data.party.models import PartyMember as PgPartyMember
@@ -37,7 +36,7 @@ from db.constants import (
     PartyMembershipType,
 )
 from db.fame import FameBoardEntry, FameBoardPage
-from db.models import FameCard, Party, PartyMember, ServerConfig, UserTimeout
+from db.models import Party, PartyMember, ServerConfig, UserTimeout
 from db.parties.types import (
     UNSET as DB_UNSET,
 )
@@ -84,19 +83,6 @@ def to_user_timeout(*, timeout: PgUserTimeout) -> UserTimeout:
         moderator_id=str(timeout.moderator_id),
         created_at=timeout.created_at,
         expires_at=timeout.expires_at,
-    )
-
-
-def to_fame_card(*, card: PgFameCard) -> FameCard:
-    """Converts a Postgres `FameCard` ORM model into the service `FameCard` DTO."""
-    return FameCard(
-        card_id=card.card_id.hex,
-        server_id=str(card.server_id),
-        actor_id=str(card.actor_id),
-        target_ids=[str(user_id) for user_id in card.target_ids],
-        action=card.action.value,
-        created_at=card.created_at,
-        expires_at=card.expires_at,
     )
 
 

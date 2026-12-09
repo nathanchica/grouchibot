@@ -7,6 +7,8 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
+from utils.emoji import normalize_emoji
+
 
 def ensure_utc_datetime(value: datetime) -> datetime:
     """Normalizes a datetime to timezone-aware UTC (treating naive datetimes as UTC).
@@ -157,3 +159,16 @@ def normalize_single_line(*, text: str) -> str | None:
     if not collapsed or not _has_visible_chars(text=collapsed):
         return None
     return collapsed
+
+
+def _coerce_emoji(value: object) -> str:
+    normalized = normalize_emoji(value)
+    if normalized.isascii() and normalized.isdigit():
+        parsed = int(normalized)
+        if parsed <= 0 or parsed > MAX_BIGINT:
+            raise ValueError(f"emoji ID must be between 1 and {MAX_BIGINT}")
+        return str(parsed)
+    return normalized
+
+
+NormalizedEmoji = Annotated[str, BeforeValidator(_coerce_emoji)]

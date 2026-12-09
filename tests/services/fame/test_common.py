@@ -1,21 +1,27 @@
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import discord
 import pytest
 
+from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
 from db.constants import EmbedColor, FameSource
-from db.models import FameCard, UserFameTotal
+from db.fame import FameBoardEntry, FameBoardPage
 from services.context import GuildContext
 from services.fame.common import (
+    DEFAULT_FAME_JOIN_EMOJI,
     MENTION_DROP_FAME,
     MENTION_RAISE_FAME,
     SLASH_DROP_FAME,
     SLASH_RAISE_FAME,
     FameProfileSummary,
-    create_fame_card_safely,
+    ResolvedFameReactionEmoji,
     get_user_fame_summary,
-    validate_fame_message,
+    load_server_fame_board_page,
+    persist_fame_message_safely,
+    resolve_fame_join_emoji,
     validate_fame_target,
 )
 from services.fame.errors import FameError, FameErrorCode
@@ -55,73 +61,127 @@ def test_validate_fame_target():
     assert sys_exc.value.context.is_system is True
 
 
-def test_validate_fame_message():
-    assert validate_fame_message(message=None) is None
-    assert validate_fame_message(message="   \u200b  ") is None
-    assert validate_fame_message(message="  nice   carry!  ", max_length=140) == "nice carry!"
+async def test_resolve_fame_join_emoji_fallbacks_and_custom_emoji(caplog: pytest.LogCaptureFixture):
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 111
+    custom_emoji = MagicMock(spec=discord.Emoji)
+    custom_emoji.id = 777
+    custom_emoji.available = True
+    custom_emoji.__str__ = MagicMock(return_value="<:plusfame:777>")
+    unavailable_emoji = MagicMock(spec=discord.Emoji)
+    unavailable_emoji.id = 888
+    unavailable_emoji.available = False
+    guild.get_emoji = MagicMock(side_effect=lambda eid: {777: custom_emoji, 888: unavailable_emoji}.get(eid))
 
-    with pytest.raises(FameError) as long_exc:
-        validate_fame_message(message="x" * 10, max_length=5)
-    assert long_exc.value.code is FameErrorCode.MESSAGE_TOO_LONG
-    assert long_exc.value.context.max_length == 5
-
-    with pytest.raises(FameError) as url_exc:
-        validate_fame_message(message="join discord.gg/abc", max_length=140)
-    assert url_exc.value.code is FameErrorCode.MESSAGE_CONTAINS_URL_OR_INVITE
-    assert url_exc.value.context.max_length is None
-
-
-async def test_create_fame_card_safely_success_and_error_fallback(caplog: pytest.LogCaptureFixture):
-    db = MagicMock()
-    ctx = GuildContext(db=db, guild_id=111)
-    now = datetime.now(UTC)
-    card = FameCard(
-        card_id="0123456789abcdef0123456789abcdef",
-        server_id="111",
-        actor_id="222",
-        target_ids=["333", "444"],
-        action="raise",
-        created_at=now,
-        expires_at=now + timedelta(hours=24),
+    ctx = GuildContext(db=None, guild_id=111, guild=guild)
+    default_expected = ResolvedFameReactionEmoji(
+        reaction_emoji=DEFAULT_FAME_JOIN_EMOJI,
+        emoji_display=DEFAULT_FAME_JOIN_EMOJI,
+        react_arg=DEFAULT_FAME_JOIN_EMOJI,
     )
 
-    with patch("services.fame.common.create_fame_card_record", new=AsyncMock(return_value=card)) as mock_create:
-        card_id = await create_fame_card_safely(
-            ctx=ctx,
-            actor_id="222",
-            target_ids=["333", "444"],
+    with (
+        caplog.at_level(logging.WARNING),
+        patch("services.fame.common.pg_get_server_config", new=AsyncMock(side_effect=RuntimeError("db down"))),
+    ):
+        assert await resolve_fame_join_emoji(ctx=ctx) == default_expected
+    assert "falling back to 👍" in caplog.text
+
+    with patch(
+        "services.fame.common.pg_get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id=None))
+    ):
+        assert await resolve_fame_join_emoji(ctx=ctx) == default_expected
+
+    with patch(
+        "services.fame.common.pg_get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id="⭐"))
+    ):
+        assert await resolve_fame_join_emoji(ctx=ctx) == ResolvedFameReactionEmoji(
+            reaction_emoji="⭐",
+            emoji_display="⭐",
+            react_arg="⭐",
         )
 
-    assert card_id == "0123456789abcdef0123456789abcdef"
+    with patch(
+        "services.fame.common.pg_get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id="777"))
+    ):
+        resolved_custom = await resolve_fame_join_emoji(ctx=ctx)
+    assert resolved_custom.reaction_emoji == "777"
+    assert resolved_custom.emoji_display == "<:plusfame:777>"
+    assert resolved_custom.react_arg is custom_emoji
+
+    # Falls back to bot.get_guild(ctx.guild_id) when ctx.guild is None
+    bot = MagicMock(spec=discord.Client)
+    bot.get_guild = MagicMock(return_value=guild)
+    guildless_ctx = GuildContext(db=None, guild_id=111, guild=None, bot=bot)
+    with patch(
+        "services.fame.common.pg_get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id="777"))
+    ):
+        resolved_via_bot = await resolve_fame_join_emoji(ctx=guildless_ctx)
+    assert resolved_via_bot == resolved_custom
+    bot.get_guild.assert_called_once_with(111)
+
+    # Unavailable or missing custom emoji falls back to 👍
+    with patch(
+        "services.fame.common.pg_get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id="888"))
+    ):
+        assert await resolve_fame_join_emoji(ctx=ctx) == default_expected
+    with patch(
+        "services.fame.common.pg_get_server_config", new=AsyncMock(return_value=SimpleNamespace(fame_emoji_id="999"))
+    ):
+        assert await resolve_fame_join_emoji(ctx=ctx) == default_expected
+
+
+async def test_persist_fame_message_safely_success_and_error_fallback(caplog: pytest.LogCaptureFixture):
+    now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+    ctx = GuildContext(db=None, guild_id=111, now=now)
+
+    with patch("services.fame.common.pg_create_fame_message", new=AsyncMock(return_value=MagicMock())) as mock_create:
+        ok = await persist_fame_message_safely(
+            ctx=ctx,
+            message_id=999,
+            channel_id=555,
+            actor_id=222,
+            target_ids=[333, 444],
+            reaction_emoji="👍",
+            emoji_display="👍",
+        )
+
+    assert ok is True
     mock_create.assert_awaited_once_with(
-        db=db,
-        server_id="111",
-        actor_id="222",
-        target_ids=["333", "444"],
-        action="raise",
+        message_id=999,
+        server_id=111,
+        channel_id=555,
+        actor_id=222,
+        target_ids=[333, 444],
+        reaction_emoji="👍",
+        emoji_display="👍",
+        curr_time=now,
     )
 
     with (
         caplog.at_level(logging.ERROR),
-        patch("services.fame.common.create_fame_card_record", new=AsyncMock(side_effect=RuntimeError("db error"))),
+        patch("services.fame.common.pg_create_fame_message", new=AsyncMock(side_effect=RuntimeError("db error"))),
     ):
-        fallback = await create_fame_card_safely(
+        fallback = await persist_fame_message_safely(
             ctx=ctx,
-            actor_id="222",
-            target_ids=["333"],
+            message_id=999,
+            channel_id=555,
+            actor_id=222,
+            target_ids=[333],
+            reaction_emoji="👍",
+            emoji_display="👍",
         )
 
-    assert fallback is None
-    assert "Failed to create fame card" in caplog.text
+    assert fallback is False
+    assert "Failed to persist fame message 999" in caplog.text
 
 
 async def test_get_user_fame_summary_loads_profile_and_embed_color():
-    db = MagicMock()
-    ctx = GuildContext(db=db, guild_id=111)
-    profile = UserFameTotal(server_id="111", user_id="333", total_fame=42)
+    ctx = GuildContext(db=None, guild_id=111)
+    pg_total = SimpleNamespace(total_fame=42)
 
     with (
-        patch("services.fame.common.get_user_fame_profile", new=AsyncMock(return_value=profile)) as mock_profile,
+        patch("services.fame.common.pg_get_user_fame_total", new=AsyncMock(return_value=pg_total)) as mock_total,
         patch(
             "services.fame.common.get_embed_color",
             new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
@@ -130,8 +190,46 @@ async def test_get_user_fame_summary_loads_profile_and_embed_color():
         summary = await get_user_fame_summary(ctx=ctx, user=333)
 
     assert summary == FameProfileSummary(total_fame=42, embed_color=EmbedColor.BLURPLE.hex_value)
-    mock_profile.assert_awaited_once_with(db=db, server_id="111", user_id="333")
-    mock_color.assert_awaited_once_with(db=db, guild_id=111)
+    mock_total.assert_awaited_once_with(server_id=111, user_id=333)
+    mock_color.assert_awaited_once_with(db=None, guild_id=111, use_postgres=True)
+
+    with (
+        patch("services.fame.common.pg_get_user_fame_total", new=AsyncMock(return_value=None)),
+        patch("services.fame.common.get_embed_color", new=AsyncMock(return_value=EmbedColor.AQUA.hex_value)),
+    ):
+        missing_summary = await get_user_fame_summary(ctx=ctx, user=444)
+    assert missing_summary == FameProfileSummary(total_fame=0, embed_color=EmbedColor.AQUA.hex_value)
+
+
+async def test_load_server_fame_board_page_loads_from_postgres():
+    now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+    pg_page = UserFameTotalsPage(
+        entries=(UserFameTotalEntry(user_id=333, total_fame=15, delta=3),),
+        page=1,
+        page_size=25,
+        total_count=26,
+        total_pages=2,
+    )
+    with patch("services.fame.common.pg_get_user_fame_totals", new=AsyncMock(return_value=pg_page)) as mock_totals:
+        board_page = await load_server_fame_board_page(
+            server_id=111,
+            page=1,
+            page_size=25,
+            curr_time=now,
+        )
+
+    assert board_page == FameBoardPage(
+        entries=(FameBoardEntry(user_id="333", total_fame=15, delta_7d=3),),
+        page=1,
+        page_size=25,
+        total_count=26,
+        total_pages=2,
+    )
+    mock_totals.assert_awaited_once()
+    assert mock_totals.await_args.kwargs["server_id"] == 111
+    assert mock_totals.await_args.kwargs["curr_time"] == now
+    assert mock_totals.await_args.kwargs["page"] == 1
+    assert mock_totals.await_args.kwargs["page_size"] == 25
 
 
 def test_fame_action_spec_presets():
@@ -139,18 +237,18 @@ def test_fame_action_spec_presets():
     assert SLASH_RAISE_FAME.action_past == "raised"
     assert SLASH_RAISE_FAME.delta == 1
     assert SLASH_RAISE_FAME.source == FameSource.FAME_RAISE_COMMAND
-    assert SLASH_RAISE_FAME.include_join_in_button is True
+    assert SLASH_RAISE_FAME.include_join_in_reaction is True
 
     assert SLASH_DROP_FAME.action == "drop"
     assert SLASH_DROP_FAME.action_past == "dropped"
     assert SLASH_DROP_FAME.delta == -1
     assert SLASH_DROP_FAME.source == FameSource.FAME_DROP_COMMAND
-    assert SLASH_DROP_FAME.include_join_in_button is False
+    assert SLASH_DROP_FAME.include_join_in_reaction is False
 
     assert MENTION_RAISE_FAME.action == "raise"
     assert MENTION_RAISE_FAME.source == FameSource.FAME_MENTION_COMMAND
-    assert MENTION_RAISE_FAME.include_join_in_button is True
+    assert MENTION_RAISE_FAME.include_join_in_reaction is True
 
     assert MENTION_DROP_FAME.action == "drop"
     assert MENTION_DROP_FAME.source == FameSource.DEFAME_MENTION_COMMAND
-    assert MENTION_DROP_FAME.include_join_in_button is False
+    assert MENTION_DROP_FAME.include_join_in_reaction is False

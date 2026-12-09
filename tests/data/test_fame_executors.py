@@ -1,26 +1,25 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4
 
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.fame.constants import FameCardAction, FameSource
+from data.fame.constants import FameSource
 from data.fame.executors import (
     count_server_fame_totals,
-    delete_expired_fame_card_rows,
+    increment_fame_message_join_count,
     increment_user_fame_totals,
-    insert_fame_card,
+    insert_fame_message,
     insert_fame_transactions,
     overwrite_user_fame_totals,
-    select_fame_card,
     select_fame_deltas_for_users,
+    select_fame_message,
     select_fame_transaction_exists,
     select_server_fame_totals_page,
     select_user_fame_total,
 )
-from data.fame.models import FameCard, FameCardTarget, FameTransaction, UserFameTotal
+from data.fame.models import FameMessage, FameMessageTarget, FameTransaction, UserFameTotal
 
 
 def _compile_pg(statement: object) -> tuple[str, dict[str, object]]:
@@ -135,39 +134,32 @@ async def test_select_fame_deltas_for_users_and_transaction_exists():
     assert list(exists_params.values()) == [111, "mention_command:999"]
 
 
-async def test_select_and_insert_and_prune_fame_cards():
+async def test_select_insert_and_increment_fame_messages():
     now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
-    card_id = uuid4()
-    card = FameCard(
-        card_id=card_id,
+    fame_message = FameMessage(
+        message_id=999,
         server_id=111,
+        channel_id=555,
         actor_id=222,
-        action=FameCardAction.RAISE,
+        reaction_emoji="👍",
+        emoji_display="👍",
+        join_count=0,
         created_at=now,
-        expires_at=now + timedelta(hours=24),
-        targets=[FameCardTarget(card_id=card_id, target_id=333)],
+        targets=[FameMessageTarget(message_id=999, target_id=333)],
     )
     session = _mock_session()
-    session.scalar.return_value = card
+    session.scalar.return_value = fame_message
 
-    loaded = await select_fame_card(session=session, card_id=card_id, curr_time=now, include_expired=False)
-    assert loaded is card
-    active_statement = session.scalar.await_args.args[0]
-    active_sql, active_params = _compile_pg(active_statement)
-    assert "fame_cards.card_id =" in active_sql
-    assert "fame_cards.expires_at >" in active_sql
-    assert active_statement._execution_options.get("populate_existing") is True
-    assert len(active_statement._with_options) == 1
-    assert list(active_params.values()) == [card_id, now]
+    loaded = await select_fame_message(session=session, message_id=999)
+    assert loaded is fame_message
+    select_statement = session.scalar.await_args.args[0]
+    select_sql, select_params = _compile_pg(select_statement)
+    assert "fame_messages.message_id =" in select_sql
+    assert select_statement._execution_options.get("populate_existing") is True
+    assert len(select_statement._with_options) == 1
+    assert list(select_params.values()) == [999]
 
-    session.scalar.reset_mock()
-    session.scalar.return_value = card
-    await select_fame_card(session=session, card_id=card_id, curr_time=now, include_expired=True)
-    all_statement = session.scalar.await_args.args[0]
-    all_sql, _ = _compile_pg(all_statement)
-    assert "fame_cards.expires_at >" not in all_sql
-
-    # insert_fame_card flushes then reloads with targets loaded
+    # insert_fame_message flushes then reloads with targets loaded
     events: list[str] = []
     session.add.side_effect = lambda obj: events.append("add")
 
@@ -175,7 +167,7 @@ async def test_select_and_insert_and_prune_fame_cards():
         events.append("flush")
 
     reload_result = MagicMock()
-    reload_result.scalar_one.return_value = card
+    reload_result.scalar_one.return_value = fame_message
 
     async def _record_execute(statement: object) -> MagicMock:
         events.append("execute")
@@ -184,8 +176,8 @@ async def test_select_and_insert_and_prune_fame_cards():
     session.flush.side_effect = _record_flush
     session.execute.side_effect = _record_execute
 
-    persisted = await insert_fame_card(session=session, card=card)
-    assert persisted is card
+    persisted = await insert_fame_message(session=session, fame_message=fame_message)
+    assert persisted is fame_message
     assert events == ["add", "flush", "execute"]
     reload_statement = session.execute.await_args.args[0]
     assert reload_statement._execution_options.get("populate_existing") is True
@@ -193,19 +185,16 @@ async def test_select_and_insert_and_prune_fame_cards():
 
     session.execute.side_effect = None
 
-    # delete_expired_fame_card_rows
-    prune_result = MagicMock()
-    prune_result.rowcount = 5
-    session.execute.return_value = prune_result
-    assert await delete_expired_fame_card_rows(session=session, curr_time=now) == 5
-    prune_statement = session.execute.await_args.args[0]
-    prune_sql, prune_params = _compile_pg(prune_statement)
-    assert "DELETE FROM fame_cards WHERE fame_cards.expires_at <=" in prune_sql
-    assert prune_statement._execution_options.get("synchronize_session") is False
-    assert list(prune_params.values()) == [now]
-
-    prune_result.rowcount = None
-    assert await delete_expired_fame_card_rows(session=session, curr_time=now) == 0
+    # increment_fame_message_join_count
+    inc_result = MagicMock()
+    inc_result.scalar_one.return_value = 3
+    session.execute.return_value = inc_result
+    assert await increment_fame_message_join_count(session=session, message_id=999, delta=1) == 3
+    inc_statement = session.execute.await_args.args[0]
+    inc_sql, inc_params = _compile_pg(inc_statement)
+    assert "UPDATE fame_messages SET join_count=(fame_messages.join_count +" in inc_sql
+    assert "RETURNING fame_messages.join_count" in inc_sql
+    assert inc_params == {"join_count_1": 1, "message_id_1": 999}
 
 
 async def test_insert_fame_transactions_and_increment_and_overwrite():
