@@ -1,0 +1,30 @@
+from typing import Final
+
+from utils.documentation import CommandDoc
+
+CHARACTERS_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
+    name="characters",
+    aliases=("chars",),
+    summary="Register and list your game characters across all servers.",
+    children=(
+        CommandDoc(
+            name="add",
+            args="<character_name>",
+            summary="Register a new character (up to 10 characters, max 25 characters each).",
+        ),
+        CommandDoc(
+            name="remove",
+            args="<character_name>",
+            summary="Remove one of your registered characters by name.",
+        ),
+        CommandDoc(
+            name="list",
+            args="[@user]",
+            summary="List your registered characters (or another server member's) in insert order.",
+        ),
+        CommandDoc(
+            name="help",
+            summary="Show this characters command usage guide.",
+        ),
+    ),
+)

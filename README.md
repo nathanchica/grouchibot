@@ -13,6 +13,9 @@ A simple Python Discord bot with various features
   - `/fame check [@user]`: Checks a user's fame level (defaults to yourself).
   - `/settings view`: Opens your private read-only personal settings card (cross-server). See the [Personal User Settings Guide](docs/UserSettings.md) for details.
   - `/settings timezone <timezone>`: Sets or clears your personal timezone ephemerally with live autocomplete. See the [Personal User Settings Guide](docs/UserSettings.md) for details.
+  - `/characters add <character_name>`: Registers a game character globally for your account (up to 10 characters, max 25 characters each). See the [User Characters Guide](docs/UserCharacters.md) for details.
+  - `/characters remove <character_name>`: Removes one of your registered characters by name with live autocomplete. See the [User Characters Guide](docs/UserCharacters.md) for details.
+  - `/characters list [@user]`: Lists your registered characters (or another server member's) in oldest-first insert order. See the [User Characters Guide](docs/UserCharacters.md) for details.
 - **Mention Commands**:
   - `@grouchibot help`: Displays a usage overview of all available top-level mention commands.
   - `@grouchibot fame @user...`: Increments 1–50 mentioned users' fame levels by 1 (ignoring any trailing text), supports party self-inclusion, seeds the fame emoji reaction on the author's message, and replies with a plain non-pinging live-counter message (`@actor and x other members have raised...`). See the [Fame Guide](docs/Fame.md) for details.
@@ -21,6 +24,7 @@ A simple Python Discord bot with various features
   - `@grouchibot defame @user...`: Decrements 1–50 mentioned users' fame levels by 1 (ignoring any trailing text) with a plain non-pinging reply. See the [Fame Guide](docs/Fame.md) for details.
   - `@grouchibot config [show | edit | reset]` *(Admin only)*: View the current server configuration (`show` / `view`), open the interactive vertical editor (`edit` / `ui`), or reset all settings with confirmation (`reset`). See the [Server Configuration Guide](docs/ServerConfig.md) for details.
   - `@grouchibot settings`: Directs you to `/settings` to view or edit your personal settings. See the [Personal User Settings Guide](docs/UserSettings.md) for details.
+  - `@grouchibot characters [chars] <add | remove | list>`: Registers, removes, or lists game characters globally across servers (up to 10 characters, max 25 characters each). See the [User Characters Guide](docs/UserCharacters.md) for details.
   - `@grouchibot profile set avatar` *(Admin only; attach a PNG, JPEG, GIF, or WEBP image, up to 10 MB)*: Sets the bot's per-server profile picture.
   - `@grouchibot profile set banner` *(Admin only; attach a PNG, JPEG, GIF, or WEBP image, up to 10 MB)*: Sets the bot's per-server profile banner.
   - `@grouchibot profile set nick <nickname>` *(Admin only; requires `Change Nickname` permission)*: Sets the bot's per-server nickname (up to 32 characters).
@@ -38,7 +42,7 @@ A simple Python Discord bot with various features
 - **Modular Cog & View Architecture**: Slash and mention commands are organized in `cogs/`, interactive Discord Views in `views/`, and database persistence in `data/` (PostgreSQL + SQLAlchemy + Alembic).
 - **Atomic PostgreSQL Persistence & Debounced Edits**: Uses SQLAlchemy async transactions (`data/`), Alembic migrations (`data/migrations/`), persistent `fame_messages` tracking, partial unique indexing on `fame_transactions` (`(server_id, source, source_id, giver_id, receiver_id)` and `idempotency_key`) to enforce one-time per-user fame actions, and per-message async debouncing for live reaction-count message edits.
 - **Pillow Group Avatar Compositing**: Concurrently downloads, caches, and composites circular RGBA avatar grids in worker threads (`utils/avatars.py`).
-- **In-Memory Caching**: Uses `async-lru` TTL caching in `data/` for server configurations, user timeouts, and personal user settings (minimizing PostgreSQL reads) and in `utils/` for Discord user/webhook bot checks and display names (alongside `bot.cached_messages` lookups to minimize REST calls).
+- **In-Memory Caching**: Uses `async-lru` TTL caching in `data/` for server configurations, user timeouts, personal user settings, and user characters (minimizing PostgreSQL reads) and in `utils/` for Discord user/webhook bot checks and display names (alongside `bot.cached_messages` lookups to minimize REST calls).
 - **On-Demand Slash Command Sync**: Fast bot startup with rate-limit protection using `sync.py`.
 - **Hot Reloading**: Fast local development via `dev.py`.
 - **Automated Testing & Deployment**: GitHub Actions runs Ruff lint/format checks and the `pytest` suite on pull requests and merges to `main`, then deploys the verified commit over SSH to the GCP systemd service via `scripts/deploy.sh` (see the [Deployment Guide](docs/Deployment.md)).

@@ -1,0 +1,40 @@
+# User Characters Guide
+
+Each Discord user can register and display their game characters using **grouchibot** slash or mention commands. Registered characters are tied to your Discord account and **apply globally across every server** where you use **grouchibot**.
+
+---
+
+## Scope & Rules
+
+- **Must be run in a server channel:** Like other bot commands, `/characters` and `@grouchibot characters` (`chars`) commands can only be invoked inside a Discord server channel (not Direct Messages).
+- **Global per-user list:** Characters you add in one server are visible in every server where **grouchibot** is present.
+- **Public replies:** Commands reply publicly in-channel (without pinging users). Invalid command inputs on slash commands fail ephemerally.
+- **Capacity:** Up to **10** characters per user.
+- **Naming rules:**
+  - **1–25 characters** per name (single-line text; spaces are allowed, extra whitespace is collapsed, and unsafe/control characters are stripped).
+  - **Case-insensitive uniqueness:** Duplicate names differing only by letter case (for example, `Hero` and `hero`) are rejected for the same user, while your original capitalization is preserved for display.
+- **Ordering:** `/characters list` and `@grouchibot characters list` display characters in **insert order (oldest first)** without pagination.
+
+---
+
+## Slash Commands
+
+| Command | What it does |
+| :--- | :--- |
+| `/characters add <character_name>` | Registers a new character for your account. |
+| `/characters remove <character_name>` | Removes one of your registered characters by name (with live autocomplete). |
+| `/characters list [@user]` | Lists your registered characters (or another server member's) in insert order. |
+
+---
+
+## Mention Commands
+
+The mention command group supports both `@grouchibot characters` and the short alias `@grouchibot chars`:
+
+| Command | What it does |
+| :--- | :--- |
+| `@grouchibot characters` / `@grouchibot chars` | Shows the characters command usage embed. |
+| `@grouchibot characters add <character_name>` | Registers a new character for your account. |
+| `@grouchibot characters remove <character_name>` | Removes one of your registered characters by name. |
+| `@grouchibot characters list [@user]` | Lists your registered characters (or another server member's) in insert order. |
+| `@grouchibot characters help` | Shows the characters command usage embed. |
