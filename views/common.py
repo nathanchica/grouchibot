@@ -402,3 +402,45 @@ async def authorize_admin_interaction(
         )
         is not None
     )
+
+
+async def edit_view_from_interaction(
+    *,
+    interaction: discord.Interaction,
+    view: discord.ui.LayoutView,
+) -> None:
+    """Updates the source message of a component or modal interaction with `view` without pinging."""
+    if interaction.response.is_done() is True:
+        await interaction.edit_original_response(
+            view=view,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    else:
+        await interaction.response.edit_message(
+            view=view,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+async def safe_edit_layout_view(
+    *,
+    view: discord.ui.LayoutView,
+    is_ephemeral: bool,
+    message: discord.Message | None,
+    interaction: discord.Interaction | None,
+    context_label: str,
+) -> None:
+    """Updates a public message or ephemeral original interaction response, ignoring Discord HTTP errors."""
+    if not is_ephemeral and message is not None:
+        try:
+            await message.edit(view=view, allowed_mentions=discord.AllowedMentions.none())
+        except (discord.NotFound, discord.HTTPException):
+            logger.debug("Could not edit %s message %s", context_label, getattr(message, "id", None))
+        return
+
+    if interaction is None:
+        return
+    try:
+        await interaction.edit_original_response(view=view, allowed_mentions=discord.AllowedMentions.none())
+    except (discord.NotFound, discord.HTTPException):
+        logger.debug("Could not edit %s original response", context_label)
