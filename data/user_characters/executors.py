@@ -1,0 +1,134 @@
+from datetime import datetime
+
+from sqlalchemy import BigInteger, Text, cast, delete, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from data.user_characters.models import UserCharacter
+
+
+async def select_user_characters(
+    *,
+    session: AsyncSession,
+    user_id: int,
+) -> list[UserCharacter]:
+    """Selects all `UserCharacter` rows for `user_id` ordered oldest-first.
+
+    Args:
+        session: Active SQLAlchemy async session.
+        user_id: Normalized user Discord snowflake ID.
+
+    Returns:
+        List of `UserCharacter` rows ordered by `created_at` ascending, then `id` ascending.
+    """
+    statement = (
+        select(UserCharacter)
+        .where(UserCharacter.user_id == user_id)
+        .order_by(UserCharacter.created_at.asc(), UserCharacter.id.asc())
+        .execution_options(populate_existing=True)
+    )
+    result = await session.scalars(statement)
+    return list(result.all())
+
+
+async def lock_user_characters_for_update(
+    *,
+    session: AsyncSession,
+    user_id: int,
+) -> None:
+    """Acquires a transaction-scoped PostgreSQL advisory lock for `user_id`'s character list.
+
+    Args:
+        session: Active SQLAlchemy async session inside a transaction.
+        user_id: Normalized user Discord snowflake ID.
+
+    Returns:
+        None.
+    """
+    statement = select(
+        func.pg_advisory_xact_lock(
+            func.hashtextextended(
+                cast(f"user_characters:{user_id}", Text),
+                cast(0, BigInteger),
+            )
+        )
+    )
+    await session.execute(statement)
+
+
+async def insert_user_character_row(
+    *,
+    session: AsyncSession,
+    user_id: int,
+    name: str,
+    normalized_name: str,
+    curr_time: datetime,
+) -> UserCharacter:
+    """Inserts a `user_characters` row and returns the persisted `UserCharacter`.
+
+    Args:
+        session: Active SQLAlchemy async session inside a transaction.
+        user_id: Normalized user Discord snowflake ID.
+        name: Display-cased normalized character name.
+        normalized_name: Case-insensitive NFC-normalized lookup key.
+        curr_time: Current UTC timestamp written to `created_at`.
+
+    Returns:
+        The persisted `UserCharacter` row.
+    """
+    insert_statement = (
+        pg_insert(UserCharacter)
+        .values(
+            user_id=user_id,
+            name=name,
+            normalized_name=normalized_name,
+            created_at=curr_time,
+        )
+        .returning(UserCharacter)
+    )
+    statement = select(UserCharacter).from_statement(insert_statement).execution_options(populate_existing=True)
+    result = await session.execute(statement)
+    return result.scalar_one()
+
+
+async def delete_user_character_row(
+    *,
+    session: AsyncSession,
+    user_id: int,
+    normalized_name: str,
+) -> UserCharacter | None:
+    """Deletes a `user_characters` row matching `(user_id, normalized_name)` and returns it.
+
+    Args:
+        session: Active SQLAlchemy async session inside a transaction.
+        user_id: Normalized user Discord snowflake ID.
+        normalized_name: Case-insensitive NFC-normalized lookup key.
+
+    Returns:
+        The deleted `UserCharacter`, or `None` if no matching row existed.
+    """
+    returning_statement = (
+        delete(UserCharacter)
+        .where(
+            UserCharacter.user_id == user_id,
+            UserCharacter.normalized_name == normalized_name,
+        )
+        .execution_options(synchronize_session=False)
+        .returning(
+            UserCharacter.id,
+            UserCharacter.user_id,
+            UserCharacter.name,
+            UserCharacter.normalized_name,
+            UserCharacter.created_at,
+        )
+    )
+    row = (await session.execute(returning_statement)).one_or_none()
+    if row is None:
+        return None
+    return UserCharacter(
+        id=row.id,
+        user_id=row.user_id,
+        name=row.name,
+        normalized_name=row.normalized_name,
+        created_at=row.created_at,
+    )

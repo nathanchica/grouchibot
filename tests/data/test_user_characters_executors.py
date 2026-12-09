@@ -1,0 +1,131 @@
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from data.user_characters.executors import (
+    delete_user_character_row,
+    insert_user_character_row,
+    lock_user_characters_for_update,
+    select_user_characters,
+)
+from data.user_characters.models import UserCharacter
+
+
+def _compile_pg(statement: object) -> tuple[str, dict[str, object]]:
+    compiled = statement.compile(dialect=postgresql.dialect())  # type: ignore[attr-defined]
+    return " ".join(str(compiled).split()), dict(compiled.params)
+
+
+def _mock_session() -> MagicMock:
+    session = MagicMock(spec=AsyncSession)
+    session.scalar = AsyncMock()
+    session.scalars = AsyncMock()
+    session.execute = AsyncMock()
+    session.flush = AsyncMock()
+    session.expunge = MagicMock()
+    return session
+
+
+async def test_select_user_characters_compiles_pg_sql_order_and_options():
+    session = _mock_session()
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    expected = [
+        UserCharacter(id=1, user_id=222, name="Hero", normalized_name="hero", created_at=t0),
+        UserCharacter(id=2, user_id=222, name="Mage", normalized_name="mage", created_at=t0),
+    ]
+    scalars_result = MagicMock()
+    scalars_result.all.return_value = expected
+    session.scalars.return_value = scalars_result
+
+    result = await select_user_characters(session=session, user_id=222)
+    assert result == expected
+
+    statement = session.scalars.await_args.args[0]
+    sql, params = _compile_pg(statement)
+    assert "FROM user_characters WHERE user_characters.user_id =" in sql
+    assert "ORDER BY user_characters.created_at ASC, user_characters.id ASC" in sql
+    assert list(params.values()) == [222]
+    assert statement._execution_options.get("populate_existing") is True
+
+
+async def test_lock_user_characters_for_update_compiles_advisory_lock():
+    session = _mock_session()
+
+    await lock_user_characters_for_update(session=session, user_id=222)
+
+    statement = session.execute.await_args.args[0]
+    sql, params = _compile_pg(statement)
+    assert "pg_advisory_xact_lock(hashtextextended(" in sql
+    assert "user_characters:222" in params.values()
+    assert 0 in params.values()
+
+
+async def test_insert_user_character_row_compiles_pg_insert_returning():
+    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    session = _mock_session()
+    saved = UserCharacter(id=5, user_id=222, name="Dark Knight", normalized_name="dark knight", created_at=now)
+    execute_result = MagicMock()
+    execute_result.scalar_one.return_value = saved
+    session.execute.return_value = execute_result
+
+    result = await insert_user_character_row(
+        session=session,
+        user_id=222,
+        name="Dark Knight",
+        normalized_name="dark knight",
+        curr_time=now,
+    )
+    assert result is saved
+
+    statement = session.execute.await_args.args[0]
+    sql, params = _compile_pg(statement)
+    assert "INSERT INTO user_characters (user_id, name, normalized_name, created_at)" in sql
+    assert "RETURNING user_characters.id, user_characters.user_id" in sql
+    assert params["user_id"] == 222
+    assert params["name"] == "Dark Knight"
+    assert params["normalized_name"] == "dark knight"
+    assert params["created_at"] == now
+    assert statement._execution_options.get("populate_existing") is True
+
+
+async def test_delete_user_character_row_returns_deleted_or_none():
+    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    session = _mock_session()
+
+    absent_result = MagicMock()
+    absent_result.one_or_none.return_value = None
+    session.execute.return_value = absent_result
+
+    assert await delete_user_character_row(session=session, user_id=222, normalized_name="hero") is None
+
+    present_result = MagicMock()
+    present_result.one_or_none.return_value = SimpleNamespace(
+        id=9,
+        user_id=222,
+        name="Hero",
+        normalized_name="hero",
+        created_at=now,
+    )
+    session.execute.return_value = present_result
+
+    deleted = await delete_user_character_row(session=session, user_id=222, normalized_name="hero")
+    assert isinstance(deleted, UserCharacter)
+    assert deleted.id == 9
+    assert deleted.user_id == 222
+    assert deleted.name == "Hero"
+    assert deleted.normalized_name == "hero"
+    assert deleted.created_at == now
+
+    delete_statement = session.execute.await_args.args[0]
+    del_sql, del_params = _compile_pg(delete_statement)
+    assert "DELETE FROM user_characters WHERE user_characters.user_id =" in del_sql
+    assert "AND user_characters.normalized_name =" in del_sql
+    assert (
+        "RETURNING user_characters.id, user_characters.user_id, user_characters.name, "
+        "user_characters.normalized_name, user_characters.created_at" in del_sql
+    )
+    assert delete_statement._execution_options.get("synchronize_session") is False
+    assert del_params == {"user_id_1": 222, "normalized_name_1": "hero"}

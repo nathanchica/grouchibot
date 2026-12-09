@@ -203,7 +203,7 @@ def test_render_migration_item_renders_utc_datetime_as_sa_datetime():
         for column in table.columns
         if isinstance(column.type, UTCDateTime)
     ]
-    assert len(utc_columns) == 19
+    assert len(utc_columns) == 20
     for column in utc_columns:
         assert render._repr_type(column.type, autogen_ctx) == "sa.DateTime(timezone=True)"
 
@@ -214,7 +214,7 @@ def test_alembic_script_directory_has_single_head():
     cfg = _make_alembic_config()
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0005_user_settings"]
+    assert heads == ["0006_user_characters"]
 
 
 def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytest.MonkeyPatch):
@@ -282,6 +282,13 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert downgrade_sql.index("DROP TABLE fame_card_targets;") < downgrade_sql.index("DROP TABLE fame_cards;")
     assert downgrade_sql.index("DROP TABLE party_members;") < downgrade_sql.index("DROP TABLE parties;")
     assert downgrade_sql.index("DROP TABLE party_leaders;") < downgrade_sql.index("DROP TABLE parties;")
+
+    step_down_0006_buf = io.StringIO()
+    step_down_0006_cfg = _make_alembic_config(output_buffer=step_down_0006_buf)
+    command.downgrade(step_down_0006_cfg, "0006_user_characters:0005_user_settings", sql=True)
+    step_down_0006_sql = step_down_0006_buf.getvalue()
+    assert "DROP INDEX ix_user_characters_user_created_at;" in step_down_0006_sql
+    assert "DROP TABLE user_characters;" in step_down_0006_sql
 
     step_down_0005_buf = io.StringIO()
     step_down_0005_cfg = _make_alembic_config(output_buffer=step_down_0005_buf)
