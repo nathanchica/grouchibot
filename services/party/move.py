@@ -1,10 +1,12 @@
 import discord
 
 from data.common.errors import PartyCapacityError
+from data.metrics.constants import MetricName
 from data.party.constants import PartyAccess
 from data.party.mutations import move_party_member
 from data.party.queries import get_party
 from services.context import GuildContext
+from services.metrics import resolve_metric_user_type
 from services.party.common import (
     acquire_locked_parties,
     ensure_leader_or_admin,
@@ -23,6 +25,7 @@ from services.party.types import (
     PartyRef,
     PartyRoleWarningCode,
 )
+from utils.metrics import increment_metric
 
 
 async def move_member_between_parties(
@@ -143,6 +146,12 @@ async def move_member_between_parties(
             ),
         )
 
+    if removed_from_source or added_to_destination:
+        increment_metric(
+            server_id=party_ctx.guild_id,
+            metric_key=MetricName.PARTY_MEMBER_MOVED,
+            user_type=resolve_metric_user_type(guild_id=party_ctx.guild_id, user=actor),
+        )
     return MovePartyMemberOutcome(
         from_party=from_party_model,
         to_party=to_party_model,

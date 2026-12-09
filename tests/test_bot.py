@@ -960,3 +960,423 @@ async def test_bot_database_error_handling_in_checks():
         pytest.raises(bot_module.DatabaseUnavailableCommandError),
     ):
         await bot._check_user_not_restricted(context)
+
+
+async def test_bot_records_slash_mention_and_autocomplete_metrics():
+    from data.metrics.constants import MetricActorType, MetricOutcome, MetricUserType
+    from data.metrics.types import FlushUsageMetricsResult
+    from handlers.common import mark_command_error_outcome, set_command_metric_outcome
+    from utils.metrics import MetricsCollector, set_metrics_collector
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    bot = GrouchiBot(connect_db=False)
+    guild = _make_guild()
+    cmd = MagicMock(spec=app_commands.Command)
+    cmd.qualified_name = "fame raise"
+
+    # Admin vs regular user classification on slash completion
+    admin_interaction = _make_interaction(bot=bot, guild=guild, user_id=101, command=cmd)
+    admin_interaction.user.bot = False
+    admin_interaction.user.roles = []
+    admin_interaction.user.guild_permissions = discord.Permissions(moderate_members=True)
+    assert await _run_slash_with_timing(bot=bot, interaction=admin_interaction, command=cmd) is True
+
+    reg_interaction = _make_interaction(bot=bot, guild=guild, user_id=202, command=cmd)
+    reg_interaction.user.bot = False
+    reg_interaction.user.roles = []
+    reg_interaction.user.guild_permissions = discord.Permissions.none()
+    await bot.on_app_command_completion(reg_interaction, cmd)
+
+    # Caught handler rejection & caught DB error on slash commands
+    rejected_interaction = _make_interaction(bot=bot, guild=guild, user_id=202, command=cmd)
+    rejected_interaction.user.bot = False
+    rejected_interaction.user.roles = []
+    rejected_interaction.user.guild_permissions = discord.Permissions.none()
+    set_command_metric_outcome(target=rejected_interaction, outcome=MetricOutcome.REJECTED)
+    assert await _run_slash_with_timing(bot=bot, interaction=rejected_interaction, command=cmd) is True
+
+    db_err_interaction = _make_interaction(bot=bot, guild=guild, user_id=303, command=cmd)
+    db_err_interaction.user.bot = False
+    db_err_interaction.user.roles = []
+    db_err_interaction.user.guild_permissions = discord.Permissions.none()
+    mark_command_error_outcome(target=db_err_interaction, exc=OperationalError("stmt", {}, Exception("down")))
+    assert await _run_slash_with_timing(bot=bot, interaction=db_err_interaction, command=cmd) is True
+
+    # Autocomplete ok (executed end-to-end through tree._call)
+    from cogs.party import PartyCog
+
+    await bot.add_cog(PartyCog(bot))
+    ac_interaction = _make_interaction(
+        bot=bot,
+        guild=guild,
+        guild_id=guild.id,
+        user_id=202,
+        interaction_type=discord.InteractionType.autocomplete,
+    )
+    ac_interaction.extras = {}
+    ac_interaction.user.roles = []
+    ac_interaction.user.guild_permissions = discord.Permissions.none()
+    ac_interaction.response.autocomplete = AsyncMock(
+        side_effect=lambda *_args, **_kwargs: setattr(ac_interaction.response.is_done, "return_value", True)
+    )
+    ac_interaction.data = {
+        "name": "party",
+        "type": 1,
+        "options": [
+            {
+                "name": "join",
+                "type": 1,
+                "options": [{"name": "alias", "type": 3, "value": "k", "focused": True}],
+            }
+        ],
+    }
+    with (
+        patch("bot.check_user_restriction", new=AsyncMock(return_value=None)),
+        patch("handlers.party.slash.load_party_autocomplete_candidates", new=AsyncMock(return_value=[])),
+    ):
+        await bot.tree._call(ac_interaction)
+        assert ac_interaction.command_failed is False
+
+    # Autocomplete DB error inside handler -> records .db_error (not .ok)
+    ac_db_err_interaction = _make_interaction(
+        bot=bot,
+        guild=guild,
+        guild_id=guild.id,
+        user_id=202,
+        interaction_type=discord.InteractionType.autocomplete,
+    )
+    ac_db_err_interaction.extras = {}
+    ac_db_err_interaction.user.roles = []
+    ac_db_err_interaction.user.guild_permissions = discord.Permissions.none()
+    ac_db_err_interaction.response.autocomplete = AsyncMock(
+        side_effect=lambda *_args, **_kwargs: setattr(ac_db_err_interaction.response.is_done, "return_value", True)
+    )
+    ac_db_err_interaction.data = {
+        "name": "party",
+        "type": 1,
+        "options": [
+            {
+                "name": "join",
+                "type": 1,
+                "options": [{"name": "alias", "type": 3, "value": "k", "focused": True}],
+            }
+        ],
+    }
+    with (
+        patch("bot.check_user_restriction", new=AsyncMock(return_value=None)),
+        patch(
+            "handlers.party.slash.load_party_autocomplete_candidates",
+            new=AsyncMock(side_effect=OperationalError("stmt", {}, Exception("down"))),
+        ),
+    ):
+        await bot.tree._call(ac_db_err_interaction)
+
+    # Autocomplete uncaught exception inside callback -> records .error (not .ok)
+    ac_uncaught_interaction = _make_interaction(
+        bot=bot,
+        guild=guild,
+        guild_id=guild.id,
+        user_id=202,
+        interaction_type=discord.InteractionType.autocomplete,
+    )
+    ac_uncaught_interaction.extras = {}
+    ac_uncaught_interaction.user.roles = []
+    ac_uncaught_interaction.user.guild_permissions = discord.Permissions.none()
+    ac_uncaught_interaction.data = {
+        "name": "party",
+        "type": 1,
+        "options": [
+            {
+                "name": "join",
+                "type": 1,
+                "options": [{"name": "alias", "type": 3, "value": "k", "focused": True}],
+            }
+        ],
+    }
+    with (
+        patch("bot.check_user_restriction", new=AsyncMock(return_value=None)),
+        patch(
+            "cogs.party.handle_slash_party_alias_autocomplete",
+            new=AsyncMock(side_effect=RuntimeError("boom")),
+        ),
+    ):
+        await bot.tree._call(ac_uncaught_interaction)
+
+    # TransformerError and NoPrivateMessage in tree.on_error record REJECTED (not ERROR)
+    transformer_ix = _make_interaction(bot=bot, guild=guild, user_id=202, command=cmd)
+    transformer_ix.user.bot = False
+    transformer_ix.user.roles = []
+    transformer_ix.user.guild_permissions = discord.Permissions.none()
+    with patch("discord.app_commands.CommandTree.on_error", new=AsyncMock()):
+        await bot.tree.on_error(
+            transformer_ix,
+            app_commands.TransformerError(
+                "bad",
+                discord.AppCommandOptionType.user,
+                MagicMock(_error_display_name="Member"),
+            ),
+        )
+        await bot.tree.on_error(
+            _make_interaction(bot=bot, guild=None, user_id=202, command=cmd),
+            app_commands.NoPrivateMessage(),
+        )
+
+    # Mention completion (.ok and .rejected), UserInputError (.rejected), CommandNotFound DB error, and unknown command
+    ctx = _make_context(guild=guild, author_id=202)
+    ctx.author.bot = False
+    ctx.author.roles = []
+    ctx.author.guild_permissions = discord.Permissions.none()
+    ctx.command = MagicMock(qualified_name="help")
+    await bot.on_command_completion(ctx)
+
+    rejected_ctx = _make_context(guild=guild, author_id=202)
+    rejected_ctx.author.bot = False
+    rejected_ctx.author.roles = []
+    rejected_ctx.author.guild_permissions = discord.Permissions.none()
+    rejected_ctx.command = MagicMock(qualified_name="fame")
+    set_command_metric_outcome(target=rejected_ctx, outcome=MetricOutcome.REJECTED)
+    await bot.on_command_completion(rejected_ctx)
+
+    user_input_ctx = _make_context(guild=guild, author_id=202)
+    user_input_ctx.author.bot = False
+    user_input_ctx.author.roles = []
+    user_input_ctx.author.guild_permissions = discord.Permissions.none()
+    user_input_ctx.command = MagicMock(qualified_name="fame")
+    with patch("discord.ext.commands.Bot.on_command_error", new=AsyncMock()):
+        await bot.on_command_error(user_input_ctx, commands.UserInputError("bad arg"))
+
+    unknown_db_ctx = _make_context(guild=guild, author_id=202, invoked_with="badcmd")
+    unknown_db_ctx.author.roles = []
+    unknown_db_ctx.author.guild_permissions = discord.Permissions.none()
+    with patch("bot.check_user_restriction", new=AsyncMock(side_effect=DatabaseUnavailableError("pg down"))):
+        await bot.on_command_error(unknown_db_ctx, commands.CommandNotFound())
+
+    unknown_ctx = _make_context(guild=guild, author_id=202, invoked_with="badcmd")
+    unknown_ctx.author.roles = []
+    unknown_ctx.author.guild_permissions = discord.Permissions.none()
+    with patch("bot.check_user_restriction", new=AsyncMock(return_value=None)):
+        await bot.on_command_error(unknown_ctx, commands.CommandNotFound())
+
+    await collector.flush_once()
+    counters, actors, _ = flush_mock.await_args.args
+    counter_map = {(c.metric_key, c.user_type): c.delta for c in counters}
+    assert counter_map[("cmd.slash.fame.raise.ok", MetricUserType.ADMIN)] == 1
+    assert counter_map[("cmd.slash.fame.raise.ok", MetricUserType.REGULAR)] == 1
+    assert counter_map[("cmd.slash.fame.raise.rejected", MetricUserType.REGULAR)] == 2
+    assert counter_map[("cmd.slash.fame.raise.rejected", MetricUserType.UNKNOWN)] == 1
+    assert counter_map[("cmd.slash.fame.raise.db_error", MetricUserType.REGULAR)] == 1
+    assert counter_map[("cmd.autocomplete.party.join.ok", MetricUserType.REGULAR)] == 1
+    assert counter_map[("cmd.autocomplete.party.join.db_error", MetricUserType.REGULAR)] == 1
+    assert counter_map[("cmd.autocomplete.party.join.error", MetricUserType.REGULAR)] == 1
+    assert counter_map[("cmd.mention.help.ok", MetricUserType.REGULAR)] == 1
+    assert counter_map[("cmd.mention.fame.rejected", MetricUserType.REGULAR)] == 2
+    assert counter_map[("cmd.mention.unknown.db_error", MetricUserType.REGULAR)] == 1
+    assert counter_map[("cmd.mention.unknown.not_found", MetricUserType.REGULAR)] == 1
+    # Latency is recorded only on .ok completions (admin slash .ok only here, not rejected/db_error)
+    assert any(k.startswith("latency.cmd_slash.") and ut is MetricUserType.ADMIN for k, ut in counter_map)
+    assert not any(k.startswith("latency.cmd_slash.") and ut is MetricUserType.REGULAR for k, ut in counter_map)
+
+    # DB error user 303 is excluded from DAU actors
+    actor_map = {a.user_id: a.user_type for a in actors}
+    assert actor_map == {101: MetricActorType.ADMIN, 202: MetricActorType.REGULAR}
+
+
+async def _run_slash_with_timing(
+    *,
+    bot: GrouchiBot,
+    interaction: MagicMock,
+    command: MagicMock,
+) -> bool:
+    with patch("bot.check_user_restriction", new=AsyncMock(return_value=None)):
+        allowed = await bot.tree.interaction_check(interaction)
+    await bot.on_app_command_completion(interaction, command)
+    return allowed
+
+
+async def test_bot_cold_cache_classifies_custom_admin_after_restriction_check_and_awaits_background_tasks():
+    from data.config.cache import clear_server_config_cache, get_cached_server_config
+    from data.config.constants import EmbedColor, ServerConfigRoleType
+    from data.config.models import ServerConfig, ServerConfigRole
+    from data.metrics.constants import MetricUserType
+    from data.metrics.types import FlushUsageMetricsResult
+    from utils.metrics import MetricsCollector, set_metrics_collector
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    custom_cfg = ServerConfig(
+        server_id=111,
+        embed_color=EmbedColor.AQUA,
+        roles=[ServerConfigRole(server_id=111, role_id=777, role_type=ServerConfigRoleType.ADMIN)],
+    )
+
+    async def _populate_cache_and_return(*args, **kwargs):
+        del args, kwargs
+        with patch("data.config.cache.run_read", new=AsyncMock(return_value=custom_cfg)):
+            await get_cached_server_config(server_id=111)
+        return None
+
+    clear_server_config_cache()
+    try:
+        bot = GrouchiBot(connect_db=False)
+        guild = _make_guild(guild_id=111)
+
+        # Member holds custom admin role 777, but lacks Discord moderate_members permission.
+        from cogs.party import PartyCog
+
+        await bot.add_cog(PartyCog(bot))
+        ac_interaction = _make_interaction(
+            bot=bot,
+            guild=guild,
+            guild_id=guild.id,
+            user_id=303,
+            interaction_type=discord.InteractionType.autocomplete,
+        )
+        ac_interaction.extras = {}
+        ac_interaction.user.roles = [MagicMock(id=777)]
+        ac_interaction.user.guild_permissions = discord.Permissions.none()
+        ac_interaction.response.autocomplete = AsyncMock(
+            side_effect=lambda *_args, **_kwargs: setattr(ac_interaction.response.is_done, "return_value", True)
+        )
+        ac_interaction.data = {
+            "name": "party",
+            "type": 1,
+            "options": [
+                {
+                    "name": "join",
+                    "type": 1,
+                    "options": [{"name": "alias", "type": 3, "value": "k", "focused": True}],
+                }
+            ],
+        }
+
+        with (
+            patch("bot.check_user_restriction", side_effect=_populate_cache_and_return),
+            patch("handlers.party.slash.load_party_autocomplete_candidates", new=AsyncMock(return_value=[])),
+        ):
+            await bot.tree._call(ac_interaction)
+            assert ac_interaction.command_failed is False
+
+        clear_server_config_cache()
+
+        unknown_ctx = _make_context(guild=guild, author_id=303, invoked_with="badcmd")
+        unknown_ctx.author.roles = [MagicMock(id=777)]
+        unknown_ctx.author.guild_permissions = discord.Permissions.none()
+        with patch("bot.check_user_restriction", side_effect=_populate_cache_and_return):
+            await bot.on_command_error(unknown_ctx, commands.CommandNotFound())
+
+        await collector.flush_once()
+        counters, _, _ = flush_mock.await_args.args
+        counter_map = {(c.metric_key, c.user_type): c.delta for c in counters}
+        assert counter_map[("cmd.autocomplete.party.join.ok", MetricUserType.ADMIN)] == 1
+        assert counter_map[("cmd.mention.unknown.not_found", MetricUserType.ADMIN)] == 1
+
+        # GrouchiBot.close() cancels and awaits pending _background_tasks cleanly.
+        cancelled_observed = False
+
+        async def _pending_bg():
+            nonlocal cancelled_observed
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                cancelled_observed = True
+                raise
+
+        bg_task = asyncio.create_task(_pending_bg())
+        await asyncio.sleep(0)
+        bot._background_tasks.add(bg_task)
+        await bot.close()
+        assert cancelled_observed is True
+        assert bg_task.done()
+        assert len(bot._background_tasks) == 0
+    finally:
+        clear_server_config_cache()
+
+
+async def test_tree_on_error_records_autocomplete_metrics_without_double_counting():
+    from data.metrics.constants import MetricUserType
+    from data.metrics.types import FlushUsageMetricsResult
+    from utils.metrics import MetricsCollector, set_metrics_collector
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    bot = GrouchiBot(connect_db=False)
+    guild = _make_guild()
+
+    def _make_ac_ix() -> MagicMock:
+        ix = _make_interaction(
+            bot=bot,
+            guild=guild,
+            guild_id=guild.id,
+            user_id=202,
+            interaction_type=discord.InteractionType.autocomplete,
+        )
+        ix.extras = {}
+        ix.user.roles = []
+        ix.user.guild_permissions = discord.Permissions.none()
+        ix.response.autocomplete = AsyncMock(
+            side_effect=lambda *_args, **_kwargs: setattr(ix.response.is_done, "return_value", True)
+        )
+        ix.data = {
+            "name": "party",
+            "type": 1,
+            "options": [
+                {
+                    "name": "join",
+                    "type": 1,
+                    "options": [{"name": "alias", "type": 3, "value": "k", "focused": True}],
+                }
+            ],
+        }
+        return ix
+
+    # 1. UserRestrictedAppError on autocomplete -> cmd.autocomplete.party.join.restricted + empty autocomplete
+    restricted_ix = _make_ac_ix()
+    await bot.tree.on_error(restricted_ix, UserRestrictedAppError(restriction=UserRestriction.blocked_role()))
+    restricted_ix.response.autocomplete.assert_awaited_once_with([])
+    restricted_ix.response.send_message.assert_not_awaited()
+
+    # 2. Database error on autocomplete -> cmd.autocomplete.party.join.db_error
+    db_ix = _make_ac_ix()
+    await bot.tree.on_error(
+        db_ix,
+        app_commands.CommandInvokeError(MagicMock(), OperationalError("stmt", {}, Exception("down"))),
+    )
+    db_ix.response.autocomplete.assert_awaited_once_with([])
+    db_ix.response.send_message.assert_not_awaited()
+
+    # 3. Generic AppCommandError via _call -> _dispatch_error -> on_error records .error once (never cmd.slash.*)
+    err_ix = _make_ac_ix()
+    with (
+        patch.object(
+            app_commands.CommandTree,
+            "_call",
+            new=AsyncMock(side_effect=app_commands.AppCommandError("ac failed")),
+        ),
+        patch("discord.app_commands.CommandTree.on_error", new=AsyncMock()),
+    ):
+        try:
+            await bot.tree._call(err_ix)
+        except app_commands.AppCommandError as exc:
+            await bot.tree._dispatch_error(err_ix, exc)
+            # Duplicate on_error call for same interaction stays deduplicated
+            await bot.tree.on_error(err_ix, exc)
+    err_ix.response.autocomplete.assert_awaited_once_with([])
+    err_ix.response.send_message.assert_not_awaited()
+
+    await collector.flush_once()
+    counters, _, _ = flush_mock.await_args.args
+    counter_map = {(c.metric_key, c.user_type): c.delta for c in counters}
+    assert counter_map[("cmd.autocomplete.party.join.restricted", MetricUserType.REGULAR)] == 1
+    assert counter_map[("cmd.autocomplete.party.join.db_error", MetricUserType.REGULAR)] == 1
+    assert counter_map[("cmd.autocomplete.party.join.error", MetricUserType.REGULAR)] == 1
+    assert not any(k.startswith("cmd.slash.") for k, _ in counter_map)

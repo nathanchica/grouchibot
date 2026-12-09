@@ -1,10 +1,12 @@
 from discord.ext import commands
 
 from command_docs.config import CONFIG_COMMAND_DOCS
+from data.metrics.constants import MetricOutcome
 from handlers.common import (
     authorize_guild_admin_config,
     mark_mention_command_succeeded,
     reply_admin_group_usage,
+    set_command_metric_outcome,
 )
 from services.config.common import ensure_not_self_lockout
 from services.config.errors import ConfigError
@@ -76,6 +78,7 @@ async def handle_reset_config(
     try:
         ensure_not_self_lockout(user=context.author, proposed_role_ids=[])
     except ConfigError as err:
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
         await send_non_pinging_reply(
             context=context,
             message=format_config_error_message(error=err),

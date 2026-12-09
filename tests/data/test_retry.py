@@ -684,3 +684,137 @@ async def test_config_and_timeout_mutations_invalidate_cache_on_commit_error(mon
         await handle_delete_expired_user_timeouts(curr_time=now)
     await handle_get_user_timeout(server_id=7001, user_id=2001, curr_time=now, use_cache=True)
     assert timeout_reads == 3
+
+
+async def test_run_with_retry_records_operations_attempts_recovered_and_exhausted_metrics():
+    from unittest.mock import AsyncMock
+
+    from data.metrics.constants import MetricName, MetricUserType
+    from data.metrics.types import FlushUsageMetricsResult
+    from utils.metrics import MetricsCollector, set_metrics_collector
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    # 1 operation that fails twice and recovers on attempt 3
+    attempts = 0
+
+    async def _recover_on_third() -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise TimeoutError("transient")
+        return "ok"
+
+    assert (
+        await retry.run_with_retry(
+            _recover_on_third,
+            should_retry=lambda exc: isinstance(exc, TimeoutError),
+            max_attempts=4,
+            initial_wait_seconds=0.0,
+            max_wait_seconds=0.0,
+            jitter_seconds=0.0,
+        )
+        == "ok"
+    )
+
+    # 1 operation that exhausts all 2 attempts
+    async def _always_fail() -> str:
+        raise TimeoutError("still down")
+
+    with pytest.raises(TimeoutError):
+        await retry.run_with_retry(
+            _always_fail,
+            should_retry=lambda exc: isinstance(exc, TimeoutError),
+            max_attempts=2,
+            initial_wait_seconds=0.0,
+            max_wait_seconds=0.0,
+            jitter_seconds=0.0,
+        )
+
+    await collector.flush_once()
+    counters, _, _ = flush_mock.await_args.args
+    counter_map = {c.metric_key: (c.delta, c.user_type) for c in counters}
+    assert counter_map[MetricName.DB_RETRY_OPERATIONS] == (2, MetricUserType.SYSTEM)
+    assert counter_map[MetricName.DB_RETRY_ATTEMPTED] == (3, MetricUserType.SYSTEM)
+    assert counter_map[MetricName.DB_RETRY_RECOVERED] == (1, MetricUserType.SYSTEM)
+    assert counter_map[MetricName.DB_RETRY_EXHAUSTED] == (1, MetricUserType.SYSTEM)
+
+
+async def test_run_with_retry_skips_exhausted_on_early_or_final_non_retryable_and_tags_commit_ambiguity(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from data.common.errors import is_commit_ambiguous_error
+    from data.metrics.constants import MetricName, MetricUserType
+    from data.metrics.types import FlushUsageMetricsResult
+    from utils.metrics import MetricsCollector, set_metrics_collector
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    # Attempt 1 fails with retryable TimeoutError, Attempt 2 fails with non-retryable ValueError
+    # (tested for both max_attempts=4 and max_attempts=2) -> neither should increment DB_RETRY_EXHAUSTED.
+    for max_attempts in (4, 2):
+        call_count = 0
+
+        async def _retry_then_non_retryable() -> str:
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                raise TimeoutError("transient")
+            raise ValueError("non-retryable")
+
+        with pytest.raises(ValueError, match="non-retryable"):
+            await retry.run_with_retry(
+                _retry_then_non_retryable,
+                should_retry=lambda exc: isinstance(exc, TimeoutError),
+                max_attempts=max_attempts,
+                initial_wait_seconds=0.0,
+                max_wait_seconds=0.0,
+                jitter_seconds=0.0,
+            )
+
+    await collector.flush_once()
+    counters, _, _ = flush_mock.await_args.args
+    counter_map = {c.metric_key: (c.delta, c.user_type) for c in counters}
+    assert counter_map[MetricName.DB_RETRY_OPERATIONS] == (2, MetricUserType.SYSTEM)
+    assert counter_map[MetricName.DB_RETRY_ATTEMPTED] == (2, MetricUserType.SYSTEM)
+    assert MetricName.DB_RETRY_EXHAUSTED not in counter_map
+
+    # Commit-phase ConnectionResetError is marked commit-ambiguous; pre-commit drop and definite 40001 rollback are not.
+    fail_phase = "exit"
+    err_mode = "reset"
+
+    @asynccontextmanager
+    async def tx_with_controlled_failure():
+        if fail_phase == "enter":
+            raise ConnectionResetError("pre-commit drop")
+        yield MagicMock()
+        if fail_phase == "exit":
+            if err_mode == "reset":
+                raise ConnectionResetError("commit ack lost")
+            raise _pg_operational_error("40001")
+
+    monkeypatch.setattr(client, "get_transaction", tx_with_controlled_failure)
+
+    async def _noop_tx(_session):
+        return "ok"
+
+    with pytest.raises(ConnectionResetError) as commit_exc_info:
+        await retry.run_transaction(_noop_tx, idempotent=False)
+    assert is_commit_ambiguous_error(exc=commit_exc_info.value) is True
+
+    fail_phase = "enter"
+    with pytest.raises(ConnectionResetError) as pre_exc_info:
+        await retry.run_transaction(_noop_tx, idempotent=False, max_attempts=1)
+    assert is_commit_ambiguous_error(exc=pre_exc_info.value) is False
+
+    fail_phase = "exit"
+    err_mode = "serialization"
+    with pytest.raises(OperationalError) as rollback_exc_info:
+        await retry.run_transaction(_noop_tx, idempotent=False, max_attempts=2)
+    assert is_commit_ambiguous_error(exc=rollback_exc_info.value) is False

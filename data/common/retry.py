@@ -8,7 +8,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tenacity import AsyncRetrying, RetryCallState, retry_if_exception, stop_after_attempt, wait_exponential_jitter
 
 from data import client
-from data.common.errors import get_pg_sqlstate, is_retryable_database_error
+from data.common.errors import (
+    get_pg_sqlstate,
+    is_definite_rollback_error,
+    is_retryable_database_error,
+    mark_commit_ambiguous,
+)
+from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
+from utils.metrics import increment_metric
 
 logger = logging.getLogger("grouchibot.data.retry")
 
@@ -98,6 +105,17 @@ def _make_before_sleep_logger(
     def _log_retry(retry_state: RetryCallState) -> None:
         if retry_state.outcome is None or retry_state.next_action is None:
             return
+        if retry_state.attempt_number == 1:
+            increment_metric(
+                server_id=GLOBAL_METRIC_SERVER_ID,
+                metric_key=MetricName.DB_RETRY_OPERATIONS,
+                user_type=MetricUserType.SYSTEM,
+            )
+        increment_metric(
+            server_id=GLOBAL_METRIC_SERVER_ID,
+            metric_key=MetricName.DB_RETRY_ATTEMPTED,
+            user_type=MetricUserType.SYSTEM,
+        )
         exc = retry_state.outcome.exception()
         error_summary = _format_retry_error(exc) if exc is not None else "unknown error"
         logger.warning(
@@ -138,6 +156,14 @@ async def run_with_retry[T](
 
     retry_predicate = _default_should_retry if should_retry is None else should_retry
     operation_label = _format_operation_name(operation, operation_name=operation_name)
+    last_attempt_number = 0
+    last_exc_was_retryable = False
+
+    def _tracked_retry_predicate(exc: BaseException) -> bool:
+        nonlocal last_exc_was_retryable
+        last_exc_was_retryable = retry_predicate(exc)
+        return last_exc_was_retryable
+
     retrying = AsyncRetrying(
         stop=stop_after_attempt(attempts),
         wait=wait_exponential_jitter(
@@ -145,7 +171,7 @@ async def run_with_retry[T](
             max=max_wait,
             jitter=jitter,
         ),
-        retry=retry_if_exception(retry_predicate),
+        retry=retry_if_exception(_tracked_retry_predicate),
         before_sleep=_make_before_sleep_logger(
             kind=kind,
             operation_label=operation_label,
@@ -153,9 +179,27 @@ async def run_with_retry[T](
         ),
         reraise=True,
     )
-    async for attempt in retrying:
-        with attempt:
-            return await operation()
+    try:
+        async for attempt in retrying:
+            with attempt:
+                last_attempt_number = attempt.retry_state.attempt_number
+                last_exc_was_retryable = False
+                result = await operation()
+                if last_attempt_number > 1:
+                    increment_metric(
+                        server_id=GLOBAL_METRIC_SERVER_ID,
+                        metric_key=MetricName.DB_RETRY_RECOVERED,
+                        user_type=MetricUserType.SYSTEM,
+                    )
+                return result
+    except Exception:
+        if last_attempt_number > 1 and last_attempt_number >= attempts and last_exc_was_retryable:
+            increment_metric(
+                server_id=GLOBAL_METRIC_SERVER_ID,
+                metric_key=MetricName.DB_RETRY_EXHAUSTED,
+                user_type=MetricUserType.SYSTEM,
+            )
+        raise
 
     raise RuntimeError("Unreachable: tenacity AsyncRetrying exhausted without returning or raising")
 
@@ -214,13 +258,20 @@ async def run_transaction[T](
             allow_connection_errors=idempotent or not commit_started,
         )
 
-    return await run_with_retry(
-        _run,
-        kind="DB transaction",
-        should_retry=_should_retry,
-        max_attempts=max_attempts,
-        initial_wait_seconds=initial_wait_seconds,
-        max_wait_seconds=max_wait_seconds,
-        jitter_seconds=jitter_seconds,
-        operation_name=_format_operation_name(operation, operation_name=operation_name),
-    )
+    try:
+        return await run_with_retry(
+            _run,
+            kind="DB transaction",
+            should_retry=_should_retry,
+            max_attempts=max_attempts,
+            initial_wait_seconds=initial_wait_seconds,
+            max_wait_seconds=max_wait_seconds,
+            jitter_seconds=jitter_seconds,
+            operation_name=_format_operation_name(operation, operation_name=operation_name),
+        )
+    except Exception as exc:
+        if commit_started and not is_definite_rollback_error(exc=exc):
+            marked = mark_commit_ambiguous(exc)
+            if marked is not exc:
+                raise marked from exc
+        raise

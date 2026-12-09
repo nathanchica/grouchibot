@@ -2,7 +2,12 @@ import logging
 
 import discord
 
-from handlers.common import validate_interaction_guild
+from data.metrics.constants import MetricOutcome
+from handlers.common import (
+    mark_command_error_outcome,
+    set_command_metric_outcome,
+    validate_interaction_guild,
+)
 from services.common import get_embed_color
 from services.context import GuildContext
 from services.errors import AdminPermissionError
@@ -47,6 +52,7 @@ async def _validate_slash_target(
             target_is_system=getattr(user, "system", False) is True,
         )
     except FameError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await interaction.response.send_message(
             format_fame_error_message(error=err),
             ephemeral=True,
@@ -76,9 +82,11 @@ async def handle_slash_adjust_fame(
             spec=spec,
         )
     except FameError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_followup_error(interaction=interaction, message=format_fame_error_message(error=err))
         return
-    except Exception:
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
         logger.exception("Failed to %s fame for user %s", spec.action_past, user.id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
@@ -116,12 +124,15 @@ async def handle_slash_set_fame(
             new_fame=value,
         )
     except AdminPermissionError:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_followup_error(interaction=interaction, message=ADMIN_PERMISSION_ERROR)
         return
     except FameError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_followup_error(interaction=interaction, message=format_fame_error_message(error=err))
         return
-    except Exception:
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
         logger.exception("Failed to set fame for user %s", user.id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return

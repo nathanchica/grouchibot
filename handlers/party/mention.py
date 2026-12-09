@@ -1,9 +1,12 @@
 from discord.ext import commands
 
 from command_docs.party import PARTY_COMMAND_DOCS
+from data.metrics.constants import MetricOutcome
 from handlers.common import (
     mark_mention_command_succeeded,
     reply_mention_usage,
+    set_command_metric_outcome,
+    set_mention_metric_command,
     validate_mention_guild,
 )
 from services.common import get_embed_color
@@ -328,7 +331,10 @@ async def handle_mention_party(
         return
 
     parsed = await parse_party_mention_args(context=context, args=args)
+    if parsed.resolved_action is not None:
+        set_mention_metric_command(context=context, command_key=f"party.{parsed.resolved_action}")
     if not parsed.success or parsed.command is None:
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
         if parsed.error is not None:
             await send_non_pinging_reply(
                 context=context,
@@ -344,6 +350,7 @@ async def handle_mention_party(
             raw_args=args,
         )
     except PartyError as err:
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
         await send_non_pinging_reply(
             context=context,
             message=format_party_error_message(error=err),

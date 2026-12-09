@@ -1,9 +1,12 @@
+import asyncio
 import logging
 import os
 import sys
+import time
 from datetime import UTC, datetime, timedelta
 
 import discord
+from cachetools import LRUCache
 from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
@@ -14,9 +17,29 @@ from data.client import (
     is_configured_database_url,
     ping_database,
 )
-from handlers.common import is_mention_command_succeeded
+from data.metrics.constants import (
+    LATENCY_MENTION_PREFIX,
+    LATENCY_SLASH_PREFIX,
+    MetricName,
+    MetricOutcome,
+    MetricUserType,
+    autocomplete_metric_key,
+    mention_command_metric_key,
+    slash_command_metric_key,
+)
+from data.metrics.mutations import flush_usage_metrics
+from handlers.common import (
+    get_command_metric_outcome,
+    get_mention_metric_command,
+    is_mention_command_succeeded,
+)
 from services.common import UserRestriction, check_user_restriction
 from services.errors import DatabaseUnavailableError, RestrictionVerificationError, is_database_error
+from services.metrics import (
+    capture_bot_guild_snapshots,
+    resolve_metric_user_type,
+    to_metric_actor_type,
+)
 from utils.alerting import (
     DiscordErrorAlertHandler,
     is_configured_alert_webhook_url,
@@ -25,6 +48,17 @@ from utils.alerting import (
 from utils.constants import GENERIC_ERROR
 from utils.idempotency import IdempotencyGuard, extract_message_idempotency_key
 from utils.interactions import send_ephemeral_notice, send_non_pinging_reply
+from utils.metrics import (
+    MetricsCollector,
+    get_metrics_collector,
+    get_target_metric_metadata,
+    increment_metric,
+    normalize_metric_segment,
+    observe_latency_ms,
+    record_actor_activity,
+    set_metrics_collector,
+    set_target_metric_metadata,
+)
 from utils.text import escape_discord_text
 from views.common import format_user_restriction_notice
 
@@ -45,6 +79,62 @@ logger = logging.getLogger("grouchibot")
 MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH = 64
 COMMAND_EDIT_MAX_AGE = timedelta(minutes=15)
 RESTRICTED_REPLY_DELETE_AFTER_SECONDS = 10.0
+MAX_TRACKED_COMMAND_TIMINGS = 1024
+_MENTION_STARTED_AT_ATTR = "_grouchibot_mention_started_at"
+_AUTOCOMPLETE_METRIC_RECORDED_KEY = "_grouchibot_autocomplete_metric_recorded"
+
+
+def _interaction_timing_key(interaction: discord.Interaction) -> int:
+    raw_id = getattr(interaction, "id", None)
+    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+        return raw_id
+    return id(interaction)
+
+
+def _resolve_interaction_command_name(interaction: discord.Interaction) -> str:
+    qualified = getattr(getattr(interaction, "command", None), "qualified_name", None)
+    if isinstance(qualified, str) and qualified.strip():
+        return normalize_metric_segment(raw=qualified)
+    data = getattr(interaction, "data", None)
+    if isinstance(data, dict):
+        parts: list[str] = []
+        top_name = data.get("name")
+        if isinstance(top_name, str) and top_name.strip():
+            parts.append(top_name.strip())
+            options = data.get("options")
+            while isinstance(options, list) and options:
+                first = options[0]
+                if not isinstance(first, dict) or first.get("type") not in (1, 2):
+                    break
+                sub_name = first.get("name")
+                if isinstance(sub_name, str) and sub_name.strip():
+                    parts.append(sub_name.strip())
+                options = first.get("options")
+        if parts:
+            return normalize_metric_segment(raw=".".join(parts))
+    return "unknown"
+
+
+def _resolve_mention_command_name(context: commands.Context) -> str:
+    custom = get_mention_metric_command(context=context)
+    if custom is not None:
+        return normalize_metric_segment(raw=custom)
+    qualified = getattr(getattr(context, "command", None), "qualified_name", None)
+    if isinstance(qualified, str) and qualified.strip():
+        return normalize_metric_segment(raw=qualified)
+    return "unknown"
+
+
+def _record_actor_if_guild_human(*, guild_id: int | None, user: object, user_type: MetricUserType) -> None:
+    if guild_id is None or user is None or getattr(user, "bot", False) is True:
+        return
+    user_id = getattr(user, "id", None)
+    if isinstance(user_id, int) and not isinstance(user_id, bool) and user_id > 0:
+        record_actor_activity(
+            server_id=guild_id,
+            user_id=user_id,
+            user_type=to_metric_actor_type(user_type=user_type),
+        )
 
 
 class UserRestrictedCommandError(commands.CheckFailure):
@@ -82,6 +172,21 @@ class RestrictionVerificationAppError(app_commands.CheckFailure):
 class GrouchiCommandTree(app_commands.CommandTree):
     """Application command tree enforcing per-server user restrictions and global DB error handling."""
 
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)
+        self._command_started_at: LRUCache[int, float] = LRUCache(maxsize=MAX_TRACKED_COMMAND_TIMINGS)
+
+    def _record_command_start(self, *, interaction: discord.Interaction) -> None:
+        key = _interaction_timing_key(interaction)
+        self._command_started_at[key] = time.perf_counter()
+
+    def pop_command_duration_ms(self, *, interaction: discord.Interaction) -> float | None:
+        """Removes and returns elapsed milliseconds for `interaction` if tracked."""
+        started = self._command_started_at.pop(_interaction_timing_key(interaction), None)
+        if started is None:
+            return None
+        return max(0.0, (time.perf_counter() - started) * 1000.0)
+
     @staticmethod
     def _resolve_guild_id(interaction: discord.Interaction) -> int | None:
         guild = getattr(interaction, "guild", None)
@@ -95,38 +200,105 @@ class GrouchiCommandTree(app_commands.CommandTree):
 
     @staticmethod
     async def _send_empty_autocomplete(*, interaction: discord.Interaction) -> None:
+        is_done_fn = getattr(getattr(interaction, "response", None), "is_done", None)
+        if callable(is_done_fn) and is_done_fn() is True:
+            return
         try:
             await interaction.response.autocomplete([])
         except discord.HTTPException:
             logger.debug("Failed to respond to blocked autocomplete interaction", exc_info=True)
 
+    def _record_autocomplete_metric(
+        self,
+        *,
+        interaction: discord.Interaction,
+        outcome: MetricOutcome,
+        guild_id: int | None = None,
+        cmd_name: str | None = None,
+        user_type: MetricUserType | None = None,
+    ) -> None:
+        if get_target_metric_metadata(target=interaction, key=_AUTOCOMPLETE_METRIC_RECORDED_KEY) is True:
+            return
+        set_target_metric_metadata(target=interaction, key=_AUTOCOMPLETE_METRIC_RECORDED_KEY, value=True)
+        resolved_guild_id = self._resolve_guild_id(interaction) if guild_id is None else guild_id
+        resolved_cmd_name = _resolve_interaction_command_name(interaction) if cmd_name is None else cmd_name
+        resolved_user_type = (
+            resolve_metric_user_type(guild_id=resolved_guild_id, user=getattr(interaction, "user", None))
+            if user_type is None
+            else user_type
+        )
+        increment_metric(
+            server_id=resolved_guild_id,
+            metric_key=autocomplete_metric_key(command=resolved_cmd_name, outcome=outcome),
+            user_type=resolved_user_type,
+        )
+
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
         is_autocomplete = interaction.type is discord.InteractionType.autocomplete
+        guild_id = self._resolve_guild_id(interaction)
+        if not is_autocomplete:
+            self._record_command_start(interaction=interaction)
 
         try:
             restriction = await check_user_restriction(
-                guild_id=self._resolve_guild_id(interaction),
+                guild_id=guild_id,
                 user=interaction.user,
                 guild=getattr(interaction, "guild", None),
             )
         except DatabaseUnavailableError as err:
             if is_autocomplete:
+                self._record_autocomplete_metric(
+                    interaction=interaction,
+                    outcome=MetricOutcome.DB_ERROR,
+                    guild_id=guild_id,
+                )
                 await self._send_empty_autocomplete(interaction=interaction)
                 return False
             raise DatabaseUnavailableAppError("Failed to verify user restriction status.") from err
         except RestrictionVerificationError as err:
             if is_autocomplete:
+                self._record_autocomplete_metric(
+                    interaction=interaction,
+                    outcome=MetricOutcome.ERROR,
+                    guild_id=guild_id,
+                )
                 await self._send_empty_autocomplete(interaction=interaction)
                 return False
             raise RestrictionVerificationAppError("Failed to verify user restriction status.") from err
 
         if restriction is not None:
             if is_autocomplete:
+                self._record_autocomplete_metric(
+                    interaction=interaction,
+                    outcome=MetricOutcome.RESTRICTED,
+                    guild_id=guild_id,
+                )
                 await self._send_empty_autocomplete(interaction=interaction)
                 return False
             raise UserRestrictedAppError(restriction=restriction)
 
         return True
+
+    async def _call(self, interaction: discord.Interaction, /) -> None:
+        is_autocomplete = interaction.type is discord.InteractionType.autocomplete
+        if is_autocomplete:
+            interaction.command_failed = False
+        try:
+            await super()._call(interaction)
+        except app_commands.AppCommandError:
+            raise
+        except Exception as err:
+            if is_autocomplete and getattr(interaction, "command_failed", False) is not True:
+                outcome = MetricOutcome.DB_ERROR if is_database_error(exc=err) else MetricOutcome.ERROR
+                self._record_autocomplete_metric(interaction=interaction, outcome=outcome)
+            raise
+        if is_autocomplete and getattr(interaction, "command_failed", False) is not True:
+            outcome = get_command_metric_outcome(target=interaction)
+            if outcome is None:
+                is_done_fn = getattr(getattr(interaction, "response", None), "is_done", None)
+                responded = is_done_fn() is True if callable(is_done_fn) else True
+                outcome = MetricOutcome.OK if responded else MetricOutcome.ERROR
+            self._record_autocomplete_metric(interaction=interaction, outcome=outcome)
 
     async def on_error(
         self,
@@ -134,33 +306,123 @@ class GrouchiCommandTree(app_commands.CommandTree):
         error: app_commands.AppCommandError,
         /,
     ) -> None:
+        guild_id = self._resolve_guild_id(interaction)
+        cmd_name = _resolve_interaction_command_name(interaction)
+        user_type = resolve_metric_user_type(guild_id=guild_id, user=getattr(interaction, "user", None))
+        self.pop_command_duration_ms(interaction=interaction)
+        original = getattr(error, "original", error)
+
+        if interaction.type is discord.InteractionType.autocomplete:
+            if isinstance(error, UserRestrictedAppError):
+                self._record_autocomplete_metric(
+                    interaction=interaction,
+                    outcome=MetricOutcome.RESTRICTED,
+                    guild_id=guild_id,
+                    cmd_name=cmd_name,
+                    user_type=user_type,
+                )
+                await self._send_empty_autocomplete(interaction=interaction)
+                return
+            if isinstance(error, RestrictionVerificationAppError):
+                self._record_autocomplete_metric(
+                    interaction=interaction,
+                    outcome=MetricOutcome.ERROR,
+                    guild_id=guild_id,
+                    cmd_name=cmd_name,
+                    user_type=user_type,
+                )
+                await self._send_empty_autocomplete(interaction=interaction)
+                return
+            if isinstance(error, DatabaseUnavailableAppError) or is_database_error(exc=original):
+                self._record_autocomplete_metric(
+                    interaction=interaction,
+                    outcome=MetricOutcome.DB_ERROR,
+                    guild_id=guild_id,
+                    cmd_name=cmd_name,
+                    user_type=user_type,
+                )
+                if not isinstance(error, DatabaseUnavailableAppError):
+                    logger.exception(
+                        "Database error during autocomplete %r in server %s",
+                        getattr(getattr(interaction, "command", None), "qualified_name", None),
+                        guild_id,
+                        exc_info=original,
+                    )
+                await self._send_empty_autocomplete(interaction=interaction)
+                return
+            self._record_autocomplete_metric(
+                interaction=interaction,
+                outcome=MetricOutcome.ERROR,
+                guild_id=guild_id,
+                cmd_name=cmd_name,
+                user_type=user_type,
+            )
+            await self._send_empty_autocomplete(interaction=interaction)
+            await super().on_error(interaction, error)
+            return
+
         if isinstance(error, UserRestrictedAppError):
+            increment_metric(
+                server_id=guild_id,
+                metric_key=slash_command_metric_key(command=cmd_name, outcome=MetricOutcome.RESTRICTED),
+                user_type=user_type,
+            )
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_user_restriction_notice(restriction=error.restriction),
             )
             return
 
-        original = getattr(error, "original", error)
         if isinstance(error, RestrictionVerificationAppError):
+            increment_metric(
+                server_id=guild_id,
+                metric_key=slash_command_metric_key(command=cmd_name, outcome=MetricOutcome.ERROR),
+                user_type=user_type,
+            )
             await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
             return
         if isinstance(error, DatabaseUnavailableAppError) or is_database_error(exc=original):
+            increment_metric(
+                server_id=guild_id,
+                metric_key=slash_command_metric_key(command=cmd_name, outcome=MetricOutcome.DB_ERROR),
+                user_type=user_type,
+            )
             if not isinstance(error, DatabaseUnavailableAppError):
                 logger.exception(
                     "Database error during app command %r in server %s",
                     getattr(getattr(interaction, "command", None), "qualified_name", None),
-                    self._resolve_guild_id(interaction),
+                    guild_id,
                     exc_info=original,
                 )
             await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
             return
 
+        is_rejected = isinstance(error, app_commands.CheckFailure | app_commands.TransformerError)
+        increment_metric(
+            server_id=guild_id,
+            metric_key=slash_command_metric_key(
+                command=cmd_name,
+                outcome=MetricOutcome.REJECTED if is_rejected else MetricOutcome.ERROR,
+            ),
+            user_type=user_type,
+        )
+        if is_rejected:
+            _record_actor_if_guild_human(
+                guild_id=guild_id,
+                user=getattr(interaction, "user", None),
+                user_type=user_type,
+            )
         await super().on_error(interaction, error)
 
 
 class GrouchiBot(commands.Bot):
-    def __init__(self, connect_db: bool = True, *, enable_error_alerts: bool | None = None):
+    def __init__(
+        self,
+        connect_db: bool = True,
+        *,
+        enable_error_alerts: bool | None = None,
+        enable_metrics: bool | None = None,
+    ):
         intents = discord.Intents.default()
         super().__init__(
             command_prefix=commands.when_mentioned,
@@ -172,7 +434,10 @@ class GrouchiBot(commands.Bot):
         )
         self.connect_db = connect_db
         self.enable_error_alerts: bool = connect_db if enable_error_alerts is None else enable_error_alerts
+        self.enable_metrics: bool = connect_db if enable_metrics is None else enable_metrics
         self.error_alert_handler: DiscordErrorAlertHandler | None = None
+        self.metrics_collector: MetricsCollector | None = None
+        self._background_tasks: set[asyncio.Task[object]] = set()
         self.mention_idempotency: IdempotencyGuard[tuple[str, str]] = IdempotencyGuard()
         self.add_check(self._check_user_not_restricted)
 
@@ -240,21 +505,56 @@ class GrouchiBot(commands.Bot):
             self.error_alert_handler = handler
             logger.info("Discord runtime error webhook alerting enabled.")
 
+        if self.enable_metrics:
+            collector = MetricsCollector(
+                flush_fn=lambda counters, actors, curr_time: flush_usage_metrics(
+                    counters=counters,
+                    actors=actors,
+                    curr_time=curr_time,
+                ),
+                snapshot_fn=lambda day, curr_time: capture_bot_guild_snapshots(
+                    bot=self,
+                    day=day,
+                    curr_time=curr_time,
+                ),
+            )
+            collector.start()
+            self.metrics_collector = collector
+            set_metrics_collector(collector)
+            logger.info("Usage metrics collector enabled.")
+
     async def close(self):
         try:
             await super().close()
         finally:
             try:
-                if self.error_alert_handler is not None:
-                    handler = self.error_alert_handler
-                    self.error_alert_handler = None
-                    await handler.aclose()
+                if self._background_tasks:
+                    tasks = list(self._background_tasks)
+                    self._background_tasks.clear()
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                if self.metrics_collector is not None:
+                    collector = self.metrics_collector
+                    self.metrics_collector = None
+                    try:
+                        await collector.aclose()
+                    finally:
+                        if get_metrics_collector() is collector:
+                            set_metrics_collector(None)
             finally:
-                if self.connect_db:
-                    await close_client()
+                try:
+                    if self.error_alert_handler is not None:
+                        handler = self.error_alert_handler
+                        self.error_alert_handler = None
+                        await handler.aclose()
+                finally:
+                    if self.connect_db:
+                        await close_client()
 
     async def invoke(self, context: commands.Context, /) -> None:
         """Deduplicates edited mention commands once a command invocation succeeds on that message."""
+        setattr(context, _MENTION_STARTED_AT_ATTR, time.perf_counter())
         if context.command is None and not context.invoked_with:
             await super().invoke(context)
             return
@@ -266,10 +566,77 @@ class GrouchiBot(commands.Bot):
 
         async with self.mention_idempotency.acquire(key):
             if self.mention_idempotency.contains(key):
+                guild = getattr(context, "guild", None)
+                increment_metric(
+                    server_id=getattr(guild, "id", None),
+                    metric_key=MetricName.SAFETY_MENTION_IDEMPOTENCY_DEDUPLICATED,
+                    user_type=MetricUserType.SYSTEM,
+                )
                 return
             await super().invoke(context)
             if is_mention_command_succeeded(context=context):
                 self.mention_idempotency.mark(key)
+
+    async def on_command_completion(self, context: commands.Context) -> None:
+        """Records command outcome, `.ok`-only latency, and daily actor activity for mention commands."""
+        guild = getattr(context, "guild", None)
+        guild_id = getattr(guild, "id", None)
+        author = getattr(context, "author", None)
+        user_type = resolve_metric_user_type(guild_id=guild_id, user=author)
+        cmd_name = _resolve_mention_command_name(context)
+        outcome = get_command_metric_outcome(target=context) or MetricOutcome.OK
+        increment_metric(
+            server_id=guild_id,
+            metric_key=mention_command_metric_key(command=cmd_name, outcome=outcome),
+            user_type=user_type,
+        )
+        if outcome is MetricOutcome.OK:
+            started = getattr(context, _MENTION_STARTED_AT_ATTR, None)
+            if isinstance(started, float):
+                observe_latency_ms(
+                    server_id=guild_id,
+                    metric_prefix=LATENCY_MENTION_PREFIX,
+                    duration_ms=max(0.0, (time.perf_counter() - started) * 1000.0),
+                    user_type=user_type,
+                )
+        if outcome in (MetricOutcome.OK, MetricOutcome.REJECTED):
+            _record_actor_if_guild_human(guild_id=guild_id, user=author, user_type=user_type)
+
+    async def on_app_command_completion(
+        self,
+        interaction: discord.Interaction,
+        command: app_commands.Command | app_commands.ContextMenu,
+    ) -> None:
+        """Records command outcome, `.ok`-only latency, and daily actor activity for slash commands."""
+        guild_id = GrouchiCommandTree._resolve_guild_id(interaction)
+        user = getattr(interaction, "user", None)
+        user_type = resolve_metric_user_type(guild_id=guild_id, user=user)
+        qualified = getattr(command, "qualified_name", None)
+        cmd_name = (
+            normalize_metric_segment(raw=qualified)
+            if isinstance(qualified, str) and qualified.strip()
+            else _resolve_interaction_command_name(interaction)
+        )
+        outcome = get_command_metric_outcome(target=interaction) or MetricOutcome.OK
+        increment_metric(
+            server_id=guild_id,
+            metric_key=slash_command_metric_key(command=cmd_name, outcome=outcome),
+            user_type=user_type,
+        )
+        duration_ms = (
+            self.tree.pop_command_duration_ms(interaction=interaction)
+            if isinstance(self.tree, GrouchiCommandTree)
+            else None
+        )
+        if outcome is MetricOutcome.OK and duration_ms is not None:
+            observe_latency_ms(
+                server_id=guild_id,
+                metric_prefix=LATENCY_SLASH_PREFIX,
+                duration_ms=duration_ms,
+                user_type=user_type,
+            )
+        if outcome in (MetricOutcome.OK, MetricOutcome.REJECTED):
+            _record_actor_if_guild_human(guild_id=guild_id, user=user, user_type=user_type)
 
     async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
         """Re-processes commands when a user edits a recent message's content or attachments."""
@@ -296,20 +663,41 @@ class GrouchiBot(commands.Bot):
         )
 
     async def on_command_error(self, context: commands.Context, exception: commands.CommandError, /) -> None:
+        guild = getattr(context, "guild", None)
+        guild_id = getattr(guild, "id", None)
+        author = getattr(context, "author", None)
+        user_type = resolve_metric_user_type(guild_id=guild_id, user=author)
+        cmd_name = _resolve_mention_command_name(context)
+
         if isinstance(exception, UserRestrictedCommandError):
+            increment_metric(
+                server_id=guild_id,
+                metric_key=mention_command_metric_key(command=cmd_name, outcome=MetricOutcome.RESTRICTED),
+                user_type=user_type,
+            )
             await self._send_restriction_reply(context=context, restriction=exception.restriction)
             return
 
         original = getattr(exception, "original", exception)
         if isinstance(exception, RestrictionVerificationCommandError):
+            increment_metric(
+                server_id=guild_id,
+                metric_key=mention_command_metric_key(command=cmd_name, outcome=MetricOutcome.ERROR),
+                user_type=user_type,
+            )
             await send_non_pinging_reply(context=context, message=GENERIC_ERROR)
             return
         if isinstance(exception, DatabaseUnavailableCommandError) or is_database_error(exc=original):
+            increment_metric(
+                server_id=guild_id,
+                metric_key=mention_command_metric_key(command=cmd_name, outcome=MetricOutcome.DB_ERROR),
+                user_type=user_type,
+            )
             if not isinstance(exception, DatabaseUnavailableCommandError):
                 logger.exception(
                     "Database error during command %s in server %s",
                     getattr(getattr(context, "command", None), "qualified_name", None),
-                    getattr(getattr(context, "guild", None), "id", None),
+                    guild_id,
                     exc_info=original,
                 )
             await send_non_pinging_reply(context=context, message=GENERIC_ERROR)
@@ -320,8 +708,6 @@ class GrouchiBot(commands.Bot):
             raw_command = context.invoked_with.strip() if isinstance(context.invoked_with, str) else ""
             if not raw_command:
                 return
-            guild = getattr(context, "guild", None)
-            author = getattr(context, "author", None)
             if guild is not None and author is not None:
                 try:
                     restriction = await check_user_restriction(
@@ -330,12 +716,32 @@ class GrouchiBot(commands.Bot):
                         guild=guild,
                         refresh_member=self._is_edited_message(context),
                     )
-                except (DatabaseUnavailableError, RestrictionVerificationError):
+                except (DatabaseUnavailableError, RestrictionVerificationError) as err:
+                    user_type = resolve_metric_user_type(guild_id=guild_id, user=author)
+                    outcome = (
+                        MetricOutcome.DB_ERROR if isinstance(err, DatabaseUnavailableError) else MetricOutcome.ERROR
+                    )
+                    increment_metric(
+                        server_id=guild_id,
+                        metric_key=mention_command_metric_key(command="unknown", outcome=outcome),
+                        user_type=user_type,
+                    )
                     await send_non_pinging_reply(context=context, message=GENERIC_ERROR)
                     return
+                user_type = resolve_metric_user_type(guild_id=guild_id, user=author)
                 if restriction is not None:
+                    increment_metric(
+                        server_id=guild_id,
+                        metric_key=mention_command_metric_key(command="unknown", outcome=MetricOutcome.RESTRICTED),
+                        user_type=user_type,
+                    )
                     await self._send_restriction_reply(context=context, restriction=restriction)
                     return
+            increment_metric(
+                server_id=guild_id,
+                metric_key=mention_command_metric_key(command="unknown", outcome=MetricOutcome.NOT_FOUND),
+                user_type=user_type,
+            )
             truncated_command = (
                 f"{raw_command[:MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH]}..."
                 if len(raw_command) > MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH
@@ -347,11 +753,29 @@ class GrouchiBot(commands.Bot):
                 message=f'No command called "{safe_command}" found.',
             )
             return
+        is_rejected = isinstance(exception, commands.CheckFailure | commands.UserInputError)
+        increment_metric(
+            server_id=guild_id,
+            metric_key=mention_command_metric_key(
+                command=cmd_name,
+                outcome=MetricOutcome.REJECTED if is_rejected else MetricOutcome.ERROR,
+            ),
+            user_type=user_type,
+        )
+        if is_rejected:
+            _record_actor_if_guild_human(guild_id=guild_id, user=author, user_type=user_type)
         await super().on_command_error(context, exception)
 
     async def on_ready(self):
         logger.info("Logged in as %s (ID: %s)", self.user, self.user.id)
         logger.info("Grouchibot is online and ready!")
+        if self.metrics_collector is not None:
+            task = asyncio.create_task(
+                self.metrics_collector.capture_snapshot_if_due(),
+                name="grouchibot-metrics-startup-snapshot",
+            )
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
 
 
 bot = GrouchiBot()

@@ -4,7 +4,12 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from handlers.common import validate_interaction_guild
+from data.metrics.constants import MetricOutcome
+from handlers.common import (
+    mark_command_error_outcome,
+    set_command_metric_outcome,
+    validate_interaction_guild,
+)
 from handlers.party.common import (
     build_party_autocomplete_choices,
     send_modal_public_embed,
@@ -110,7 +115,8 @@ async def handle_slash_party_alias_autocomplete(
             member_user_id=member_user_id,
             exclude_alias=normalized_exclude or None,
         )
-    except Exception:
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
         logger.warning(
             "Failed to load party autocomplete candidates (scope=%s, server=%s)",
             scope,
@@ -249,12 +255,14 @@ async def handle_slash_party_join(
             party=PartyRef.by_alias(alias),
         )
     except PartyError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_notice(
             interaction=interaction,
             message=format_party_error_message(error=err),
         )
         return
-    except Exception:
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
         logger.exception("Failed to prepare /party join for %r in server %s", alias, ctx.guild_id)
         await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
         return
@@ -296,12 +304,14 @@ async def handle_slash_party_edit(
             party=PartyRef.by_alias(alias),
         )
     except PartyError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_notice(
             interaction=interaction,
             message=format_party_error_message(error=err),
         )
         return
-    except Exception:
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
         logger.exception("Failed to prepare /party edit for %r in server %s", alias, ctx.guild_id)
         await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
         return
@@ -340,9 +350,11 @@ async def handle_slash_party_list(
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
-    except Exception:
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
         logger.exception("Failed to load /party list in server %s", ctx.guild_id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
@@ -381,9 +393,11 @@ async def handle_slash_party_view(
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
-    except Exception:
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
         logger.exception("Failed to load /party view for %r in server %s", alias, ctx.guild_id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
@@ -427,9 +441,11 @@ async def handle_slash_party_leave(
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
-    except Exception:
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
         logger.exception("Failed to process /party leave for %r in server %s", alias, ctx.guild_id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
@@ -463,12 +479,14 @@ async def handle_slash_party_add(
                 party=PartyRef.by_alias(alias),
             )
         except PartyError as err:
+            set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_party_error_message(error=err),
             )
             return
-        except Exception:
+        except Exception as err:
+            mark_command_error_outcome(target=interaction, exc=err)
             logger.exception("Failed to prepare /party add for %r in server %s", alias, ctx.guild_id)
             await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
             return
@@ -503,9 +521,11 @@ async def handle_slash_party_add(
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
-    except Exception:
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
         logger.exception("Failed to process /party add for %r in server %s", alias, ctx.guild_id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
@@ -541,9 +561,11 @@ async def handle_slash_party_remove(
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
-    except Exception:
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
         logger.exception("Failed to process /party remove for %r in server %s", alias, ctx.guild_id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
@@ -581,9 +603,11 @@ async def handle_slash_party_move(
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
-    except Exception:
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
         logger.exception(
             "Failed to process /party move from %r to %r in server %s",
             from_party,
@@ -624,9 +648,11 @@ async def handle_slash_party_promote(
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
-    except Exception:
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
         logger.exception("Failed to process /party promote for %r in server %s", alias, ctx.guild_id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
@@ -662,9 +688,11 @@ async def handle_slash_party_demote(
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
-    except Exception:
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
         logger.exception("Failed to process /party demote for %r in server %s", alias, ctx.guild_id)
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
@@ -698,12 +726,14 @@ async def handle_slash_party_self(
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await _edit_ephemeral_deferred_error(
             interaction=interaction,
             message=format_party_error_message(error=err),
         )
         return
-    except Exception:
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
         logger.exception("Failed to load /party self for %r in server %s", alias, ctx.guild_id)
         await _edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
         return
@@ -741,12 +771,14 @@ async def handle_slash_party_delete(
         )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await _edit_ephemeral_deferred_error(
             interaction=interaction,
             message=format_party_error_message(error=err),
         )
         return
-    except Exception:
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
         logger.exception("Failed to prepare /party delete for %r in server %s", alias, ctx.guild_id)
         await _edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
         return

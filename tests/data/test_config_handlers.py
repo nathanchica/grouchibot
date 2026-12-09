@@ -237,3 +237,24 @@ async def test_update_server_config_normalizes_and_validates_curr_time(monkeypat
 
     with pytest.raises(ValidationError):
         await update_server_config(server_id=111, curr_time="2026-12-07T12:00:00Z")  # type: ignore[arg-type]
+
+
+async def test_get_server_config_records_unified_hit_and_miss_metrics(monkeypatch: pytest.MonkeyPatch):
+    from data.metrics.constants import MetricName, MetricUserType
+    from data.metrics.types import FlushUsageMetricsResult
+    from utils.metrics import MetricsCollector, set_metrics_collector
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    monkeypatch.setattr(executors, "select_server_config", AsyncMock(return_value=None))
+    await get_server_config(server_id=111)
+    await get_server_config(server_id=111)
+
+    await collector.flush_once()
+    counters, _, _ = flush_mock.await_args.args
+    counter_map = {c.metric_key: (c.delta, c.user_type) for c in counters}
+    assert counter_map[MetricName.CACHE_SERVER_CONFIG_MISS] == (1, MetricUserType.SYSTEM)
+    assert counter_map[MetricName.CACHE_SERVER_CONFIG_HIT] == (1, MetricUserType.SYSTEM)

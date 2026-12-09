@@ -10,7 +10,13 @@ from command_docs.profile import (
     PROFILE_RESET_COMMAND_DOCS,
     PROFILE_SET_COMMAND_DOCS,
 )
-from handlers.common import is_authorized_admin, mark_mention_command_succeeded, reply_admin_group_usage
+from data.metrics.constants import MetricOutcome
+from handlers.common import (
+    is_authorized_admin,
+    mark_mention_command_succeeded,
+    reply_admin_group_usage,
+    set_command_metric_outcome,
+)
 from services.profile.errors import ProfileError
 from services.profile.validation import resolve_bio_update, resolve_image_update, resolve_nickname_update
 from utils.constants import RATE_LIMITED_ERROR
@@ -33,6 +39,7 @@ async def _get_bot_member_profile(*, context: commands.Context) -> discord.Membe
     """Returns the bot's cached Member for the guild, or None after sending an error reply."""
     bot_member_profile = context.guild.me
     if bot_member_profile is None:
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
         logger.warning("Bot member missing from guild cache for server %s", context.guild.id)
         await send_non_pinging_reply(context=context, message=MISSING_MEMBER_ERROR)
         return None
@@ -60,9 +67,11 @@ async def _apply_member_edit(
     try:
         await bot_member_profile.edit(**edit_fields, reason=reason)
     except discord.Forbidden:
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
         await send_non_pinging_reply(context=context, message=forbidden_message)
         return
     except discord.HTTPException as err:
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
         if err.status == 429:
             logger.warning("Rate-limited while updating bot profile in server %s", context.guild.id)
             await send_non_pinging_reply(context=context, message=RATE_LIMITED_ERROR)
@@ -99,6 +108,7 @@ async def _handle_profile_set_text_field(
     try:
         resolved_value = resolved_fn()
     except ProfileError as err:
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
         await send_non_pinging_reply(context=context, message=format_profile_error_message(error=err))
         return
 
@@ -171,6 +181,7 @@ async def handle_profile_set_image(
             field_name=field_name,
         )
     except ProfileError as err:
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
         await send_non_pinging_reply(context=context, message=format_profile_error_message(error=err))
         return
 

@@ -1,24 +1,30 @@
 import asyncio
 import time
-from collections import OrderedDict
 from datetime import datetime
 from typing import Final
 
+from cachetools import TTLCache
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data import client
 from data.common.retry import run_read
 from data.common.validators import ensure_utc_datetime
+from data.metrics.constants import MetricName, MetricUserType
 from data.timeout import executors
 from data.timeout.models import UserTimeout
+from utils.metrics import increment_metric
 
 TIMEOUT_CACHE_MAXSIZE: Final[int] = 1024
 TIMEOUT_CACHE_TTL_SECONDS: Final[int] = 60
 
 _CacheKey = tuple[bool, int, int]
-_CacheEntry = tuple[float, datetime, dict[int, UserTimeout]]
+_CacheEntry = tuple[datetime, dict[int, UserTimeout]]
 _InflightEntry = tuple[datetime, asyncio.Task[dict[int, UserTimeout]]]
-_cache: OrderedDict[_CacheKey, _CacheEntry] = OrderedDict()
+_cache: TTLCache[_CacheKey, _CacheEntry] = TTLCache(
+    maxsize=TIMEOUT_CACHE_MAXSIZE,
+    ttl=TIMEOUT_CACHE_TTL_SECONDS,
+    timer=time.monotonic,
+)
 _inflight: dict[_CacheKey, _InflightEntry] = {}
 
 
@@ -45,15 +51,16 @@ def clone_user_timeout(*, timeout: UserTimeout) -> UserTimeout:
 async def _get_cached_server_timeouts(*, server_id: int, curr_time: datetime) -> dict[int, UserTimeout]:
     resolved_curr_time = ensure_utc_datetime(curr_time)
     key = _make_cache_key(server_id=server_id)
-    now_monotonic = time.monotonic()
     entry = _cache.get(key)
     if entry is not None:
-        expires_monotonic, fetched_curr_time, cached_map = entry
-        if now_monotonic < expires_monotonic and resolved_curr_time >= fetched_curr_time:
-            _cache.move_to_end(key)
+        fetched_curr_time, cached_map = entry
+        if resolved_curr_time >= fetched_curr_time:
+            increment_metric(
+                server_id=server_id,
+                metric_key=MetricName.CACHE_USER_TIMEOUT_HIT,
+                user_type=MetricUserType.SYSTEM,
+            )
             return cached_map
-        if now_monotonic >= expires_monotonic:
-            _cache.pop(key, None)
 
     loop = asyncio.get_running_loop()
     existing = _inflight.get(key)
@@ -61,9 +68,20 @@ async def _get_cached_server_timeouts(*, server_id: int, curr_time: datetime) ->
         inflight_curr_time, existing_task = existing
         if existing_task.get_loop() is loop:
             if resolved_curr_time >= inflight_curr_time:
+                increment_metric(
+                    server_id=server_id,
+                    metric_key=MetricName.CACHE_USER_TIMEOUT_HIT,
+                    user_type=MetricUserType.SYSTEM,
+                )
                 return await asyncio.shield(existing_task)
         else:
             _inflight.pop(key, None)
+
+    increment_metric(
+        server_id=server_id,
+        metric_key=MetricName.CACHE_USER_TIMEOUT_MISS,
+        user_type=MetricUserType.SYSTEM,
+    )
 
     async def _read(session: AsyncSession) -> dict[int, UserTimeout]:
         active = await executors.select_server_timeouts(
@@ -85,14 +103,7 @@ async def _get_cached_server_timeouts(*, server_id: int, curr_time: datetime) ->
             if done_task.exception() is not None:
                 return
             if _inflight.get(key) is entry_token:
-                _cache[key] = (
-                    time.monotonic() + TIMEOUT_CACHE_TTL_SECONDS,
-                    resolved_curr_time,
-                    done_task.result(),
-                )
-                _cache.move_to_end(key)
-                while len(_cache) > TIMEOUT_CACHE_MAXSIZE:
-                    _cache.popitem(last=False)
+                _cache[key] = (resolved_curr_time, done_task.result())
         finally:
             if _inflight.get(key) is entry_token:
                 _inflight.pop(key, None)

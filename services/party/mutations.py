@@ -5,10 +5,12 @@ import discord
 from data.common.errors import DuplicateRecordError
 from data.common.types import UNSET, UnsetType
 from data.config.queries import get_server_config
+from data.metrics.constants import MetricName
 from data.party.mutations import create_party, delete_party, update_party
 from data.party.types import ExpiredPartyMembers
 from services.common import resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
+from services.metrics import resolve_metric_user_type
 from services.party.common import (
     acquire_locked_party,
     ensure_leader_or_admin,
@@ -45,6 +47,7 @@ from services.party.validation import (
     validate_party_description,
     validate_party_name,
 )
+from utils.metrics import increment_metric
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +161,11 @@ async def create_server_party(
             )
             warnings.extend(assign_warnings)
 
+    increment_metric(
+        server_id=party_ctx.guild_id,
+        metric_key=MetricName.PARTY_CREATED,
+        user_type=resolve_metric_user_type(guild_id=party_ctx.guild_id, user=creator),
+    )
     return CreatePartyResult(party=party, role_warnings=tuple(dict.fromkeys(warnings)))
 
 
@@ -282,6 +290,11 @@ async def delete_server_party(
         alias=deleted.alias,
     )
 
+    increment_metric(
+        server_id=party_ctx.guild_id,
+        metric_key=MetricName.PARTY_DELETED,
+        user_type=resolve_metric_user_type(guild_id=party_ctx.guild_id, user=actor),
+    )
     return DeletePartyResult(
         party=deleted,
         role_warnings=merge_role_warnings(expired_warnings, delete_warnings),

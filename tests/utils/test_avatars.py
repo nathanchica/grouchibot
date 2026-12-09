@@ -492,3 +492,30 @@ async def test_build_group_avatar_file_reads_multi_chunk_png_without_truncation(
         )
         assert rendered.getpixel(c0)[:3] == (20, 160, 230)
         assert rendered.getpixel(c1)[:3] == (40, 200, 90)
+
+
+async def test_avatar_cache_records_unified_hit_and_miss_metrics():
+    from datetime import UTC, datetime
+
+    from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
+    from data.metrics.types import FlushUsageMetricsResult
+    from utils.metrics import MetricsCollector, set_metrics_collector
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    png_bytes = _make_png_bytes()
+    m1 = _make_member(url="https://example.com/shared.png", default_url=None)
+    m2 = _make_member(url="https://example.com/other.png", default_url=None)
+
+    with patch("utils.avatars._download_avatar_url", new=AsyncMock(return_value=png_bytes)):
+        await build_group_avatar_file(members=[m1, m2])
+        await build_group_avatar_file(members=[m1, m2])
+
+    await collector.flush_once()
+    counters, _, _ = flush_mock.await_args.args
+    counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
+    assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CACHE_AVATAR_MISS)] == (2, MetricUserType.SYSTEM)
+    assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CACHE_AVATAR_HIT)] == (2, MetricUserType.SYSTEM)

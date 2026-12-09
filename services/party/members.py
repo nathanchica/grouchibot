@@ -10,6 +10,7 @@ from data.common.errors import (
     PartyLeaderCapacityError,
 )
 from data.common.types import UNSET, UnsetType
+from data.metrics.constants import MetricName, MetricUserType
 from data.party.constants import (
     PARTY_MAX_MEMBERS,
     PartyAccess,
@@ -32,6 +33,7 @@ from data.party.types import (
 )
 from services.common import resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
+from services.metrics import resolve_metric_user_type
 from services.party.common import (
     acquire_locked_party,
     ensure_leader_or_admin,
@@ -75,6 +77,7 @@ from services.party.validation import (
     validate_party_membership_type,
 )
 from utils.lock import KeyedAsyncLock
+from utils.metrics import increment_metric
 from utils.user import is_bot_or_system_user
 
 logger = logging.getLogger(__name__)
@@ -203,6 +206,21 @@ async def join_server_party(
             ),
         )
 
+    actor_user_type = resolve_metric_user_type(guild_id=party_ctx.guild_id, user=actor)
+    increment_metric(
+        server_id=party_ctx.guild_id,
+        metric_key=MetricName.PARTY_MEMBER_JOINED,
+        user_type=actor_user_type,
+    )
+    increment_metric(
+        server_id=party_ctx.guild_id,
+        metric_key=(
+            MetricName.PARTY_MEMBER_JOINED_TEMPORARY
+            if validated_type == PartyMembershipType.TEMPORARY
+            else MetricName.PARTY_MEMBER_JOINED_PERMANENT
+        ),
+        user_type=actor_user_type,
+    )
     return JoinPartyResult(
         party=updated,
         member=joined_member,
@@ -346,6 +364,11 @@ async def leave_server_party(
             ),
         )
 
+    increment_metric(
+        server_id=party_ctx.guild_id,
+        metric_key=MetricName.PARTY_MEMBER_LEFT,
+        user_type=resolve_metric_user_type(guild_id=party_ctx.guild_id, user=actor),
+    )
     return LeavePartyResult(
         party=updated_party,
         is_leaderless=(len(updated_party.leader_ids) == 0),
@@ -452,6 +475,13 @@ async def add_members_to_party(
             ),
         )
 
+    if added_user_ids:
+        increment_metric(
+            server_id=party_ctx.guild_id,
+            metric_key=MetricName.PARTY_MEMBER_ADDED,
+            user_type=resolve_metric_user_type(guild_id=party_ctx.guild_id, user=actor),
+            delta=len(added_user_ids),
+        )
     return AddPartyMembersOutcome(
         party=updated_party,
         added_user_ids=added_user_ids,
@@ -527,6 +557,11 @@ async def remove_member_from_party(
             ),
         )
 
+    increment_metric(
+        server_id=party_ctx.guild_id,
+        metric_key=MetricName.PARTY_MEMBER_REMOVED,
+        user_type=resolve_metric_user_type(guild_id=party_ctx.guild_id, user=actor),
+    )
     return RemovePartyMemberResult(
         party=updated_party,
         removed_user_id=resolved_target_id,
@@ -663,6 +698,15 @@ async def sweep_expired_party_members(
     """Silently prunes expired temporary party members across all servers and unassigns their roles."""
     locks = DEFAULT_PARTY_LOCKS if party_locks is None else party_locks
     result = await delete_expired_party_members(curr_time=resolve_now(now=now))
+    if result.expired_by_party:
+        for entry in result.expired_by_party:
+            if entry.user_ids:
+                increment_metric(
+                    server_id=entry.server_id,
+                    metric_key=MetricName.PARTY_TEMP_EXPIRED_SWEPT,
+                    user_type=MetricUserType.SYSTEM,
+                    delta=len(entry.user_ids),
+                )
     if result.expired_by_party and bot is not None:
         get_guild = getattr(bot, "get_guild", None)
         if callable(get_guild):

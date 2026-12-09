@@ -5,15 +5,19 @@ import discord
 from discord.ext import commands
 
 from data.config.models import ServerConfig
+from data.metrics.constants import MetricOutcome
 from services.common import authorize_server_admin, get_embed_color
 from services.errors import AdminPermissionError, is_database_error
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GUILD_ONLY_ERROR
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
 from utils.interactions import send_non_pinging_reply
+from utils.metrics import get_target_metric_metadata, set_target_metric_metadata
 
 logger = logging.getLogger(__name__)
 
 _MENTION_COMMAND_SUCCEEDED_ATTR: Final[str] = "_grouchibot_mention_succeeded"
+_MENTION_METRIC_COMMAND_ATTR: Final[str] = "_grouchibot_mention_metric_command"
+_COMMAND_METRIC_OUTCOME_KEY: Final[str] = "_grouchibot_command_metric_outcome"
 
 
 def mark_mention_command_succeeded(*, context: commands.Context) -> None:
@@ -26,9 +30,49 @@ def is_mention_command_succeeded(*, context: commands.Context) -> bool:
     return getattr(context, _MENTION_COMMAND_SUCCEEDED_ATTR, False) is True
 
 
+def set_mention_metric_command(*, context: commands.Context, command_key: str) -> None:
+    """Sets a normalized metric command label (e.g. `party.join`) on `context`."""
+    setattr(context, _MENTION_METRIC_COMMAND_ATTR, command_key)
+
+
+def get_mention_metric_command(*, context: commands.Context) -> str | None:
+    """Returns any custom metric command label attached to `context`."""
+    value = getattr(context, _MENTION_METRIC_COMMAND_ATTR, None)
+    return value if isinstance(value, str) and value else None
+
+
+def set_command_metric_outcome(
+    *,
+    target: commands.Context | discord.Interaction,
+    outcome: MetricOutcome,
+) -> None:
+    """Attaches a `MetricOutcome` to a command context or slash interaction."""
+    set_target_metric_metadata(target=target, key=_COMMAND_METRIC_OUTCOME_KEY, value=outcome)
+
+
+def get_command_metric_outcome(
+    *,
+    target: commands.Context | discord.Interaction,
+) -> MetricOutcome | None:
+    """Returns any explicit `MetricOutcome` attached to `target`."""
+    value = get_target_metric_metadata(target=target, key=_COMMAND_METRIC_OUTCOME_KEY)
+    return value if isinstance(value, MetricOutcome) else None
+
+
+def mark_command_error_outcome(
+    *,
+    target: commands.Context | discord.Interaction,
+    exc: BaseException,
+) -> None:
+    """Marks `target` with `DB_ERROR` for database errors or `ERROR` otherwise."""
+    outcome = MetricOutcome.DB_ERROR if is_database_error(exc=exc) else MetricOutcome.ERROR
+    set_command_metric_outcome(target=target, outcome=outcome)
+
+
 async def validate_interaction_guild(*, interaction: discord.Interaction) -> bool:
     """Validates that a slash interaction occurred within a server."""
     if interaction.guild is None:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await interaction.response.send_message(GUILD_ONLY_ERROR, ephemeral=True)
         return False
     return True
@@ -37,6 +81,7 @@ async def validate_interaction_guild(*, interaction: discord.Interaction) -> boo
 async def validate_mention_guild(*, context: commands.Context) -> bool:
     """Validates that a mention command occurred within a server."""
     if context.guild is None:
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
         await send_non_pinging_reply(context=context, message=GUILD_ONLY_ERROR)
         return False
     return True
@@ -56,11 +101,13 @@ async def authorize_guild_admin_config(
             user=context.author,
         )
     except AdminPermissionError:
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
         await send_non_pinging_reply(context=context, message=ADMIN_PERMISSION_ERROR)
         return None
     except Exception as err:
         if is_database_error(exc=err):
             raise
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
         logger.exception("Failed to load server config for server %s", context.guild.id)
         await send_non_pinging_reply(context=context, message=CONFIG_LOAD_ERROR)
         return None

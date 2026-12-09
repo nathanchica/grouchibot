@@ -1,6 +1,7 @@
 from data.common.models import Base
 from data.config.models import ServerConfig, ServerConfigRole
 from data.fame.models import FameMessage, FameMessageTarget, FameTransaction, UserFameTotal
+from data.metrics.models import UsageDailyActor, UsageDailyCounter, UsageDailySnapshot
 from data.party.models import Party, PartyLeader, PartyMember
 from data.timeout.models import UserTimeout
 
@@ -14,6 +15,9 @@ __all__ = [
     "PartyMember",
     "ServerConfig",
     "ServerConfigRole",
+    "UsageDailyActor",
+    "UsageDailyCounter",
+    "UsageDailySnapshot",
     "UserFameTotal",
     "UserTimeout",
 ]
