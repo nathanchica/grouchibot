@@ -19,6 +19,7 @@ from services.fame.errors import FameError
 from services.party.errors import PartyError
 from services.profile.errors import ProfileError
 from services.timeout.errors import TimeoutServiceError
+from services.user_settings.errors import UserSettingsError
 
 
 class _SampleCode(StrEnum):
@@ -64,12 +65,27 @@ def test_admin_permission_error_uses_common_code_and_empty_context() -> None:
 
 
 def test_domain_error_classes_inherit_service_error_and_are_disjoint() -> None:
-    domain_classes = (PartyError, FameError, TimeoutServiceError, ConfigError, ProfileError, AdminPermissionError)
+    domain_classes = (
+        PartyError,
+        FameError,
+        TimeoutServiceError,
+        ConfigError,
+        ProfileError,
+        UserSettingsError,
+        AdminPermissionError,
+    )
     for cls in domain_classes:
         assert issubclass(cls, ServiceError)
 
     party_err = PartyError.name_missing()
-    for other_cls in (FameError, TimeoutServiceError, ConfigError, ProfileError, AdminPermissionError):
+    for other_cls in (
+        FameError,
+        TimeoutServiceError,
+        ConfigError,
+        ProfileError,
+        UserSettingsError,
+        AdminPermissionError,
+    ):
         assert not isinstance(party_err, other_cls)
 
 

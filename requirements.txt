@@ -1,5 +1,6 @@
 alembic>=1.14.0
 async-lru>=2.0.5
+babel>=2.19.0
 cachetools>=5.5.0
 discord.py>=2.7.0
 emoji>=2.16.0
@@ -8,6 +9,7 @@ psycopg[binary]>=3.2.0
 pydantic>=2.14.0
 pytimeparse2>=1.7.1
 python-dotenv>=1.0.1
+rapidfuzz>=3.10.0
 sqlalchemy[asyncio]>=2.0.36
 tenacity>=9.2.1
 tzdata>=2024.2
