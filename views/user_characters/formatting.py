@@ -1,0 +1,133 @@
+from typing import Final, assert_never
+
+import discord
+
+from data.config.constants import DEFAULT_EMBED_COLOR
+from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
+from data.user_characters.models import UserCharacter
+from services.errors import CommonErrorCode, EmptyErrorContext
+from services.user_characters.errors import (
+    UserCharactersError,
+    UserCharactersErrorCode,
+    UserCharactersErrorContext,
+)
+from services.user_characters.types import (
+    AddUserCharacterResult,
+    RemoveUserCharacterResult,
+    UserCharactersSnapshot,
+)
+from utils.constants import GUILD_ONLY_ERROR
+from utils.text import escape_discord_text, format_code_preview, normalize_single_line
+
+USER_CHARACTERS_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
+MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH: Final[int] = 100
+
+
+def format_character_autocomplete_label(*, character: UserCharacter) -> str:
+    """Formats a slash-command autocomplete label capped at Discord's 100-character limit."""
+    name = character.name
+    if len(name) <= MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH:
+        return name
+    return name[: MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH - 3].rstrip() + "..."
+
+
+def format_character_added_message(*, result: AddUserCharacterResult) -> str:
+    """Formats confirmation text after registering a new character."""
+    escaped_name = escape_discord_text(text=result.character.name)
+    return f"Added character **{escaped_name}**."
+
+
+def format_character_removed_message(*, result: RemoveUserCharacterResult) -> str:
+    """Formats confirmation text after removing a registered character."""
+    escaped_name = escape_discord_text(text=result.character.name)
+    return f"Removed character **{escaped_name}**."
+
+
+def build_user_characters_list_embed(
+    *,
+    snapshot: UserCharactersSnapshot,
+    target: discord.Member | discord.User,
+    is_self: bool = False,
+    embed_color: int = USER_CHARACTERS_EMBED_COLOR,
+) -> discord.Embed:
+    """Builds a themed Embed listing a user's registered characters in oldest-first insert order."""
+    raw_name = getattr(target, "display_name", None)
+    display_name = normalize_single_line(text=raw_name) if isinstance(raw_name, str) else None
+    if display_name is None:
+        display_name = f"User {snapshot.user_id}"
+
+    avatar = getattr(target, "display_avatar", None)
+    raw_url = getattr(avatar, "url", None) if avatar is not None else None
+    icon_url = raw_url.strip() if isinstance(raw_url, str) and raw_url.strip() else None
+
+    if not snapshot.characters:
+        if is_self:
+            description = "You haven't registered any characters yet.\nUse `/characters add <name>` to add one."
+        else:
+            description = f"<@{snapshot.user_id}> hasn't registered any characters yet."
+    else:
+        description = "\n".join(
+            f"**{index}.** {escape_discord_text(text=char.name)}"
+            for index, char in enumerate(snapshot.characters, start=1)
+        )
+
+    embed = discord.Embed(description=description, color=embed_color)
+    embed.set_author(name=f"{display_name}'s Characters", icon_url=icon_url)
+    embed.set_footer(text=f"{len(snapshot.characters)}/{snapshot.max_characters} characters")
+    return embed
+
+
+def format_user_characters_error_message(*, error: UserCharactersError) -> str:
+    """Formats a user-facing error message for expected user characters domain and validation rejections."""
+    if not isinstance(error, UserCharactersError):
+        raise TypeError(f"Unsupported user characters error: {type(error).__name__}")
+
+    if error.code is CommonErrorCode.GUILD_ONLY:
+        if not isinstance(error.context, EmptyErrorContext):
+            raise TypeError(f"Unsupported user characters error: {type(error).__name__} ({error.code!r})")
+        return GUILD_ONLY_ERROR
+
+    if not isinstance(error.code, UserCharactersErrorCode) or not isinstance(error.context, UserCharactersErrorContext):
+        raise TypeError(f"Unsupported user characters error: {type(error).__name__} ({error.code!r})")
+
+    ctx = error.context
+    match error.code:
+        case UserCharactersErrorCode.NAME_MISSING:
+            if ctx.action == "add":
+                return "Please provide a character name to add (Usage: `characters add <character_name>`)."
+            if ctx.action == "remove":
+                return "Please provide a character name to remove (Usage: `characters remove <character_name>`)."
+            return "Character name cannot be empty."
+        case UserCharactersErrorCode.NAME_TOO_LONG:
+            max_len = ctx.limit if ctx.limit is not None else USER_CHARACTER_NAME_MAX_LENGTH
+            return f"Character name must be {max_len} characters or fewer."
+        case UserCharactersErrorCode.ALREADY_EXISTS:
+            if ctx.name:
+                return f"You have already registered character **{escape_discord_text(text=ctx.name)}**."
+            return "You have already registered that character."
+        case UserCharactersErrorCode.CAPACITY_REACHED:
+            max_chars = ctx.limit if ctx.limit is not None else USER_MAX_CHARACTERS
+            return f"You can register at most {max_chars} characters. Remove one before adding another."
+        case UserCharactersErrorCode.CHARACTER_NOT_FOUND:
+            if ctx.name:
+                return f"You don't have a registered character named **{escape_discord_text(text=ctx.name)}**."
+            return "Could not find that registered character."
+        case UserCharactersErrorCode.MEMBER_NOT_FOUND:
+            return f"Could not find server member <@{ctx.user_id}>."
+        case UserCharactersErrorCode.PARSE_UNEXPECTED_ARGS:
+            if ctx.action == "help":
+                return "Usage: `characters help`"
+            return "Unexpected extra arguments. Run `characters` for usage."
+        case UserCharactersErrorCode.PARSE_UNKNOWN_ACTION:
+            safe_token = format_code_preview(text=ctx.token or "")
+            return f"Unknown characters subcommand `{safe_token}`. Run `characters` for usage."
+        case UserCharactersErrorCode.PARSE_MULTIPLE_TARGETS:
+            return "Please mention only one user (Usage: `characters list [@user]`)."
+        case UserCharactersErrorCode.PARSE_ROLE_TARGET:
+            return "You cannot list characters for a role. Mention a server member instead."
+        case UserCharactersErrorCode.PARSE_MASS_MENTION_TARGET:
+            return "You cannot list characters for `@everyone` or `@here`. Mention a server member instead."
+        case UserCharactersErrorCode.PARSE_INVALID_TARGET_USAGE:
+            return "Usage: `characters list [@user]`"
+        case _:
+            assert_never(error.code)
