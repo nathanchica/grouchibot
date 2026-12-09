@@ -45,6 +45,8 @@ from data.party.constants import (
 )
 from data.party.models import Party, PartyLeader, PartyMember
 from data.timeout.models import UserTimeout
+from data.user_settings.constants import USER_TIMEZONE_MAX_LENGTH, USER_TIMEZONE_PATTERN
+from data.user_settings.models import UserSettings
 
 EXPECTED_TABLES: frozenset[str] = frozenset(
     {
@@ -58,6 +60,7 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "party_leaders",
         "party_members",
         "user_timeouts",
+        "user_settings",
         "usage_daily_counters",
         "usage_daily_actors",
         "usage_daily_snapshots",
@@ -314,6 +317,24 @@ def test_user_timeouts_postgres_ddl():
     assert "ON user_timeouts (expires_at)" in timeout_indexes["ix_user_timeouts_expires_at"]
 
 
+def test_user_settings_postgres_ddl():
+    settings_sql = _compile_table_ddl("user_settings")
+    assert "user_id BIGINT NOT NULL" in settings_sql
+    assert f"timezone VARCHAR({USER_TIMEZONE_MAX_LENGTH})" in settings_sql
+    assert f"timezone VARCHAR({USER_TIMEZONE_MAX_LENGTH}) NOT NULL" not in settings_sql
+    assert "created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in settings_sql
+    assert "updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in settings_sql
+    assert "CONSTRAINT pk_user_settings PRIMARY KEY (user_id)" in settings_sql
+    assert "CONSTRAINT ck_user_settings_user_id_positive CHECK (user_id > 0)" in settings_sql
+    assert (
+        f"CONSTRAINT ck_user_settings_timezone_format CHECK (timezone IS NULL OR timezone ~ '{USER_TIMEZONE_PATTERN}')"
+        in settings_sql
+    )
+
+    settings_indexes = _compile_index_ddls("user_settings")
+    assert settings_indexes == {}
+
+
 def test_metrics_postgres_ddl():
     counters_sql = _compile_table_ddl("usage_daily_counters")
     assert "day DATE NOT NULL" in counters_sql
@@ -480,6 +501,12 @@ def test_orm_model_instantiation_repr_and_properties():
     )
     assert repr(timeout) == "<UserTimeout server_id=111, user_id=333>"
 
+    transient_settings = UserSettings(timezone="America/Los_Angeles")
+    assert repr(transient_settings) == "<UserSettings (transient)>"
+
+    settings = UserSettings(user_id=222, timezone="America/Los_Angeles", created_at=now, updated_at=now)
+    assert repr(settings) == "<UserSettings user_id=222>"
+
     counter = UsageDailyCounter(
         day=date(2026, 12, 9),
         server_id=GLOBAL_METRIC_SERVER_ID,
@@ -561,6 +588,8 @@ def test_all_datetime_columns_use_utc_normalization():
         "party_members.expires_at",
         "user_timeouts.expires_at",
         "user_timeouts.created_at",
+        "user_settings.created_at",
+        "user_settings.updated_at",
         "usage_daily_counters.updated_at",
         "usage_daily_actors.first_seen_at",
         "usage_daily_actors.last_seen_at",

@@ -10,4 +10,5 @@ pytimeparse2>=1.7.1
 python-dotenv>=1.0.1
 sqlalchemy[asyncio]>=2.0.36
 tenacity>=9.2.1
+tzdata>=2024.2
 watchfiles>=1.0.0

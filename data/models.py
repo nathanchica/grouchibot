@@ -4,6 +4,7 @@ from data.fame.models import FameMessage, FameMessageTarget, FameTransaction, Us
 from data.metrics.models import UsageDailyActor, UsageDailyCounter, UsageDailySnapshot
 from data.party.models import Party, PartyLeader, PartyMember
 from data.timeout.models import UserTimeout
+from data.user_settings.models import UserSettings
 
 __all__ = [
     "Base",
@@ -19,5 +20,6 @@ __all__ = [
     "UsageDailyCounter",
     "UsageDailySnapshot",
     "UserFameTotal",
+    "UserSettings",
     "UserTimeout",
 ]

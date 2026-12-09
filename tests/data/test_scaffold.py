@@ -100,6 +100,13 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "delete_user_timeout",
         "delete_expired_user_timeouts",
     },
+    "data.user_settings.queries": {
+        "get_user_settings",
+    },
+    "data.user_settings.mutations": {
+        "update_user_settings",
+        "delete_user_settings",
+    },
     "data.metrics.queries": {
         "get_usage_counters",
         "get_usage_counter_totals",
@@ -163,6 +170,11 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "upsert_user_timeout_row",
         "delete_user_timeout_row",
         "delete_expired_user_timeout_rows",
+    },
+    "data.user_settings.executors": {
+        "select_user_settings",
+        "upsert_user_settings_row",
+        "delete_user_settings_row",
     },
     "data.metrics.executors": {
         "upsert_daily_counter_rows",
