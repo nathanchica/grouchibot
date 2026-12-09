@@ -99,7 +99,6 @@ _CUSTOM_TIMEZONE_ALIASES: Final[dict[str, str]] = {
     "utc": "UTC",
     "gmt": "UTC",
     "z": "UTC",
-    "zulu": "UTC",
     "coordinated universal time": "UTC",
     # Non-US / non-CLDR short abbreviations and explicit regional overrides
     "cet": "Europe/Berlin",
@@ -265,7 +264,8 @@ class _TimezoneCatalog:
     city_index: dict[str, tuple[str, ...]]
     aliases: dict[str, str]
     legacy_aliases: dict[str, str]
-    fuzzy_targets: tuple[tuple[str, str], ...]
+    fuzzy_target_strings: tuple[str, ...]
+    fuzzy_target_ianas: tuple[str, ...]
 
 
 def _fold_accents(*, text: str) -> str:
@@ -408,7 +408,12 @@ def _get_catalog() -> _TimezoneCatalog:
     entries: list[_CatalogEntry] = []
     by_iana_lower: dict[str, str] = {}
     city_index_raw: dict[str, list[str]] = {}
-    fuzzy_targets: list[tuple[str, str]] = []
+    fuzzy_target_strings: list[str] = []
+    fuzzy_target_ianas: list[str] = []
+
+    def _add_fuzzy_target(*, key: str, iana: str) -> None:
+        fuzzy_target_strings.append(key)
+        fuzzy_target_ianas.append(iana)
 
     for iana in zones:
         tz = ZoneInfo(iana)
@@ -444,17 +449,17 @@ def _get_catalog() -> _TimezoneCatalog:
             )
         )
 
-        fuzzy_targets.append((iana_norm, iana))
+        _add_fuzzy_target(key=iana_norm, iana=iana)
         if leaf_norm and len(leaf_norm) >= _MIN_FUZZY_TARGET_LENGTH:
-            fuzzy_targets.append((leaf_norm, iana))
+            _add_fuzzy_target(key=leaf_norm, iana=iana)
         if cldr_city_norm and cldr_city_norm != leaf_norm and len(cldr_city_norm) >= _MIN_FUZZY_TARGET_LENGTH:
-            fuzzy_targets.append((cldr_city_norm, iana))
+            _add_fuzzy_target(key=cldr_city_norm, iana=iana)
         if generic_norm and generic_norm != iana_norm and len(generic_norm) >= _MIN_FUZZY_TARGET_LENGTH:
-            fuzzy_targets.append((generic_norm, iana))
+            _add_fuzzy_target(key=generic_norm, iana=iana)
 
     for alias, target in aliases.items():
         if len(alias) >= _MIN_FUZZY_TARGET_LENGTH:
-            fuzzy_targets.append((alias, target))
+            _add_fuzzy_target(key=alias, iana=target)
 
     city_index = {key: tuple(dict.fromkeys(vals)) for key, vals in city_index_raw.items()}
     return _TimezoneCatalog(
@@ -463,7 +468,8 @@ def _get_catalog() -> _TimezoneCatalog:
         city_index=city_index,
         aliases=aliases,
         legacy_aliases=legacy_aliases,
-        fuzzy_targets=tuple(fuzzy_targets),
+        fuzzy_target_strings=tuple(fuzzy_target_strings),
+        fuzzy_target_ianas=tuple(fuzzy_target_ianas),
     )
 
 
@@ -556,10 +562,9 @@ def _fuzzy_suggest(*, norm_query: str, limit: int, score_cutoff: float) -> tuple
     if not norm_query or len(norm_query) < _MIN_FUZZY_QUERY_LENGTH:
         return ()
     catalog = _get_catalog()
-    target_strings = [target for target, _ in catalog.fuzzy_targets]
     extracted = process.extract(
         norm_query,
-        target_strings,
+        catalog.fuzzy_target_strings,
         scorer=fuzz.WRatio,
         limit=limit * 6,
         score_cutoff=score_cutoff,
@@ -567,7 +572,7 @@ def _fuzzy_suggest(*, norm_query: str, limit: int, score_cutoff: float) -> tuple
     suggestions: list[str] = []
     seen: set[str] = set()
     for _, _, idx in extracted:
-        iana = catalog.fuzzy_targets[idx][1]
+        iana = catalog.fuzzy_target_ianas[idx]
         if iana not in seen:
             seen.add(iana)
             suggestions.append(iana)
@@ -664,7 +669,7 @@ def search_timezones(
     limit: int = MAX_TIMEZONE_AUTOCOMPLETE_RESULTS,
     now: datetime | None = None,
 ) -> list[TimezoneInfo]:
-    """Searches canonical IANA timezones for autocomplete and interactive pickers."""
+    """Searches canonical IANA timezones for slash command autocomplete."""
     resolved_limit = max(1, min(limit, MAX_TIMEZONE_AUTOCOMPLETE_RESULTS))
     ref_utc = datetime.now(UTC) if now is None else ensure_utc_datetime(now)
 

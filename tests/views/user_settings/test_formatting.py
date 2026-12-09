@@ -10,7 +10,7 @@ from utils.timezone import TimezoneErrorCode, TimezoneInfo, get_timezone_info
 from views.user_settings.formatting import (
     MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH,
     format_local_clock_time,
-    format_settings_display_update_failed_message,
+    format_mention_settings_redirect_message,
     format_timezone_autocomplete_label,
     format_timezone_setting_display,
     format_timezone_updated_message,
@@ -27,7 +27,7 @@ def test_format_local_clock_time_handles_am_pm_midnight_and_noon() -> None:
 
 
 def test_format_timezone_setting_display_unset_named_utc_and_numeric_abbr() -> None:
-    assert format_timezone_setting_display(timezone_info=None) == "Not set *(click **Set Timezone** to choose one)*"
+    assert format_timezone_setting_display(timezone_info=None) == "Not set"
 
     winter = datetime(2026, 1, 15, 18, 0, tzinfo=UTC)
     la_info = get_timezone_info(iana="America/Los_Angeles", now=winter)
@@ -110,12 +110,8 @@ def test_format_timezone_autocomplete_label_normal_and_truncated() -> None:
     assert truncated.endswith("...")
 
 
-def test_format_settings_display_update_failed_message() -> None:
-    assert "run `/settings view`" in format_settings_display_update_failed_message(
-        confirmation="Updated!",
-        changed=True,
-    )
-    assert format_settings_display_update_failed_message(confirmation="Already set.", changed=False) == "Already set."
+def test_format_mention_settings_redirect_message() -> None:
+    assert format_mention_settings_redirect_message() == "Please use `/settings` to view or edit your user settings."
 
 
 def test_format_user_settings_error_message_exhaustive_and_type_checks() -> None:
@@ -172,16 +168,6 @@ def test_format_user_settings_error_message_exhaustive_and_type_checks() -> None
     )
     assert "daylight saving time" in offset_no_suggestions
     assert "America/Los_Angeles" in offset_no_suggestions
-
-    unknown_msg = format_user_settings_error_message(error=UserSettingsError.unknown_setting(raw_value="theme"))
-    assert "Unknown setting `theme`" in unknown_msg
-    assert "`timezone`" in unknown_msg
-
-    tz_usage_msg = format_user_settings_error_message(error=UserSettingsError.invalid_usage(setting="timezone"))
-    assert "settings timezone" in tz_usage_msg
-
-    generic_usage_msg = format_user_settings_error_message(error=UserSettingsError.invalid_usage())
-    assert "settings" in generic_usage_msg
 
     with pytest.raises(TypeError, match="Unsupported user settings error"):
         format_user_settings_error_message(error=ValueError("nope"))  # type: ignore[arg-type]

@@ -129,19 +129,6 @@ async def clear_user_timezone(
     )
 
 
-async def update_user_timezone_from_input(
-    *,
-    user: UserTarget,
-    raw_timezone: str | None,
-    ctx: GuildContext | None = None,
-    now: datetime | None = None,
-) -> UpdateTimezoneResult:
-    """Sets or clears a user's timezone from modal or command input (blank clears)."""
-    if raw_timezone is None or not raw_timezone.strip():
-        return await clear_user_timezone(user=user, ctx=ctx, now=now)
-    return await set_user_timezone(user=user, raw_timezone=raw_timezone, ctx=ctx, now=now)
-
-
 def search_timezone_candidates(
     *,
     query: str = "",

@@ -14,7 +14,7 @@ class ConfigCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @commands.group(name="config", aliases=["settings"], invoke_without_command=True, case_insensitive=True)
+    @commands.group(name="config", invoke_without_command=True, case_insensitive=True)
     async def config_group(self, context: commands.Context) -> None:
         """Displays available per-server configuration subcommands."""
         await handle_config_usage(bot=self.bot, context=context)

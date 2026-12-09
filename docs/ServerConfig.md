@@ -19,11 +19,11 @@ Who counts as an admin depends on whether custom **Admin Roles** are configured:
 
 ## Commands
 
-Mention the bot followed by `config` (or its alias `settings`). Commands are case-insensitive.
+Mention the bot followed by `config`. Commands are case-insensitive.
 
 | Command | Aliases | What it does |
 | :--- | :--- | :--- |
-| `@grouchibot config` | `settings` | Shows the command usage tree and brief descriptions. |
+| `@grouchibot config` | *(none)* | Shows the command usage tree and brief descriptions. |
 | `@grouchibot config show` | `view` | Displays a vertical summary of your server's current settings. |
 | `@grouchibot config edit` | `ui` | Opens an interactive editor card to change settings. |
 | `@grouchibot config reset` | *(none)* | Prompts for confirmation, then resets all settings to defaults. |

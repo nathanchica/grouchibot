@@ -4,7 +4,6 @@ from utils.documentation import CommandDoc
 
 CONFIG_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     name="config",
-    aliases=("settings",),
     summary="View or configure server settings for this server.",
     children=(
         CommandDoc(
