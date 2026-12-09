@@ -1,0 +1,89 @@
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from cogs.user_characters import UserCharactersCog, setup
+
+
+def _make_bot() -> MagicMock:
+    return MagicMock(spec=commands.Bot)
+
+
+async def test_setup_registers_user_characters_cog_slash_group_autocomplete_and_mention_command():
+    bot = commands.Bot(command_prefix=commands.when_mentioned, intents=discord.Intents.none(), help_command=None)
+
+    await setup(bot)
+
+    cog = bot.get_cog("UserCharactersCog")
+    assert isinstance(cog, UserCharactersCog)
+    assert cog.bot is bot
+
+    slash_group = bot.tree.get_command("characters")
+    assert isinstance(slash_group, app_commands.Group)
+    assert slash_group.guild_only is True
+    assert {cmd.name for cmd in slash_group.commands} == {"add", "remove", "list"}
+
+    add_cmd = slash_group.get_command("add")
+    assert isinstance(add_cmd, app_commands.Command)
+    assert [(p.name, p.required, p.type) for p in add_cmd.parameters] == [
+        ("character_name", True, discord.AppCommandOptionType.string),
+    ]
+
+    remove_cmd = slash_group.get_command("remove")
+    assert isinstance(remove_cmd, app_commands.Command)
+    assert [(p.name, p.required, p.type) for p in remove_cmd.parameters] == [
+        ("character_name", True, discord.AppCommandOptionType.string),
+    ]
+    assert remove_cmd._params["character_name"].autocomplete is cog._autocomplete_remove_character.__func__
+
+    list_cmd = slash_group.get_command("list")
+    assert isinstance(list_cmd, app_commands.Command)
+    assert [(p.name, p.required, p.type) for p in list_cmd.parameters] == [
+        ("user", False, discord.AppCommandOptionType.user),
+    ]
+
+    chars_group = bot.get_command("characters")
+    assert isinstance(chars_group, commands.Group)
+    assert chars_group.aliases == ["chars"]
+    assert bot.get_command("chars") is chars_group
+
+
+async def test_user_characters_cog_delegates_to_handlers():
+    bot = _make_bot()
+    cog = UserCharactersCog(bot)
+    interaction = MagicMock(spec=discord.Interaction)
+    context = MagicMock(spec=commands.Context)
+    member = MagicMock(spec=discord.Member)
+    autocomplete_choices = [app_commands.Choice(name="Hero", value="Hero")]
+
+    with patch("cogs.user_characters.handle_slash_characters_add", new=AsyncMock()) as mock_add:
+        await cog.add_character_slash.callback(cog, interaction, character_name="Hero")
+    mock_add.assert_awaited_once_with(interaction=interaction, character_name="Hero")
+
+    with patch("cogs.user_characters.handle_slash_characters_remove", new=AsyncMock()) as mock_remove:
+        await cog.remove_character_slash.callback(cog, interaction, character_name="Hero")
+    mock_remove.assert_awaited_once_with(interaction=interaction, character_name="Hero")
+
+    with patch(
+        "cogs.user_characters.handle_slash_characters_remove_autocomplete",
+        new=AsyncMock(return_value=autocomplete_choices),
+    ) as mock_ac:
+        returned = await cog._autocomplete_remove_character(interaction, "he")
+    assert returned == autocomplete_choices
+    mock_ac.assert_awaited_once_with(interaction=interaction, current="he")
+
+    with patch("cogs.user_characters.handle_slash_characters_list", new=AsyncMock()) as mock_list:
+        await cog.list_characters_slash.callback(cog, interaction)
+        await cog.list_characters_slash.callback(cog, interaction, user=member)
+    assert mock_list.await_count == 2
+    assert mock_list.await_args_list[0].kwargs == {"interaction": interaction, "user": None}
+    assert mock_list.await_args_list[1].kwargs == {"interaction": interaction, "user": member}
+
+    with patch("cogs.user_characters.handle_mention_characters", new=AsyncMock()) as mock_mention:
+        await cog.characters_group.callback(cog, context)
+        await cog.characters_group.callback(cog, context, args="add Hero")
+    assert mock_mention.await_count == 2
+    assert mock_mention.await_args_list[0].kwargs == {"bot": bot, "context": context, "args": None}
+    assert mock_mention.await_args_list[1].kwargs == {"bot": bot, "context": context, "args": "add Hero"}

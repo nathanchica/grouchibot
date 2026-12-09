@@ -1,0 +1,76 @@
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from handlers.user_characters.mention import handle_mention_characters
+from handlers.user_characters.slash import (
+    handle_slash_characters_add,
+    handle_slash_characters_list,
+    handle_slash_characters_remove,
+    handle_slash_characters_remove_autocomplete,
+)
+
+
+@app_commands.guild_only()
+class UserCharactersCog(
+    commands.GroupCog,
+    group_name="characters",
+    group_description="Register and list your game characters across all servers",
+):
+    """Slash and mention commands for global per-user game character registration."""
+
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+
+    async def _autocomplete_remove_character(
+        self,
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[str]]:
+        return await handle_slash_characters_remove_autocomplete(
+            interaction=interaction,
+            current=current,
+        )
+
+    @app_commands.command(name="add", description="Register a new game character")
+    @app_commands.describe(character_name="Character name (up to 25 characters)")
+    async def add_character_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        character_name: str,
+    ) -> None:
+        """Registers a new character for your account."""
+        await handle_slash_characters_add(interaction=interaction, character_name=character_name)
+
+    @app_commands.command(name="remove", description="Remove one of your registered game characters")
+    @app_commands.describe(character_name="Registered character name to remove")
+    @app_commands.autocomplete(character_name=_autocomplete_remove_character)
+    async def remove_character_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        character_name: str,
+    ) -> None:
+        """Removes one of your registered characters by name."""
+        await handle_slash_characters_remove(interaction=interaction, character_name=character_name)
+
+    @app_commands.command(name="list", description="List your registered game characters (or another member's)")
+    @app_commands.describe(user="Server member to inspect (defaults to yourself)")
+    async def list_characters_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        user: discord.Member | None = None,
+    ) -> None:
+        """Lists registered characters in oldest-first insert order."""
+        await handle_slash_characters_list(interaction=interaction, user=user)
+
+    @commands.group(name="characters", aliases=["chars"], invoke_without_command=True, case_insensitive=True)
+    async def characters_group(self, context: commands.Context, *, args: str | None = None) -> None:
+        """Register and list your game characters via mention commands."""
+        await handle_mention_characters(bot=self.bot, context=context, args=args)
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(UserCharactersCog(bot))

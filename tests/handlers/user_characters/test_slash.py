@@ -1,0 +1,299 @@
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import discord
+from discord import app_commands
+
+from data.config.constants import EmbedColor
+from data.metrics.constants import MetricOutcome
+from data.user_characters.models import UserCharacter
+from handlers.common import get_command_metric_outcome
+from handlers.user_characters.slash import (
+    handle_slash_characters_add,
+    handle_slash_characters_list,
+    handle_slash_characters_remove,
+    handle_slash_characters_remove_autocomplete,
+)
+from services.context import GuildContext
+from services.errors import DatabaseUnavailableError
+from services.user_characters.errors import UserCharactersError
+from services.user_characters.types import (
+    AddUserCharacterResult,
+    RemoveUserCharacterResult,
+    UserCharactersSnapshot,
+)
+from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
+from views.user_characters.formatting import (
+    format_character_added_message,
+    format_character_removed_message,
+    format_user_characters_error_message,
+)
+
+
+def _make_interaction(
+    *,
+    guild_id: int | None = 111,
+    raw_guild_id: int | None = None,
+    actor_id: int = 222,
+    response_done: bool = False,
+) -> MagicMock:
+    interaction = MagicMock(spec=discord.Interaction)
+    if guild_id is None:
+        interaction.guild = None
+        interaction.guild_id = raw_guild_id
+    else:
+        guild = MagicMock(spec=discord.Guild)
+        guild.id = guild_id
+        interaction.guild = guild
+        interaction.guild_id = guild_id
+
+    user = MagicMock(spec=discord.Member)
+    user.id = actor_id
+    user.display_name = "Alice"
+    user.display_avatar = MagicMock()
+    user.display_avatar.url = "https://cdn.discordapp.com/avatars/222/abc.png"
+    interaction.user = user
+    interaction.client = MagicMock(spec=discord.Client)
+
+    interaction.response = MagicMock()
+    interaction.response.is_done = MagicMock(return_value=response_done)
+    interaction.response.defer = AsyncMock()
+    interaction.response.send_message = AsyncMock()
+    interaction.edit_original_response = AsyncMock()
+    interaction.followup = MagicMock()
+    interaction.followup.send = AsyncMock()
+    return interaction
+
+
+def _assert_allowed_mentions_none(mock_call: AsyncMock) -> dict[str, object]:
+    kwargs = mock_call.await_args.kwargs
+    allowed = kwargs["allowed_mentions"]
+    assert isinstance(allowed, discord.AllowedMentions)
+    assert not allowed.everyone
+    assert not allowed.users
+    assert not allowed.roles
+    return kwargs
+
+
+async def test_handle_slash_characters_remove_autocomplete_cases():
+    dm_interaction = _make_interaction(guild_id=None, raw_guild_id=None)
+    assert await handle_slash_characters_remove_autocomplete(interaction=dm_interaction, current="he") == []
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    hero = UserCharacter(id=1, user_id=222, name="Hero", normalized_name="hero", created_at=t0)
+    guild_only_id_interaction = _make_interaction(guild_id=None, raw_guild_id=111)
+    with patch(
+        "handlers.user_characters.slash.search_user_character_candidates",
+        new=AsyncMock(return_value=[hero]),
+    ) as mock_search:
+        choices = await handle_slash_characters_remove_autocomplete(
+            interaction=guild_only_id_interaction,
+            current="he",
+        )
+
+    mock_search.assert_awaited_once_with(
+        user=guild_only_id_interaction.user,
+        query="he",
+        use_cache=True,
+    )
+    assert len(choices) == 1
+    assert isinstance(choices[0], app_commands.Choice)
+    assert choices[0].name == "Hero"
+    assert choices[0].value == "Hero"
+
+    error_interaction = _make_interaction(guild_id=111)
+    with patch(
+        "handlers.user_characters.slash.search_user_character_candidates",
+        new=AsyncMock(side_effect=DatabaseUnavailableError("db down")),
+    ):
+        err_choices = await handle_slash_characters_remove_autocomplete(
+            interaction=error_interaction,
+            current="he",
+        )
+    assert err_choices == []
+    assert get_command_metric_outcome(target=error_interaction) is MetricOutcome.DB_ERROR
+
+
+async def test_handle_slash_characters_add_cases():
+    dm_interaction = _make_interaction(guild_id=None)
+    await handle_slash_characters_add(interaction=dm_interaction, character_name="Hero")
+    dm_interaction.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
+    assert get_command_metric_outcome(target=dm_interaction) is MetricOutcome.REJECTED
+
+    # Pre-defer validation rejects ephemerally without calling defer
+    bad_interaction = _make_interaction(guild_id=111)
+    await handle_slash_characters_add(interaction=bad_interaction, character_name="   ")
+    bad_interaction.response.defer.assert_not_awaited()
+    bad_interaction.response.send_message.assert_awaited_once()
+    assert bad_interaction.response.send_message.await_args.kwargs["ephemeral"] is True
+    _assert_allowed_mentions_none(bad_interaction.response.send_message)
+    assert get_command_metric_outcome(target=bad_interaction) is MetricOutcome.REJECTED
+
+    # Success sends public non-pinging followup
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    result = AddUserCharacterResult(
+        character=UserCharacter(id=1, user_id=222, name="Dark Knight", normalized_name="dark knight", created_at=t0),
+    )
+    ok_interaction = _make_interaction(guild_id=111, actor_id=222)
+    with patch(
+        "handlers.user_characters.slash.add_user_character",
+        new=AsyncMock(return_value=result),
+    ) as mock_add:
+        await handle_slash_characters_add(interaction=ok_interaction, character_name="  Dark   Knight ")
+
+    ok_interaction.response.defer.assert_awaited_once_with()
+    mock_add.assert_awaited_once()
+    assert mock_add.await_args.kwargs["user"] is ok_interaction.user
+    assert mock_add.await_args.kwargs["raw_name"] == "Dark Knight"
+    assert isinstance(mock_add.await_args.kwargs["ctx"], GuildContext)
+    assert mock_add.await_args.kwargs["ctx"].guild_id == 111
+    kwargs = _assert_allowed_mentions_none(ok_interaction.followup.send)
+    assert ok_interaction.followup.send.await_args.args == (format_character_added_message(result=result),)
+    assert "ephemeral" not in kwargs
+
+    # Post-defer domain rejection sends ephemeral followup error
+    dup_err = UserCharactersError.already_exists(name="Dark Knight")
+    dup_interaction = _make_interaction(guild_id=111)
+    with (
+        patch("handlers.user_characters.slash.add_user_character", new=AsyncMock(side_effect=dup_err)),
+        patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
+    ):
+        await handle_slash_characters_add(interaction=dup_interaction, character_name="Dark Knight")
+    assert get_command_metric_outcome(target=dup_interaction) is MetricOutcome.REJECTED
+    mock_err_followup.assert_awaited_once_with(
+        interaction=dup_interaction,
+        message=format_user_characters_error_message(error=dup_err),
+    )
+
+    # Post-defer DB error marks DB_ERROR and sends GENERIC_ERROR ephemerally
+    db_interaction = _make_interaction(guild_id=111)
+    with (
+        patch(
+            "handlers.user_characters.slash.add_user_character",
+            new=AsyncMock(side_effect=DatabaseUnavailableError("db down")),
+        ),
+        patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
+    ):
+        await handle_slash_characters_add(interaction=db_interaction, character_name="Hero")
+    assert get_command_metric_outcome(target=db_interaction) is MetricOutcome.DB_ERROR
+    mock_err_followup.assert_awaited_once_with(interaction=db_interaction, message=GENERIC_ERROR)
+
+
+async def test_handle_slash_characters_remove_cases():
+    dm_interaction = _make_interaction(guild_id=None)
+    await handle_slash_characters_remove(interaction=dm_interaction, character_name="Hero")
+    dm_interaction.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
+    assert get_command_metric_outcome(target=dm_interaction) is MetricOutcome.REJECTED
+
+    bad_interaction = _make_interaction(guild_id=111)
+    await handle_slash_characters_remove(interaction=bad_interaction, character_name="x" * 26)
+    bad_interaction.response.defer.assert_not_awaited()
+    assert bad_interaction.response.send_message.await_args.kwargs["ephemeral"] is True
+    assert get_command_metric_outcome(target=bad_interaction) is MetricOutcome.REJECTED
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    result = RemoveUserCharacterResult(
+        character=UserCharacter(id=1, user_id=222, name="Hero", normalized_name="hero", created_at=t0),
+    )
+    ok_interaction = _make_interaction(guild_id=111, actor_id=222)
+    with patch(
+        "handlers.user_characters.slash.remove_user_character",
+        new=AsyncMock(return_value=result),
+    ) as mock_remove:
+        await handle_slash_characters_remove(interaction=ok_interaction, character_name="  Hero ")
+
+    ok_interaction.response.defer.assert_awaited_once_with()
+    assert mock_remove.await_args.kwargs["raw_name"] == "Hero"
+    kwargs = _assert_allowed_mentions_none(ok_interaction.followup.send)
+    assert ok_interaction.followup.send.await_args.args == (format_character_removed_message(result=result),)
+    assert "ephemeral" not in kwargs
+
+    missing_err = UserCharactersError.character_not_found(name="Ghost")
+    missing_interaction = _make_interaction(guild_id=111)
+    with (
+        patch("handlers.user_characters.slash.remove_user_character", new=AsyncMock(side_effect=missing_err)),
+        patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
+    ):
+        await handle_slash_characters_remove(interaction=missing_interaction, character_name="Ghost")
+    assert get_command_metric_outcome(target=missing_interaction) is MetricOutcome.REJECTED
+    mock_err_followup.assert_awaited_once_with(
+        interaction=missing_interaction,
+        message=format_user_characters_error_message(error=missing_err),
+    )
+
+    err_interaction = _make_interaction(guild_id=111)
+    with (
+        patch("handlers.user_characters.slash.remove_user_character", new=AsyncMock(side_effect=RuntimeError("boom"))),
+        patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
+    ):
+        await handle_slash_characters_remove(interaction=err_interaction, character_name="Hero")
+    assert get_command_metric_outcome(target=err_interaction) is MetricOutcome.ERROR
+    mock_err_followup.assert_awaited_once_with(interaction=err_interaction, message=GENERIC_ERROR)
+
+
+async def test_handle_slash_characters_list_cases():
+    dm_interaction = _make_interaction(guild_id=None)
+    await handle_slash_characters_list(interaction=dm_interaction)
+    dm_interaction.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
+    assert get_command_metric_outcome(target=dm_interaction) is MetricOutcome.REJECTED
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    self_snap = UserCharactersSnapshot(
+        user_id=222,
+        characters=(UserCharacter(id=1, user_id=222, name="Hero", normalized_name="hero", created_at=t0),),
+    )
+    self_interaction = _make_interaction(guild_id=111, actor_id=222)
+    with (
+        patch(
+            "handlers.user_characters.slash.load_user_characters", new=AsyncMock(return_value=self_snap)
+        ) as mock_load,
+        patch(
+            "handlers.user_characters.slash.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
+        ) as mock_color,
+    ):
+        await handle_slash_characters_list(interaction=self_interaction)
+
+    self_interaction.response.defer.assert_awaited_once_with()
+    mock_load.assert_awaited_once_with(user=self_interaction.user, use_cache=False)
+    mock_color.assert_awaited_once_with(guild_id=111)
+    kwargs = _assert_allowed_mentions_none(self_interaction.followup.send)
+    embed = kwargs["embed"]
+    assert isinstance(embed, discord.Embed)
+    assert embed.color is not None and embed.color.value == EmbedColor.BLURPLE.hex_value
+    assert embed.author.name == "Alice's Characters"
+    assert embed.description == "**1.** Hero"
+    assert embed.footer.text == "1/10 characters"
+
+    other_member = MagicMock(spec=discord.Member)
+    other_member.id = 333
+    other_member.display_name = "Bob"
+    other_member.display_avatar = MagicMock()
+    other_member.display_avatar.url = "https://cdn.discordapp.com/avatars/333/xyz.png"
+    other_snap = UserCharactersSnapshot(user_id=333, characters=())
+    other_interaction = _make_interaction(guild_id=111, actor_id=222)
+    with (
+        patch(
+            "handlers.user_characters.slash.load_user_characters",
+            new=AsyncMock(return_value=other_snap),
+        ) as mock_other_load,
+        patch("handlers.user_characters.slash.get_embed_color", new=AsyncMock(return_value=EmbedColor.GOLD.hex_value)),
+    ):
+        await handle_slash_characters_list(interaction=other_interaction, user=other_member)
+
+    mock_other_load.assert_awaited_once_with(user=other_member, use_cache=False)
+    other_embed = other_interaction.followup.send.await_args.kwargs["embed"]
+    assert other_embed.author.name == "Bob's Characters"
+    assert other_embed.description == "<@333> hasn't registered any characters yet."
+
+    err_interaction = _make_interaction(guild_id=111, actor_id=222)
+    with (
+        patch(
+            "handlers.user_characters.slash.load_user_characters",
+            new=AsyncMock(side_effect=DatabaseUnavailableError("db down")),
+        ),
+        patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
+    ):
+        await handle_slash_characters_list(interaction=err_interaction)
+    assert get_command_metric_outcome(target=err_interaction) is MetricOutcome.DB_ERROR
+    mock_err_followup.assert_awaited_once_with(interaction=err_interaction, message=GENERIC_ERROR)
