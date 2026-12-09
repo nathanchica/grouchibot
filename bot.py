@@ -33,6 +33,7 @@ from handlers.common import (
     get_mention_metric_command,
     is_mention_command_succeeded,
 )
+from services.classicrank.client import close_classicrank_client
 from services.common import UserRestriction, check_user_restriction
 from services.errors import DatabaseUnavailableError, RestrictionVerificationError, is_database_error
 from services.metrics import (
@@ -549,8 +550,11 @@ class GrouchiBot(commands.Bot):
                         self.error_alert_handler = None
                         await handler.aclose()
                 finally:
-                    if self.connect_db:
-                        await close_client()
+                    try:
+                        await close_classicrank_client()
+                    finally:
+                        if self.connect_db:
+                            await close_client()
 
     async def invoke(self, context: commands.Context, /) -> None:
         """Deduplicates edited mention commands once a command invocation succeeds on that message."""

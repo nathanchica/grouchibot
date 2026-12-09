@@ -444,15 +444,23 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
     mock_load_ext.assert_awaited_once_with("cogs.time")
     assert bot_with_db.error_alert_handler is mock_handler
 
-    with patch("bot.close_client", new=AsyncMock()) as mock_close_client:
+    with (
+        patch("bot.close_client", new=AsyncMock()) as mock_close_client,
+        patch("bot.close_classicrank_client", new=AsyncMock()) as mock_close_classicrank,
+    ):
         await bot_with_db.close()
     mock_handler.aclose.assert_awaited_once_with()
+    mock_close_classicrank.assert_awaited_once_with()
     mock_close_client.assert_awaited_once_with()
     assert bot_with_db.error_alert_handler is None
 
     bot_no_db = GrouchiBot(connect_db=False)
-    with patch("bot.close_client", new=AsyncMock()) as mock_close_client:
+    with (
+        patch("bot.close_client", new=AsyncMock()) as mock_close_client,
+        patch("bot.close_classicrank_client", new=AsyncMock()) as mock_close_classicrank,
+    ):
         await bot_no_db.close()
+    mock_close_classicrank.assert_awaited_once_with()
     mock_close_client.assert_not_awaited()
 
 
@@ -464,11 +472,13 @@ async def test_close_still_closes_client_and_clears_state_when_alert_handler_acl
 
     with (
         patch("bot.close_client", new=AsyncMock()) as mock_close_client,
+        patch("bot.close_classicrank_client", new=AsyncMock()) as mock_close_classicrank,
         pytest.raises(RuntimeError, match="alert close failed"),
     ):
         await bot.close()
 
     failing_handler.aclose.assert_awaited_once_with()
+    mock_close_classicrank.assert_awaited_once_with()
     mock_close_client.assert_awaited_once_with()
     assert bot.error_alert_handler is None
 

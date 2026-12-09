@@ -1,0 +1,469 @@
+import json
+import math
+import os
+import unicodedata
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from types import TracebackType
+from typing import Final
+from urllib.parse import quote
+
+import aiohttp
+
+from services.classicrank.constants import (
+    CLASSICRANK_API_KEY_ENV_VAR,
+    CLASSICRANK_BASE_URL,
+    CLASSICRANK_BATCH_FIELDS,
+    CLASSICRANK_DEFAULT_TIMEOUT_SECONDS,
+    CLASSICRANK_DEFAULT_WORLD,
+    CLASSICRANK_FREE_BATCH_LIMIT,
+    CLASSICRANK_MAX_RESPONSE_BYTES,
+    CLASSICRANK_NAME_MAX_LENGTH,
+    CLASSICRANK_RESPONSE_CHUNK_SIZE,
+    CLASSICRANK_USER_AGENT_ENV_VAR,
+    DEFAULT_CLASSICRANK_USER_AGENT,
+)
+from services.classicrank.errors import ClassicRankError
+from services.classicrank.types import ClassicRankBatchResult, ClassicRankCharacter
+
+_UNSAFE_UNICODE_CATEGORIES: Final[frozenset[str]] = frozenset({"Cc", "Cf", "Cs"})
+_FORBIDDEN_NAME_CHARS: Final[frozenset[str]] = frozenset({"/", "\\", "?", "#", ",", "%"})
+
+_default_classicrank_client: "ClassicRankClient | None" = None
+
+
+def get_classicrank_api_key(api_key: str | None = None) -> str | None:
+    """Returns the configured ClassicRank API key or `None` for unauthenticated free-tier access."""
+    raw = api_key if api_key is not None else os.getenv(CLASSICRANK_API_KEY_ENV_VAR)
+    if raw is None:
+        return None
+    stripped = raw.strip()
+    return stripped or None
+
+
+def get_classicrank_user_agent(user_agent: str | None = None) -> str:
+    """Returns the descriptive User-Agent header sent to the ClassicRank API."""
+    raw = user_agent if user_agent is not None else os.getenv(CLASSICRANK_USER_AGENT_ENV_VAR)
+    if raw is None:
+        return DEFAULT_CLASSICRANK_USER_AGENT
+    stripped = raw.strip()
+    return stripped or DEFAULT_CLASSICRANK_USER_AGENT
+
+
+def normalize_classicrank_lookup_name(*, raw_name: object) -> str:
+    """Validates and NFC-normalizes a character name for ClassicRank lookups."""
+    if not isinstance(raw_name, str):
+        raise ClassicRankError.invalid_name(reason="not_a_string")
+
+    stripped = raw_name.strip()
+    if not stripped:
+        raise ClassicRankError.invalid_name(reason="empty")
+
+    if any(unicodedata.category(ch) in _UNSAFE_UNICODE_CATEGORIES for ch in stripped):
+        raise ClassicRankError.invalid_name(reason="unsafe_chars")
+
+    if any(ch.isspace() for ch in stripped):
+        raise ClassicRankError.invalid_name(name=stripped, reason="whitespace")
+
+    if any(ch in _FORBIDDEN_NAME_CHARS for ch in stripped) or stripped in {".", ".."}:
+        raise ClassicRankError.invalid_name(name=stripped, reason="invalid_chars")
+
+    normalized = unicodedata.normalize("NFC", stripped)
+    if len(normalized) > CLASSICRANK_NAME_MAX_LENGTH:
+        raise ClassicRankError.invalid_name(name=normalized, reason="too_long")
+
+    return normalized
+
+
+def _parse_retry_after_seconds(*, value: str | None, now: datetime | None = None) -> float | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    if not stripped:
+        return None
+    try:
+        seconds = float(stripped)
+    except ValueError:
+        seconds = None
+
+    if seconds is not None:
+        if not math.isfinite(seconds):
+            return None
+        return max(0.0, seconds)
+
+    try:
+        target = parsedate_to_datetime(stripped)
+    except (TypeError, ValueError, IndexError):
+        return None
+    target = target.replace(tzinfo=UTC) if target.tzinfo is None else target.astimezone(UTC)
+    reference = now.astimezone(UTC) if now is not None else datetime.now(UTC)
+    return max(0.0, (target - reference).total_seconds())
+
+
+def _parse_iso_utc_datetime(*, value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    if not stripped:
+        return None
+    candidate = f"{stripped[:-1]}+00:00" if stripped.endswith("Z") else stripped
+    try:
+        parsed = datetime.fromisoformat(candidate)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _parse_http_url(*, value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    if not stripped or not stripped.startswith(("https://", "http://")):
+        return None
+    if any(ch.isspace() or unicodedata.category(ch) in _UNSAFE_UNICODE_CATEGORIES for ch in stripped):
+        return None
+    return stripped
+
+
+def _parse_optional_str(*, value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+def _parse_optional_int(*, value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _parse_required_int(
+    *,
+    value: object,
+    field_name: str,
+    min_value: int | None = None,
+) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ClassicRankError.invalid_response(reason=f"invalid_{field_name}", status_code=200)
+    if min_value is not None and value < min_value:
+        raise ClassicRankError.invalid_response(reason=f"invalid_{field_name}", status_code=200)
+    return value
+
+
+def _parse_character_payload(*, payload: object, default_world: str) -> ClassicRankCharacter:
+    if not isinstance(payload, dict):
+        raise ClassicRankError.invalid_response(reason="invalid_character_payload", status_code=200)
+
+    name = _parse_optional_str(value=payload.get("name"))
+    if name is None:
+        raise ClassicRankError.invalid_response(reason="missing_name", status_code=200)
+
+    raw_world = _parse_optional_str(value=payload.get("world"))
+    world = raw_world.lower() if raw_world is not None else default_world
+    display_name = _parse_optional_str(value=payload.get("display_name")) or name
+    level = _parse_required_int(value=payload.get("level"), field_name="level", min_value=0)
+    fame = _parse_required_int(value=payload.get("fame"), field_name="fame")
+    raw_verified = payload.get("verified")
+    verified = raw_verified if isinstance(raw_verified, bool) else None
+
+    return ClassicRankCharacter(
+        world=world,
+        name=name,
+        display_name=display_name,
+        level=level,
+        job=_parse_optional_str(value=payload.get("job")),
+        job_tier=_parse_optional_int(value=payload.get("job_tier")),
+        job_tier_label=_parse_optional_str(value=payload.get("job_tier_label")),
+        family=_parse_optional_str(value=payload.get("family")),
+        fame=fame,
+        overall_rank=_parse_optional_int(value=payload.get("overall_rank")),
+        job_rank=_parse_optional_int(value=payload.get("job_rank")),
+        fame_rank=_parse_optional_int(value=payload.get("fame_rank")),
+        photo_url=_parse_http_url(value=payload.get("photo")),
+        verified=verified,
+        last_checked=_parse_iso_utc_datetime(value=payload.get("last_checked")),
+        level_updated=_parse_iso_utc_datetime(value=payload.get("level_updated")),
+        profile_url=_parse_http_url(value=payload.get("profile_url")),
+    )
+
+
+class ClassicRankClient:
+    """Async HTTP client for fetching character information from ClassicRank API v1."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str = CLASSICRANK_BASE_URL,
+        world: str = CLASSICRANK_DEFAULT_WORLD,
+        api_key: str | None = None,
+        user_agent: str | None = None,
+        timeout_seconds: float = CLASSICRANK_DEFAULT_TIMEOUT_SECONDS,
+        batch_limit: int = CLASSICRANK_FREE_BATCH_LIMIT,
+        session: aiohttp.ClientSession | None = None,
+    ) -> None:
+        normalized_base_url = base_url.strip().rstrip("/")
+        if not normalized_base_url:
+            raise ValueError("base_url must be non-empty")
+
+        normalized_world = world.strip().lower()
+        if not normalized_world:
+            raise ValueError("world must be non-empty")
+
+        if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int | float) or timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+
+        if isinstance(batch_limit, bool) or not isinstance(batch_limit, int) or batch_limit <= 0:
+            raise ValueError("batch_limit must be a positive integer")
+
+        self._base_url = normalized_base_url
+        self._world = normalized_world
+        self._api_key = get_classicrank_api_key(api_key)
+        self._user_agent = get_classicrank_user_agent(user_agent)
+        self._timeout_seconds = float(timeout_seconds)
+        self._batch_limit = batch_limit
+        self._session: aiohttp.ClientSession | None = session
+        self._owns_session: bool = session is None
+
+    @property
+    def world(self) -> str:
+        """Default game world queried by this client."""
+        return self._world
+
+    @property
+    def has_api_key(self) -> bool:
+        """Returns True when an optional ClassicRank API key is configured."""
+        return self._api_key is not None
+
+    @property
+    def is_closed(self) -> bool:
+        """Returns True when the client has no open owned/attached HTTP session."""
+        return self._session is None or self._session.closed
+
+    async def __aenter__(self) -> "ClassicRankClient":
+        return self
+
+    async def __aexit__(  # noqa: PLR0917
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        await self.aclose()
+
+    def _ensure_session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            if not self._owns_session and self._session is not None and self._session.closed:
+                raise RuntimeError("External aiohttp ClientSession is closed")
+            self._session = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=self._timeout_seconds),
+            )
+            self._owns_session = True
+        return self._session
+
+    async def aclose(self) -> None:
+        """Closes the owned HTTP session if open; leaves externally provided sessions open."""
+        session = self._session
+        if session is None:
+            return
+        if self._owns_session:
+            if not session.closed:
+                await session.close()
+            self._session = None
+
+    def _build_headers(self) -> dict[str, str]:
+        headers = {
+            "Accept": "application/json",
+            "User-Agent": self._user_agent,
+        }
+        if self._api_key is not None:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        return headers
+
+    def _resolve_world(self, *, world: str | None) -> str:
+        if world is None:
+            return self._world
+        normalized = world.strip().lower()
+        if not normalized:
+            raise ValueError("world must be non-empty")
+        return normalized
+
+    @staticmethod
+    async def _read_response_bytes(*, response: aiohttp.ClientResponse) -> bytes:
+        content_length = getattr(response, "content_length", None)
+        if isinstance(content_length, int) and content_length > CLASSICRANK_MAX_RESPONSE_BYTES:
+            raise ClassicRankError.invalid_response(reason="response_too_large", status_code=response.status)
+
+        chunks: list[bytes] = []
+        total_bytes = 0
+        async for chunk in response.content.iter_chunked(CLASSICRANK_RESPONSE_CHUNK_SIZE):
+            total_bytes += len(chunk)
+            if total_bytes > CLASSICRANK_MAX_RESPONSE_BYTES:
+                raise ClassicRankError.invalid_response(reason="response_too_large", status_code=response.status)
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    @staticmethod
+    def _extract_error_message(*, body_bytes: bytes) -> str | None:
+        if not body_bytes:
+            return None
+        try:
+            decoded = json.loads(body_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        if not isinstance(decoded, dict):
+            return None
+        error_obj = decoded.get("error")
+        if not isinstance(error_obj, dict):
+            return None
+        return _parse_optional_str(value=error_obj.get("message"))
+
+    async def _request_json(
+        self,
+        *,
+        path: str,
+        params: dict[str, str],
+        name: str | None = None,
+        world: str | None = None,
+    ) -> dict[str, object]:
+        session = self._ensure_session()
+        url = f"{self._base_url}{path}"
+        headers = self._build_headers()
+
+        try:
+            async with session.get(url, params=params, headers=headers) as response:
+                status = response.status
+                raw_bytes = await self._read_response_bytes(response=response)
+                response_headers = response.headers
+        except ClassicRankError:
+            raise
+        except (aiohttp.ClientError, TimeoutError, OSError) as err:
+            raise ClassicRankError.upstream_unavailable(reason=type(err).__qualname__) from err
+
+        if status == 200:
+            try:
+                decoded = json.loads(raw_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as err:
+                raise ClassicRankError.invalid_response(reason="invalid_json", status_code=200) from err
+            if not isinstance(decoded, dict):
+                raise ClassicRankError.invalid_response(reason="invalid_root_type", status_code=200)
+            return decoded
+
+        api_message = self._extract_error_message(body_bytes=raw_bytes)
+        if status == 400:
+            raise ClassicRankError.invalid_name(name=name, reason=api_message or "bad_request")
+        if status == 404:
+            raise ClassicRankError.not_found(name=name or "", world=world or self._world)
+        if status == 429:
+            retry_after = _parse_retry_after_seconds(value=response_headers.get("Retry-After"))
+            raise ClassicRankError.rate_limited(
+                retry_after_seconds=retry_after,
+                name=name,
+                world=world or self._world,
+            )
+        if status == 401:
+            raise ClassicRankError.auth_failed(status_code=401, reason=api_message or "unauthorized")
+        if status == 403:
+            cf_mitigated = response_headers.get("cf-mitigated")
+            content_type = (response_headers.get("Content-Type") or "").lower()
+            if cf_mitigated or "text/html" in content_type:
+                raise ClassicRankError.upstream_unavailable(status_code=403, reason="cloudflare_challenge")
+            raise ClassicRankError.auth_failed(status_code=403, reason=api_message or "forbidden")
+
+        raise ClassicRankError.upstream_unavailable(status_code=status, reason=api_message or f"http_{status}")
+
+    async def fetch_character(self, *, name: str, world: str | None = None) -> ClassicRankCharacter:
+        """Fetches a single character's ClassicRank profile by name."""
+        normalized_name = normalize_classicrank_lookup_name(raw_name=name)
+        target_world = self._resolve_world(world=world)
+        encoded_name = quote(normalized_name, safe="")
+        payload = await self._request_json(
+            path=f"/characters/{encoded_name}",
+            params={"world": target_world},
+            name=normalized_name,
+            world=target_world,
+        )
+        return _parse_character_payload(payload=payload.get("data"), default_world=target_world)
+
+    async def fetch_characters_batch(
+        self,
+        *,
+        names: Sequence[str],
+        world: str | None = None,
+    ) -> ClassicRankBatchResult:
+        """Fetches multiple characters in bounded ClassicRank batch requests."""
+        target_world = self._resolve_world(world=world)
+        deduped_names: list[str] = []
+        seen_keys: set[str] = set()
+        for raw_name in names:
+            normalized = normalize_classicrank_lookup_name(raw_name=raw_name)
+            key = normalized.casefold()
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            deduped_names.append(normalized)
+
+        if not deduped_names:
+            return ClassicRankBatchResult(characters=(), source_as_of=None)
+
+        fields_param = ",".join(CLASSICRANK_BATCH_FIELDS)
+        results: list[ClassicRankCharacter] = []
+        seen_records: set[tuple[str, str]] = set()
+        source_as_of: datetime | None = None
+
+        for idx in range(0, len(deduped_names), self._batch_limit):
+            chunk = deduped_names[idx : idx + self._batch_limit]
+            payload = await self._request_json(
+                path="/characters",
+                params={
+                    "names": ",".join(chunk),
+                    "world": target_world,
+                    "fields": fields_param,
+                    "limit": str(len(chunk)),
+                },
+                world=target_world,
+            )
+
+            raw_data = payload.get("data")
+            if not isinstance(raw_data, list):
+                raise ClassicRankError.invalid_response(reason="invalid_data_list", status_code=200)
+
+            for item in raw_data:
+                character = _parse_character_payload(payload=item, default_world=target_world)
+                record_key = (character.world, character.name.casefold())
+                if record_key not in seen_records:
+                    seen_records.add(record_key)
+                    results.append(character)
+
+            raw_meta = payload.get("meta")
+            if isinstance(raw_meta, dict):
+                chunk_as_of = _parse_iso_utc_datetime(value=raw_meta.get("as_of"))
+                if chunk_as_of is not None and (source_as_of is None or chunk_as_of > source_as_of):
+                    source_as_of = chunk_as_of
+
+        return ClassicRankBatchResult(characters=tuple(results), source_as_of=source_as_of)
+
+
+def get_classicrank_client() -> ClassicRankClient:
+    """Returns the shared `ClassicRankClient` singleton, creating it lazily if needed."""
+    global _default_classicrank_client
+    if _default_classicrank_client is None:
+        _default_classicrank_client = ClassicRankClient()
+    return _default_classicrank_client
+
+
+async def set_classicrank_client(client: ClassicRankClient | None) -> None:
+    """Replaces or clears the module-level `ClassicRankClient` singleton, closing any previous client."""
+    global _default_classicrank_client
+    previous = _default_classicrank_client
+    _default_classicrank_client = client
+    if previous is not None and previous is not client:
+        await previous.aclose()
+
+
+async def close_classicrank_client() -> None:
+    """Closes and clears the shared `ClassicRankClient` singleton if initialized."""
+    await set_classicrank_client(None)

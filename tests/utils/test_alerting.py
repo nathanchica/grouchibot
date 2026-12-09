@@ -894,3 +894,21 @@ async def test_handler_lru_eviction_and_queue_full_suppression():
     finally:
         release.set()
         await q_handler.aclose()
+
+
+def test_handler_extra_secrets_redacts_classicrank_api_key(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("CLASSICRANK_API_KEY", "cr_live_super_secret_key_123")
+    handler = DiscordErrorAlertHandler(webhook_url=VALID_WEBHOOK_URL)
+
+    record = _make_record(
+        msg="ClassicRank failed with key %s",
+        args=("cr_live_super_secret_key_123",),
+        exc=RuntimeError("Bearer cr_live_super_secret_key_123 rejected"),
+    )
+    event = build_alert_event(record=record, extra_secrets=handler._extra_secrets())
+
+    assert "cr_live_super_secret_key_123" not in event.message
+    assert "[REDACTED]" in event.message
+    assert event.traceback_text is not None
+    assert "cr_live_super_secret_key_123" not in event.traceback_text
+    assert "[REDACTED]" in event.traceback_text

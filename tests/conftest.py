@@ -1,7 +1,8 @@
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 
 import pytest
 
+from services.classicrank.client import close_classicrank_client
 from utils.experimentation import FeatureFlag
 from utils.metrics import set_metrics_collector
 
@@ -12,6 +13,16 @@ def _reset_feature_flags(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for flag in FeatureFlag:
         monkeypatch.delenv(flag.value, raising=False)
     yield
+
+
+@pytest.fixture(autouse=True)
+async def _reset_classicrank_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    """Ensures ClassicRank env overrides and singleton clients never leak across tests."""
+    monkeypatch.delenv("CLASSICRANK_API_KEY", raising=False)
+    monkeypatch.delenv("CLASSICRANK_USER_AGENT", raising=False)
+    await close_classicrank_client()
+    yield
+    await close_classicrank_client()
 
 
 @pytest.fixture(autouse=True)
