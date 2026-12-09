@@ -103,6 +103,22 @@ class PartyLeaderCapacityError(ValueError):
         super().__init__(f"Party cannot exceed {max_leaders} leaders")
 
 
+class UserCharacterCapacityError(ValueError):
+    """Raised when adding characters would exceed the maximum per-user character limit."""
+
+    def __init__(
+        self,
+        *,
+        max_characters: int,
+        current_count: int | None = None,
+        requested_count: int | None = None,
+    ) -> None:
+        self.max_characters = max_characters
+        self.current_count = current_count
+        self.requested_count = requested_count
+        super().__init__(f"User cannot exceed {max_characters} characters")
+
+
 def get_pg_sqlstate(*, exc: BaseException) -> str | None:
     """Extracts the PostgreSQL 5-character SQLSTATE code from a DBAPI or SQLAlchemy exception."""
     direct = getattr(exc, "sqlstate", None)

@@ -23,6 +23,7 @@ from data.common.errors import (
     DatabaseUnavailableError,
     PartyCapacityError,
     PartyLeaderCapacityError,
+    UserCharacterCapacityError,
     get_pg_constraint_name,
     get_pg_sqlstate,
     is_check_violation,
@@ -167,6 +168,12 @@ def test_capacity_errors_record_metadata():
     assert leader_err.current_count == 24
     assert leader_err.requested_count == 3
     assert "25" in str(leader_err)
+
+    char_err = UserCharacterCapacityError(max_characters=10, current_count=10, requested_count=1)
+    assert char_err.max_characters == 10
+    assert char_err.current_count == 10
+    assert char_err.requested_count == 1
+    assert "10" in str(char_err)
 
 
 def test_pydantic_snowflake_and_uuid_types():

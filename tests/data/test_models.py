@@ -45,6 +45,12 @@ from data.party.constants import (
 )
 from data.party.models import Party, PartyLeader, PartyMember
 from data.timeout.models import UserTimeout
+from data.user_characters.constants import (
+    USER_CHARACTER_NAME_MAX_LENGTH,
+    USER_CHARACTER_NORMALIZED_NAME_MAX_LENGTH,
+    USER_MAX_CHARACTERS,
+)
+from data.user_characters.models import UserCharacter
 from data.user_settings.constants import USER_TIMEZONE_MAX_LENGTH, USER_TIMEZONE_PATTERN
 from data.user_settings.models import UserSettings
 
@@ -60,6 +66,7 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "party_leaders",
         "party_members",
         "user_timeouts",
+        "user_characters",
         "user_settings",
         "usage_daily_counters",
         "usage_daily_actors",
@@ -335,6 +342,28 @@ def test_user_settings_postgres_ddl():
     assert settings_indexes == {}
 
 
+def test_user_characters_postgres_ddl():
+    chars_sql = _compile_table_ddl("user_characters")
+    assert "id BIGINT GENERATED ALWAYS AS IDENTITY" in chars_sql
+    assert "user_id BIGINT NOT NULL" in chars_sql
+    assert f"name VARCHAR({USER_CHARACTER_NAME_MAX_LENGTH}) NOT NULL" in chars_sql
+    assert f'normalized_name VARCHAR({USER_CHARACTER_NORMALIZED_NAME_MAX_LENGTH}) COLLATE "C" NOT NULL' in chars_sql
+    assert "created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in chars_sql
+    assert "CONSTRAINT pk_user_characters PRIMARY KEY (id)" in chars_sql
+    assert "CONSTRAINT uq_user_characters_user_id_normalized_name UNIQUE (user_id, normalized_name)" in chars_sql
+    assert "CONSTRAINT ck_user_characters_user_id_positive CHECK (user_id > 0)" in chars_sql
+    assert "CONSTRAINT ck_user_characters_name_nonempty CHECK (name ~ '[^[:space:]]')" in chars_sql
+    assert (
+        "CONSTRAINT ck_user_characters_normalized_name_nonempty CHECK (normalized_name ~ '[^[:space:]]')" in chars_sql
+    )
+
+    char_indexes = _compile_index_ddls("user_characters")
+    assert (
+        char_indexes["ix_user_characters_user_created_at"]
+        == "CREATE INDEX ix_user_characters_user_created_at ON user_characters (user_id, created_at, id)"
+    )
+
+
 def test_metrics_postgres_ddl():
     counters_sql = _compile_table_ddl("usage_daily_counters")
     assert "day DATE NOT NULL" in counters_sql
@@ -507,6 +536,12 @@ def test_orm_model_instantiation_repr_and_properties():
     settings = UserSettings(user_id=222, timezone="America/Los_Angeles", created_at=now, updated_at=now)
     assert repr(settings) == "<UserSettings user_id=222>"
 
+    transient_char = UserCharacter(user_id=222, name="Hero", normalized_name="hero", created_at=now)
+    assert repr(transient_char) == "<UserCharacter (transient)>"
+
+    char = UserCharacter(id=7, user_id=222, name="Hero", normalized_name="hero", created_at=now)
+    assert repr(char) == "<UserCharacter id=7>"
+
     counter = UsageDailyCounter(
         day=date(2026, 12, 9),
         server_id=GLOBAL_METRIC_SERVER_ID,
@@ -552,6 +587,9 @@ def test_domain_constants_and_enums():
     }
     assert len(PARTY_RESERVED_ALIASES) == 16
     assert {"create", "list", "view", "join", "leave", "move", "mv"}.issubset(PARTY_RESERVED_ALIASES)
+    assert USER_MAX_CHARACTERS == 10
+    assert USER_CHARACTER_NAME_MAX_LENGTH == 25
+    assert USER_CHARACTER_NORMALIZED_NAME_MAX_LENGTH == 75
 
 
 def test_all_relationships_use_lazy_raise():
@@ -588,6 +626,7 @@ def test_all_datetime_columns_use_utc_normalization():
         "party_members.expires_at",
         "user_timeouts.expires_at",
         "user_timeouts.created_at",
+        "user_characters.created_at",
         "user_settings.created_at",
         "user_settings.updated_at",
         "usage_daily_counters.updated_at",

@@ -100,6 +100,13 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "delete_user_timeout",
         "delete_expired_user_timeouts",
     },
+    "data.user_characters.queries": {
+        "get_user_characters",
+    },
+    "data.user_characters.mutations": {
+        "create_user_character",
+        "delete_user_character",
+    },
     "data.user_settings.queries": {
         "get_user_settings",
     },
@@ -170,6 +177,12 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "upsert_user_timeout_row",
         "delete_user_timeout_row",
         "delete_expired_user_timeout_rows",
+    },
+    "data.user_characters.executors": {
+        "select_user_characters",
+        "lock_user_characters_for_update",
+        "insert_user_character_row",
+        "delete_user_character_row",
     },
     "data.user_settings.executors": {
         "select_user_settings",
