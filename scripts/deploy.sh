@@ -10,8 +10,9 @@ usage() {
 Usage: scripts/deploy.sh [--sync none|guild|global] [--service <name>]
 
 Cleans up stale bytecode and pip temp/cache files, updates the Python
-virtualenv if requirements.txt changed, optionally syncs Discord slash
-commands, restarts the systemd service, and verifies it stays running.
+virtualenv if requirements.txt changed, runs alembic upgrade head,
+optionally syncs Discord slash commands, restarts the systemd service, and
+verifies it stays running.
 EOF
 }
 
@@ -67,6 +68,18 @@ cleanup_temp_files() {
   find /tmp -maxdepth 1 -user "$(id -un)" -name "pip-*" -exec rm -rf {} + 2>/dev/null || true
 }
 
+run_database_migrations() {
+  local alembic_config="$APP_DIR/alembic.ini"
+  if [ ! -f "$alembic_config" ]; then
+    echo "Error: $alembic_config is missing." >&2
+    exit 1
+  fi
+
+  echo "Running database migrations (alembic upgrade head)..."
+  (cd "$APP_DIR" && "$APP_DIR/.venv/bin/python" -m alembic -c "$alembic_config" upgrade head)
+  echo "Database migrations are up to date."
+}
+
 if [ ! -f "$APP_DIR/.env" ]; then
   echo "Error: $APP_DIR/.env is missing. Create it from .env.example before deploying." >&2
   exit 1
@@ -94,6 +107,8 @@ if [ "$CURRENT_REQ_HASH" != "$INSTALLED_REQ_HASH" ]; then
 else
   echo "requirements.txt unchanged; skipping pip install."
 fi
+
+run_database_migrations
 
 case "$SYNC_MODE" in
   none)
