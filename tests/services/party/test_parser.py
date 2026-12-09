@@ -134,6 +134,8 @@ def test_parse_result_success_property():
         ("lucid self", ParsedPartySyntax(action="self", alias="lucid")),
         ("lucid EDIT", ParsedPartySyntax(action="edit", alias="lucid")),
         ("lucid delete", ParsedPartySyntax(action="delete", alias="lucid")),
+        ("lucid add", ParsedPartySyntax(action="add", alias="lucid")),
+        ("Lucid ADD   ", ParsedPartySyntax(action="add", alias="lucid")),
         (
             f"lucid add <@{TARGET_2_ID}>, <@!{TARGET_1_ID}> <@{TARGET_2_ID}>",
             ParsedPartySyntax(action="add", alias="lucid", target_user_ids=(TARGET_2_ID, TARGET_1_ID)),
@@ -322,6 +324,20 @@ async def test_parse_party_mention_args_resolves_add_promote_demote_and_remove()
         message_mentions=[bot_member, system_member],
         fetched_members={TARGET_2_ID: fetched_carol},
     )
+
+    add_no_targets = await parse_party_mention_args(context=ctx, args="Lucid add")
+    assert add_no_targets.success is True
+    assert add_no_targets.command == ParsedPartyMentionCommand(
+        action="add",
+        alias="lucid",
+        targets=(),
+    )
+    ctx.guild.fetch_member.assert_not_awaited()
+
+    add_invalid_no_mentions = await parse_party_mention_args(context=ctx, args="Lucid add Alice")
+    assert not add_invalid_no_mentions.success
+    assert isinstance(add_invalid_no_mentions.error, PartyError)
+    assert add_invalid_no_mentions.error.code is PartyErrorCode.PARSE_MISSING_TARGETS
 
     add_res = await parse_party_mention_args(
         context=ctx,

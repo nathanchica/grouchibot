@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Final
@@ -18,9 +18,11 @@ from data.party.constants import (
 from data.party.models import Party, PartyMember
 from services.context import GuildContext
 from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
-from services.party.members import join_server_party, update_party_self_info
+from services.party.members import add_members_to_party, join_server_party, update_party_self_info
 from services.party.mutations import create_server_party, edit_server_party
 from services.party.types import (
+    AddPartyMembersInput,
+    AddPartyMembersOutcome,
     CreatePartyInput,
     CreatePartyResult,
     EditPartyInput,
@@ -33,6 +35,7 @@ from services.party.types import (
 )
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
+from utils.user import is_bot_or_system_user
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
     authorize_caller_interaction,
@@ -47,12 +50,15 @@ from views.party.formatting import (
     format_party_edited_message,
     format_party_error_message,
     format_party_joined_message,
+    format_party_members_added_message,
     format_party_self_updated_note,
 )
 
 logger = logging.getLogger(__name__)
 
 _PARTY_BIO_PLACEHOLDER: Final[str] = "e.g. Cleric Lv 70 / Top-platform"
+_TEMP_DURATION_PLACEHOLDER: Final[str] = "e.g. 30m, 1h 30m, 2d (ignored if Permanent)"
+_MAX_USER_SELECT_VALUES: Final[int] = 25
 
 PartyDeletedModalCallback = Callable[[discord.Interaction], Awaitable[None]]
 
@@ -104,6 +110,73 @@ def _build_access_options(*, selected: PartyAccess = PartyAccess.PUBLIC) -> list
             default=(selected == PartyAccess.PRIVATE),
         ),
     ]
+
+
+def _build_membership_type_options() -> list[discord.RadioGroupOption]:
+    return [
+        discord.RadioGroupOption(
+            label="Permanent",
+            value=PartyMembershipType.PERMANENT.value,
+            default=True,
+        ),
+        discord.RadioGroupOption(
+            label="Temporary (30m default)",
+            value=PartyMembershipType.TEMPORARY.value,
+            default=False,
+        ),
+    ]
+
+
+async def _lookup_guild_member(
+    *,
+    guild: discord.Guild | None,
+    user_id: int,
+) -> discord.Member | None:
+    if guild is None:
+        return None
+    get_member = getattr(guild, "get_member", None)
+    if callable(get_member):
+        cached = get_member(user_id)
+        if isinstance(cached, discord.Member):
+            return cached
+    fetch_member = getattr(guild, "fetch_member", None)
+    if callable(fetch_member):
+        try:
+            fetched = await fetch_member(user_id)
+        except (discord.NotFound, discord.HTTPException):
+            return None
+        if isinstance(fetched, discord.Member):
+            return fetched
+    return None
+
+
+async def _resolve_modal_selected_members(
+    *,
+    values: Sequence[object],
+    guild: discord.Guild | None,
+) -> list[discord.Member]:
+    resolved: list[discord.Member] = []
+    for item in values:
+        if isinstance(item, discord.Member):
+            resolved.append(item)
+            continue
+        if isinstance(item, discord.User):
+            if is_bot_or_system_user(item):
+                raise PartyError.bot_target(user=item, action="add")
+            member = await _lookup_guild_member(guild=guild, user_id=item.id)
+            if member is None:
+                raise PartyError.member_not_found(user_id=item.id)
+            resolved.append(member)
+            continue
+        if isinstance(item, str) and item.isdigit():
+            uid = int(item)
+            member = await _lookup_guild_member(guild=guild, user_id=uid)
+            if member is None:
+                raise PartyError.member_not_found(user_id=uid)
+            resolved.append(member)
+            continue
+        raise TypeError(f"Unsupported UserSelect value: {type(item).__name__}")
+    return resolved
 
 
 class _BasePartyModal(discord.ui.Modal):
@@ -427,22 +500,11 @@ class JoinPartyModal(_BasePartyModal):
 
         self.membership_radio = discord.ui.RadioGroup(
             required=True,
-            options=[
-                discord.RadioGroupOption(
-                    label="Permanent",
-                    value=PartyMembershipType.PERMANENT.value,
-                    default=True,
-                ),
-                discord.RadioGroupOption(
-                    label="Temporary (30m default)",
-                    value=PartyMembershipType.TEMPORARY.value,
-                    default=False,
-                ),
-            ],
+            options=_build_membership_type_options(),
         )
         self.duration_input = discord.ui.TextInput(
             required=False,
-            placeholder="e.g. 30m, 1h 30m, 2d (ignored if Permanent)",
+            placeholder=_TEMP_DURATION_PLACEHOLDER,
         )
         self.bio_input = discord.ui.TextInput(
             required=False,
@@ -480,6 +542,93 @@ class JoinPartyModal(_BasePartyModal):
             result=result,
             on_success=self.on_success,
             confirmation=format_party_joined_message(result=result),
+        )
+
+
+class AddPartyMembersModal(_BasePartyModal):
+    """3-item modal for selecting multiple server members and adding them as permanent or temporary members."""
+
+    def __init__(
+        self,
+        *,
+        party_id: PartyId | str,
+        party_alias: str,
+        author_id: int | None = None,
+        on_success: Callable[[discord.Interaction, AddPartyMembersOutcome], Awaitable[None]] | None = None,
+        on_party_deleted: PartyDeletedModalCallback | None = None,
+        timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
+    ) -> None:
+        super().__init__(
+            title=f"[{party_alias}] Add members",
+            author_id=author_id,
+            on_party_deleted=on_party_deleted,
+            timeout=timeout,
+        )
+        self.party_id = party_id
+        self.party_alias = party_alias
+        self.on_success = on_success
+
+        self.members_select = discord.ui.UserSelect(
+            placeholder="Search and select server members...",
+            min_values=1,
+            max_values=_MAX_USER_SELECT_VALUES,
+            required=True,
+        )
+        self.membership_radio = discord.ui.RadioGroup(
+            required=True,
+            options=_build_membership_type_options(),
+        )
+        self.duration_input = discord.ui.TextInput(
+            required=False,
+            placeholder=_TEMP_DURATION_PLACEHOLDER,
+        )
+
+        self.members_label = discord.ui.Label(
+            text="Members",
+            description="Select up to 25 server members to add.",
+            component=self.members_select,
+        )
+        self.membership_label = discord.ui.Label(text="Membership Type", component=self.membership_radio)
+        self.duration_label = discord.ui.Label(text="Temporary Duration", component=self.duration_input)
+
+        self.add_item(self.members_label)
+        self.add_item(self.membership_label)
+        self.add_item(self.duration_label)
+
+    async def _execute_submission(
+        self,
+        *,
+        interaction: discord.Interaction,
+    ) -> _ModalPostCommitAction | None:
+        if not self.members_select.values:
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message="Please select at least one server member to add.",
+            )
+            return None
+
+        resolved_targets = await _resolve_modal_selected_members(
+            values=self.members_select.values,
+            guild=interaction.guild,
+        )
+        membership_value = _selected_radio_value(radio=self.membership_radio) or PartyMembershipType.PERMANENT.value
+        ctx = GuildContext.from_interaction(interaction=interaction)
+        outcome = await add_members_to_party(
+            ctx=ctx,
+            actor=interaction.user,
+            party=PartyRef.by_id(self.party_id),
+            targets=resolved_targets,
+            data=AddPartyMembersInput(
+                membership_type=membership_value,
+                raw_duration=self.duration_input.value or None,
+            ),
+        )
+        return self._build_post_commit_action(
+            interaction=interaction,
+            result=outcome,
+            on_success=self.on_success,
+            confirmation=format_party_members_added_message(outcome=outcome),
+            changed=bool(outcome.added_user_ids),
         )
 
 

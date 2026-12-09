@@ -17,6 +17,7 @@ from services.party.members import (
     demote_leaders_from_party,
     get_party_self_info,
     leave_server_party,
+    prepare_party_add,
     prepare_party_join,
     promote_members_to_leaders,
     remove_member_from_party,
@@ -29,6 +30,7 @@ from services.party.queries import (
     load_server_parties_page,
 )
 from services.party.types import (
+    AddPartyMembersOutcome,
     CreatePartyResult,
     DeletePartyResult,
     EditPartyResult,
@@ -57,7 +59,7 @@ from views.party.formatting import (
 )
 from views.party.info_view import PartyInfoView
 from views.party.list_view import PartyListView
-from views.party.modals import CreatePartyModal, EditPartyModal, JoinPartyModal
+from views.party.modals import AddPartyMembersModal, CreatePartyModal, EditPartyModal, JoinPartyModal
 from views.party.self_view import PartySelfView
 
 logger = logging.getLogger(__name__)
@@ -446,13 +448,51 @@ async def handle_slash_party_add(
     *,
     interaction: discord.Interaction,
     alias: str,
-    user: discord.Member,
+    user: discord.Member | None = None,
 ) -> None:
-    """Adds a server member as a permanent party member (leader/admin only)."""
+    """Opens the multi-user Add Members modal when `user` is omitted, or immediately adds `user` permanently."""
     if not await validate_interaction_guild(interaction=interaction):
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
+    if user is None:
+        try:
+            add_ctx = await prepare_party_add(
+                ctx=ctx,
+                actor=interaction.user,
+                party=PartyRef.by_alias(alias),
+            )
+        except PartyError as err:
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=format_party_error_message(error=err),
+            )
+            return
+        except Exception:
+            logger.exception("Failed to prepare /party add for %r in server %s", alias, ctx.guild_id)
+            await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
+            return
+
+        if add_ctx.party.id is None:
+            raise RuntimeError(f"Party '{add_ctx.party.alias}' is missing id")
+
+        async def _on_added(submit_interaction: discord.Interaction, outcome: AddPartyMembersOutcome) -> None:
+            embed_color = await get_embed_color(guild_id=submit_interaction.guild.id)
+            embed = build_party_notice_embed(
+                description=format_party_members_added_message(outcome=outcome),
+                embed_color=embed_color,
+            )
+            await send_modal_public_embed(interaction=submit_interaction, embed=embed)
+
+        modal = AddPartyMembersModal(
+            party_id=add_ctx.party.id,
+            party_alias=add_ctx.party.alias,
+            author_id=interaction.user.id,
+            on_success=_on_added,
+        )
+        await interaction.response.send_modal(modal)
+        return
+
     await interaction.response.defer()
     try:
         outcome = await add_members_to_party(

@@ -48,14 +48,17 @@ from services.party.role_sync import (
     unassign_expired_entries_reconciled,
 )
 from services.party.types import (
+    DEFAULT_ADD_PARTY_MEMBERS_INPUT,
     DEFAULT_JOIN_PARTY_INPUT,
     DEFAULT_PARTY_LOCKS,
+    AddPartyMembersInput,
     AddPartyMembersOutcome,
     DemotePartyLeadersOutcome,
     JoinPartyInput,
     JoinPartyResult,
     LeavePartyResult,
     PartyActionContext,
+    PartyAddContext,
     PartyId,
     PartyJoinContext,
     PartyRef,
@@ -352,18 +355,44 @@ async def leave_server_party(
     )
 
 
+async def prepare_party_add(
+    *,
+    ctx: GuildContext,
+    actor: discord.User | discord.Member,
+    party: PartyRef,
+) -> PartyAddContext:
+    """Validates party existence, leader/admin permission, and remaining member capacity before opening add form."""
+    party_ctx = to_party_ctx(ctx=ctx)
+    loaded = await load_party(ctx=party_ctx, party=party)
+    await ensure_leader_or_admin(ctx=party_ctx, party=loaded, actor=actor, action="add")
+    if len(loaded.members) >= PARTY_MAX_MEMBERS:
+        raise PartyError.capacity_reached(
+            max_members=PARTY_MAX_MEMBERS,
+            current_count=len(loaded.members),
+            requested_count=1,
+        )
+    return PartyAddContext(party=loaded)
+
+
 async def add_members_to_party(
     *,
     ctx: GuildContext,
     actor: discord.User | discord.Member,
     party: PartyRef,
     targets: Sequence[discord.Member],
+    data: AddPartyMembersInput = DEFAULT_ADD_PARTY_MEMBERS_INPUT,
 ) -> AddPartyMembersOutcome:
-    """Adds one or more guild members as permanent members and assigns the party role (leader/admin only)."""
+    """Adds one or more guild members as permanent or temporary members and assigns the party role (leader/admin)."""
     deduped_ids, targets_by_id = resolve_guild_member_targets(
         targets=targets,
         guild_id=ctx.guild_id,
         action="add",
+    )
+    validated_type = validate_party_membership_type(membership_type=data.membership_type)
+    duration = (
+        validate_party_duration(raw_duration=data.raw_duration)
+        if validated_type == PartyMembershipType.TEMPORARY
+        else None
     )
 
     party_ctx = to_party_ctx(ctx=ctx)
@@ -375,11 +404,19 @@ async def add_members_to_party(
         expired_warnings_out=expired_warnings,
     ) as (party_oid, expected_alias, loaded, locked_now):
         await ensure_leader_or_admin(ctx=party_ctx, party=loaded, actor=actor, action="add")
+        expires_at = compute_temp_member_expires_at(duration=duration, now=locked_now) if duration is not None else None
         try:
             res = await create_party_members(
                 party_id=party_oid,
                 server_id=party_ctx.guild_id,
-                members=[CreatePartyMemberInput(user_id=uid) for uid in deduped_ids],
+                members=[
+                    CreatePartyMemberInput(
+                        user_id=uid,
+                        membership_type=validated_type,
+                        expires_at=expires_at,
+                    )
+                    for uid in deduped_ids
+                ],
                 curr_time=locked_now,
             )
             if res is None:
@@ -419,6 +456,8 @@ async def add_members_to_party(
         party=updated_party,
         added_user_ids=added_user_ids,
         skipped_user_ids=skipped_user_ids,
+        membership_type=validated_type,
+        expires_at=expires_at,
         role_warnings=merge_role_warnings(expired_warnings, tx_expired_warnings, assign_warnings),
     )
 

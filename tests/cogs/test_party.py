@@ -72,13 +72,21 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
         assert cmd._params["alias"].required is True
         assert cmd._params["alias"].autocomplete is expected_ac
 
-    for member_cmd_name in ("add", "promote"):
-        cmd = slash_group.get_command(member_cmd_name)
-        assert [(p.name, p.required, p.type) for p in cmd.parameters] == [
-            ("alias", True, discord.AppCommandOptionType.string),
-            ("user", True, discord.AppCommandOptionType.user),
-        ]
-        assert isinstance(cmd._params["user"]._annotation, app_commands.transformers.MemberTransformer)
+    add_cmd = slash_group.get_command("add")
+    assert isinstance(add_cmd, app_commands.Command)
+    assert [(p.name, p.required, p.type) for p in add_cmd.parameters] == [
+        ("alias", True, discord.AppCommandOptionType.string),
+        ("user", False, discord.AppCommandOptionType.user),
+    ]
+    assert isinstance(add_cmd._params["user"]._annotation, app_commands.transformers.MemberTransformer)
+
+    promote_cmd = slash_group.get_command("promote")
+    assert isinstance(promote_cmd, app_commands.Command)
+    assert [(p.name, p.required, p.type) for p in promote_cmd.parameters] == [
+        ("alias", True, discord.AppCommandOptionType.string),
+        ("user", True, discord.AppCommandOptionType.user),
+    ]
+    assert isinstance(promote_cmd._params["user"]._annotation, app_commands.transformers.MemberTransformer)
 
     for user_cmd_name in ("remove", "demote"):
         user_cmd = slash_group.get_command(user_cmd_name)
@@ -206,6 +214,10 @@ async def test_slash_and_mention_callbacks_delegate_to_handlers():
     with patch("cogs.party.handle_slash_party_add", new=AsyncMock()) as mock_h:
         await cog.add_party_member_slash.callback(cog, interaction, alias="zak", user=member)
     mock_h.assert_awaited_once_with(interaction=interaction, alias="zak", user=member)
+
+    with patch("cogs.party.handle_slash_party_add", new=AsyncMock()) as mock_h:
+        await cog.add_party_member_slash.callback(cog, interaction, alias="zak")
+    mock_h.assert_awaited_once_with(interaction=interaction, alias="zak", user=None)
 
     with patch("cogs.party.handle_slash_party_remove", new=AsyncMock()) as mock_h:
         await cog.remove_party_member_slash.callback(cog, interaction, alias="zak", user=user)

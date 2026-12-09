@@ -40,6 +40,7 @@ from services.party.types import (
     JoinPartyResult,
     LeavePartyResult,
     MovePartyMemberOutcome,
+    PartyAddContext,
     PartyDeleteContext,
     PartyEditContext,
     PartyInfoCardData,
@@ -55,7 +56,7 @@ from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.info_view import PartyInfoView
 from views.party.list_view import PartyListView
-from views.party.modals import CreatePartyModal, EditPartyModal, JoinPartyModal
+from views.party.modals import AddPartyMembersModal, CreatePartyModal, EditPartyModal, JoinPartyModal
 from views.party.self_view import PartySelfView
 
 
@@ -344,6 +345,7 @@ async def test_slash_handlers_reject_outside_guild():
         handle_slash_party_join(interaction=_make_interaction(guild_id=None), alias="zak"),
         handle_slash_party_leave(interaction=_make_interaction(guild_id=None), alias="zak"),
         handle_slash_party_self(interaction=_make_interaction(guild_id=None), alias="zak"),
+        handle_slash_party_add(interaction=_make_interaction(guild_id=None), alias="zak"),
         handle_slash_party_add(interaction=_make_interaction(guild_id=None), alias="zak", user=member),
         handle_slash_party_remove(interaction=_make_interaction(guild_id=None), alias="zak", user=user),
         handle_slash_party_move(
@@ -465,6 +467,49 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
         await edit_modal.on_success(edit_submit_ix, EditPartyResult(previous=party, party=party))
     edit_embed = edit_submit_ix.followup.send.await_args.kwargs["embed"]
     assert "Updated party **Zakum Run** (`zak`)" in edit_embed.description
+
+    # /party add without user -> preflight errors ephemerally without defer; success opens AddPartyMembersModal
+    bad_add_ix = _make_interaction()
+    with patch(
+        "handlers.party.slash.prepare_party_add",
+        new=AsyncMock(side_effect=PartyError.permission_denied(action="add", alias="zak")),
+    ):
+        await handle_slash_party_add(interaction=bad_add_ix, alias="zak")
+    bad_add_ix.response.defer.assert_not_awaited()
+    assert bad_add_ix.response.send_message.await_args.kwargs["ephemeral"] is True
+    bad_add_ix.response.send_modal.assert_not_awaited()
+
+    err_add_ix = _make_interaction()
+    with patch("handlers.party.slash.prepare_party_add", new=AsyncMock(side_effect=RuntimeError("db down"))):
+        await handle_slash_party_add(interaction=err_add_ix, alias="zak")
+    err_add_ix.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+
+    modal_add_ix = _make_interaction()
+    with patch("handlers.party.slash.prepare_party_add", new=AsyncMock(return_value=PartyAddContext(party=party))):
+        await handle_slash_party_add(interaction=modal_add_ix, alias="zak")
+    modal_add_ix.response.defer.assert_not_awaited()
+    add_modal = modal_add_ix.response.send_modal.await_args.args[0]
+    assert isinstance(add_modal, AddPartyMembersModal)
+    assert add_modal.author_id == 222
+
+    add_submit_ix = _make_interaction()
+    expires = datetime(2026, 5, 1, 13, 0, tzinfo=UTC)
+    with patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0xABCDEF)):
+        await add_modal.on_success(
+            add_submit_ix,
+            AddPartyMembersOutcome(
+                party=party,
+                added_user_ids=(333, 444),
+                skipped_user_ids=(),
+                membership_type=PartyMembershipType.TEMPORARY,
+                expires_at=expires,
+            ),
+        )
+    add_embed = add_submit_ix.response.send_message.await_args.kwargs["embed"]
+    assert "<@333> and <@444>" in add_embed.description
+    assert "as temporary member(s)" in add_embed.description
+    add_allowed = add_submit_ix.response.send_message.await_args.kwargs["allowed_mentions"]
+    assert not add_allowed.users and not add_allowed.roles and not add_allowed.everyone
 
 
 async def test_slash_public_deferred_handlers_list_view_leave_add_remove_promote_demote_and_errors():

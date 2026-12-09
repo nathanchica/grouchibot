@@ -512,7 +512,7 @@ def format_party_left_message(
 
 
 def format_party_members_added_message(*, outcome: AddPartyMembersOutcome) -> str:
-    """Formats confirmation text after adding permanent members to a party."""
+    """Formats confirmation text after adding permanent or temporary members to a party."""
     escaped_name = escape_discord_text(text=outcome.party.name, escape_brackets=True)
     if not outcome.added_user_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_user_ids])
@@ -523,9 +523,13 @@ def format_party_members_added_message(*, outcome: AddPartyMembersOutcome) -> st
         )
 
     added_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.added_user_ids])
-    parts: list[str] = [
-        f"Added {added_mentions} to **{escaped_name}** (`{outcome.party.alias}`) as permanent member(s)."
-    ]
+    if outcome.membership_type == PartyMembershipType.TEMPORARY and outcome.expires_at is not None:
+        expiry_rel = format_discord_timestamp(timestamp=outcome.expires_at, style="R")
+        mode_text = f"as temporary member(s) (expires {expiry_rel})"
+    else:
+        mode_text = "as permanent member(s)"
+
+    parts: list[str] = [f"Added {added_mentions} to **{escaped_name}** (`{outcome.party.alias}`) {mode_text}."]
     if outcome.skipped_user_ids:
         skipped_mentions = format_english_list(items=[f"<@{uid}>" for uid in outcome.skipped_user_ids])
         parts.append(f"(Skipped already-joined: {skipped_mentions}.)")
@@ -716,7 +720,9 @@ def format_party_error_message(*, error: PartyError) -> str:
                 )
             return f"Please provide a party alias (Usage: `party {ctx.action} <alias>`)."
         case PartyErrorCode.PARSE_ALIAS_FIRST_USAGE:
-            if ctx.action in {"add", "promote", "demote"}:
+            if ctx.action == "add":
+                return "Usage: `party <alias> add [@user...]`"
+            if ctx.action in {"promote", "demote"}:
                 return f"Usage: `party <alias> {ctx.action} @user...`"
             if ctx.action == "remove":
                 verb = ctx.token or "remove"

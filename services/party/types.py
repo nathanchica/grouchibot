@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Final, Literal, Self
 from uuid import UUID
 
@@ -116,6 +117,17 @@ DEFAULT_JOIN_PARTY_INPUT: Final[JoinPartyInput] = JoinPartyInput()
 
 
 @dataclass(frozen=True, slots=True)
+class AddPartyMembersInput:
+    """Payload for adding one or more members as permanent or temporary members."""
+
+    membership_type: PartyMembershipType | str = PartyMembershipType.PERMANENT
+    raw_duration: str | None = None
+
+
+DEFAULT_ADD_PARTY_MEMBERS_INPUT: Final[AddPartyMembersInput] = AddPartyMembersInput()
+
+
+@dataclass(frozen=True, slots=True)
 class CreatePartyResult:
     """Outcome of creating a new server party."""
 
@@ -188,12 +200,21 @@ class LeavePartyResult:
 
 
 @dataclass(frozen=True, slots=True)
+class PartyAddContext:
+    """Validated pre-modal snapshot for adding members to a party."""
+
+    party: Party
+
+
+@dataclass(frozen=True, slots=True)
 class AddPartyMembersOutcome:
-    """Outcome of a leader/admin adding one or more permanent members to a party."""
+    """Outcome of a leader/admin adding one or more members to a party."""
 
     party: Party
     added_user_ids: tuple[int, ...]
     skipped_user_ids: tuple[int, ...]
+    membership_type: PartyMembershipType = PartyMembershipType.PERMANENT
+    expires_at: datetime | None = None
     role_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
 

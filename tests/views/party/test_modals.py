@@ -14,6 +14,8 @@ from services.context import GuildContext
 from services.errors import AdminPermissionError, DatabaseUnavailableError
 from services.party.errors import PartyError
 from services.party.types import (
+    AddPartyMembersInput,
+    AddPartyMembersOutcome,
     CreatePartyInput,
     CreatePartyResult,
     EditPartyInput,
@@ -30,6 +32,7 @@ from views import common as common_views
 from views.common import format_timeout_notice
 from views.party import modals as modals_module
 from views.party.modals import (
+    AddPartyMembersModal,
     CreatePartyModal,
     EditPartyModal,
     JoinPartyModal,
@@ -530,4 +533,189 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
     unchanged_ix.response.send_message.assert_awaited_once_with(
         "No changes were made.\nThe display could not be updated.",
         ephemeral=True,
+    )
+
+
+async def test_add_party_members_modal_layout_resolution_and_submission_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    party = _make_party()
+    assert party.id is not None
+
+    on_added = AsyncMock()
+    on_deleted = AsyncMock()
+    modal = AddPartyMembersModal(
+        party_id=party.id,
+        party_alias="zak",
+        author_id=100,
+        on_success=on_added,
+        on_party_deleted=on_deleted,
+    )
+    assert modal.title == "[zak] Add members"
+    payload = modal.to_components()
+    assert len(payload) == 3
+    assert [row["label"] for row in payload] == ["Members", "Membership Type", "Temporary Duration"]
+    assert payload[0]["description"] == "Select up to 25 server members to add."
+    members_component = payload[0]["component"]
+    assert members_component["type"] == discord.ComponentType.user_select.value
+    assert members_component["min_values"] == 1
+    assert members_component["max_values"] == 25
+    assert members_component["required"] is True
+
+    # Empty selection sends ephemeral validation message without calling service.
+    add_mock = AsyncMock()
+    monkeypatch.setattr(modals_module, "add_members_to_party", add_mock)
+    empty_ix = _make_interaction(guild_id=1, user_id=100)
+    await modal.on_submit(empty_ix)  # type: ignore[arg-type]
+    empty_ix.response.send_message.assert_awaited_once_with(
+        "Please select at least one server member to add.",
+        ephemeral=True,
+    )
+    add_mock.assert_not_awaited()
+
+    # Simulate discord.py Modal._refresh populating UserSelect, RadioGroup, and TextInput.
+    m1 = MagicMock(spec=discord.Member, id=201, bot=False, system=False)
+    m2 = MagicMock(spec=discord.Member, id=202, bot=False, system=False)
+    from discord.app_commands.namespace import ResolveKey
+
+    user_type_val = discord.AppCommandOptionType.user.value
+    refresh_ix = _make_interaction(guild_id=1, user_id=100)
+    modal._refresh(
+        refresh_ix,  # type: ignore[arg-type]
+        [
+            {
+                "type": 18,
+                "component": {
+                    "type": 5,
+                    "custom_id": modal.members_select.custom_id,
+                    "values": ["201", "202"],
+                },
+            },
+            {
+                "type": 18,
+                "component": {
+                    "type": 21,
+                    "custom_id": modal.membership_radio.custom_id,
+                    "value": "temporary",
+                },
+            },
+            {
+                "type": 18,
+                "component": {
+                    "type": 4,
+                    "custom_id": modal.duration_input.custom_id,
+                    "value": "1h 30m",
+                },
+            },
+        ],
+        {
+            ResolveKey(id="201", type=user_type_val): m1,
+            ResolveKey(id="202", type=user_type_val): m2,
+        },
+    )
+    assert modal.members_select.values == [m1, m2]
+
+    expires = datetime(2026, 5, 1, 13, 30, tzinfo=UTC)
+    temp_outcome = AddPartyMembersOutcome(
+        party=party,
+        added_user_ids=(201, 202),
+        skipped_user_ids=(),
+        membership_type=PartyMembershipType.TEMPORARY,
+        expires_at=expires,
+    )
+    add_service_mock = AsyncMock(return_value=temp_outcome)
+    monkeypatch.setattr(modals_module, "add_members_to_party", add_service_mock)
+    await modal.on_submit(refresh_ix)  # type: ignore[arg-type]
+    add_service_mock.assert_awaited_once_with(
+        ctx=GuildContext(guild_id=1, guild=refresh_ix.guild),
+        actor=refresh_ix.user,
+        party=PartyRef.by_id(party.id),
+        targets=[m1, m2],
+        data=AddPartyMembersInput(membership_type="temporary", raw_duration="1h 30m"),
+    )
+    on_added.assert_awaited_once_with(refresh_ix, temp_outcome)
+
+    # Resolves fallback discord.User (via guild.get_member / fetch_member) and string IDs, and rejects bot/missing.
+    fetched_member = MagicMock(spec=discord.Member, id=302, bot=False, system=False)
+    cached_user = MagicMock(spec=discord.User, id=301, bot=False, system=False)
+    bot_user = MagicMock(spec=discord.User, id=303, bot=True, system=False)
+    missing_user = MagicMock(spec=discord.User, id=304, bot=False, system=False)
+
+    guild_with_lookup = SimpleNamespace(
+        id=1,
+        get_member=MagicMock(side_effect=lambda uid: m1 if uid == 301 else None),
+        fetch_member=AsyncMock(
+            side_effect=lambda uid: (
+                fetched_member
+                if uid == 302
+                else (_ for _ in ()).throw(discord.NotFound(MagicMock(status=404), "missing"))
+            )
+        ),
+    )
+
+    fallback_modal = AddPartyMembersModal(
+        party_id=party.id,
+        party_alias="zak",
+        author_id=100,
+        on_success=on_added,
+        on_party_deleted=on_deleted,
+    )
+    fallback_ix = _make_interaction(guild_id=1, user_id=100)
+    fallback_ix.guild = guild_with_lookup
+    fallback_modal.members_select._values = [cached_user, "302"]
+    fallback_modal.membership_radio._value = "permanent"
+    fallback_modal.duration_input._value = "ignored"
+    perm_outcome = AddPartyMembersOutcome(party=party, added_user_ids=(301, 302), skipped_user_ids=())
+    add_perm_mock = AsyncMock(return_value=perm_outcome)
+    monkeypatch.setattr(modals_module, "add_members_to_party", add_perm_mock)
+    await fallback_modal.on_submit(fallback_ix)  # type: ignore[arg-type]
+    assert add_perm_mock.await_args.kwargs["targets"] == [m1, fetched_member]
+    assert add_perm_mock.await_args.kwargs["data"] == AddPartyMembersInput(
+        membership_type="permanent",
+        raw_duration="ignored",
+    )
+
+    # Bot discord.User raises PartyError.bot_target -> ephemeral notice.
+    bot_ix = _make_interaction(guild_id=1, user_id=100)
+    bot_ix.guild = guild_with_lookup
+    fallback_modal.members_select._values = [bot_user]
+    await fallback_modal.on_submit(bot_ix)  # type: ignore[arg-type]
+    assert "cannot add a bot" in bot_ix.response.send_message.call_args.args[0]
+
+    # Missing user raises PartyError.member_not_found -> ephemeral notice.
+    missing_user_ix = _make_interaction(guild_id=1, user_id=100)
+    missing_user_ix.guild = guild_with_lookup
+    fallback_modal.members_select._values = [missing_user]
+    await fallback_modal.on_submit(missing_user_ix)  # type: ignore[arg-type]
+    assert "<@304>" in missing_user_ix.response.send_message.call_args.args[0]
+
+    # External deletion (PartyError PARTY_NOT_FOUND without alias) triggers on_party_deleted.
+    monkeypatch.setattr(
+        modals_module,
+        "add_members_to_party",
+        AsyncMock(side_effect=PartyError.not_found(party_id=str(party.id))),
+    )
+    gone_ix = _make_interaction(guild_id=1, user_id=100)
+    fallback_modal.members_select._values = [m1]
+    await fallback_modal.on_submit(gone_ix)  # type: ignore[arg-type]
+    on_deleted.assert_awaited_once_with(gone_ix)
+
+    # Post-commit failure distinguishes changed=True vs changed=False (all skipped).
+    http_err = discord.HTTPException(MagicMock(status=500, reason="Error"), "edit failed")
+    skipped_modal = AddPartyMembersModal(
+        party_id=party.id,
+        party_alias="zak",
+        on_success=AsyncMock(side_effect=http_err),
+    )
+    skipped_modal.members_select._values = [m1]
+    monkeypatch.setattr(
+        modals_module,
+        "add_members_to_party",
+        AsyncMock(return_value=AddPartyMembersOutcome(party=party, added_user_ids=(), skipped_user_ids=(201,))),
+    )
+    skipped_ix = _make_interaction(guild_id=1, user_id=100)
+    await skipped_modal.on_submit(skipped_ix)  # type: ignore[arg-type]
+    assert skipped_ix.response.send_message.call_args.args[0] == (
+        "<@201> is already in **Zakum Run** (`zak`).\nThe display could not be updated."
     )
