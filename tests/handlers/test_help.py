@@ -4,14 +4,13 @@ import discord
 from discord.ext import commands
 
 from command_docs.help import HELP_COMMAND_DOCS
-from db.constants import DEFAULT_EMBED_COLOR, EmbedColor
+from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from handlers.common import is_mention_command_succeeded
 from handlers.help import handle_help
 
 
 def _make_bot(*, display_name: str = "grouchibot") -> MagicMock:
     bot = MagicMock(spec=commands.Bot)
-    bot.db = MagicMock()
     bot.user = MagicMock(spec=discord.ClientUser)
     bot.user.display_name = display_name
     return bot

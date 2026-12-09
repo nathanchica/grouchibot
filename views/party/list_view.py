@@ -5,8 +5,8 @@ from typing import Final
 
 import discord
 
-from db.constants import PartyCategory
-from db.parties.types import PartyListPage
+from data.party.constants import PartyCategory
+from data.party.types import PartyListPage
 from services.party.queries import load_server_parties_page
 from services.party.types import CreatePartyResult
 from utils.constants import GENERIC_ERROR
@@ -101,7 +101,6 @@ class _PartyListFilterSelect(discord.ui.Select["PartyListView"]):
         if not await authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
         ):
             return
@@ -154,13 +153,11 @@ class _PartyListCreateButton(discord.ui.Button["PartyListView"]):
         if not await authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
         ):
             return
 
         modal = CreatePartyModal(
-            db=view.db,
             author_id=view.author_id,
             on_success=view.handle_create_submitted,
         )
@@ -182,7 +179,6 @@ class _PartyListPaginationButton(discord.ui.Button["PartyListView"]):
         if not await authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
         ):
             return

@@ -3,12 +3,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
-from pymongo.errors import ServerSelectionTimeoutError
+from sqlalchemy.exc import OperationalError
 
-from db.constants import EmbedColor
-from db.models import ServerConfig
+from data.config.constants import EmbedColor
 from services.config.errors import ConfigError
 from services.context import GuildContext
+from tests.factories import make_server_config
 from utils.constants import GENERIC_ERROR
 from views.common import ViewContext
 from views.config import controls as controls_module
@@ -69,10 +69,9 @@ def test_build_default_role_values_filters_missing_non_digits_and_caps_at_25() -
 async def test_embed_color_select_updates_config_or_surfaces_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = MagicMock()
-    config = ServerConfig(server_id="1", embed_color=EmbedColor.BLUE)
+    config = make_server_config(server_id=1, embed_color=EmbedColor.BLUE)
     view = ConfigEditView(
-        view_ctx=ViewContext(db=db, author_id=10, embed_color=config.embed_color.hex_value),
+        view_ctx=ViewContext(author_id=10, embed_color=config.embed_color.hex_value),
         config=config,
     )
 
@@ -91,7 +90,7 @@ async def test_embed_color_select_updates_config_or_surfaces_errors(
     monkeypatch.setattr(
         controls_module,
         "update_embed_color",
-        AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
+        AsyncMock(side_effect=OperationalError("SELECT 1", {}, Exception("down"))),
     )
     db_err_ix = _make_interaction()
     await view.color_select.callback(db_err_ix)  # type: ignore[arg-type]
@@ -109,7 +108,7 @@ async def test_embed_color_select_updates_config_or_surfaces_errors(
     notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=CONFIG_SAVE_ERROR)
     other_err_ix.response.edit_message.assert_not_awaited()
 
-    updated = ServerConfig(server_id="1", embed_color=EmbedColor.RED)
+    updated = make_server_config(server_id=1, embed_color=EmbedColor.RED)
     monkeypatch.setattr(controls_module, "update_embed_color", AsyncMock(return_value=updated))
     interaction = _make_interaction()
     await view.color_select.callback(interaction)  # type: ignore[arg-type]
@@ -125,11 +124,10 @@ async def test_embed_color_select_updates_config_or_surfaces_errors(
 async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = MagicMock()
     guild = _make_guild(guild_id=1, valid_role_ids={222})
-    config = ServerConfig(server_id="1")
+    config = make_server_config(server_id=1)
     view = ConfigEditView(
-        view_ctx=ViewContext(db=db, author_id=10, guild=guild, embed_color=config.embed_color.hex_value),
+        view_ctx=ViewContext(author_id=10, guild=guild, embed_color=config.embed_color.hex_value),
         config=config,
     )
 
@@ -150,7 +148,7 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
     monkeypatch.setattr(
         controls_module,
         "update_admin_roles",
-        AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
+        AsyncMock(side_effect=OperationalError("SELECT 1", {}, Exception("down"))),
     )
     db_err_ix = _make_interaction(guild=guild)
     await view.roles_select.callback(db_err_ix)  # type: ignore[arg-type]
@@ -168,7 +166,7 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
     notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=CONFIG_SAVE_ERROR)
     other_err_ix.response.edit_message.assert_not_awaited()
 
-    updated = ServerConfig(server_id="1", admin_role_ids=["222"])
+    updated = make_server_config(server_id=1, admin_role_ids=[222])
     update_roles_mock = AsyncMock(return_value=updated)
     monkeypatch.setattr(controls_module, "update_admin_roles", update_roles_mock)
 
@@ -176,9 +174,9 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
     await view.roles_select.callback(interaction)  # type: ignore[arg-type]
 
     update_roles_mock.assert_awaited_once_with(
-        ctx=GuildContext.from_interaction(db=db, interaction=interaction),
+        ctx=GuildContext.from_interaction(interaction=interaction),
         actor=interaction.user,
-        proposed_role_ids=["222"],
+        proposed_role_ids=[222],
     )
     assert [dv.id for dv in view.roles_select.default_values] == [222]
     assert any("Updated admin roles." in text for text in _collect_text(view.container))
@@ -190,11 +188,10 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
 async def test_blocked_roles_select_validates_updates_clears_and_surfaces_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = MagicMock()
     guild = _make_guild(guild_id=1, valid_role_ids={333, 444})
-    config = ServerConfig(server_id="1", blocked_role_ids=["333"])
+    config = make_server_config(server_id=1, blocked_role_ids=[333])
     view = ConfigEditView(
-        view_ctx=ViewContext(db=db, author_id=10, guild=guild, embed_color=config.embed_color.hex_value),
+        view_ctx=ViewContext(author_id=10, guild=guild, embed_color=config.embed_color.hex_value),
         config=config,
     )
     assert [dv.id for dv in view.blocked_roles_select.default_values] == [333]
@@ -235,7 +232,7 @@ async def test_blocked_roles_select_validates_updates_clears_and_surfaces_errors
     monkeypatch.setattr(
         controls_module,
         "update_blocked_roles",
-        AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
+        AsyncMock(side_effect=OperationalError("SELECT 1", {}, Exception("down"))),
     )
     db_err_ix = _make_interaction(guild=guild)
     await view.blocked_roles_select.callback(db_err_ix)  # type: ignore[arg-type]
@@ -253,29 +250,29 @@ async def test_blocked_roles_select_validates_updates_clears_and_surfaces_errors
     notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=CONFIG_SAVE_ERROR)
     other_err_ix.response.edit_message.assert_not_awaited()
 
-    updated = ServerConfig(server_id="1", blocked_role_ids=["444"])
+    updated = make_server_config(server_id=1, blocked_role_ids=[444])
     update_blocked_mock = AsyncMock(return_value=updated)
     monkeypatch.setattr(controls_module, "update_blocked_roles", update_blocked_mock)
     set_ix = _make_interaction(guild=guild)
     await view.blocked_roles_select.callback(set_ix)  # type: ignore[arg-type]
     update_blocked_mock.assert_awaited_once_with(
-        ctx=GuildContext.from_interaction(db=db, interaction=set_ix),
+        ctx=GuildContext.from_interaction(interaction=set_ix),
         actor=set_ix.user,
-        proposed_role_ids=["444"],
+        proposed_role_ids=[444],
     )
     assert [dv.id for dv in view.blocked_roles_select.default_values] == [444]
     assert any("Updated blocked roles." in text for text in _collect_text(view.container))
     assert set_ix.response.edit_message.call_args.kwargs["view"] is view
     assert set_ix.response.edit_message.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
 
-    cleared = ServerConfig(server_id="1", blocked_role_ids=[])
+    cleared = make_server_config(server_id=1, blocked_role_ids=[])
     clear_blocked_mock = AsyncMock(return_value=cleared)
     monkeypatch.setattr(controls_module, "update_blocked_roles", clear_blocked_mock)
     view.blocked_roles_select._values = []
     clear_ix = _make_interaction(guild=guild)
     await view.blocked_roles_select.callback(clear_ix)  # type: ignore[arg-type]
     clear_blocked_mock.assert_awaited_once_with(
-        ctx=GuildContext.from_interaction(db=db, interaction=clear_ix),
+        ctx=GuildContext.from_interaction(interaction=clear_ix),
         actor=clear_ix.user,
         proposed_role_ids=[],
     )
@@ -286,11 +283,10 @@ async def test_blocked_roles_select_validates_updates_clears_and_surfaces_errors
 async def test_party_divider_role_select_updates_clears_and_surfaces_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = MagicMock()
     guild = _make_guild(guild_id=1, valid_role_ids={555})
-    config = ServerConfig(server_id="1", party_divider_role_id="555")
+    config = make_server_config(server_id=1, party_divider_role_id=555)
     view = ConfigEditView(
-        view_ctx=ViewContext(db=db, author_id=10, guild=guild, embed_color=config.embed_color.hex_value),
+        view_ctx=ViewContext(author_id=10, guild=guild, embed_color=config.embed_color.hex_value),
         config=config,
     )
     assert [dv.id for dv in view.party_divider_role_select.default_values] == [555]
@@ -311,7 +307,7 @@ async def test_party_divider_role_select_updates_clears_and_surfaces_errors(
     monkeypatch.setattr(
         controls_module,
         "update_party_divider_role",
-        AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
+        AsyncMock(side_effect=OperationalError("SELECT 1", {}, Exception("down"))),
     )
     db_err_ix = _make_interaction(guild=guild)
     await view.party_divider_role_select.callback(db_err_ix)  # type: ignore[arg-type]
@@ -329,7 +325,7 @@ async def test_party_divider_role_select_updates_clears_and_surfaces_errors(
     notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=CONFIG_SAVE_ERROR)
     other_err_ix.response.edit_message.assert_not_awaited()
 
-    updated = ServerConfig(server_id="1", party_divider_role_id="555")
+    updated = make_server_config(server_id=1, party_divider_role_id=555)
     update_divider_mock = AsyncMock(return_value=updated)
     monkeypatch.setattr(controls_module, "update_party_divider_role", update_divider_mock)
     role_555 = SimpleNamespace(id=555)
@@ -337,21 +333,21 @@ async def test_party_divider_role_select_updates_clears_and_surfaces_errors(
     set_ix = _make_interaction(guild=guild)
     await view.party_divider_role_select.callback(set_ix)  # type: ignore[arg-type]
     update_divider_mock.assert_awaited_once_with(
-        ctx=GuildContext.from_interaction(db=db, interaction=set_ix),
+        ctx=GuildContext.from_interaction(interaction=set_ix),
         role=role_555,
     )
     assert any("Updated party divider role." in text for text in _collect_text(view.container))
     assert set_ix.response.edit_message.call_args.kwargs["view"] is view
     assert set_ix.response.edit_message.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
 
-    cleared = ServerConfig(server_id="1", party_divider_role_id=None)
+    cleared = make_server_config(server_id=1, party_divider_role_id=None)
     clear_divider_mock = AsyncMock(return_value=cleared)
     monkeypatch.setattr(controls_module, "update_party_divider_role", clear_divider_mock)
     view.party_divider_role_select._values = []
     clear_ix = _make_interaction(guild=guild)
     await view.party_divider_role_select.callback(clear_ix)  # type: ignore[arg-type]
     clear_divider_mock.assert_awaited_once_with(
-        ctx=GuildContext.from_interaction(db=db, interaction=clear_ix),
+        ctx=GuildContext.from_interaction(interaction=clear_ix),
         role=None,
     )
     assert view.party_divider_role_select.default_values == []
@@ -361,10 +357,9 @@ async def test_party_divider_role_select_updates_clears_and_surfaces_errors(
 async def test_pick_clear_and_cancel_emoji_buttons_drive_picker_lifecycle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = MagicMock()
-    latest = ServerConfig(server_id="1", fame_emoji_id="⭐")
+    latest = make_server_config(server_id=1, fame_emoji_id="⭐")
     view = ConfigEditView(
-        view_ctx=ViewContext(db=db, author_id=10, embed_color=latest.embed_color.hex_value),
+        view_ctx=ViewContext(author_id=10, embed_color=latest.embed_color.hex_value),
         config=latest,
     )
     enter_mock = AsyncMock()
@@ -392,7 +387,7 @@ async def test_pick_clear_and_cancel_emoji_buttons_drive_picker_lifecycle(
     monkeypatch.setattr(
         controls_module,
         "clear_fame_emoji",
-        AsyncMock(side_effect=ServerSelectionTimeoutError("down")),
+        AsyncMock(side_effect=OperationalError("SELECT 1", {}, Exception("down"))),
     )
     clear_db_err_ix = _make_interaction()
     await view.clear_emoji_button.callback(clear_db_err_ix)  # type: ignore[arg-type]
@@ -412,7 +407,7 @@ async def test_pick_clear_and_cancel_emoji_buttons_drive_picker_lifecycle(
     clear_other_err_ix.response.edit_message.assert_not_awaited()
     assert view.pending_emoji_field == "fame"
 
-    cleared = ServerConfig(server_id="1", fame_emoji_id=None)
+    cleared = make_server_config(server_id=1, fame_emoji_id=None)
     monkeypatch.setattr(controls_module, "clear_fame_emoji", AsyncMock(return_value=cleared))
     clear_interaction = _make_interaction()
     await view.clear_emoji_button.callback(clear_interaction)  # type: ignore[arg-type]
@@ -436,10 +431,9 @@ async def test_pick_clear_and_cancel_emoji_buttons_drive_picker_lifecycle(
 
 
 async def test_reset_all_and_done_editing_buttons(monkeypatch: pytest.MonkeyPatch) -> None:
-    db = MagicMock()
-    config = ServerConfig(server_id="1", fame_emoji_id="⭐")
+    config = make_server_config(server_id=1, fame_emoji_id="⭐")
     view = ConfigEditView(
-        view_ctx=ViewContext(db=db, author_id=10, embed_color=config.embed_color.hex_value),
+        view_ctx=ViewContext(author_id=10, embed_color=config.embed_color.hex_value),
         config=config,
     )
 

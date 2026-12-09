@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
-from db.constants import (
+from data.party.constants import (
     DEFAULT_TEMP_PARTY_DURATION,
     MAX_TEMP_PARTY_SECONDS,
     MIN_TEMP_PARTY_SECONDS,

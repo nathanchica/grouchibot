@@ -4,8 +4,9 @@ from typing import Final
 import discord
 from discord import app_commands
 
-from db.constants import PartyAccess
-from db.parties.types import MAX_PARTY_AUTOCOMPLETE_RESULTS, PartyListEntry
+from data.party.constants import PartyAccess
+from data.party.types import PartyListEntry
+from services.party.queries import MAX_PARTY_AUTOCOMPLETE_RESULTS
 
 MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH: Final[int] = 100
 

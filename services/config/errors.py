@@ -47,36 +47,36 @@ class ConfigError(ServiceError[ConfigErrorCode, ConfigErrorContext]):
     def admin_blocked_role_overlap(
         cls,
         *,
-        role_ids: Iterable[str],
+        role_ids: Iterable[int | str],
         overlap_target: Literal["admin", "blocked"],
     ) -> Self:
         return cls(
             code=ConfigErrorCode.ADMIN_BLOCKED_ROLE_OVERLAP,
             context=ConfigErrorContext(
-                role_ids=tuple(role_ids),
+                role_ids=tuple(str(rid) for rid in role_ids),
                 overlap_target=overlap_target,
             ),
         )
 
     @classmethod
-    def blocked_everyone_role(cls, *, role_id: str) -> Self:
+    def blocked_everyone_role(cls, *, role_id: int | str) -> Self:
         return cls(
             code=ConfigErrorCode.BLOCKED_EVERYONE_ROLE,
-            context=ConfigErrorContext(role_id=role_id),
+            context=ConfigErrorContext(role_id=str(role_id)),
         )
 
     @classmethod
-    def blocked_self_role(cls, *, role_ids: Iterable[str]) -> Self:
+    def blocked_self_role(cls, *, role_ids: Iterable[int | str]) -> Self:
         return cls(
             code=ConfigErrorCode.BLOCKED_SELF_ROLE,
-            context=ConfigErrorContext(role_ids=tuple(role_ids)),
+            context=ConfigErrorContext(role_ids=tuple(str(rid) for rid in role_ids)),
         )
 
     @classmethod
-    def blocked_party_role(cls, *, role_ids: Iterable[str]) -> Self:
+    def blocked_party_role(cls, *, role_ids: Iterable[int | str]) -> Self:
         return cls(
             code=ConfigErrorCode.BLOCKED_PARTY_ROLE,
-            context=ConfigErrorContext(role_ids=tuple(role_ids)),
+            context=ConfigErrorContext(role_ids=tuple(str(rid) for rid in role_ids)),
         )
 
     @classmethod
@@ -102,32 +102,32 @@ class ConfigError(ServiceError[ConfigErrorCode, ConfigErrorContext]):
         return cls(code=ConfigErrorCode.SAME_FAME_EMOJI, context=ConfigErrorContext())
 
     @classmethod
-    def divider_everyone_role(cls, *, role_id: str) -> Self:
+    def divider_everyone_role(cls, *, role_id: int | str) -> Self:
         return cls(
             code=ConfigErrorCode.DIVIDER_EVERYONE_ROLE,
-            context=ConfigErrorContext(role_id=role_id),
+            context=ConfigErrorContext(role_id=str(role_id)),
         )
 
     @classmethod
-    def divider_bot_member_missing(cls, *, role_id: str) -> Self:
+    def divider_bot_member_missing(cls, *, role_id: int | str) -> Self:
         return cls(
             code=ConfigErrorCode.DIVIDER_BOT_MEMBER_MISSING,
-            context=ConfigErrorContext(role_id=role_id),
+            context=ConfigErrorContext(role_id=str(role_id)),
         )
 
     @classmethod
     def divider_above_bot_role(
         cls,
         *,
-        role_id: str,
-        bot_top_role_id: str,
+        role_id: int | str,
+        bot_top_role_id: int | str,
         bot_top_role_is_default: bool = False,
     ) -> Self:
         return cls(
             code=ConfigErrorCode.DIVIDER_ABOVE_BOT_ROLE,
             context=ConfigErrorContext(
-                role_id=role_id,
-                bot_top_role_id=bot_top_role_id,
+                role_id=str(role_id),
+                bot_top_role_id=str(bot_top_role_id),
                 bot_top_role_is_default=bot_top_role_is_default,
             ),
         )

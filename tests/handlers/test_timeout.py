@@ -4,15 +4,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 from discord.ext import commands
-from pymongo.errors import ServerSelectionTimeoutError
+from sqlalchemy.exc import OperationalError
 
-from db.constants import EmbedColor
-from db.models import ServerConfig, UserTimeout
+from data.config.constants import EmbedColor
 from handlers.common import is_mention_command_succeeded
 from handlers.timeout import handle_cancel_timeout, handle_list_timeouts, handle_timeout
 from services.context import GuildContext
 from services.timeout.actions import ApplyTimeoutResult, CancelTimeoutResult
 from services.timeout.errors import TimeoutServiceError
+from tests.factories import make_server_config, make_user_timeout
 from utils.duration import DurationErrorCode
 from views.timeout.formatting import TIMEOUT_LIST_PAGE_SIZE, format_timeout_error_message
 from views.timeout.list_view import TimeoutListView
@@ -20,7 +20,6 @@ from views.timeout.list_view import TimeoutListView
 
 def _make_bot() -> MagicMock:
     bot = MagicMock(spec=commands.Bot)
-    bot.db = MagicMock()
     bot.user = MagicMock(spec=discord.ClientUser)
     bot.user.display_name = "grouchibot"
     return bot
@@ -60,7 +59,7 @@ async def test_handle_timeout_returns_early_when_unauthorized():
     ):
         await handle_timeout(bot=bot, context=context, args="@user 10m")
 
-    mock_auth.assert_awaited_once_with(db=bot.db, context=context)
+    mock_auth.assert_awaited_once_with(context=context)
     mock_apply.assert_not_awaited()
     context.reply.assert_not_awaited()
 
@@ -69,7 +68,7 @@ async def test_handle_timeout_returns_early_when_unauthorized():
 async def test_handle_timeout_without_args_displays_usage_embed(raw_args: str | None):
     bot = _make_bot()
     context = _make_context()
-    config = ServerConfig(server_id="111", embed_color=EmbedColor.BLURPLE, admin_role_ids=["999"])
+    config = make_server_config(server_id=111, embed_color=EmbedColor.BLURPLE, admin_role_ids=[999])
 
     with (
         patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
@@ -94,13 +93,13 @@ async def test_handle_timeout_without_args_displays_usage_embed(raw_args: str | 
 async def test_handle_timeout_success_formats_applied_message():
     bot = _make_bot()
     context = _make_context()
-    config = ServerConfig(server_id="111", admin_role_ids=["999"])
+    config = make_server_config(server_id=111, admin_role_ids=[999])
     expires_at = datetime(2026, 12, 4, 15, 30, 0, tzinfo=UTC)
     result = ApplyTimeoutResult(
-        timeout=UserTimeout(
-            server_id="111",
-            user_id="333",
-            moderator_id="222",
+        timeout=make_user_timeout(
+            server_id=111,
+            user_id=333,
+            moderator_id=222,
             expires_at=expires_at,
         )
     )
@@ -111,7 +110,7 @@ async def test_handle_timeout_success_formats_applied_message():
     ):
         await handle_timeout(bot=bot, context=context, args="<@333> 10m")
 
-    mock_apply.assert_awaited_once_with(db=bot.db, context=context, args="<@333> 10m")
+    mock_apply.assert_awaited_once_with(context=context, args="<@333> 10m")
     args, _kwargs = _assert_non_pinging_reply(context)
     assert args == (f"<@333> has been timed out until <t:{int(expires_at.timestamp())}:F>.",)
     assert is_mention_command_succeeded(context=context) is True
@@ -130,7 +129,7 @@ async def test_handle_timeout_success_formats_applied_message():
 async def test_handle_timeout_formats_service_errors(service_error: TimeoutServiceError):
     bot = _make_bot()
     context = _make_context()
-    config = ServerConfig(server_id="111", admin_role_ids=["999"])
+    config = make_server_config(server_id=111, admin_role_ids=[999])
 
     with (
         patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
@@ -146,13 +145,13 @@ async def test_handle_timeout_formats_service_errors(service_error: TimeoutServi
 async def test_handle_timeout_propagates_unexpected_errors():
     bot = _make_bot()
     context = _make_context()
-    config = ServerConfig(server_id="111", admin_role_ids=["999"])
-    db_err = ServerSelectionTimeoutError("db down")
+    config = make_server_config(server_id=111, admin_role_ids=[999])
+    db_err = OperationalError("SELECT 1", {}, Exception("db down"))
 
     with (
         patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
         patch("handlers.timeout.apply_mention_timeout", new=AsyncMock(side_effect=db_err)),
-        pytest.raises(ServerSelectionTimeoutError),
+        pytest.raises(OperationalError),
     ):
         await handle_timeout(bot=bot, context=context, args="<@333> 10m")
 
@@ -160,16 +159,15 @@ async def test_handle_timeout_propagates_unexpected_errors():
 
 
 async def test_handle_cancel_timeout_returns_early_when_unauthorized():
-    db = MagicMock()
     context = _make_context()
 
     with (
         patch("handlers.timeout.is_authorized_admin", new=AsyncMock(return_value=False)) as mock_auth,
         patch("handlers.timeout.cancel_mention_timeout", new=AsyncMock()) as mock_cancel,
     ):
-        await handle_cancel_timeout(db=db, context=context, target="<@333>")
+        await handle_cancel_timeout(context=context, target="<@333>")
 
-    mock_auth.assert_awaited_once_with(db=db, context=context)
+    mock_auth.assert_awaited_once_with(context=context)
     mock_cancel.assert_not_awaited()
     context.reply.assert_not_awaited()
 
@@ -182,17 +180,16 @@ async def test_handle_cancel_timeout_returns_early_when_unauthorized():
     ],
 )
 async def test_handle_cancel_timeout_success_and_not_active(canceled: bool, expected_message: str):
-    db = MagicMock()
     context = _make_context()
-    result = CancelTimeoutResult(user_id="333", canceled=canceled)
+    result = CancelTimeoutResult(user_id=333, canceled=canceled)
 
     with (
         patch("handlers.timeout.is_authorized_admin", new=AsyncMock(return_value=True)),
         patch("handlers.timeout.cancel_mention_timeout", new=AsyncMock(return_value=result)) as mock_cancel,
     ):
-        await handle_cancel_timeout(db=db, context=context, target="<@333>")
+        await handle_cancel_timeout(context=context, target="<@333>")
 
-    mock_cancel.assert_awaited_once_with(db=db, context=context, target="<@333>")
+    mock_cancel.assert_awaited_once_with(context=context, target="<@333>")
     args, _kwargs = _assert_non_pinging_reply(context)
     assert args == (expected_message,)
     assert is_mention_command_succeeded(context=context) is True
@@ -204,7 +201,7 @@ async def test_handle_cancel_timeout_success_and_not_active(canceled: bool, expe
         patch("handlers.timeout.cancel_mention_timeout", new=AsyncMock(return_value=result)),
         patch("handlers.timeout.send_non_pinging_reply", new=AsyncMock(return_value=None)),
     ):
-        await handle_cancel_timeout(db=db, context=canceled_reply_fail_ctx, target="<@333>")
+        await handle_cancel_timeout(context=canceled_reply_fail_ctx, target="<@333>")
     assert is_mention_command_succeeded(context=canceled_reply_fail_ctx) is canceled
 
 
@@ -218,14 +215,13 @@ async def test_handle_cancel_timeout_success_and_not_active(canceled: bool, expe
     ],
 )
 async def test_handle_cancel_timeout_formats_service_errors(service_error: TimeoutServiceError):
-    db = MagicMock()
     context = _make_context()
 
     with (
         patch("handlers.timeout.is_authorized_admin", new=AsyncMock(return_value=True)),
         patch("handlers.timeout.cancel_mention_timeout", new=AsyncMock(side_effect=service_error)),
     ):
-        await handle_cancel_timeout(db=db, context=context, target=None)
+        await handle_cancel_timeout(context=context, target=None)
 
     args, _kwargs = _assert_non_pinging_reply(context)
     assert args == (format_timeout_error_message(error=service_error),)
@@ -233,40 +229,38 @@ async def test_handle_cancel_timeout_formats_service_errors(service_error: Timeo
 
 
 async def test_handle_cancel_timeout_propagates_unexpected_errors():
-    db = MagicMock()
     context = _make_context()
 
     with (
         patch("handlers.timeout.is_authorized_admin", new=AsyncMock(return_value=True)),
         patch(
-            "handlers.timeout.cancel_mention_timeout", new=AsyncMock(side_effect=ServerSelectionTimeoutError("down"))
+            "handlers.timeout.cancel_mention_timeout",
+            new=AsyncMock(side_effect=OperationalError("SELECT 1", {}, Exception("down"))),
         ),
-        pytest.raises(ServerSelectionTimeoutError),
+        pytest.raises(OperationalError),
     ):
-        await handle_cancel_timeout(db=db, context=context, target="<@333>")
+        await handle_cancel_timeout(context=context, target="<@333>")
 
     context.reply.assert_not_awaited()
 
 
 async def test_handle_list_timeouts_returns_early_when_unauthorized():
-    db = MagicMock()
     context = _make_context()
 
     with (
         patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=None)) as mock_auth,
         patch("handlers.timeout.list_server_timeouts", new=AsyncMock()) as mock_list,
     ):
-        await handle_list_timeouts(db=db, context=context)
+        await handle_list_timeouts(context=context)
 
-    mock_auth.assert_awaited_once_with(db=db, context=context)
+    mock_auth.assert_awaited_once_with(context=context)
     mock_list.assert_not_awaited()
     context.reply.assert_not_awaited()
 
 
 async def test_handle_list_timeouts_formats_service_error_and_propagates_unexpected():
-    db = MagicMock()
     context = _make_context()
-    config = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD, admin_role_ids=["999"])
+    config = make_server_config(server_id=111, embed_color=EmbedColor.GOLD, admin_role_ids=[999])
 
     with (
         patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
@@ -275,10 +269,10 @@ async def test_handle_list_timeouts_formats_service_error_and_propagates_unexpec
             new=AsyncMock(side_effect=TimeoutServiceError.invalid_usage(subcommand="list")),
         ) as mock_list,
     ):
-        await handle_list_timeouts(db=db, context=context, extra="unexpected")
+        await handle_list_timeouts(context=context, extra="unexpected")
 
     mock_list.assert_awaited_once_with(
-        ctx=GuildContext.from_command(context=context, db=db),
+        ctx=GuildContext.from_command(context=context),
         extra="unexpected",
     )
     args, _kwargs = _assert_non_pinging_reply(context)
@@ -287,25 +281,27 @@ async def test_handle_list_timeouts_formats_service_error_and_propagates_unexpec
     err_context = _make_context()
     with (
         patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
-        patch("handlers.timeout.list_server_timeouts", new=AsyncMock(side_effect=ServerSelectionTimeoutError("down"))),
-        pytest.raises(ServerSelectionTimeoutError),
+        patch(
+            "handlers.timeout.list_server_timeouts",
+            new=AsyncMock(side_effect=OperationalError("SELECT 1", {}, Exception("down"))),
+        ),
+        pytest.raises(OperationalError),
     ):
-        await handle_list_timeouts(db=db, context=err_context)
+        await handle_list_timeouts(context=err_context)
 
     err_context.reply.assert_not_awaited()
 
 
 @pytest.mark.parametrize("count", [0, TIMEOUT_LIST_PAGE_SIZE])
 async def test_handle_list_timeouts_single_page_replies_with_embed_only(count: int):
-    db = MagicMock()
     context = _make_context()
-    config = ServerConfig(server_id="111", embed_color=EmbedColor.GOLD, admin_role_ids=["999"])
+    config = make_server_config(server_id=111, embed_color=EmbedColor.GOLD, admin_role_ids=[999])
     base_expiry = datetime(2026, 12, 5, 10, 0, 0, tzinfo=UTC)
     timeouts = [
-        UserTimeout(
-            server_id="111",
-            user_id=str(1000 + idx),
-            moderator_id="222",
+        make_user_timeout(
+            server_id=111,
+            user_id=1000 + idx,
+            moderator_id=222,
             expires_at=base_expiry + timedelta(minutes=idx),
         )
         for idx in range(count)
@@ -315,7 +311,7 @@ async def test_handle_list_timeouts_single_page_replies_with_embed_only(count: i
         patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
         patch("handlers.timeout.list_server_timeouts", new=AsyncMock(return_value=timeouts)),
     ):
-        await handle_list_timeouts(db=db, context=context)
+        await handle_list_timeouts(context=context)
 
     args, kwargs = _assert_non_pinging_reply(context)
     assert args == ()
@@ -331,16 +327,15 @@ async def test_handle_list_timeouts_single_page_replies_with_embed_only(count: i
 
 
 async def test_handle_list_timeouts_multipage_replies_with_view_and_binds_message():
-    db = MagicMock()
     sent_message = MagicMock(spec=discord.Message)
     context = _make_context(reply_message=sent_message)
-    config = ServerConfig(server_id="111", embed_color=EmbedColor.GREEN, admin_role_ids=["999"])
+    config = make_server_config(server_id=111, embed_color=EmbedColor.GREEN, admin_role_ids=[999])
     base_expiry = datetime(2026, 12, 5, 10, 0, 0, tzinfo=UTC)
     timeouts = [
-        UserTimeout(
-            server_id="111",
-            user_id=str(1000 + idx),
-            moderator_id="222",
+        make_user_timeout(
+            server_id=111,
+            user_id=1000 + idx,
+            moderator_id=222,
             expires_at=base_expiry + timedelta(minutes=idx),
         )
         for idx in range(TIMEOUT_LIST_PAGE_SIZE + 2)
@@ -350,7 +345,7 @@ async def test_handle_list_timeouts_multipage_replies_with_view_and_binds_messag
         patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
         patch("handlers.timeout.list_server_timeouts", new=AsyncMock(return_value=timeouts)),
     ):
-        await handle_list_timeouts(db=db, context=context)
+        await handle_list_timeouts(context=context)
 
     args, kwargs = _assert_non_pinging_reply(context)
     assert args == ()
@@ -361,7 +356,6 @@ async def test_handle_list_timeouts_multipage_replies_with_view_and_binds_messag
 
     view = kwargs["view"]
     assert isinstance(view, TimeoutListView)
-    assert view.db is db
     assert view.author_id == context.author.id
     assert view.timeouts == tuple(timeouts)
     assert view.embed_color == EmbedColor.GREEN.hex_value

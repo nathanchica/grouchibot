@@ -3,7 +3,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
-from db.constants import EmbedColor, FameSource
+from data.config.constants import EmbedColor
+from data.fame.constants import FameSource
 from handlers.fame.slash import (
     handle_slash_adjust_fame,
     handle_slash_check_fame,
@@ -69,13 +70,10 @@ def _make_interaction(
 
 
 async def test_handle_slash_adjust_fame_rejects_outside_guild_and_invalid_inputs_before_defer():
-    db = MagicMock()
-
     dm_interaction = _make_interaction(guild_id=None)
     bob = _make_member(333, display_name="Bob")
     with patch("handlers.fame.slash.adjust_user_fame", new=AsyncMock()) as mock_adjust:
         await handle_slash_adjust_fame(
-            db=db,
             interaction=dm_interaction,
             user=bob,
             spec=SLASH_RAISE_FAME,
@@ -88,7 +86,6 @@ async def test_handle_slash_adjust_fame_rejects_outside_guild_and_invalid_inputs
     self_target = _make_member(222, display_name="Alice")
     with patch("handlers.fame.slash.adjust_user_fame", new=AsyncMock()) as mock_adjust:
         await handle_slash_adjust_fame(
-            db=db,
             interaction=self_interaction,
             user=self_target,
             spec=SLASH_RAISE_FAME,
@@ -101,7 +98,6 @@ async def test_handle_slash_adjust_fame_rejects_outside_guild_and_invalid_inputs
     bot_target = _make_member(444, display_name="HelperBot", bot=True)
     with patch("handlers.fame.slash.adjust_user_fame", new=AsyncMock()) as mock_adjust:
         await handle_slash_adjust_fame(
-            db=db,
             interaction=bot_interaction,
             user=bot_target,
             spec=SLASH_DROP_FAME,
@@ -114,7 +110,6 @@ async def test_handle_slash_adjust_fame_rejects_outside_guild_and_invalid_inputs
     system_target = _make_member(555, display_name="Discord", system=True)
     with patch("handlers.fame.slash.adjust_user_fame", new=AsyncMock()) as mock_adjust:
         await handle_slash_adjust_fame(
-            db=db,
             interaction=system_interaction,
             user=system_target,
             spec=SLASH_RAISE_FAME,
@@ -158,7 +153,7 @@ async def test_handle_slash_adjust_fame_success_defers_and_sends_plain_reply(
     events: list[str] = []
     interaction.response.defer.side_effect = lambda **kwargs: events.append("defer")
     result = FameActionResult(
-        new_totals={"333": 10},
+        new_totals={333: 10},
         join_emoji=join_emoji,
     )
 
@@ -171,7 +166,6 @@ async def test_handle_slash_adjust_fame_success_defers_and_sends_plain_reply(
         patch("handlers.fame.common.persist_fame_message_safely", new=AsyncMock(return_value=True)) as mock_save,
     ):
         await handle_slash_adjust_fame(
-            db=None,
             interaction=interaction,
             user=bob,
             spec=spec,
@@ -180,7 +174,7 @@ async def test_handle_slash_adjust_fame_success_defers_and_sends_plain_reply(
     assert events == ["defer", "service"]
     interaction.response.defer.assert_awaited_once_with()
     mock_adjust.assert_awaited_once_with(
-        ctx=GuildContext.from_interaction(db=None, interaction=interaction),
+        ctx=GuildContext.from_interaction(interaction=interaction),
         actor=interaction.user,
         target=bob,
         spec=spec,
@@ -216,11 +210,11 @@ async def test_handle_slash_adjust_fame_success_defers_and_sends_plain_reply(
     ("raised_error", "expected_message"),
     [
         (
-            FameError.duplicate_action(source=FameSource.FAME_RAISE_COMMAND, target_ids=["333"]),
+            FameError.duplicate_action(source=FameSource.FAME_RAISE_COMMAND, target_ids=[333]),
             "You have already performed this fame action for <@333>!",
         ),
         (
-            RuntimeError("Mongo timeout"),
+            RuntimeError("Database timeout"),
             GENERIC_ERROR,
         ),
     ],
@@ -229,13 +223,11 @@ async def test_handle_slash_adjust_fame_handles_errors_after_defer(
     raised_error: Exception,
     expected_message: str,
 ):
-    db = MagicMock()
     interaction = _make_interaction()
     bob = _make_member(333, display_name="Bob")
 
     with patch("handlers.fame.slash.adjust_user_fame", new=AsyncMock(side_effect=raised_error)):
         await handle_slash_adjust_fame(
-            db=db,
             interaction=interaction,
             user=bob,
             spec=SLASH_RAISE_FAME,
@@ -247,12 +239,10 @@ async def test_handle_slash_adjust_fame_handles_errors_after_defer(
 
 
 async def test_handle_slash_set_fame_rejects_outside_guild_and_bot_target_before_defer():
-    db = MagicMock()
-
     dm_interaction = _make_interaction(guild_id=None)
     bob = _make_member(333, display_name="Bob")
     with patch("handlers.fame.slash.set_user_fame_as_admin", new=AsyncMock()) as mock_set:
-        await handle_slash_set_fame(db=db, interaction=dm_interaction, user=bob, value=10)
+        await handle_slash_set_fame(interaction=dm_interaction, user=bob, value=10)
     dm_interaction.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
     dm_interaction.response.defer.assert_not_awaited()
     mock_set.assert_not_awaited()
@@ -260,14 +250,13 @@ async def test_handle_slash_set_fame_rejects_outside_guild_and_bot_target_before
     bot_interaction = _make_interaction()
     bot_target = _make_member(444, display_name="HelperBot", bot=True)
     with patch("handlers.fame.slash.set_user_fame_as_admin", new=AsyncMock()) as mock_set:
-        await handle_slash_set_fame(db=db, interaction=bot_interaction, user=bot_target, value=10)
+        await handle_slash_set_fame(interaction=bot_interaction, user=bot_target, value=10)
     bot_interaction.response.send_message.assert_awaited_once_with("You cannot set fame for a bot!", ephemeral=True)
     bot_interaction.response.defer.assert_not_awaited()
     mock_set.assert_not_awaited()
 
 
 async def test_handle_slash_set_fame_success_allows_self_target_and_sends_embed():
-    db = MagicMock()
     interaction = _make_interaction(actor_id=222)
     self_target = _make_member(222, display_name="Alice")
 
@@ -280,12 +269,12 @@ async def test_handle_slash_set_fame_success_allows_self_target_and_sends_embed(
         return result
 
     with patch("handlers.fame.slash.set_user_fame_as_admin", new=AsyncMock(side_effect=fake_set)) as mock_set:
-        await handle_slash_set_fame(db=db, interaction=interaction, user=self_target, value=42)
+        await handle_slash_set_fame(interaction=interaction, user=self_target, value=42)
 
     assert events == ["defer", "service"]
     interaction.response.defer.assert_awaited_once_with()
     mock_set.assert_awaited_once_with(
-        ctx=GuildContext.from_interaction(db=db, interaction=interaction),
+        ctx=GuildContext.from_interaction(interaction=interaction),
         actor=interaction.user,
         target=self_target,
         new_fame=42,
@@ -311,12 +300,11 @@ async def test_handle_slash_set_fame_handles_errors_after_defer(
     raised_error: Exception,
     expected_message: str,
 ):
-    db = MagicMock()
     interaction = _make_interaction()
     bob = _make_member(333, display_name="Bob")
 
     with patch("handlers.fame.slash.set_user_fame_as_admin", new=AsyncMock(side_effect=raised_error)):
-        await handle_slash_set_fame(db=db, interaction=interaction, user=bob, value=42)
+        await handle_slash_set_fame(interaction=interaction, user=bob, value=42)
 
     interaction.response.defer.assert_awaited_once_with()
     interaction.delete_original_response.assert_awaited_once_with()
@@ -324,11 +312,9 @@ async def test_handle_slash_set_fame_handles_errors_after_defer(
 
 
 async def test_handle_slash_check_fame_rejects_outside_guild_and_defaults_or_uses_target():
-    db = MagicMock()
-
     dm_interaction = _make_interaction(guild_id=None)
     with patch("handlers.fame.slash.get_user_fame_summary", new=AsyncMock()) as mock_summary:
-        await handle_slash_check_fame(db=db, interaction=dm_interaction)
+        await handle_slash_check_fame(interaction=dm_interaction)
     dm_interaction.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
     mock_summary.assert_not_awaited()
 
@@ -337,9 +323,9 @@ async def test_handle_slash_check_fame_rejects_outside_guild_and_defaults_or_use
         "handlers.fame.slash.get_user_fame_summary",
         new=AsyncMock(return_value=FameProfileSummary(total_fame=7, embed_color=EmbedColor.GREEN.hex_value)),
     ) as mock_summary:
-        await handle_slash_check_fame(db=db, interaction=self_interaction, user=None)
+        await handle_slash_check_fame(interaction=self_interaction, user=None)
     mock_summary.assert_awaited_once_with(
-        ctx=GuildContext.from_interaction(db=db, interaction=self_interaction),
+        ctx=GuildContext.from_interaction(interaction=self_interaction),
         user=self_interaction.user,
     )
     self_embed = self_interaction.response.send_message.await_args.kwargs["embed"]
@@ -354,9 +340,9 @@ async def test_handle_slash_check_fame_rejects_outside_guild_and_defaults_or_use
         "handlers.fame.slash.get_user_fame_summary",
         new=AsyncMock(return_value=FameProfileSummary(total_fame=25, embed_color=EmbedColor.PURPLE.hex_value)),
     ) as mock_summary:
-        await handle_slash_check_fame(db=db, interaction=target_interaction, user=bob)
+        await handle_slash_check_fame(interaction=target_interaction, user=bob)
     mock_summary.assert_awaited_once_with(
-        ctx=GuildContext.from_interaction(db=db, interaction=target_interaction),
+        ctx=GuildContext.from_interaction(interaction=target_interaction),
         user=bob,
     )
     target_embed = target_interaction.response.send_message.await_args.kwargs["embed"]
@@ -367,13 +353,12 @@ async def test_handle_slash_check_fame_rejects_outside_guild_and_defaults_or_use
 
 @pytest.mark.parametrize(("guild_id", "expected_color"), [(111, EmbedColor.RED.hex_value), (None, 0x00FFFF)])
 async def test_handle_slash_fame_board_with_and_without_guild(guild_id: int | None, expected_color: int):
-    db = MagicMock()
     interaction = _make_interaction(guild_id=guild_id)
 
     with patch("handlers.fame.slash.get_embed_color", new=AsyncMock(return_value=expected_color)) as mock_color:
-        await handle_slash_fame_board(db=db, interaction=interaction)
+        await handle_slash_fame_board(interaction=interaction)
 
-    mock_color.assert_awaited_once_with(db=db, guild_id=guild_id, use_postgres=True)
+    mock_color.assert_awaited_once_with(guild_id=guild_id)
     interaction.response.send_message.assert_awaited_once()
     embed = interaction.response.send_message.await_args.kwargs["embed"]
     assert isinstance(embed, discord.Embed)

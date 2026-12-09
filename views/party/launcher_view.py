@@ -3,8 +3,7 @@ from typing import Final, Literal, Self
 
 import discord
 
-from db.models import Party
-from db.parties.types import PartyId
+from data.party.models import Party
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.members import prepare_party_join
 from services.party.mutations import prepare_party_delete, prepare_party_edit
@@ -13,6 +12,7 @@ from services.party.types import (
     DeletePartyResult,
     EditPartyResult,
     JoinPartyResult,
+    PartyId,
     PartyRef,
 )
 from utils.constants import GENERIC_ERROR
@@ -63,14 +63,12 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
         if not await authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
         ):
             return
 
         if view.mode == "create":
             modal = CreatePartyModal(
-                db=view.db,
                 author_id=view.author_id,
                 on_success=view.handle_create_submitted,
             )
@@ -108,7 +106,6 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
 
             view.party = edit_ctx.party
             edit_modal = EditPartyModal(
-                db=view.db,
                 party=edit_ctx.party,
                 author_id=view.author_id,
                 on_success=view.handle_edit_submitted,
@@ -142,7 +139,6 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
 
         view.party = join_ctx.party
         join_modal = JoinPartyModal(
-            db=view.db,
             party_id=view.party_id,
             party_alias=join_ctx.party.alias,
             author_id=view.author_id,
@@ -166,7 +162,6 @@ class _DeleteLauncherButton(discord.ui.Button["PartyLauncherView"]):
         if not await authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
         ):
             return
@@ -224,7 +219,6 @@ class _CancelLauncherButton(discord.ui.Button["PartyLauncherView"]):
         if not await authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
         ):
             return
@@ -255,7 +249,7 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
         if mode not in _PRIMARY_LABELS:
             raise ValueError(f"Unsupported party launcher mode: {mode!r}")
         if mode in {"edit", "join"} and (party is None or party.id is None):
-            raise ValueError(f"party with _id is required for {mode!r} launcher mode")
+            raise ValueError(f"party with id is required for {mode!r} launcher mode")
 
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx

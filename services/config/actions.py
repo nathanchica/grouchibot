@@ -1,48 +1,34 @@
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Final, Literal, NoReturn
 
 import discord
 
-from data.common.errors import RoleOverlapError as PgRoleOverlapError
-from data.config.constants import EmbedColor as PgEmbedColor
-from data.config.mutations import update_server_config as pg_update_server_config
-from data.config.queries import get_server_config as pg_get_server_config
-from data.party.queries import get_party_role_ids as pg_get_party_role_ids
-from db.constants import DEFAULT_EMBED_COLOR, EmbedColor
-from db.errors import RoleOverlapError
-from db.models import ServerConfig
-from db.parties.queries import get_party_role_ids_in
-from db.server_config import (
-    get_server_config,
-    set_admin_roles,
-    set_blocked_roles,
-    set_embed_color,
-    set_fame_emojis,
-    set_party_divider_role,
-    upsert_server_config,
-)
-from db.validators import ensure_utc_datetime, normalize_role_ids, validate_fame_emoji_ids
-from services.common import UserRestriction, authorize_server_admin, check_user_restriction
+from data.common.errors import RoleOverlapError
+from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor
+from data.config.models import ServerConfig
+from data.config.mutations import update_server_config
+from data.config.queries import get_server_config
+from data.party.queries import get_party_role_ids
+from services.common import UserRestriction, authorize_server_admin, check_user_restriction, resolve_now
 from services.config.common import (
     build_updated_fame_emojis,
     ensure_not_blocking_self,
     ensure_not_self_lockout,
+    normalize_role_ids,
     validate_emoji_input,
+    validate_fame_emoji_ids,
     validate_party_divider_role,
 )
 from services.config.errors import ConfigError, ConfigErrorCode
 from services.context import GuildContext
-from services.data_adapters import to_server_config
 from services.errors import (
-    DATABASE_UNAVAILABLE_ERRORS,
     AdminPermissionError,
+    DatabaseUnavailableError,
     RestrictionVerificationError,
     is_database_error,
 )
-from utils.experimentation import FeatureFlag, is_feature_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -67,22 +53,16 @@ class EmojiPickerReactionOutcome:
     is_db_error: bool = False
 
 
-def _resolve_curr_time(*, ctx: GuildContext) -> datetime:
-    return datetime.now(UTC) if ctx.now is None else ensure_utc_datetime(ctx.now)
-
-
 async def _load_uncached_server_config(*, ctx: GuildContext) -> ServerConfig:
-    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-        return to_server_config(config=await pg_get_server_config(server_id=ctx.server_id, use_cache=False))
-    return await get_server_config(db=ctx.db, server_id=ctx.server_id, use_cache=False)
+    return await get_server_config(server_id=ctx.guild_id, use_cache=False)
 
 
 async def _raise_overlap_from_latest_config(
     *,
     ctx: GuildContext,
-    proposed_role_ids: list[str],
+    proposed_role_ids: list[int],
     overlap_target: Literal["admin", "blocked"],
-    err: RoleOverlapError | PgRoleOverlapError,
+    err: RoleOverlapError,
 ) -> NoReturn:
     latest = await _load_uncached_server_config(ctx=ctx)
     existing_ids = set(latest.blocked_role_ids if overlap_target == "admin" else latest.admin_role_ids)
@@ -101,18 +81,9 @@ async def update_embed_color(
     embed_color: EmbedColor | str,
 ) -> ServerConfig:
     """Persists a new embed color for the server."""
-    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-        color_value = embed_color.value if isinstance(embed_color, EmbedColor) else embed_color
-        return to_server_config(
-            config=await pg_update_server_config(
-                server_id=ctx.server_id,
-                curr_time=_resolve_curr_time(ctx=ctx),
-                embed_color=color_value,
-            )
-        )
-    return await set_embed_color(
-        db=ctx.db,
-        server_id=ctx.server_id,
+    return await update_server_config(
+        server_id=ctx.guild_id,
+        curr_time=resolve_now(now=ctx.now),
         embed_color=embed_color,
     )
 
@@ -121,10 +92,10 @@ async def update_admin_roles(
     *,
     ctx: GuildContext,
     actor: discord.User | discord.Member,
-    proposed_role_ids: Iterable[str],
+    proposed_role_ids: Iterable[int | str],
 ) -> ServerConfig:
     """Validates non-self-lockout and blocklist disjointness, then persists updated admin role IDs."""
-    role_ids = normalize_role_ids(proposed_role_ids)
+    role_ids = normalize_role_ids(role_ids=proposed_role_ids)
     ensure_not_self_lockout(user=actor, proposed_role_ids=role_ids)
     if role_ids:
         current_config = await _load_uncached_server_config(ctx=ctx)
@@ -134,20 +105,12 @@ async def update_admin_roles(
             raise ConfigError.admin_blocked_role_overlap(role_ids=overlap, overlap_target="admin")
 
     try:
-        if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-            return to_server_config(
-                config=await pg_update_server_config(
-                    server_id=ctx.server_id,
-                    curr_time=_resolve_curr_time(ctx=ctx),
-                    admin_role_ids=role_ids,
-                )
-            )
-        return await set_admin_roles(
-            db=ctx.db,
-            server_id=ctx.server_id,
-            role_ids=role_ids,
+        return await update_server_config(
+            server_id=ctx.guild_id,
+            curr_time=resolve_now(now=ctx.now),
+            admin_role_ids=role_ids,
         )
-    except (RoleOverlapError, PgRoleOverlapError) as err:
+    except RoleOverlapError as err:
         await _raise_overlap_from_latest_config(
             ctx=ctx,
             proposed_role_ids=role_ids,
@@ -160,12 +123,12 @@ async def update_blocked_roles(
     *,
     ctx: GuildContext,
     actor: discord.User | discord.Member,
-    proposed_role_ids: Iterable[str],
+    proposed_role_ids: Iterable[int | str],
 ) -> ServerConfig:
     """Validates role blocklist constraints and persists updated blocked role IDs for the server."""
-    role_ids = normalize_role_ids(proposed_role_ids)
-    if ctx.server_id in role_ids:
-        raise ConfigError.blocked_everyone_role(role_id=ctx.server_id)
+    role_ids = normalize_role_ids(role_ids=proposed_role_ids)
+    if ctx.guild_id in role_ids:
+        raise ConfigError.blocked_everyone_role(role_id=ctx.guild_id)
 
     ensure_not_blocking_self(user=actor, proposed_role_ids=role_ids)
     if role_ids:
@@ -175,36 +138,20 @@ async def update_blocked_roles(
         if overlap:
             raise ConfigError.admin_blocked_role_overlap(role_ids=overlap, overlap_target="blocked")
 
-        if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-            pg_party_role_ids = await pg_get_party_role_ids(
-                server_id=ctx.server_id,
-                role_ids=role_ids,
-            )
-            party_role_ids = [str(rid) for rid in pg_party_role_ids]
-        else:
-            party_role_ids = await get_party_role_ids_in(
-                db=ctx.db,
-                server_id=ctx.server_id,
-                role_ids=role_ids,
-            )
+        party_role_ids = await get_party_role_ids(
+            server_id=ctx.guild_id,
+            role_ids=role_ids,
+        )
         if party_role_ids:
             raise ConfigError.blocked_party_role(role_ids=party_role_ids)
 
     try:
-        if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-            return to_server_config(
-                config=await pg_update_server_config(
-                    server_id=ctx.server_id,
-                    curr_time=_resolve_curr_time(ctx=ctx),
-                    blocked_role_ids=role_ids,
-                )
-            )
-        return await set_blocked_roles(
-            db=ctx.db,
-            server_id=ctx.server_id,
-            role_ids=role_ids,
+        return await update_server_config(
+            server_id=ctx.guild_id,
+            curr_time=resolve_now(now=ctx.now),
+            blocked_role_ids=role_ids,
         )
-    except (RoleOverlapError, PgRoleOverlapError) as err:
+    except RoleOverlapError as err:
         await _raise_overlap_from_latest_config(
             ctx=ctx,
             proposed_role_ids=role_ids,
@@ -222,18 +169,10 @@ async def update_party_divider_role(
     if ctx.guild is None:
         raise ValueError("GuildContext.guild is required to update party divider role")
     validated_role_id = validate_party_divider_role(role=role, guild=ctx.guild)
-    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-        return to_server_config(
-            config=await pg_update_server_config(
-                server_id=ctx.server_id,
-                curr_time=_resolve_curr_time(ctx=ctx),
-                party_divider_role_id=validated_role_id,
-            )
-        )
-    return await set_party_divider_role(
-        db=ctx.db,
-        server_id=ctx.server_id,
-        role_id=validated_role_id,
+    return await update_server_config(
+        server_id=ctx.guild_id,
+        curr_time=resolve_now(now=ctx.now),
+        party_divider_role_id=validated_role_id,
     )
 
 
@@ -252,18 +191,9 @@ async def update_fame_emojis(
     except ValueError as err:
         raise ConfigError.same_fame_emoji() from err
 
-    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-        return to_server_config(
-            config=await pg_update_server_config(
-                server_id=ctx.server_id,
-                curr_time=_resolve_curr_time(ctx=ctx),
-                fame_emoji_id=normalized_fame,
-                defame_emoji_id=normalized_defame,
-            )
-        )
-    return await set_fame_emojis(
-        db=ctx.db,
-        server_id=ctx.server_id,
+    return await update_server_config(
+        server_id=ctx.guild_id,
+        curr_time=resolve_now(now=ctx.now),
         fame_emoji_id=normalized_fame,
         defame_emoji_id=normalized_defame,
     )
@@ -291,22 +221,15 @@ async def reset_server_config(
 ) -> ServerConfig:
     """Validates non-self-lockout and resets all server configuration settings to defaults."""
     ensure_not_self_lockout(user=actor, proposed_role_ids=[])
-    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-        return to_server_config(
-            config=await pg_update_server_config(
-                server_id=ctx.server_id,
-                curr_time=_resolve_curr_time(ctx=ctx),
-                embed_color=PgEmbedColor(DEFAULT_EMBED_COLOR.value),
-                admin_role_ids=(),
-                blocked_role_ids=(),
-                party_divider_role_id=None,
-                fame_emoji_id=None,
-                defame_emoji_id=None,
-            )
-        )
-    return await upsert_server_config(
-        db=ctx.db,
-        server_id=ctx.server_id,
+    return await update_server_config(
+        server_id=ctx.guild_id,
+        curr_time=resolve_now(now=ctx.now),
+        embed_color=DEFAULT_EMBED_COLOR,
+        admin_role_ids=(),
+        blocked_role_ids=(),
+        party_divider_role_id=None,
+        fame_emoji_id=None,
+        defame_emoji_id=None,
     )
 
 
@@ -324,12 +247,11 @@ async def process_emoji_picker_reaction(
 
     try:
         restriction = await check_user_restriction(
-            db=ctx.db,
             guild_id=ctx.guild_id,
             user=actor if actor is not None else user_id,
             guild=ctx.guild,
         )
-    except (*DATABASE_UNAVAILABLE_ERRORS, RestrictionVerificationError):
+    except (DatabaseUnavailableError, RestrictionVerificationError):
         return EmojiPickerReactionOutcome(status="load_error", is_db_error=True)
     if restriction is not None:
         return EmojiPickerReactionOutcome(status="restricted", restriction=restriction)
@@ -339,7 +261,6 @@ async def process_emoji_picker_reaction(
 
     try:
         latest_config = await authorize_server_admin(
-            db=ctx.db,
             guild_id=ctx.guild_id,
             user=actor,
         )

@@ -4,8 +4,8 @@ from typing import Final, assert_never
 
 import discord
 
-from db.constants import DEFAULT_EMBED_COLOR
-from db.fame import FameBoardEntry
+from data.config.constants import DEFAULT_EMBED_COLOR
+from data.fame.types import UserFameTotalEntry
 from services.errors import CommonErrorCode, EmptyErrorContext
 from services.fame.errors import FameError, FameErrorCode, FameErrorContext
 from utils.constants import GUILD_ONLY_ERROR
@@ -235,7 +235,7 @@ def _apply_board_guild_author(*, embed: discord.Embed, guild: discord.Guild | No
 
 def build_fame_board_table_embed(
     *,
-    entries: Sequence[FameBoardEntry],
+    entries: Sequence[UserFameTotalEntry],
     display_names: Mapping[str, str] | None = None,
     embed_color: int = FAME_EMBED_COLOR,
     guild: discord.Guild | None = None,
@@ -279,10 +279,10 @@ def build_fame_board_table_embed(
     for entry in page_entries:
         name_cell = format_fame_profile_link(
             user_id=entry.user_id,
-            display_name=name_lookup.get(entry.user_id),
+            display_name=name_lookup.get(str(entry.user_id)),
         )
         fame_cell = str(entry.total_fame)
-        delta_cell = format_fame_delta(delta=entry.delta_7d)
+        delta_cell = format_fame_delta(delta=entry.delta)
 
         sep = 1 if col_names else 0
         if col_names and (

@@ -1,5 +1,4 @@
 from discord.ext import commands
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from handlers.common import mark_mention_command_succeeded, reply_mention_usage, validate_mention_guild
 from handlers.fame.common import send_fame_reply_message
@@ -40,7 +39,7 @@ async def _send_fame_mention_failure(
 async def handle_mention_fame(
     *,
     bot: commands.Bot,
-    mention_locks: KeyedAsyncLock[tuple[str, str]],
+    mention_locks: KeyedAsyncLock[tuple[int, int]],
     context: commands.Context,
     args: str | None,
     spec: FameActionSpec,
@@ -52,7 +51,6 @@ async def handle_mention_fame(
         return
 
     outcome = await execute_mention_fame(
-        db=bot.db,
         mention_locks=mention_locks,
         context=context,
         args=args,
@@ -78,7 +76,7 @@ async def handle_mention_fame(
         emoji_display=outcome.join_emoji.emoji_display if outcome.join_emoji is not None else None,
         join_count=0,
     )
-    ctx = GuildContext.from_command(context=context, db=bot.db, require_db=False)
+    ctx = GuildContext.from_command(context=context)
     await send_fame_reply_message(
         ctx=ctx,
         channel_id=context.channel.id,
@@ -91,7 +89,6 @@ async def handle_mention_fame(
 
 async def handle_mention_fame_check(
     *,
-    db: AsyncIOMotorDatabase | None,
     context: commands.Context,
     args: str | None,
 ) -> None:
@@ -100,7 +97,6 @@ async def handle_mention_fame_check(
         return
 
     outcome = await execute_mention_fame_check(
-        db=db,
         context=context,
         args=args,
     )
@@ -129,7 +125,6 @@ async def handle_mention_fame_board(
         return
 
     outcome = await execute_mention_fame_board(
-        db=bot.db,
         context=context,
         extra=extra,
         page_size=FAME_BOARD_PAGE_SIZE,
@@ -156,7 +151,6 @@ async def handle_mention_fame_board(
     view = FameBoardView(
         view_ctx=ViewContext.from_command(
             context=context,
-            db=bot.db,
             bot=bot,
             embed_color=outcome.embed_color,
         ),

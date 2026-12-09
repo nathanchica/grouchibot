@@ -94,7 +94,6 @@ def _make_payload(
 )
 async def test_handle_fame_reaction_early_guards_skip_service_calls(payload_kwargs: dict[str, object]):
     bot = _make_bot(bot_id=999)
-    db = MagicMock()
     payload = _make_payload(**payload_kwargs)  # type: ignore[arg-type]
 
     with (
@@ -107,7 +106,7 @@ async def test_handle_fame_reaction_early_guards_skip_service_calls(payload_kwar
         patch("handlers.fame.reactions.resolve_reaction_author_id", new=AsyncMock()) as mock_author,
         patch("handlers.fame.reactions.record_reaction_fame", new=AsyncMock()) as mock_record,
     ):
-        await handle_fame_reaction(bot=bot, db=db, payload=payload)
+        await handle_fame_reaction(bot=bot, payload=payload)
 
     mock_delta.assert_not_awaited()
     mock_bot_check.assert_not_awaited()
@@ -118,7 +117,6 @@ async def test_handle_fame_reaction_early_guards_skip_service_calls(payload_kwar
 async def test_handle_fame_reaction_accepts_message_at_exact_24h_boundary():
     guild = MagicMock(spec=discord.Guild)
     bot = _make_bot(guild=guild)
-    db = MagicMock()
     msg_id = discord.utils.time_snowflake(datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC))
     exact_boundary_now = discord.utils.snowflake_time(msg_id) + REACTION_FAME_MAX_AGE
     payload = _make_payload(message_id=msg_id)
@@ -132,11 +130,10 @@ async def test_handle_fame_reaction_accepts_message_at_exact_24h_boundary():
         patch("handlers.fame.reactions.resolve_reaction_author_id", new=AsyncMock(return_value=333)),
         patch("handlers.fame.reactions.record_reaction_fame", new=AsyncMock()) as mock_record,
     ):
-        await handle_fame_reaction(bot=bot, db=db, payload=payload)
+        await handle_fame_reaction(bot=bot, payload=payload)
 
     mock_record.assert_awaited_once_with(
-        db=db,
-        server_id="111",
+        server_id=111,
         giver_id=222,
         receiver_id=333,
         message_id=msg_id,
@@ -146,7 +143,6 @@ async def test_handle_fame_reaction_accepts_message_at_exact_24h_boundary():
 
 async def test_handle_fame_reaction_skips_when_delta_is_none():
     bot = _make_bot()
-    db = MagicMock()
     payload = _make_payload()
 
     with (
@@ -155,11 +151,10 @@ async def test_handle_fame_reaction_skips_when_delta_is_none():
         patch("handlers.fame.reactions.resolve_reaction_author_id", new=AsyncMock()) as mock_author,
         patch("handlers.fame.reactions.record_reaction_fame", new=AsyncMock()) as mock_record,
     ):
-        await handle_fame_reaction(bot=bot, db=db, payload=payload)
+        await handle_fame_reaction(bot=bot, payload=payload)
 
     mock_delta.assert_awaited_once_with(
-        db=db,
-        server_id="111",
+        server_id=111,
         user_id=222,
         reaction_emoji="777",
         reactor=payload.member,
@@ -173,7 +168,6 @@ async def test_handle_fame_reaction_skips_when_delta_is_none():
 async def test_handle_fame_reaction_checks_uncached_reactor_only_when_member_missing():
     guild = MagicMock(spec=discord.Guild)
     bot = _make_bot(guild=guild)
-    db = MagicMock()
     payload = _make_payload(member_bot=None)
 
     with (
@@ -182,7 +176,7 @@ async def test_handle_fame_reaction_checks_uncached_reactor_only_when_member_mis
         patch("handlers.fame.reactions.resolve_reaction_author_id", new=AsyncMock()) as mock_author,
         patch("handlers.fame.reactions.record_reaction_fame", new=AsyncMock()) as mock_record,
     ):
-        await handle_fame_reaction(bot=bot, db=db, payload=payload)
+        await handle_fame_reaction(bot=bot, payload=payload)
 
     mock_bot_check.assert_awaited_once_with(bot=bot, guild=guild, user_id=222)
     mock_author.assert_not_awaited()
@@ -194,7 +188,7 @@ async def test_handle_fame_reaction_checks_uncached_reactor_only_when_member_mis
         patch("handlers.fame.reactions.resolve_reaction_author_id", new=AsyncMock(return_value=333)),
         patch("handlers.fame.reactions.record_reaction_fame", new=AsyncMock()) as mock_record,
     ):
-        await handle_fame_reaction(bot=bot, db=db, payload=payload)
+        await handle_fame_reaction(bot=bot, payload=payload)
 
     mock_bot_check.assert_awaited_once_with(bot=bot, guild=guild, user_id=222)
     mock_record.assert_awaited_once()
@@ -204,7 +198,6 @@ async def test_handle_fame_reaction_checks_uncached_reactor_only_when_member_mis
 async def test_handle_fame_reaction_skips_when_author_missing_or_self(resolved_author_id: int | None):
     guild = MagicMock(spec=discord.Guild)
     bot = _make_bot(guild=guild)
-    db = MagicMock()
     payload = _make_payload(user_id=222, message_author_id=None)
 
     with (
@@ -216,7 +209,7 @@ async def test_handle_fame_reaction_skips_when_author_missing_or_self(resolved_a
         patch("handlers.fame.reactions.resolve_reaction_author_id", new=AsyncMock(return_value=resolved_author_id)),
         patch("handlers.fame.reactions.record_reaction_fame", new=AsyncMock()) as mock_record,
     ):
-        await handle_fame_reaction(bot=bot, db=db, payload=payload)
+        await handle_fame_reaction(bot=bot, payload=payload)
 
     mock_record.assert_not_awaited()
 
@@ -236,7 +229,6 @@ async def test_handle_fame_reaction_records_fame_with_and_without_bot_user(
 ):
     guild = MagicMock(spec=discord.Guild)
     bot = _make_bot(bot_id=bot_id, guild=guild)
-    db = MagicMock()
     payload = _make_payload(emoji=emoji)
 
     with (
@@ -249,11 +241,10 @@ async def test_handle_fame_reaction_records_fame_with_and_without_bot_user(
         patch("handlers.fame.reactions.resolve_reaction_author_id", new=AsyncMock(return_value=333)) as mock_author,
         patch("handlers.fame.reactions.record_reaction_fame", new=AsyncMock()) as mock_record,
     ):
-        await handle_fame_reaction(bot=bot, db=db, payload=payload)
+        await handle_fame_reaction(bot=bot, payload=payload)
 
     mock_delta.assert_awaited_once_with(
-        db=db,
-        server_id="111",
+        server_id=111,
         user_id=222,
         reaction_emoji=expected_emoji_str,
         reactor=payload.member,
@@ -262,8 +253,7 @@ async def test_handle_fame_reaction_records_fame_with_and_without_bot_user(
     mock_bot_check.assert_not_awaited()
     mock_author.assert_awaited_once_with(bot=bot, payload=payload, guild=guild)
     mock_record.assert_awaited_once_with(
-        db=db,
-        server_id="111",
+        server_id=111,
         giver_id=222,
         receiver_id=333,
         message_id=payload.message_id,
@@ -305,7 +295,7 @@ async def test_handle_fame_reaction_routes_tracked_fame_reply_regardless_of_age_
         ) as mock_record_reply,
         patch("handlers.fame.reactions.resolve_reaction_fame_delta", new=AsyncMock()) as mock_general_delta,
     ):
-        await handle_fame_reaction(bot=bot, db=None, payload=payload, debouncer=debouncer)
+        await handle_fame_reaction(bot=bot, payload=payload, debouncer=debouncer)
 
     mock_record_reply.assert_awaited_once_with(guild_id=111, message_id=old_msg_id, giver_id=444)
     debouncer.schedule.assert_called_once_with(bot=bot, update=update)
@@ -320,7 +310,7 @@ async def test_handle_fame_reaction_routes_tracked_fame_reply_regardless_of_age_
         patch("handlers.fame.reactions.record_fame_reply_reaction", new=AsyncMock()) as mock_record_reply,
         patch("handlers.fame.reactions.resolve_reaction_fame_delta", new=AsyncMock()) as mock_general_delta,
     ):
-        await handle_fame_reaction(bot=bot, db=None, payload=payload, debouncer=debouncer)
+        await handle_fame_reaction(bot=bot, payload=payload, debouncer=debouncer)
     mock_record_reply.assert_not_awaited()
     mock_general_delta.assert_not_awaited()
 
@@ -531,7 +521,7 @@ async def test_handle_fame_reaction_waits_for_in_flight_finalize_persistence_loc
     ):
         finalize_task = asyncio.create_task(
             finalize_fame_reply_message(
-                ctx=GuildContext(db=None, guild_id=111),
+                ctx=GuildContext(guild_id=111),
                 sent_message=sent_msg,
                 channel_id=444,
                 actor_id=222,
@@ -544,7 +534,6 @@ async def test_handle_fame_reaction_waits_for_in_flight_finalize_persistence_loc
         reaction_task = asyncio.create_task(
             handle_fame_reaction(
                 bot=bot,
-                db=None,
                 payload=payload,
                 message_locks=shared_locks,
             )
@@ -620,7 +609,7 @@ async def test_handle_fame_reaction_waits_for_pre_persistence_send_window():
     ):
         send_task = asyncio.create_task(
             send_fame_reply_message(
-                ctx=GuildContext(db=None, guild_id=111),
+                ctx=GuildContext(guild_id=111),
                 channel_id=444,
                 actor_id=222,
                 target_ids=[333],
@@ -636,7 +625,6 @@ async def test_handle_fame_reaction_waits_for_pre_persistence_send_window():
         reaction_task = asyncio.create_task(
             handle_fame_reaction(
                 bot=bot,
-                db=None,
                 payload=payload,
                 pending_sends=shared_pending,
                 message_locks=shared_locks,
@@ -683,7 +671,7 @@ async def test_pending_fame_reply_tracker_cleanup_timeout_and_validation(caplog:
 
     send_task = asyncio.create_task(
         send_fame_reply_message(
-            ctx=GuildContext(db=None, guild_id=111),
+            ctx=GuildContext(guild_id=111),
             channel_id=444,
             actor_id=222,
             target_ids=[333],
@@ -699,7 +687,7 @@ async def test_pending_fame_reply_tracker_cleanup_timeout_and_validation(caplog:
     await tracker.wait_for_inflight_sends(channel_id=555)
     human_payload = _make_payload(channel_id=444, user_id=444, message_author_id=333)
     with patch("handlers.fame.reactions.resolve_reaction_fame_delta", new=AsyncMock(return_value=None)):
-        await handle_fame_reaction(bot=bot, db=None, payload=human_payload, pending_sends=tracker)
+        await handle_fame_reaction(bot=bot, payload=human_payload, pending_sends=tracker)
 
     waiter_task = asyncio.create_task(tracker.wait_for_inflight_sends(channel_id=444))
     await asyncio.sleep(0)

@@ -3,7 +3,6 @@ import logging
 import discord
 from discord import app_commands
 from discord.ext import commands
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from handlers.common import validate_interaction_guild
 from handlers.party.common import (
@@ -38,7 +37,6 @@ from services.party.types import (
     PartyRef,
 )
 from utils.constants import GENERIC_ERROR
-from utils.experimentation import FeatureFlag, is_feature_enabled
 from utils.interactions import send_ephemeral_followup_error, send_ephemeral_notice
 from views.common import ViewContext
 from views.party.delete_view import PartyDeleteConfirmView
@@ -88,7 +86,6 @@ async def _edit_ephemeral_deferred_error(
 
 async def handle_slash_party_alias_autocomplete(
     *,
-    db: AsyncIOMotorDatabase | None,
     interaction: discord.Interaction,
     current: str,
     scope: PartyCommandScope,
@@ -96,10 +93,8 @@ async def handle_slash_party_alias_autocomplete(
     exclude_alias: str | None = None,
 ) -> list[app_commands.Choice[str]]:
     """Returns up to 25 context-aware party alias autocomplete choices for the active guild."""
-    if db is None and not is_feature_enabled(FeatureFlag.USE_POSTGRES):
-        return []
     try:
-        ctx = GuildContext.from_interaction(db=db, interaction=interaction)
+        ctx = GuildContext.from_interaction(interaction=interaction)
     except ValueError:
         return []
 
@@ -150,7 +145,6 @@ def _extract_namespace_alias(*, interaction: discord.Interaction, param_name: st
 
 async def handle_slash_party_move_from_autocomplete(
     *,
-    db: AsyncIOMotorDatabase | None,
     interaction: discord.Interaction,
     current: str,
 ) -> list[app_commands.Choice[str]]:
@@ -159,7 +153,6 @@ async def handle_slash_party_move_from_autocomplete(
     excluded_to = _extract_namespace_alias(interaction=interaction, param_name="to_party")
     if target_user_id is not None:
         return await handle_slash_party_alias_autocomplete(
-            db=db,
             interaction=interaction,
             current=current,
             scope="member",
@@ -167,7 +160,6 @@ async def handle_slash_party_move_from_autocomplete(
             exclude_alias=excluded_to,
         )
     return await handle_slash_party_alias_autocomplete(
-        db=db,
         interaction=interaction,
         current=current,
         scope="all",
@@ -177,14 +169,12 @@ async def handle_slash_party_move_from_autocomplete(
 
 async def handle_slash_party_move_to_autocomplete(
     *,
-    db: AsyncIOMotorDatabase | None,
     interaction: discord.Interaction,
     current: str,
 ) -> list[app_commands.Choice[str]]:
     """Returns `to_party` autocomplete choices scoped to leader/admin parties, excluding `from_party`."""
     excluded_from = _extract_namespace_alias(interaction=interaction, param_name="from_party")
     return await handle_slash_party_alias_autocomplete(
-        db=db,
         interaction=interaction,
         current=current,
         scope="leader_or_admin",
@@ -202,9 +192,8 @@ async def handle_slash_party_create(
         return
 
     async def _on_created(submit_interaction: discord.Interaction, result: CreatePartyResult) -> None:
-        embed_color = await get_embed_color(db=bot.db, guild_id=submit_interaction.guild.id)
+        embed_color = await get_embed_color(guild_id=submit_interaction.guild.id)
         view_ctx = ViewContext.from_interaction(
-            db=bot.db,
             interaction=submit_interaction,
             embed_color=embed_color,
             bot=bot,
@@ -235,7 +224,6 @@ async def handle_slash_party_create(
             await send_ephemeral_notice(interaction=submit_interaction, message=warning_text)
 
     modal = CreatePartyModal(
-        db=bot.db,
         author_id=interaction.user.id,
         on_success=_on_created,
     )
@@ -244,7 +232,6 @@ async def handle_slash_party_create(
 
 async def handle_slash_party_join(
     *,
-    db: AsyncIOMotorDatabase,
     interaction: discord.Interaction,
     alias: str,
 ) -> None:
@@ -252,7 +239,7 @@ async def handle_slash_party_join(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
-    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
+    ctx = GuildContext.from_interaction(interaction=interaction)
     try:
         join_ctx = await prepare_party_join(
             ctx=ctx,
@@ -271,7 +258,7 @@ async def handle_slash_party_join(
         return
 
     async def _on_joined(submit_interaction: discord.Interaction, result: JoinPartyResult) -> None:
-        embed_color = await get_embed_color(db=db, guild_id=submit_interaction.guild.id)
+        embed_color = await get_embed_color(guild_id=submit_interaction.guild.id)
         embed = build_party_notice_embed(
             description=format_party_joined_message(result=result, actor_id=submit_interaction.user.id),
             embed_color=embed_color,
@@ -279,10 +266,9 @@ async def handle_slash_party_join(
         await send_modal_public_embed(interaction=submit_interaction, embed=embed)
 
     if join_ctx.party.id is None:
-        raise RuntimeError(f"Party '{join_ctx.party.alias}' is missing _id")
+        raise RuntimeError(f"Party '{join_ctx.party.alias}' is missing id")
 
     modal = JoinPartyModal(
-        db=db,
         party_id=join_ctx.party.id,
         party_alias=join_ctx.party.alias,
         author_id=interaction.user.id,
@@ -293,7 +279,6 @@ async def handle_slash_party_join(
 
 async def handle_slash_party_edit(
     *,
-    db: AsyncIOMotorDatabase,
     interaction: discord.Interaction,
     alias: str,
 ) -> None:
@@ -301,7 +286,7 @@ async def handle_slash_party_edit(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
-    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
+    ctx = GuildContext.from_interaction(interaction=interaction)
     try:
         edit_ctx = await prepare_party_edit(
             ctx=ctx,
@@ -320,7 +305,7 @@ async def handle_slash_party_edit(
         return
 
     async def _on_edited(submit_interaction: discord.Interaction, result: EditPartyResult) -> None:
-        embed_color = await get_embed_color(db=db, guild_id=submit_interaction.guild.id)
+        embed_color = await get_embed_color(guild_id=submit_interaction.guild.id)
         embed = build_party_notice_embed(
             description=format_party_edited_message(result=result),
             embed_color=embed_color,
@@ -328,7 +313,6 @@ async def handle_slash_party_edit(
         await send_modal_public_embed(interaction=submit_interaction, embed=embed)
 
     modal = EditPartyModal(
-        db=db,
         party=edit_ctx.party,
         author_id=interaction.user.id,
         on_success=_on_edited,
@@ -338,14 +322,13 @@ async def handle_slash_party_edit(
 
 async def handle_slash_party_list(
     *,
-    db: AsyncIOMotorDatabase,
     interaction: discord.Interaction,
 ) -> None:
     """Displays the public paginated list of all server parties sorted alphabetically by alias."""
     if not await validate_interaction_guild(interaction=interaction):
         return
 
-    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
+    ctx = GuildContext.from_interaction(interaction=interaction)
     await interaction.response.defer()
     try:
         data = await load_server_parties_page(
@@ -353,7 +336,7 @@ async def handle_slash_party_list(
             page=0,
             page_size=PARTY_PAGE_SIZE,
         )
-        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
@@ -363,7 +346,6 @@ async def handle_slash_party_list(
         return
 
     view_ctx = ViewContext.from_interaction(
-        db=db,
         interaction=interaction,
         embed_color=embed_color,
     )
@@ -388,14 +370,14 @@ async def handle_slash_party_view(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
-    ctx = GuildContext.from_interaction(db=bot.db, interaction=interaction, bot=bot)
+    ctx = GuildContext.from_interaction(interaction=interaction, bot=bot)
     await interaction.response.defer()
     try:
         data = await load_party_info_card(
             ctx=ctx,
             party=PartyRef.by_alias(alias),
         )
-        embed_color = await get_embed_color(db=bot.db, guild_id=ctx.guild_id)
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
@@ -405,7 +387,6 @@ async def handle_slash_party_view(
         return
 
     view_ctx = ViewContext.from_interaction(
-        db=bot.db,
         interaction=interaction,
         embed_color=embed_color,
         bot=bot,
@@ -427,7 +408,6 @@ async def handle_slash_party_view(
 
 async def handle_slash_party_leave(
     *,
-    db: AsyncIOMotorDatabase,
     interaction: discord.Interaction,
     alias: str,
 ) -> None:
@@ -435,7 +415,7 @@ async def handle_slash_party_leave(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
-    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
+    ctx = GuildContext.from_interaction(interaction=interaction)
     await interaction.response.defer()
     try:
         result = await leave_server_party(
@@ -443,7 +423,7 @@ async def handle_slash_party_leave(
             actor=interaction.user,
             party=PartyRef.by_alias(alias),
         )
-        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
@@ -464,7 +444,6 @@ async def handle_slash_party_leave(
 
 async def handle_slash_party_add(
     *,
-    db: AsyncIOMotorDatabase,
     interaction: discord.Interaction,
     alias: str,
     user: discord.Member,
@@ -473,7 +452,7 @@ async def handle_slash_party_add(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
-    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
+    ctx = GuildContext.from_interaction(interaction=interaction)
     await interaction.response.defer()
     try:
         outcome = await add_members_to_party(
@@ -482,7 +461,7 @@ async def handle_slash_party_add(
             party=PartyRef.by_alias(alias),
             targets=(user,),
         )
-        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
@@ -503,7 +482,6 @@ async def handle_slash_party_add(
 
 async def handle_slash_party_remove(
     *,
-    db: AsyncIOMotorDatabase,
     interaction: discord.Interaction,
     alias: str,
     user: discord.User,
@@ -512,7 +490,7 @@ async def handle_slash_party_remove(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
-    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
+    ctx = GuildContext.from_interaction(interaction=interaction)
     await interaction.response.defer()
     try:
         result = await remove_member_from_party(
@@ -521,7 +499,7 @@ async def handle_slash_party_remove(
             party=PartyRef.by_alias(alias),
             target=user,
         )
-        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
@@ -542,7 +520,6 @@ async def handle_slash_party_remove(
 
 async def handle_slash_party_move(
     *,
-    db: AsyncIOMotorDatabase,
     interaction: discord.Interaction,
     user: discord.Member,
     from_party: str,
@@ -552,7 +529,7 @@ async def handle_slash_party_move(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
-    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
+    ctx = GuildContext.from_interaction(interaction=interaction)
     await interaction.response.defer()
     try:
         outcome = await move_member_between_parties(
@@ -562,7 +539,7 @@ async def handle_slash_party_move(
             to_party=PartyRef.by_alias(to_party),
             target=user,
         )
-        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
@@ -588,7 +565,6 @@ async def handle_slash_party_move(
 
 async def handle_slash_party_promote(
     *,
-    db: AsyncIOMotorDatabase,
     interaction: discord.Interaction,
     alias: str,
     user: discord.Member,
@@ -597,7 +573,7 @@ async def handle_slash_party_promote(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
-    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
+    ctx = GuildContext.from_interaction(interaction=interaction)
     await interaction.response.defer()
     try:
         outcome = await promote_members_to_leaders(
@@ -606,7 +582,7 @@ async def handle_slash_party_promote(
             party=PartyRef.by_alias(alias),
             targets=(user,),
         )
-        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
@@ -627,7 +603,6 @@ async def handle_slash_party_promote(
 
 async def handle_slash_party_demote(
     *,
-    db: AsyncIOMotorDatabase,
     interaction: discord.Interaction,
     alias: str,
     user: discord.User,
@@ -636,7 +611,7 @@ async def handle_slash_party_demote(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
-    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
+    ctx = GuildContext.from_interaction(interaction=interaction)
     await interaction.response.defer()
     try:
         outcome = await demote_leaders_from_party(
@@ -645,7 +620,7 @@ async def handle_slash_party_demote(
             party=PartyRef.by_alias(alias),
             targets=(user,),
         )
-        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
         await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
         return
@@ -666,7 +641,6 @@ async def handle_slash_party_demote(
 
 async def handle_slash_party_self(
     *,
-    db: AsyncIOMotorDatabase,
     interaction: discord.Interaction,
     alias: str,
 ) -> None:
@@ -674,7 +648,7 @@ async def handle_slash_party_self(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
-    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
+    ctx = GuildContext.from_interaction(interaction=interaction)
     await interaction.response.defer(ephemeral=True)
     try:
         self_info = await get_party_self_info(
@@ -682,7 +656,7 @@ async def handle_slash_party_self(
             actor=interaction.user,
             party=PartyRef.by_alias(alias),
         )
-        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
         await _edit_ephemeral_deferred_error(
             interaction=interaction,
@@ -695,7 +669,6 @@ async def handle_slash_party_self(
         return
 
     view_ctx = ViewContext.from_interaction(
-        db=db,
         interaction=interaction,
         embed_color=embed_color,
     )
@@ -711,7 +684,6 @@ async def handle_slash_party_self(
 
 async def handle_slash_party_delete(
     *,
-    db: AsyncIOMotorDatabase,
     interaction: discord.Interaction,
     alias: str,
 ) -> None:
@@ -719,7 +691,7 @@ async def handle_slash_party_delete(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
-    ctx = GuildContext.from_interaction(db=db, interaction=interaction)
+    ctx = GuildContext.from_interaction(interaction=interaction)
     await interaction.response.defer(ephemeral=True)
     try:
         delete_ctx = await prepare_party_delete(
@@ -727,7 +699,7 @@ async def handle_slash_party_delete(
             actor=interaction.user,
             party=PartyRef.by_alias(alias),
         )
-        embed_color = await get_embed_color(db=db, guild_id=ctx.guild_id)
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
         await _edit_ephemeral_deferred_error(
             interaction=interaction,
@@ -759,7 +731,6 @@ async def handle_slash_party_delete(
             )
 
     view_ctx = ViewContext.from_interaction(
-        db=db,
         interaction=interaction,
         embed_color=embed_color,
     )

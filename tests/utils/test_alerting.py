@@ -145,6 +145,7 @@ def test_should_alert_log_record_filters_levels_loggers_and_exceptions():
         "aiohttp.client",
         "discord.gateway",
         "pymongo.topology",
+        "db.timeouts",
         "asyncio",
     ):
         assert should_alert_log_record(record=_make_record(name=excluded_name)) is False
@@ -157,7 +158,8 @@ def test_should_alert_log_record_filters_levels_loggers_and_exceptions():
         "handlers.fame.slash",
         "services.common",
         "views.config.controls",
-        "db.timeouts",
+        "data.timeout.queries",
+        "data.party.executors",
         "utils.avatars",
         "discord.client",
         "discord.app_commands.tree",
@@ -333,17 +335,15 @@ def test_redact_sensitive_text_redacts_postgres_urls(
 def test_redact_sensitive_text_and_build_alert_embed_payload():
     raw = (
         f"Failed posting to {VALID_WEBHOOK_URL} with "
-        "mongodb+srv://admin:supersecret@cluster0.mongodb.net/grouchibot "
-        "and mongodb://user:pw@localhost:27017/db token=my-secret-bot-token"
+        "postgresql://admin:supersecret@cluster0.example.com/grouchibot "
+        "token=my-secret-bot-token"
     )
     redacted = redact_sensitive_text(text=raw, extra_secrets=("my-secret-bot-token",))
     assert VALID_WEBHOOK_URL not in redacted
     assert "supersecret" not in redacted
-    assert "user:pw@" not in redacted
     assert "my-secret-bot-token" not in redacted
     assert "[REDACTED_WEBHOOK_URL]" in redacted
-    assert "mongodb+srv://[REDACTED]@cluster0.mongodb.net/grouchibot" in redacted
-    assert "mongodb://[REDACTED]@localhost:27017/db" in redacted
+    assert "postgresql://[REDACTED]@cluster0.example.com/grouchibot" in redacted
     assert "[REDACTED]" in redacted
 
     # Long traceback with triple backticks gets escaped and tail-truncated under Discord's limit

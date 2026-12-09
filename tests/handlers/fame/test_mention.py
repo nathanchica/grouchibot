@@ -5,8 +5,8 @@ import pytest
 from discord.ext import commands
 
 from command_docs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS
-from db.constants import EmbedColor
-from db.fame import FameBoardEntry, FameBoardPage
+from data.config.constants import EmbedColor
+from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
 from handlers.common import is_mention_command_succeeded
 from handlers.fame.common import finalize_fame_reply_message
 from handlers.fame.mention import (
@@ -46,9 +46,7 @@ def _make_member(user_id: int, *, display_name: str | None = None) -> MagicMock:
 
 
 def _make_bot() -> MagicMock:
-    bot = MagicMock(spec=commands.Bot)
-    bot.db = MagicMock()
-    return bot
+    return MagicMock(spec=commands.Bot)
 
 
 def _make_context(*, reply_message: MagicMock | None = None) -> MagicMock:
@@ -264,7 +262,6 @@ async def test_handle_mention_fame_success_single_target_raise_and_finalize_orde
         )
 
     mock_exec.assert_awaited_once_with(
-        db=bot.db,
         mention_locks=locks,
         context=context,
         args="<@333> great carry!",
@@ -378,7 +375,7 @@ async def test_handle_mention_fame_success_party_and_drop_and_reaction_failure_r
     direct_msg.edit = AsyncMock()
     with patch("handlers.fame.common.persist_fame_message_safely", new=AsyncMock(return_value=True)):
         await finalize_fame_reply_message(
-            ctx=GuildContext(db=None, guild_id=111),
+            ctx=GuildContext(guild_id=111),
             sent_message=direct_msg,
             channel_id=555,
             actor_id=222,
@@ -394,7 +391,7 @@ async def test_handle_mention_fame_success_party_and_drop_and_reaction_failure_r
     unpersisted_msg.edit = AsyncMock()
     with patch("handlers.fame.common.persist_fame_message_safely", new=AsyncMock(return_value=False)):
         await finalize_fame_reply_message(
-            ctx=GuildContext(db=None, guild_id=111),
+            ctx=GuildContext(guild_id=111),
             sent_message=unpersisted_msg,
             channel_id=555,
             actor_id=222,
@@ -416,7 +413,7 @@ async def test_handle_mention_fame_success_party_and_drop_and_reaction_failure_r
     )
     with patch("handlers.fame.common.persist_fame_message_safely", new=AsyncMock(return_value=False)):
         await finalize_fame_reply_message(
-            ctx=GuildContext(db=None, guild_id=111),
+            ctx=GuildContext(guild_id=111),
             sent_message=failing_edit_msg,
             channel_id=555,
             actor_id=222,
@@ -428,14 +425,13 @@ async def test_handle_mention_fame_success_party_and_drop_and_reaction_failure_r
 
 
 async def test_handle_mention_fame_check_returns_early_outside_guild():
-    db = MagicMock()
     context = _make_context()
 
     with (
         patch("handlers.fame.mention.validate_mention_guild", new=AsyncMock(return_value=False)),
         patch("handlers.fame.mention.execute_mention_fame_check", new=AsyncMock()) as mock_exec,
     ):
-        await handle_mention_fame_check(db=db, context=context, args="<@333>")
+        await handle_mention_fame_check(context=context, args="<@333>")
 
     mock_exec.assert_not_awaited()
     context.reply.assert_not_awaited()
@@ -471,21 +467,19 @@ async def test_handle_mention_fame_check_failure_and_incomplete_success(
     outcome: MentionFameCheckResult,
     expected_message: str,
 ):
-    db = MagicMock()
     context = _make_context()
 
     with (
         patch("handlers.fame.mention.validate_mention_guild", new=AsyncMock(return_value=True)),
         patch("handlers.fame.mention.execute_mention_fame_check", new=AsyncMock(return_value=outcome)),
     ):
-        await handle_mention_fame_check(db=db, context=context, args=None)
+        await handle_mention_fame_check(context=context, args=None)
 
     args, _kwargs = _assert_non_pinging_reply(context)
     assert args == (expected_message,)
 
 
 async def test_handle_mention_fame_check_success_replies_with_embed():
-    db = MagicMock()
     context = _make_context()
     bob = _make_member(333, display_name="Bob")
     outcome = MentionFameCheckResult(
@@ -498,9 +492,9 @@ async def test_handle_mention_fame_check_success_replies_with_embed():
         patch("handlers.fame.mention.validate_mention_guild", new=AsyncMock(return_value=True)),
         patch("handlers.fame.mention.execute_mention_fame_check", new=AsyncMock(return_value=outcome)) as mock_exec,
     ):
-        await handle_mention_fame_check(db=db, context=context, args="<@333>")
+        await handle_mention_fame_check(context=context, args="<@333>")
 
-    mock_exec.assert_awaited_once_with(db=db, context=context, args="<@333>")
+    mock_exec.assert_awaited_once_with(context=context, args="<@333>")
     args, kwargs = _assert_non_pinging_reply(context)
     assert args == ()
     embed = kwargs["embed"]
@@ -519,7 +513,7 @@ async def test_handle_mention_fame_check_success_replies_with_embed():
         patch("handlers.fame.mention.execute_mention_fame_check", new=AsyncMock(return_value=outcome)),
         patch("handlers.fame.mention.send_non_pinging_reply", new=AsyncMock(return_value=None)),
     ):
-        await handle_mention_fame_check(db=db, context=failed_ctx, args="<@333>")
+        await handle_mention_fame_check(context=failed_ctx, args="<@333>")
     assert is_mention_command_succeeded(context=failed_ctx) is False
 
 
@@ -553,7 +547,7 @@ async def test_handle_mention_fame_board_returns_early_outside_guild():
         (
             MentionFameBoardResult(
                 status="success",
-                page=FameBoardPage(entries=(), page=0, page_size=25, total_count=0, total_pages=1),
+                page=UserFameTotalsPage(entries=(), page=0, page_size=25, total_count=0, total_pages=1),
                 embed_color=None,
             ),
             GENERIC_ERROR,
@@ -582,8 +576,8 @@ async def test_handle_mention_fame_board_failure_outcomes(
 async def test_handle_mention_fame_board_single_page_replies_with_embed_only():
     bot = _make_bot()
     context = _make_context()
-    page = FameBoardPage(
-        entries=(FameBoardEntry(user_id="333", total_fame=15, delta_7d=3),),
+    page = UserFameTotalsPage(
+        entries=(UserFameTotalEntry(user_id=333, total_fame=15, delta=3),),
         page=0,
         page_size=FAME_BOARD_PAGE_SIZE,
         total_count=1,
@@ -603,7 +597,6 @@ async def test_handle_mention_fame_board_single_page_replies_with_embed_only():
         await handle_mention_fame_board(bot=bot, context=context, extra=None)
 
     mock_exec.assert_awaited_once_with(
-        db=bot.db,
         context=context,
         extra=None,
         page_size=FAME_BOARD_PAGE_SIZE,
@@ -624,17 +617,16 @@ async def test_handle_mention_fame_board_multipage_replies_with_board_view_and_b
     sent_message = MagicMock(spec=discord.Message)
     context = _make_context(reply_message=sent_message)
     entries = tuple(
-        FameBoardEntry(user_id=str(1000 + idx), total_fame=50 - idx, delta_7d=idx)
-        for idx in range(FAME_BOARD_PAGE_SIZE)
+        UserFameTotalEntry(user_id=1000 + idx, total_fame=50 - idx, delta=idx) for idx in range(FAME_BOARD_PAGE_SIZE)
     )
-    page = FameBoardPage(
+    page = UserFameTotalsPage(
         entries=entries,
         page=0,
         page_size=FAME_BOARD_PAGE_SIZE,
         total_count=FAME_BOARD_PAGE_SIZE + 5,
         total_pages=2,
     )
-    display_names = {entry.user_id: f"Member{entry.user_id}" for entry in entries}
+    display_names = {str(entry.user_id): f"Member{entry.user_id}" for entry in entries}
     outcome = MentionFameBoardResult(
         status="success",
         page=page,
@@ -657,7 +649,6 @@ async def test_handle_mention_fame_board_multipage_replies_with_board_view_and_b
 
     view = kwargs["view"]
     assert isinstance(view, FameBoardView)
-    assert view.db is bot.db
     assert view.author_id == context.author.id
     assert view.board_page == page
     assert view.display_names == display_names

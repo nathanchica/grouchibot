@@ -6,11 +6,9 @@ from typing import Final
 
 import discord
 
-from data.party.queries import get_party_role_snapshot as pg_get_party_role_snapshot
-from db.parties.common import resolve_now
-from db.parties.queries import get_party_role_sync_state
-from db.parties.types import ExpiredPartyMembers, PartyId
-from services.data_adapters import to_party_role_sync_state
+from data.party.queries import get_party_role_snapshot
+from data.party.types import ExpiredPartyMembers
+from services.common import resolve_now
 from services.party.roles import (
     PARTY_ROLE_SYNC_CONCURRENCY,
     assign_party_role_to_members,
@@ -19,8 +17,7 @@ from services.party.roles import (
     unassign_expired_party_roles,
     unassign_party_role_from_members,
 )
-from services.party.types import PartyActionContext, PartyRoleWarningCode
-from utils.experimentation import FeatureFlag, is_feature_enabled
+from services.party.types import PartyActionContext, PartyId, PartyRoleWarningCode
 
 logger = logging.getLogger(__name__)
 
@@ -47,12 +44,12 @@ class MemberRoleSyncSpec:
     """Parameters describing a reconciled per-member party role sync operation."""
 
     party_id: PartyId
-    fallback_role_id: str | None
-    user_ids: Sequence[str]
+    fallback_role_id: int | None
+    user_ids: Sequence[int]
     expected_member: bool
     reason: str
     role: discord.Role | None = None
-    members_by_id: Mapping[str, discord.Member] | None = None
+    members_by_id: Mapping[int, discord.Member] | None = None
     is_expired_cleanup: bool = False
 
 
@@ -64,22 +61,18 @@ async def sync_party_role_rename(
     """Reconciles a party's Discord role name with its current DB alias under the role-meta lock."""
     if ctx.guild is None:
         return ()
-    async with ctx.locks.acquire((ctx.server_id, f"role-meta:{party_id}")):
-        if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-            snapshot = await pg_get_party_role_snapshot(
-                party_id=party_id,
-                server_id=ctx.server_id,
-                curr_time=resolve_now(now=ctx.now),
-            )
-            state = None if snapshot is None else to_party_role_sync_state(snapshot=snapshot)
-        else:
-            state = await get_party_role_sync_state(db=ctx.db, party_id=party_id, server_id=ctx.server_id)
-        if state is None or state.role_id is None:
+    async with ctx.locks.acquire((ctx.guild_id, f"role-meta:{party_id}")):
+        snapshot = await get_party_role_snapshot(
+            party_id=party_id,
+            server_id=ctx.guild_id,
+            curr_time=resolve_now(now=ctx.now),
+        )
+        if snapshot is None or snapshot.role_id is None:
             return ()
         return await rename_party_role(
             guild=ctx.guild,
-            role_id=state.role_id,
-            new_alias=state.alias,
+            role_id=snapshot.role_id,
+            new_alias=snapshot.alias,
         )
 
 
@@ -87,13 +80,13 @@ async def sync_party_role_delete(
     *,
     ctx: PartyActionContext,
     party_id: PartyId,
-    role_id: str | None,
+    role_id: int | None,
     alias: str,
 ) -> tuple[PartyRoleWarningCode, ...]:
     """Deletes a party's Discord role under the role-meta lock."""
     if ctx.guild is None or role_id is None:
         return ()
-    async with ctx.locks.acquire((ctx.server_id, f"role-meta:{party_id}")):
+    async with ctx.locks.acquire((ctx.guild_id, f"role-meta:{party_id}")):
         return await delete_party_role(
             guild=ctx.guild,
             role_id=role_id,
@@ -118,42 +111,32 @@ async def sync_party_role_for_users(
     aborted_warning: PartyRoleWarningCode | None = None
     warnings: list[PartyRoleWarningCode] = []
 
-    async def _process_one(user_id: str) -> None:
+    async def _process_one(user_id: int) -> None:
         nonlocal aborted_warning
         if aborted_warning is not None:
             return
         async with semaphore:
             if aborted_warning is not None:
                 return
-            async with ctx.locks.acquire((ctx.server_id, f"role-member:{spec.party_id}:{user_id}")):
+            async with ctx.locks.acquire((ctx.guild_id, f"role-member:{spec.party_id}:{user_id}")):
                 if aborted_warning is not None:
                     return
-                if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-                    snapshot = await pg_get_party_role_snapshot(
-                        party_id=spec.party_id,
-                        server_id=ctx.server_id,
-                        curr_time=resolve_now(now=ctx.now),
-                        user_ids=(user_id,),
-                    )
-                    state = None if snapshot is None else to_party_role_sync_state(snapshot=snapshot)
-                else:
-                    state = await get_party_role_sync_state(
-                        db=ctx.db,
-                        party_id=spec.party_id,
-                        server_id=ctx.server_id,
-                        user_ids=(user_id,),
-                        now=ctx.now,
-                    )
-                if state is None:
+                snapshot = await get_party_role_snapshot(
+                    party_id=spec.party_id,
+                    server_id=ctx.guild_id,
+                    curr_time=resolve_now(now=ctx.now),
+                    user_ids=(user_id,),
+                )
+                if snapshot is None:
                     return
-                target_role_id = state.role_id or spec.fallback_role_id
+                target_role_id = snapshot.role_id or spec.fallback_role_id
                 if target_role_id is None:
                     return
-                is_active = user_id in state.active_member_ids
+                is_active = user_id in snapshot.active_member_ids
                 if spec.expected_member:
                     if not is_active:
                         return
-                    resolved_role = spec.role if spec.role is not None and str(spec.role.id) == target_role_id else None
+                    resolved_role = spec.role if spec.role is not None and spec.role.id == target_role_id else None
                     step_warnings = await assign_party_role_to_members(
                         guild=guild,
                         role_id=target_role_id,
@@ -171,9 +154,9 @@ async def sync_party_role_for_users(
                             guild=guild,
                             expired_entries=(
                                 ExpiredPartyMembers(
-                                    server_id=ctx.server_id,
+                                    server_id=ctx.guild_id,
                                     party_id=spec.party_id,
-                                    alias=state.alias,
+                                    alias=snapshot.alias,
                                     role_id=target_role_id,
                                     user_ids=(user_id,),
                                 ),
@@ -212,24 +195,17 @@ async def unassign_expired_entries_reconciled(
         if entry.role_id is None or not entry.user_ids:
             continue
         try:
-            if entry.party_id is None:
-                entry_warnings = await unassign_expired_party_roles(
-                    guild=ctx.guild,
-                    expired_entries=(entry,),
-                    force=True,
-                )
-            else:
-                entry_warnings = await sync_party_role_for_users(
-                    ctx=ctx,
-                    spec=MemberRoleSyncSpec(
-                        party_id=entry.party_id,
-                        fallback_role_id=entry.role_id,
-                        user_ids=entry.user_ids,
-                        expected_member=False,
-                        reason=f"Temporary membership expired in party '{entry.alias}'",
-                        is_expired_cleanup=True,
-                    ),
-                )
+            entry_warnings = await sync_party_role_for_users(
+                ctx=ctx,
+                spec=MemberRoleSyncSpec(
+                    party_id=entry.party_id,
+                    fallback_role_id=entry.role_id,
+                    user_ids=entry.user_ids,
+                    expected_member=False,
+                    reason=f"Temporary membership expired in party '{entry.alias}'",
+                    is_expired_cleanup=True,
+                ),
+            )
             warnings.extend(entry_warnings)
         except Exception:
             logger.warning(

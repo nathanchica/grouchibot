@@ -3,7 +3,7 @@ from collections.abc import Awaitable, Callable
 
 import discord
 
-from db.models import ServerConfig
+from data.config.models import ServerConfig
 from services.config.actions import reset_server_config
 from services.config.errors import ConfigError
 from utils.interactions import send_ephemeral_notice
@@ -35,7 +35,6 @@ class _ConfirmResetButton(discord.ui.Button["ConfigResetConfirmView"]):
         if not await authorize_admin_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
         ):
             return
 
@@ -83,7 +82,6 @@ class _CancelResetButton(discord.ui.Button["ConfigResetConfirmView"]):
         if not await authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
         ):
             return
 

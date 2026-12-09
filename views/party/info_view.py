@@ -1,20 +1,20 @@
 import logging
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Literal, Self
 
 import discord
 
-from db.models import Party
-from db.parties.queries import build_party_info_summary
-from db.parties.types import PartyId, PartyInfoSummary, PartyMembersPage
+from data.party.models import Party
+from data.party.types import PartyMembersPage, PartySummary
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.members import (
     get_party_self_info,
     leave_server_party,
     prepare_party_join,
 )
-from services.party.queries import load_party_info_card, load_party_members_page
-from services.party.types import JoinPartyResult, PartyRef, PartyRoleWarningCode, UpdatePartySelfResult
+from services.party.queries import build_party_summary, load_party_info_card, load_party_members_page
+from services.party.types import JoinPartyResult, PartyId, PartyRef, PartyRoleWarningCode, UpdatePartySelfResult
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from utils.user import resolve_display_names
@@ -56,7 +56,7 @@ class _PartyJoinButton(discord.ui.Button["PartyInfoView"]):
             return
         view._capture_message(interaction=interaction)
 
-        if not await authorize_guild_user_interaction(interaction=interaction, db=view.db):
+        if not await authorize_guild_user_interaction(interaction=interaction):
             return
 
         ctx = view.sync_guild_context(interaction=interaction)
@@ -84,7 +84,6 @@ class _PartyJoinButton(discord.ui.Button["PartyInfoView"]):
             return
 
         modal = JoinPartyModal(
-            db=view.db,
             party_id=view.party_id,
             party_alias=join_ctx.party.alias,
             on_success=view.handle_modal_mutation_refresh,
@@ -106,7 +105,6 @@ class _PartyViewMembersButton(discord.ui.Button["PartyInfoView"]):
         if not await authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
         ):
             return
@@ -139,7 +137,7 @@ class _PartyViewMembersButton(discord.ui.Button["PartyInfoView"]):
             return
 
         view.display_names.update(data.display_names)
-        view.set_members_page_data(members_page=data.page)
+        view.set_members_page_data(summary=data.summary, members_page=data.page)
         await edit_view_from_interaction(interaction=interaction, view=view)
         warning_text = format_party_role_warnings(warnings=data.role_warnings)
         if warning_text is not None:
@@ -156,7 +154,7 @@ class _PartyMyInfoButton(discord.ui.Button["PartyInfoView"]):
             return
         view._capture_message(interaction=interaction)
 
-        if not await authorize_guild_user_interaction(interaction=interaction, db=view.db):
+        if not await authorize_guild_user_interaction(interaction=interaction):
             return
 
         ctx = view.sync_guild_context(interaction=interaction)
@@ -184,7 +182,6 @@ class _PartyMyInfoButton(discord.ui.Button["PartyInfoView"]):
             return
 
         modal = PartySelfModal(
-            db=view.db,
             party_id=view.party_id,
             party_alias=self_info.party.alias,
             member=self_info.member,
@@ -204,7 +201,7 @@ class _PartyLeaveButton(discord.ui.Button["PartyInfoView"]):
             return
         view._capture_message(interaction=interaction)
 
-        if not await authorize_guild_user_interaction(interaction=interaction, db=view.db):
+        if not await authorize_guild_user_interaction(interaction=interaction):
             return
 
         ctx = view.sync_guild_context(interaction=interaction)
@@ -264,7 +261,6 @@ class _PartyMembersPaginationButton(discord.ui.Button["PartyInfoView"]):
         if not await authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
         ):
             return
@@ -294,7 +290,6 @@ class _PartyReturnToInfoButton(discord.ui.Button["PartyInfoView"]):
         if not await authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
         ):
             return
@@ -333,18 +328,18 @@ class _PartyReturnToInfoButton(discord.ui.Button["PartyInfoView"]):
 
 
 class PartyInfoView(ViewContextMixin, discord.ui.LayoutView):
-    """Live-refreshing party card keyed by `party._id` supporting Info and 15-member Roster modes."""
+    """Live-refreshing party card keyed by `party.id` supporting Info and 15-member Roster modes."""
 
     def __init__(
         self,
         *,
         view_ctx: ViewContext,
-        summary: PartyInfoSummary,
+        summary: PartySummary,
         display_names: Mapping[str, str] | None = None,
         members_page: PartyMembersPage | None = None,
         mode: PartyInfoViewMode = "info",
         page_size: int = PARTY_MEMBERS_PAGE_SIZE,
-        known_role_id: str | None = None,
+        known_role_id: int | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> None:
         if summary.party_id is None:
@@ -391,7 +386,7 @@ class PartyInfoView(ViewContextMixin, discord.ui.LayoutView):
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> Self:
         """Constructs a `PartyInfoView` directly from a freshly created `Party` model."""
-        summary = build_party_info_summary(party=party)
+        summary = build_party_summary(party=party)
         seed_names: dict[str, str] = {}
         raw_display = getattr(fallback_user, "display_name", None) if fallback_user is not None else None
         if fallback_user is not None and isinstance(raw_display, str) and raw_display.strip():
@@ -449,7 +444,7 @@ class PartyInfoView(ViewContextMixin, discord.ui.LayoutView):
             )
         return discord.ui.ActionRow(self.party_info_button)
 
-    def set_summary_data(self, *, summary: PartyInfoSummary) -> None:
+    def set_summary_data(self, *, summary: PartySummary) -> None:
         self.mode = "info"
         self._known_role_id = None
         self.summary = summary
@@ -459,22 +454,11 @@ class PartyInfoView(ViewContextMixin, discord.ui.LayoutView):
         self._sync_buttons()
         self.render_info_layout()
 
-    def set_members_page_data(self, *, members_page: PartyMembersPage) -> None:
+    def set_members_page_data(self, *, summary: PartySummary, members_page: PartyMembersPage) -> None:
         self.mode = "members"
         self._known_role_id = None
         self.members_page = members_page
-        self.summary = PartyInfoSummary(
-            party_id=members_page.party_id,
-            server_id=members_page.server_id,
-            name=members_page.name,
-            alias=members_page.alias,
-            category=members_page.category,
-            access=members_page.access,
-            description=members_page.description,
-            leader_ids=members_page.leader_ids,
-            member_count=members_page.total_count,
-            role_id=members_page.role_id,
-        )
+        self.summary = replace(summary, member_count=members_page.total_count)
         self.page_size = members_page.page_size
         self.total_pages = members_page.total_pages
         self.page = members_page.page
@@ -512,12 +496,13 @@ class PartyInfoView(ViewContextMixin, discord.ui.LayoutView):
         if self.members_page is None:
             raise RuntimeError("members_page is required to render members layout")
         header_text = format_party_info_header(
-            party=self.members_page,
+            party=self.summary,
             guild=self.guild,
             known_role_id=self._known_role_id,
         )
         roster_text = format_party_members_roster(
             page=self.members_page,
+            leader_ids=self.summary.leader_ids,
             display_names=self.display_names,
         )
         footer_text = format_party_pagination_footer(
@@ -585,7 +570,7 @@ class PartyInfoView(ViewContextMixin, discord.ui.LayoutView):
                     existing_display_names=self.display_names,
                 )
                 self.display_names.update(members_data.display_names)
-                self.set_members_page_data(members_page=members_data.page)
+                self.set_members_page_data(summary=members_data.summary, members_page=members_data.page)
                 loaded_warnings = members_data.role_warnings
         except PartyError as err:
             if err.code is PartyErrorCode.PARTY_NOT_FOUND:

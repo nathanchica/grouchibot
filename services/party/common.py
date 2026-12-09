@@ -5,21 +5,17 @@ from datetime import datetime
 
 import discord
 
-from data.party.mutations import delete_expired_party_members as pg_delete_expired_party_members
-from data.party.queries import get_party as pg_get_party
-from db.models import Party
-from db.parties.common import resolve_now
-from db.parties.queries import get_party_by_alias, get_party_by_id
-from db.parties.types import ExpiredPartyMembers, PartyId
-from services.common import authorize_server_admin
+from data.party.models import Party
+from data.party.mutations import delete_expired_party_members
+from data.party.queries import get_party
+from data.party.types import ExpiredPartyMembers
+from services.common import authorize_server_admin, resolve_now
 from services.context import GuildContext
-from services.data_adapters import to_expired_party_members_tuple, to_party
 from services.errors import AdminPermissionError
 from services.party.errors import PartyError
 from services.party.role_sync import unassign_expired_entries_reconciled
-from services.party.types import DEFAULT_PARTY_LOCKS, PartyActionContext, PartyRef, PartyRoleWarningCode
+from services.party.types import DEFAULT_PARTY_LOCKS, PartyActionContext, PartyId, PartyRef, PartyRoleWarningCode
 from services.party.validation import validate_party_alias
-from utils.experimentation import FeatureFlag, is_feature_enabled
 from utils.user import is_bot_or_system_user
 
 logger = logging.getLogger(__name__)
@@ -30,7 +26,6 @@ def to_party_ctx(*, ctx: GuildContext) -> PartyActionContext:
     if isinstance(ctx, PartyActionContext):
         return ctx
     return PartyActionContext(
-        db=ctx.db,
         guild_id=ctx.guild_id,
         guild=ctx.guild,
         bot=ctx.bot,
@@ -46,7 +41,7 @@ async def is_actor_server_admin(
 ) -> bool:
     """Returns True if `actor` has server admin privileges in `ctx.guild_id`."""
     try:
-        await authorize_server_admin(db=ctx.db, guild_id=ctx.guild_id, user=actor)
+        await authorize_server_admin(guild_id=ctx.guild_id, user=actor)
         return True
     except AdminPermissionError:
         return False
@@ -60,7 +55,7 @@ async def ensure_leader_or_admin(
     action: str,
 ) -> None:
     """Raises `PartyError.permission_denied` unless `actor` is a party leader or server admin."""
-    if str(actor.id) in party.leader_ids:
+    if actor.id in party.leader_ids:
         return
     if await is_actor_server_admin(ctx=ctx, actor=actor):
         return
@@ -89,23 +84,22 @@ def resolve_guild_member_targets(
     targets: Sequence[discord.Member],
     guild_id: int,
     action: str,
-) -> tuple[tuple[str, ...], dict[str, discord.Member]]:
+) -> tuple[tuple[int, ...], dict[int, discord.Member]]:
     """Validates and deduplicates non-bot `discord.Member` targets belonging to `guild_id`."""
     if not targets:
         raise ValueError("targets must contain at least one target")
 
-    deduped_ids: list[str] = []
-    targets_by_id: dict[str, discord.Member] = {}
-    seen_ids: set[str] = set()
+    deduped_ids: list[int] = []
+    targets_by_id: dict[int, discord.Member] = {}
+    seen_ids: set[int] = set()
     for target in targets:
         target_id = _ensure_guild_member_target(target=target, guild_id=guild_id)
         if is_bot_or_system_user(target):
             raise PartyError.bot_target(user=target, action=action)
-        target_id_str = str(target_id)
-        if target_id_str not in seen_ids:
-            seen_ids.add(target_id_str)
-            deduped_ids.append(target_id_str)
-            targets_by_id[target_id_str] = target
+        if target_id not in seen_ids:
+            seen_ids.add(target_id)
+            deduped_ids.append(target_id)
+            targets_by_id[target_id] = target
     return tuple(deduped_ids), targets_by_id
 
 
@@ -119,31 +113,21 @@ async def _resolve_party_id(
         return party.party_id, None, None
     assert party.alias is not None
     normalized_alias = validate_party_alias(alias=party.alias)
-    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-        current_now = resolve_now(now=ctx.now)
-        pg_loaded = await pg_get_party(
-            curr_time=current_now,
-            server_id=ctx.server_id,
-            alias=normalized_alias,
-            include_expired=not delete_expired_on_alias,
-        )
-        loaded = None if pg_loaded is None else to_party(party=pg_loaded)
-    else:
-        loaded = await get_party_by_alias(
-            db=ctx.db,
-            server_id=ctx.server_id,
-            alias=normalized_alias,
-            delete_expired=delete_expired_on_alias,
-            now=ctx.now,
-        )
+    current_now = resolve_now(now=ctx.now)
+    loaded = await get_party(
+        curr_time=current_now,
+        server_id=ctx.guild_id,
+        alias=normalized_alias,
+        include_expired=not delete_expired_on_alias,
+    )
     if loaded is None:
         raise PartyError.not_found(alias=normalized_alias)
     if loaded.id is None:
-        raise RuntimeError(f"Party '{normalized_alias}' is missing _id")
+        raise RuntimeError(f"Party '{normalized_alias}' is missing id")
     return loaded.id, normalized_alias, loaded
 
 
-async def _fetch_party_by_id_postgres(
+async def _fetch_party_by_id(
     *,
     ctx: PartyActionContext,
     party_oid: PartyId,
@@ -152,20 +136,19 @@ async def _fetch_party_by_id_postgres(
     expired_out: list[ExpiredPartyMembers] | None = None,
 ) -> Party | None:
     if delete_expired:
-        prune_res = await pg_delete_expired_party_members(
+        prune_res = await delete_expired_party_members(
             curr_time=now,
-            server_id=ctx.server_id,
+            server_id=ctx.guild_id,
             party_id=party_oid,
         )
         if expired_out is not None and prune_res.expired_by_party:
-            expired_out.extend(to_expired_party_members_tuple(entries=prune_res.expired_by_party))
-    pg_loaded = await pg_get_party(
+            expired_out.extend(prune_res.expired_by_party)
+    return await get_party(
         curr_time=now,
-        server_id=ctx.server_id,
+        server_id=ctx.guild_id,
         party_id=party_oid,
         include_expired=not delete_expired,
     )
-    return None if pg_loaded is None else to_party(party=pg_loaded)
 
 
 async def load_party(
@@ -174,7 +157,6 @@ async def load_party(
     party: PartyRef,
 ) -> Party:
     """Loads a party by ID or alias, lazily pruning expired temporary members if present."""
-    use_postgres = is_feature_enabled(FeatureFlag.USE_POSTGRES)
     party_oid, expected_alias, preloaded = await _resolve_party_id(
         ctx=ctx,
         party=party,
@@ -182,46 +164,27 @@ async def load_party(
     )
     loaded = preloaded
     if loaded is None:
-        if use_postgres:
-            loaded = await _fetch_party_by_id_postgres(
-                ctx=ctx,
-                party_oid=party_oid,
-                delete_expired=False,
-                now=resolve_now(now=ctx.now),
-            )
-        else:
-            loaded = await get_party_by_id(
-                db=ctx.db,
-                party_id=party_oid,
-                server_id=ctx.server_id,
-                delete_expired=False,
-                now=ctx.now,
-            )
+        loaded = await _fetch_party_by_id(
+            ctx=ctx,
+            party_oid=party_oid,
+            delete_expired=False,
+            now=resolve_now(now=ctx.now),
+        )
     if loaded is None:
         raise PartyError.not_found(alias=expected_alias, party_id=str(party_oid))
 
     current_now = resolve_now(now=ctx.now)
     if any(member.expires_at is not None and member.expires_at <= current_now for member in loaded.members):
         expired_out: list[ExpiredPartyMembers] = []
-        async with ctx.locks.acquire((ctx.server_id, str(party_oid))):
+        async with ctx.locks.acquire((ctx.guild_id, str(party_oid))):
             prune_now = resolve_now(now=ctx.now)
-            if use_postgres:
-                cleaned = await _fetch_party_by_id_postgres(
-                    ctx=ctx,
-                    party_oid=party_oid,
-                    delete_expired=True,
-                    now=prune_now,
-                    expired_out=expired_out,
-                )
-            else:
-                cleaned = await get_party_by_id(
-                    db=ctx.db,
-                    party_id=party_oid,
-                    server_id=ctx.server_id,
-                    delete_expired=True,
-                    now=prune_now,
-                    expired_out=expired_out,
-                )
+            cleaned = await _fetch_party_by_id(
+                ctx=ctx,
+                party_oid=party_oid,
+                delete_expired=True,
+                now=prune_now,
+                expired_out=expired_out,
+            )
         prune_warnings = await unassign_expired_entries_reconciled(
             ctx=ctx,
             expired_entries=expired_out,
@@ -230,7 +193,7 @@ async def load_party(
             logger.warning(
                 "Failed to unassign expired party role during party lookup for party %s in server %s: %s",
                 party_oid,
-                ctx.server_id,
+                ctx.guild_id,
                 ", ".join(prune_warnings),
             )
         if cleaned is None or (expected_alias is not None and cleaned.alias != expected_alias):
@@ -249,23 +212,13 @@ async def _load_locked_party(
     now: datetime,
     expired_out: list[ExpiredPartyMembers],
 ) -> Party:
-    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-        loaded = await _fetch_party_by_id_postgres(
-            ctx=ctx,
-            party_oid=party_oid,
-            delete_expired=True,
-            now=now,
-            expired_out=expired_out,
-        )
-    else:
-        loaded = await get_party_by_id(
-            db=ctx.db,
-            party_id=party_oid,
-            server_id=ctx.server_id,
-            delete_expired=True,
-            now=now,
-            expired_out=expired_out,
-        )
+    loaded = await _fetch_party_by_id(
+        ctx=ctx,
+        party_oid=party_oid,
+        delete_expired=True,
+        now=now,
+        expired_out=expired_out,
+    )
     if loaded is None or (expected_alias is not None and loaded.alias != expected_alias):
         resolved_party_id = None if expected_alias is not None else str(party_oid)
         raise PartyError.not_found(alias=expected_alias, party_id=resolved_party_id)
@@ -293,7 +246,7 @@ async def _reconcile_locked_expired_roles(
             logger.warning(
                 "Failed to unassign expired party role after locked access for %s in server %s: %s",
                 party_label,
-                ctx.server_id,
+                ctx.guild_id,
                 ", ".join(prune_warnings),
             )
 
@@ -314,7 +267,7 @@ async def acquire_locked_party(
     expired_out: list[ExpiredPartyMembers] = []
     raised = False
     try:
-        async with ctx.locks.acquire((ctx.server_id, str(party_oid))):
+        async with ctx.locks.acquire((ctx.guild_id, str(party_oid))):
             locked_now = resolve_now(now=ctx.now)
             loaded = await _load_locked_party(
                 ctx=ctx,
@@ -374,8 +327,8 @@ async def acquire_locked_parties(
     raised = False
     try:
         async with (
-            ctx.locks.acquire((ctx.server_id, str(first_oid))),
-            ctx.locks.acquire((ctx.server_id, str(second_oid))),
+            ctx.locks.acquire((ctx.guild_id, str(first_oid))),
+            ctx.locks.acquire((ctx.guild_id, str(second_oid))),
         ):
             locked_now = resolve_now(now=ctx.now)
             loaded_from = await _load_locked_party(

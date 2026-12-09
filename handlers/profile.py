@@ -89,7 +89,7 @@ async def _handle_profile_set_text_field(
     include_value_in_reply: bool = False,
 ) -> None:
     """Shared handler for `profile set nick` and `profile set bio` commands."""
-    if not await is_authorized_admin(db=bot.db, context=context):
+    if not await is_authorized_admin(context=context):
         return
 
     bot_member_profile = await _get_bot_member_profile(context=context)
@@ -156,7 +156,7 @@ async def handle_profile_set_image(
     extra: str | None,
 ) -> None:
     """Handles `profile set avatar` and `profile set banner` commands."""
-    if not await is_authorized_admin(db=bot.db, context=context):
+    if not await is_authorized_admin(context=context):
         return
 
     bot_member_profile = await _get_bot_member_profile(context=context)
@@ -228,7 +228,7 @@ async def handle_profile_reset_fields(
     label: str,
 ) -> None:
     """Handles `profile reset <field>` and `profile reset all` commands."""
-    if not await is_authorized_admin(db=bot.db, context=context):
+    if not await is_authorized_admin(context=context):
         return
 
     bot_member_profile = await _get_bot_member_profile(context=context)

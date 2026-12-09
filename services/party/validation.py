@@ -3,7 +3,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Final
 
-from db.constants import (
+from data.common.validators import ensure_utc_datetime
+from data.party.constants import (
     DEFAULT_TEMP_PARTY_DURATION,
     MAX_TEMP_PARTY_SECONDS,
     MIN_TEMP_PARTY_SECONDS,
@@ -13,13 +14,52 @@ from db.constants import (
     PARTY_DESCRIPTION_MAX_LENGTH,
     PARTY_NAME_MAX_LENGTH,
     PARTY_RESERVED_ALIASES,
+    PartyAccess,
+    PartyCategory,
+    PartyMembershipType,
 )
-from db.validators import ensure_utc_datetime
 from services.party.errors import PartyError
 from utils.duration import InvalidDurationError, parse_duration
 from utils.text import normalize_single_line
 
 _PARTY_ALIAS_RE: Final[re.Pattern[str]] = re.compile(PARTY_ALIAS_PATTERN)
+
+
+def _validate_party_enum[EnumT: (PartyCategory, PartyAccess, PartyMembershipType)](
+    *,
+    value: object,
+    enum_cls: type[EnumT],
+    label: str,
+) -> EnumT:
+    if isinstance(value, enum_cls):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        try:
+            return enum_cls(normalized)
+        except ValueError as err:
+            valid = ", ".join(member.value for member in enum_cls)
+            raise ValueError(f"Unsupported party {label} {value!r}. Must be one of: {valid}") from err
+    raise ValueError(f"Party {label} must be a valid string or {enum_cls.__name__}")
+
+
+def validate_party_category(*, category: object) -> PartyCategory:
+    """Validates and normalizes a party category string or enum."""
+    return _validate_party_enum(value=category, enum_cls=PartyCategory, label="category")
+
+
+def validate_party_access(*, access: object) -> PartyAccess:
+    """Validates and normalizes a party access mode string or enum."""
+    return _validate_party_enum(value=access, enum_cls=PartyAccess, label="access")
+
+
+def validate_party_membership_type(*, membership_type: object) -> PartyMembershipType:
+    """Validates and normalizes a party membership type string or enum."""
+    return _validate_party_enum(
+        value=membership_type,
+        enum_cls=PartyMembershipType,
+        label="membership_type",
+    )
 
 
 def validate_party_name(*, name: object) -> str:

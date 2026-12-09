@@ -3,9 +3,8 @@ from typing import Final
 
 import discord
 from discord.ext import commands
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db.models import ServerConfig
+from data.config.models import ServerConfig
 from services.common import authorize_server_admin, get_embed_color
 from services.errors import AdminPermissionError, is_database_error
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GUILD_ONLY_ERROR
@@ -45,7 +44,6 @@ async def validate_mention_guild(*, context: commands.Context) -> bool:
 
 async def authorize_guild_admin_config(
     *,
-    db: AsyncIOMotorDatabase | None,
     context: commands.Context,
 ) -> ServerConfig | None:
     """Validates guild context and server admin access, returning the ServerConfig or None."""
@@ -54,7 +52,6 @@ async def authorize_guild_admin_config(
 
     try:
         return await authorize_server_admin(
-            db=db,
             guild_id=context.guild.id,
             user=context.author,
         )
@@ -71,11 +68,10 @@ async def authorize_guild_admin_config(
 
 async def is_authorized_admin(
     *,
-    db: AsyncIOMotorDatabase,
     context: commands.Context,
 ) -> bool:
     """Validates guild context and server admin authorization."""
-    return await authorize_guild_admin_config(db=db, context=context) is not None
+    return await authorize_guild_admin_config(context=context) is not None
 
 
 async def reply_mention_usage(
@@ -87,7 +83,6 @@ async def reply_mention_usage(
 ) -> discord.Message | None:
     """Replies with the tree-formatted usage embed for a mention command, group, or top-level help."""
     color = await get_embed_color(
-        db=bot.db,
         guild_id=context.guild.id if context.guild is not None else None,
     )
     embed = build_command_usage_embed(
@@ -107,7 +102,7 @@ async def reply_admin_group_usage(
     command_path: str,
 ) -> None:
     """Authorizes server admin access and replies with a tree-formatted usage embed."""
-    config = await authorize_guild_admin_config(db=bot.db, context=context)
+    config = await authorize_guild_admin_config(context=context)
     if config is None:
         return
     embed = build_command_usage_embed(

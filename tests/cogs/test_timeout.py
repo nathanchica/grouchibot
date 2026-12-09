@@ -8,9 +8,7 @@ from cogs.timeout import TimeoutCog, setup
 
 
 def _make_bot() -> MagicMock:
-    bot = MagicMock(spec=commands.Bot)
-    bot.db = MagicMock()
-    return bot
+    return MagicMock(spec=commands.Bot)
 
 
 async def test_setup_registers_timeout_cog_and_commands():
@@ -58,7 +56,7 @@ async def test_timeout_commands_delegate_to_handlers(
         kwargs = {} if value is None else {param_name: value}
         await command.callback(cog, context, **kwargs)
 
-    expected_kwargs = {"bot": bot} if uses_bot else {"db": bot.db}
+    expected_kwargs: dict[str, object] = {"bot": bot} if uses_bot else {}
     expected_kwargs["context"] = context
     expected_kwargs[param_name] = value
     mock_handler.assert_awaited_once_with(**expected_kwargs)

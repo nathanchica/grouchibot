@@ -1,5 +1,4 @@
 from discord.ext import commands
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from command_docs.timeout import TIMEOUT_COMMAND_DOCS
 from handlers.common import authorize_guild_admin_config, is_authorized_admin, mark_mention_command_succeeded
@@ -31,7 +30,7 @@ async def handle_timeout(
     args: str | None = None,
 ) -> None:
     """Times out a member for a duration, or displays usage when called without arguments."""
-    config = await authorize_guild_admin_config(db=bot.db, context=context)
+    config = await authorize_guild_admin_config(context=context)
     if config is None:
         return
 
@@ -47,7 +46,6 @@ async def handle_timeout(
 
     try:
         result = await apply_mention_timeout(
-            db=bot.db,
             context=context,
             args=args,
         )
@@ -70,17 +68,15 @@ async def handle_timeout(
 
 async def handle_cancel_timeout(
     *,
-    db: AsyncIOMotorDatabase,
     context: commands.Context,
     target: str | None = None,
 ) -> None:
     """Ends a user's active timeout early."""
-    if not await is_authorized_admin(db=db, context=context):
+    if not await is_authorized_admin(context=context):
         return
 
     try:
         result = await cancel_mention_timeout(
-            db=db,
             context=context,
             target=target,
         )
@@ -105,16 +101,15 @@ async def handle_cancel_timeout(
 
 async def handle_list_timeouts(
     *,
-    db: AsyncIOMotorDatabase,
     context: commands.Context,
     extra: str | None = None,
 ) -> None:
     """Lists all currently timed-out users and when their timeouts expire."""
-    config = await authorize_guild_admin_config(db=db, context=context)
+    config = await authorize_guild_admin_config(context=context)
     if config is None:
         return
 
-    ctx = GuildContext.from_command(context=context, db=db)
+    ctx = GuildContext.from_command(context=context)
     try:
         timeouts = await list_server_timeouts(
             ctx=ctx,
@@ -141,7 +136,6 @@ async def handle_list_timeouts(
     view = TimeoutListView(
         view_ctx=ViewContext.from_command(
             context=context,
-            db=db,
             embed_color=embed_color,
         ),
         timeouts=timeouts,

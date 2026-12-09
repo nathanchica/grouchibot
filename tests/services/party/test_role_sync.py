@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
-from db.constants import COLLECTION_SERVER_CONFIGS, EmbedColor
+from services.party import queries as party_queries
 from services.party import role_sync
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.members import (
@@ -25,39 +25,22 @@ from services.party.mutations import create_server_party, delete_server_party, e
 from services.party.queries import load_party_info_card, load_party_members_page
 from services.party.types import CreatePartyInput, EditPartyInput, JoinPartyInput, PartyRef
 from tests.services.party.helpers import (
-    ADMIN_ROLE_ID,
     GUILD_ID,
     LEADER_ID,
     USER_2_ID,
     USER_3_ID,
     USER_4_ID,
-    make_fake_db,
     make_member,
     make_party_ctx,
     make_role_obj,
+    patch_party_data_store,
 )
-from utils.experimentation import FeatureFlag
 from utils.lock import KeyedAsyncLock
 
 
-@pytest.fixture(autouse=True)
-def _disable_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
-
-
-async def test_party_role_lifecycle_across_actions_lazy_prune_and_sweep():
-    db, _ = make_fake_db()
-    # Configure party_divider_role_id on server config.
+async def test_party_role_lifecycle_across_actions_lazy_prune_and_sweep(monkeypatch: pytest.MonkeyPatch):
     divider_role_id = 888000000000000001
-    config_doc = {
-        "server_id": str(GUILD_ID),
-        "embed_color": EmbedColor.PINK.value,
-        "admin_role_ids": [str(ADMIN_ROLE_ID)],
-        "party_divider_role_id": str(divider_role_id),
-    }
-    db[COLLECTION_SERVER_CONFIGS].find_one = AsyncMock(
-        side_effect=lambda filt: config_doc if filt.get("server_id") == str(GUILD_ID) else None
-    )
+    patch_party_data_store(monkeypatch, party_divider_role_id=divider_role_id)
 
     divider_role = make_role_obj(role_id=divider_role_id, name="--- Parties ---", position=6)
     party_role = make_role_obj(role_id=888000000000000010, name="Party-zak", position=1)
@@ -104,11 +87,11 @@ async def test_party_role_lifecycle_across_actions_lazy_prune_and_sweep():
     t0 = datetime(2026, 12, 5, 10, 0, 0, tzinfo=UTC)
 
     created = await create_server_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0),
+        ctx=make_party_ctx(guild=guild, now=t0),
         creator=leader,
         data=CreatePartyInput(name="Zakum Run", alias="zak", category="boss"),
     )
-    assert created.party.role_id == str(party_role.id)
+    assert created.party.role_id == party_role.id
     assert created.role_warnings == ()
     guild.edit_role_positions.assert_awaited_once_with(
         positions={party_role: 5},
@@ -124,7 +107,7 @@ async def test_party_role_lifecycle_across_actions_lazy_prune_and_sweep():
 
     # Join assigns role; Add assigns role (skipped members don't get re-assigned); Remove & Leave unassign role.
     join_res = await join_server_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=1)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(seconds=1)),
         actor=joiner,
         party=PartyRef.by_id(party_id),
     )
@@ -133,43 +116,43 @@ async def test_party_role_lifecycle_across_actions_lazy_prune_and_sweep():
     joiner.roles = [party_role]
 
     add_res = await add_members_to_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=2)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(seconds=2)),
         actor=leader,
         party=PartyRef.by_id(party_id),
         targets=[added, joiner],
     )
-    assert add_res.added_user_ids == (str(USER_3_ID),)
+    assert add_res.added_user_ids == (USER_3_ID,)
     assert add_res.role_warnings == ()
     added.add_roles.assert_awaited_once_with(party_role, reason="Added to party 'zak'")
     added.roles = [party_role]
 
     # Temporary members expire -> one via lazy prune on load_party_info_card, another via background sweep.
     await join_server_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=3)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(seconds=3)),
         actor=temp_lazy,
         party=PartyRef.by_id(party_id),
         data=JoinPartyInput(membership_type="temporary", raw_duration="5m"),
     )
     temp_lazy.roles = [party_role]
     info_after_expiry = await load_party_info_card(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(minutes=6)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(minutes=6)),
         party=PartyRef.by_id(party_id),
     )
-    assert info_after_expiry.summary.role_id == str(party_role.id)
+    assert info_after_expiry.summary.role_id == party_role.id
     temp_lazy.remove_roles.assert_awaited_once_with(
         party_role,
         reason="Temporary membership expired in party 'zak'",
     )
 
     await join_server_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(minutes=7)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(minutes=7)),
         actor=temp_sweep,
         party=PartyRef.by_id(party_id),
         data=JoinPartyInput(membership_type="temporary", raw_duration="5m"),
     )
     temp_sweep.roles = [party_role]
     bot = SimpleNamespace(get_guild=MagicMock(side_effect=lambda gid: guild if gid == GUILD_ID else None))
-    sweep_res = await sweep_expired_party_members(db=db, bot=bot, now=t0 + timedelta(minutes=13))  # type: ignore[arg-type]
+    sweep_res = await sweep_expired_party_members(bot=bot, now=t0 + timedelta(minutes=13))  # type: ignore[arg-type]
     assert sweep_res.members_deleted == 1
     temp_sweep.remove_roles.assert_awaited_once_with(
         party_role,
@@ -178,7 +161,7 @@ async def test_party_role_lifecycle_across_actions_lazy_prune_and_sweep():
 
     # Alias edit renames role; non-alias edit does not call role.edit.
     await edit_server_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(minutes=14)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(minutes=14)),
         actor=leader,
         party_id=party_id,
         changes=EditPartyInput(name="Chaos Zakum"),
@@ -186,7 +169,7 @@ async def test_party_role_lifecycle_across_actions_lazy_prune_and_sweep():
     party_role.edit.assert_not_awaited()
 
     edit_alias_res = await edit_server_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(minutes=15)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(minutes=15)),
         actor=leader,
         party_id=party_id,
         changes=EditPartyInput(alias="czak"),
@@ -197,7 +180,7 @@ async def test_party_role_lifecycle_across_actions_lazy_prune_and_sweep():
 
     # Remove & Leave unassign role.
     rem_res = await remove_member_from_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(minutes=16)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(minutes=16)),
         actor=leader,
         party=PartyRef.by_id(party_id),
         target=added,
@@ -206,7 +189,7 @@ async def test_party_role_lifecycle_across_actions_lazy_prune_and_sweep():
     added.remove_roles.assert_awaited_once_with(party_role, reason="Removed from party 'czak'")
 
     leave_res = await leave_server_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(minutes=17)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(minutes=17)),
         actor=joiner,
         party=PartyRef.by_id(party_id),
     )
@@ -215,7 +198,7 @@ async def test_party_role_lifecycle_across_actions_lazy_prune_and_sweep():
 
     # Delete deletes the Discord role.
     del_res = await delete_server_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(minutes=18)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(minutes=18)),
         actor=leader,
         party=PartyRef.by_id(party_id),
     )
@@ -232,7 +215,7 @@ async def test_party_role_lifecycle_across_actions_lazy_prune_and_sweep():
     )
     no_perm_guild.create_role = AsyncMock()
     fallback_res = await create_server_party(
-        ctx=make_party_ctx(db, guild=no_perm_guild, now=t0 + timedelta(minutes=19)),
+        ctx=make_party_ctx(guild=no_perm_guild, now=t0 + timedelta(minutes=19)),
         creator=leader,
         data=CreatePartyInput(name="Fallback", alias="fbk", category="other"),
     )
@@ -256,17 +239,17 @@ async def test_party_role_lifecycle_across_actions_lazy_prune_and_sweep():
         pytest.raises(RuntimeError, match="db write failed"),
     ):
         await create_server_party(
-            ctx=make_party_ctx(db, guild=rb_guild, now=t0 + timedelta(minutes=20)),
+            ctx=make_party_ctx(guild=rb_guild, now=t0 + timedelta(minutes=20)),
             creator=LEADER_ID,
             data=CreatePartyInput(name="Rollback", alias="rbk", category="other"),
         )
     rb_role.delete.assert_awaited_once_with(reason="Rollback after failed role_id save for party 'rbk'")
 
 
-async def test_concurrent_alias_edits_serialize_role_renames_and_converge():
-    db, _ = make_fake_db()
+async def test_concurrent_alias_edits_serialize_role_renames_and_converge(monkeypatch: pytest.MonkeyPatch):
+    patch_party_data_store(monkeypatch)
     t0 = datetime(2026, 12, 5, 11, 0, 0, tzinfo=UTC)
-    locks: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
+    locks: KeyedAsyncLock[tuple[int, str]] = KeyedAsyncLock()
 
     bot_top = make_role_obj(role_id=888000000000000099, name="GrouchiBot", position=10)
     party_role = make_role_obj(role_id=888000000000000011, name="Party-alpha", position=1)
@@ -286,7 +269,7 @@ async def test_concurrent_alias_edits_serialize_role_renames_and_converge():
     guild.create_role = AsyncMock(return_value=party_role)
 
     created = await create_server_party(
-        ctx=make_party_ctx(db, guild=guild, locks=locks, now=t0),
+        ctx=make_party_ctx(guild=guild, locks=locks, now=t0),
         creator=leader,
         data=CreatePartyInput(name="Alpha Party", alias="alpha", category="boss"),
     )
@@ -309,7 +292,7 @@ async def test_concurrent_alias_edits_serialize_role_renames_and_converge():
 
     edit_b_task = asyncio.create_task(
         edit_server_party(
-            ctx=make_party_ctx(db, guild=guild, locks=locks, now=t0 + timedelta(seconds=1)),
+            ctx=make_party_ctx(guild=guild, locks=locks, now=t0 + timedelta(seconds=1)),
             actor=leader,
             party_id=party_id,
             changes=EditPartyInput(alias="beta"),
@@ -319,12 +302,12 @@ async def test_concurrent_alias_edits_serialize_role_renames_and_converge():
 
     # DB lock is released while Discord rename is in flight, so edit -> gamma commits immediately
     # and waits on role-meta lock instead of completing out of order.
-    assert locks.is_locked((str(GUILD_ID), f"role-meta:{party_id}"))
-    assert not locks.is_locked((str(GUILD_ID), str(party_id)))
+    assert locks.is_locked((GUILD_ID, f"role-meta:{party_id}"))
+    assert not locks.is_locked((GUILD_ID, str(party_id)))
 
     edit_c_task = asyncio.create_task(
         edit_server_party(
-            ctx=make_party_ctx(db, guild=guild, locks=locks, now=t0 + timedelta(seconds=2)),
+            ctx=make_party_ctx(guild=guild, locks=locks, now=t0 + timedelta(seconds=2)),
             actor=leader,
             party_id=party_id,
             changes=EditPartyInput(alias="gamma"),
@@ -341,10 +324,10 @@ async def test_concurrent_alias_edits_serialize_role_renames_and_converge():
     assert observed_names[-1] == "Party-gamma"
 
 
-async def test_concurrent_join_leave_and_prune_reconcile_membership_with_db():
-    db, _ = make_fake_db()
+async def test_concurrent_join_leave_and_prune_reconcile_membership_with_db(monkeypatch: pytest.MonkeyPatch):
+    patch_party_data_store(monkeypatch)
     t0 = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
-    locks: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
+    locks: KeyedAsyncLock[tuple[int, str]] = KeyedAsyncLock()
 
     bot_top = make_role_obj(role_id=888000000000000099, name="GrouchiBot", position=10)
     party_role = make_role_obj(role_id=888000000000000012, name="Party-zak", position=1)
@@ -369,7 +352,7 @@ async def test_concurrent_join_leave_and_prune_reconcile_membership_with_db():
     guild.create_role = AsyncMock(return_value=party_role)
 
     created = await create_server_party(
-        ctx=make_party_ctx(db, guild=guild, locks=locks, now=t0),
+        ctx=make_party_ctx(guild=guild, locks=locks, now=t0),
         creator=leader,
         data=CreatePartyInput(name="Zakum Run", alias="zak", category="boss"),
     )
@@ -384,7 +367,7 @@ async def test_concurrent_join_leave_and_prune_reconcile_membership_with_db():
 
     async def _pause_first_expected_add(**kwargs):
         spec = kwargs["spec"]
-        if spec.expected_member is True and str(USER_2_ID) in spec.user_ids:
+        if spec.expected_member is True and USER_2_ID in spec.user_ids:
             join_paused.set()
             await allow_join_role_sync.wait()
         return await original_sync(**kwargs)
@@ -392,7 +375,7 @@ async def test_concurrent_join_leave_and_prune_reconcile_membership_with_db():
     with patch("services.party.members.sync_party_role_for_users", side_effect=_pause_first_expected_add):
         join_task = asyncio.create_task(
             join_server_party(
-                ctx=make_party_ctx(db, guild=guild, locks=locks, now=t0 + timedelta(seconds=1)),
+                ctx=make_party_ctx(guild=guild, locks=locks, now=t0 + timedelta(seconds=1)),
                 actor=actor,
                 party=PartyRef.by_id(party_id),
             )
@@ -400,7 +383,7 @@ async def test_concurrent_join_leave_and_prune_reconcile_membership_with_db():
         await join_paused.wait()
 
         leave_res = await leave_server_party(
-            ctx=make_party_ctx(db, guild=guild, locks=locks, now=t0 + timedelta(seconds=2)),
+            ctx=make_party_ctx(guild=guild, locks=locks, now=t0 + timedelta(seconds=2)),
             actor=actor,
             party=PartyRef.by_id(party_id),
         )
@@ -428,17 +411,17 @@ async def test_concurrent_join_leave_and_prune_reconcile_membership_with_db():
     actor.add_roles = AsyncMock(side_effect=_slow_add_roles)
     join2_task = asyncio.create_task(
         join_server_party(
-            ctx=make_party_ctx(db, guild=guild, locks=locks, now=t0 + timedelta(seconds=3)),
+            ctx=make_party_ctx(guild=guild, locks=locks, now=t0 + timedelta(seconds=3)),
             actor=actor,
             party=PartyRef.by_id(party_id),
         )
     )
     await add_started.wait()
-    assert not locks.is_locked((str(GUILD_ID), str(party_id)))
+    assert not locks.is_locked((GUILD_ID, str(party_id)))
 
     leave2_task = asyncio.create_task(
         leave_server_party(
-            ctx=make_party_ctx(db, guild=guild, locks=locks, now=t0 + timedelta(seconds=4)),
+            ctx=make_party_ctx(guild=guild, locks=locks, now=t0 + timedelta(seconds=4)),
             actor=actor,
             party=PartyRef.by_id(party_id),
         )
@@ -455,40 +438,40 @@ async def test_concurrent_join_leave_and_prune_reconcile_membership_with_db():
     actor.add_roles = AsyncMock()
     actor.remove_roles = AsyncMock()
     await join_server_party(
-        ctx=make_party_ctx(db, guild=guild, locks=locks, now=t0 + timedelta(seconds=5)),
+        ctx=make_party_ctx(guild=guild, locks=locks, now=t0 + timedelta(seconds=5)),
         actor=actor,
         party=PartyRef.by_id(party_id),
         data=JoinPartyInput(membership_type="temporary", raw_duration="5m"),
     )
 
-    from db.parties import queries as db_queries
-
     rejoin_done = False
-    original_get_info = db_queries.get_party_info
+    original_unassign = party_queries.unassign_expired_entries_reconciled
 
     async def _rejoin_after_prune(**kwargs):
         nonlocal rejoin_done
-        res = await original_get_info(**kwargs)
         if not rejoin_done:
             rejoin_done = True
             await join_server_party(
-                ctx=make_party_ctx(db, guild=guild, locks=locks, now=t0 + timedelta(minutes=7)),
+                ctx=make_party_ctx(guild=guild, locks=locks, now=t0 + timedelta(minutes=7)),
                 actor=actor,
                 party=PartyRef.by_id(party_id),
             )
-        return res
+        return await original_unassign(**kwargs)
 
-    with patch("services.party.queries.get_party_info", side_effect=_rejoin_after_prune):
+    with patch("services.party.queries.unassign_expired_entries_reconciled", side_effect=_rejoin_after_prune):
         info_after_rejoin = await load_party_info_card(
-            ctx=make_party_ctx(db, guild=guild, locks=locks, now=t0 + timedelta(minutes=6)),
+            ctx=make_party_ctx(guild=guild, locks=locks, now=t0 + timedelta(minutes=6)),
             party=PartyRef.by_id(party_id),
         )
     assert info_after_rejoin.role_warnings == ()
     actor.remove_roles.assert_not_awaited()
 
 
-async def test_lazy_prune_expired_role_warnings_propagate_and_log(caplog: pytest.LogCaptureFixture):
-    db, _ = make_fake_db()
+async def test_lazy_prune_expired_role_warnings_propagate_and_log(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    patch_party_data_store(monkeypatch)
     t0 = datetime(2026, 12, 5, 13, 0, 0, tzinfo=UTC)
 
     bot_top = make_role_obj(role_id=888000000000000099, name="GrouchiBot", position=10)
@@ -518,7 +501,7 @@ async def test_lazy_prune_expired_role_warnings_propagate_and_log(caplog: pytest
     guild.create_role = AsyncMock(return_value=party_role)
 
     created = await create_server_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0),
+        ctx=make_party_ctx(guild=guild, now=t0),
         creator=leader,
         data=CreatePartyInput(name="Expiry Warnings", alias="exp", category="boss"),
     )
@@ -529,7 +512,7 @@ async def test_lazy_prune_expired_role_warnings_propagate_and_log(caplog: pytest
     async def _seed_temp(offset_min: int) -> datetime:
         start = t0 + timedelta(minutes=offset_min)
         await join_server_party(
-            ctx=make_party_ctx(db, guild=guild, now=start),
+            ctx=make_party_ctx(guild=guild, now=start),
             actor=temp_user,
             party=PartyRef.by_id(party_id),
             data=JoinPartyInput(membership_type="temporary", raw_duration="5m"),
@@ -539,14 +522,14 @@ async def test_lazy_prune_expired_role_warnings_propagate_and_log(caplog: pytest
     # 1. load_party_info_card & load_party_members_page propagate expired warnings.
     expired_at_1 = await _seed_temp(0)
     info_data = await load_party_info_card(
-        ctx=make_party_ctx(db, guild=guild, now=expired_at_1),
+        ctx=make_party_ctx(guild=guild, now=expired_at_1),
         party=PartyRef.by_id(party_id),
     )
     assert info_data.role_warnings == ("expired_role_unassign_missing_permissions",)
 
     expired_at_2 = await _seed_temp(10)
     members_data = await load_party_members_page(
-        ctx=make_party_ctx(db, guild=guild, now=expired_at_2),
+        ctx=make_party_ctx(guild=guild, now=expired_at_2),
         party=PartyRef.by_id(party_id),
     )
     assert members_data.role_warnings == ("expired_role_unassign_missing_permissions",)
@@ -555,7 +538,7 @@ async def test_lazy_prune_expired_role_warnings_propagate_and_log(caplog: pytest
     expired_at_3 = await _seed_temp(20)
     with caplog.at_level(logging.WARNING, logger="services.party.common"):
         prep = await prepare_party_join(
-            ctx=make_party_ctx(db, guild=guild, now=expired_at_3),
+            ctx=make_party_ctx(guild=guild, now=expired_at_3),
             actor=joiner,
             party=PartyRef.by_id(party_id),
         )
@@ -565,13 +548,13 @@ async def test_lazy_prune_expired_role_warnings_propagate_and_log(caplog: pytest
     # 3. join_server_party, update_party_self_info, promote_members_to_leaders, demote_leaders_from_party propagate.
     expired_at_4 = await _seed_temp(30)
     await add_members_to_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(minutes=31)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(minutes=31)),
         actor=leader,
         party=PartyRef.by_id(party_id),
         targets=[joiner],
     )
     promote_res = await promote_members_to_leaders(
-        ctx=make_party_ctx(db, guild=guild, now=expired_at_4),
+        ctx=make_party_ctx(guild=guild, now=expired_at_4),
         actor=leader,
         party=PartyRef.by_id(party_id),
         targets=[joiner],
@@ -580,7 +563,7 @@ async def test_lazy_prune_expired_role_warnings_propagate_and_log(caplog: pytest
 
     expired_at_5 = await _seed_temp(40)
     demote_res = await demote_leaders_from_party(
-        ctx=make_party_ctx(db, guild=guild, now=expired_at_5),
+        ctx=make_party_ctx(guild=guild, now=expired_at_5),
         actor=leader,
         party=PartyRef.by_id(party_id),
         targets=[joiner],
@@ -589,7 +572,7 @@ async def test_lazy_prune_expired_role_warnings_propagate_and_log(caplog: pytest
 
     expired_at_6 = await _seed_temp(50)
     self_res = await update_party_self_info(
-        ctx=make_party_ctx(db, guild=guild, now=expired_at_6),
+        ctx=make_party_ctx(guild=guild, now=expired_at_6),
         actor=USER_3_ID,
         party_id=party_id,
         bio="NL",
@@ -601,7 +584,7 @@ async def test_lazy_prune_expired_role_warnings_propagate_and_log(caplog: pytest
     other.add_roles = AsyncMock()
     members_by_id[USER_4_ID] = other
     join_res = await join_server_party(
-        ctx=make_party_ctx(db, guild=guild, now=expired_at_7),
+        ctx=make_party_ctx(guild=guild, now=expired_at_7),
         actor=other,
         party=PartyRef.by_id(party_id),
     )
@@ -615,7 +598,7 @@ async def test_lazy_prune_expired_role_warnings_propagate_and_log(caplog: pytest
         pytest.raises(PartyError) as err_exc,
     ):
         await join_server_party(
-            ctx=make_party_ctx(db, guild=guild, now=expired_at_8),
+            ctx=make_party_ctx(guild=guild, now=expired_at_8),
             actor=other,
             party=PartyRef.by_id(party_id),
         )
@@ -627,13 +610,15 @@ async def test_lazy_prune_expired_role_warnings_propagate_and_log(caplog: pytest
     expired_at_9 = await _seed_temp(80)
     bot = SimpleNamespace(get_guild=MagicMock(return_value=guild))
     with caplog.at_level(logging.WARNING, logger="services.party.members"):
-        sweep_res = await sweep_expired_party_members(db=db, bot=bot, now=expired_at_9)  # type: ignore[arg-type]
+        sweep_res = await sweep_expired_party_members(bot=bot, now=expired_at_9)  # type: ignore[arg-type]
     assert sweep_res.members_deleted == 1
     assert any("expired_role_unassign_missing_permissions" in rec.message for rec in caplog.records)
 
 
-async def test_party_roles_stay_attached_to_membership_across_non_member_leadership():
-    db, _ = make_fake_db()
+async def test_party_roles_stay_attached_to_membership_across_non_member_leadership(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    patch_party_data_store(monkeypatch)
     t0 = datetime(2026, 12, 5, 14, 0, 0, tzinfo=UTC)
 
     bot_top = make_role_obj(role_id=888000000000000099, name="GrouchiBot", position=10)
@@ -663,7 +648,7 @@ async def test_party_roles_stay_attached_to_membership_across_non_member_leaders
     guild.create_role = AsyncMock(return_value=party_role)
 
     created = await create_server_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0),
+        ctx=make_party_ctx(guild=guild, now=t0),
         creator=leader,
         data=CreatePartyInput(name="Leader Role Test", alias="ldr", category="boss"),
     )
@@ -673,17 +658,17 @@ async def test_party_roles_stay_attached_to_membership_across_non_member_leaders
 
     # Promoting a non-member does NOT assign the party role.
     prom_non_member = await promote_members_to_leaders(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=1)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(seconds=1)),
         actor=leader,
         party=PartyRef.by_id(party_id),
         targets=[non_member],
     )
-    assert str(USER_2_ID) in prom_non_member.party.leader_ids
+    assert USER_2_ID in prom_non_member.party.leader_ids
     non_member.add_roles.assert_not_awaited()
 
     # Non-member leader joining DOES assign the party role; leaving unassigns while keeping leadership.
     await join_server_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=2)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(seconds=2)),
         actor=non_member,
         party=PartyRef.by_id(party_id),
     )
@@ -691,19 +676,19 @@ async def test_party_roles_stay_attached_to_membership_across_non_member_leaders
     non_member.roles = [party_role]
 
     leave_res = await leave_server_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=3)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(seconds=3)),
         actor=non_member,
         party=PartyRef.by_id(party_id),
     )
     non_member.remove_roles.assert_awaited_once_with(party_role, reason="Left party 'ldr'")
-    assert str(USER_2_ID) in leave_res.party.leader_ids
+    assert USER_2_ID in leave_res.party.leader_ids
 
     # Re-joining assigns the role again; being kicked unassigns the role while keeping leadership.
     non_member.add_roles.reset_mock()
     non_member.remove_roles.reset_mock()
     non_member.roles = []
     await join_server_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=4)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(seconds=4)),
         actor=non_member,
         party=PartyRef.by_id(party_id),
     )
@@ -711,37 +696,37 @@ async def test_party_roles_stay_attached_to_membership_across_non_member_leaders
     non_member.roles = [party_role]
 
     kick_res = await remove_member_from_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=5)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(seconds=5)),
         actor=leader,
         party=PartyRef.by_id(party_id),
         target=non_member,
     )
     non_member.remove_roles.assert_awaited_once_with(party_role, reason="Removed from party 'ldr'")
-    assert str(USER_2_ID) in kick_res.party.leader_ids
+    assert USER_2_ID in kick_res.party.leader_ids
 
     # Temporary member promoted to leader loses role on expiration while keeping leadership.
     await join_server_party(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=6)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(seconds=6)),
         actor=temp_leader,
         party=PartyRef.by_id(party_id),
         data=JoinPartyInput(membership_type="temporary", raw_duration="5m"),
     )
     temp_leader.roles = [party_role]
     await promote_members_to_leaders(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(seconds=7)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(seconds=7)),
         actor=leader,
         party=PartyRef.by_id(party_id),
         targets=[temp_leader],
     )
     bot = SimpleNamespace(get_guild=MagicMock(return_value=guild))
-    sweep_res = await sweep_expired_party_members(db=db, bot=bot, now=t0 + timedelta(minutes=6))  # type: ignore[arg-type]
+    sweep_res = await sweep_expired_party_members(bot=bot, now=t0 + timedelta(minutes=6))  # type: ignore[arg-type]
     assert sweep_res.members_deleted == 1
     temp_leader.remove_roles.assert_awaited_once_with(
         party_role,
         reason="Temporary membership expired in party 'ldr'",
     )
     info = await load_party_info_card(
-        ctx=make_party_ctx(db, guild=guild, now=t0 + timedelta(minutes=6)),
+        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(minutes=6)),
         party=PartyRef.by_id(party_id),
     )
-    assert str(USER_3_ID) in info.summary.leader_ids
+    assert USER_3_ID in info.summary.leader_ids

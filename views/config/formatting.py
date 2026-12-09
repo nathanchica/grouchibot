@@ -3,7 +3,8 @@ from typing import Final, assert_never
 
 import discord
 
-from db.models import ServerConfig
+from data.config.constants import DEFAULT_EMBED_COLOR
+from data.config.models import ServerConfig
 from services.config.errors import ConfigError, ConfigErrorCode, ConfigErrorContext
 
 CONFIG_EDIT_TIMEOUT_SECONDS: Final[int] = 300
@@ -32,7 +33,7 @@ def format_emoji_display(*, emoji_value: str | None, guild: discord.Guild | None
 
 def _format_role_ids_display(
     *,
-    role_ids: Sequence[str],
+    role_ids: Sequence[int | str],
     guild: discord.Guild | None,
     empty_display: str,
 ) -> str:
@@ -41,14 +42,20 @@ def _format_role_ids_display(
         return empty_display
     formatted: list[str] = []
     for role_id in role_ids:
-        if guild is not None and role_id.isdigit() and guild.get_role(int(role_id)) is None:
+        if isinstance(role_id, int):
+            numeric_id: int | None = role_id
+        elif isinstance(role_id, str) and role_id.isdigit():
+            numeric_id = int(role_id)
+        else:
+            numeric_id = None
+        if guild is not None and numeric_id is not None and guild.get_role(numeric_id) is None:
             formatted.append(f"Deleted role (`{role_id}`)")
         else:
             formatted.append(f"<@&{role_id}>")
     return ", ".join(formatted)
 
 
-def format_admin_roles_display(*, role_ids: Sequence[str], guild: discord.Guild | None) -> str:
+def format_admin_roles_display(*, role_ids: Sequence[int | str], guild: discord.Guild | None) -> str:
     """Formats configured admin role IDs for display in config embeds."""
     return _format_role_ids_display(
         role_ids=role_ids,
@@ -57,7 +64,7 @@ def format_admin_roles_display(*, role_ids: Sequence[str], guild: discord.Guild 
     )
 
 
-def format_blocked_roles_display(*, role_ids: Sequence[str], guild: discord.Guild | None) -> str:
+def format_blocked_roles_display(*, role_ids: Sequence[int | str], guild: discord.Guild | None) -> str:
     """Formats configured blocked role IDs for display in config embeds and views."""
     return _format_role_ids_display(
         role_ids=role_ids,
@@ -66,15 +73,21 @@ def format_blocked_roles_display(*, role_ids: Sequence[str], guild: discord.Guil
     )
 
 
-def _format_role_mentions(*, role_ids: Sequence[str]) -> str:
+def _format_role_mentions(*, role_ids: Sequence[int | str]) -> str:
     return ", ".join(f"<@&{role_id}>" for role_id in role_ids)
 
 
-def format_party_divider_role_display(*, role_id: str | None, guild: discord.Guild | None) -> str:
+def format_party_divider_role_display(*, role_id: int | str | None, guild: discord.Guild | None) -> str:
     """Formats the configured party divider role ID for display in config embeds and views."""
     if role_id is None:
         return "Not set *(new party roles use default position)*"
-    if guild is not None and role_id.isdigit() and guild.get_role(int(role_id)) is None:
+    if isinstance(role_id, int):
+        numeric_id: int | None = role_id
+    elif isinstance(role_id, str) and role_id.isdigit():
+        numeric_id = int(role_id)
+    else:
+        numeric_id = None
+    if guild is not None and numeric_id is not None and guild.get_role(numeric_id) is None:
         return f"Deleted role (`{role_id}`)"
     return f"<@&{role_id}>"
 
@@ -210,12 +223,11 @@ def build_reset_prompt_embed(
     guild: discord.Guild | None,
 ) -> discord.Embed:
     """Builds the confirmation prompt embed for resetting all server configuration settings."""
-    default_config = ServerConfig(server_id=config.server_id)
     return discord.Embed(
         title="Reset Server Configuration?",
         description=(
             "This will reset all server settings back to their defaults.\n\n"
-            f"- **Embed Color:** `{config.embed_color.value}` → `{default_config.embed_color.value}`\n"
+            f"- **Embed Color:** `{config.embed_color.value}` → `{DEFAULT_EMBED_COLOR.value}`\n"
             f"- **Admin Roles:** {format_admin_roles_display(role_ids=config.admin_role_ids, guild=guild)} "
             "→ `None`\n"
             f"- **Blocked Roles:** {format_blocked_roles_display(role_ids=config.blocked_role_ids, guild=guild)} "

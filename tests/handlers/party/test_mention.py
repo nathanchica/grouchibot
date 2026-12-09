@@ -1,15 +1,16 @@
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import discord
 import pytest
-from bson import ObjectId
 from discord.ext import commands
 
 from command_docs.party import PARTY_COMMAND_DOCS
-from db.constants import EmbedColor, PartyAccess, PartyCategory, PartyMembershipType
-from db.models import Party, PartyMember
-from db.parties.types import PartyInfoSummary, PartyListEntry, PartyListPage
+from data.config.constants import EmbedColor
+from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
+from data.party.models import Party
+from data.party.types import PartyListEntry, PartyListPage, PartySummary
 from handlers.common import is_mention_command_succeeded
 from handlers.party.mention import handle_mention_party
 from services.context import GuildContext
@@ -30,6 +31,7 @@ from services.party.types import (
     PromotePartyLeadersOutcome,
     RemovePartyMemberResult,
 )
+from tests.factories import make_party, make_party_member
 from utils.constants import GUILD_ONLY_ERROR
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.info_view import PartyInfoView
@@ -40,7 +42,6 @@ from views.party.self_view import PartySelfView
 
 def _make_bot() -> MagicMock:
     bot = MagicMock(spec=commands.Bot)
-    bot.db = MagicMock()
     bot.user = MagicMock(spec=discord.ClientUser)
     bot.user.display_name = "grouchibot"
     bot.get_user = MagicMock(return_value=None)
@@ -90,24 +91,24 @@ def _make_context(
 
 def _make_party(*, alias: str = "zak") -> Party:
     now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
-    member = PartyMember(
-        user_id="222",
+    member = make_party_member(
+        user_id=222,
         membership_type=PartyMembershipType.PERMANENT,
         joined_at=now,
         expires_at=None,
         bio="Bishop",
     )
-    return Party(
-        _id=ObjectId(),
-        server_id="111",
+    return make_party(
+        id=uuid4(),
+        server_id=111,
         name="Zakum Run",
         alias=alias,
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
         description="Bring potions",
-        leader_ids=["222"],
+        leader_ids=[222],
         members=[member],
-        created_by="222",
+        created_by=222,
         created_at=now,
         updated_at=now,
     )
@@ -183,15 +184,15 @@ async def test_handle_mention_party_create_view_join_edit_self_delete_views():
 
     # view (<alias>)
     view_ctx = _make_context()
-    summary = PartyInfoSummary(
+    summary = PartySummary(
         party_id=party.id,
-        server_id="111",
+        server_id=111,
         name=party.name,
         alias="zak",
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
         description=party.description,
-        leader_ids=("222",),
+        leader_ids=(222,),
         member_count=1,
     )
     with (
@@ -209,7 +210,7 @@ async def test_handle_mention_party_create_view_join_edit_self_delete_views():
     ):
         await handle_mention_party(bot=bot, context=view_ctx, args="zak")
     mock_load_info.assert_awaited_once_with(
-        ctx=GuildContext(db=bot.db, guild_id=111, guild=view_ctx.guild, bot=bot),
+        ctx=GuildContext(guild_id=111, guild=view_ctx.guild, bot=bot),
         party=PartyRef.by_alias("zak"),
     )
     assert view_ctx.reply.await_count == 2
@@ -283,14 +284,14 @@ async def test_handle_mention_party_create_view_join_edit_self_delete_views():
 async def test_handle_mention_party_list_keeps_single_and_multi_page_views_active_and_wires_bot():
     bot = _make_bot()
     entry = PartyListEntry(
-        party_id=ObjectId(),
-        server_id="111",
+        party_id=uuid4(),
+        server_id=111,
         name="Zakum Run",
         alias="zak",
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
         member_count=2,
-        leader_ids=("222",),
+        leader_ids=(222,),
     )
 
     single_ctx = _make_context()
@@ -355,7 +356,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     add_ctx.guild.get_member = MagicMock(return_value=target_member)
     add_res = AddPartyMembersOutcome(
         party=party,
-        added_user_ids=(str(target_id),),
+        added_user_ids=(target_id,),
         skipped_user_ids=(),
     )
     with (
@@ -372,7 +373,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     skip_res = AddPartyMembersOutcome(
         party=party,
         added_user_ids=(),
-        skipped_user_ids=(str(target_id),),
+        skipped_user_ids=(target_id,),
     )
     with (
         patch("handlers.party.mention.add_members_to_party", new=AsyncMock(return_value=skip_res)),
@@ -396,7 +397,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     remove_ctx = _make_context()
     remove_res = RemovePartyMemberResult(
         party=party,
-        removed_user_id=str(departed_id),
+        removed_user_id=departed_id,
         self_removed=False,
         is_leaderless=False,
         became_empty=False,
@@ -408,7 +409,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     ):
         await handle_mention_party(bot=bot, context=remove_ctx, args=f"zak kick <@{departed_id}>")
     mock_remove.assert_awaited_once_with(
-        ctx=GuildContext(db=bot.db, guild_id=111, guild=remove_ctx.guild, bot=bot),
+        ctx=GuildContext(guild_id=111, guild=remove_ctx.guild, bot=bot),
         actor=remove_ctx.author,
         party=PartyRef.by_alias("zak"),
         target=departed_id,
@@ -421,7 +422,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     promote_ctx.guild.get_member = MagicMock(return_value=target_member)
     promote_changed = PromotePartyLeadersOutcome(
         party=party,
-        promoted_user_ids=(str(target_id),),
+        promoted_user_ids=(target_id,),
         skipped_leader_ids=(),
     )
     with (
@@ -437,7 +438,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     promote_unchanged = PromotePartyLeadersOutcome(
         party=party,
         promoted_user_ids=(),
-        skipped_leader_ids=(str(target_id),),
+        skipped_leader_ids=(target_id,),
     )
     with (
         patch("handlers.party.mention.promote_members_to_leaders", new=AsyncMock(return_value=promote_unchanged)),
@@ -451,7 +452,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     demote_ctx = _make_context()
     demote_changed = DemotePartyLeadersOutcome(
         party=party,
-        demoted_user_ids=(str(departed_id),),
+        demoted_user_ids=(departed_id,),
         skipped_non_leader_ids=(),
         became_leaderless=True,
     )
@@ -464,7 +465,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     ):
         await handle_mention_party(bot=bot, context=demote_ctx, args=f"zak demote <@{departed_id}>")
     mock_dem.assert_awaited_once_with(
-        ctx=GuildContext(db=bot.db, guild_id=111, guild=demote_ctx.guild, bot=bot),
+        ctx=GuildContext(guild_id=111, guild=demote_ctx.guild, bot=bot),
         actor=demote_ctx.author,
         party=PartyRef.by_alias("zak"),
         targets=(departed_id,),
@@ -476,7 +477,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     demote_unchanged = DemotePartyLeadersOutcome(
         party=party,
         demoted_user_ids=(),
-        skipped_non_leader_ids=(str(departed_id),),
+        skipped_non_leader_ids=(departed_id,),
         became_leaderless=False,
     )
     with (
@@ -489,17 +490,17 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
 
     # move / mv changed vs noop + PartyError
     src_party = party
-    dst_party = Party(
-        _id=ObjectId(),
-        server_id="111",
+    dst_party = make_party(
+        id=uuid4(),
+        server_id=111,
         name="Horntail Run",
         alias="ht",
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
         description=None,
-        leader_ids=["222"],
+        leader_ids=[222],
         members=[party.members[0]],
-        created_by="222",
+        created_by=222,
         created_at=party.created_at,
         updated_at=party.updated_at,
     )
@@ -509,7 +510,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     move_changed = MovePartyMemberOutcome(
         from_party=src_party,
         to_party=dst_party,
-        target_user_id=str(target_id),
+        target_user_id=target_id,
         removed_from_source=True,
         added_to_destination=True,
         source_is_leaderless=False,
@@ -525,7 +526,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     ):
         await handle_mention_party(bot=bot, context=move_ctx, args=f"move <@{target_id}> zak ht")
     mock_mv.assert_awaited_once_with(
-        ctx=GuildContext(db=bot.db, guild_id=111, guild=move_ctx.guild, bot=bot),
+        ctx=GuildContext(guild_id=111, guild=move_ctx.guild, bot=bot),
         actor=move_ctx.author,
         from_party=PartyRef.by_alias("zak"),
         to_party=PartyRef.by_alias("ht"),
@@ -551,7 +552,7 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
     move_noop = MovePartyMemberOutcome(
         from_party=src_party,
         to_party=dst_party,
-        target_user_id=str(target_id),
+        target_user_id=target_id,
         removed_from_source=False,
         added_to_destination=False,
         source_is_leaderless=False,

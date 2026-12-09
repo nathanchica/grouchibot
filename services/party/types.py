@@ -2,28 +2,27 @@ from dataclasses import dataclass
 from typing import Final, Literal, Self
 from uuid import UUID
 
-from bson import ObjectId
-
-from db.constants import PartyAccess, PartyCategory, PartyMembershipType
-from db.models import Party, PartyMember
-from db.parties.types import UNSET, PartyId, PartyInfoSummary, PartyListPage, PartyMembersPage, UnsetType
+from data.common.types import UNSET, UnsetType
+from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
+from data.party.models import Party, PartyMember
+from data.party.types import PartyListPage, PartyMembersPage, PartySummary
 from services.context import GuildContext
 from utils.lock import KeyedAsyncLock
 
+type PartyId = UUID
+
 
 def normalize_party_id(value: object) -> PartyId:
-    """Normalizes a party identifier into either a Mongo `ObjectId` or Postgres `UUID`."""
-    if isinstance(value, ObjectId | UUID):
+    """Normalizes a party identifier into a `UUID`."""
+    if isinstance(value, UUID):
         return value
     if isinstance(value, str):
         stripped = value.strip()
-        if ObjectId.is_valid(stripped):
-            return ObjectId(stripped)
         try:
             return UUID(stripped)
         except ValueError:
             pass
-    raise ValueError(f"party_id must be a valid ObjectId or UUID, got {value!r}")
+    raise ValueError(f"party_id must be a valid UUID, got {value!r}")
 
 
 PartyCommandScope = Literal["all", "member", "leader_or_admin"]
@@ -47,14 +46,14 @@ PartyRoleWarningCode = Literal[
     "role_missing",
 ]
 
-DEFAULT_PARTY_LOCKS: Final[KeyedAsyncLock[tuple[str, str]]] = KeyedAsyncLock()
+DEFAULT_PARTY_LOCKS: Final[KeyedAsyncLock[tuple[int, str]]] = KeyedAsyncLock()
 
 
 @dataclass(frozen=True, slots=True)
 class PartyActionContext(GuildContext):
     """GuildContext extended with per-party concurrency locks."""
 
-    locks: KeyedAsyncLock[tuple[str, str]] = DEFAULT_PARTY_LOCKS
+    locks: KeyedAsyncLock[tuple[int, str]] = DEFAULT_PARTY_LOCKS
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,7 +66,7 @@ class PartyRef:
     def __post_init__(self) -> None:
         if (self.party_id is None) == (self.alias is None):
             raise ValueError("Exactly one of party_id or alias must be provided")
-        if self.party_id is not None and not isinstance(self.party_id, ObjectId | UUID):
+        if self.party_id is not None and not isinstance(self.party_id, UUID):
             object.__setattr__(self, "party_id", normalize_party_id(self.party_id))
 
     @classmethod
@@ -193,8 +192,8 @@ class AddPartyMembersOutcome:
     """Outcome of a leader/admin adding one or more permanent members to a party."""
 
     party: Party
-    added_user_ids: tuple[str, ...]
-    skipped_user_ids: tuple[str, ...]
+    added_user_ids: tuple[int, ...]
+    skipped_user_ids: tuple[int, ...]
     role_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
 
@@ -203,7 +202,7 @@ class RemovePartyMemberResult:
     """Outcome of a leader/admin removing a member from a party."""
 
     party: Party
-    removed_user_id: str
+    removed_user_id: int
     self_removed: bool
     is_leaderless: bool
     became_empty: bool
@@ -217,7 +216,7 @@ class MovePartyMemberOutcome:
 
     from_party: Party
     to_party: Party
-    target_user_id: str
+    target_user_id: int
     removed_from_source: bool
     added_to_destination: bool
     source_is_leaderless: bool
@@ -231,8 +230,8 @@ class PromotePartyLeadersOutcome:
     """Outcome of promoting one or more users to party leader."""
 
     party: Party
-    promoted_user_ids: tuple[str, ...]
-    skipped_leader_ids: tuple[str, ...]
+    promoted_user_ids: tuple[int, ...]
+    skipped_leader_ids: tuple[int, ...]
     role_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
 
@@ -241,8 +240,8 @@ class DemotePartyLeadersOutcome:
     """Outcome of removing party leader status from one or more users."""
 
     party: Party
-    demoted_user_ids: tuple[str, ...]
-    skipped_non_leader_ids: tuple[str, ...]
+    demoted_user_ids: tuple[int, ...]
+    skipped_non_leader_ids: tuple[int, ...]
     became_leaderless: bool
     role_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
@@ -256,7 +255,7 @@ class PartyDeleteContext:
 
 @dataclass(frozen=True, slots=True)
 class DeletePartyResult:
-    """Outcome of deleting a party document."""
+    """Outcome of deleting a party record."""
 
     party: Party
     role_warnings: tuple[PartyRoleWarningCode, ...] = ()
@@ -273,15 +272,16 @@ class PartyListViewData:
 class PartyInfoCardData:
     """Loaded party summary card data and resolved leader display names."""
 
-    summary: PartyInfoSummary
+    summary: PartySummary
     display_names: dict[str, str]
     role_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
 class PartyMembersViewData:
-    """Loaded party member page and resolved display names."""
+    """Loaded party summary, member page, and resolved display names."""
 
+    summary: PartySummary
     page: PartyMembersPage
     display_names: dict[str, str]
     role_warnings: tuple[PartyRoleWarningCode, ...] = ()

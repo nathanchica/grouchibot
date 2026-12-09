@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Literal
 
 import discord
 
-from db.constants import EmbedColor
+from data.config.constants import EmbedColor
 from services.config.actions import (
     clear_fame_emoji,
     update_admin_roles,
@@ -44,14 +44,17 @@ logger = logging.getLogger(__name__)
 
 def _build_default_role_values(
     *,
-    role_ids: Sequence[str],
+    role_ids: Sequence[int | str],
     guild: discord.Guild | None,
 ) -> list[discord.SelectDefaultValue]:
     defaults: list[discord.SelectDefaultValue] = []
     for role_id in role_ids:
-        if not role_id.isdigit():
+        if isinstance(role_id, int):
+            numeric_id = role_id
+        elif isinstance(role_id, str) and role_id.isdigit():
+            numeric_id = int(role_id)
+        else:
             continue
-        numeric_id = int(role_id)
         if guild is not None and guild.get_role(numeric_id) is None:
             continue
         defaults.append(discord.SelectDefaultValue(id=numeric_id, type=discord.SelectDefaultValueType.role))
@@ -91,7 +94,6 @@ class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
         if not await authorize_admin_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
         ):
             return
 
@@ -121,7 +123,7 @@ class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
 class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
     """Multi-role picker for configuring custom bot admin roles without pinging."""
 
-    def __init__(self, *, role_ids: Sequence[str], guild: discord.Guild | None) -> None:
+    def __init__(self, *, role_ids: Sequence[int | str], guild: discord.Guild | None) -> None:
         super().__init__(
             placeholder="Select admin roles (clear all for default perms)...",
             min_values=0,
@@ -129,7 +131,7 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
             default_values=_build_default_role_values(role_ids=role_ids, guild=guild),
         )
 
-    def sync_selected(self, *, role_ids: Sequence[str], guild: discord.Guild | None) -> None:
+    def sync_selected(self, *, role_ids: Sequence[int | str], guild: discord.Guild | None) -> None:
         self.default_values = _build_default_role_values(role_ids=role_ids, guild=guild)
 
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -139,7 +141,6 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
         if not await authorize_admin_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
         ):
             return
 
@@ -179,7 +180,7 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
 class BlockedRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
     """Multi-role picker for configuring server blocked roles without pinging."""
 
-    def __init__(self, *, role_ids: Sequence[str], guild: discord.Guild | None) -> None:
+    def __init__(self, *, role_ids: Sequence[int | str], guild: discord.Guild | None) -> None:
         super().__init__(
             placeholder="Select blocked roles (clear all to unblock)...",
             min_values=0,
@@ -187,7 +188,7 @@ class BlockedRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
             default_values=_build_default_role_values(role_ids=role_ids, guild=guild),
         )
 
-    def sync_selected(self, *, role_ids: Sequence[str], guild: discord.Guild | None) -> None:
+    def sync_selected(self, *, role_ids: Sequence[int | str], guild: discord.Guild | None) -> None:
         self.default_values = _build_default_role_values(role_ids=role_ids, guild=guild)
 
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -197,7 +198,6 @@ class BlockedRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
         if not await authorize_admin_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
         ):
             return
 
@@ -238,7 +238,7 @@ class BlockedRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
 class PartyDividerRoleSelect(discord.ui.RoleSelect["ConfigEditView"]):
     """Single-role picker for configuring the divider role under which party roles are placed."""
 
-    def __init__(self, *, role_id: str | None, guild: discord.Guild | None) -> None:
+    def __init__(self, *, role_id: int | str | None, guild: discord.Guild | None) -> None:
         super().__init__(
             placeholder="Select party divider role (clear to unset)...",
             min_values=0,
@@ -246,7 +246,7 @@ class PartyDividerRoleSelect(discord.ui.RoleSelect["ConfigEditView"]):
             default_values=_build_default_role_values(role_ids=[role_id] if role_id else [], guild=guild),
         )
 
-    def sync_selected(self, *, role_id: str | None, guild: discord.Guild | None) -> None:
+    def sync_selected(self, *, role_id: int | str | None, guild: discord.Guild | None) -> None:
         self.default_values = _build_default_role_values(role_ids=[role_id] if role_id else [], guild=guild)
 
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -256,7 +256,6 @@ class PartyDividerRoleSelect(discord.ui.RoleSelect["ConfigEditView"]):
         if not await authorize_admin_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
         ):
             return
 
@@ -309,7 +308,6 @@ class PickEmojiButton(discord.ui.Button["ConfigEditView"]):
         latest_config = await authorize_admin_config(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
         )
         if latest_config is None:
             return
@@ -335,7 +333,6 @@ class ClearPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
         latest_config = await authorize_admin_config(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
         )
         if latest_config is None:
             return
@@ -383,7 +380,6 @@ class CancelPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
         if not await authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
         ):
             return
 
@@ -404,7 +400,6 @@ class ResetAllButton(discord.ui.Button["ConfigEditView"]):
         latest_config = await authorize_admin_config(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
         )
         if latest_config is None:
             return
@@ -451,7 +446,6 @@ class DoneEditingButton(discord.ui.Button["ConfigEditView"]):
         if not await authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
         ):
             return
 

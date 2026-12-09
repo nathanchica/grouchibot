@@ -5,9 +5,8 @@ from functools import partial
 from typing import Final
 
 import discord
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from db.constants import (
+from data.party.constants import (
     PARTY_ALIAS_MAX_LENGTH,
     PARTY_BIO_MAX_LENGTH,
     PARTY_DESCRIPTION_MAX_LENGTH,
@@ -16,8 +15,7 @@ from db.constants import (
     PartyCategory,
     PartyMembershipType,
 )
-from db.models import Party, PartyMember
-from db.parties.types import PartyId
+from data.party.models import Party, PartyMember
 from services.context import GuildContext
 from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
 from services.party.members import join_server_party, update_party_self_info
@@ -29,6 +27,7 @@ from services.party.types import (
     EditPartyResult,
     JoinPartyInput,
     JoinPartyResult,
+    PartyId,
     PartyRef,
     UpdatePartySelfResult,
 )
@@ -114,13 +113,11 @@ class _BasePartyModal(discord.ui.Modal):
         self,
         *,
         title: str,
-        db: AsyncIOMotorDatabase | None,
         author_id: int | None = None,
         on_party_deleted: PartyDeletedModalCallback | None = None,
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
         super().__init__(title=title, timeout=timeout)
-        self.db = db
         self.author_id = author_id
         self.on_party_deleted = on_party_deleted
         self._authorized_interaction_id: int | None = None
@@ -133,14 +130,10 @@ class _BasePartyModal(discord.ui.Modal):
             allowed = await authorize_caller_interaction(
                 interaction=interaction,
                 author_id=self.author_id,
-                db=self.db,
                 caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
             )
         else:
-            allowed = await authorize_guild_user_interaction(
-                interaction=interaction,
-                db=self.db,
-            )
+            allowed = await authorize_guild_user_interaction(interaction=interaction)
         if allowed:
             self._authorized_interaction_id = id(interaction)
         return allowed
@@ -237,7 +230,6 @@ class _PartyMetadataModalBase(_BasePartyModal):
         self,
         *,
         title: str,
-        db: AsyncIOMotorDatabase | None,
         author_id: int | None = None,
         initial_party: Party | None = None,
         on_party_deleted: PartyDeletedModalCallback | None = None,
@@ -245,7 +237,6 @@ class _PartyMetadataModalBase(_BasePartyModal):
     ) -> None:
         super().__init__(
             title=title,
-            db=db,
             author_id=author_id,
             on_party_deleted=on_party_deleted,
             timeout=timeout,
@@ -307,14 +298,12 @@ class CreatePartyModal(_PartyMetadataModalBase):
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase,
         author_id: int | None = None,
         on_success: Callable[[discord.Interaction, CreatePartyResult], Awaitable[None]] | None = None,
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
         super().__init__(
             title="Create Party",
-            db=db,
             author_id=author_id,
             timeout=timeout,
         )
@@ -334,7 +323,7 @@ class CreatePartyModal(_PartyMetadataModalBase):
             return None
 
         access_value = _selected_radio_value(radio=self.access_radio) or PartyAccess.PUBLIC.value
-        ctx = GuildContext.from_interaction(db=self.db, interaction=interaction)
+        ctx = GuildContext.from_interaction(interaction=interaction)
         result = await create_server_party(
             ctx=ctx,
             creator=interaction.user,
@@ -360,7 +349,6 @@ class EditPartyModal(_PartyMetadataModalBase):
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase,
         party: Party,
         author_id: int | None = None,
         on_success: Callable[[discord.Interaction, EditPartyResult], Awaitable[None]] | None = None,
@@ -368,10 +356,9 @@ class EditPartyModal(_PartyMetadataModalBase):
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
         if party.id is None:
-            raise ValueError("party._id is required for EditPartyModal")
+            raise ValueError("party.id is required for EditPartyModal")
         super().__init__(
             title=f"[{party.alias}] Edit Party",
-            db=db,
             author_id=author_id,
             initial_party=party,
             on_party_deleted=on_party_deleted,
@@ -394,7 +381,7 @@ class EditPartyModal(_PartyMetadataModalBase):
             return None
 
         access_value = _selected_radio_value(radio=self.access_radio) or PartyAccess.PUBLIC.value
-        ctx = GuildContext.from_interaction(db=self.db, interaction=interaction)
+        ctx = GuildContext.from_interaction(interaction=interaction)
         result = await edit_server_party(
             ctx=ctx,
             actor=interaction.user,
@@ -421,7 +408,6 @@ class JoinPartyModal(_BasePartyModal):
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase,
         party_id: PartyId | str,
         party_alias: str,
         author_id: int | None = None,
@@ -431,7 +417,6 @@ class JoinPartyModal(_BasePartyModal):
     ) -> None:
         super().__init__(
             title=f"[{party_alias}] Join Party",
-            db=db,
             author_id=author_id,
             on_party_deleted=on_party_deleted,
             timeout=timeout,
@@ -479,7 +464,7 @@ class JoinPartyModal(_BasePartyModal):
         interaction: discord.Interaction,
     ) -> _ModalPostCommitAction:
         membership_value = _selected_radio_value(radio=self.membership_radio) or PartyMembershipType.PERMANENT.value
-        ctx = GuildContext.from_interaction(db=self.db, interaction=interaction)
+        ctx = GuildContext.from_interaction(interaction=interaction)
         result = await join_server_party(
             ctx=ctx,
             actor=interaction.user,
@@ -504,7 +489,6 @@ class PartySelfModal(_BasePartyModal):
     def __init__(
         self,
         *,
-        db: AsyncIOMotorDatabase,
         party_id: PartyId | str,
         party_alias: str,
         member: PartyMember,
@@ -515,7 +499,6 @@ class PartySelfModal(_BasePartyModal):
     ) -> None:
         super().__init__(
             title=f"[{party_alias}] Edit My Info",
-            db=db,
             author_id=author_id,
             on_party_deleted=on_party_deleted,
             timeout=timeout,
@@ -554,7 +537,7 @@ class PartySelfModal(_BasePartyModal):
         interaction: discord.Interaction,
     ) -> _ModalPostCommitAction:
         upgrade = bool(self.upgrade_checkbox.value) if self.upgrade_checkbox is not None else False
-        ctx = GuildContext.from_interaction(db=self.db, interaction=interaction)
+        ctx = GuildContext.from_interaction(interaction=interaction)
         result = await update_party_self_info(
             ctx=ctx,
             actor=interaction.user,

@@ -37,7 +37,7 @@ cd /home/your_username/grouchibot
 python3 -m venv .venv
 .venv/bin/pip install --no-cache-dir -r requirements.txt
 cp .env.example .env
-# Edit .env with your DISCORD_TOKEN, MONGODB_URI, and ALERT_WEBHOOK_URL
+# Edit .env with your DISCORD_TOKEN, DATABASE_URL, and ALERT_WEBHOOK_URL
 ```
 
 ---
@@ -56,7 +56,7 @@ git status
 ```
 
 Make sure:
-- `.env` exists in `/home/your_username/grouchibot/.env` with valid `DISCORD_TOKEN`, `MONGODB_URI`, and `ALERT_WEBHOOK_URL` values.
+- `.env` exists in `/home/your_username/grouchibot/.env` with valid `DISCORD_TOKEN`, `DATABASE_URL`, and `ALERT_WEBHOOK_URL` values.
 - `.venv` exists (`python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements.txt`).
 - The systemd unit is installed and enabled:
 

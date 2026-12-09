@@ -2,23 +2,18 @@ import asyncio
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Final, Literal
 
 import discord
-from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from data.common.validators import ensure_utc_datetime
-from data.config.queries import get_server_config as pg_get_server_config
-from data.fame.constants import DEFAULT_FAME_BOARD_LOOKBACK
-from data.fame.mutations import create_fame_message as pg_create_fame_message
-from data.fame.queries import get_user_fame_total as pg_get_user_fame_total
-from data.fame.queries import get_user_fame_totals as pg_get_user_fame_totals
-from db.constants import FameSource
-from db.fame import FameBoardPage
-from services.common import get_embed_color
+from data.config.queries import get_server_config
+from data.fame.constants import DEFAULT_FAME_BOARD_LOOKBACK, FameSource
+from data.fame.mutations import create_fame_message
+from data.fame.queries import get_user_fame_total, get_user_fame_totals
+from data.fame.types import UserFameTotalsPage
+from services.common import get_embed_color, resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
-from services.data_adapters import to_fame_board_page
 from services.fame.errors import FameError
 
 logger = logging.getLogger(__name__)
@@ -117,7 +112,7 @@ def _default_join_emoji() -> ResolvedFameReactionEmoji:
 async def resolve_fame_join_emoji(*, ctx: GuildContext) -> ResolvedFameReactionEmoji:
     """Resolves the configured fame emoji for `ctx.guild_id`, falling back to `👍` if unset or unavailable."""
     try:
-        config = await pg_get_server_config(server_id=ctx.guild_id)
+        config = await get_server_config(server_id=ctx.guild_id)
     except Exception:
         logger.warning(
             "Failed to load server config fame emoji for server %s; falling back to %s",
@@ -162,9 +157,9 @@ async def persist_fame_message_safely(
     emoji_display: str,
 ) -> bool:
     """Persists a tracked `FameMessage`, logging and returning False on DB errors without failing the command."""
-    curr_time = datetime.now(UTC) if ctx.now is None else ensure_utc_datetime(ctx.now)
+    curr_time = resolve_now(now=ctx.now)
     try:
-        await pg_create_fame_message(
+        await create_fame_message(
             message_id=message_id,
             server_id=ctx.guild_id,
             channel_id=channel_id,
@@ -180,17 +175,17 @@ async def persist_fame_message_safely(
             "Failed to persist fame message %s for targets %s in server %s",
             message_id,
             target_ids,
-            ctx.server_id,
+            ctx.guild_id,
         )
         return False
 
 
 async def _load_user_fame_total(*, ctx: GuildContext, user_id: int) -> int:
-    pg_total = await pg_get_user_fame_total(
+    total = await get_user_fame_total(
         server_id=ctx.guild_id,
         user_id=user_id,
     )
-    return 0 if pg_total is None else pg_total.total_fame
+    return 0 if total is None else total.total_fame
 
 
 async def get_user_fame_summary(
@@ -202,7 +197,7 @@ async def get_user_fame_summary(
     user_id = resolve_user_target_id(target=user)
     total_fame, embed_color = await asyncio.gather(
         _load_user_fame_total(ctx=ctx, user_id=user_id),
-        get_embed_color(db=ctx.db, guild_id=ctx.guild_id, use_postgres=True),
+        get_embed_color(guild_id=ctx.guild_id),
     )
     return FameProfileSummary(
         total_fame=total_fame,
@@ -212,20 +207,16 @@ async def get_user_fame_summary(
 
 async def load_server_fame_board_page(
     *,
-    db: AsyncIOMotorDatabase | None = None,
     server_id: int | str,
     page: int = 0,
     page_size: int = 25,
     curr_time: datetime | None = None,
-) -> FameBoardPage:
+) -> UserFameTotalsPage:
     """Loads one paginated server fame leaderboard page from PostgreSQL."""
-    del db
-    resolved_time = datetime.now(UTC) if curr_time is None else ensure_utc_datetime(curr_time)
-    pg_page = await pg_get_user_fame_totals(
+    return await get_user_fame_totals(
         server_id=server_id,
-        curr_time=resolved_time,
+        curr_time=resolve_now(now=curr_time),
         page=page,
         page_size=page_size,
         lookback=DEFAULT_FAME_BOARD_LOOKBACK,
     )
-    return to_fame_board_page(page=pg_page)

@@ -28,7 +28,7 @@ from utils.lock import KeyedAsyncLock
 class FameCog(commands.GroupCog, group_name="fame", group_description="Fame related commands"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
-        self._mention_locks: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
+        self._mention_locks: KeyedAsyncLock[tuple[int, int]] = KeyedAsyncLock()
         self._edit_debouncer = FameMessageEditDebouncer()
 
     async def cog_unload(self) -> None:
@@ -44,7 +44,6 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
     ) -> None:
         """Increments the target user's fame level by 1."""
         await handle_slash_adjust_fame(
-            db=self.bot.db,
             interaction=interaction,
             user=user,
             spec=SLASH_RAISE_FAME,
@@ -59,7 +58,6 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
     ) -> None:
         """Decrements the target user's fame level by 1."""
         await handle_slash_adjust_fame(
-            db=self.bot.db,
             interaction=interaction,
             user=user,
             spec=SLASH_DROP_FAME,
@@ -70,7 +68,6 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
     async def set_fame(self, interaction: discord.Interaction, *, user: discord.Member, value: int) -> None:
         """Overwrites the target user's fame level to a specified value."""
         await handle_slash_set_fame(
-            db=self.bot.db,
             interaction=interaction,
             user=user,
             value=value,
@@ -85,7 +82,6 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
     ) -> None:
         """Displays the fame level of a server member."""
         await handle_slash_check_fame(
-            db=self.bot.db,
             interaction=interaction,
             user=user,
         )
@@ -93,10 +89,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
     @app_commands.command(name="board", description="Fame report")
     async def board(self, interaction: discord.Interaction) -> None:
         """Placeholder for the fame board command."""
-        await handle_slash_fame_board(
-            db=self.bot.db,
-            interaction=interaction,
-        )
+        await handle_slash_fame_board(interaction=interaction)
 
     @commands.group(name="fame", invoke_without_command=True, case_insensitive=True)
     async def fame_group(self, context: commands.Context, *, args: str | None = None) -> None:
@@ -115,7 +108,6 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
     async def check_fame_mention(self, context: commands.Context, *, args: str | None = None) -> None:
         """Displays the fame profile of a mentioned server member."""
         await handle_mention_fame_check(
-            db=self.bot.db,
             context=context,
             args=args,
         )
@@ -147,7 +139,6 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         """Handles join-in reactions on bot fame replies and 24h reaction fame on user messages."""
         await handle_fame_reaction(
             bot=self.bot,
-            db=self.bot.db,
             payload=payload,
             debouncer=self._edit_debouncer,
         )

@@ -7,7 +7,7 @@ import discord
 import pytest
 from discord import app_commands
 from discord.ext import commands
-from pymongo.errors import ServerSelectionTimeoutError
+from sqlalchemy.exc import OperationalError
 
 import bot as bot_module
 from bot import (
@@ -25,11 +25,16 @@ from bot import (
 )
 from cogs.config import ConfigCog
 from cogs.help import HelpCog
-from db.errors import ServerConfigLookupError, TimeoutLookupError
-from db.models import ServerConfig, UserTimeout
+from data.timeout.models import UserTimeout
 from handlers.common import mark_mention_command_succeeded
 from services.common import UserRestriction
-from services.errors import RestrictionVerificationError
+from services.errors import (
+    DatabaseUnavailableError,
+    RestrictionVerificationError,
+    ServerConfigLookupError,
+    TimeoutLookupError,
+)
+from tests.factories import make_server_config, make_user_timeout
 from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR
 from utils.idempotency import IdempotencyGuard
 from views.common import format_timeout_notice
@@ -63,10 +68,10 @@ def _make_interaction(
 
 
 def _make_timeout(*, expires_at: datetime | None = None) -> UserTimeout:
-    return UserTimeout(
-        server_id="111",
-        user_id="222",
-        moderator_id="333",
+    return make_user_timeout(
+        server_id=111,
+        user_id=222,
+        moderator_id=333,
         expires_at=expires_at or datetime(2026, 12, 1, 15, 30, 0, tzinfo=UTC),
     )
 
@@ -106,7 +111,6 @@ def test_grouchibot_initialization_configures_tree_and_global_check():
     assert bot.help_command is None
     assert bot.strip_after_prefix is True
     assert bot.case_insensitive is True
-    assert bot.db is None
     assert bot.connect_db is False
     assert bot.enable_error_alerts is False
     assert bot.error_alert_handler is None
@@ -142,7 +146,6 @@ def test_command_tree_resolve_guild_id(guild_id_attr: int | None, raw_guild_id: 
 
 async def test_command_tree_interaction_check_allows_blocks_and_handles_autocomplete():
     bot = GrouchiBot(connect_db=False)
-    bot.db = MagicMock()
     guild = _make_guild()
     active_timeout = _make_timeout()
     timeout_restriction = UserRestriction.timeout(expires_at=active_timeout.expires_at)
@@ -152,13 +155,13 @@ async def test_command_tree_interaction_check_allows_blocks_and_handles_autocomp
     app_interaction = _make_interaction(bot=bot, guild=guild, user_id=222)
     with patch("bot.check_user_restriction", new=AsyncMock(return_value=None)) as mock_check:
         assert await bot.tree.interaction_check(app_interaction) is True
-    mock_check.assert_awaited_once_with(db=bot.db, guild_id=111, user=app_interaction.user, guild=guild)
+    mock_check.assert_awaited_once_with(guild_id=111, user=app_interaction.user, guild=guild)
 
     # Uncached guild falls back to guild_id; DM passes guild_id=None
     dm_interaction = _make_interaction(bot=bot, guild=None, guild_id=None, user_id=222)
     with patch("bot.check_user_restriction", new=AsyncMock(return_value=None)) as mock_check:
         assert await bot.tree.interaction_check(dm_interaction) is True
-    mock_check.assert_awaited_once_with(db=bot.db, guild_id=None, user=dm_interaction.user, guild=None)
+    mock_check.assert_awaited_once_with(guild_id=None, user=dm_interaction.user, guild=None)
 
     # Timed out application command raises UserRestrictedAppError
     uncached_interaction = _make_interaction(bot=bot, guild=None, guild_id=333, user_id=222)
@@ -168,7 +171,7 @@ async def test_command_tree_interaction_check_allows_blocks_and_handles_autocomp
     ):
         await bot.tree.interaction_check(uncached_interaction)
     assert exc_info.value.restriction == timeout_restriction
-    mock_check.assert_awaited_once_with(db=bot.db, guild_id=333, user=uncached_interaction.user, guild=None)
+    mock_check.assert_awaited_once_with(guild_id=333, user=uncached_interaction.user, guild=None)
 
     # Blocked role application command raises UserRestrictedAppError
     with (
@@ -265,7 +268,7 @@ async def test_command_tree_on_error_routes_restrictions_db_errors_and_other_err
     cmd.name = "check"
     cmd.qualified_name = "fame check"
     invoke_interaction = _make_interaction(bot=bot, guild=guild, command=cmd, response_done=True)
-    invoke_err = app_commands.CommandInvokeError(cmd, ServerSelectionTimeoutError("unreachable"))
+    invoke_err = app_commands.CommandInvokeError(cmd, OperationalError("SELECT 1", {}, Exception("unreachable")))
     with caplog.at_level(logging.ERROR, logger="grouchibot"):
         await bot.tree.on_error(invoke_interaction, invoke_err)
     invoke_interaction.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
@@ -281,7 +284,6 @@ async def test_command_tree_on_error_routes_restrictions_db_errors_and_other_err
 
 async def test_check_user_not_restricted_paths():
     bot = GrouchiBot(connect_db=False)
-    bot.db = MagicMock()
 
     # Missing guild or author skips DB lookup
     with patch("bot.check_user_restriction", new=AsyncMock()) as mock_check:
@@ -295,7 +297,6 @@ async def test_check_user_not_restricted_paths():
     with patch("bot.check_user_restriction", new=AsyncMock(return_value=None)) as mock_check:
         assert await bot._check_user_not_restricted(ctx) is True
     mock_check.assert_awaited_once_with(
-        db=bot.db,
         guild_id=111,
         user=ctx.author,
         guild=guild,
@@ -307,7 +308,6 @@ async def test_check_user_not_restricted_paths():
     with patch("bot.check_user_restriction", new=AsyncMock(return_value=None)) as mock_check:
         assert await bot._check_user_not_restricted(edited_ctx) is True
     mock_check.assert_awaited_once_with(
-        db=bot.db,
         guild_id=111,
         user=edited_ctx.author,
         guild=guild,
@@ -348,98 +348,69 @@ async def test_setup_hook_connect_db_false_loads_only_non_private_py_cogs():
 
     with (
         patch("bot.require_alert_webhook_url") as mock_require_webhook,
-        patch("bot.get_database") as mock_get_db,
+        patch("bot.init_client") as mock_init_client,
         patch("bot.ping_database") as mock_ping,
-        patch("bot.init_db") as mock_init_db,
         patch("bot.os.listdir", return_value=["_admin.py", "README.md", "config.py", "fame.py"]),
         patch.object(bot, "load_extension", new=AsyncMock()) as mock_load_ext,
     ):
         await bot.setup_hook()
 
     mock_require_webhook.assert_not_called()
-    mock_get_db.assert_not_called()
-    mock_ping.assert_not_called()
-    mock_init_db.assert_not_awaited()
-    assert bot.db is None
+    mock_init_client.assert_not_called()
+    mock_ping.assert_not_awaited()
     assert bot.error_alert_handler is None
     assert [call.args[0] for call in mock_load_ext.await_args_list] == ["cogs.config", "cogs.fame"]
 
 
-async def test_setup_hook_connect_db_true_validates_mongo_and_propagates_cog_errors(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    from utils.experimentation import FeatureFlag
-
-    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
+async def test_setup_hook_connect_db_true_validates_database_and_propagates_cog_errors():
     bot = GrouchiBot(connect_db=True)
     webhook_url = "https://discord.com/api/webhooks/123456/token"
 
     # Missing/invalid ALERT_WEBHOOK_URL fails fast before DB or cogs
     with (
         patch("bot.require_alert_webhook_url", side_effect=ValueError("ALERT_WEBHOOK_URL is missing or invalid")),
-        patch("bot.get_database") as mock_get_db,
+        patch("bot.init_client") as mock_init_client,
         patch.object(bot, "load_extension", new=AsyncMock()) as mock_load_ext,
         pytest.raises(ValueError, match="ALERT_WEBHOOK_URL is missing or invalid"),
     ):
         await bot.setup_hook()
-    mock_get_db.assert_not_called()
+    mock_init_client.assert_not_called()
     mock_load_ext.assert_not_awaited()
-    assert bot.db is None
     assert bot.error_alert_handler is None
 
-    # Unconfigured Mongo URI fails fast
+    # Unconfigured DATABASE_URL fails fast
     with (
         patch("bot.require_alert_webhook_url", return_value=webhook_url),
-        patch("bot.is_configured_mongo_uri", return_value=False),
-        patch("bot.get_database") as mock_get_db,
+        patch("bot.is_configured_database_url", return_value=False),
+        patch("bot.init_client") as mock_init_client,
         patch.object(bot, "load_extension", new=AsyncMock()) as mock_load_ext,
-        pytest.raises(ValueError, match="MONGODB_URI is missing or not set"),
+        pytest.raises(ValueError, match="DATABASE_URL is missing or not set"),
     ):
         await bot.setup_hook()
-    mock_get_db.assert_not_called()
+    mock_init_client.assert_not_called()
     mock_load_ext.assert_not_awaited()
-    assert bot.db is None
     assert bot.error_alert_handler is None
 
-    # Ping failure resets db and aborts cog loading without starting error alerter
-    fake_db = MagicMock()
+    # Ping failure aborts cog loading without starting error alerter
     with (
         patch("bot.require_alert_webhook_url", return_value=webhook_url),
-        patch("bot.is_configured_mongo_uri", return_value=True),
-        patch("bot.get_database", return_value=fake_db),
+        patch("bot.is_configured_database_url", return_value=True),
+        patch("bot.init_client") as mock_init_client,
         patch("bot.ping_database", new=AsyncMock(side_effect=RuntimeError("ping failed"))),
-        patch("bot.init_db", new=AsyncMock()) as mock_init_db,
         patch.object(bot, "load_extension", new=AsyncMock()) as mock_load_ext,
         pytest.raises(RuntimeError, match="ping failed"),
     ):
         await bot.setup_hook()
-    mock_init_db.assert_not_awaited()
+    mock_init_client.assert_called_once_with()
     mock_load_ext.assert_not_awaited()
-    assert bot.db is None
-    assert bot.error_alert_handler is None
-
-    # init_db failure resets db and aborts cog loading without starting error alerter
-    with (
-        patch("bot.require_alert_webhook_url", return_value=webhook_url),
-        patch("bot.is_configured_mongo_uri", return_value=True),
-        patch("bot.get_database", return_value=fake_db),
-        patch("bot.ping_database", new=AsyncMock(return_value=True)),
-        patch("bot.init_db", new=AsyncMock(side_effect=RuntimeError("init failed"))),
-        patch.object(bot, "load_extension", new=AsyncMock()) as mock_load_ext,
-        pytest.raises(RuntimeError, match="init failed"),
-    ):
-        await bot.setup_hook()
-    mock_load_ext.assert_not_awaited()
-    assert bot.db is None
     assert bot.error_alert_handler is None
 
     # Cog load failure propagates without starting error alerter
     with (
         patch("bot.require_alert_webhook_url", return_value=webhook_url),
-        patch("bot.is_configured_mongo_uri", return_value=True),
-        patch("bot.get_database", return_value=fake_db),
-        patch("bot.ping_database", new=AsyncMock(return_value=True)),
-        patch("bot.init_db", new=AsyncMock()),
+        patch("bot.is_configured_database_url", return_value=True),
+        patch("bot.init_client"),
+        patch("bot.ping_database", new=AsyncMock()),
         patch("bot.os.listdir", return_value=["config.py"]),
         patch.object(bot, "load_extension", new=AsyncMock(side_effect=RuntimeError("bad cog"))),
         pytest.raises(RuntimeError, match="bad cog"),
@@ -448,12 +419,7 @@ async def test_setup_hook_connect_db_true_validates_mongo_and_propagates_cog_err
     assert bot.error_alert_handler is None
 
 
-async def test_setup_hook_and_close_manage_db_lifecycle(monkeypatch: pytest.MonkeyPatch):
-    from utils.experimentation import FeatureFlag
-
-    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
-    fake_db = MagicMock()
-    fake_db.name = "grouchibot"
+async def test_setup_hook_and_close_manage_db_lifecycle():
     webhook_url = "https://discord.com/api/webhooks/123456/token"
     mock_handler = MagicMock()
     mock_handler.start = MagicMock()
@@ -463,10 +429,9 @@ async def test_setup_hook_and_close_manage_db_lifecycle(monkeypatch: pytest.Monk
     with (
         patch("bot.require_alert_webhook_url", return_value=webhook_url) as mock_require_webhook,
         patch("bot.DiscordErrorAlertHandler", return_value=mock_handler) as mock_handler_cls,
-        patch("bot.is_configured_mongo_uri", return_value=True),
-        patch("bot.get_database", return_value=fake_db),
-        patch("bot.ping_database", new=AsyncMock(return_value=True)) as mock_ping,
-        patch("bot.init_db", new=AsyncMock()) as mock_init_db,
+        patch("bot.is_configured_database_url", return_value=True),
+        patch("bot.init_client") as mock_init_client,
+        patch("bot.ping_database", new=AsyncMock()) as mock_ping,
         patch("bot.os.listdir", return_value=["time.py"]),
         patch.object(bot_with_db, "load_extension", new=AsyncMock()) as mock_load_ext,
     ):
@@ -474,49 +439,38 @@ async def test_setup_hook_and_close_manage_db_lifecycle(monkeypatch: pytest.Monk
     mock_require_webhook.assert_called_once_with()
     mock_handler_cls.assert_called_once_with(webhook_url=webhook_url)
     mock_handler.start.assert_called_once_with()
-    mock_ping.assert_awaited_once_with(fake_db)
-    mock_init_db.assert_awaited_once_with(fake_db)
+    mock_init_client.assert_called_once_with()
+    mock_ping.assert_awaited_once_with()
     mock_load_ext.assert_awaited_once_with("cogs.time")
-    assert bot_with_db.db is fake_db
     assert bot_with_db.error_alert_handler is mock_handler
 
-    with patch("bot.close_mongo_client", new=AsyncMock()) as mock_close_mongo:
+    with patch("bot.close_client", new=AsyncMock()) as mock_close_client:
         await bot_with_db.close()
     mock_handler.aclose.assert_awaited_once_with()
-    mock_close_mongo.assert_awaited_once_with()
+    mock_close_client.assert_awaited_once_with()
     assert bot_with_db.error_alert_handler is None
-    assert bot_with_db.db is None
 
     bot_no_db = GrouchiBot(connect_db=False)
-    bot_no_db.db = fake_db
-    with patch("bot.close_mongo_client", new=AsyncMock()) as mock_close_mongo:
+    with patch("bot.close_client", new=AsyncMock()) as mock_close_client:
         await bot_no_db.close()
-    mock_close_mongo.assert_not_awaited()
-    assert bot_no_db.db is None
+    mock_close_client.assert_not_awaited()
 
 
-async def test_close_still_closes_mongo_and_clears_state_when_alert_handler_aclose_raises(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    from utils.experimentation import FeatureFlag
-
-    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
+async def test_close_still_closes_client_and_clears_state_when_alert_handler_aclose_raises():
     bot = GrouchiBot(connect_db=True)
-    bot.db = MagicMock()
     failing_handler = MagicMock()
     failing_handler.aclose = AsyncMock(side_effect=RuntimeError("alert close failed"))
     bot.error_alert_handler = failing_handler
 
     with (
-        patch("bot.close_mongo_client", new=AsyncMock()) as mock_close_mongo,
+        patch("bot.close_client", new=AsyncMock()) as mock_close_client,
         pytest.raises(RuntimeError, match="alert close failed"),
     ):
         await bot.close()
 
     failing_handler.aclose.assert_awaited_once_with()
-    mock_close_mongo.assert_awaited_once_with()
+    mock_close_client.assert_awaited_once_with()
     assert bot.error_alert_handler is None
-    assert bot.db is None
 
 
 async def test_on_message_edit_filters_bots_unchanged_stale_and_processes_recent_edits():
@@ -574,7 +528,6 @@ async def test_on_command_error_handles_timeouts_db_errors_command_not_found_and
     caplog: pytest.LogCaptureFixture,
 ):
     bot = GrouchiBot(connect_db=False)
-    bot.db = MagicMock()
     guild = _make_guild()
     expires_at = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
     timeout_restriction = UserRestriction.timeout(expires_at=expires_at)
@@ -609,7 +562,7 @@ async def test_on_command_error_handles_timeouts_db_errors_command_not_found_and
     # Wrapped DB error -> logs exception and replies generic error
     cmd_ctx = _make_context(guild=guild)
     cmd_ctx.command = MagicMock(qualified_name="config show")
-    invoke_err = commands.CommandInvokeError(ServerSelectionTimeoutError("unreachable"))
+    invoke_err = commands.CommandInvokeError(OperationalError("SELECT 1", {}, Exception("unreachable")))
     with caplog.at_level(logging.ERROR, logger="grouchibot"):
         await bot.on_command_error(cmd_ctx, invoke_err)
     assert cmd_ctx.reply.await_args.args == (GENERIC_ERROR,)
@@ -668,14 +621,8 @@ async def test_on_command_error_handles_timeouts_db_errors_command_not_found_and
     mock_super.assert_awaited_once_with(other_ctx, other_err)
 
 
-async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    from utils.experimentation import FeatureFlag
-
-    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
+async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit():
     bot = GrouchiBot(connect_db=False)
-    bot.db = MagicMock()
     bot.loop = asyncio.get_running_loop()
     await bot.add_cog(ConfigCog(bot))
 
@@ -760,10 +707,10 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit(
     after_msg.author = plain_user
     after_msg.edited_at = datetime.now(UTC)
 
-    blocked_cfg = ServerConfig(server_id="111", blocked_role_ids=["999"])
+    blocked_cfg = make_server_config(server_id=111, blocked_role_ids=[999])
     with (
-        patch("services.common.fetch_server_config", new=AsyncMock(return_value=blocked_cfg)),
-        patch("services.common.fetch_active_timeout", new=AsyncMock(return_value=None)),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
+        patch("services.common.get_user_timeout", new=AsyncMock(return_value=None)),
         patch("cogs.config.handle_show_config", new=AsyncMock()) as mock_show,
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
@@ -777,7 +724,6 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit(
 
 async def test_mention_idempotency_allows_retries_until_success_then_deduplicates_edits():
     bot = GrouchiBot(connect_db=False)
-    bot.db = MagicMock()
     bot.loop = asyncio.get_running_loop()
     await bot.add_cog(ConfigCog(bot))
     await bot.add_cog(HelpCog(bot))
@@ -806,7 +752,7 @@ async def test_mention_idempotency_allows_retries_until_success_then_deduplicate
     # 1. Unknown command does not mark message processed -> editing to bare `config` usage runs.
     # 2. Bare `config` usage does not mark processed -> editing to `config show` succeeds and marks processed.
     # 3. Subsequent edit to `help` or unknown command on same message ID is silently ignored.
-    async def succeed_show(*, db, context):
+    async def succeed_show(*, context):
         mark_mention_command_succeeded(context=context)
 
     with (
@@ -879,7 +825,6 @@ async def test_mention_idempotency_allows_retries_until_success_then_deduplicate
 
 async def test_mention_idempotency_serializes_concurrent_invocations_and_leaves_errors_unmarked():
     bot = GrouchiBot(connect_db=False)
-    bot.db = MagicMock()
     bot.loop = asyncio.get_running_loop()
     await bot.add_cog(ConfigCog(bot))
 
@@ -909,7 +854,7 @@ async def test_mention_idempotency_serializes_concurrent_invocations_and_leaves_
         patch("bot.check_user_restriction", new=AsyncMock(return_value=None)),
         patch(
             "cogs.config.handle_show_config",
-            new=AsyncMock(side_effect=ServerSelectionTimeoutError("db down")),
+            new=AsyncMock(side_effect=OperationalError("SELECT 1", {}, Exception("db down"))),
         ),
         patch.object(commands.Context, "reply", new=AsyncMock()),
     ):
@@ -921,7 +866,7 @@ async def test_mention_idempotency_serializes_concurrent_invocations_and_leaves_
     started = asyncio.Event()
     release = asyncio.Event()
 
-    async def slow_show(*, db, context):
+    async def slow_show(*, context):
         started.set()
         await release.wait()
         mark_mention_command_succeeded(context=context)
@@ -946,14 +891,13 @@ async def test_mention_idempotency_serializes_concurrent_invocations_and_leaves_
     assert bot.mention_idempotency.contains(("111", "9101")) is True
 
 
-def test_main_validates_token_and_mongo_uri_before_running(monkeypatch: pytest.MonkeyPatch):
-    from utils.experimentation import FeatureFlag
-
-    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
+def test_main_validates_token_database_url_and_alert_webhook_before_running(
+    monkeypatch: pytest.MonkeyPatch,
+):
     for bad_token in (None, "", "your_bot_token_here"):
         monkeypatch.setattr(bot_module, "TOKEN", bad_token)
         with (
-            patch("bot.is_configured_mongo_uri", return_value=True),
+            patch("bot.is_configured_database_url", return_value=True),
             patch("bot.is_configured_alert_webhook_url", return_value=True),
             patch.object(bot_module.bot, "run") as mock_run,
             pytest.raises(SystemExit) as exc_info,
@@ -964,7 +908,7 @@ def test_main_validates_token_and_mongo_uri_before_running(monkeypatch: pytest.M
 
     monkeypatch.setattr(bot_module, "TOKEN", "valid_discord_token")
     with (
-        patch("bot.is_configured_mongo_uri", return_value=False),
+        patch("bot.is_configured_database_url", return_value=False),
         patch("bot.is_configured_alert_webhook_url", return_value=True),
         patch.object(bot_module.bot, "run") as mock_run,
         pytest.raises(SystemExit) as exc_info,
@@ -974,7 +918,7 @@ def test_main_validates_token_and_mongo_uri_before_running(monkeypatch: pytest.M
     mock_run.assert_not_called()
 
     with (
-        patch("bot.is_configured_mongo_uri", return_value=True),
+        patch("bot.is_configured_database_url", return_value=True),
         patch("bot.is_configured_alert_webhook_url", return_value=False),
         patch.object(bot_module.bot, "run") as mock_run,
         pytest.raises(SystemExit) as exc_info,
@@ -984,67 +928,17 @@ def test_main_validates_token_and_mongo_uri_before_running(monkeypatch: pytest.M
     mock_run.assert_not_called()
 
     with (
-        patch("bot.is_configured_mongo_uri", return_value=True),
-        patch("bot.is_configured_alert_webhook_url", return_value=True),
-        patch.object(bot_module.bot, "run") as mock_run,
-    ):
-        bot_module.main()
-    mock_run.assert_called_once_with("valid_discord_token")
-
-
-async def test_bot_postgres_lifecycle_and_error_handling(monkeypatch: pytest.MonkeyPatch):
-    from data.common.errors import DatabaseUnavailableError as PgDatabaseUnavailableError
-    from utils.experimentation import FeatureFlag
-
-    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "true")
-
-    # main() checks DATABASE_URL instead of MONGODB_URI
-    monkeypatch.setattr(bot_module, "TOKEN", "valid_discord_token")
-    with (
-        patch("bot.is_configured_database_url", return_value=False),
-        patch("bot.is_configured_mongo_uri", return_value=True),
-        patch("bot.is_configured_alert_webhook_url", return_value=True),
-        patch.object(bot_module.bot, "run") as mock_run,
-        pytest.raises(SystemExit) as exc_info,
-    ):
-        bot_module.main()
-    assert exc_info.value.code == 1
-    mock_run.assert_not_called()
-
-    with (
         patch("bot.is_configured_database_url", return_value=True),
-        patch("bot.is_configured_mongo_uri", return_value=False),
         patch("bot.is_configured_alert_webhook_url", return_value=True),
         patch.object(bot_module.bot, "run") as mock_run,
     ):
         bot_module.main()
     mock_run.assert_called_once_with("valid_discord_token")
 
-    # setup_hook / close use Postgres client and leave bot.db=None
-    monkeypatch.delenv("ALERT_WEBHOOK_URL", raising=False)
+
+async def test_bot_database_error_handling_in_checks():
     bot = bot_module.GrouchiBot(connect_db=True, enable_error_alerts=False)
-    with (
-        patch("bot.is_configured_database_url", return_value=True),
-        patch("bot.init_postgres_client") as mock_init,
-        patch("bot.ping_postgres_database", new=AsyncMock()) as mock_ping,
-        patch("bot.get_database") as mock_mongo,
-        patch("bot.os.path.exists", return_value=False),
-    ):
-        await bot.setup_hook()
-    mock_init.assert_called_once()
-    mock_ping.assert_awaited_once()
-    mock_mongo.assert_not_called()
-    assert bot.db is None
 
-    with (
-        patch("bot.close_postgres_client", new=AsyncMock()) as mock_pg_close,
-        patch("bot.close_mongo_client", new=AsyncMock()) as mock_mongo_close,
-    ):
-        await bot.close()
-    mock_pg_close.assert_awaited_once()
-    mock_mongo_close.assert_not_awaited()
-
-    # PgDatabaseUnavailableError is caught cleanly across interaction_check / check_mention_access
     interaction = MagicMock(spec=discord.Interaction)
     interaction.client = bot
     interaction.guild = MagicMock(id=111)
@@ -1052,7 +946,7 @@ async def test_bot_postgres_lifecycle_and_error_handling(monkeypatch: pytest.Mon
     interaction.user = MagicMock(id=222)
     interaction.type = discord.InteractionType.application_command
     with (
-        patch("bot.check_user_restriction", new=AsyncMock(side_effect=PgDatabaseUnavailableError("pg down"))),
+        patch("bot.check_user_restriction", new=AsyncMock(side_effect=DatabaseUnavailableError("pg down"))),
         pytest.raises(bot_module.DatabaseUnavailableAppError),
     ):
         await bot.tree.interaction_check(interaction)
@@ -1062,7 +956,7 @@ async def test_bot_postgres_lifecycle_and_error_handling(monkeypatch: pytest.Mon
     context.author = MagicMock(id=222)
     context.message = MagicMock(edited_at=None)
     with (
-        patch("bot.check_user_restriction", new=AsyncMock(side_effect=PgDatabaseUnavailableError("pg down"))),
+        patch("bot.check_user_restriction", new=AsyncMock(side_effect=DatabaseUnavailableError("pg down"))),
         pytest.raises(bot_module.DatabaseUnavailableCommandError),
     ):
         await bot._check_user_not_restricted(context)

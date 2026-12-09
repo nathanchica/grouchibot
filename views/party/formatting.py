@@ -4,8 +4,10 @@ from typing import Final, assert_never
 
 import discord
 
-from db.constants import (
-    DEFAULT_EMBED_COLOR,
+from data.config.constants import DEFAULT_EMBED_COLOR
+from data.party.constants import (
+    DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
+    DEFAULT_PARTY_PAGE_SIZE,
     PARTY_ALIAS_MAX_LENGTH,
     PARTY_BIO_MAX_LENGTH,
     PARTY_DESCRIPTION_MAX_LENGTH,
@@ -16,14 +18,12 @@ from db.constants import (
     PartyCategory,
     PartyMembershipType,
 )
-from db.models import Party, PartyMember
-from db.parties.types import (
-    DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
-    DEFAULT_PARTY_PAGE_SIZE,
-    PartyInfoSummary,
+from data.party.models import Party, PartyMember
+from data.party.types import (
     PartyListEntry,
     PartyListPage,
     PartyMembersPage,
+    PartySummary,
 )
 from services.errors import CommonErrorCode, EmptyErrorContext
 from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
@@ -220,13 +220,13 @@ def format_party_profile_link(
 def format_party_member_row(
     *,
     member: PartyMember,
-    leader_ids: Sequence[str] | AbstractSet[str],
+    leader_ids: Sequence[int] | AbstractSet[int],
     display_names: Mapping[str, str] | None = None,
 ) -> str:
     """Formats a single compact member roster entry with masked profile link, leader badge, and bio."""
     profile_link = format_party_profile_link(
         user_id=member.user_id,
-        display_name=(display_names or {}).get(member.user_id),
+        display_name=(display_names or {}).get(str(member.user_id)),
     )
     leader_badge = " (Leader)" if member.user_id in leader_ids else ""
 
@@ -245,9 +245,9 @@ def format_party_title(*, alias: str, name: str) -> str:
 
 def format_party_info_header(
     *,
-    party: PartyInfoSummary | PartyMembersPage,
+    party: PartySummary,
     guild: discord.Guild | None = None,
-    known_role_id: str | None = None,
+    known_role_id: int | None = None,
 ) -> str:
     """Formats the title, optional role + member count metadata, and description header for `PartyInfoView`."""
     category_label = format_party_category_label(category=party.category)
@@ -260,11 +260,9 @@ def format_party_info_header(
             show_role = True
         else:
             get_role = getattr(guild, "get_role", None) if guild is not None else None
-            show_role = (
-                get_role(int(party.role_id)) is not None if callable(get_role) and party.role_id.isdigit() else True
-            )
+            show_role = get_role(party.role_id) is not None if callable(get_role) else True
     role_prefix = f"<@&{party.role_id}> • " if show_role and party.role_id is not None else ""
-    member_count = party.member_count if isinstance(party, PartyInfoSummary) else party.total_count
+    member_count = party.member_count
     member_noun = "member" if member_count == 1 else "members"
     party_title = format_party_title(alias=party.alias, name=party.name)
 
@@ -280,14 +278,14 @@ def format_party_info_header(
 
 def format_party_info_leaders(
     *,
-    leader_ids: Sequence[str],
+    leader_ids: Sequence[int],
     display_names: Mapping[str, str] | None = None,
 ) -> str:
     """Formats the leaders section for `PartyInfoView` (profile links only, no bios)."""
     if not leader_ids:
         return f"### Leaders\n{LEADERLESS_PARTY_NOTICE}"
     rows = [
-        f"• {format_party_profile_link(user_id=leader_id, display_name=(display_names or {}).get(leader_id))}"
+        f"• {format_party_profile_link(user_id=leader_id, display_name=(display_names or {}).get(str(leader_id)))}"
         for leader_id in leader_ids
     ]
     return "### Leaders\n" + "\n".join(rows)
@@ -296,6 +294,7 @@ def format_party_info_leaders(
 def format_party_members_roster(
     *,
     page: PartyMembersPage,
+    leader_ids: Sequence[int] | AbstractSet[int],
     display_names: Mapping[str, str] | None = None,
 ) -> str:
     """Formats the current 15-member roster slice for `PartyInfoView`'s members view."""
@@ -304,7 +303,7 @@ def format_party_members_roster(
     rows = [
         format_party_member_row(
             member=member,
-            leader_ids=page.leader_ids,
+            leader_ids=leader_ids,
             display_names=display_names,
         )
         for member in page.members

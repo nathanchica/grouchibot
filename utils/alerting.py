@@ -57,7 +57,6 @@ _ALLOWED_LOGGER_PREFIXES: Final[tuple[str, ...]] = (
     "handlers",
     "services",
     "views",
-    "db",
     "data",
     "utils",
     "discord.client",
@@ -83,7 +82,6 @@ NON_ALERTABLE_DISCORD_EXCEPTIONS: Final[tuple[type[BaseException], ...]] = (
 _WEBHOOK_SECRET_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/(?:v[0-9]+/)?webhooks/[0-9]+/[A-Za-z0-9._-]+(?:\?[^\s\"']+)?"
 )
-_MONGO_CREDENTIAL_PATTERN: Final[re.Pattern[str]] = re.compile(r"(mongodb(?:\+srv)?://)[^@\s/]+@")
 _POSTGRES_CREDENTIAL_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(postgres(?:ql)?(?:\+[a-z0-9_]+)?://)[^@\s/]+@",
     re.IGNORECASE,
@@ -214,7 +212,6 @@ def build_error_fingerprint(*, record: logging.LogRecord) -> ErrorFingerprint:
 def redact_sensitive_text(*, text: str, extra_secrets: Sequence[str] = ()) -> str:
     """Redacts webhook URLs, database credentials, and explicit runtime secret values from `text`."""
     sanitized = _WEBHOOK_SECRET_PATTERN.sub("[REDACTED_WEBHOOK_URL]", text)
-    sanitized = _MONGO_CREDENTIAL_PATTERN.sub(r"\1[REDACTED]@", sanitized)
     sanitized = _POSTGRES_CREDENTIAL_PATTERN.sub(r"\1[REDACTED]@", sanitized)
     for secret in extra_secrets:
         if secret:
@@ -402,7 +399,7 @@ class DiscordErrorAlertHandler(logging.Handler):
 
     def _extra_secrets(self) -> tuple[str, ...]:
         secrets = [self._webhook_url]
-        for env_name in ("DISCORD_TOKEN", "MONGODB_URI", "DATABASE_URL", "DIRECT_DATABASE_URL", ALERT_WEBHOOK_ENV_VAR):
+        for env_name in ("DISCORD_TOKEN", "DATABASE_URL", "DIRECT_DATABASE_URL", ALERT_WEBHOOK_ENV_VAR):
             val = os.getenv(env_name, "").strip()
             if val:
                 secrets.append(val)

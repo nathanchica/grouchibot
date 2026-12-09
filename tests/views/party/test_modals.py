@@ -1,17 +1,17 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import discord
 import pytest
-from bson import ObjectId
 
-from db.constants import PartyAccess, PartyCategory, PartyMembershipType
-from db.errors import DatabaseUnavailableError
-from db.models import Party, PartyMember
+from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
+from data.party.models import Party
 from services.common import UserRestriction
 from services.context import GuildContext
-from services.errors import AdminPermissionError
+from services.errors import AdminPermissionError, DatabaseUnavailableError
 from services.party.errors import PartyError
 from services.party.types import (
     CreatePartyInput,
@@ -23,6 +23,7 @@ from services.party.types import (
     PartyRef,
     UpdatePartySelfResult,
 )
+from tests.factories import make_party, make_party_member
 from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
 from utils.duration import DurationErrorCode
 from views import common as common_views
@@ -56,27 +57,62 @@ def _make_interaction(*, guild_id: int | None = 1, user_id: int = 100) -> Simple
 
 def _make_party(*, alias: str = "zak", access: PartyAccess = PartyAccess.PRIVATE) -> Party:
     now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
-    member = PartyMember(user_id="100", joined_at=now, bio="Bishop")
-    return Party(
-        _id=ObjectId(),
-        server_id="1",
+    member = make_party_member(user_id=100, joined_at=now, bio="Bishop")
+    return make_party(
+        id=uuid4(),
+        server_id=1,
         name="Zakum Run",
         alias=alias,
         category=PartyCategory.QUEST,
         access=access,
         description="Bring keys",
-        leader_ids=["100"],
-        members=[member],
-        created_by="100",
+        leader_ids=(100,),
+        members=(member,),
+        created_by=100,
         created_at=now,
         updated_at=now,
     )
 
 
+def _copy_party(party: Party, **updates: Any) -> Party:
+    members = updates.pop(
+        "members",
+        [
+            make_party_member(
+                user_id=m.user_id,
+                membership_type=m.membership_type,
+                bio=m.bio,
+                joined_at=m.joined_at,
+                expires_at=m.expires_at,
+            )
+            for m in party.members
+        ],
+    )
+    has_id_override = "id" in updates
+    party_id = updates.pop("id", party.id)
+    copied = make_party(
+        id=uuid4() if party_id is None else party_id,
+        server_id=updates.pop("server_id", party.server_id),
+        name=updates.pop("name", party.name),
+        alias=updates.pop("alias", party.alias),
+        category=updates.pop("category", party.category),
+        access=updates.pop("access", party.access),
+        description=updates.pop("description", party.description),
+        role_id=updates.pop("role_id", party.role_id),
+        created_by=updates.pop("created_by", party.created_by),
+        leader_ids=updates.pop("leader_ids", party.leader_ids),
+        members=members,
+        created_at=updates.pop("created_at", party.created_at),
+        updated_at=updates.pop("updated_at", party.updated_at),
+    )
+    if has_id_override and party_id is None:
+        copied.id = None  # type: ignore[assignment]
+    return copied
+
+
 async def test_modal_timeout_and_guild_checks_block_timed_out_users_and_deduplicate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = MagicMock()
     expires_at = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     create_mock = AsyncMock()
     monkeypatch.setattr(modals_module, "create_server_party", create_mock)
@@ -85,7 +121,7 @@ async def test_modal_timeout_and_guild_checks_block_timed_out_users_and_deduplic
     timeout_lookup = AsyncMock(return_value=UserRestriction.timeout(expires_at=expires_at))
     monkeypatch.setattr(common_views, "check_user_restriction", timeout_lookup)
 
-    modal = CreatePartyModal(db=db)
+    modal = CreatePartyModal()
     timed_out_ix = _make_interaction(guild_id=1, user_id=100)
     assert await modal.interaction_check(timed_out_ix) is False  # type: ignore[arg-type]
     timed_out_ix.response.send_message.assert_awaited_once_with(
@@ -122,7 +158,7 @@ async def test_modal_timeout_and_guild_checks_block_timed_out_users_and_deduplic
     clear_lookup = AsyncMock(return_value=None)
     monkeypatch.setattr(common_views, "check_user_restriction", clear_lookup)
 
-    caller_modal = CreatePartyModal(db=db, author_id=100)
+    caller_modal = CreatePartyModal(author_id=100)
     wrong_caller_ix = _make_interaction(guild_id=1, user_id=999)
     assert await caller_modal.interaction_check(wrong_caller_ix) is False  # type: ignore[arg-type]
 
@@ -146,12 +182,11 @@ async def test_modal_timeout_and_guild_checks_block_timed_out_users_and_deduplic
 async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = MagicMock()
     party = _make_party(alias="zak", access=PartyAccess.PRIVATE)
 
     # CreatePartyModal has 5 Label items and requires category selection.
     on_created = AsyncMock()
-    create_modal = CreatePartyModal(db=db, on_success=on_created)
+    create_modal = CreatePartyModal(on_success=on_created)
     assert create_modal.title == "Create Party"
     assert create_modal.name_input.placeholder == "e.g. Kerning City Party Quest"
     assert create_modal.alias_input.placeholder == "e.g. kpq"
@@ -206,7 +241,7 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     ok_ix = _make_interaction()
     await create_modal.on_submit(ok_ix)  # type: ignore[arg-type]
     create_service_mock.assert_awaited_once_with(
-        ctx=GuildContext(db=db, guild_id=1, guild=ok_ix.guild),
+        ctx=GuildContext(guild_id=1, guild=ok_ix.guild),
         creator=ok_ix.user,
         data=CreatePartyInput(
             name="Zakum Run",
@@ -219,13 +254,12 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     on_created.assert_awaited_once_with(ok_ix, created_result)
 
     # EditPartyModal pre-populates all 5 fields and handles external party deletion.
-    with pytest.raises(ValueError, match=r"party\._id is required"):
-        EditPartyModal(db=db, party=party.model_copy(update={"id": None}))
+    with pytest.raises(ValueError, match=r"party\.id is required"):
+        EditPartyModal(party=_copy_party(party, id=None))
 
     on_edited = AsyncMock()
     on_deleted = AsyncMock()
     edit_modal = EditPartyModal(
-        db=db,
         party=party,
         on_success=on_edited,
         on_party_deleted=on_deleted,
@@ -237,7 +271,7 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     assert any(opt.value == "quest" and opt.default for opt in edit_modal.category_select.options)
     assert any(opt.value == "private" and opt.default for opt in edit_modal.access_radio.options)
 
-    updated_party = party.model_copy(update={"alias": "zkm"})
+    updated_party = _copy_party(party, alias="zkm")
     edit_result = EditPartyResult(previous=party, party=updated_party)
     edit_service_mock = AsyncMock(return_value=edit_result)
     monkeypatch.setattr(modals_module, "edit_server_party", edit_service_mock)
@@ -246,7 +280,7 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     edit_ix = _make_interaction()
     await edit_modal.on_submit(edit_ix)  # type: ignore[arg-type]
     edit_service_mock.assert_awaited_once_with(
-        ctx=GuildContext(db=db, guild_id=1, guild=edit_ix.guild),
+        ctx=GuildContext(guild_id=1, guild=edit_ix.guild),
         actor=edit_ix.user,
         party_id=party.id,
         changes=EditPartyInput(
@@ -273,7 +307,6 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
 async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = MagicMock()
     monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
     party = _make_party()
     assert party.id is not None
@@ -281,7 +314,6 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     # JoinPartyModal has 3 Label items.
     on_joined = AsyncMock()
     join_modal = JoinPartyModal(
-        db=db,
         party_id=party.id,
         party_alias="zak",
         on_success=on_joined,
@@ -303,8 +335,8 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
 
     now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
     expires = datetime(2026, 5, 1, 13, 0, tzinfo=UTC)
-    temp_member = PartyMember(
-        user_id="200",
+    temp_member = make_party_member(
+        user_id=200,
         membership_type=PartyMembershipType.TEMPORARY,
         joined_at=now,
         expires_at=expires,
@@ -319,7 +351,7 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     ok_join_ix = _make_interaction(user_id=200)
     await join_modal.on_submit(ok_join_ix)  # type: ignore[arg-type]
     join_service_mock.assert_awaited_once_with(
-        ctx=GuildContext(db=db, guild_id=1, guild=ok_join_ix.guild),
+        ctx=GuildContext(guild_id=1, guild=ok_join_ix.guild),
         actor=ok_join_ix.user,
         party=PartyRef.by_id(party.id),
         data=JoinPartyInput(
@@ -331,9 +363,8 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     on_joined.assert_awaited_once_with(ok_join_ix, join_result)
 
     # PartySelfModal: 1 item (Bio only) for permanent member; 2 items (Checkbox + Bio) for temporary member.
-    perm_member = PartyMember(user_id="100", joined_at=now, bio="Bishop")
+    perm_member = make_party_member(user_id=100, joined_at=now, bio="Bishop")
     perm_modal = PartySelfModal(
-        db=db,
         party_id=party.id,
         party_alias="zak",
         member=perm_member,
@@ -345,7 +376,6 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     assert perm_modal.bio_label.description == "Optional note (max 50 chars)."
 
     temp_self_modal = PartySelfModal(
-        db=db,
         party_id=party.id,
         party_alias="zak",
         member=temp_member,
@@ -361,7 +391,7 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
 
     self_result = UpdatePartySelfResult(
         party=party,
-        member=PartyMember(user_id="200", joined_at=now, bio="Shadower"),
+        member=make_party_member(user_id=200, joined_at=now, bio="Shadower"),
         upgraded=True,
         bio_changed=True,
         changed=True,
@@ -371,7 +401,7 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     self_ix = _make_interaction(user_id=200)
     await temp_self_modal.on_submit(self_ix)  # type: ignore[arg-type]
     update_self_mock.assert_awaited_once_with(
-        ctx=GuildContext(db=db, guild_id=1, guild=self_ix.guild),
+        ctx=GuildContext(guild_id=1, guild=self_ix.guild),
         actor=self_ix.user,
         party_id=party.id,
         bio="Shadower",
@@ -393,7 +423,6 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
 async def test_modal_post_commit_on_success_failure_reports_saved_change_instead_of_retry_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    db = MagicMock()
     monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
     party = _make_party()
     assert party.id is not None
@@ -406,7 +435,6 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
         AsyncMock(return_value=CreatePartyResult(party=party)),
     )
     create_modal = CreatePartyModal(
-        db=db,
         on_success=AsyncMock(side_effect=http_err),
     )
     create_modal.name_input._value = "Zakum Run"
@@ -420,7 +448,7 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
     )
 
     # CreatePartyModal without on_success uses escaped fallback confirmation.
-    fallback_create_modal = CreatePartyModal(db=db, on_success=None)
+    fallback_create_modal = CreatePartyModal(on_success=None)
     fallback_create_modal.name_input._value = "Zakum Run"
     fallback_create_modal.alias_input._value = "zak"
     fallback_create_modal.category_select._values = ["quest"]
@@ -439,7 +467,6 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
         AsyncMock(return_value=EditPartyResult(previous=party, party=party)),
     )
     edit_modal = EditPartyModal(
-        db=db,
         party=party,
         on_success=AsyncMock(side_effect=PartyError.not_found(party_id=str(party.id))),
         on_party_deleted=on_deleted,
@@ -453,7 +480,7 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
 
     # 3. JoinPartyModal: post-commit failure after interaction response was already done uses followup.send.
     now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
-    member = PartyMember(user_id="200", joined_at=now)
+    member = make_party_member(user_id=200, joined_at=now)
     monkeypatch.setattr(
         modals_module,
         "join_server_party",
@@ -465,7 +492,6 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
         raise http_err
 
     join_modal = JoinPartyModal(
-        db=db,
         party_id=party.id,
         party_alias="zak",
         on_success=_fail_after_defer,
@@ -494,7 +520,6 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
         ),
     )
     unchanged_self_modal = PartySelfModal(
-        db=db,
         party_id=party.id,
         party_alias="zak",
         member=member,

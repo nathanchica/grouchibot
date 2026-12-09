@@ -2,7 +2,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from db.server_config import clear_server_config_cache
+from data.config.cache import clear_server_config_cache
 
 
 @pytest.fixture(autouse=True)

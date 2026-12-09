@@ -5,7 +5,7 @@ from typing import Final
 
 import discord
 
-from db.models import UserTimeout
+from data.timeout.models import UserTimeout
 from views.common import ViewContext, ViewContextMixin, authorize_admin_interaction
 from views.timeout.formatting import TIMEOUT_LIST_PAGE_SIZE, build_timeout_list_embed
 
@@ -27,7 +27,6 @@ class _PaginationButton(discord.ui.Button["TimeoutListView"]):
         if not await authorize_admin_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            db=view.db,
         ):
             return
 

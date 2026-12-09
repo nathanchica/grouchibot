@@ -3,7 +3,6 @@ from unittest.mock import MagicMock
 import discord
 import pytest
 
-from db.models import ServerConfig
 from services.config.common import (
     build_updated_fame_emojis,
     ensure_not_blocking_self,
@@ -15,6 +14,7 @@ from services.config.common import (
     would_lock_out_admin,
 )
 from services.config.errors import ConfigError, ConfigErrorCode
+from tests.factories import make_server_config
 
 
 def _make_role(role_id: int, name: str, *, is_default: bool = False, position: int = 1) -> MagicMock:
@@ -77,7 +77,7 @@ def test_extract_custom_admin_role_ids_filters_default_and_guild_id_roles():
         _make_role(999, "Mods", is_default=False),
         _make_role(888, "Admins", is_default=False),
     ]
-    assert extract_custom_admin_role_ids(roles=roles, guild_id=111) == ["999", "888"]
+    assert extract_custom_admin_role_ids(roles=roles, guild_id=111) == [999, 888]
     assert extract_custom_admin_role_ids(roles=[], guild_id=111) == []
 
 
@@ -87,7 +87,7 @@ def test_extract_blocked_role_ids_rejects_everyone_and_deduplicates():
         _make_role(888, "TimeoutRole"),
         _make_role(777, "Muted"),
     ]
-    assert extract_blocked_role_ids(roles=roles, guild_id=111) == ["777", "888"]
+    assert extract_blocked_role_ids(roles=roles, guild_id=111) == [777, 888]
     assert extract_blocked_role_ids(roles=[], guild_id=111) == []
 
     for bad_role in (
@@ -148,7 +148,7 @@ def test_validate_emoji_input_rejects_shortcodes_bad_formats_and_external_emojis
 
 
 def test_build_updated_fame_emojis_updates_field_and_enforces_distinctness():
-    cfg = ServerConfig(server_id="111", fame_emoji_id="⭐", defame_emoji_id="👎")
+    cfg = make_server_config(server_id=111, fame_emoji_id="⭐", defame_emoji_id="👎")
 
     assert build_updated_fame_emojis(config=cfg, field="fame", emoji_value=None) == (None, "👎")
     assert build_updated_fame_emojis(config=cfg, field="defame", emoji_value=None) == ("⭐", None)
@@ -170,7 +170,7 @@ def test_validate_party_divider_role_checks_default_bot_presence_and_hierarchy()
     assert validate_party_divider_role(role=None, guild=guild) is None
 
     lower_role = _make_role(500, "--- Parties ---", position=3)
-    assert validate_party_divider_role(role=lower_role, guild=guild) == "500"
+    assert validate_party_divider_role(role=lower_role, guild=guild) == 500
 
     everyone = _make_role(111, "@everyone", is_default=True, position=0)
     with pytest.raises(ConfigError) as everyone_exc:
