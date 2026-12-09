@@ -15,7 +15,7 @@ from services.fame.actions import (
     adjust_user_fame,
     set_user_fame_as_admin,
 )
-from services.fame.common import SLASH_DROP_FAME, SLASH_RAISE_FAME, ResolvedFameReactionEmoji
+from services.fame.common import SLASH_DROP_FAME, SLASH_RAISE_FAME
 from services.fame.errors import FameError, FameErrorCode
 from tests.factories import make_server_config
 
@@ -52,11 +52,9 @@ async def test_adjust_user_fame_raise_drop_self_and_duplicate():
     assert dup_exc.value.context.source == FameSource.FAME_RAISE_COMMAND
     assert dup_exc.value.context.target_ids == ("333",)
 
-    join_emoji = ResolvedFameReactionEmoji(reaction_emoji="👍", emoji_display="👍", react_arg="👍")
     with (
         patch("services.fame.actions.increment_users_fame", new=AsyncMock(return_value={333: 7})) as mock_inc,
         patch("services.fame.actions.decrement_users_fame", new=AsyncMock(return_value={333: 6})) as mock_dec,
-        patch("services.fame.actions.resolve_fame_join_emoji", new=AsyncMock(return_value=join_emoji)) as mock_emoji,
     ):
         raise_res = await adjust_user_fame(
             ctx=ctx,
@@ -71,9 +69,8 @@ async def test_adjust_user_fame_raise_drop_self_and_duplicate():
             spec=SLASH_DROP_FAME,
         )
 
-    assert raise_res == FameActionResult(new_totals={333: 7}, join_emoji=join_emoji)
-    assert drop_res == FameActionResult(new_totals={333: 6}, join_emoji=None)
-    mock_emoji.assert_awaited_once_with(ctx=ctx)
+    assert raise_res == FameActionResult(new_totals={333: 7})
+    assert drop_res == FameActionResult(new_totals={333: 6})
     mock_inc.assert_awaited_once_with(
         server_id=111,
         giver_id=222,

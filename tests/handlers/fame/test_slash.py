@@ -19,7 +19,6 @@ from services.fame.common import (
     SLASH_RAISE_FAME,
     FameActionSpec,
     FameProfileSummary,
-    ResolvedFameReactionEmoji,
 )
 from services.fame.errors import FameError
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
@@ -123,26 +122,20 @@ async def test_handle_slash_adjust_fame_rejects_outside_guild_and_invalid_inputs
 
 
 @pytest.mark.parametrize(
-    ("spec", "join_emoji", "expected_text"),
+    ("spec", "expected_text"),
     [
         (
             SLASH_RAISE_FAME,
-            ResolvedFameReactionEmoji(reaction_emoji="👍", emoji_display="👍", react_arg="👍"),
-            (
-                "<@222> has raised <@333>'s level of fame. "
-                "React to this message with 👍 to also raise their level of fame."
-            ),
+            "<@222> has raised <@333>'s level of fame.",
         ),
         (
             SLASH_DROP_FAME,
-            None,
             "<@222> has dropped <@333>'s level of fame.",
         ),
     ],
 )
 async def test_handle_slash_adjust_fame_success_defers_and_sends_plain_reply(
     spec: FameActionSpec,
-    join_emoji: ResolvedFameReactionEmoji | None,
     expected_text: str,
 ):
     sent_message = MagicMock(spec=discord.Message, id=999, channel=MagicMock(id=555))
@@ -152,10 +145,7 @@ async def test_handle_slash_adjust_fame_success_defers_and_sends_plain_reply(
 
     events: list[str] = []
     interaction.response.defer.side_effect = lambda **kwargs: events.append("defer")
-    result = FameActionResult(
-        new_totals={333: 10},
-        join_emoji=join_emoji,
-    )
+    result = FameActionResult(new_totals={333: 10})
 
     async def fake_adjust(**kwargs):
         events.append("service")
@@ -163,7 +153,7 @@ async def test_handle_slash_adjust_fame_success_defers_and_sends_plain_reply(
 
     with (
         patch("handlers.fame.slash.adjust_user_fame", new=AsyncMock(side_effect=fake_adjust)) as mock_adjust,
-        patch("handlers.fame.common.persist_fame_message_safely", new=AsyncMock(return_value=True)) as mock_save,
+        patch("services.fame.common.create_fame_message", new=AsyncMock()) as mock_create_msg,
     ):
         await handle_slash_adjust_fame(
             interaction=interaction,
@@ -184,26 +174,15 @@ async def test_handle_slash_adjust_fame_success_defers_and_sends_plain_reply(
     send_args = interaction.followup.send.await_args.args
     send_kwargs = interaction.followup.send.await_args.kwargs
     assert send_args == (expected_text,)
-    assert send_kwargs["wait"] is True
+    assert "wait" not in send_kwargs
     assert "view" not in send_kwargs
     allowed_mentions = send_kwargs["allowed_mentions"]
     assert isinstance(allowed_mentions, discord.AllowedMentions)
     assert allowed_mentions.everyone is False
     assert allowed_mentions.roles is False
     assert allowed_mentions.users is False
-
-    if join_emoji is not None:
-        mock_save.assert_awaited_once()
-        assert mock_save.await_args.kwargs["message_id"] == 999
-        assert mock_save.await_args.kwargs["channel_id"] == 555
-        assert mock_save.await_args.kwargs["actor_id"] == 222
-        assert mock_save.await_args.kwargs["target_ids"] == [333]
-        assert mock_save.await_args.kwargs["reaction_emoji"] == join_emoji.reaction_emoji
-        assert mock_save.await_args.kwargs["emoji_display"] == join_emoji.emoji_display
-        sent_message.add_reaction.assert_awaited_once_with(join_emoji.react_arg)
-    else:
-        mock_save.assert_not_awaited()
-        sent_message.add_reaction.assert_not_awaited()
+    mock_create_msg.assert_not_awaited()
+    sent_message.add_reaction.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

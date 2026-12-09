@@ -1,11 +1,16 @@
+import logging
+from collections.abc import Sequence
+from contextlib import nullcontext
+
+import discord
 from discord.ext import commands
 
 from handlers.common import mark_mention_command_succeeded, reply_mention_usage, validate_mention_guild
-from handlers.fame.common import send_fame_reply_message
 from services.context import GuildContext
-from services.fame.common import FameActionSpec
+from services.fame.common import FameActionSpec, persist_fame_message_safely
 from services.fame.errors import FameError
 from services.fame.mentions import (
+    MentionFameResult,
     execute_mention_fame,
     execute_mention_fame_board,
     execute_mention_fame_check,
@@ -24,6 +29,8 @@ from views.fame.formatting import (
     format_fame_reply_message,
 )
 
+logger = logging.getLogger(__name__)
+
 
 async def _send_fame_mention_failure(
     *,
@@ -36,6 +43,98 @@ async def _send_fame_mention_failure(
     await send_non_pinging_reply(context=context, message=message)
 
 
+async def _run_mention_fame_and_reply(
+    *,
+    mention_locks: KeyedAsyncLock[tuple[int, int]],
+    context: commands.Context,
+    args: str | None,
+    spec: FameActionSpec,
+) -> tuple[MentionFameResult, discord.Message | None, bool]:
+    """Executes the fame mention command, sends the reply, and persists join-in tracking when enabled."""
+    outcome = await execute_mention_fame(
+        mention_locks=mention_locks,
+        context=context,
+        args=args,
+        spec=spec,
+    )
+    if outcome.status != "success" or outcome.parsed is None:
+        return outcome, None, False
+
+    mark_mention_command_succeeded(context=context)
+    reply_text = format_fame_reply_message(
+        actor_id=context.author.id,
+        target_ids=[member.id for member in outcome.parsed.targets],
+        action_past=spec.action_past,
+        emoji_display=outcome.join_emoji.emoji_display if outcome.join_emoji is not None else None,
+        join_count=0,
+    )
+    sent = await send_non_pinging_reply(context=context, message=reply_text)
+    if outcome.join_emoji is None:
+        return outcome, sent, False
+
+    persisted = await persist_fame_message_safely(
+        ctx=GuildContext.from_command(context=context),
+        message_id=context.message.id,
+        reply_message_id=sent.id if sent is not None else None,
+        channel_id=context.channel.id,
+        actor_id=context.author.id,
+        target_ids=[member.id for member in outcome.parsed.all_targets],
+        reaction_emoji=outcome.join_emoji.reaction_emoji,
+        emoji_display=outcome.join_emoji.emoji_display,
+    )
+    return outcome, sent, persisted
+
+
+async def _seed_fame_join_reaction(
+    *,
+    message: discord.Message,
+    guild_id: int,
+    react_arg: discord.Emoji | str,
+) -> None:
+    """Best-effort seeds the initial join-in reaction on the author's `@bot fame` message."""
+    try:
+        await message.add_reaction(react_arg)
+    except discord.HTTPException as err:
+        logger.warning(
+            "Failed to add initial fame reaction on message %s in server %s (status=%s)",
+            message.id,
+            guild_id,
+            err.status,
+        )
+
+
+async def _strip_unpersisted_join_prompt(
+    *,
+    sent: discord.Message | None,
+    guild_id: int,
+    actor_id: int,
+    target_ids: Sequence[int],
+    action_past: str,
+) -> None:
+    """Best-effort strips the join-in prompt from the bot reply when DB persistence failed."""
+    if sent is None or not hasattr(sent, "edit"):
+        return
+    fallback_content = format_fame_reply_message(
+        actor_id=actor_id,
+        target_ids=target_ids,
+        action_past=action_past,
+        emoji_display=None,
+        join_count=0,
+    )
+    try:
+        await sent.edit(
+            content=fallback_content,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    except discord.HTTPException as err:
+        logger.warning(
+            "Failed to strip unpersisted fame reaction prompt on message %s in server %s (status=%s)",
+            sent.id,
+            guild_id,
+            err.status,
+        )
+
+
 async def handle_mention_fame(
     *,
     bot: commands.Bot,
@@ -45,17 +144,24 @@ async def handle_mention_fame(
     spec: FameActionSpec,
     doc: CommandDoc,
     command_path: str,
+    message_locks: KeyedAsyncLock[int] | None = None,
 ) -> None:
     """Handles `@bot fame` and `@bot defame` mention commands for 1-50 targets."""
     if not await validate_mention_guild(context=context):
         return
 
-    outcome = await execute_mention_fame(
-        mention_locks=mention_locks,
-        context=context,
-        args=args,
-        spec=spec,
+    lock_cm = (
+        message_locks.acquire(context.message.id)
+        if spec.include_join_in_reaction and message_locks is not None
+        else nullcontext()
     )
+    async with lock_cm:
+        outcome, sent, persisted = await _run_mention_fame_and_reply(
+            mention_locks=mention_locks,
+            context=context,
+            args=args,
+            spec=spec,
+        )
 
     if outcome.status == "already_executed":
         mark_mention_command_succeeded(context=context)
@@ -67,23 +173,23 @@ async def handle_mention_fame(
         await _send_fame_mention_failure(context=context, status=outcome.status, error=outcome.error)
         return
 
-    mark_mention_command_succeeded(context=context)
+    if outcome.join_emoji is None:
+        return
 
-    reply_text = format_fame_reply_message(
+    if persisted:
+        await _seed_fame_join_reaction(
+            message=context.message,
+            guild_id=context.guild.id,
+            react_arg=outcome.join_emoji.react_arg,
+        )
+        return
+
+    await _strip_unpersisted_join_prompt(
+        sent=sent,
+        guild_id=context.guild.id,
         actor_id=context.author.id,
         target_ids=[member.id for member in outcome.parsed.targets],
         action_past=spec.action_past,
-        emoji_display=outcome.join_emoji.emoji_display if outcome.join_emoji is not None else None,
-        join_count=0,
-    )
-    ctx = GuildContext.from_command(context=context)
-    await send_fame_reply_message(
-        ctx=ctx,
-        channel_id=context.channel.id,
-        actor_id=context.author.id,
-        target_ids=[member.id for member in outcome.parsed.all_targets],
-        join_emoji=outcome.join_emoji,
-        send_reply=lambda: send_non_pinging_reply(context=context, message=reply_text),
     )
 
 

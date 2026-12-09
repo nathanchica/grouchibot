@@ -12,7 +12,7 @@ FAME_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
             summary=(
                 f"Raise fame by 1 for up to {MAX_FAME_TARGETS} mentioned users "
                 "(any trailing text after targets is ignored). "
-                "Others can react to the bot's reply to also raise their fame."
+                "Others can react to your message to also raise their fame."
             ),
         ),
         CommandDoc(

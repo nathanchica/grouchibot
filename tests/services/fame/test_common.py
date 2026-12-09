@@ -139,6 +139,7 @@ async def test_persist_fame_message_safely_success_and_error_fallback(caplog: py
         ok = await persist_fame_message_safely(
             ctx=ctx,
             message_id=999,
+            reply_message_id=1001,
             channel_id=555,
             actor_id=222,
             target_ids=[333, 444],
@@ -156,6 +157,7 @@ async def test_persist_fame_message_safely_success_and_error_fallback(caplog: py
         reaction_emoji="👍",
         emoji_display="👍",
         curr_time=now,
+        reply_message_id=1001,
     )
 
     with (
@@ -231,7 +233,7 @@ def test_fame_action_spec_presets():
     assert SLASH_RAISE_FAME.action_past == "raised"
     assert SLASH_RAISE_FAME.delta == 1
     assert SLASH_RAISE_FAME.source == FameSource.FAME_RAISE_COMMAND
-    assert SLASH_RAISE_FAME.include_join_in_reaction is True
+    assert SLASH_RAISE_FAME.include_join_in_reaction is False
 
     assert SLASH_DROP_FAME.action == "drop"
     assert SLASH_DROP_FAME.action_past == "dropped"

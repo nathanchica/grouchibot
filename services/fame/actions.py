@@ -12,7 +12,7 @@ from data.fame.mutations import (
 )
 from services.common import authorize_server_admin, resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
-from services.fame.common import FameActionSpec, ResolvedFameReactionEmoji, resolve_fame_join_emoji
+from services.fame.common import FameActionSpec
 from services.fame.errors import FameError
 
 logger = logging.getLogger(__name__)
@@ -23,7 +23,6 @@ class FameActionResult:
     """Outcome of a single-target raise/drop fame command."""
 
     new_totals: dict[int, int]
-    join_emoji: ResolvedFameReactionEmoji | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,7 +40,7 @@ async def adjust_user_fame(
     target: UserTarget,
     spec: FameActionSpec,
 ) -> FameActionResult:
-    """Applies a single-target fame adjustment and resolves join-in emoji metadata when needed."""
+    """Applies a single-target fame adjustment."""
     actor_id = resolve_user_target_id(target=actor)
     target_id = resolve_user_target_id(target=target)
     if actor_id == target_id:
@@ -71,11 +70,7 @@ async def adjust_user_fame(
     except DuplicateRecordError as err:
         raise FameError.duplicate_action(source=spec.source, target_ids=[target_id]) from err
 
-    join_emoji = await resolve_fame_join_emoji(ctx=ctx) if spec.include_join_in_reaction else None
-    return FameActionResult(
-        new_totals=new_totals,
-        join_emoji=join_emoji,
-    )
+    return FameActionResult(new_totals=new_totals)
 
 
 async def set_user_fame_as_admin(

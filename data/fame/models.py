@@ -3,7 +3,7 @@ from datetime import datetime
 from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Identity, Index, Text, desc, func, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from data.common.models import Base, CreatedAtMixin, Snowflake, UTCDateTime, str_enum_column
+from data.common.models import Base, CreatedAtMixin, OptionalSnowflake, Snowflake, UTCDateTime, str_enum_column
 from data.fame.constants import FameSource, FameTransactionType
 
 
@@ -96,7 +96,7 @@ class FameTransaction(Base):
 
 
 class FameMessage(CreatedAtMixin, Base):
-    """Persisted bot fame reply metadata stored in `fame_messages`."""
+    """Persisted tracked fame message metadata stored in `fame_messages`."""
 
     __tablename__ = "fame_messages"
 
@@ -104,6 +104,7 @@ class FameMessage(CreatedAtMixin, Base):
     server_id: Mapped[Snowflake]
     channel_id: Mapped[Snowflake]
     actor_id: Mapped[Snowflake]
+    reply_message_id: Mapped[OptionalSnowflake] = mapped_column(default=None)
     reaction_emoji: Mapped[str] = mapped_column(Text, nullable=False)
     emoji_display: Mapped[str] = mapped_column(Text, nullable=False)
     join_count: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default=text("0"))
@@ -121,6 +122,7 @@ class FameMessage(CreatedAtMixin, Base):
         CheckConstraint("server_id > 0", name="server_id_positive"),
         CheckConstraint("channel_id > 0", name="channel_id_positive"),
         CheckConstraint("actor_id > 0", name="actor_id_positive"),
+        CheckConstraint("reply_message_id IS NULL OR reply_message_id > 0", name="reply_message_id_positive"),
         CheckConstraint("reaction_emoji ~ '[^[:space:]]'", name="reaction_emoji_nonempty"),
         CheckConstraint("emoji_display ~ '[^[:space:]]'", name="emoji_display_nonempty"),
         CheckConstraint("join_count >= 0", name="join_count_nonnegative"),
@@ -138,7 +140,7 @@ class FameMessage(CreatedAtMixin, Base):
 
 
 class FameMessageTarget(Base):
-    """Unique ordered target user entry for a persisted fame reply stored in `fame_message_targets`."""
+    """Unique ordered target user entry for a tracked fame message stored in `fame_message_targets`."""
 
     __tablename__ = "fame_message_targets"
 

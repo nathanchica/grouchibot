@@ -267,6 +267,7 @@ def test_fame_and_party_result_dataclasses_are_frozen():
     fame_reaction_res = FameMessageReactionResult(
         applied=True,
         message_id=999,
+        reply_message_id=1000,
         server_id=111,
         channel_id=555,
         actor_id=222,

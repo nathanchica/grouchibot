@@ -14,12 +14,14 @@ from services.errors import RestrictionVerificationError, TimeoutLookupError
 from services.fame.errors import FameError
 from services.fame.reactions import (
     REACTION_FAME_MAX_AGE,
-    FameReplyReactionCheck,
+    FameJoinReactionCheck,
     FameReplyReactionUpdate,
     get_reaction_fame_delta,
-    record_fame_reply_reaction,
+    load_reaction_server_config,
+    matches_fame_join_emoji,
+    record_fame_join_reaction,
     record_reaction_fame,
-    resolve_fame_reply_reaction,
+    resolve_fame_join_reaction,
     resolve_reaction_fame_delta,
 )
 from tests.factories import make_server_config
@@ -43,11 +45,60 @@ def test_get_reaction_fame_delta_matches_and_misses():
     assert get_reaction_fame_delta(config=heart_cfg, reaction_emoji="777") is None
 
 
-async def test_resolve_fame_reply_reaction_checks_message_emoji_actor_targets_and_restrictions(
+async def test_load_reaction_server_config_and_matches_fame_join_emoji(caplog: pytest.LogCaptureFixture):
+    cfg = make_server_config(server_id=111)
+    with patch("services.fame.reactions.get_server_config", new=AsyncMock(return_value=cfg)):
+        assert await load_reaction_server_config(server_id=111) is cfg
+
+    with (
+        caplog.at_level(logging.ERROR, logger="services.fame.reactions"),
+        patch("services.fame.reactions.get_server_config", new=AsyncMock(side_effect=RuntimeError("pg down"))),
+    ):
+        assert await load_reaction_server_config(server_id=111) is None
+    assert "Failed to load server config for reaction fame in server 111" in caplog.text
+
+    # Unset fame_emoji_id falls back to 👍
+    unconfigured_cfg = make_server_config(server_id=111)
+    assert matches_fame_join_emoji(config=unconfigured_cfg, reaction_emoji="👍")
+    assert not matches_fame_join_emoji(config=unconfigured_cfg, reaction_emoji="⭐")
+
+    # Unicode with VS16 normalization
+    unicode_cfg = make_server_config(server_id=111, fame_emoji_id="⭐")
+    assert matches_fame_join_emoji(config=unicode_cfg, reaction_emoji="⭐️")
+    assert not matches_fame_join_emoji(config=unicode_cfg, reaction_emoji="👍")
+
+    # Custom emoji: available, unavailable/missing fallback to 👍, and guild=None
+    guild = MagicMock(spec=discord.Guild)
+    available_emoji = MagicMock(spec=discord.Emoji)
+    available_emoji.available = True
+    unavailable_emoji = MagicMock(spec=discord.Emoji)
+    unavailable_emoji.available = False
+    guild.get_emoji = MagicMock(side_effect=lambda eid: {777: available_emoji, 888: unavailable_emoji}.get(eid))
+
+    custom_ok_cfg = make_server_config(server_id=111, fame_emoji_id="777")
+    assert matches_fame_join_emoji(config=custom_ok_cfg, reaction_emoji="777", guild=guild)
+    assert not matches_fame_join_emoji(config=custom_ok_cfg, reaction_emoji="👍", guild=guild)
+
+    # When guild is None, accept either the custom emoji ID or fallback 👍 so DB check can decide
+    assert matches_fame_join_emoji(config=custom_ok_cfg, reaction_emoji="777", guild=None)
+    assert matches_fame_join_emoji(config=custom_ok_cfg, reaction_emoji="👍", guild=None)
+    assert not matches_fame_join_emoji(config=custom_ok_cfg, reaction_emoji="🔥", guild=None)
+
+    custom_unavailable_cfg = make_server_config(server_id=111, fame_emoji_id="888")
+    assert matches_fame_join_emoji(config=custom_unavailable_cfg, reaction_emoji="👍", guild=guild)
+    assert not matches_fame_join_emoji(config=custom_unavailable_cfg, reaction_emoji="888", guild=guild)
+
+    custom_missing_cfg = make_server_config(server_id=111, fame_emoji_id="999")
+    assert matches_fame_join_emoji(config=custom_missing_cfg, reaction_emoji="👍", guild=guild)
+    assert not matches_fame_join_emoji(config=custom_missing_cfg, reaction_emoji="999", guild=guild)
+
+
+async def test_resolve_fame_join_reaction_checks_message_emoji_actor_targets_and_restrictions(
     caplog: pytest.LogCaptureFixture,
 ):
     pg_msg = SimpleNamespace(
         message_id=999,
+        reply_message_id=1000,
         server_id=111,
         channel_id=555,
         actor_id=222,
@@ -61,34 +112,34 @@ async def test_resolve_fame_reply_reaction_checks_message_emoji_actor_targets_an
         caplog.at_level(logging.ERROR),
         patch("services.fame.reactions.get_fame_message", new=AsyncMock(side_effect=RuntimeError("pg down"))),
     ):
-        db_err = await resolve_fame_reply_reaction(guild_id=111, message_id=999, user_id=444, reaction_emoji="⭐")
-    assert db_err == FameReplyReactionCheck(is_fame_message=False, ready=False)
+        db_err = await resolve_fame_join_reaction(guild_id=111, message_id=999, user_id=444, reaction_emoji="⭐")
+    assert db_err == FameJoinReactionCheck(status="error")
     assert "Failed to load tracked fame message 999" in caplog.text
 
     with patch("services.fame.reactions.get_fame_message", new=AsyncMock(return_value=None)):
-        assert await resolve_fame_reply_reaction(
+        assert await resolve_fame_join_reaction(
             guild_id=111, message_id=999, user_id=444, reaction_emoji="⭐"
-        ) == FameReplyReactionCheck(is_fame_message=False, ready=False)
+        ) == FameJoinReactionCheck(status="not_found")
 
     with patch("services.fame.reactions.get_fame_message", new=AsyncMock(return_value=pg_msg)):
         # Wrong guild
-        assert await resolve_fame_reply_reaction(
+        assert await resolve_fame_join_reaction(
             guild_id=999, message_id=999, user_id=444, reaction_emoji="⭐"
-        ) == FameReplyReactionCheck(is_fame_message=True, ready=False)
-        # Wrong emoji
-        assert await resolve_fame_reply_reaction(
+        ) == FameJoinReactionCheck(status="ineligible")
+        # Wrong / newly configured emoji on old tracked message
+        assert await resolve_fame_join_reaction(
             guild_id=111, message_id=999, user_id=444, reaction_emoji="🔥"
-        ) == FameReplyReactionCheck(is_fame_message=True, ready=False)
+        ) == FameJoinReactionCheck(status="ineligible")
         # Original actor
-        assert await resolve_fame_reply_reaction(
+        assert await resolve_fame_join_reaction(
             guild_id=111, message_id=999, user_id=222, reaction_emoji="⭐"
-        ) == FameReplyReactionCheck(is_fame_message=True, ready=False)
+        ) == FameJoinReactionCheck(status="ineligible")
         # Sole target
-        assert await resolve_fame_reply_reaction(
+        assert await resolve_fame_join_reaction(
             guild_id=111, message_id=999, user_id=333, reaction_emoji="⭐"
-        ) == FameReplyReactionCheck(is_fame_message=True, ready=False)
+        ) == FameJoinReactionCheck(status="ineligible")
 
-    # Blocked role / timeout / verification error -> is_fame_message=True, ready=False
+    # Blocked role / timeout / verification error -> status="ineligible"
     for restriction_side_effect in (
         [UserRestriction.blocked_role()],
         [UserRestriction.timeout(expires_at=datetime.now(UTC) + timedelta(minutes=5))],
@@ -99,17 +150,18 @@ async def test_resolve_fame_reply_reaction_checks_message_emoji_actor_targets_an
             patch("services.fame.reactions.get_fame_message", new=AsyncMock(return_value=pg_msg)),
             patch("services.fame.reactions.check_user_restriction", new=AsyncMock(side_effect=restriction_side_effect)),
         ):
-            res = await resolve_fame_reply_reaction(
+            res = await resolve_fame_join_reaction(
                 guild_id=111,
                 message_id=999,
                 user_id=444,
                 reaction_emoji="⭐️",
             )
-        assert res == FameReplyReactionCheck(is_fame_message=True, ready=False)
+        assert res == FameJoinReactionCheck(status="ineligible")
 
     # Party message allows target self-skip when actor is also in target_ids, and normalizes emoji variation selectors
     party_msg = SimpleNamespace(
         message_id=999,
+        reply_message_id=1000,
         server_id=111,
         channel_id=555,
         actor_id=222,
@@ -120,30 +172,34 @@ async def test_resolve_fame_reply_reaction_checks_message_emoji_actor_targets_an
     )
     reactor = MagicMock(spec=discord.Member, id=333)
     guild = MagicMock(spec=discord.Guild)
+    cfg = make_server_config(server_id=111, fame_emoji_id="⭐")
     with (
         patch("services.fame.reactions.get_fame_message", new=AsyncMock(return_value=party_msg)),
         patch("services.fame.reactions.check_user_restriction", new=AsyncMock(return_value=None)) as mock_check,
     ):
-        ready = await resolve_fame_reply_reaction(
+        ready = await resolve_fame_join_reaction(
             guild_id=111,
             message_id=999,
             user_id=333,
             reaction_emoji="⭐️",
             reactor=reactor,
             guild=guild,
+            config=cfg,
         )
-    assert ready == FameReplyReactionCheck(is_fame_message=True, ready=True)
+    assert ready == FameJoinReactionCheck(status="ready")
     mock_check.assert_awaited_once_with(
         guild_id=111,
         user=reactor,
+        config=cfg,
         guild=guild,
     )
 
 
-async def test_record_fame_reply_reaction_outcomes_and_error_handling(caplog: pytest.LogCaptureFixture):
+async def test_record_fame_join_reaction_outcomes_and_error_handling(caplog: pytest.LogCaptureFixture):
     pg_res = FameMessageReactionResult(
         applied=True,
         message_id=999,
+        reply_message_id=1000,
         server_id=111,
         channel_id=555,
         actor_id=222,
@@ -153,20 +209,36 @@ async def test_record_fame_reply_reaction_outcomes_and_error_handling(caplog: py
         join_count=2,
     )
     with patch("services.fame.reactions.record_fame_message_reaction", new=AsyncMock(return_value=pg_res)):
-        update = await record_fame_reply_reaction(guild_id=111, message_id=999, giver_id=444)
+        update = await record_fame_join_reaction(guild_id=111, message_id=999, giver_id=444)
     assert update == FameReplyReactionUpdate(
         server_id=111,
         channel_id=555,
-        message_id=999,
+        reply_message_id=1000,
         actor_id=222,
         display_target_ids=(333,),
         emoji_display="👍",
         join_count=2,
     )
 
+    no_reply_res = FameMessageReactionResult(
+        applied=True,
+        message_id=999,
+        reply_message_id=None,
+        server_id=111,
+        channel_id=555,
+        actor_id=222,
+        display_target_ids=(333,),
+        receiver_ids=(333,),
+        emoji_display="👍",
+        join_count=2,
+    )
+    with patch("services.fame.reactions.record_fame_message_reaction", new=AsyncMock(return_value=no_reply_res)):
+        assert await record_fame_join_reaction(guild_id=111, message_id=999, giver_id=444) is None
+
     unapplied = FameMessageReactionResult(
         applied=False,
         message_id=999,
+        reply_message_id=1000,
         server_id=111,
         channel_id=555,
         actor_id=222,
@@ -176,7 +248,7 @@ async def test_record_fame_reply_reaction_outcomes_and_error_handling(caplog: py
         join_count=2,
     )
     with patch("services.fame.reactions.record_fame_message_reaction", new=AsyncMock(return_value=unapplied)):
-        assert await record_fame_reply_reaction(guild_id=111, message_id=999, giver_id=333) is None
+        assert await record_fame_join_reaction(guild_id=111, message_id=999, giver_id=333) is None
 
     for expected_err in (DuplicateRecordError("dup"), FameError.self_fame(action="raise")):
         with (
@@ -186,7 +258,7 @@ async def test_record_fame_reply_reaction_outcomes_and_error_handling(caplog: py
                 new=AsyncMock(side_effect=expected_err),
             ),
         ):
-            assert await record_fame_reply_reaction(guild_id=111, message_id=999, giver_id=444) is None
+            assert await record_fame_join_reaction(guild_id=111, message_id=999, giver_id=444) is None
     assert caplog.text == ""
 
     with (
@@ -196,8 +268,8 @@ async def test_record_fame_reply_reaction_outcomes_and_error_handling(caplog: py
             new=AsyncMock(side_effect=RuntimeError("pg write error")),
         ),
     ):
-        assert await record_fame_reply_reaction(guild_id=111, message_id=999, giver_id=444) is None
-    assert "Failed to record fame reply reaction on message 999 by user 444 in server 111" in caplog.text
+        assert await record_fame_join_reaction(guild_id=111, message_id=999, giver_id=444) is None
+    assert "Failed to record fame join-in reaction on message 999 by user 444 in server 111" in caplog.text
 
 
 async def test_resolve_reaction_fame_delta_handles_errors_restrictions_and_matches(caplog: pytest.LogCaptureFixture):
@@ -274,6 +346,24 @@ async def test_resolve_reaction_fame_delta_handles_errors_restrictions_and_match
         )
     assert mock_check.await_args.kwargs["user"] is reactor
     assert mock_check.await_args.kwargs["guild"] is guild
+
+    # Passing pre-loaded config skips get_server_config
+    with (
+        patch("services.fame.reactions.get_server_config", new=AsyncMock()) as mock_get_cfg,
+        patch("services.fame.reactions.check_user_restriction", new=AsyncMock(return_value=None)),
+    ):
+        assert (
+            await resolve_reaction_fame_delta(
+                server_id=111,
+                user_id=222,
+                reaction_emoji="777",
+                reactor=reactor,
+                guild=guild,
+                config=cfg,
+            )
+            == 1
+        )
+    mock_get_cfg.assert_not_awaited()
 
 
 async def test_resolve_reaction_fame_delta_fetches_member_or_fails_closed_when_blocklist_configured():

@@ -54,7 +54,7 @@ def _parse_create_table_ddl(stmt: str) -> tuple[str, list[str], list[str]]:
         current.append(ch)
     if current:
         parts.append("".join(current).strip())
-    columns = [part for part in parts if not part.startswith("CONSTRAINT ")]
+    columns = sorted(part for part in parts if not part.startswith("CONSTRAINT "))
     constraints = sorted(part for part in parts if part.startswith("CONSTRAINT "))
     return table_name, columns, constraints
 
@@ -95,6 +95,12 @@ def _extract_migration_ddl(sql_text: str) -> tuple[dict[str, tuple[list[str], li
                 table_name, constraint_sql = add_ck.group(1), add_ck.group(2)
                 columns, constraints = tables[table_name]
                 tables[table_name] = (columns, sorted([*constraints, constraint_sql]))
+                continue
+            add_col = re.match(r"^ALTER TABLE (\w+) ADD COLUMN (.*)$", stmt)
+            if add_col is not None:
+                table_name, column_sql = add_col.group(1), add_col.group(2)
+                columns, constraints = tables[table_name]
+                tables[table_name] = (sorted([*columns, column_sql]), constraints)
     return tables, set(indexes_by_name.values())
 
 
@@ -208,7 +214,7 @@ def test_alembic_script_directory_has_single_head():
     cfg = _make_alembic_config()
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0002_fame_reply_messages"]
+    assert heads == ["0003_fame_message_reply_id"]
 
 
 def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytest.MonkeyPatch):
@@ -228,6 +234,7 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
         assert f"ck_{table_name}_ck_" not in upgrade_sql
 
     assert "CREATE TABLE alembic_version (" in upgrade_sql
+    assert "DELETE FROM fame_messages;" in upgrade_sql
     assert "id BIGINT GENERATED ALWAYS AS IDENTITY" in upgrade_sql
     assert "sort_order BIGINT GENERATED ALWAYS AS IDENTITY" in upgrade_sql
     assert "CREATE TABLE fame_message_targets (" in upgrade_sql
@@ -278,10 +285,17 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
 
     step_down_buf = io.StringIO()
     step_down_cfg = _make_alembic_config(output_buffer=step_down_buf)
-    command.downgrade(step_down_cfg, "0002_fame_reply_messages:0001_initial_schema", sql=True)
+    command.downgrade(step_down_cfg, "0003_fame_message_reply_id:0002_fame_reply_messages", sql=True)
     step_down_sql = step_down_buf.getvalue()
-    assert "DROP TABLE fame_message_targets;" in step_down_sql
-    assert "DROP TABLE fame_messages;" in step_down_sql
-    assert "CREATE TABLE fame_cards (" in step_down_sql
-    assert "CREATE TABLE fame_card_targets (" in step_down_sql
-    assert "ck_fame_transactions_source" not in step_down_sql
+    assert "DROP CONSTRAINT ck_fame_messages_reply_message_id_positive;" in step_down_sql
+    assert "DROP COLUMN reply_message_id;" in step_down_sql
+
+    step_down_0002_buf = io.StringIO()
+    step_down_0002_cfg = _make_alembic_config(output_buffer=step_down_0002_buf)
+    command.downgrade(step_down_0002_cfg, "0002_fame_reply_messages:0001_initial_schema", sql=True)
+    step_down_0002_sql = step_down_0002_buf.getvalue()
+    assert "DROP TABLE fame_message_targets;" in step_down_0002_sql
+    assert "DROP TABLE fame_messages;" in step_down_0002_sql
+    assert "CREATE TABLE fame_cards (" in step_down_0002_sql
+    assert "CREATE TABLE fame_card_targets (" in step_down_0002_sql
+    assert "ck_fame_transactions_source" not in step_down_0002_sql

@@ -31,6 +31,7 @@ async def test_setup_registers_fame_cog_commands_and_debouncer():
     assert isinstance(cog, FameCog)
     assert cog.bot is bot
     assert isinstance(cog._mention_locks, KeyedAsyncLock)
+    assert isinstance(cog._message_locks, KeyedAsyncLock)
     assert isinstance(cog._edit_debouncer, FameMessageEditDebouncer)
 
     # Slash group & subcommands
@@ -197,6 +198,7 @@ async def test_mention_fame_groups_delegate_to_handler(
         spec=expected_spec,
         doc=expected_doc,
         command_path=expected_path,
+        message_locks=cog._message_locks,
     )
 
 
@@ -242,4 +244,5 @@ async def test_on_raw_reaction_add_delegates_to_handler():
         bot=bot,
         payload=payload,
         debouncer=cog._edit_debouncer,
+        message_locks=cog._message_locks,
     )

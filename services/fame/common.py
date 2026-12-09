@@ -39,7 +39,7 @@ SLASH_RAISE_FAME: Final[FameActionSpec] = FameActionSpec(
     action_past="raised",
     delta=1,
     source=FameSource.FAME_RAISE_COMMAND,
-    include_join_in_reaction=True,
+    include_join_in_reaction=False,
 )
 SLASH_DROP_FAME: Final[FameActionSpec] = FameActionSpec(
     action="drop",
@@ -74,11 +74,25 @@ class FameProfileSummary:
 
 @dataclass(frozen=True, slots=True)
 class ResolvedFameReactionEmoji:
-    """Resolved emoji metadata for bot fame reply text, persistence, and `add_reaction`."""
+    """Resolved emoji metadata for fame reply prompt text, persistence, and author-message `add_reaction`."""
 
     reaction_emoji: str
     emoji_display: str
     react_arg: discord.Emoji | str
+
+
+def get_available_guild_emoji(
+    *,
+    guild: discord.Guild | None,
+    emoji_id: str,
+) -> discord.Emoji | None:
+    """Returns the guild's custom emoji for numeric `emoji_id` when cached and available."""
+    if guild is None or not emoji_id.isdigit():
+        return None
+    guild_emoji = guild.get_emoji(int(emoji_id))
+    if guild_emoji is not None and getattr(guild_emoji, "available", True) is not False:
+        return guild_emoji
+    return None
 
 
 def validate_fame_target(
@@ -130,8 +144,8 @@ async def resolve_fame_join_emoji(*, ctx: GuildContext) -> ResolvedFameReactionE
         guild = ctx.guild
         if guild is None and ctx.bot is not None:
             guild = ctx.bot.get_guild(ctx.guild_id)
-        guild_emoji = guild.get_emoji(int(fame_emoji_id)) if guild is not None else None
-        if guild_emoji is not None and getattr(guild_emoji, "available", True) is not False:
+        guild_emoji = get_available_guild_emoji(guild=guild, emoji_id=fame_emoji_id)
+        if guild_emoji is not None:
             return ResolvedFameReactionEmoji(
                 reaction_emoji=fame_emoji_id,
                 emoji_display=str(guild_emoji),
@@ -155,6 +169,7 @@ async def persist_fame_message_safely(
     target_ids: Sequence[int],
     reaction_emoji: str,
     emoji_display: str,
+    reply_message_id: int | None = None,
 ) -> bool:
     """Persists a tracked `FameMessage`, logging and returning False on DB errors without failing the command."""
     curr_time = resolve_now(now=ctx.now)
@@ -168,6 +183,7 @@ async def persist_fame_message_safely(
             reaction_emoji=reaction_emoji,
             emoji_display=emoji_display,
             curr_time=curr_time,
+            reply_message_id=reply_message_id,
         )
         return True
     except Exception:

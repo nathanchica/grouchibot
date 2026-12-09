@@ -3,7 +3,6 @@ import logging
 import discord
 
 from handlers.common import validate_interaction_guild
-from handlers.fame.common import send_fame_reply_message
 from services.common import get_embed_color
 from services.context import GuildContext
 from services.errors import AdminPermissionError
@@ -70,7 +69,7 @@ async def handle_slash_adjust_fame(
     await interaction.response.defer()
     ctx = GuildContext.from_interaction(interaction=interaction)
     try:
-        result = await adjust_user_fame(
+        await adjust_user_fame(
             ctx=ctx,
             actor=interaction.user,
             target=user,
@@ -88,25 +87,12 @@ async def handle_slash_adjust_fame(
         actor_id=interaction.user.id,
         target_ids=[user.id],
         action_past=spec.action_past,
-        emoji_display=result.join_emoji.emoji_display if result.join_emoji is not None else None,
+        emoji_display=None,
         join_count=0,
     )
-    channel_id = (
-        interaction.channel_id
-        if interaction.channel_id is not None
-        else getattr(getattr(interaction, "channel", None), "id", None)
-    )
-    await send_fame_reply_message(
-        ctx=ctx,
-        channel_id=channel_id,
-        actor_id=interaction.user.id,
-        target_ids=[user.id],
-        join_emoji=result.join_emoji,
-        send_reply=lambda: interaction.followup.send(
-            reply_text,
-            allowed_mentions=discord.AllowedMentions.none(),
-            wait=True,
-        ),
+    await interaction.followup.send(
+        reply_text,
+        allowed_mentions=discord.AllowedMentions.none(),
     )
 
 

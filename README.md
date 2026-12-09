@@ -7,13 +7,13 @@ A simple Python Discord bot with various features
 - **Slash Commands**:
   - `/time`: Returns the current time in UTC time, and local timestamp.
   - `/fame board`: Leaderboard report with custom embed and banner.
-  - `/fame raise @user`: Increments target user's fame level by 1 with a plain non-pinging reply and reaction join-in prompt (seeded by the bot with the server's configured fame emoji, or `👍` if unset).
+  - `/fame raise @user`: Increments target user's fame level by 1 with a plain non-pinging reply.
   - `/fame drop @user`: Decrements target user's fame level by 1 with a plain non-pinging reply.
   - `/fame set @user <value>`: Overwrites a user's fame level to a specified value.
   - `/fame check [@user]`: Checks a user's fame level (defaults to yourself).
 - **Mention Commands**:
   - `@grouchibot help`: Displays a usage overview of all available top-level mention commands.
-  - `@grouchibot fame @user...`: Increments 1–50 mentioned users' fame levels by 1 (ignoring any trailing text), supports party self-inclusion, and replies with a plain non-pinging message and reaction join-in prompt (`@actor and x other members have raised...`). See the [Fame Guide](docs/Fame.md) for details.
+  - `@grouchibot fame @user...`: Increments 1–50 mentioned users' fame levels by 1 (ignoring any trailing text), supports party self-inclusion, seeds the fame emoji reaction on the author's message, and replies with a plain non-pinging live-counter message (`@actor and x other members have raised...`). See the [Fame Guide](docs/Fame.md) for details.
   - `@grouchibot fame check @user`: Checks a mentioned user's fame level (returns the same fame profile embed as `/fame check @user`).
   - `@grouchibot fame board`: Displays the server's fame board sorted by fame level descending, showing each user's clickable profile name, current fame level, and past 7-day delta (25 per page with caller-only pagination controls). See the [Fame Guide](docs/Fame.md) for details.
   - `@grouchibot defame @user...`: Decrements 1–50 mentioned users' fame levels by 1 (ignoring any trailing text) with a plain non-pinging reply. See the [Fame Guide](docs/Fame.md) for details.
@@ -27,7 +27,7 @@ A simple Python Discord bot with various features
   - `@grouchibot timeout cancel @user` *(Admin only)*: Ends a user's active bot timeout early (admins cannot cancel their own timeout).
   - `@grouchibot timeout list` *(Admin only)*: Lists all currently timed-out users and when their timeouts expire. See the [Timeout Guide](docs/Timeout.md) for details.
 - **Reaction-Based Fame**:
-  - Reacting to a bot fame reply with its prompted emoji (`👍` by default, or the server's configured fame emoji) raises the targets' fame once per eligible reactor and updates the reply count (`@actor and x other members...`) with debounced edits.
+  - Reacting to a `@grouchibot fame` message with its prompted emoji (`👍` by default, or the server's configured fame emoji) raises the targets' fame once per eligible reactor and updates the bot's reply count (`@actor and x other members...`) with debounced edits.
   - Reacting to any user message sent within the last 24 hours using a server's configured fame or defame emoji (standard Unicode emoji like `⭐` or custom server emoji) silently raises (+1) or drops (-1) the author's fame once per user per message, ignoring self-reactions, bots, system accounts, restricted users, and webhooks.
 
 ### Technical Features

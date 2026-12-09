@@ -23,10 +23,11 @@ class UserFameTotalsPage:
 
 @dataclass(frozen=True, slots=True)
 class FameMessageReactionResult:
-    """Outcome of recording a join-in reaction on a persisted fame reply message."""
+    """Outcome of recording a join-in reaction on a tracked fame message."""
 
     applied: bool
     message_id: int
+    reply_message_id: int | None
     server_id: int
     channel_id: int
     actor_id: int
