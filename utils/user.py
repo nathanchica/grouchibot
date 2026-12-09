@@ -139,6 +139,10 @@ async def _resolve_member_by_id(
     guild: discord.Guild,
     user_id: int,
 ) -> discord.Member | None:
+    actor = getattr(context, "author", None)
+    if isinstance(actor, discord.Member) and actor.id == user_id:
+        return actor
+
     member = guild.get_member(user_id)
     if isinstance(member, discord.Member):
         return member
@@ -175,6 +179,14 @@ async def _resolve_member_by_name(
         return await commands.MemberConverter().convert(context, name)
     except (commands.BadArgument, TimeoutError):
         return None
+
+
+async def resolve_guild_member_by_id(*, context: commands.Context, user_id: int) -> discord.Member | None:
+    """Resolves a guild member by ID from `context.author`, local caches, or `guild.fetch_member`."""
+    guild = getattr(context, "guild", None)
+    if guild is None:
+        return None
+    return await _resolve_member_by_id(context=context, guild=guild, user_id=user_id)
 
 
 async def resolve_guild_member(*, context: commands.Context, token: str) -> discord.Member | None:

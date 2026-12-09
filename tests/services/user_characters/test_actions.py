@@ -1,0 +1,267 @@
+import dataclasses
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from data.common.errors import DuplicateRecordError, UserCharacterCapacityError
+from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
+from data.metrics.types import FlushUsageMetricsResult
+from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
+from data.user_characters.models import UserCharacter
+from services.context import GuildContext
+from services.errors import EMPTY_ERROR_CONTEXT, CommonErrorCode
+from services.user_characters import actions
+from services.user_characters.errors import (
+    UserCharactersError,
+    UserCharactersErrorCode,
+    UserCharactersErrorContext,
+)
+from services.user_characters.types import (
+    AddUserCharacterResult,
+    RemoveUserCharacterResult,
+    UserCharactersSnapshot,
+)
+from utils.metrics import MetricsCollector, set_metrics_collector
+
+
+def test_user_characters_error_constructors_and_frozen_dtos() -> None:
+    guild_err = UserCharactersError.guild_only()
+    assert guild_err.code is CommonErrorCode.GUILD_ONLY
+    assert guild_err.context is EMPTY_ERROR_CONTEXT
+
+    missing_err = UserCharactersError.name_missing(action="add")
+    assert missing_err.code is UserCharactersErrorCode.NAME_MISSING
+    assert missing_err.context == UserCharactersErrorContext(action="add", limit=USER_CHARACTER_NAME_MAX_LENGTH)
+
+    long_err = UserCharactersError.name_too_long(name="x" * 26, action="remove")
+    assert long_err.code is UserCharactersErrorCode.NAME_TOO_LONG
+    assert long_err.context.name == "x" * 26
+    assert long_err.context.action == "remove"
+    assert long_err.context.limit == USER_CHARACTER_NAME_MAX_LENGTH
+
+    exists_err = UserCharactersError.already_exists(name="Hero")
+    assert exists_err.code is UserCharactersErrorCode.ALREADY_EXISTS
+    assert exists_err.context.name == "Hero"
+
+    cap_err = UserCharactersError.capacity_reached(max_characters=10, current_count=10)
+    assert cap_err.code is UserCharactersErrorCode.CAPACITY_REACHED
+    assert cap_err.context.limit == 10
+    assert cap_err.context.current_count == 10
+
+    not_found_err = UserCharactersError.character_not_found(name="Hero")
+    assert not_found_err.code is UserCharactersErrorCode.CHARACTER_NOT_FOUND
+    assert not_found_err.context.name == "Hero"
+
+    member_err = UserCharactersError.member_not_found(user_id=222)
+    assert member_err.code is UserCharactersErrorCode.MEMBER_NOT_FOUND
+    assert member_err.context.user_id == "222"
+    assert member_err.context.action == "list"
+
+    parse_err = UserCharactersError.parse(
+        code=UserCharactersErrorCode.PARSE_UNKNOWN_ACTION,
+        action="bogus",
+        token="bogus",
+    )
+    assert parse_err.code is UserCharactersErrorCode.PARSE_UNKNOWN_ACTION
+    assert parse_err.context.action == "bogus"
+    assert parse_err.context.token == "bogus"
+
+    with pytest.raises(ValueError, match="Unsupported user characters parse error code"):
+        UserCharactersError.parse(
+            code=UserCharactersErrorCode.ALREADY_EXISTS,
+            action="add",
+        )
+
+    char = UserCharacter(id=1, user_id=222, name="Hero", normalized_name="hero")
+    snapshot = UserCharactersSnapshot(user_id=222, characters=(char,), max_characters=USER_MAX_CHARACTERS)
+    add_res = AddUserCharacterResult(character=char)
+    remove_res = RemoveUserCharacterResult(character=char)
+    for obj, field_name, new_value in (
+        (snapshot, "max_characters", 20),
+        (add_res, "character", char),
+        (remove_res, "character", char),
+    ):
+        assert dataclasses.is_dataclass(obj)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(obj, field_name, new_value)
+
+
+def test_validate_character_name_normalizes_and_rejects_invalid() -> None:
+    assert actions.validate_character_name(raw_name="Hero", action="add") == "Hero"
+    assert actions.validate_character_name(raw_name="  Dark\n\t Knight  ", action="add") == "Dark Knight"
+    assert actions.validate_character_name(raw_name="Cafe\u0301", action="add") == "Caf\u00e9"
+    assert actions.validate_character_name(raw_name="x" * USER_CHARACTER_NAME_MAX_LENGTH) == (
+        "x" * USER_CHARACTER_NAME_MAX_LENGTH
+    )
+
+    for bad_missing in (None, 123, "", "   ", "\u200b", "\x00"):
+        with pytest.raises(UserCharactersError) as exc_info:
+            actions.validate_character_name(raw_name=bad_missing, action="add")
+        assert exc_info.value.code is UserCharactersErrorCode.NAME_MISSING
+        assert exc_info.value.context.action == "add"
+
+    with pytest.raises(UserCharactersError) as long_exc:
+        actions.validate_character_name(raw_name="x" * (USER_CHARACTER_NAME_MAX_LENGTH + 1), action="remove")
+    assert long_exc.value.code is UserCharactersErrorCode.NAME_TOO_LONG
+    assert long_exc.value.context.action == "remove"
+    assert long_exc.value.context.limit == USER_CHARACTER_NAME_MAX_LENGTH
+
+
+async def test_load_user_characters_accepts_int_and_user_targets(monkeypatch: pytest.MonkeyPatch) -> None:
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    chars = [UserCharacter(id=1, user_id=222, name="Hero", normalized_name="hero", created_at=t0)]
+    get_mock = AsyncMock(return_value=chars)
+    monkeypatch.setattr(actions, "get_user_characters", get_mock)
+
+    snap_int = await actions.load_user_characters(user=222)
+    assert snap_int.user_id == 222
+    assert snap_int.characters == tuple(chars)
+    assert snap_int.max_characters == USER_MAX_CHARACTERS
+    get_mock.assert_awaited_once_with(user_id=222, use_cache=True)
+
+    get_mock.reset_mock()
+    user_obj = SimpleNamespace(id=222)
+    snap_obj = await actions.load_user_characters(user=user_obj, use_cache=False)  # type: ignore[arg-type]
+    assert snap_obj.user_id == 222
+    get_mock.assert_awaited_once_with(user_id=222, use_cache=False)
+
+
+async def test_add_user_character_persists_translates_errors_and_records_metrics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    t1 = datetime(2026, 12, 9, 13, 0, 0, tzinfo=UTC)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    saved = UserCharacter(id=1, user_id=222, name="Dark Knight", normalized_name="dark knight", created_at=t0)
+    create_mock = AsyncMock(return_value=saved)
+    monkeypatch.setattr(actions, "create_user_character", create_mock)
+
+    ctx = GuildContext(guild_id=111, now=t0)
+    user_obj = SimpleNamespace(id=222)
+    res_ctx = await actions.add_user_character(
+        user=user_obj,  # type: ignore[arg-type]
+        raw_name="  Dark\t Knight  ",
+        ctx=ctx,
+    )
+    assert res_ctx.character is saved
+    create_mock.assert_awaited_once_with(user_id=222, name="Dark Knight", curr_time=t0)
+
+    # Explicit `now` overrides `ctx.now`, and omitting `ctx` records against GLOBAL_METRIC_SERVER_ID
+    create_mock.reset_mock()
+    res_global = await actions.add_user_character(user=222, raw_name="Bishop", now=t1)
+    assert res_global.character is saved
+    create_mock.assert_awaited_once_with(user_id=222, name="Bishop", curr_time=t1)
+
+    # DuplicateRecordError -> ALREADY_EXISTS (no metric recorded)
+    monkeypatch.setattr(actions, "create_user_character", AsyncMock(side_effect=DuplicateRecordError("dup")))
+    with pytest.raises(UserCharactersError) as dup_exc:
+        await actions.add_user_character(user=222, raw_name="Dark Knight", ctx=ctx)
+    assert dup_exc.value.code is UserCharactersErrorCode.ALREADY_EXISTS
+    assert dup_exc.value.context.name == "Dark Knight"
+
+    # UserCharacterCapacityError -> CAPACITY_REACHED (no metric recorded)
+    monkeypatch.setattr(
+        actions,
+        "create_user_character",
+        AsyncMock(side_effect=UserCharacterCapacityError(max_characters=10, current_count=10, requested_count=1)),
+    )
+    with pytest.raises(UserCharactersError) as cap_exc:
+        await actions.add_user_character(user=222, raw_name="Eleventh", ctx=ctx)
+    assert cap_exc.value.code is UserCharactersErrorCode.CAPACITY_REACHED
+    assert cap_exc.value.context.limit == 10
+    assert cap_exc.value.context.current_count == 10
+
+    # Invalid name rejects before calling create_user_character
+    fail_create_mock = AsyncMock()
+    monkeypatch.setattr(actions, "create_user_character", fail_create_mock)
+    with pytest.raises(UserCharactersError) as bad_exc:
+        await actions.add_user_character(user=222, raw_name="   ", ctx=ctx)
+    assert bad_exc.value.code is UserCharactersErrorCode.NAME_MISSING
+    fail_create_mock.assert_not_awaited()
+
+    await collector.flush_once()
+    counters, _, _ = flush_mock.await_args.args
+    counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
+    assert counter_map[(111, MetricName.USER_CHARACTER_ADDED)] == (1, MetricUserType.UNKNOWN)
+    assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.USER_CHARACTER_ADDED)] == (1, MetricUserType.REGULAR)
+
+
+async def test_remove_user_character_deletes_translates_not_found_and_records_metrics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    deleted_row = UserCharacter(id=1, user_id=222, name="Dark Knight", normalized_name="dark knight", created_at=t0)
+    delete_mock = AsyncMock(return_value=deleted_row)
+    monkeypatch.setattr(actions, "delete_user_character", delete_mock)
+
+    ctx = GuildContext(guild_id=111, now=t0)
+    res_ctx = await actions.remove_user_character(user=222, raw_name="  dark   knight ", ctx=ctx)
+    assert res_ctx.character is deleted_row
+    delete_mock.assert_awaited_once_with(user_id=222, name="dark knight")
+
+    delete_mock.reset_mock()
+    await actions.remove_user_character(user=222, raw_name="Bishop")
+    delete_mock.assert_awaited_once_with(user_id=222, name="Bishop")
+
+    # Missing character raises CHARACTER_NOT_FOUND without recording metric
+    monkeypatch.setattr(actions, "delete_user_character", AsyncMock(return_value=None))
+    with pytest.raises(UserCharactersError) as missing_exc:
+        await actions.remove_user_character(user=222, raw_name="Unknown", ctx=ctx)
+    assert missing_exc.value.code is UserCharactersErrorCode.CHARACTER_NOT_FOUND
+    assert missing_exc.value.context.name == "Unknown"
+
+    # Invalid name rejects before calling delete_user_character
+    fail_delete_mock = AsyncMock()
+    monkeypatch.setattr(actions, "delete_user_character", fail_delete_mock)
+    with pytest.raises(UserCharactersError) as bad_exc:
+        await actions.remove_user_character(user=222, raw_name="x" * (USER_CHARACTER_NAME_MAX_LENGTH + 1), ctx=ctx)
+    assert bad_exc.value.code is UserCharactersErrorCode.NAME_TOO_LONG
+    fail_delete_mock.assert_not_awaited()
+
+    await collector.flush_once()
+    counters, _, _ = flush_mock.await_args.args
+    counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
+    assert counter_map[(111, MetricName.USER_CHARACTER_REMOVED)] == (1, MetricUserType.UNKNOWN)
+    assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.USER_CHARACTER_REMOVED)] == (1, MetricUserType.REGULAR)
+
+
+async def test_search_user_character_candidates_ranks_prefix_before_substring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    chars = [
+        UserCharacter(id=1, user_id=222, name="Shadow Hero", normalized_name="shadow hero", created_at=t0),
+        UserCharacter(id=2, user_id=222, name="Heroic", normalized_name="heroic", created_at=t0),
+        UserCharacter(id=3, user_id=222, name="Caf\u00e9 Mage", normalized_name="caf\u00e9 mage", created_at=t0),
+        UserCharacter(id=4, user_id=222, name="Hero", normalized_name="hero", created_at=t0),
+    ]
+    get_mock = AsyncMock(return_value=chars)
+    monkeypatch.setattr(actions, "get_user_characters", get_mock)
+
+    assert await actions.search_user_character_candidates(user=222, limit=0) == []
+
+    # Empty/whitespace query preserves insert order
+    all_candidates = await actions.search_user_character_candidates(user=222, query="   ")
+    assert [c.name for c in all_candidates] == ["Shadow Hero", "Heroic", "Caf\u00e9 Mage", "Hero"]
+    get_mock.assert_awaited_once_with(user_id=222, use_cache=True)
+
+    # Prefix matches ("Heroic", "Hero") precede substring match ("Shadow Hero") while preserving insert order
+    matched = await actions.search_user_character_candidates(user=222, query="  HERO ", limit=2, use_cache=False)
+    assert [c.name for c in matched] == ["Heroic", "Hero"]
+    get_mock.assert_awaited_with(user_id=222, use_cache=False)
+
+    matched_all = await actions.search_user_character_candidates(user=222, query="hero")
+    assert [c.name for c in matched_all] == ["Heroic", "Hero", "Shadow Hero"]
+
+    # Unicode NFD query matches NFC normalized_name
+    matched_unicode = await actions.search_user_character_candidates(user=222, query="CAFE\u0301")
+    assert [c.name for c in matched_unicode] == ["Caf\u00e9 Mage"]

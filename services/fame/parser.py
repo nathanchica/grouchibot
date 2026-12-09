@@ -11,7 +11,7 @@ from utils.user import (
     UserMentionParseError,
     extract_user_mentions,
     is_bot_or_system_user,
-    resolve_guild_member,
+    resolve_guild_member_by_id,
 )
 
 MAX_FAME_TARGETS: Final[int] = 50
@@ -112,18 +112,6 @@ def extract_fame_check_target_id(*, args: str | None) -> int:
     return extracted.user_ids[0]
 
 
-async def _resolve_target_member(
-    *,
-    context: commands.Context,
-    actor: object,
-    user_id: int,
-) -> discord.Member | None:
-    """Resolves a target member without REST calls when present in context.author, guild cache, or message.mentions."""
-    if isinstance(actor, discord.Member) and actor.id == user_id:
-        return actor
-    return await resolve_guild_member(context=context, token=f"<@{user_id}>")
-
-
 async def parse_fame_mention_args(
     *,
     context: commands.Context,
@@ -154,7 +142,7 @@ async def parse_fame_mention_args(
 
     resolved_members: list[discord.Member] = []
     for user_id in target_ids:
-        member = await _resolve_target_member(context=context, actor=actor, user_id=user_id)
+        member = await resolve_guild_member_by_id(context=context, user_id=user_id)
         if member is None:
             return FameMentionParseResult(error=FameError.member_not_found(user_id=user_id))
         if is_bot_or_system_user(member):
@@ -190,8 +178,7 @@ async def parse_fame_check_args(
     except FameError as err:
         return FameCheckParseResult(error=err)
 
-    actor = getattr(context, "author", None)
-    member = await _resolve_target_member(context=context, actor=actor, user_id=target_id)
+    member = await resolve_guild_member_by_id(context=context, user_id=target_id)
     if member is None:
         return FameCheckParseResult(error=FameError.member_not_found(user_id=target_id))
 

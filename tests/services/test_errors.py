@@ -19,6 +19,7 @@ from services.fame.errors import FameError
 from services.party.errors import PartyError
 from services.profile.errors import ProfileError
 from services.timeout.errors import TimeoutServiceError
+from services.user_characters.errors import UserCharactersError
 from services.user_settings.errors import UserSettingsError
 
 
@@ -71,6 +72,7 @@ def test_domain_error_classes_inherit_service_error_and_are_disjoint() -> None:
         TimeoutServiceError,
         ConfigError,
         ProfileError,
+        UserCharactersError,
         UserSettingsError,
         AdminPermissionError,
     )
@@ -83,6 +85,7 @@ def test_domain_error_classes_inherit_service_error_and_are_disjoint() -> None:
         TimeoutServiceError,
         ConfigError,
         ProfileError,
+        UserCharactersError,
         UserSettingsError,
         AdminPermissionError,
     ):

@@ -89,6 +89,8 @@ class MetricName(StrEnum):
     TIMEOUT_CANCELLED = "timeout.cancelled"
     USER_SETTINGS_TIMEZONE_UPDATED = "user_settings.timezone.updated"
     USER_SETTINGS_TIMEZONE_CLEARED = "user_settings.timezone.cleared"
+    USER_CHARACTER_ADDED = "user_character.added"
+    USER_CHARACTER_REMOVED = "user_character.removed"
 
 
 def slash_command_metric_key(*, command: str, outcome: MetricOutcome) -> str:
