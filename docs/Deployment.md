@@ -10,8 +10,9 @@ Grouchibot uses **GitHub Actions** to run checks on pull requests and automatica
   2. SSHs into the GCP VM, checks out/resets `main` to the exact tested commit SHA, and runs `scripts/deploy.sh`.
   3. Cleans up stale repo bytecode (`__pycache__` / `*.pyc` outside `.venv` and `.git`), `~/.cache/pip`, and user-owned `/tmp/pip-*` temp directories.
   4. Reinstalls `requirements.txt` (`--no-cache-dir`) only if `requirements.txt` changed.
-  5. Restarts `grouchibot.service` and verifies systemd reports `active (running)`.
-  6. If `ci` or `deploy` fails on `main` (and `ALERT_WEBHOOK_URL` is configured), sends a failure alert embed to Discord.
+  5. Runs `alembic upgrade head` (using `DIRECT_DATABASE_URL` when configured in `.env`, otherwise falling back to `DATABASE_URL`)—a fast idempotent no-op when the database is already at `head`, or applies any pending migrations.
+  6. Restarts `grouchibot.service` and verifies systemd reports `active (running)`.
+  7. If `ci` or `deploy` fails on `main` (and `ALERT_WEBHOOK_URL` is configured), sends a failure alert embed to Discord.
 - **Manual Deploy / Slash Command Sync** (`workflow_dispatch` on `.github/workflows/deploy.yml`): Lets you manually redeploy and optionally run `sync.py` (`none`, `guild`, or `global`).
 
 ---
@@ -37,7 +38,7 @@ cd /home/your_username/grouchibot
 python3 -m venv .venv
 .venv/bin/pip install --no-cache-dir -r requirements.txt
 cp .env.example .env
-# Edit .env with your DISCORD_TOKEN, DATABASE_URL, and ALERT_WEBHOOK_URL
+# Edit .env with your DISCORD_TOKEN, DATABASE_URL (and optional DIRECT_DATABASE_URL), and ALERT_WEBHOOK_URL
 ```
 
 ---
@@ -56,7 +57,7 @@ git status
 ```
 
 Make sure:
-- `.env` exists in `/home/your_username/grouchibot/.env` with valid `DISCORD_TOKEN`, `DATABASE_URL`, and `ALERT_WEBHOOK_URL` values.
+- `.env` exists in `/home/your_username/grouchibot/.env` with valid `DISCORD_TOKEN`, `DATABASE_URL`, and `ALERT_WEBHOOK_URL` values (optionally set `DIRECT_DATABASE_URL` for DDL migrations on pooled Neon endpoints; otherwise Alembic falls back to `DATABASE_URL`).
 - `.venv` exists (`python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements.txt`).
 - The systemd unit is installed and enabled:
 
@@ -236,6 +237,18 @@ Normal merges to `main` skip `sync.py` so deploys stay fast and avoid Discord co
    - `global`: Runs `.venv/bin/python sync.py --global` (syncs globally to all servers; takes up to 1 hour to propagate).
 
 Or SSH into the VM and run `.venv/bin/python sync.py --global` manually.
+
+---
+
+## Database Migrations
+
+`scripts/deploy.sh` runs `.venv/bin/python -m alembic -c alembic.ini upgrade head` on every deploy before restarting `grouchibot.service` (preferring `DIRECT_DATABASE_URL` from `.env` if set, otherwise falling back to `DATABASE_URL`). Using the database's `alembic_version` table as the source of truth makes `alembic upgrade head` a fast idempotent no-op when the database is already at `head`, while automatically catching missing revisions if `.env` is pointed to a fresh/restored database or downgraded out of band. Failed migrations roll back transactionally in PostgreSQL and abort the deploy before restarting the service.
+
+### Rules of Thumb
+
+- **Additive migrations (default):** Let deploys apply new tables, nullable/defaulted columns, and new indexes automatically.
+- **Destructive or heavy migrations:** Because migrations run briefly before `systemctl restart`, avoid dropping or renaming actively used tables/columns in a single deploy if zero-error overlap matters—split them into two PRs (add new + switch code first, drop old in a follow-up) or take a Neon snapshot/branch before merging. For large backfills or long locks, run them manually ahead of time outside the 10-minute deploy job timeout (`alembic upgrade head` is idempotent if already applied).
+- **No automatic schema rollback:** If a migration succeeds but the new bot fails startup checks, the database stays upgraded—either fix forward or SSH in and run `.venv/bin/python -m alembic downgrade <rev>` manually.
 
 ---
 
