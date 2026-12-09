@@ -13,7 +13,7 @@ from utils.user import (
     UserMentionParseError,
     extract_user_mentions,
     is_bot_or_system_user,
-    resolve_guild_member,
+    resolve_guild_member_by_id,
 )
 
 PartyMentionAction = Literal[
@@ -310,18 +310,6 @@ def parse_party_command_syntax(*, args: str | None) -> ParsedPartySyntax:
     )
 
 
-async def _resolve_target_member(
-    *,
-    context: commands.Context,
-    actor: object,
-    user_id: int,
-) -> discord.Member | None:
-    """Resolves a target member without REST calls when matching `context.author` or local caches."""
-    if isinstance(actor, discord.Member) and actor.id == user_id:
-        return actor
-    return await resolve_guild_member(context=context, token=f"<@{user_id}>")
-
-
 def _find_local_user_object(*, context: commands.Context, user_id: int) -> object | None:
     """Looks up a user locally without network calls so departed members are not blocked on `remove`."""
     actor = getattr(context, "author", None)
@@ -352,8 +340,7 @@ async def parse_party_mention_args(
     if guild is None:
         return PartyMentionParseResult(error=PartyError.guild_only())
 
-    actor = getattr(context, "author", None)
-    if actor is None:
+    if getattr(context, "author", None) is None:
         raise ValueError("context.author is required")
 
     try:
@@ -369,7 +356,7 @@ async def parse_party_mention_args(
     if syntax.action in {"add", "promote"}:
         resolved_members: list[discord.Member] = []
         for user_id in syntax.target_user_ids:
-            member = await _resolve_target_member(context=context, actor=actor, user_id=user_id)
+            member = await resolve_guild_member_by_id(context=context, user_id=user_id)
             if member is None:
                 return PartyMentionParseResult(
                     error=PartyError.member_not_found(user_id=user_id),
@@ -392,7 +379,7 @@ async def parse_party_mention_args(
 
     if syntax.action == "move":
         target_id = syntax.target_user_ids[0]
-        member = await _resolve_target_member(context=context, actor=actor, user_id=target_id)
+        member = await resolve_guild_member_by_id(context=context, user_id=target_id)
         if member is None:
             return PartyMentionParseResult(
                 error=PartyError.member_not_found(user_id=target_id),

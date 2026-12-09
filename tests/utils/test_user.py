@@ -20,6 +20,7 @@ from utils.user import (
     resolve_cached_display_names,
     resolve_display_names,
     resolve_guild_member,
+    resolve_guild_member_by_id,
     resolve_reaction_author_id,
     resolve_user_id,
 )
@@ -175,6 +176,48 @@ async def test_resolve_guild_member_skips_converter_without_members_intent_and_h
 
     no_guild_ctx = SimpleNamespace(guild=None, bot=SimpleNamespace(intents=SimpleNamespace(members=True)))
     assert await resolve_guild_member(context=no_guild_ctx, token="alice") is None  # type: ignore[arg-type]
+
+
+async def test_resolve_guild_member_by_id_checks_author_cache_mentions_and_fetch() -> None:
+    actor = MagicMock(spec=discord.Member)
+    actor.id = 11111111111111111
+    cached_member = MagicMock(spec=discord.Member)
+    cached_member.id = 22222222222222222
+    mentioned_member = MagicMock(spec=discord.Member)
+    mentioned_member.id = 33333333333333333
+    fetched_member = MagicMock(spec=discord.Member)
+    fetched_member.id = 44444444444444444
+
+    guild = MagicMock()
+    guild.id = 999
+    guild.get_member.side_effect = lambda uid: cached_member if uid == cached_member.id else None
+
+    async def _fetch_member(uid: int) -> MagicMock:
+        if uid == fetched_member.id:
+            return fetched_member
+        if uid == 55555555555555555:
+            raise _make_http_exception(status=500)
+        raise _make_not_found()
+
+    guild.fetch_member = AsyncMock(side_effect=_fetch_member)
+    message = SimpleNamespace(mentions=[mentioned_member])
+    context = SimpleNamespace(guild=guild, author=actor, message=message)
+
+    assert await resolve_guild_member_by_id(context=context, user_id=actor.id) is actor  # type: ignore[arg-type]
+    assert await resolve_guild_member(context=context, token=f"<@{actor.id}>") is actor  # type: ignore[arg-type]
+    guild.get_member.assert_not_called()
+    guild.fetch_member.assert_not_awaited()
+
+    assert await resolve_guild_member_by_id(context=context, user_id=cached_member.id) is cached_member  # type: ignore[arg-type]
+    assert await resolve_guild_member_by_id(context=context, user_id=mentioned_member.id) is mentioned_member  # type: ignore[arg-type]
+    guild.fetch_member.assert_not_awaited()
+
+    assert await resolve_guild_member_by_id(context=context, user_id=fetched_member.id) is fetched_member  # type: ignore[arg-type]
+    assert await resolve_guild_member_by_id(context=context, user_id=66666666666666666) is None  # type: ignore[arg-type]
+    assert await resolve_guild_member_by_id(context=context, user_id=55555555555555555) is None  # type: ignore[arg-type]
+
+    no_guild_ctx = SimpleNamespace(guild=None, author=actor, message=None)
+    assert await resolve_guild_member_by_id(context=no_guild_ctx, user_id=actor.id) is None  # type: ignore[arg-type]
 
 
 async def test_resolve_user_id_prefers_extracted_id_else_member_or_user_converter(
