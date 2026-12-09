@@ -247,7 +247,13 @@ async def test_slash_and_mention_callbacks_delegate_to_handlers():
     mock_m.assert_awaited_once_with(bot=bot, context=context, args="list")
 
 
-async def test_background_sweep_lifecycle_and_error_handling(caplog: pytest.LogCaptureFixture):
+async def test_background_sweep_lifecycle_and_error_handling(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from utils.experimentation import FeatureFlag
+
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
     # Does not start when connect_db=False or attribute missing
     bot_no_db = _make_bot(connect_db=False)
     cog_no_db = PartyCog(bot_no_db)

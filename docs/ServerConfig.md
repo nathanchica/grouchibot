@@ -38,7 +38,7 @@ Mention the bot followed by `config` (or its alias `settings`). Commands are cas
 | **Admin Roles** | None *(uses Discord perms)* | Roles allowed to run admin commands (up to 25 roles). |
 | **Blocked Roles** | None | Roles blocked from interacting with the bot across commands, interactive controls, and fame reactions (up to 25 roles). |
 | **Party Divider Role** | Not set *(default position)* | Optional divider role under which newly created `Party-<alias>` roles are positioned (must sit below the bot's highest role). |
-| **Fame Emoji (+1)** | Not set *(disabled)* | Emoji that silently gives `+1` fame when someone reacts to a message sent within the last 24 hours. |
+| **Fame Emoji (+1)** | Not set *(defaults to `👍` on fame replies; 24h general reactions disabled)* | Emoji used for reaction join-ins on `/fame raise` & `@grouchibot fame` replies (defaults to `👍` when unset) and for silently giving `+1` fame on user messages sent within the last 24 hours. |
 | **Defame Emoji (-1)** | Not set *(disabled)* | Emoji that silently gives `-1` fame when someone reacts to a message sent within the last 24 hours. |
 
 ### Available Embed Colors

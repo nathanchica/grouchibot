@@ -4,7 +4,6 @@ from uuid import UUID
 
 from data.common.types import UNSET as PG_UNSET
 from data.config.constants import EmbedColor as PgEmbedColor
-from data.fame.constants import FameCardAction as PgFameCardAction
 from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
 from data.party.constants import (
     PartyAccess as PgPartyAccess,
@@ -47,7 +46,6 @@ from services.data_adapters import (
     to_delete_expired_members_result,
     to_expired_party_members_tuple,
     to_fame_board_page,
-    to_fame_card,
     to_party,
     to_party_info_summary,
     to_party_list_page,
@@ -106,27 +104,7 @@ def test_to_user_timeout() -> None:
     assert dto.expires_at == expires
 
 
-def test_to_fame_card_and_board_page() -> None:
-    card_uuid = UUID("12345678-1234-5678-1234-567812345678")
-    created = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
-    expires = datetime(2026, 1, 2, 12, 0, tzinfo=UTC)
-    pg_card = SimpleNamespace(
-        card_id=card_uuid,
-        server_id=111,
-        actor_id=222,
-        target_ids=[333, 444],
-        action=PgFameCardAction.RAISE,
-        created_at=created,
-        expires_at=expires,
-    )
-
-    card_dto = to_fame_card(card=pg_card)
-    assert card_dto.card_id == card_uuid.hex
-    assert card_dto.server_id == "111"
-    assert card_dto.actor_id == "222"
-    assert card_dto.target_ids == ["333", "444"]
-    assert card_dto.action == "raise"
-
+def test_to_fame_board_page() -> None:
     pg_board = UserFameTotalsPage(
         entries=(UserFameTotalEntry(user_id=333, total_fame=10, delta=3),),
         page=1,

@@ -29,7 +29,7 @@ def test_resolve_user_target_id_accepts_member_user_and_int_and_rejects_invalid(
             resolve_user_target_id(target=bad)  # type: ignore[arg-type]
 
 
-def test_guild_context_validation_factories_and_with_now() -> None:
+def test_guild_context_validation_factories_and_with_now(monkeypatch: pytest.MonkeyPatch) -> None:
     db = MagicMock()
     bot = MagicMock(spec=commands.Bot)
     bot.db = db
@@ -106,15 +106,30 @@ def test_guild_context_validation_factories_and_with_now() -> None:
 
     with pytest.raises(ValueError, match=r"context\.guild is required"):
         GuildContext.from_command(context=SimpleNamespace(guild=None, bot=bot))  # type: ignore[arg-type]
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
     with pytest.raises(RuntimeError, match="Database handle is unavailable"):
         GuildContext.from_command(context=SimpleNamespace(guild=guild, bot=SimpleNamespace(db=None)))  # type: ignore[arg-type]
 
 
 def test_guild_context_from_command_allows_none_db_when_postgres_enabled(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "true")
     guild = MagicMock(spec=discord.Guild)
     guild.id = 111
     pg_bot = SimpleNamespace(db=None)
+
+    default_ctx = GuildContext.from_command(
+        context=SimpleNamespace(guild=guild, bot=pg_bot),  # type: ignore[arg-type]
+    )
+    assert default_ctx.db is None
+    assert default_ctx.guild_id == 111
+
+    direct_ctx = GuildContext.from_command(
+        context=SimpleNamespace(guild=guild, bot=pg_bot),  # type: ignore[arg-type]
+        require_db=False,
+    )
+    assert direct_ctx.db is None
+    assert direct_ctx.guild_id == 111
+
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "true")
     ctx = GuildContext.from_command(context=SimpleNamespace(guild=guild, bot=pg_bot))  # type: ignore[arg-type]
     assert ctx.db is None
     assert ctx.guild_id == 111

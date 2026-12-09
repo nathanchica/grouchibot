@@ -19,8 +19,8 @@ from data.config.models import ServerConfig
 from data.config.mutation_handlers import handle_delete_server_config, handle_update_server_config
 from data.config.query_handlers import handle_get_server_config
 from data.fame import executors as fame_executors
-from data.fame.constants import FameCardAction, FameSource
-from data.fame.mutation_handlers import handle_adjust_users_fame, handle_create_fame_card
+from data.fame.constants import FameSource
+from data.fame.mutation_handlers import handle_adjust_users_fame, handle_create_fame_message
 from data.party import executors as party_executors
 from data.party.constants import PartyCategory
 from data.party.models import Party
@@ -385,30 +385,33 @@ async def test_fame_and_party_handlers_recreate_orm_instances_on_retry(monkeypat
     assert len(seen_tx_batches) == 2
     assert seen_tx_batches[0][0] is not seen_tx_batches[1][0]
 
-    # FameCard reconstructs FameCard cleanly with the same resolved card_id across retries.
-    seen_cards = []
-    card_attempts = 0
+    # FameMessage reconstructs FameMessage cleanly with the same resolved message_id across retries.
+    seen_messages = []
+    msg_attempts = 0
 
-    async def fake_insert_card(*, session, card):
-        nonlocal card_attempts
+    async def fake_insert_message(*, session, fame_message):
+        nonlocal msg_attempts
         del session
-        card_attempts += 1
-        seen_cards.append(card)
-        if card_attempts == 1:
+        msg_attempts += 1
+        seen_messages.append(fame_message)
+        if msg_attempts == 1:
             raise _pg_operational_error("40001")
-        return card
+        return fame_message
 
-    monkeypatch.setattr(fame_executors, "insert_fame_card", fake_insert_card)
-    card = await handle_create_fame_card(
+    monkeypatch.setattr(fame_executors, "insert_fame_message", fake_insert_message)
+    fame_msg = await handle_create_fame_message(
+        message_id=999,
         server_id=1,
+        channel_id=555,
         actor_id=2,
         target_ids=[3],
+        reaction_emoji="👍",
+        emoji_display="👍",
         curr_time=now,
-        action=FameCardAction.RAISE,
     )
-    assert len(seen_cards) == 2
-    assert seen_cards[0] is not seen_cards[1]
-    assert seen_cards[0].card_id == seen_cards[1].card_id == card.card_id
+    assert len(seen_messages) == 2
+    assert seen_messages[0] is not seen_messages[1]
+    assert seen_messages[0].message_id == seen_messages[1].message_id == fame_msg.message_id
 
     # Party creation reconstructs Party instance cleanly on retry with identical party_id.
     seen_parties = []

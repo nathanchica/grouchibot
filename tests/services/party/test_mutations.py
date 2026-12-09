@@ -29,6 +29,12 @@ from tests.services.party.helpers import (
     make_party_ctx,
     make_role_obj,
 )
+from utils.experimentation import FeatureFlag
+
+
+@pytest.fixture(autouse=True)
+def _disable_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
 
 
 async def test_create_and_edit_server_party_rules_and_permissions():

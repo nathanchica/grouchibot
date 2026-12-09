@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
 from data.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
-from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
+from data.fame.types import FameMessageReactionResult, UserFameTotalEntry, UserFameTotalsPage
 from data.party.constants import (
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     DEFAULT_PARTY_PAGE_SIZE,
@@ -53,14 +53,14 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "get_user_fame_total",
         "get_user_fame_totals",
         "has_fame_transaction",
-        "get_fame_card",
+        "get_fame_message",
     },
     "data.fame.mutations": {
         "increment_users_fame",
         "decrement_users_fame",
         "set_users_fame",
-        "create_fame_card",
-        "delete_expired_fame_cards",
+        "create_fame_message",
+        "record_fame_message_reaction",
     },
     "data.party.queries": {
         "get_party",
@@ -106,12 +106,12 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "select_server_fame_totals_page",
         "select_fame_deltas_for_users",
         "select_fame_transaction_exists",
-        "select_fame_card",
+        "select_fame_message",
         "insert_fame_transactions",
         "increment_user_fame_totals",
         "overwrite_user_fame_totals",
-        "insert_fame_card",
-        "delete_expired_fame_card_rows",
+        "insert_fame_message",
+        "increment_fame_message_join_count",
     },
     "data.party.executors": {
         "select_party",
@@ -264,6 +264,17 @@ def test_fame_and_party_result_dataclasses_are_frozen():
 
     entry = UserFameTotalEntry(user_id=222, total_fame=5, delta=2)
     fame_page = UserFameTotalsPage(entries=(entry,), page=0, page_size=25, total_count=1, total_pages=1)
+    fame_reaction_res = FameMessageReactionResult(
+        applied=True,
+        message_id=999,
+        server_id=111,
+        channel_id=555,
+        actor_id=222,
+        display_target_ids=(333,),
+        receiver_ids=(333,),
+        emoji_display="👍",
+        join_count=1,
+    )
 
     party = Party(
         id=party_id,
@@ -337,6 +348,7 @@ def test_fame_and_party_result_dataclasses_are_frozen():
     instances: list[tuple[object, str, object]] = [
         (entry, "delta", 99),
         (fame_page, "total_count", 99),
+        (fame_reaction_res, "join_count", 99),
         (PermanentMembership(), "expires_at", now),
         (TemporaryMembership(expires_at=now + timedelta(minutes=30)), "expires_at", now),
         (member_input, "user_id", 999),

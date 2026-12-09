@@ -19,6 +19,13 @@ from services.timeout.actions import (
 )
 from services.timeout.errors import TimeoutErrorCode, TimeoutServiceError
 from utils.duration import DurationErrorCode
+from utils.experimentation import FeatureFlag
+
+
+@pytest.fixture(autouse=True)
+def _disable_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
+
 
 ADMIN_ID = 222000000000000001
 TARGET_ID = 333000000000000002

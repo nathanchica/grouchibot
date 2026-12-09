@@ -7,16 +7,16 @@ A simple Python Discord bot with various features
 - **Slash Commands**:
   - `/time`: Returns the current time in UTC time, and local timestamp.
   - `/fame board`: Leaderboard report with custom embed and banner.
-  - `/fame raise @user [message]`: Increments target user's fame level by 1 with an optional message (up to 140 characters) and a persistent 24-hour **Give fame** card so others can join in once.
-  - `/fame drop @user [message]`: Decrements target user's fame level by 1 with an optional message (up to 140 characters).
+  - `/fame raise @user`: Increments target user's fame level by 1 with a plain non-pinging reply and reaction join-in prompt (seeded by the bot with the server's configured fame emoji, or `👍` if unset).
+  - `/fame drop @user`: Decrements target user's fame level by 1 with a plain non-pinging reply.
   - `/fame set @user <value>`: Overwrites a user's fame level to a specified value.
   - `/fame check [@user]`: Checks a user's fame level (defaults to yourself).
 - **Mention Commands**:
   - `@grouchibot help`: Displays a usage overview of all available top-level mention commands.
-  - `@grouchibot fame @user... [message]`: Increments 1–50 mentioned users' fame levels by 1 with an optional message (up to 140 characters), a group avatar banner for 2+ users, optional self-inclusion for party cards, and a persistent 24-hour **Give fame** button. See the [Fame Guide](docs/Fame.md) for details.
+  - `@grouchibot fame @user...`: Increments 1–50 mentioned users' fame levels by 1 (ignoring any trailing text), supports party self-inclusion, and replies with a plain non-pinging message and reaction join-in prompt (`@actor and x other members have raised...`). See the [Fame Guide](docs/Fame.md) for details.
   - `@grouchibot fame check @user`: Checks a mentioned user's fame level (returns the same fame profile embed as `/fame check @user`).
   - `@grouchibot fame board`: Displays the server's fame board sorted by fame level descending, showing each user's clickable profile name, current fame level, and past 7-day delta (25 per page with caller-only pagination controls). See the [Fame Guide](docs/Fame.md) for details.
-  - `@grouchibot defame @user... [message]`: Decrements 1–50 mentioned users' fame levels by 1 with an optional message (up to 140 characters) and a group avatar banner for 2+ users. See the [Fame Guide](docs/Fame.md) for details.
+  - `@grouchibot defame @user...`: Decrements 1–50 mentioned users' fame levels by 1 (ignoring any trailing text) with a plain non-pinging reply. See the [Fame Guide](docs/Fame.md) for details.
   - `@grouchibot config [show | edit | reset]` *(Admin only; alias: `settings`)*: View the current server configuration (`show` / `view`), open the interactive vertical editor (`edit` / `ui`), or reset all settings with confirmation (`reset`). See the [Server Configuration Guide](docs/ServerConfig.md) for details.
   - `@grouchibot profile set avatar` *(Admin only; attach a PNG, JPEG, GIF, or WEBP image, up to 10 MB)*: Sets the bot's per-server profile picture.
   - `@grouchibot profile set banner` *(Admin only; attach a PNG, JPEG, GIF, or WEBP image, up to 10 MB)*: Sets the bot's per-server profile banner.
@@ -27,14 +27,15 @@ A simple Python Discord bot with various features
   - `@grouchibot timeout cancel @user` *(Admin only)*: Ends a user's active bot timeout early (admins cannot cancel their own timeout).
   - `@grouchibot timeout list` *(Admin only)*: Lists all currently timed-out users and when their timeouts expire. See the [Timeout Guide](docs/Timeout.md) for details.
 - **Reaction-Based Fame**:
-  - Reacting to a message sent within the last 24 hours using a server's configured fame or defame emoji (standard Unicode emoji like `⭐` or custom server emoji) silently raises (+1) or drops (-1) the author's fame once per user per message, ignoring self-reactions, bots, system accounts, and webhooks.
+  - Reacting to a bot fame reply with its prompted emoji (`👍` by default, or the server's configured fame emoji) raises the targets' fame once per eligible reactor and updates the reply count (`@actor and x other members...`) with debounced edits.
+  - Reacting to any user message sent within the last 24 hours using a server's configured fame or defame emoji (standard Unicode emoji like `⭐` or custom server emoji) silently raises (+1) or drops (-1) the author's fame once per user per message, ignoring self-reactions, bots, system accounts, restricted users, and webhooks.
 
 ### Technical Features
 
-- **Modular Cog & View Architecture**: Slash and mention commands are organized in `cogs/`, persistent Discord Components V2 (`LayoutView` + `DynamicItem`) cards in `views/`, and database persistence in `db/`.
-- **Atomic MongoDB Persistence & Pydantic Models**: Uses Motor async multi-document transactions, frozen Pydantic v2 models (`db/models.py`), JSON Schema validation, TTL-indexed `fame_cards` and `user_timeouts` collections, and partial unique indexing in `db/` (on `(server_id, source, source_id, giver_id, receiver_id)` and action-independent `idempotency_key`) to prevent duplicate button/reaction/mention actions per target while keeping full transaction history.
-- **Pillow Group Avatar Compositing**: Concurrently downloads, caches, and composites circular RGBA avatar grids in worker threads (`utils/avatars.py`) for multi-user fame cards.
-- **In-Memory Caching**: Uses `async-lru` TTL caching in `db/` for server configurations (minimizing MongoDB reads) and in `utils/` for Discord user/webhook bot checks (alongside `bot.cached_messages` lookups to minimize REST calls).
+- **Modular Cog & View Architecture**: Slash and mention commands are organized in `cogs/`, interactive Discord Views in `views/`, and database persistence in `data/` (PostgreSQL + SQLAlchemy + Alembic, replacing the deprecated `db/` layer).
+- **Atomic PostgreSQL Persistence & Debounced Edits**: Uses SQLAlchemy async transactions (`data/`), Alembic migrations (`data/migrations/`), persistent `fame_messages` tracking, partial unique indexing on `fame_transactions` (`(server_id, source, source_id, giver_id, receiver_id)` and `idempotency_key`) to enforce one-time per-user fame actions, and per-message async debouncing for live reaction-count message edits.
+- **Pillow Group Avatar Compositing**: Concurrently downloads, caches, and composites circular RGBA avatar grids in worker threads (`utils/avatars.py`).
+- **In-Memory Caching**: Uses `async-lru` TTL caching in `data/` for server configurations and user timeouts (minimizing PostgreSQL reads) and in `utils/` for Discord user/webhook bot checks and display names (alongside `bot.cached_messages` lookups to minimize REST calls).
 - **On-Demand Slash Command Sync**: Fast bot startup with rate-limit protection using `sync.py`.
 - **Hot Reloading**: Fast local development via `dev.py`.
 - **Automated Testing & Deployment**: GitHub Actions runs Ruff lint/format checks and the `pytest` suite on pull requests and merges to `main`, then deploys the verified commit over SSH to the GCP systemd service via `scripts/deploy.sh` (see the [Deployment Guide](docs/Deployment.md)).

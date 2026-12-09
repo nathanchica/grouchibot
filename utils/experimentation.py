@@ -15,7 +15,7 @@ class FeatureFlag(StrEnum):
 
 
 _FEATURE_FLAG_DEFAULTS: Final[dict[FeatureFlag, bool]] = {
-    FeatureFlag.USE_POSTGRES: False,
+    FeatureFlag.USE_POSTGRES: True,
 }
 
 

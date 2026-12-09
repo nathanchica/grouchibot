@@ -70,13 +70,13 @@ async def test_fame_board_pagination_requires_caller_and_loads_next_page(
     )
 
     monkeypatch.setattr(board_view_module, "authorize_caller_interaction", AsyncMock(return_value=False))
-    get_page_mock = AsyncMock(return_value=page1)
-    monkeypatch.setattr(board_view_module, "get_server_fame_board_page", get_page_mock)
+    load_page_mock = AsyncMock(return_value=page1)
+    monkeypatch.setattr(board_view_module, "load_server_fame_board_page", load_page_mock)
 
     denied = _make_interaction()
     await view.next_button.callback(denied)  # type: ignore[arg-type]
     denied.response.defer.assert_not_awaited()
-    get_page_mock.assert_not_awaited()
+    load_page_mock.assert_not_awaited()
 
     monkeypatch.setattr(board_view_module, "authorize_caller_interaction", AsyncMock(return_value=True))
     resolve_names_mock = AsyncMock(return_value={"102": "Carol", "103": "Dave"})
@@ -90,7 +90,7 @@ async def test_fame_board_pagination_requires_caller_and_loads_next_page(
     assert view.prev_button.disabled is False
     assert view.next_button.disabled is True
     assert view.display_names == {"100": "Alice", "101": "Bob", "102": "Carol", "103": "Dave"}
-    get_page_mock.assert_awaited_once_with(db=db, server_id="1", page=1, page_size=2)
+    load_page_mock.assert_awaited_once_with(db=db, server_id=1, page=1, page_size=2, curr_time=None)
     next_interaction.response.defer.assert_awaited_once_with()
     next_interaction.edit_original_response.assert_awaited_once()
 
@@ -98,7 +98,7 @@ async def test_fame_board_pagination_requires_caller_and_loads_next_page(
     edge_interaction = _make_interaction()
     await view.next_button.callback(edge_interaction)  # type: ignore[arg-type]
     edge_interaction.response.defer.assert_awaited_once_with()
-    assert get_page_mock.await_count == 1
+    assert load_page_mock.await_count == 1
 
 
 async def test_fame_board_pagination_handles_db_error_and_timeout(
@@ -114,7 +114,7 @@ async def test_fame_board_pagination_handles_db_error_and_timeout(
     monkeypatch.setattr(board_view_module, "authorize_caller_interaction", AsyncMock(return_value=True))
     monkeypatch.setattr(
         board_view_module,
-        "get_server_fame_board_page",
+        "load_server_fame_board_page",
         AsyncMock(side_effect=DatabaseUnavailableError("down")),
     )
     notice_mock = AsyncMock()
@@ -140,13 +140,10 @@ async def test_fame_board_pagination_handles_db_error_and_timeout(
     await view.on_timeout()
 
 
-async def test_fame_board_pagination_uses_postgres_loader_when_enabled(
+async def test_fame_board_pagination_uses_postgres_loader_when_db_is_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from data.common.errors import DatabaseUnavailableError as PgDatabaseUnavailableError
-    from utils.experimentation import FeatureFlag
-
-    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "true")
 
     page0 = _make_board_page(page=0, page_size=2, total_count=4)
     page1 = _make_board_page(page=1, page_size=2, total_count=4)

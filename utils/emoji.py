@@ -1,7 +1,12 @@
-import re
+from __future__ import annotations
 
-import discord
+import re
+from typing import TYPE_CHECKING
+
 import emoji
+
+if TYPE_CHECKING:
+    import discord
 
 _CUSTOM_EMOJI_TAG_RE = re.compile(r"^<a?:[A-Za-z0-9_]+:(?P<id>[0-9]+)>$")
 

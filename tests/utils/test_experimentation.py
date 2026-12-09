@@ -3,19 +3,19 @@ import pytest
 from utils.experimentation import FeatureFlag, is_feature_enabled, parse_bool_env
 
 
-def test_use_postgres_defaults_to_false_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_use_postgres_defaults_to_true_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(FeatureFlag.USE_POSTGRES.value, raising=False)
     assert FeatureFlag.USE_POSTGRES == "FEAT_USE_POSTGRES"
-    assert is_feature_enabled(FeatureFlag.USE_POSTGRES) is False
+    assert is_feature_enabled(FeatureFlag.USE_POSTGRES) is True
 
 
 @pytest.mark.parametrize("raw", ["", "   ", "\t\n"])
-def test_use_postgres_defaults_to_false_for_empty_values(
+def test_use_postgres_defaults_to_true_for_empty_values(
     monkeypatch: pytest.MonkeyPatch,
     raw: str,
 ) -> None:
     monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, raw)
-    assert is_feature_enabled(FeatureFlag.USE_POSTGRES) is False
+    assert is_feature_enabled(FeatureFlag.USE_POSTGRES) is True
 
 
 @pytest.mark.parametrize("raw", ["1", "true", "TRUE", " True ", "yes", "YES", "on", "On"])

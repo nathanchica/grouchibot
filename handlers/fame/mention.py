@@ -2,6 +2,8 @@ from discord.ext import commands
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from handlers.common import mark_mention_command_succeeded, reply_mention_usage, validate_mention_guild
+from handlers.fame.common import send_fame_reply_message
+from services.context import GuildContext
 from services.fame.common import FameActionSpec
 from services.fame.errors import FameError
 from services.fame.mentions import (
@@ -15,12 +17,12 @@ from utils.interactions import send_non_pinging_reply
 from utils.lock import KeyedAsyncLock
 from views.common import ViewContext
 from views.fame.board_view import FameBoardView
-from views.fame.card import FameActionView
 from views.fame.formatting import (
     FAME_BOARD_PAGE_SIZE,
     build_fame_board_table_embed,
     build_fame_check_embed,
     format_fame_error_message,
+    format_fame_reply_message,
 )
 
 
@@ -63,33 +65,33 @@ async def handle_mention_fame(
     if outcome.status == "show_usage":
         await reply_mention_usage(bot=bot, context=context, doc=doc, command_path=command_path)
         return
-    if outcome.status != "success" or outcome.parsed is None or outcome.embed_color is None:
+    if outcome.status != "success" or outcome.parsed is None:
         await _send_fame_mention_failure(context=context, status=outcome.status, error=outcome.error)
         return
 
     mark_mention_command_succeeded(context=context)
 
-    view = FameActionView(
-        db=bot.db,
-        actor=context.author,
-        targets=outcome.parsed.targets,
-        spec=spec,
-        include_actor=outcome.parsed.include_actor,
-        card_id=outcome.card_id,
-        avatar_filename=outcome.avatar_file.filename if outcome.avatar_file is not None else None,
-        message=outcome.parsed.message,
-        embed_color=outcome.embed_color,
+    reply_text = format_fame_reply_message(
+        actor_id=context.author.id,
+        target_ids=[member.id for member in outcome.parsed.targets],
+        action_past=spec.action_past,
+        emoji_display=outcome.join_emoji.emoji_display if outcome.join_emoji is not None else None,
+        join_count=0,
     )
-    view.message = await send_non_pinging_reply(
-        context=context,
-        view=view,
-        file=outcome.avatar_file,
+    ctx = GuildContext.from_command(context=context, db=bot.db, require_db=False)
+    await send_fame_reply_message(
+        ctx=ctx,
+        channel_id=context.channel.id,
+        actor_id=context.author.id,
+        target_ids=[member.id for member in outcome.parsed.all_targets],
+        join_emoji=outcome.join_emoji,
+        send_reply=lambda: send_non_pinging_reply(context=context, message=reply_text),
     )
 
 
 async def handle_mention_fame_check(
     *,
-    db: AsyncIOMotorDatabase,
+    db: AsyncIOMotorDatabase | None,
     context: commands.Context,
     args: str | None,
 ) -> None:

@@ -15,7 +15,6 @@ from services.fame.parser import (
     extract_leading_fame_targets,
     parse_fame_check_args,
     parse_fame_mention_args,
-    resolve_message_mentions,
 )
 
 ACTOR_ID = 100000000000000001
@@ -152,9 +151,9 @@ def test_parse_result_success_properties():
     ],
 )
 def test_extract_leading_fame_targets_valid_formats(args: str, expected_ids: list[int], expected_raw_msg: str):
-    target_ids, raw_message = extract_leading_fame_targets(args=args, action="raise")
+    del expected_raw_msg
+    target_ids = extract_leading_fame_targets(args=args, action="raise")
     assert target_ids == expected_ids
-    assert raw_message == expected_raw_msg
 
 
 @pytest.mark.parametrize("action", ["raise", "drop"])
@@ -224,7 +223,6 @@ async def test_parse_fame_mention_args_single_multi_and_50_target_cap():
     assert res.targets == (m2, m1, m3)
     assert res.all_targets == (m2, m1, m3)
     assert res.include_actor is False
-    assert res.message == "helping learn a boss"
     ctx.guild.fetch_member.assert_not_awaited()
 
     base_id = 700000000000000000
@@ -239,7 +237,6 @@ async def test_parse_fame_mention_args_single_multi_and_50_target_cap():
     )
     assert res_50.success is True
     assert len(res_50.targets) == MAX_FAME_TARGETS
-    assert res_50.message == "full raid!"
 
     extra_51 = base_id + MAX_FAME_TARGETS
     res_51 = await parse_fame_mention_args(context=ctx_50, args=f"{mentions_50} <@{extra_51}>", action="drop")
@@ -267,7 +264,6 @@ async def test_parse_fame_mention_args_actor_self_inclusion_fame_vs_defame():
     assert duo.targets == (bob,)
     assert duo.all_targets == (actor, bob)
     assert duo.include_actor is True
-    assert duo.message is None
 
     party = await parse_fame_mention_args(
         context=ctx,
@@ -278,7 +274,6 @@ async def test_parse_fame_mention_args_actor_self_inclusion_fame_vs_defame():
     assert party.targets == (bob, carol)
     assert party.all_targets == (bob, actor, carol)
     assert party.include_actor is True
-    assert party.message == "raid clear"
 
     for defame_args in (f"<@{ACTOR_ID}>", f"<@{ACTOR_ID}> <@{TARGET_1_ID}>", f"<@{TARGET_1_ID}> <@{ACTOR_ID}>"):
         res_drop = await parse_fame_mention_args(context=ctx, args=defame_args, action="drop")
@@ -344,84 +339,26 @@ async def test_parse_fame_mention_args_rejects_bots_system_and_missing_and_fetch
     res_fetched = await parse_fame_mention_args(context=ctx, args=f"<@{TARGET_2_ID}> clutch save", action="drop")
     assert res_fetched.success is True
     assert res_fetched.targets == (fetched_carol,)
-    assert res_fetched.message == "clutch save"
 
 
-def test_resolve_message_mentions_uses_local_caches_and_fallbacks():
+async def test_parse_fame_mention_args_discards_trailing_text_including_urls_and_long_text():
     bob = _make_member(user_id=TARGET_1_ID, display_name="Bob")
-    carol = _make_member(user_id=TARGET_2_ID, display_name="Carol")
-    cached_dave = MagicMock(spec=discord.User, id=TARGET_3_ID, display_name="Dave")
-    blank_name_member = _make_member(user_id=BOT_TARGET_ID, display_name="   ")
-    raiders_role = _make_role(role_id=ROLE_ID, name="Raiders")
-    mention_role = _make_role(role_id=ROLE_ID + 1, name="MentionedRole")
-    raid_channel = _make_channel(channel_id=CHANNEL_ID, name="raid-chat")
-    mention_channel = _make_channel(channel_id=CHANNEL_ID + 1, name="mentioned-ch")
+    ctx = _make_context(guild_members=[bob])
 
-    ctx = _make_context(
-        guild_members=[bob, blank_name_member],
-        message_mentions=[carol],
-        cached_users=[cached_dave],
-        roles=[raiders_role],
-        role_mentions=[mention_role],
-        channels=[raid_channel],
-        channel_mentions=[mention_channel],
-    )
-
-    resolved = resolve_message_mentions(
-        message=(
-            f"<@{TARGET_1_ID}> <@!{TARGET_2_ID}> <@{TARGET_3_ID}> <@{BOT_TARGET_ID}> <@{DEPARTED_ID}> "
-            f"<@&{ROLE_ID}> <@&{ROLE_ID + 1}> <@&{ROLE_ID + 2}> "
-            f"<#{CHANNEL_ID}> <#{CHANNEL_ID + 1}> <#{OTHER_GUILD_CHANNEL_ID}>"
-        ),
-        context=ctx,
-    )
-    assert resolved == (
-        "@Bob @Carol @Dave @unknown-user @unknown-user "
-        "@Raiders @MentionedRole @unknown-role "
-        "#raid-chat #mentioned-ch #unknown-channel"
-    )
-    ctx.guild.fetch_member.assert_not_called()
-    ctx.bot.fetch_user.assert_not_called()
-    ctx.bot.get_channel.assert_not_called()
-
-
-async def test_parse_fame_mention_args_message_validation():
-    bob = _make_member(user_id=TARGET_1_ID, display_name="Bob")
-    short_name = _make_member(user_id=TARGET_2_ID, display_name="Al")
-    long_name = _make_member(user_id=TARGET_3_ID, display_name="A" * 141)
-    ctx = _make_context(guild_members=[bob, short_name, long_name])
-
-    resolved_under = await parse_fame_mention_args(
-        context=ctx,
-        args=f"<@{TARGET_1_ID}> gg <@{TARGET_2_ID}> " + ("x" * 133),
-        action="raise",
-    )
-    assert resolved_under.success is True
-    assert resolved_under.message == "gg @Al " + ("x" * 133)
-
-    expanded_over = await parse_fame_mention_args(
-        context=ctx,
-        args=f"<@{TARGET_1_ID}> hi <@{TARGET_3_ID}>",
-        action="raise",
-    )
-    assert not expanded_over.success
-    assert isinstance(expanded_over.error, FameError)
-    assert expanded_over.error.code is FameErrorCode.MESSAGE_TOO_LONG
-
-    invisible_msg = await parse_fame_mention_args(
-        context=ctx,
-        args=f"<@{TARGET_1_ID}> \u200b\u200d\ufeff  ",
-        action="raise",
-    )
-    assert invisible_msg.success is True
-    assert invisible_msg.message is None
-
-    for bad_msg in ("check https://example.com", "join discord.gg/abc", "visit www.example.com"):
-        bad_res = await parse_fame_mention_args(context=ctx, args=f"<@{TARGET_1_ID}> {bad_msg}", action="raise")
-        assert not bad_res.success
-        assert isinstance(bad_res.error, FameError)
-        assert bad_res.error.code is FameErrorCode.MESSAGE_CONTAINS_URL_OR_INVITE
-        assert bad_res.targets == ()
+    for trailing in (
+        "for being awesome!",
+        "x" * 250,
+        "check https://example.com and discord.gg/abc",
+        f"thanks <@{TARGET_2_ID}>",
+    ):
+        res = await parse_fame_mention_args(
+            context=ctx,
+            args=f"<@{TARGET_1_ID}> {trailing}",
+            action="raise",
+        )
+        assert res.success is True
+        assert res.targets == (bob,)
+        assert res.all_targets == (bob,)
 
 
 @pytest.mark.parametrize(

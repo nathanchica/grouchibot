@@ -365,7 +365,12 @@ async def test_setup_hook_connect_db_false_loads_only_non_private_py_cogs():
     assert [call.args[0] for call in mock_load_ext.await_args_list] == ["cogs.config", "cogs.fame"]
 
 
-async def test_setup_hook_connect_db_true_validates_mongo_and_propagates_cog_errors():
+async def test_setup_hook_connect_db_true_validates_mongo_and_propagates_cog_errors(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from utils.experimentation import FeatureFlag
+
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
     bot = GrouchiBot(connect_db=True)
     webhook_url = "https://discord.com/api/webhooks/123456/token"
 
@@ -443,7 +448,10 @@ async def test_setup_hook_connect_db_true_validates_mongo_and_propagates_cog_err
     assert bot.error_alert_handler is None
 
 
-async def test_setup_hook_and_close_manage_db_lifecycle():
+async def test_setup_hook_and_close_manage_db_lifecycle(monkeypatch: pytest.MonkeyPatch):
+    from utils.experimentation import FeatureFlag
+
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
     fake_db = MagicMock()
     fake_db.name = "grouchibot"
     webhook_url = "https://discord.com/api/webhooks/123456/token"
@@ -487,7 +495,12 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
     assert bot_no_db.db is None
 
 
-async def test_close_still_closes_mongo_and_clears_state_when_alert_handler_aclose_raises():
+async def test_close_still_closes_mongo_and_clears_state_when_alert_handler_aclose_raises(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from utils.experimentation import FeatureFlag
+
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
     bot = GrouchiBot(connect_db=True)
     bot.db = MagicMock()
     failing_handler = MagicMock()
@@ -655,7 +668,12 @@ async def test_on_command_error_handles_timeouts_db_errors_command_not_found_and
     mock_super.assert_awaited_once_with(other_ctx, other_err)
 
 
-async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit():
+async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from utils.experimentation import FeatureFlag
+
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
     bot = GrouchiBot(connect_db=False)
     bot.db = MagicMock()
     bot.loop = asyncio.get_running_loop()
@@ -929,6 +947,9 @@ async def test_mention_idempotency_serializes_concurrent_invocations_and_leaves_
 
 
 def test_main_validates_token_and_mongo_uri_before_running(monkeypatch: pytest.MonkeyPatch):
+    from utils.experimentation import FeatureFlag
+
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
     for bad_token in (None, "", "your_bot_token_here"):
         monkeypatch.setattr(bot_module, "TOKEN", bad_token)
         with (

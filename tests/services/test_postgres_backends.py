@@ -1,7 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import UUID
 
 import discord
 import pytest
@@ -9,8 +8,7 @@ import pytest
 from data.common.errors import DuplicateRecordError as PgDuplicateRecordError
 from data.common.errors import RoleOverlapError as PgRoleOverlapError
 from data.config.constants import EmbedColor as PgEmbedColor
-from data.fame.constants import FameCardAction as PgFameCardAction
-from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
+from data.fame.types import FameMessageReactionResult, UserFameTotalEntry, UserFameTotalsPage
 from db.constants import DEFAULT_EMBED_COLOR, EmbedColor, FameSource
 from handlers.party.slash import handle_slash_party_alias_autocomplete
 from services.config.actions import (
@@ -26,20 +24,29 @@ from services.context import GuildContext
 from services.errors import DATABASE_UNAVAILABLE_ERRORS, is_database_error
 from services.fame.actions import (
     adjust_user_fame,
-    execute_give_fame_button_click,
-    prepare_give_fame_button_click,
     set_user_fame_as_admin,
 )
-from services.fame.common import SLASH_DROP_FAME, SLASH_RAISE_FAME, create_fame_card_safely, get_user_fame_summary
+from services.fame.common import (
+    DEFAULT_FAME_JOIN_EMOJI,
+    SLASH_DROP_FAME,
+    SLASH_RAISE_FAME,
+    get_user_fame_summary,
+    persist_fame_message_safely,
+    resolve_fame_join_emoji,
+)
 from services.fame.errors import FameError, FameErrorCode
 from services.fame.mentions import execute_mention_fame, execute_mention_fame_board
-from services.fame.reactions import record_reaction_fame, resolve_reaction_fame_delta
+from services.fame.reactions import (
+    record_fame_reply_reaction,
+    record_reaction_fame,
+    resolve_fame_reply_reaction,
+    resolve_reaction_fame_delta,
+)
 from services.timeout.actions import apply_user_timeout, cancel_timeout_for_user, list_server_timeouts
 from utils.alerting import redact_sensitive_text, should_alert_log_record
 from utils.experimentation import FeatureFlag
 from utils.lock import KeyedAsyncLock
 from views.common import ViewContext
-from views.fame.card import GiveFameButton
 
 NOW = datetime(2026, 2, 1, 12, 0, tzinfo=UTC)
 
@@ -166,33 +173,21 @@ async def test_timeout_actions_use_postgres_with_none_db() -> None:
 
 async def test_fame_services_use_postgres_with_none_db() -> None:
     ctx = GuildContext(db=None, guild_id=111, now=NOW)
-    card_uuid = UUID("12345678-1234-5678-1234-567812345678")
-    pg_card = SimpleNamespace(
-        card_id=card_uuid,
-        server_id=111,
-        actor_id=10,
-        target_ids=[20],
-        action=PgFameCardAction.RAISE,
-        created_at=NOW,
-        expires_at=NOW + timedelta(hours=24),
-    )
 
     with (
         patch("services.fame.actions.pg_increment_users_fame", new=AsyncMock(return_value={20: 5})) as mock_inc,
-        patch("services.fame.actions.get_embed_color", new=AsyncMock(return_value=0x123456)),
-        patch("services.fame.actions.create_fame_card_safely", new=AsyncMock(return_value=card_uuid.hex)),
+        patch("services.fame.common.pg_get_server_config", new=AsyncMock(return_value=_pg_config())),
     ):
         res = await adjust_user_fame(ctx=ctx, actor=10, target=20, spec=SLASH_RAISE_FAME)
     assert res.new_totals == {"20": 5}
-    assert res.card_id == card_uuid.hex
+    assert res.join_emoji is not None
+    assert res.join_emoji.reaction_emoji == DEFAULT_FAME_JOIN_EMOJI
     mock_inc.assert_awaited_once()
 
-    with (
-        patch("services.fame.actions.pg_decrement_users_fame", new=AsyncMock(return_value={20: 4})) as mock_dec,
-        patch("services.fame.actions.get_embed_color", new=AsyncMock(return_value=0x123456)),
-    ):
+    with patch("services.fame.actions.pg_decrement_users_fame", new=AsyncMock(return_value={20: 4})) as mock_dec:
         drop_res = await adjust_user_fame(ctx=ctx, actor=10, target=20, spec=SLASH_DROP_FAME)
     assert drop_res.new_totals == {"20": 4}
+    assert drop_res.join_emoji is None
     assert mock_dec.await_args.kwargs["amount"] == 1
 
     with patch(
@@ -209,8 +204,23 @@ async def test_fame_services_use_postgres_with_none_db() -> None:
         set_res = await set_user_fame_as_admin(ctx=ctx, actor=_admin_member(), target=20, new_fame=99)
     assert set_res.new_total == 99
 
-    with patch("services.fame.common.pg_create_fame_card", new=AsyncMock(return_value=pg_card)):
-        assert await create_fame_card_safely(ctx=ctx, actor_id="10", target_ids=["20"]) == card_uuid.hex
+    with patch("services.fame.common.pg_get_server_config", new=AsyncMock(return_value=_pg_config(fame_emoji_id="🔥"))):
+        join_emoji = await resolve_fame_join_emoji(ctx=ctx)
+    assert join_emoji.reaction_emoji == "🔥"
+
+    with patch("services.fame.common.pg_create_fame_message", new=AsyncMock(return_value=MagicMock())):
+        assert (
+            await persist_fame_message_safely(
+                ctx=ctx,
+                message_id=999,
+                channel_id=555,
+                actor_id=10,
+                target_ids=[20],
+                reaction_emoji="👍",
+                emoji_display="👍",
+            )
+            is True
+        )
 
     with (
         patch(
@@ -221,23 +231,44 @@ async def test_fame_services_use_postgres_with_none_db() -> None:
         summary = await get_user_fame_summary(ctx=ctx, user=20)
     assert summary.total_fame == 12
 
+    pg_msg = SimpleNamespace(
+        message_id=999,
+        server_id=111,
+        channel_id=555,
+        actor_id=10,
+        reaction_emoji="👍",
+        emoji_display="👍",
+        join_count=0,
+        target_ids=[20],
+    )
     with (
-        patch("services.fame.actions.check_user_restriction", new=AsyncMock(return_value=None)),
-        patch("services.fame.actions.pg_get_fame_card", new=AsyncMock(return_value=pg_card)),
+        patch("services.fame.reactions.pg_get_fame_message", new=AsyncMock(return_value=pg_msg)),
+        patch("services.fame.reactions.check_user_restriction", new=AsyncMock(return_value=None)),
     ):
-        prep = await prepare_give_fame_button_click(
-            ctx=ctx,
-            card_id=card_uuid.hex,
-            user=30,
+        reply_check = await resolve_fame_reply_reaction(
+            guild_id=111,
             message_id=999,
-            message_created_at=NOW,
+            user_id=30,
+            reaction_emoji="👍",
         )
-    assert prep.status == "ready"
-    assert prep.context is not None
+    assert reply_check.is_fame_message is True
+    assert reply_check.ready is True
 
-    with patch("services.fame.actions.pg_increment_users_fame", new=AsyncMock(return_value={20: 6})):
-        click_res = await execute_give_fame_button_click(db=None, click=prep.context)
-    assert click_res.eligible_target_ids == ("20",)
+    pg_reaction_res = FameMessageReactionResult(
+        applied=True,
+        message_id=999,
+        server_id=111,
+        channel_id=555,
+        actor_id=10,
+        display_target_ids=(20,),
+        receiver_ids=(20,),
+        emoji_display="👍",
+        join_count=1,
+    )
+    with patch("services.fame.reactions.pg_record_fame_message_reaction", new=AsyncMock(return_value=pg_reaction_res)):
+        reply_update = await record_fame_reply_reaction(guild_id=111, message_id=999, giver_id=30)
+    assert reply_update is not None
+    assert reply_update.join_count == 1
 
     # Mentions & Reactions
     mention_ctx = SimpleNamespace(
@@ -256,10 +287,7 @@ async def test_fame_services_use_postgres_with_none_db() -> None:
             ),
         ),
         patch("services.fame.mentions.pg_increment_users_fame", new=AsyncMock(return_value={20: 7})),
-        patch(
-            "services.fame.mentions.prepare_mention_reply_assets",
-            new=AsyncMock(return_value=(0x111111, card_uuid.hex, None)),
-        ),
+        patch("services.fame.mentions.resolve_fame_join_emoji", new=AsyncMock(return_value=join_emoji)),
     ):
         mention_res = await execute_mention_fame(
             db=None,
@@ -269,6 +297,7 @@ async def test_fame_services_use_postgres_with_none_db() -> None:
             spec=SLASH_RAISE_FAME,
         )
     assert mention_res.status == "success"
+    assert mention_res.join_emoji is join_emoji
 
     with (
         patch(
@@ -329,7 +358,7 @@ async def test_app_helpers_errors_and_redaction_cover_postgres(monkeypatch: pyte
     )
     assert should_alert_log_record(record=record) is True
 
-    # ViewContext, GiveFameButton.from_custom_id, and party autocomplete allow db=None when Postgres enabled
+    # ViewContext and party autocomplete allow db=None when Postgres enabled
     cmd_ctx = SimpleNamespace(bot=SimpleNamespace(db=None), author=SimpleNamespace(id=10), guild=None)
     vctx = ViewContext.from_command(context=cmd_ctx)  # type: ignore[arg-type]
     assert vctx.db is None
@@ -337,12 +366,6 @@ async def test_app_helpers_errors_and_redaction_cover_postgres(monkeypatch: pyte
     interaction = SimpleNamespace(
         client=SimpleNamespace(db=None), user=SimpleNamespace(id=10), guild=None, guild_id=111
     )
-    button = await GiveFameButton.from_custom_id(
-        interaction,  # type: ignore[arg-type]
-        SimpleNamespace(disabled=False),  # type: ignore[arg-type]
-        __import__("re").match(r"fame:(?P<card_id>[0-9a-f]{32})", f"fame:{'a' * 32}"),
-    )
-    assert button.db is None
 
     with patch("handlers.party.slash.load_party_autocomplete_candidates", new=AsyncMock(return_value=[])) as mock_ac:
         choices = await handle_slash_party_alias_autocomplete(

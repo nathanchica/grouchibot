@@ -39,7 +39,13 @@ from tests.services.party.helpers import (
     make_party_ctx,
 )
 from utils.duration import DurationErrorCode
+from utils.experimentation import FeatureFlag
 from utils.lock import KeyedAsyncLock
+
+
+@pytest.fixture(autouse=True)
+def _disable_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
 
 
 async def test_join_self_and_private_admin_access_workflows():

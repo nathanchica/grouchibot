@@ -7,7 +7,7 @@ from data.common.validators import (
     BigInt,
     DataInputModel,
     NonEmptyStr,
-    NormalizedUUID,
+    NormalizedEmoji,
     PositiveBigInt,
     PositiveTimedelta,
     SnowflakeId,
@@ -19,18 +19,21 @@ from data.common.validators import (
 from data.fame.constants import (
     DEFAULT_FAME_BOARD_LOOKBACK,
     DEFAULT_FAME_BOARD_PAGE_SIZE,
-    DEFAULT_FAME_CARD_TTL,
     MENTION_COMMAND_FAME_SOURCES,
-    FameCardAction,
     FameSource,
     FameTransactionType,
 )
 
 FameSourceField = Annotated[FameSource, str_enum_validator(FameSource)]
 FameTransactionTypeField = Annotated[FameTransactionType, str_enum_validator(FameTransactionType)]
-FameCardActionField = Annotated[FameCardAction, str_enum_validator(FameCardAction)]
 
 _SNOWFLAKE_ADAPTER = TypeAdapter(SnowflakeId)
+
+
+def build_mention_idempotency_key(*, message_id: int | str) -> str:
+    """Returns the action-independent idempotency key shared by mention commands for a message."""
+    normalized_message_id = _SNOWFLAKE_ADAPTER.validate_python(message_id)
+    return f"mention_command:{normalized_message_id}"
 
 
 def _resolve_idempotency_key(
@@ -85,12 +88,10 @@ class HasFameTransactionInput(DataInputModel):
     idempotency_key: NonEmptyStr
 
 
-class GetFameCardInput(DataInputModel):
-    """Validated input parameters for fetching a persisted fame card."""
+class GetFameMessageInput(DataInputModel):
+    """Validated input parameters for fetching a persisted fame reply message."""
 
-    card_id: NormalizedUUID
-    curr_time: UtcDatetime
-    include_expired: bool = False
+    message_id: SnowflakeId
 
 
 class AdjustUsersFameInput(DataInputModel):
@@ -155,13 +156,29 @@ class SetUsersFameInput(DataInputModel):
         )
 
 
-class CreateFameCardInput(DataInputModel):
-    """Validated input parameters for persisting a fame action card."""
+class CreateFameMessageInput(DataInputModel):
+    """Validated input parameters for persisting a fame reply message."""
 
+    message_id: SnowflakeId
     server_id: SnowflakeId
+    channel_id: SnowflakeId
     actor_id: SnowflakeId
     target_ids: Annotated[UniqueSnowflakes, Field(min_length=1)]
+    reaction_emoji: NormalizedEmoji
+    emoji_display: NonEmptyStr
     curr_time: UtcDatetime
-    action: FameCardActionField = FameCardAction.RAISE
-    ttl: PositiveTimedelta = DEFAULT_FAME_CARD_TTL
-    card_id: NormalizedUUID | None = None
+
+    @model_validator(mode="after")
+    def _validate_has_non_actor_target(self) -> "CreateFameMessageInput":
+        if not any(target_id != self.actor_id for target_id in self.target_ids):
+            raise ValueError("target_ids must contain at least one target other than actor_id")
+        return self
+
+
+class RecordFameMessageReactionInput(DataInputModel):
+    """Validated input parameters for recording a join-in reaction on a fame reply message."""
+
+    message_id: SnowflakeId
+    server_id: SnowflakeId
+    giver_id: SnowflakeId
+    curr_time: UtcDatetime

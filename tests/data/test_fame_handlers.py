@@ -3,7 +3,6 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
@@ -13,17 +12,17 @@ from data import client
 from data.common.errors import DuplicateRecordError
 from data.common.validators import MAX_BIGINT, MIN_BIGINT
 from data.fame import executors
-from data.fame.constants import FameCardAction, FameSource, FameTransactionType
-from data.fame.models import FameCard, UserFameTotal
+from data.fame.constants import FameSource, FameTransactionType
+from data.fame.models import FameMessage, FameMessageTarget, UserFameTotal
 from data.fame.mutations import (
-    create_fame_card,
+    create_fame_message,
     decrement_users_fame,
-    delete_expired_fame_cards,
     increment_users_fame,
+    record_fame_message_reaction,
     set_users_fame,
 )
 from data.fame.queries import (
-    get_fame_card,
+    get_fame_message,
     get_user_fame_total,
     get_user_fame_totals,
     has_fame_transaction,
@@ -82,14 +81,21 @@ async def test_fame_queries_and_pagination(monkeypatch: pytest.MonkeyPatch):
     assert (empty.page, empty.total_pages, empty.total_count) == (0, 1, 0)
     page_mock.assert_not_awaited()
 
-    card_id = uuid4()
-    expired_card = FameCard(card_id=card_id, server_id=111, actor_id=222, expires_at=t0)
-    card_mock = AsyncMock(return_value=expired_card)
-    monkeypatch.setattr(executors, "select_fame_card", card_mock)
-    assert await get_fame_card(card_id=str(card_id), curr_time=t0) is None
-    assert card_mock.await_args.kwargs["curr_time"] == t0
-    assert await get_fame_card(card_id=card_id, curr_time=t0, include_expired=True) is expired_card
-    assert card_mock.await_args.kwargs["curr_time"] == t0
+    fame_message = FameMessage(
+        message_id=999,
+        server_id=111,
+        channel_id=555,
+        actor_id=222,
+        reaction_emoji="👍",
+        emoji_display="👍",
+        join_count=0,
+        created_at=t0,
+        targets=[FameMessageTarget(message_id=999, target_id=333)],
+    )
+    msg_mock = AsyncMock(return_value=fame_message)
+    monkeypatch.setattr(executors, "select_fame_message", msg_mock)
+    assert await get_fame_message(message_id="999") is fame_message
+    assert msg_mock.await_args.kwargs["message_id"] == 999
 
 
 async def test_increment_and_decrement_users_fame(monkeypatch: pytest.MonkeyPatch):
@@ -200,31 +206,117 @@ async def test_set_users_fame_computes_audit_deltas(monkeypatch: pytest.MonkeyPa
         )
 
 
-async def test_create_and_prune_fame_cards(monkeypatch: pytest.MonkeyPatch):
+async def test_create_fame_message_and_record_reaction(monkeypatch: pytest.MonkeyPatch):
     t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
-    insert_card_mock = AsyncMock(side_effect=lambda *, session, card: card)
-    prune_mock = AsyncMock(return_value=4)
-    monkeypatch.setattr(executors, "insert_fame_card", insert_card_mock)
-    monkeypatch.setattr(executors, "delete_expired_fame_card_rows", prune_mock)
+    insert_msg_mock = AsyncMock(side_effect=lambda *, session, fame_message: fame_message)
+    monkeypatch.setattr(executors, "insert_fame_message", insert_msg_mock)
 
-    card_id = uuid4()
-    card = await create_fame_card(
+    created = await create_fame_message(
+        message_id="999",
         server_id="111",
+        channel_id="555",
         actor_id="222",
-        target_ids=["333", 444, 333],
+        target_ids=["222", "333", 444, 333],
+        reaction_emoji="<:star:12345>",
+        emoji_display="<:star:12345>",
         curr_time=t0,
-        ttl=timedelta(hours=12),
-        card_id=str(card_id),
     )
-    assert card.card_id == card_id
-    assert card.action == FameCardAction.RAISE
-    assert card.target_ids == [333, 444]
-    assert card.created_at == t0
-    assert card.expires_at == t0 + timedelta(hours=12)
+    assert created.message_id == 999
+    assert created.server_id == 111
+    assert created.channel_id == 555
+    assert created.actor_id == 222
+    assert created.reaction_emoji == "12345"
+    assert created.emoji_display == "<:star:12345>"
+    assert created.join_count == 0
+    assert created.target_ids == [222, 333, 444]
+    assert created.display_target_ids == [333, 444]
+    assert created.created_at == t0
 
-    assert await delete_expired_fame_cards(curr_time=t0) == 4
-    prune_mock.assert_awaited_once()
-    assert prune_mock.await_args.kwargs["curr_time"] == t0
+    with pytest.raises(ValidationError, match="target_ids must contain at least one target other than actor_id"):
+        await create_fame_message(
+            message_id=999,
+            server_id=111,
+            channel_id=555,
+            actor_id=222,
+            target_ids=[222],
+            reaction_emoji="👍",
+            emoji_display="👍",
+            curr_time=t0,
+        )
+
+    # record_fame_message_reaction: missing message or wrong server returns None
+    select_mock = AsyncMock(return_value=None)
+    insert_tx_mock = AsyncMock(return_value=None)
+    inc_totals_mock = AsyncMock(return_value={333: 1, 444: 1})
+    inc_count_mock = AsyncMock(return_value=1)
+    monkeypatch.setattr(executors, "select_fame_message", select_mock)
+    monkeypatch.setattr(executors, "insert_fame_transactions", insert_tx_mock)
+    monkeypatch.setattr(executors, "increment_user_fame_totals", inc_totals_mock)
+    monkeypatch.setattr(executors, "increment_fame_message_join_count", inc_count_mock)
+
+    assert await record_fame_message_reaction(message_id=999, server_id=111, giver_id=777, curr_time=t0) is None
+    select_mock.return_value = created
+    assert await record_fame_message_reaction(message_id=999, server_id=999, giver_id=777, curr_time=t0) is None
+
+    # Original actor reaction returns applied=False without mutating
+    actor_res = await record_fame_message_reaction(message_id=999, server_id=111, giver_id=222, curr_time=t0)
+    assert actor_res is not None
+    assert actor_res.applied is False
+    assert actor_res.receiver_ids == ()
+    insert_tx_mock.assert_not_awaited()
+    inc_count_mock.assert_not_awaited()
+
+    # Bystander reaction awards all targets (including actor in party) and increments join_count
+    bystander_res = await record_fame_message_reaction(message_id=999, server_id=111, giver_id=777, curr_time=t0)
+    assert bystander_res is not None
+    assert bystander_res.applied is True
+    assert bystander_res.display_target_ids == (333, 444)
+    assert bystander_res.receiver_ids == (222, 333, 444)
+    assert bystander_res.join_count == 1
+    txs = insert_tx_mock.await_args.kwargs["transactions"]
+    assert [(tx.giver_id, tx.receiver_id, tx.source, tx.source_id, tx.amount) for tx in txs] == [
+        (777, 222, FameSource.FAME_REPLY_REACTION, "999", 1),
+        (777, 333, FameSource.FAME_REPLY_REACTION, "999", 1),
+        (777, 444, FameSource.FAME_REPLY_REACTION, "999", 1),
+    ]
+    inc_totals_mock.assert_awaited_once()
+    inc_count_mock.assert_awaited_once()
+
+    # Target self-skip on party message awards remaining targets (including actor)
+    insert_tx_mock.reset_mock()
+    inc_count_mock.return_value = 2
+    target_res = await record_fame_message_reaction(message_id=999, server_id=111, giver_id=333, curr_time=t0)
+    assert target_res is not None
+    assert target_res.applied is True
+    assert target_res.receiver_ids == (222, 444)
+    assert target_res.join_count == 2
+
+    # Sole-target self-reaction returns applied=False without mutating
+    sole_msg = FameMessage(
+        message_id=1000,
+        server_id=111,
+        channel_id=555,
+        actor_id=222,
+        reaction_emoji="👍",
+        emoji_display="👍",
+        join_count=0,
+        created_at=t0,
+        targets=[FameMessageTarget(message_id=1000, target_id=333)],
+    )
+    select_mock.return_value = sole_msg
+    insert_tx_mock.reset_mock()
+    sole_res = await record_fame_message_reaction(message_id=1000, server_id=111, giver_id=333, curr_time=t0)
+    assert sole_res is not None
+    assert sole_res.applied is False
+    insert_tx_mock.assert_not_awaited()
+
+    # Duplicate reaction raises DuplicateRecordError without incrementing join_count
+    dup_orig = SimpleNamespace(sqlstate="23505", diag=SimpleNamespace(constraint_name="uq_fame"))
+    insert_tx_mock.side_effect = IntegrityError("stmt", {}, dup_orig)  # type: ignore[arg-type]
+    inc_count_mock.reset_mock()
+    with pytest.raises(DuplicateRecordError):
+        await record_fame_message_reaction(message_id=1000, server_id=111, giver_id=777, curr_time=t0)
+    inc_count_mock.assert_not_awaited()
 
 
 async def test_set_users_fame_forwards_curr_time_consistently_across_executors(monkeypatch: pytest.MonkeyPatch):
@@ -332,28 +424,31 @@ async def test_fame_validation_curr_time_and_error_translation(monkeypatch: pyte
     deltas_mock.assert_not_awaited()
 
     # Naive and non-UTC curr_time normalize cleanly across fame queries & mutations
-    card_id = uuid4()
-    active_card = FameCard(
-        card_id=card_id,
+    fame_message = FameMessage(
+        message_id=999,
         server_id=111,
+        channel_id=555,
         actor_id=222,
-        expires_at=expected_utc + timedelta(hours=1),
+        reaction_emoji="👍",
+        emoji_display="👍",
+        join_count=0,
+        created_at=expected_utc,
+        targets=[FameMessageTarget(message_id=999, target_id=333)],
     )
-    select_card_mock = AsyncMock(return_value=active_card)
-    insert_card_mock = AsyncMock(side_effect=lambda *, session, card: card)
-    prune_mock = AsyncMock(return_value=1)
+    select_msg_mock = AsyncMock(return_value=fame_message)
+    insert_msg_mock = AsyncMock(side_effect=lambda *, session, fame_message: fame_message)
     insert_tx_mock = AsyncMock(return_value=None)
     inc_mock = AsyncMock(return_value={333: 1})
+    inc_count_mock = AsyncMock(return_value=1)
     overwrite_mock = AsyncMock(return_value={333: 0})
-    monkeypatch.setattr(executors, "select_fame_card", select_card_mock)
-    monkeypatch.setattr(executors, "insert_fame_card", insert_card_mock)
-    monkeypatch.setattr(executors, "delete_expired_fame_card_rows", prune_mock)
+    monkeypatch.setattr(executors, "select_fame_message", select_msg_mock)
+    monkeypatch.setattr(executors, "insert_fame_message", insert_msg_mock)
     monkeypatch.setattr(executors, "insert_fame_transactions", insert_tx_mock)
     monkeypatch.setattr(executors, "increment_user_fame_totals", inc_mock)
+    monkeypatch.setattr(executors, "increment_fame_message_join_count", inc_count_mock)
     monkeypatch.setattr(executors, "overwrite_user_fame_totals", overwrite_mock)
 
-    assert await get_fame_card(card_id=card_id, curr_time=pst) is active_card
-    assert select_card_mock.await_args.kwargs["curr_time"] == expected_utc
+    assert await get_fame_message(message_id=999) is fame_message
 
     await increment_users_fame(
         server_id=111,
@@ -365,15 +460,31 @@ async def test_fame_validation_curr_time_and_error_translation(monkeypatch: pyte
     assert insert_tx_mock.await_args.kwargs["transactions"][0].timestamp == expected_utc
     assert inc_mock.await_args.kwargs["curr_time"] == expected_utc
 
-    created_card = await create_fame_card(server_id=111, actor_id=222, target_ids=[333], curr_time=pst)
-    assert created_card.created_at == expected_utc
-    assert await delete_expired_fame_cards(curr_time=naive) == 1
-    assert prune_mock.await_args.kwargs["curr_time"] == expected_utc
+    created_msg = await create_fame_message(
+        message_id=999,
+        server_id=111,
+        channel_id=555,
+        actor_id=222,
+        target_ids=[333],
+        reaction_emoji="👍",
+        emoji_display="👍",
+        curr_time=pst,
+    )
+    assert created_msg.created_at == expected_utc
+
+    reaction_res = await record_fame_message_reaction(
+        message_id=999,
+        server_id=111,
+        giver_id=777,
+        curr_time=pst,
+    )
+    assert reaction_res is not None
+    assert insert_tx_mock.await_args.kwargs["transactions"][0].timestamp == expected_utc
+    assert inc_mock.await_args.kwargs["curr_time"] == expected_utc
 
     # Invalid curr_time raises ValidationError
     for bad_call in (
         lambda: get_user_fame_totals(server_id=111, curr_time="bad"),  # type: ignore[arg-type]
-        lambda: get_fame_card(card_id=card_id, curr_time="bad"),  # type: ignore[arg-type]
         lambda: increment_users_fame(
             server_id=111,
             giver_id=222,
@@ -388,13 +499,27 @@ async def test_fame_validation_curr_time_and_error_translation(monkeypatch: pyte
             source=FameSource.FAME_SET_COMMAND,
             curr_time="bad",  # type: ignore[arg-type]
         ),
-        lambda: create_fame_card(server_id=111, actor_id=222, target_ids=[333], curr_time="bad"),  # type: ignore[arg-type]
-        lambda: delete_expired_fame_cards(curr_time="bad"),  # type: ignore[arg-type]
+        lambda: create_fame_message(
+            message_id=999,
+            server_id=111,
+            channel_id=555,
+            actor_id=222,
+            target_ids=[333],
+            reaction_emoji="👍",
+            emoji_display="👍",
+            curr_time="bad",  # type: ignore[arg-type]
+        ),
+        lambda: record_fame_message_reaction(
+            message_id=999,
+            server_id=111,
+            giver_id=777,
+            curr_time="bad",  # type: ignore[arg-type]
+        ),
     ):
         with pytest.raises(ValidationError):
             await bad_call()
 
-    # Unique violation translations for set_users_fame and create_fame_card
+    # Unique violation translations for set_users_fame and create_fame_message
     dup_orig = SimpleNamespace(sqlstate="23505", diag=SimpleNamespace(constraint_name="uq_fame"))
     insert_tx_mock.side_effect = IntegrityError("stmt", {}, dup_orig)  # type: ignore[arg-type]
     with pytest.raises(DuplicateRecordError):
@@ -406,12 +531,15 @@ async def test_fame_validation_curr_time_and_error_translation(monkeypatch: pyte
             curr_time=expected_utc,
         )
 
-    insert_card_mock.side_effect = IntegrityError("stmt", {}, dup_orig)  # type: ignore[arg-type]
+    insert_msg_mock.side_effect = IntegrityError("stmt", {}, dup_orig)  # type: ignore[arg-type]
     with pytest.raises(DuplicateRecordError):
-        await create_fame_card(
+        await create_fame_message(
+            message_id=999,
             server_id=111,
+            channel_id=555,
             actor_id=222,
             target_ids=[333],
+            reaction_emoji="👍",
+            emoji_display="👍",
             curr_time=expected_utc,
-            card_id=card_id,
         )

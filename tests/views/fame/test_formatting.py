@@ -8,19 +8,16 @@ from services.errors import AdminPermissionError, CommonErrorCode
 from services.fame.errors import FameCode, FameError, FameErrorCode, FameErrorContext
 from utils.constants import GUILD_ONLY_ERROR
 from views.fame.formatting import (
-    FAME_ACTION_PROMPT,
     MAX_EMBED_FIELD_VALUE_LENGTH,
     build_fame_action_embed,
     build_fame_board_embed,
     build_fame_board_table_embed,
     build_fame_check_embed,
     format_action_headline,
-    format_action_message,
-    format_action_prompt,
     format_fame_delta,
     format_fame_error_message,
     format_fame_profile_link,
-    format_give_fame_success_message,
+    format_fame_reply_message,
     format_target_mentions,
 )
 
@@ -34,7 +31,7 @@ def _make_user(*, user_id: int, name: str = "User", avatar_url: str = "https://c
     )
 
 
-def test_action_headline_prompt_message_and_button_success_helpers() -> None:
+def test_action_headline_and_reply_message_helpers() -> None:
     actor = _make_user(user_id=1)
     target_a = _make_user(user_id=2)
     target_b = _make_user(user_id=3)
@@ -48,19 +45,38 @@ def test_action_headline_prompt_message_and_button_success_helpers() -> None:
         "<@1> has raised <@2>'s level of fame!"
     )
 
-    assert format_action_prompt(actor=actor, include_actor=False) == FAME_ACTION_PROMPT  # type: ignore[arg-type]
-    assert format_action_prompt(actor=actor, include_actor=True) == "-# Join in (includes <@1>):"  # type: ignore[arg-type]
-
-    assert format_action_message("   \u200b\n ") == ""
-    assert format_action_message("hello\n*world* <:hi:12345678901234567>") == (
-        r'### "hello \*world\* <:hi:12345678901234567>"'
-    )
-
     with pytest.raises(ValueError, match="at least one target user ID"):
-        format_give_fame_success_message(target_ids=[])
+        format_fame_reply_message(actor_id=1, target_ids=[], action_past="raised")
+    with pytest.raises(ValueError, match="non-negative"):
+        format_fame_reply_message(actor_id=1, target_ids=[2], action_past="raised", join_count=-1)
 
-    assert format_give_fame_success_message(target_ids=[10, "10", 20], action_past="raised") == (
-        "You have raised <@10> and <@20>'s level of fame."
+    assert format_fame_reply_message(actor_id=1, target_ids=[2], action_past="raised", emoji_display="👍") == (
+        "<@1> has raised <@2>'s level of fame. React to this message with 👍 to also raise their level of fame."
+    )
+    assert (
+        format_fame_reply_message(
+            actor_id=1,
+            target_ids=[2, "2", 3],
+            action_past="raised",
+            emoji_display="<:fame:999>",
+            join_count=1,
+        )
+        == "<@1> and 1 other member have raised <@2> and <@3>'s level of fame. "
+        "React to this message with <:fame:999> to also raise their level of fame."
+    )
+    assert (
+        format_fame_reply_message(
+            actor_id=1,
+            target_ids=[2, 3, 4],
+            action_past="raised",
+            emoji_display="👍",
+            join_count=5,
+        )
+        == "<@1> and 5 other members have raised <@2>, <@3>, and <@4>'s level of fame. "
+        "React to this message with 👍 to also raise their level of fame."
+    )
+    assert format_fame_reply_message(actor_id=1, target_ids=[2], action_past="dropped") == (
+        "<@1> has dropped <@2>'s level of fame."
     )
 
 
@@ -78,16 +94,6 @@ def test_format_fame_error_message_covers_all_error_variants() -> None:
     assert (
         _format(FameError.bot_target(action="raise", is_system=True)) == "You cannot raise fame for a system account!"
     )
-    assert "already gave fame" in _format(FameError.already_gave_button()).lower()
-
-    assert (
-        _format(FameError.duplicate_action(source=FameSource.GIVE_FAME_BUTTON, target_ids=["123"]))
-        == "You have already used this button to give fame to <@123>!"
-    )
-    assert (
-        _format(FameError.duplicate_action(source=FameSource.GIVE_FAME_BUTTON, target_ids=["123", "456"]))
-        == "You have already used this button to give fame!"
-    )
     assert (
         _format(FameError.duplicate_action(source=FameSource.FAME_MENTION_COMMAND, target_ids=["123"]))
         == "You have already performed this fame action for <@123>!"
@@ -96,9 +102,6 @@ def test_format_fame_error_message_covers_all_error_variants() -> None:
         _format(FameError.duplicate_action(source=FameSource.FAME_MENTION_COMMAND, target_ids=[]))
         == "You have already performed this fame action!"
     )
-
-    assert _format(FameError.message_too_long(max_length=80)) == "Message must be 80 characters or fewer."
-    assert "links or server invites" in _format(FameError.message_contains_url_or_invite())
 
     assert "mention at least one user" in _format(
         FameError.parse(code=FameErrorCode.PARSE_MISSING_TARGETS, action="raise")

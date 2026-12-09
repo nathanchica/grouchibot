@@ -1,5 +1,4 @@
 import asyncio
-import io
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -8,12 +7,17 @@ import pytest
 from discord.ext import commands
 from pymongo.errors import ServerSelectionTimeoutError
 
+from data.common.errors import DuplicateRecordError as PgDuplicateRecordError
 from db.constants import EmbedColor, FameSource
-from db.errors import DuplicateRecordError
 from db.fame import FameBoardEntry, FameBoardPage
 from services.context import GuildContext
 from services.errors import CommonErrorCode
-from services.fame.common import MENTION_DROP_FAME, MENTION_RAISE_FAME, FameActionSpec, FameProfileSummary
+from services.fame.common import (
+    MENTION_DROP_FAME,
+    MENTION_RAISE_FAME,
+    FameProfileSummary,
+    ResolvedFameReactionEmoji,
+)
 from services.fame.errors import FameError, FameErrorCode
 from services.fame.mentions import (
     MentionFameBoardResult,
@@ -22,7 +26,6 @@ from services.fame.mentions import (
     execute_mention_fame,
     execute_mention_fame_board,
     execute_mention_fame_check,
-    prepare_mention_reply_assets,
 )
 from services.fame.parser import FameCheckParseResult, FameMentionParseResult
 from utils.lock import KeyedAsyncLock
@@ -56,97 +59,17 @@ def _make_context(
     return ctx
 
 
-async def test_prepare_mention_reply_assets_single_multi_drop_and_avatar_failure(
-    caplog: pytest.LogCaptureFixture,
-):
-    db = MagicMock()
-    ctx = GuildContext(db=db, guild_id=111)
-    bob = _make_member(TARGET_1_ID)
-    carol = _make_member(TARGET_2_ID)
-    avatar_file = discord.File(io.BytesIO(b"png"), filename="fame_avatars.png")
-
-    with (
-        patch("services.fame.mentions.get_embed_color", new=AsyncMock(return_value=EmbedColor.GOLD.hex_value)),
-        patch("services.fame.mentions.create_fame_card_safely", new=AsyncMock(return_value="card123")) as mock_card,
-        patch("services.fame.mentions.build_group_avatar_file", new=AsyncMock()) as mock_avatars,
-    ):
-        color, card_id, file_obj = await prepare_mention_reply_assets(
-            ctx=ctx,
-            spec=MENTION_RAISE_FAME,
-            actor_id=str(ACTOR_ID),
-            all_targets=(bob,),
-        )
-    assert (color, card_id, file_obj) == (EmbedColor.GOLD.hex_value, "card123", None)
-    mock_card.assert_awaited_once()
-    mock_avatars.assert_not_awaited()
-
-    no_button_raise_spec = FameActionSpec(
-        action="raise",
-        action_past="raised",
-        delta=1,
-        source=FameSource.FAME_MENTION_COMMAND,
-        include_join_in_button=False,
-    )
-    with (
-        patch("services.fame.mentions.get_embed_color", new=AsyncMock(return_value=EmbedColor.GOLD.hex_value)),
-        patch("services.fame.mentions.create_fame_card_safely", new=AsyncMock()) as mock_card,
-        patch("services.fame.mentions.build_group_avatar_file", new=AsyncMock()) as mock_avatars,
-    ):
-        color, card_id, file_obj = await prepare_mention_reply_assets(
-            ctx=ctx,
-            spec=no_button_raise_spec,
-            actor_id=str(ACTOR_ID),
-            all_targets=(bob,),
-        )
-    assert (color, card_id, file_obj) == (EmbedColor.GOLD.hex_value, None, None)
-    mock_card.assert_not_awaited()
-    mock_avatars.assert_not_awaited()
-
-    with (
-        patch("services.fame.mentions.get_embed_color", new=AsyncMock(return_value=EmbedColor.GREEN.hex_value)),
-        patch("services.fame.mentions.create_fame_card_safely", new=AsyncMock()) as mock_card,
-        patch(
-            "services.fame.mentions.build_group_avatar_file", new=AsyncMock(return_value=avatar_file)
-        ) as mock_avatars,
-    ):
-        color, card_id, file_obj = await prepare_mention_reply_assets(
-            ctx=ctx,
-            spec=MENTION_DROP_FAME,
-            actor_id=str(ACTOR_ID),
-            all_targets=(bob, carol),
-        )
-    assert (color, card_id, file_obj) == (EmbedColor.GREEN.hex_value, None, avatar_file)
-    mock_card.assert_not_awaited()
-    mock_avatars.assert_awaited_once_with(members=(bob, carol))
-
-    with (
-        caplog.at_level(logging.WARNING),
-        patch("services.fame.mentions.get_embed_color", new=AsyncMock(return_value=0x00FFFF)),
-        patch("services.fame.mentions.create_fame_card_safely", new=AsyncMock(return_value="card123")),
-        patch("services.fame.mentions.build_group_avatar_file", new=AsyncMock(side_effect=RuntimeError("CDN fail"))),
-    ):
-        color, card_id, file_obj = await prepare_mention_reply_assets(
-            ctx=ctx,
-            spec=MENTION_RAISE_FAME,
-            actor_id=str(ACTOR_ID),
-            all_targets=(bob, carol),
-        )
-    assert (color, card_id, file_obj) == (0x00FFFF, "card123", None)
-    assert "Failed to build group avatar banner in server 111" in caplog.text
-
-
 async def test_execute_mention_fame_idempotency_usage_validation_and_errors(caplog: pytest.LogCaptureFixture):
-    db = MagicMock()
     locks: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
     bob = _make_member(TARGET_1_ID, display_name="Bob")
     ctx = _make_context(mentions=[bob])
 
     with (
-        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=True)),
+        patch("services.fame.mentions.pg_has_fame_transaction", new=AsyncMock(return_value=True)),
         patch("services.fame.mentions.parse_fame_mention_args", new=AsyncMock()) as mock_parse,
     ):
         already = await execute_mention_fame(
-            db=db,
+            db=None,
             mention_locks=locks,
             context=ctx,
             args=f"<@{TARGET_1_ID}>",
@@ -155,9 +78,9 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
     assert already == MentionFameResult(status="already_executed")
     mock_parse.assert_not_awaited()
 
-    with patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)):
+    with patch("services.fame.mentions.pg_has_fame_transaction", new=AsyncMock(return_value=False)):
         bare = await execute_mention_fame(
-            db=db,
+            db=None,
             mention_locks=locks,
             context=ctx,
             args="   ",
@@ -166,11 +89,11 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
     assert bare == MentionFameResult(status="show_usage")
 
     with (
-        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
-        patch("services.fame.mentions.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.mentions.pg_has_fame_transaction", new=AsyncMock(return_value=False)),
+        patch("services.fame.mentions.pg_increment_users_fame", new=AsyncMock()) as mock_inc,
     ):
         rejected_parse = await execute_mention_fame(
-            db=db,
+            db=None,
             mention_locks=locks,
             context=ctx,
             args="Bob",
@@ -179,21 +102,21 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
     assert rejected_parse.status == "rejected"
     assert isinstance(rejected_parse.error, FameError)
     assert rejected_parse.error.code is FameErrorCode.PARSE_MISSING_TARGETS
-    mock_modify.assert_not_awaited()
+    mock_inc.assert_not_awaited()
 
     # Defensive check if parser were ever to return actor inside targets
     with (
-        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.fame.mentions.pg_has_fame_transaction", new=AsyncMock(return_value=False)),
         patch(
             "services.fame.mentions.parse_fame_mention_args",
             new=AsyncMock(
                 return_value=FameMentionParseResult(targets=(ctx.author,), all_targets=(ctx.author,)),
             ),
         ),
-        patch("services.fame.mentions.modify_users_fame", new=AsyncMock()) as mock_modify,
+        patch("services.fame.mentions.pg_increment_users_fame", new=AsyncMock()) as mock_inc,
     ):
         self_guard = await execute_mention_fame(
-            db=db,
+            db=None,
             mention_locks=locks,
             context=ctx,
             args=f"<@{ACTOR_ID}>",
@@ -202,20 +125,20 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
     assert self_guard.status == "rejected"
     assert isinstance(self_guard.error, FameError)
     assert self_guard.error.code is FameErrorCode.SELF_FAME
-    mock_modify.assert_not_awaited()
+    mock_inc.assert_not_awaited()
 
     parsed_ok = FameMentionParseResult(targets=(bob,), all_targets=(bob,))
     for dup_exc in (
-        DuplicateRecordError("dup"),
+        PgDuplicateRecordError("dup"),
         FameError.duplicate_action(source=FameSource.FAME_MENTION_COMMAND, target_ids=[str(TARGET_1_ID)]),
     ):
         with (
-            patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+            patch("services.fame.mentions.pg_has_fame_transaction", new=AsyncMock(return_value=False)),
             patch("services.fame.mentions.parse_fame_mention_args", new=AsyncMock(return_value=parsed_ok)),
-            patch("services.fame.mentions.modify_users_fame", new=AsyncMock(side_effect=dup_exc)),
+            patch("services.fame.mentions.pg_increment_users_fame", new=AsyncMock(side_effect=dup_exc)),
         ):
             dup_res = await execute_mention_fame(
-                db=db,
+                db=None,
                 mention_locks=locks,
                 context=ctx,
                 args=f"<@{TARGET_1_ID}>",
@@ -224,15 +147,15 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
         assert dup_res == MentionFameResult(status="already_executed")
 
     with (
-        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.fame.mentions.pg_has_fame_transaction", new=AsyncMock(return_value=False)),
         patch("services.fame.mentions.parse_fame_mention_args", new=AsyncMock(return_value=parsed_ok)),
         patch(
-            "services.fame.mentions.modify_users_fame",
+            "services.fame.mentions.pg_increment_users_fame",
             new=AsyncMock(side_effect=FameError.self_fame(action="raise")),
         ),
     ):
         fame_err_res = await execute_mention_fame(
-            db=db,
+            db=None,
             mention_locks=locks,
             context=ctx,
             args=f"<@{TARGET_1_ID}>",
@@ -244,12 +167,12 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
 
     with (
         caplog.at_level(logging.ERROR),
-        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.fame.mentions.pg_has_fame_transaction", new=AsyncMock(return_value=False)),
         patch("services.fame.mentions.parse_fame_mention_args", new=AsyncMock(return_value=parsed_ok)),
-        patch("services.fame.mentions.modify_users_fame", new=AsyncMock(side_effect=RuntimeError("unexpected"))),
+        patch("services.fame.mentions.pg_increment_users_fame", new=AsyncMock(side_effect=RuntimeError("unexpected"))),
     ):
         unexpected_res = await execute_mention_fame(
-            db=db,
+            db=None,
             mention_locks=locks,
             context=ctx,
             args=f"<@{TARGET_1_ID}>",
@@ -259,16 +182,16 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
     assert "Failed to raise fame" in caplog.text
 
     with (
-        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(return_value=False)),
+        patch("services.fame.mentions.pg_has_fame_transaction", new=AsyncMock(return_value=False)),
         patch("services.fame.mentions.parse_fame_mention_args", new=AsyncMock(return_value=parsed_ok)),
         patch(
-            "services.fame.mentions.modify_users_fame",
+            "services.fame.mentions.pg_increment_users_fame",
             new=AsyncMock(side_effect=ServerSelectionTimeoutError("db down")),
         ),
         pytest.raises(ServerSelectionTimeoutError),
     ):
         await execute_mention_fame(
-            db=db,
+            db=None,
             mention_locks=locks,
             context=ctx,
             args=f"<@{TARGET_1_ID}>",
@@ -277,37 +200,35 @@ async def test_execute_mention_fame_idempotency_usage_validation_and_errors(capl
 
 
 async def test_execute_mention_fame_success_and_lock_serialization():
-    db = MagicMock()
     locks: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
     alice = _make_member(ACTOR_ID, display_name="Alice")
     bob = _make_member(TARGET_1_ID, display_name="Bob")
     ctx = _make_context(actor=alice, mentions=[bob])
-    avatar_file = discord.File(io.BytesIO(b"png"), filename="fame_avatars.png")
+    join_emoji = ResolvedFameReactionEmoji(reaction_emoji="👍", emoji_display="👍", react_arg="👍")
 
-    executed: set[tuple[str, str]] = set()
+    executed: set[tuple[int, str]] = set()
     started = asyncio.Event()
     release = asyncio.Event()
 
-    async def fake_has_executed(*, db, server_id: str, message_id: str) -> bool:
-        return (server_id, message_id) in executed
+    async def fake_has_tx(*, server_id: int, idempotency_key: str) -> bool:
+        del idempotency_key
+        return (server_id, str(MSG_ID)) in executed
 
-    async def slow_modify(*, server_id: str, source_id: str, **kwargs):
+    async def slow_inc(*, server_id: int, source_id: str, **kwargs):
+        del kwargs
         started.set()
         await release.wait()
         executed.add((server_id, source_id))
-        return {str(TARGET_1_ID): 5}
+        return {TARGET_1_ID: 5}
 
     with (
-        patch("services.fame.mentions.has_mention_command_executed", new=AsyncMock(side_effect=fake_has_executed)),
-        patch("services.fame.mentions.modify_users_fame", new=AsyncMock(side_effect=slow_modify)) as mock_modify,
-        patch(
-            "services.fame.mentions.prepare_mention_reply_assets",
-            new=AsyncMock(return_value=(EmbedColor.BLURPLE.hex_value, "card_hex", avatar_file)),
-        ) as mock_assets,
+        patch("services.fame.mentions.pg_has_fame_transaction", new=AsyncMock(side_effect=fake_has_tx)),
+        patch("services.fame.mentions.pg_increment_users_fame", new=AsyncMock(side_effect=slow_inc)) as mock_inc,
+        patch("services.fame.mentions.resolve_fame_join_emoji", new=AsyncMock(return_value=join_emoji)) as mock_emoji,
     ):
         t1 = asyncio.create_task(
             execute_mention_fame(
-                db=db,
+                db=None,
                 mention_locks=locks,
                 context=ctx,
                 args=f"<@{ACTOR_ID}> <@{TARGET_1_ID}> gg",
@@ -317,7 +238,7 @@ async def test_execute_mention_fame_success_and_lock_serialization():
         await started.wait()
         t2 = asyncio.create_task(
             execute_mention_fame(
-                db=db,
+                db=None,
                 mention_locks=locks,
                 context=ctx,
                 args=f"<@{TARGET_1_ID}> edited",
@@ -333,27 +254,37 @@ async def test_execute_mention_fame_success_and_lock_serialization():
     assert res1.parsed.targets == (bob,)
     assert res1.parsed.all_targets == (alice, bob)
     assert res1.parsed.include_actor is True
-    assert res1.parsed.message == "gg"
-    assert res1.embed_color == EmbedColor.BLURPLE.hex_value
-    assert res1.card_id == "card_hex"
-    assert res1.avatar_file is avatar_file
+    assert res1.join_emoji is join_emoji
 
     assert res2 == MentionFameResult(status="already_executed")
-    mock_modify.assert_awaited_once_with(
-        db=db,
-        server_id="111",
-        giver_id=str(ACTOR_ID),
-        receiver_ids=[str(TARGET_1_ID)],
-        amount=1,
-        source=FameSource.FAME_MENTION_COMMAND,
-        source_id=str(MSG_ID),
-    )
-    mock_assets.assert_awaited_once_with(
-        ctx=GuildContext.from_command(context=ctx, db=db),
-        spec=MENTION_RAISE_FAME,
-        actor_id=str(ACTOR_ID),
-        all_targets=(alice, bob),
-    )
+    mock_inc.assert_awaited_once()
+    assert mock_inc.await_args.kwargs["server_id"] == 111
+    assert mock_inc.await_args.kwargs["giver_id"] == ACTOR_ID
+    assert mock_inc.await_args.kwargs["receiver_ids"] == [TARGET_1_ID]
+    assert mock_inc.await_args.kwargs["amount"] == 1
+    assert mock_inc.await_args.kwargs["source"] == FameSource.FAME_MENTION_COMMAND.value
+    assert mock_inc.await_args.kwargs["source_id"] == str(MSG_ID)
+    mock_emoji.assert_awaited_once_with(ctx=GuildContext.from_command(context=ctx, db=None, require_db=False))
+
+    # Drop command skips resolve_fame_join_emoji and calls pg_decrement_users_fame
+    with (
+        patch("services.fame.mentions.pg_has_fame_transaction", new=AsyncMock(return_value=False)),
+        patch(
+            "services.fame.mentions.pg_decrement_users_fame", new=AsyncMock(return_value={TARGET_1_ID: 4})
+        ) as mock_dec,
+        patch("services.fame.mentions.resolve_fame_join_emoji", new=AsyncMock()) as mock_drop_emoji,
+    ):
+        drop_res = await execute_mention_fame(
+            db=None,
+            mention_locks=locks,
+            context=ctx,
+            args=f"<@{TARGET_1_ID}> bad pull",
+            spec=MENTION_DROP_FAME,
+        )
+    assert drop_res.status == "success"
+    assert drop_res.join_emoji is None
+    mock_drop_emoji.assert_not_awaited()
+    mock_dec.assert_awaited_once()
 
 
 async def test_execute_mention_fame_check_outcomes():
@@ -392,15 +323,14 @@ async def test_execute_mention_fame_check_outcomes():
         await execute_mention_fame_check(db=MagicMock(), context=ctx, args=f"<@{TARGET_1_ID}>")
 
     summary = FameProfileSummary(total_fame=17, embed_color=EmbedColor.BLURPLE.hex_value)
-    db = MagicMock()
     with (
         patch("services.fame.mentions.parse_fame_check_args", new=AsyncMock(return_value=parsed_ok)),
         patch("services.fame.mentions.get_user_fame_summary", new=AsyncMock(return_value=summary)) as mock_summary,
     ):
-        success = await execute_mention_fame_check(db=db, context=ctx, args=f"<@{TARGET_1_ID}>")
+        success = await execute_mention_fame_check(db=None, context=ctx, args=f"<@{TARGET_1_ID}>")
     assert success == MentionFameCheckResult(status="success", target=bob, summary=summary)
     mock_summary.assert_awaited_once_with(
-        ctx=GuildContext.from_command(context=ctx, db=db),
+        ctx=GuildContext.from_command(context=ctx, db=None, require_db=False),
         user=bob,
     )
 
@@ -422,18 +352,18 @@ async def test_execute_mention_fame_board_outcomes():
     assert isinstance(extra_res.error, FameError)
     assert extra_res.error.code is FameErrorCode.PARSE_INVALID_BOARD_USAGE
 
-    with patch("services.fame.mentions.get_server_fame_board_page", new=AsyncMock(side_effect=RuntimeError("boom"))):
-        err_res = await execute_mention_fame_board(db=MagicMock(), context=ctx)
+    with patch("services.fame.mentions.load_server_fame_board_page", new=AsyncMock(side_effect=RuntimeError("boom"))):
+        err_res = await execute_mention_fame_board(db=None, context=ctx)
     assert err_res == MentionFameBoardResult(status="error")
 
     with (
         patch(
-            "services.fame.mentions.get_server_fame_board_page",
+            "services.fame.mentions.load_server_fame_board_page",
             new=AsyncMock(side_effect=ServerSelectionTimeoutError("db down")),
         ),
         pytest.raises(ServerSelectionTimeoutError),
     ):
-        await execute_mention_fame_board(db=MagicMock(), context=ctx)
+        await execute_mention_fame_board(db=None, context=ctx)
 
     page1 = FameBoardPage(
         entries=(
@@ -446,15 +376,18 @@ async def test_execute_mention_fame_board_outcomes():
         total_pages=2,
     )
     resolved_names = {str(ACTOR_ID): "Alice", str(TARGET_1_ID): "Bob"}
-    db = MagicMock()
     with (
-        patch("services.fame.mentions.get_server_fame_board_page", new=AsyncMock(return_value=page1)) as mock_page,
-        patch("services.fame.mentions.get_embed_color", new=AsyncMock(return_value=EmbedColor.ORANGE.hex_value)),
+        patch("services.fame.mentions.load_server_fame_board_page", new=AsyncMock(return_value=page1)) as mock_page,
+        patch(
+            "services.fame.mentions.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.ORANGE.hex_value),
+        ) as mock_color,
         patch("services.fame.mentions.resolve_display_names", new=AsyncMock(return_value=resolved_names)) as mock_names,
     ):
-        success = await execute_mention_fame_board(db=db, context=ctx, extra="   ", page_size=2)
+        success = await execute_mention_fame_board(db=None, context=ctx, extra="   ", page_size=2)
 
-    mock_page.assert_awaited_once_with(db=db, server_id="111", page=0, page_size=2)
+    mock_page.assert_awaited_once_with(db=None, server_id=111, page=0, page_size=2, curr_time=None)
+    mock_color.assert_awaited_once_with(db=None, guild_id=111, use_postgres=True)
     mock_names.assert_awaited_once_with(
         guild=ctx.guild,
         bot=ctx.bot,

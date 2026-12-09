@@ -94,8 +94,9 @@ async def _fetch_server_config_for_restriction(
     *,
     db: AsyncIOMotorDatabase | None,
     guild_id: int | str | None,
+    use_postgres: bool = False,
 ) -> ServerConfig | None:
-    if not is_feature_enabled(FeatureFlag.USE_POSTGRES):
+    if not (use_postgres or is_feature_enabled(FeatureFlag.USE_POSTGRES)):
         return await fetch_server_config(db=db, guild_id=guild_id)
     if guild_id is None:
         return None
@@ -115,8 +116,9 @@ async def _fetch_active_timeout_for_restriction(
     db: AsyncIOMotorDatabase | None,
     guild_id: int | str | None,
     user_id: int | str,
+    use_postgres: bool = False,
 ) -> UserTimeout | None:
-    if not is_feature_enabled(FeatureFlag.USE_POSTGRES):
+    if not (use_postgres or is_feature_enabled(FeatureFlag.USE_POSTGRES)):
         return await fetch_active_timeout(db=db, guild_id=guild_id, user_id=user_id)
     if guild_id is None:
         return None
@@ -139,8 +141,9 @@ async def _load_server_config(
     *,
     db: AsyncIOMotorDatabase | None,
     server_id: str,
+    use_postgres: bool = False,
 ) -> ServerConfig:
-    if is_feature_enabled(FeatureFlag.USE_POSTGRES):
+    if use_postgres or is_feature_enabled(FeatureFlag.USE_POSTGRES):
         return to_server_config(config=await pg_get_server_config(server_id=server_id))
     return await get_server_config(db=db, server_id=server_id)
 
@@ -153,6 +156,7 @@ async def check_user_restriction(
     config: ServerConfig | None = None,
     guild: discord.Guild | None = None,
     refresh_member: bool = False,
+    use_postgres: bool = False,
 ) -> UserRestriction | None:
     """Checks whether `user` is restricted via a blocked role or active timeout in `guild_id`.
 
@@ -177,11 +181,12 @@ async def check_user_restriction(
             db=db,
             guild_id=guild_id,
             user_id=user_id,
+            use_postgres=use_postgres,
         )
     else:
         resolved_config, active_timeout = await asyncio.gather(
-            _fetch_server_config_for_restriction(db=db, guild_id=guild_id),
-            _fetch_active_timeout_for_restriction(db=db, guild_id=guild_id, user_id=user_id),
+            _fetch_server_config_for_restriction(db=db, guild_id=guild_id, use_postgres=use_postgres),
+            _fetch_active_timeout_for_restriction(db=db, guild_id=guild_id, user_id=user_id, use_postgres=use_postgres),
         )
         if resolved_config is not None and resolved_config.blocked_role_ids:
             role_subject = user
@@ -199,12 +204,13 @@ async def get_embed_color(
     *,
     db: AsyncIOMotorDatabase | None,
     guild_id: int | None,
+    use_postgres: bool = False,
 ) -> int:
     """Returns the configured embed hex color for `guild_id`, or the default color."""
     if guild_id is None:
         return DEFAULT_EMBED_COLOR.hex_value
     try:
-        config = await _load_server_config(db=db, server_id=str(guild_id))
+        config = await _load_server_config(db=db, server_id=str(guild_id), use_postgres=use_postgres)
         return config.embed_color.hex_value
     except Exception:
         logger.warning(
@@ -220,12 +226,13 @@ async def authorize_server_admin(
     db: AsyncIOMotorDatabase | None,
     guild_id: int,
     user: discord.User | discord.Member,
+    use_postgres: bool = False,
 ) -> ServerConfig:
     """Loads server config and verifies whether `user` is authorized for server admin actions.
 
     Raises `AdminPermissionError` when `user` lacks server admin access.
     """
-    config = await _load_server_config(db=db, server_id=str(guild_id))
+    config = await _load_server_config(db=db, server_id=str(guild_id), use_postgres=use_postgres)
     if not is_server_admin(user=user, admin_role_ids=config.admin_role_ids):
         raise AdminPermissionError()
     return config

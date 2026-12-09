@@ -29,6 +29,12 @@ from tests.services.party.helpers import (
     make_member,
     make_party_ctx,
 )
+from utils.experimentation import FeatureFlag
+
+
+@pytest.fixture(autouse=True)
+def _disable_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
 
 
 async def test_sorted_info_members_pagination_and_autocomplete():

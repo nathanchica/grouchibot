@@ -4,10 +4,9 @@ from typing import Final
 
 import discord
 
-from db.fame import FameBoardPage, get_server_fame_board_page
+from db.fame import FameBoardPage
 from services.fame.common import load_server_fame_board_page
 from utils.constants import GENERIC_ERROR
-from utils.experimentation import FeatureFlag, is_feature_enabled
 from utils.interactions import send_ephemeral_notice
 from utils.user import resolve_display_names
 from views.common import (
@@ -51,21 +50,13 @@ class _PaginationButton(discord.ui.Button["FameBoardView"]):
 
         await interaction.response.defer()
         try:
-            if is_feature_enabled(FeatureFlag.USE_POSTGRES):
-                new_board_page = await load_server_fame_board_page(
-                    db=ctx.db,
-                    server_id=ctx.server_id,
-                    page=target_page,
-                    page_size=view.page_size,
-                    curr_time=ctx.now,
-                )
-            else:
-                new_board_page = await get_server_fame_board_page(
-                    db=ctx.db,
-                    server_id=ctx.server_id,
-                    page=target_page,
-                    page_size=view.page_size,
-                )
+            new_board_page = await load_server_fame_board_page(
+                db=ctx.db,
+                server_id=ctx.guild_id,
+                page=target_page,
+                page_size=view.page_size,
+                curr_time=ctx.now,
+            )
         except Exception as err:
             logger.exception("Failed to load fame board page %s in server %s", target_page, ctx.guild_id)
             await send_ephemeral_notice(

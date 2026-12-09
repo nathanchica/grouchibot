@@ -1,10 +1,10 @@
 from datetime import datetime, timedelta
 
-from data.common.types import SnowflakeInput, UUIDInput
+from data.common.types import SnowflakeInput
 from data.fame.constants import DEFAULT_FAME_BOARD_LOOKBACK, DEFAULT_FAME_BOARD_PAGE_SIZE
-from data.fame.models import FameCard, UserFameTotal
+from data.fame.models import FameMessage, UserFameTotal
 from data.fame.query_handlers import (
-    handle_get_fame_card,
+    handle_get_fame_message,
     handle_get_user_fame_total,
     handle_get_user_fame_totals,
     handle_has_fame_transaction,
@@ -76,21 +76,16 @@ async def has_fame_transaction(
     return await handle_has_fame_transaction(server_id=server_id, idempotency_key=idempotency_key)
 
 
-async def get_fame_card(
+async def get_fame_message(
     *,
-    card_id: UUIDInput,
-    curr_time: datetime,
-    include_expired: bool = False,
-) -> FameCard | None:
-    """Fetches a persisted fame action card by its UUID.
+    message_id: SnowflakeInput,
+) -> FameMessage | None:
+    """Fetches a persisted fame reply message by its Discord message ID.
 
     Args:
-        card_id: Fame card UUID (as a `UUID` instance or UUID string).
-        curr_time: Current UTC timestamp used to check whether the card has expired.
-        include_expired: Whether to return the card even if `expires_at` has passed.
+        message_id: Discord message snowflake ID of the bot's fame reply.
 
     Returns:
-        The `FameCard` with loaded `targets`, or `None` if missing or expired (when
-        `include_expired` is `False`).
+        The `FameMessage` with loaded `targets`, or `None` if not found.
     """
-    return await handle_get_fame_card(card_id=card_id, curr_time=curr_time, include_expired=include_expired)
+    return await handle_get_fame_message(message_id=message_id)

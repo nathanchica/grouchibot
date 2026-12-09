@@ -36,7 +36,13 @@ def _make_member(
     return member
 
 
-async def test_get_embed_color_handles_none_configured_and_errors(caplog: pytest.LogCaptureFixture):
+async def test_get_embed_color_handles_none_configured_and_errors(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from utils.experimentation import FeatureFlag
+
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
     db = MagicMock()
 
     with patch("services.common.get_server_config", new=AsyncMock()) as mock_get:
@@ -56,7 +62,12 @@ async def test_get_embed_color_handles_none_configured_and_errors(caplog: pytest
     assert "Failed to load server config embed color for server 111" in caplog.text
 
 
-async def test_authorize_server_admin_checks_roles_fallback_and_propagates_load_errors():
+async def test_authorize_server_admin_checks_roles_fallback_and_propagates_load_errors(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from utils.experimentation import FeatureFlag
+
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
     db = MagicMock()
     role_config = ServerConfig(server_id="111", admin_role_ids=["999"], embed_color=EmbedColor.PURPLE)
 
@@ -99,7 +110,12 @@ def test_is_role_at_or_above_supports_mocks_and_real_role_comparison():
     assert is_role_at_or_above(role=low, other=mid) is False
 
 
-async def test_check_user_restriction_precedence_preloaded_config_and_errors():
+async def test_check_user_restriction_precedence_preloaded_config_and_errors(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from utils.experimentation import FeatureFlag
+
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
     db = MagicMock()
     expires_at = datetime.now(UTC) + timedelta(minutes=15)
     timeout = UserTimeout(server_id="111", user_id="222", moderator_id="333", expires_at=expires_at)
@@ -182,7 +198,12 @@ async def test_check_user_restriction_precedence_preloaded_config_and_errors():
         await check_user_restriction(db=db, guild_id=111, user=member)
 
 
-async def test_check_user_restriction_resolves_and_refreshes_member_roles_only_when_blocklist_configured():
+async def test_check_user_restriction_resolves_and_refreshes_member_roles_only_when_blocklist_configured(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from utils.experimentation import FeatureFlag
+
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
     db = MagicMock()
     cfg_blocked = ServerConfig(server_id="111", blocked_role_ids=["777"])
     cfg_empty = ServerConfig(server_id="111", blocked_role_ids=[])

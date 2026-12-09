@@ -345,7 +345,9 @@ def test_format_duration_error_covers_every_enum_code() -> None:
     assert covered == set(DurationErrorCode)
 
 
-def test_view_context_factories_backfill_and_to_guild_context() -> None:
+def test_view_context_factories_backfill_and_to_guild_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    from utils.experimentation import FeatureFlag
+
     db = MagicMock()
     bot = MagicMock()
     bot.db = db
@@ -379,8 +381,15 @@ def test_view_context_factories_backfill_and_to_guild_context() -> None:
     assert from_cmd_override.db is override_db
     assert from_cmd_override.guild is None
 
+    default_pg_cmd = ViewContext.from_command(
+        context=SimpleNamespace(guild=guild, author=user, bot=SimpleNamespace(db=None)),  # type: ignore[arg-type]
+    )
+    assert default_pg_cmd.db is None
+
+    monkeypatch.setenv(FeatureFlag.USE_POSTGRES.value, "false")
     with pytest.raises(RuntimeError, match="Database handle is unavailable"):
         ViewContext.from_command(context=SimpleNamespace(guild=guild, author=user, bot=SimpleNamespace(db=None)))  # type: ignore[arg-type]
+    monkeypatch.delenv(FeatureFlag.USE_POSTGRES.value, raising=False)
 
     unset_ctx = ViewContext(db=db, author_id=222)
     with pytest.raises(ValueError, match="guild is required"):

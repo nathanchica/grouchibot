@@ -1,4 +1,3 @@
-import io
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
@@ -9,12 +8,19 @@ from command_docs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS
 from db.constants import EmbedColor
 from db.fame import FameBoardEntry, FameBoardPage
 from handlers.common import is_mention_command_succeeded
+from handlers.fame.common import finalize_fame_reply_message
 from handlers.fame.mention import (
     handle_mention_fame,
     handle_mention_fame_board,
     handle_mention_fame_check,
 )
-from services.fame.common import MENTION_DROP_FAME, MENTION_RAISE_FAME, FameProfileSummary
+from services.context import GuildContext
+from services.fame.common import (
+    MENTION_DROP_FAME,
+    MENTION_RAISE_FAME,
+    FameProfileSummary,
+    ResolvedFameReactionEmoji,
+)
 from services.fame.errors import FameError, FameErrorCode
 from services.fame.mentions import (
     MentionFameBoardResult,
@@ -25,10 +31,7 @@ from services.fame.parser import FameMentionParseResult
 from utils.constants import GENERIC_ERROR
 from utils.lock import KeyedAsyncLock
 from views.fame.board_view import FameBoardView
-from views.fame.card import FameActionView, GiveFameButton
 from views.fame.formatting import FAME_BOARD_PAGE_SIZE
-
-TEST_CARD_ID = "0123456789abcdef0123456789abcdef"
 
 
 def _make_member(user_id: int, *, display_name: str | None = None) -> MagicMock:
@@ -55,7 +58,11 @@ def _make_context(*, reply_message: MagicMock | None = None) -> MagicMock:
     context.guild.id = 111
     context.guild.name = "Test Server"
     context.guild.icon = MagicMock(url="https://example.com/guild_111.png")
-    context.reply = AsyncMock(return_value=reply_message or MagicMock(spec=discord.Message))
+    context.channel = MagicMock(id=555)
+    msg = reply_message or MagicMock(spec=discord.Message, id=999, channel=MagicMock(id=555))
+    if not isinstance(getattr(msg, "add_reaction", None), AsyncMock):
+        msg.add_reaction = AsyncMock()
+    context.reply = AsyncMock(return_value=msg)
     return context
 
 
@@ -180,15 +187,7 @@ async def test_handle_mention_fame_show_usage_delegates_to_reply_mention_usage()
             GENERIC_ERROR,
         ),
         (
-            MentionFameResult(status="success", parsed=None, embed_color=0x00FFFF),
-            GENERIC_ERROR,
-        ),
-        (
-            MentionFameResult(
-                status="success",
-                parsed=FameMentionParseResult(targets=(_make_member(333),)),
-                embed_color=None,
-            ),
+            MentionFameResult(status="success", parsed=None),
             GENERIC_ERROR,
         ),
     ],
@@ -218,12 +217,20 @@ async def test_handle_mention_fame_failure_outcomes(outcome: MentionFameResult, 
     assert is_mention_command_succeeded(context=context) is False
 
 
-async def test_handle_mention_fame_success_single_target_raise():
+async def test_handle_mention_fame_success_single_target_raise_and_finalize_order():
     bot = _make_bot()
     locks: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
-    sent_message = MagicMock(spec=discord.Message)
+    events: list[str] = []
+    sent_message = MagicMock(spec=discord.Message, id=999, channel=MagicMock(id=555))
+
+    async def _fake_react(emoji: object) -> None:
+        del emoji
+        events.append("react")
+
+    sent_message.add_reaction = AsyncMock(side_effect=_fake_react)
     context = _make_context(reply_message=sent_message)
     bob = _make_member(333, display_name="Bob")
+    join_emoji = ResolvedFameReactionEmoji(reaction_emoji="👍", emoji_display="👍", react_arg="👍")
 
     outcome = MentionFameResult(
         status="success",
@@ -231,16 +238,20 @@ async def test_handle_mention_fame_success_single_target_raise():
             targets=(bob,),
             all_targets=(bob,),
             include_actor=False,
-            message="great carry!",
         ),
-        embed_color=EmbedColor.BLURPLE.hex_value,
-        card_id=TEST_CARD_ID,
-        avatar_file=None,
+        join_emoji=join_emoji,
     )
+
+    async def _fake_persist(**kwargs):
+        events.append("persist")
+        return True
 
     with (
         patch("handlers.fame.mention.validate_mention_guild", new=AsyncMock(return_value=True)),
         patch("handlers.fame.mention.execute_mention_fame", new=AsyncMock(return_value=outcome)) as mock_exec,
+        patch(
+            "handlers.fame.common.persist_fame_message_safely", new=AsyncMock(side_effect=_fake_persist)
+        ) as mock_save,
     ):
         await handle_mention_fame(
             bot=bot,
@@ -260,50 +271,53 @@ async def test_handle_mention_fame_success_single_target_raise():
         spec=MENTION_RAISE_FAME,
     )
     args, kwargs = _assert_non_pinging_reply(context)
-    assert args == ()
-    assert "file" not in kwargs
-    view = kwargs["view"]
-    assert isinstance(view, FameActionView)
-    assert view.message is sent_message
-    assert view.db is bot.db
-    assert view.actor_id == context.author.id
-    assert view.target_ids == (333,)
-    assert view.include_actor is False
-    assert view.card_id == TEST_CARD_ID
-    assert view.container.accent_colour == EmbedColor.BLURPLE.hex_value
-    assert view.text_display.content == "<@222> has raised <@333>'s level of fame!"
-    assert view.message_display is not None
-    assert view.message_display.content == '### "great carry!"'
-    assert isinstance(view.action_button, GiveFameButton)
-    assert view.media_gallery is None
+    assert args == (
+        "<@222> has raised <@333>'s level of fame. React to this message with 👍 to also raise their level of fame.",
+    )
+    assert "view" not in kwargs
+    assert "embed" not in kwargs
+    assert events == ["persist", "react"]
+    mock_save.assert_awaited_once()
+    assert mock_save.await_args.kwargs["message_id"] == 999
+    assert mock_save.await_args.kwargs["channel_id"] == 555
+    assert mock_save.await_args.kwargs["actor_id"] == 222
+    assert mock_save.await_args.kwargs["target_ids"] == [333]
+    sent_message.add_reaction.assert_awaited_once_with("👍")
     assert is_mention_command_succeeded(context=context) is True
 
 
-async def test_handle_mention_fame_success_party_with_avatar_file_and_drop():
+async def test_handle_mention_fame_success_party_and_drop_and_reaction_failure_resilience():
     bot = _make_bot()
     locks: KeyedAsyncLock[tuple[str, str]] = KeyedAsyncLock()
     bob = _make_member(333, display_name="Bob")
     carol = _make_member(444, display_name="Carol")
 
-    party_sent = MagicMock(spec=discord.Message)
+    party_sent = MagicMock(spec=discord.Message, id=1001, channel=MagicMock(id=555))
+    party_sent.add_reaction = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=403, reason="Forbidden"), "Missing Permissions")
+    )
     party_context = _make_context(reply_message=party_sent)
-    avatar_file = discord.File(io.BytesIO(b"png"), filename="fame_avatars.png")
+    custom_emoji = MagicMock(spec=discord.Emoji)
+    custom_emoji.id = 777
+    join_emoji = ResolvedFameReactionEmoji(
+        reaction_emoji="777",
+        emoji_display="<:fame:777>",
+        react_arg=custom_emoji,
+    )
     party_outcome = MentionFameResult(
         status="success",
         parsed=FameMentionParseResult(
             targets=(bob,),
             all_targets=(party_context.author, bob),
             include_actor=True,
-            message=None,
         ),
-        embed_color=EmbedColor.GREEN.hex_value,
-        card_id=TEST_CARD_ID,
-        avatar_file=avatar_file,
+        join_emoji=join_emoji,
     )
 
     with (
         patch("handlers.fame.mention.validate_mention_guild", new=AsyncMock(return_value=True)),
         patch("handlers.fame.mention.execute_mention_fame", new=AsyncMock(return_value=party_outcome)),
+        patch("handlers.fame.common.persist_fame_message_safely", new=AsyncMock(return_value=True)) as mock_save,
     ):
         await handle_mention_fame(
             bot=bot,
@@ -315,18 +329,17 @@ async def test_handle_mention_fame_success_party_with_avatar_file_and_drop():
             command_path="fame",
         )
 
-    _args, party_kwargs = _assert_non_pinging_reply(party_context)
-    assert party_kwargs["file"] is avatar_file
-    party_view = party_kwargs["view"]
-    assert isinstance(party_view, FameActionView)
-    assert party_view.message is party_sent
-    assert party_view.include_actor is True
-    assert isinstance(party_view.media_gallery, discord.ui.MediaGallery)
-    assert party_view.media_gallery.items[0].media.url == "attachment://fame_avatars.png"
-    assert party_view.action_button is not None
-    assert party_view.action_button.target_ids == (222, 333)
+    party_args, _party_kwargs = _assert_non_pinging_reply(party_context)
+    assert party_args == (
+        "<@222> has raised <@333>'s level of fame. "
+        "React to this message with <:fame:777> to also raise their level of fame.",
+    )
+    assert mock_save.await_args.kwargs["target_ids"] == [222, 333]
+    party_sent.add_reaction.assert_awaited_once_with(custom_emoji)
 
-    drop_sent = MagicMock(spec=discord.Message)
+    # Drop command sends plain reply without reaction prompt or persistence
+    drop_sent = MagicMock(spec=discord.Message, id=1002, channel=MagicMock(id=555))
+    drop_sent.add_reaction = AsyncMock()
     drop_context = _make_context(reply_message=drop_sent)
     drop_outcome = MentionFameResult(
         status="success",
@@ -334,16 +347,14 @@ async def test_handle_mention_fame_success_party_with_avatar_file_and_drop():
             targets=(bob, carol),
             all_targets=(bob, carol),
             include_actor=False,
-            message="ninja",
         ),
-        embed_color=EmbedColor.RED.hex_value,
-        card_id=None,
-        avatar_file=None,
+        join_emoji=None,
     )
 
     with (
         patch("handlers.fame.mention.validate_mention_guild", new=AsyncMock(return_value=True)),
         patch("handlers.fame.mention.execute_mention_fame", new=AsyncMock(return_value=drop_outcome)),
+        patch("handlers.fame.common.persist_fame_message_safely", new=AsyncMock()) as mock_drop_save,
     ):
         await handle_mention_fame(
             bot=bot,
@@ -355,14 +366,65 @@ async def test_handle_mention_fame_success_party_with_avatar_file_and_drop():
             command_path="defame",
         )
 
-    _drop_args, drop_kwargs = _assert_non_pinging_reply(drop_context)
-    assert "file" not in drop_kwargs
-    drop_view = drop_kwargs["view"]
-    assert isinstance(drop_view, FameActionView)
-    assert drop_view.message is drop_sent
-    assert drop_view.action_button is None
-    assert drop_view.prompt_display is None
-    assert drop_view.text_display.content == "<@222> has dropped <@333> and <@444>'s level of fame!"
+    drop_args, drop_kwargs = _assert_non_pinging_reply(drop_context)
+    assert drop_args == ("<@222> has dropped <@333> and <@444>'s level of fame.",)
+    assert "view" not in drop_kwargs
+    mock_drop_save.assert_not_awaited()
+    drop_sent.add_reaction.assert_not_awaited()
+
+    # Direct finalize_fame_reply_message check when add_reaction succeeds
+    direct_msg = MagicMock(spec=discord.Message, id=1003)
+    direct_msg.add_reaction = AsyncMock()
+    direct_msg.edit = AsyncMock()
+    with patch("handlers.fame.common.persist_fame_message_safely", new=AsyncMock(return_value=True)):
+        await finalize_fame_reply_message(
+            ctx=GuildContext(db=None, guild_id=111),
+            sent_message=direct_msg,
+            channel_id=555,
+            actor_id=222,
+            target_ids=[333],
+            join_emoji=join_emoji,
+        )
+    direct_msg.add_reaction.assert_awaited_once_with(custom_emoji)
+    direct_msg.edit.assert_not_awaited()
+
+    # When persistence fails, skip add_reaction and best-effort edit away the reaction prompt
+    unpersisted_msg = MagicMock(spec=discord.Message, id=1004)
+    unpersisted_msg.add_reaction = AsyncMock()
+    unpersisted_msg.edit = AsyncMock()
+    with patch("handlers.fame.common.persist_fame_message_safely", new=AsyncMock(return_value=False)):
+        await finalize_fame_reply_message(
+            ctx=GuildContext(db=None, guild_id=111),
+            sent_message=unpersisted_msg,
+            channel_id=555,
+            actor_id=222,
+            target_ids=[222, 333],
+            join_emoji=join_emoji,
+        )
+    unpersisted_msg.add_reaction.assert_not_awaited()
+    unpersisted_msg.edit.assert_awaited_once()
+    assert unpersisted_msg.edit.await_args.kwargs["content"] == "<@222> has raised <@333>'s level of fame."
+    allowed = unpersisted_msg.edit.await_args.kwargs["allowed_mentions"]
+    assert isinstance(allowed, discord.AllowedMentions)
+    assert allowed.users is False
+
+    # HTTPException during fallback edit is logged and swallowed cleanly
+    failing_edit_msg = MagicMock(spec=discord.Message, id=1005)
+    failing_edit_msg.add_reaction = AsyncMock()
+    failing_edit_msg.edit = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=500, reason="Error"), "Server error")
+    )
+    with patch("handlers.fame.common.persist_fame_message_safely", new=AsyncMock(return_value=False)):
+        await finalize_fame_reply_message(
+            ctx=GuildContext(db=None, guild_id=111),
+            sent_message=failing_edit_msg,
+            channel_id=555,
+            actor_id=222,
+            target_ids=[333],
+            join_emoji=join_emoji,
+        )
+    failing_edit_msg.add_reaction.assert_not_awaited()
+    failing_edit_msg.edit.assert_awaited_once()
 
 
 async def test_handle_mention_fame_check_returns_early_outside_guild():

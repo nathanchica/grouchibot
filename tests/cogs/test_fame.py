@@ -7,6 +7,7 @@ from discord.ext import commands
 
 from cogs.fame import FameCog, setup
 from command_docs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS
+from handlers.fame.reactions import FameMessageEditDebouncer
 from services.fame.common import (
     MENTION_DROP_FAME,
     MENTION_RAISE_FAME,
@@ -14,9 +15,7 @@ from services.fame.common import (
     SLASH_RAISE_FAME,
     FameActionSpec,
 )
-from utils.constants import MAX_FAME_MESSAGE_LENGTH
 from utils.lock import KeyedAsyncLock
-from views.fame.card import GiveFameButton
 
 
 def _make_bot() -> MagicMock:
@@ -25,17 +24,16 @@ def _make_bot() -> MagicMock:
     return bot
 
 
-async def test_setup_registers_fame_cog_commands_and_dynamic_item():
+async def test_setup_registers_fame_cog_commands_and_debouncer():
     bot = commands.Bot(command_prefix=commands.when_mentioned, intents=discord.Intents.none(), help_command=None)
 
-    with patch.object(bot, "add_dynamic_items", wraps=bot.add_dynamic_items) as spy_add_dynamic_items:
-        await setup(bot)
+    await setup(bot)
 
     cog = bot.get_cog("FameCog")
     assert isinstance(cog, FameCog)
     assert cog.bot is bot
     assert isinstance(cog._mention_locks, KeyedAsyncLock)
-    spy_add_dynamic_items.assert_called_once_with(GiveFameButton)
+    assert isinstance(cog._edit_debouncer, FameMessageEditDebouncer)
 
     # Slash group & subcommands
     slash_group = bot.tree.get_command("fame")
@@ -47,11 +45,7 @@ async def test_setup_registers_fame_cog_commands_and_dynamic_item():
     for subcommand_name in ("raise", "drop"):
         subcommand = slash_group.get_command(subcommand_name)
         assert isinstance(subcommand, app_commands.Command)
-        params = {param.name: param for param in subcommand.parameters}
-        assert params["user"].required is True
-        assert params["message"].required is False
-        assert params["message"].min_value == 1
-        assert params["message"].max_value == MAX_FAME_MESSAGE_LENGTH
+        assert [(param.name, param.required) for param in subcommand.parameters] == [("user", True)]
 
     set_slash = slash_group.get_command("set")
     assert isinstance(set_slash, app_commands.Command)
@@ -82,27 +76,25 @@ async def test_setup_registers_fame_cog_commands_and_dynamic_item():
     assert ("on_raw_reaction_add", "on_raw_reaction_add") in cog.__cog_listeners__
 
 
-async def test_cog_load_registers_give_fame_dynamic_item():
+async def test_cog_unload_closes_edit_debouncer():
     bot = _make_bot()
     cog = FameCog(bot)
 
-    await cog.cog_load()
+    with patch.object(cog._edit_debouncer, "aclose", new=AsyncMock()) as mock_aclose:
+        await cog.cog_unload()
 
-    bot.add_dynamic_items.assert_called_once_with(GiveFameButton)
+    mock_aclose.assert_awaited_once_with()
 
 
 @pytest.mark.parametrize(
-    ("method_name", "message", "expected_spec"),
+    ("method_name", "expected_spec"),
     [
-        ("raise_fame", None, SLASH_RAISE_FAME),
-        ("raise_fame", "nice play", SLASH_RAISE_FAME),
-        ("drop_fame", None, SLASH_DROP_FAME),
-        ("drop_fame", "too salty", SLASH_DROP_FAME),
+        ("raise_fame", SLASH_RAISE_FAME),
+        ("drop_fame", SLASH_DROP_FAME),
     ],
 )
 async def test_slash_adjust_fame_commands_delegate_to_handler(
     method_name: str,
-    message: str | None,
     expected_spec: FameActionSpec,
 ):
     bot = _make_bot()
@@ -112,15 +104,13 @@ async def test_slash_adjust_fame_commands_delegate_to_handler(
 
     with patch("cogs.fame.handle_slash_adjust_fame", new=AsyncMock()) as mock_handler:
         command = getattr(cog, method_name)
-        kwargs = {} if message is None else {"message": message}
-        await command.callback(cog, interaction, target, **kwargs)
+        await command.callback(cog, interaction, target)
 
     mock_handler.assert_awaited_once_with(
         db=bot.db,
         interaction=interaction,
         user=target,
         spec=expected_spec,
-        message=message,
     )
 
 
@@ -258,4 +248,5 @@ async def test_on_raw_reaction_add_delegates_to_handler():
         bot=bot,
         db=bot.db,
         payload=payload,
+        debouncer=cog._edit_debouncer,
     )

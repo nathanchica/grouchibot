@@ -1,26 +1,25 @@
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Literal
-from uuid import uuid4
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.errors import DuplicateRecordError, is_unique_violation
 from data.common.retry import run_transaction
-from data.common.types import SnowflakeInput, UUIDInput
-from data.common.validators import MAX_BIGINT, MIN_BIGINT, CurrTimeInput
+from data.common.types import SnowflakeInput
+from data.common.validators import MAX_BIGINT, MIN_BIGINT
 from data.fame import executors
 from data.fame.constants import (
-    DEFAULT_FAME_CARD_TTL,
-    FameCardAction,
     FameSource,
     FameTransactionType,
 )
-from data.fame.models import FameCard, FameCardTarget, FameTransaction
+from data.fame.models import FameMessage, FameMessageTarget, FameTransaction
+from data.fame.types import FameMessageReactionResult
 from data.fame.validators import (
     AdjustUsersFameInput,
-    CreateFameCardInput,
+    CreateFameMessageInput,
+    RecordFameMessageReactionInput,
     SetUsersFameInput,
 )
 
@@ -153,53 +152,131 @@ async def handle_set_users_fame(
     return dict(params.fame_by_user_id)
 
 
-async def handle_create_fame_card(
+async def handle_create_fame_message(
     *,
+    message_id: SnowflakeInput,
     server_id: SnowflakeInput,
+    channel_id: SnowflakeInput,
     actor_id: SnowflakeInput,
     target_ids: Iterable[SnowflakeInput],
+    reaction_emoji: SnowflakeInput,
+    emoji_display: str,
     curr_time: datetime,
-    action: FameCardAction | str = FameCardAction.RAISE,
-    ttl: timedelta = DEFAULT_FAME_CARD_TTL,
-    card_id: UUIDInput | None = None,
-) -> FameCard:
-    """Validates fame card metadata and targets, then persists the `FameCard` transactionally."""
-    params = CreateFameCardInput(
+) -> FameMessage:
+    """Validates fame reply metadata and targets, then persists the `FameMessage` transactionally."""
+    params = CreateFameMessageInput(
+        message_id=message_id,
         server_id=server_id,
+        channel_id=channel_id,
         actor_id=actor_id,
         target_ids=target_ids,
+        reaction_emoji=reaction_emoji,
+        emoji_display=emoji_display,
         curr_time=curr_time,
-        action=action,
-        ttl=ttl,
-        card_id=card_id,
     )
-    resolved_card_id = uuid4() if params.card_id is None else params.card_id
 
-    async def _write(session: AsyncSession) -> FameCard:
-        card = FameCard(
-            card_id=resolved_card_id,
+    async def _write(session: AsyncSession) -> FameMessage:
+        fame_message = FameMessage(
+            message_id=params.message_id,
             server_id=params.server_id,
+            channel_id=params.channel_id,
             actor_id=params.actor_id,
-            action=params.action,
+            reaction_emoji=params.reaction_emoji,
+            emoji_display=params.emoji_display,
+            join_count=0,
             created_at=params.curr_time,
-            expires_at=params.curr_time + params.ttl,
-            targets=[FameCardTarget(card_id=resolved_card_id, target_id=uid) for uid in params.target_ids],
+            targets=[FameMessageTarget(message_id=params.message_id, target_id=uid) for uid in params.target_ids],
         )
         try:
-            return await executors.insert_fame_card(session=session, card=card)
+            return await executors.insert_fame_message(session=session, fame_message=fame_message)
         except IntegrityError as err:
             if is_unique_violation(exc=err):
-                raise DuplicateRecordError(f"Fame card '{resolved_card_id}' already exists") from err
+                raise DuplicateRecordError(f"Fame message '{params.message_id}' already exists") from err
             raise
 
     return await run_transaction(_write)
 
 
-async def handle_delete_expired_fame_cards(*, curr_time: datetime) -> int:
-    """Deletes expired fame cards as of `curr_time`."""
-    params = CurrTimeInput(curr_time=curr_time)
+async def handle_record_fame_message_reaction(
+    *,
+    message_id: SnowflakeInput,
+    server_id: SnowflakeInput,
+    giver_id: SnowflakeInput,
+    curr_time: datetime,
+) -> FameMessageReactionResult | None:
+    """Atomically awards +1 reaction fame and increments `join_count` for a persisted fame reply."""
+    params = RecordFameMessageReactionInput(
+        message_id=message_id,
+        server_id=server_id,
+        giver_id=giver_id,
+        curr_time=curr_time,
+    )
 
-    async def _write(session: AsyncSession) -> int:
-        return await executors.delete_expired_fame_card_rows(session=session, curr_time=params.curr_time)
+    async def _write(session: AsyncSession) -> FameMessageReactionResult | None:
+        post = await executors.select_fame_message(session=session, message_id=params.message_id)
+        if post is None or post.server_id != params.server_id:
+            return None
+
+        display_target_ids = tuple(post.display_target_ids)
+        eligible_target_ids = (
+            () if params.giver_id == post.actor_id else tuple(tid for tid in post.target_ids if tid != params.giver_id)
+        )
+        if not eligible_target_ids:
+            return FameMessageReactionResult(
+                applied=False,
+                message_id=post.message_id,
+                server_id=post.server_id,
+                channel_id=post.channel_id,
+                actor_id=post.actor_id,
+                display_target_ids=display_target_ids,
+                receiver_ids=(),
+                emoji_display=post.emoji_display,
+                join_count=post.join_count,
+            )
+
+        transactions = [
+            FameTransaction(
+                server_id=post.server_id,
+                giver_id=params.giver_id,
+                receiver_id=receiver_id,
+                amount=1,
+                transaction_type=FameTransactionType.STANDARD,
+                source=FameSource.FAME_REPLY_REACTION,
+                source_id=str(post.message_id),
+                idempotency_key=None,
+                timestamp=params.curr_time,
+            )
+            for receiver_id in eligible_target_ids
+        ]
+        try:
+            await executors.insert_fame_transactions(session=session, transactions=transactions)
+        except IntegrityError as err:
+            if is_unique_violation(exc=err):
+                raise DuplicateRecordError("Duplicate fame reply reaction") from err
+            raise
+
+        await executors.increment_user_fame_totals(
+            session=session,
+            server_id=post.server_id,
+            user_ids=eligible_target_ids,
+            delta=1,
+            curr_time=params.curr_time,
+        )
+        new_join_count = await executors.increment_fame_message_join_count(
+            session=session,
+            message_id=post.message_id,
+            delta=1,
+        )
+        return FameMessageReactionResult(
+            applied=True,
+            message_id=post.message_id,
+            server_id=post.server_id,
+            channel_id=post.channel_id,
+            actor_id=post.actor_id,
+            display_target_ids=display_target_ids,
+            receiver_ids=eligible_target_ids,
+            emoji_display=post.emoji_display,
+            join_count=new_join_count,
+        )
 
     return await run_transaction(_write)

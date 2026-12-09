@@ -89,6 +89,7 @@ class GuildContext:
         db: AsyncIOMotorDatabase | None = None,
         bot: discord.Client | None = None,
         now: datetime | None = None,
+        require_db: bool = True,
     ) -> Self:
         """Builds a GuildContext from a prefix/mention command Context."""
         guild = getattr(context, "guild", None)
@@ -97,7 +98,7 @@ class GuildContext:
             raise ValueError("context.guild is required to build GuildContext")
         resolved_bot = bot if bot is not None else getattr(context, "bot", None)
         resolved_db = db if db is not None else getattr(resolved_bot, "db", None)
-        if resolved_db is None and not is_feature_enabled(FeatureFlag.USE_POSTGRES):
+        if require_db and resolved_db is None and not is_feature_enabled(FeatureFlag.USE_POSTGRES):
             raise RuntimeError("Database handle is unavailable")
         return cls(db=resolved_db, guild_id=guild_id, guild=guild, bot=resolved_bot, now=now)
 
