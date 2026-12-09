@@ -51,7 +51,7 @@ def test_action_headline_and_reply_message_helpers() -> None:
         format_fame_reply_message(actor_id=1, target_ids=[2], action_past="raised", join_count=-1)
 
     assert format_fame_reply_message(actor_id=1, target_ids=[2], action_past="raised", emoji_display="👍") == (
-        "<@1> has raised <@2>'s level of fame. React to this message with 👍 to also raise their level of fame."
+        "<@1> has raised <@2>'s level of fame. React to <@1>'s message with 👍 to also raise their level of fame."
     )
     assert (
         format_fame_reply_message(
@@ -62,7 +62,7 @@ def test_action_headline_and_reply_message_helpers() -> None:
             join_count=1,
         )
         == "<@1> and 1 other member have raised <@2> and <@3>'s level of fame. "
-        "React to this message with <:fame:999> to also raise their level of fame."
+        "React to <@1>'s message with <:fame:999> to also raise their level of fame."
     )
     assert (
         format_fame_reply_message(
@@ -73,7 +73,7 @@ def test_action_headline_and_reply_message_helpers() -> None:
             join_count=5,
         )
         == "<@1> and 5 other members have raised <@2>, <@3>, and <@4>'s level of fame. "
-        "React to this message with 👍 to also raise their level of fame."
+        "React to <@1>'s message with 👍 to also raise their level of fame."
     )
     assert format_fame_reply_message(actor_id=1, target_ids=[2], action_past="dropped") == (
         "<@1> has dropped <@2>'s level of fame."

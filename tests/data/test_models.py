@@ -186,6 +186,8 @@ def test_fame_postgres_ddl():
     assert "server_id BIGINT NOT NULL" in messages_sql
     assert "channel_id BIGINT NOT NULL" in messages_sql
     assert "actor_id BIGINT NOT NULL" in messages_sql
+    assert "reply_message_id BIGINT" in messages_sql
+    assert "reply_message_id BIGINT NOT NULL" not in messages_sql
     assert "reaction_emoji TEXT NOT NULL" in messages_sql
     assert "emoji_display TEXT NOT NULL" in messages_sql
     assert "join_count BIGINT DEFAULT 0 NOT NULL" in messages_sql
@@ -194,6 +196,10 @@ def test_fame_postgres_ddl():
     assert "CONSTRAINT ck_fame_messages_server_id_positive CHECK (server_id > 0)" in messages_sql
     assert "CONSTRAINT ck_fame_messages_channel_id_positive CHECK (channel_id > 0)" in messages_sql
     assert "CONSTRAINT ck_fame_messages_actor_id_positive CHECK (actor_id > 0)" in messages_sql
+    assert (
+        "CONSTRAINT ck_fame_messages_reply_message_id_positive "
+        "CHECK (reply_message_id IS NULL OR reply_message_id > 0)" in messages_sql
+    )
     assert "CONSTRAINT ck_fame_messages_reaction_emoji_nonempty CHECK (reaction_emoji ~ '[^[:space:]]')" in messages_sql
     assert "CONSTRAINT ck_fame_messages_emoji_display_nonempty CHECK (emoji_display ~ '[^[:space:]]')" in messages_sql
     assert "CONSTRAINT ck_fame_messages_join_count_nonnegative CHECK (join_count >= 0)" in messages_sql
@@ -369,6 +375,7 @@ def test_orm_model_instantiation_repr_and_properties():
         server_id=111,
         channel_id=555,
         actor_id=222,
+        reply_message_id=1000,
         reaction_emoji="👍",
         emoji_display="👍",
         join_count=0,

@@ -96,7 +96,7 @@ def format_fame_reply_message(
 
     if emoji_display is None:
         return headline
-    return f"{headline} React to this message with {emoji_display} to also raise their level of fame."
+    return f"{headline} React to <@{actor_id}>'s message with {emoji_display} to also raise their level of fame."
 
 
 def format_fame_error_message(*, error: FameError) -> str:

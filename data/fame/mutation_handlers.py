@@ -162,8 +162,9 @@ async def handle_create_fame_message(
     reaction_emoji: SnowflakeInput,
     emoji_display: str,
     curr_time: datetime,
+    reply_message_id: SnowflakeInput | None = None,
 ) -> FameMessage:
-    """Validates fame reply metadata and targets, then persists the `FameMessage` transactionally."""
+    """Validates tracked fame message metadata and targets, then persists `FameMessage` transactionally."""
     params = CreateFameMessageInput(
         message_id=message_id,
         server_id=server_id,
@@ -173,6 +174,7 @@ async def handle_create_fame_message(
         reaction_emoji=reaction_emoji,
         emoji_display=emoji_display,
         curr_time=curr_time,
+        reply_message_id=reply_message_id,
     )
 
     async def _write(session: AsyncSession) -> FameMessage:
@@ -181,6 +183,7 @@ async def handle_create_fame_message(
             server_id=params.server_id,
             channel_id=params.channel_id,
             actor_id=params.actor_id,
+            reply_message_id=params.reply_message_id,
             reaction_emoji=params.reaction_emoji,
             emoji_display=params.emoji_display,
             join_count=0,
@@ -204,7 +207,7 @@ async def handle_record_fame_message_reaction(
     giver_id: SnowflakeInput,
     curr_time: datetime,
 ) -> FameMessageReactionResult | None:
-    """Atomically awards +1 reaction fame and increments `join_count` for a persisted fame reply."""
+    """Atomically awards +1 reaction fame and increments `join_count` for a tracked fame message."""
     params = RecordFameMessageReactionInput(
         message_id=message_id,
         server_id=server_id,
@@ -225,6 +228,7 @@ async def handle_record_fame_message_reaction(
             return FameMessageReactionResult(
                 applied=False,
                 message_id=post.message_id,
+                reply_message_id=post.reply_message_id,
                 server_id=post.server_id,
                 channel_id=post.channel_id,
                 actor_id=post.actor_id,
@@ -270,6 +274,7 @@ async def handle_record_fame_message_reaction(
         return FameMessageReactionResult(
             applied=True,
             message_id=post.message_id,
+            reply_message_id=post.reply_message_id,
             server_id=post.server_id,
             channel_id=post.channel_id,
             actor_id=post.actor_id,

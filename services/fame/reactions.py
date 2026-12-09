@@ -1,6 +1,7 @@
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 import discord
 
@@ -16,6 +17,7 @@ from data.fame.mutations import (
 from data.fame.queries import get_fame_message
 from services.common import check_user_restriction
 from services.errors import DatabaseUnavailableError, RestrictionVerificationError
+from services.fame.common import DEFAULT_FAME_JOIN_EMOJI, get_available_guild_emoji
 from services.fame.errors import FameError
 from utils.emoji import emoji_comparison_key
 
@@ -23,13 +25,14 @@ logger = logging.getLogger(__name__)
 
 REACTION_FAME_MAX_AGE = timedelta(hours=24)
 
+FameJoinReactionStatus = Literal["not_found", "ineligible", "ready", "error"]
+
 
 @dataclass(frozen=True, slots=True)
-class FameReplyReactionCheck:
-    """Result of checking whether a reaction targets a tracked fame reply and is eligible."""
+class FameJoinReactionCheck:
+    """Result of checking whether a reaction targets a tracked fame message and is eligible."""
 
-    is_fame_message: bool
-    ready: bool = False
+    status: FameJoinReactionStatus
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,11 +41,46 @@ class FameReplyReactionUpdate:
 
     server_id: int
     channel_id: int
-    message_id: int
+    reply_message_id: int
     actor_id: int
     display_target_ids: tuple[int, ...]
     emoji_display: str
     join_count: int
+
+
+async def load_reaction_server_config(*, server_id: int) -> ServerConfig | None:
+    """Loads server config for reaction fame, logging and returning None on failure."""
+    try:
+        return await get_server_config(server_id=server_id)
+    except Exception:
+        logger.exception(
+            "Failed to load server config for reaction fame in server %s",
+            server_id,
+        )
+        return None
+
+
+def matches_fame_join_emoji(
+    *,
+    config: ServerConfig,
+    reaction_emoji: str,
+    guild: discord.Guild | None = None,
+) -> bool:
+    """Returns True when `reaction_emoji` matches the server's active fame join-in emoji (or `👍` fallback)."""
+    normalized_reaction = emoji_comparison_key(reaction_emoji)
+    default_key = emoji_comparison_key(DEFAULT_FAME_JOIN_EMOJI)
+    fame_emoji_id = config.fame_emoji_id
+    if fame_emoji_id is None:
+        return normalized_reaction == default_key
+
+    if fame_emoji_id.isdigit():
+        if guild is None:
+            return normalized_reaction in {emoji_comparison_key(fame_emoji_id), default_key}
+        if get_available_guild_emoji(guild=guild, emoji_id=fame_emoji_id) is not None:
+            return normalized_reaction == emoji_comparison_key(fame_emoji_id)
+        return normalized_reaction == default_key
+
+    return normalized_reaction == emoji_comparison_key(fame_emoji_id)
 
 
 def get_reaction_fame_delta(*, config: ServerConfig, reaction_emoji: str) -> int | None:
@@ -55,7 +93,28 @@ def get_reaction_fame_delta(*, config: ServerConfig, reaction_emoji: str) -> int
     return None
 
 
-async def resolve_fame_reply_reaction(
+async def _is_reactor_allowed(
+    *,
+    guild_id: int,
+    user_id: int,
+    reactor: discord.Member | discord.User | None,
+    guild: discord.Guild | None,
+    config: ServerConfig | None,
+) -> bool:
+    """Returns True when `reactor` (or `user_id`) passes server restriction checks without errors."""
+    try:
+        restriction = await check_user_restriction(
+            guild_id=guild_id,
+            user=reactor if reactor is not None else user_id,
+            config=config,
+            guild=guild,
+        )
+    except (DatabaseUnavailableError, RestrictionVerificationError):
+        return False
+    return restriction is None
+
+
+async def resolve_fame_join_reaction(
     *,
     guild_id: int,
     message_id: int,
@@ -63,8 +122,9 @@ async def resolve_fame_reply_reaction(
     reaction_emoji: str,
     reactor: discord.Member | discord.User | None = None,
     guild: discord.Guild | None = None,
-) -> FameReplyReactionCheck:
-    """Checks whether `message_id` is a tracked fame reply and `user_id` is eligible to join in."""
+    config: ServerConfig | None = None,
+) -> FameJoinReactionCheck:
+    """Checks whether `message_id` is a tracked fame message and `user_id` is eligible to join in."""
     try:
         post = await get_fame_message(message_id=message_id)
     except Exception:
@@ -73,41 +133,39 @@ async def resolve_fame_reply_reaction(
             message_id,
             guild_id,
         )
-        return FameReplyReactionCheck(is_fame_message=False)
+        return FameJoinReactionCheck(status="error")
 
     if post is None:
-        return FameReplyReactionCheck(is_fame_message=False)
+        return FameJoinReactionCheck(status="not_found")
 
     if post.server_id != guild_id:
-        return FameReplyReactionCheck(is_fame_message=True, ready=False)
+        return FameJoinReactionCheck(status="ineligible")
 
     if emoji_comparison_key(reaction_emoji) != emoji_comparison_key(post.reaction_emoji):
-        return FameReplyReactionCheck(is_fame_message=True, ready=False)
+        return FameJoinReactionCheck(status="ineligible")
 
     if user_id == post.actor_id or not any(target_id != user_id for target_id in post.target_ids):
-        return FameReplyReactionCheck(is_fame_message=True, ready=False)
+        return FameJoinReactionCheck(status="ineligible")
 
-    try:
-        restriction = await check_user_restriction(
-            guild_id=guild_id,
-            user=reactor if reactor is not None else user_id,
-            guild=guild,
-        )
-    except (DatabaseUnavailableError, RestrictionVerificationError):
-        return FameReplyReactionCheck(is_fame_message=True, ready=False)
-    if restriction is not None:
-        return FameReplyReactionCheck(is_fame_message=True, ready=False)
+    if not await _is_reactor_allowed(
+        guild_id=guild_id,
+        user_id=user_id,
+        reactor=reactor,
+        guild=guild,
+        config=config,
+    ):
+        return FameJoinReactionCheck(status="ineligible")
 
-    return FameReplyReactionCheck(is_fame_message=True, ready=True)
+    return FameJoinReactionCheck(status="ready")
 
 
-async def record_fame_reply_reaction(
+async def record_fame_join_reaction(
     *,
     guild_id: int,
     message_id: int,
     giver_id: int,
 ) -> FameReplyReactionUpdate | None:
-    """Persists a single join-in reaction on a tracked fame reply, ignoring duplicate/domain rejections."""
+    """Persists a single join-in reaction on a tracked fame message, ignoring duplicate/domain rejections."""
     try:
         result = await record_fame_message_reaction(
             message_id=message_id,
@@ -119,20 +177,20 @@ async def record_fame_reply_reaction(
         return None
     except Exception:
         logger.exception(
-            "Failed to record fame reply reaction on message %s by user %s in server %s",
+            "Failed to record fame join-in reaction on message %s by user %s in server %s",
             message_id,
             giver_id,
             guild_id,
         )
         return None
 
-    if result is None or not result.applied:
+    if result is None or not result.applied or result.reply_message_id is None:
         return None
 
     return FameReplyReactionUpdate(
         server_id=result.server_id,
         channel_id=result.channel_id,
-        message_id=result.message_id,
+        reply_message_id=result.reply_message_id,
         actor_id=result.actor_id,
         display_target_ids=result.display_target_ids,
         emoji_display=result.emoji_display,
@@ -147,31 +205,24 @@ async def resolve_reaction_fame_delta(
     reaction_emoji: str,
     reactor: discord.Member | discord.User | None = None,
     guild: discord.Guild | None = None,
+    config: ServerConfig | None = None,
 ) -> int | None:
     """Loads server config, matches configured reaction emoji, and verifies no user restriction."""
-    try:
-        config = await get_server_config(server_id=server_id)
-    except Exception:
-        logger.exception(
-            "Failed to load server config for reaction fame in server %s",
-            server_id,
-        )
+    resolved_config = config if config is not None else await load_reaction_server_config(server_id=server_id)
+    if resolved_config is None:
         return None
 
-    delta = get_reaction_fame_delta(config=config, reaction_emoji=reaction_emoji)
+    delta = get_reaction_fame_delta(config=resolved_config, reaction_emoji=reaction_emoji)
     if delta is None:
         return None
 
-    try:
-        restriction = await check_user_restriction(
-            guild_id=server_id,
-            user=reactor if reactor is not None else user_id,
-            config=config,
-            guild=guild,
-        )
-    except (DatabaseUnavailableError, RestrictionVerificationError):
-        return None
-    if restriction is not None:
+    if not await _is_reactor_allowed(
+        guild_id=server_id,
+        user_id=user_id,
+        reactor=reactor,
+        guild=guild,
+        config=resolved_config,
+    ):
         return None
 
     return delta

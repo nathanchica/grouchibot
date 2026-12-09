@@ -89,7 +89,7 @@ class HasFameTransactionInput(DataInputModel):
 
 
 class GetFameMessageInput(DataInputModel):
-    """Validated input parameters for fetching a persisted fame reply message."""
+    """Validated input parameters for fetching a tracked fame message."""
 
     message_id: SnowflakeId
 
@@ -157,7 +157,7 @@ class SetUsersFameInput(DataInputModel):
 
 
 class CreateFameMessageInput(DataInputModel):
-    """Validated input parameters for persisting a fame reply message."""
+    """Validated input parameters for persisting a tracked fame message."""
 
     message_id: SnowflakeId
     server_id: SnowflakeId
@@ -167,6 +167,7 @@ class CreateFameMessageInput(DataInputModel):
     reaction_emoji: NormalizedEmoji
     emoji_display: NonEmptyStr
     curr_time: UtcDatetime
+    reply_message_id: SnowflakeId | None = None
 
     @model_validator(mode="after")
     def _validate_has_non_actor_target(self) -> "CreateFameMessageInput":
@@ -176,7 +177,7 @@ class CreateFameMessageInput(DataInputModel):
 
 
 class RecordFameMessageReactionInput(DataInputModel):
-    """Validated input parameters for recording a join-in reaction on a fame reply message."""
+    """Validated input parameters for recording a join-in reaction on a tracked fame message."""
 
     message_id: SnowflakeId
     server_id: SnowflakeId

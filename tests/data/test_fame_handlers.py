@@ -220,8 +220,10 @@ async def test_create_fame_message_and_record_reaction(monkeypatch: pytest.Monke
         reaction_emoji="<:star:12345>",
         emoji_display="<:star:12345>",
         curr_time=t0,
+        reply_message_id="1001",
     )
     assert created.message_id == 999
+    assert created.reply_message_id == 1001
     assert created.server_id == 111
     assert created.channel_id == 555
     assert created.actor_id == 222
@@ -231,6 +233,32 @@ async def test_create_fame_message_and_record_reaction(monkeypatch: pytest.Monke
     assert created.target_ids == [222, 333, 444]
     assert created.display_target_ids == [333, 444]
     assert created.created_at == t0
+
+    created_no_reply = await create_fame_message(
+        message_id=998,
+        server_id=111,
+        channel_id=555,
+        actor_id=222,
+        target_ids=[333],
+        reaction_emoji="👍",
+        emoji_display="👍",
+        curr_time=t0,
+        reply_message_id=None,
+    )
+    assert created_no_reply.reply_message_id is None
+
+    with pytest.raises(ValidationError):
+        await create_fame_message(
+            message_id=998,
+            server_id=111,
+            channel_id=555,
+            actor_id=222,
+            target_ids=[333],
+            reaction_emoji="👍",
+            emoji_display="👍",
+            curr_time=t0,
+            reply_message_id=0,
+        )
 
     with pytest.raises(ValidationError, match="target_ids must contain at least one target other than actor_id"):
         await create_fame_message(
@@ -262,6 +290,7 @@ async def test_create_fame_message_and_record_reaction(monkeypatch: pytest.Monke
     actor_res = await record_fame_message_reaction(message_id=999, server_id=111, giver_id=222, curr_time=t0)
     assert actor_res is not None
     assert actor_res.applied is False
+    assert actor_res.reply_message_id == 1001
     assert actor_res.receiver_ids == ()
     insert_tx_mock.assert_not_awaited()
     inc_count_mock.assert_not_awaited()
@@ -270,6 +299,7 @@ async def test_create_fame_message_and_record_reaction(monkeypatch: pytest.Monke
     bystander_res = await record_fame_message_reaction(message_id=999, server_id=111, giver_id=777, curr_time=t0)
     assert bystander_res is not None
     assert bystander_res.applied is True
+    assert bystander_res.reply_message_id == 1001
     assert bystander_res.display_target_ids == (333, 444)
     assert bystander_res.receiver_ids == (222, 333, 444)
     assert bystander_res.join_count == 1

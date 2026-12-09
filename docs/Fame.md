@@ -1,6 +1,6 @@
 # Fame System Guide
 
-Server members can raise (`+1`) or drop (`-1`) fame for one another using **slash commands**, **mention commands**, **reaction join-ins** on bot fame replies, and **general message reactions**.
+Server members can raise (`+1`) or drop (`-1`) fame for one another using **slash commands**, **mention commands**, **reaction join-ins** on `@grouchibot fame` messages, and **general message reactions**.
 
 All fame commands must be run in a **server channel** (they cannot be used in Direct Messages). See the [Server Configuration Guide](ServerConfig.md) to customize Embed Color, Admin Roles, and Fame/Defame reaction emojis, and the [Bot Timeout Guide](Timeout.md) for timeout rules.
 
@@ -15,7 +15,7 @@ Mention the bot followed by `fame` or `defame`. Commands are case-insensitive.
 | Command | What it does |
 | :--- | :--- |
 | `@grouchibot fame` | Shows the usage embed for `@grouchibot fame`. |
-| `@grouchibot fame @user...` | Raises fame by `+1` for 1–50 mentioned users and replies with a plain non-pinging message and reaction join-in prompt. Any trailing text after the leading `@user` mentions is ignored. |
+| `@grouchibot fame @user...` | Raises fame by `+1` for 1–50 mentioned users, seeds the fame emoji reaction on your message, and replies with a plain non-pinging live-counter message. Any trailing text after the leading `@user` mentions is ignored. |
 | `@grouchibot fame check @user` | Displays `@user`'s current fame profile embed (requires one explicit `@user` mention; bots/system accounts can also be checked, matching `/fame check`). |
 | `@grouchibot fame board` | Displays the server's fame board in descending order with each user's clickable profile name, current fame level, and past 7-day delta (takes no arguments). |
 | `@grouchibot defame` | Shows the usage embed for `@grouchibot defame`. |
@@ -46,8 +46,8 @@ You cannot fame yourself **alone**, **but** you can include yourself alongside o
 @grouchibot fame @Yourself @Bob @Carol cleared the raid!
 ```
 
-- **Initial command:** You do **not** give yourself fame initially — only `@Bob` and `@Carol` receive `+1` fame right away, and the bot's reply lists those initial recipients (`"@Yourself has raised @Bob and @Carol's level of fame. React to this message with ..."`).
-- **When others react:** Both `@Bob`, `@Carol`, and bystanders can react with the prompted emoji to support the party (skipping themselves if they are in the list — so `@Bob` gives `+1` to `@Yourself` and `@Carol`, and on a 2-person `@Yourself @Bob` reply, `@Bob` gives `+1` to `@Yourself`).
+- **Initial command:** You do **not** give yourself fame initially — only `@Bob` and `@Carol` receive `+1` fame right away, and the bot's reply lists those initial recipients (`"@Yourself has raised @Bob and @Carol's level of fame. React to @Yourself's message with ..."`).
+- **When others react:** Both `@Bob`, `@Carol`, and bystanders can react to your `@grouchibot fame` message with the prompted emoji to support the party (skipping themselves if they are in the list — so `@Bob` gives `+1` to `@Yourself` and `@Carol`, and on a 2-person `@Yourself @Bob` command, `@Bob` gives `+1` to `@Yourself`).
 - **Not allowed on `defame`:** Including yourself in `@grouchibot defame` is always rejected (`You cannot drop your own fame!`).
 
 ### Message Edits
@@ -68,20 +68,22 @@ Displays an embed table of every user with tracked fame in the server, ordered f
 
 ---
 
-## Reaction Join-Ins on Bot Fame Replies
+## Reaction Join-Ins on `@grouchibot fame` Messages
 
-Every `/fame raise` and `@grouchibot fame` reply is a plain non-pinging message:
+Every `@grouchibot fame @user...` command seeds the fame emoji on the author's message and sends a plain non-pinging reply:
 
 ```text
-@actor has raised @target's level of fame. React to this message with 👍 to also raise their level of fame.
+@actor has raised @target's level of fame. React to @actor's message with 👍 to also raise their level of fame.
 ```
 
-*(Negative `/fame drop` and `@grouchibot defame` replies post `"@actor has dropped @target's level of fame."` without a join-in reaction prompt.)*
+*(Negative `/fame drop` and `@grouchibot defame` replies post `"@actor has dropped @target's level of fame."` and `/fame raise` posts `"@actor has raised @target's level of fame."`, all without join-in reactions.)*
 
-- **Configured emoji (`👍` default):** Uses the server's configured **Fame Emoji (+1)** if set (and available on the server), or defaults to `👍`. The bot automatically adds that emoji as an initial seed reaction on its own reply so others can click it to join in (the bot's reaction does not grant fame).
-- **Debounced live counter (no expiration):** Whenever an eligible server member reacts with that emoji, they grant `+1` fame to the targets and the bot updates its message (debounced to respect Discord edit limits) to `"@actor and 1 other member have raised ..."` / `"@actor and x other members have raised ..."`. Tracked fame replies do not expire and continue working across bot restarts.
-- **One fame per user per reply (one-way):** Each member can grant fame once per reply message. Unreacting and reacting again will not grant additional fame, and removing a reaction does not revoke fame or decrement `x` — so `x` tracks how many distinct users granted fame, even if Discord's reaction count badge differs.
-- **Original actor, sole target & restricted users:** Reactions from the original `@actor`, the sole target on a single-user reply, bots/system accounts, or users who hold a **Blocked Role** or have an active **bot timeout** are silently ignored and do not increment `x`. (On multi-target or party replies, a target reacting automatically skips themselves and grants `+1` fame to the remaining targets.)
+- **Configured emoji (`👍` default):** Uses the server's configured **Fame Emoji (+1)** if set (and available on the server), or defaults to `👍`. The bot automatically adds that emoji as an initial seed reaction on the author's `@grouchibot fame` message so others can click it to join in (the bot's reaction does not grant fame).
+- **Debounced live counter (no expiration):** Whenever an eligible server member reacts to the author's message with that emoji, they grant `+1` fame to the targets (not the author, unless included in a party command) and the bot updates its reply message (debounced to respect Discord edit limits) to `"@actor and 1 other member have raised ..."` / `"@actor and x other members have raised ..."`. Tracked fame messages do not expire and continue working across bot restarts.
+- **Changing the configured fame emoji:** Updating the server's **Fame Emoji (+1)** does not update or backfill older tracked messages; reactions with the previous emoji or the newly configured emoji on older messages are ignored.
+- **One fame per user per message (one-way):** Each member can grant fame once per tracked message. Unreacting and reacting again will not grant additional fame, and removing a reaction does not revoke fame or decrement `x` — so `x` tracks how many distinct users granted fame, even if Discord's reaction count badge differs.
+- **Original actor, sole target & restricted users:** Fame-emoji reactions from the original `@actor`, the sole target on a single-user command, bots/system accounts, or users who hold a **Blocked Role** or have an active **bot timeout** are silently ignored and do not increment `x` or credit the author. (On multi-target or party commands, a target reacting automatically skips themselves and grants `+1` fame to the remaining targets.)
+- **Defame emoji on `@grouchibot fame` messages:** Reacting with the server's configured **Defame Emoji (-1)** on a `@grouchibot fame` message within 24 hours falls through to general reaction fame and drops the message author's fame by `-1`.
 
 ---
 
@@ -89,7 +91,7 @@ Every `/fame raise` and `@grouchibot fame` reply is a plain non-pinging message:
 
 | Command | Who can use | What it does |
 | :--- | :--- | :--- |
-| `/fame raise @user` | Any member | Raises `@user`'s fame by `+1` and replies with a plain non-pinging message and reaction join-in prompt. |
+| `/fame raise @user` | Any member | Raises `@user`'s fame by `+1` and replies with a plain non-pinging message. |
 | `/fame drop @user` | Any member | Drops `@user`'s fame by `-1` with a plain non-pinging reply. |
 | `/fame check [@user]` | Any member | Displays a member's current fame level (defaults to yourself if `@user` is omitted). |
 | `/fame set @user <value>` | Server Admins | Sets `@user`'s fame level to an exact integer value (admins may set their own fame; bots cannot be targeted). |
@@ -102,7 +104,7 @@ Every `/fame raise` and `@grouchibot fame` reply is a plain non-pinging message:
 Servers can optionally configure a **Fame Emoji (`+1`)** and/or **Defame Emoji (`-1`)** using `@grouchibot config edit` (see the [Server Configuration Guide](ServerConfig.md)):
 
 - Reacting to any user message sent within the last **24 hours** silently raises (`+1`) or drops (`-1`) that message author's fame once per reactor per message.
-- Self-reactions, reactions by bots/system accounts, reactions on non-fame bot/webhook messages, and reactions from blocked-role or timed-out users are silently ignored.
+- Self-reactions, reactions by bots/system accounts, reactions on bot/webhook messages, and reactions from blocked-role or timed-out users are silently ignored.
 
 ---
 

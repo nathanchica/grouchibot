@@ -143,18 +143,20 @@ async def create_fame_message(
     reaction_emoji: SnowflakeInput,
     emoji_display: str,
     curr_time: datetime,
+    reply_message_id: SnowflakeInput | None = None,
 ) -> FameMessage:
-    """Persists a bot fame reply message for reaction join-in tracking across restarts.
+    """Persists a tracked fame message for reaction join-in tracking across restarts.
 
     Args:
-        message_id: Discord message snowflake ID of the bot's reply.
+        message_id: Discord message snowflake ID of the author's command message.
         server_id: Server Discord snowflake ID.
-        channel_id: Channel Discord snowflake ID containing the reply.
+        channel_id: Channel Discord snowflake ID containing the message.
         actor_id: Discord snowflake ID of the user who ran the fame command.
         target_ids: Non-empty iterable of tracked target user IDs (deduplicated preserving order).
         reaction_emoji: Normalized configured emoji (Unicode emoji or custom emoji ID).
         emoji_display: Rendered emoji string used in the reply text (e.g. `👍` or `<:name:id>`).
         curr_time: Current UTC timestamp written to `created_at`.
+        reply_message_id: Optional Discord message snowflake ID of the bot's live-counter reply.
 
     Returns:
         The persisted `FameMessage` with its ordered `targets` relationship loaded.
@@ -168,6 +170,7 @@ async def create_fame_message(
         reaction_emoji=reaction_emoji,
         emoji_display=emoji_display,
         curr_time=curr_time,
+        reply_message_id=reply_message_id,
     )
 
 
@@ -181,7 +184,7 @@ async def record_fame_message_reaction(
     """Atomically applies +1 fame from a join-in reaction and increments `join_count`.
 
     Args:
-        message_id: Discord message snowflake ID of the bot's fame reply.
+        message_id: Discord message snowflake ID of the tracked fame command message.
         server_id: Server Discord snowflake ID.
         giver_id: Discord snowflake ID of the reacting user.
         curr_time: Current UTC timestamp written to audit transactions and `last_famed_at`.

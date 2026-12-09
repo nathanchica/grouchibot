@@ -80,10 +80,10 @@ async def get_fame_message(
     *,
     message_id: SnowflakeInput,
 ) -> FameMessage | None:
-    """Fetches a persisted fame reply message by its Discord message ID.
+    """Fetches a tracked fame message by its Discord message ID.
 
     Args:
-        message_id: Discord message snowflake ID of the bot's fame reply.
+        message_id: Discord message snowflake ID of the author's command message.
 
     Returns:
         The `FameMessage` with loaded `targets`, or `None` if not found.

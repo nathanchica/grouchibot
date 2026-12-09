@@ -29,6 +29,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self._mention_locks: KeyedAsyncLock[tuple[int, int]] = KeyedAsyncLock()
+        self._message_locks: KeyedAsyncLock[int] = KeyedAsyncLock()
         self._edit_debouncer = FameMessageEditDebouncer()
 
     async def cog_unload(self) -> None:
@@ -102,6 +103,7 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             spec=MENTION_RAISE_FAME,
             doc=FAME_COMMAND_DOCS,
             command_path="fame",
+            message_locks=self._message_locks,
         )
 
     @fame_group.command(name="check")
@@ -132,15 +134,17 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             spec=MENTION_DROP_FAME,
             doc=DEFAME_COMMAND_DOCS,
             command_path="defame",
+            message_locks=self._message_locks,
         )
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
-        """Handles join-in reactions on bot fame replies and 24h reaction fame on user messages."""
+        """Handles join-in reactions on `@bot fame` messages and 24h reaction fame on user messages."""
         await handle_fame_reaction(
             bot=self.bot,
             payload=payload,
             debouncer=self._edit_debouncer,
+            message_locks=self._message_locks,
         )
 
 
