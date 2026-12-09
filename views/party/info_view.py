@@ -24,9 +24,9 @@ from views.common import (
     ViewContextMixin,
     authorize_caller_interaction,
     authorize_guild_user_interaction,
+    edit_view_from_interaction,
     sanitize_db_error_message,
 )
-from views.party.delete_view import edit_view_from_interaction
 from views.party.formatting import (
     PARTY_MEMBERS_PAGE_SIZE,
     PARTY_NO_LONGER_EXISTS_ERROR,

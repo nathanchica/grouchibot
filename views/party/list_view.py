@@ -16,9 +16,9 @@ from views.common import (
     ViewContext,
     ViewContextMixin,
     authorize_caller_interaction,
+    edit_view_from_interaction,
     sanitize_db_error_message,
 )
-from views.party.delete_view import edit_view_from_interaction
 from views.party.formatting import (
     CATEGORY_DISPLAY_NAMES,
     PARTY_VIEW_TIMEOUT_SECONDS,

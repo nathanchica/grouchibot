@@ -12,9 +12,10 @@ from views.common import (
     ViewContext,
     ViewContextMixin,
     authorize_caller_interaction,
+    edit_view_from_interaction,
+    safe_edit_layout_view,
     sanitize_db_error_message,
 )
-from views.party.delete_view import edit_view_from_interaction, safe_edit_layout_view
 from views.party.formatting import (
     PARTY_NO_LONGER_EXISTS_ERROR,
     PARTY_VIEW_TIMEOUT_SECONDS,

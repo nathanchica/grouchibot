@@ -24,9 +24,10 @@ from views.common import (
     ViewContext,
     ViewContextMixin,
     authorize_caller_interaction,
+    edit_view_from_interaction,
     sanitize_db_error_message,
 )
-from views.party.delete_view import PartyDeleteConfirmView, edit_view_from_interaction
+from views.party.delete_view import PartyDeleteConfirmView
 from views.party.formatting import (
     PARTY_NO_LONGER_EXISTS_ERROR,
     PARTY_VIEW_TIMEOUT_SECONDS,
