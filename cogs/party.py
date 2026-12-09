@@ -159,17 +159,20 @@ class PartyCog(
         """Shows your membership card with an Edit My Info modal button."""
         await handle_slash_party_self(interaction=interaction, alias=alias)
 
-    @app_commands.command(name="add", description="(Leader/Admin) Add a server member to a party")
-    @app_commands.describe(alias="The party alias", user="The server member to add")
+    @app_commands.command(name="add", description="(Leader/Admin) Add server members to a party")
+    @app_commands.describe(
+        alias="The party alias",
+        user="Optional server member to add immediately (omit to open the multi-user form)",
+    )
     @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
     async def add_party_member_slash(
         self,
         interaction: discord.Interaction,
         *,
         alias: str,
-        user: discord.Member,
+        user: discord.Member | None = None,
     ) -> None:
-        """Adds `user` to `<alias>` as a permanent member."""
+        """Opens the Add Members modal when `user` is omitted, or immediately adds `user` permanently."""
         await handle_slash_party_add(interaction=interaction, alias=alias, user=user)
 
     @app_commands.command(name="remove", description="(Leader/Admin) Remove a member from a party")

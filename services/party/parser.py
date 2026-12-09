@@ -256,6 +256,8 @@ def parse_party_command_syntax(*, args: str | None) -> ParsedPartySyntax:
         return ParsedPartySyntax(action=cmd1, alias=alias)
 
     if cmd1 == "add":
+        if not rest1.strip():
+            return ParsedPartySyntax(action="add", alias=alias)
         target_ids = extract_party_target_ids(
             args=rest1,
             action="add",

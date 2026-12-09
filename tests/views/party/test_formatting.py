@@ -458,7 +458,25 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
         )
     )
     assert "<@200> and <@300>" in partial_added
+    assert "as permanent member(s)" in partial_added
     assert "Skipped already-joined: <@100>." in partial_added
+
+    temp_added = format_party_members_added_message(
+        outcome=AddPartyMembersOutcome(
+            party=party,
+            added_user_ids=(200, 300),
+            skipped_user_ids=(100,),
+            membership_type=PartyMembershipType.TEMPORARY,
+            expires_at=expires,
+            role_warnings=("role_assign_missing_permissions",),
+        )
+    )
+    assert (
+        f"Added <@200> and <@300> to **Zakum Run** (`zak`) as temporary member(s) "
+        f"(expires <t:{int(expires.timestamp())}:R>)."
+    ) in temp_added
+    assert "(Skipped already-joined: <@100>.)" in temp_added
+    assert "Manage Roles" in temp_added
 
     removed_msg = format_party_member_removed_message(
         result=RemovePartyMemberResult(
@@ -840,7 +858,7 @@ _PARTY_ERROR_FORMAT_CASES: list[tuple[Any, str]] = [
     (PartyError.parse(code=PartyErrorCode.PARSE_MISSING_ALIAS, action="join"), "Usage: `party join <alias>`"),
     (
         PartyError.parse(code=PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, action="add"),
-        "Usage: `party <alias> add @user...`",
+        "Usage: `party <alias> add [@user...]`",
     ),
     (
         PartyError.parse(code=PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, action="remove", token="kick"),

@@ -12,10 +12,12 @@ from data.party.models import Party
 from services.context import GuildContext
 from services.party.errors import PartyError
 from services.party.types import (
+    AddPartyMembersOutcome,
     CreatePartyResult,
     DeletePartyResult,
     EditPartyResult,
     JoinPartyResult,
+    PartyAddContext,
     PartyDeleteContext,
     PartyEditContext,
     PartyJoinContext,
@@ -32,7 +34,7 @@ from views.party.delete_view import PartyDeleteConfirmView
 from views.party.formatting import PARTY_NO_LONGER_EXISTS_ERROR
 from views.party.info_view import PartyInfoView
 from views.party.launcher_view import PartyLauncherView
-from views.party.modals import CreatePartyModal, EditPartyModal, JoinPartyModal, PartySelfModal
+from views.party.modals import AddPartyMembersModal, CreatePartyModal, EditPartyModal, JoinPartyModal, PartySelfModal
 from views.party.self_view import PartySelfView
 
 
@@ -345,6 +347,101 @@ async def test_party_edit_and_join_launchers_handle_permissions_missing_cancel_a
     timeout_launcher.message = timeout_msg  # type: ignore[assignment]
     await timeout_launcher.on_timeout()
     _assert_non_pinging_view_edit(timeout_msg.edit, timeout_launcher)
+
+
+async def test_party_add_launcher_opens_fresh_modals_updates_in_place_and_handles_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    party = _make_party()
+    with pytest.raises(ValueError, match="party with id is required"):
+        PartyLauncherView(view_ctx=ViewContext(author_id=100), mode="add", party=None)
+
+    add_launcher = PartyLauncherView.for_add(view_ctx=ViewContext(author_id=100), party=party)
+    assert _collect_text(add_launcher.container).startswith("## [zak] Add members to Zakum Run\n")
+    assert add_launcher.delete_button is None
+    assert [btn.label for btn in _collect_action_buttons(add_launcher.container)] == ["Add members", "Cancel"]
+
+    escaped_party = _copy_party(party, alias="__mcu__", name="MCU *Watchparty* [1]")
+    assert _collect_text(
+        PartyLauncherView.for_add(view_ctx=ViewContext(author_id=100), party=escaped_party).container
+    ).startswith("## [\\_\\_mcu\\_\\_] Add members to MCU \\*Watchparty\\* \\[1\\]\n")
+
+    # Non-caller blocked.
+    monkeypatch.setattr(launcher_module, "authorize_caller_interaction", AsyncMock(return_value=False))
+    denied = _make_interaction(user_id=999)
+    await add_launcher.primary_button.callback(denied)  # type: ignore[arg-type]
+    denied.response.send_modal.assert_not_awaited()
+
+    # Permission error from prepare_party_add sends ephemeral notice.
+    monkeypatch.setattr(launcher_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        launcher_module,
+        "prepare_party_add",
+        AsyncMock(side_effect=PartyError.permission_denied(action="add", alias="zak")),
+    )
+    perm_ix = _make_interaction()
+    await add_launcher.primary_button.callback(perm_ix)  # type: ignore[arg-type]
+    assert "Only a party leader or a server admin" in perm_ix.response.send_message.call_args.args[0]
+
+    # Each click instantiates a fresh AddPartyMembersModal.
+    monkeypatch.setattr(
+        launcher_module,
+        "prepare_party_add",
+        AsyncMock(return_value=PartyAddContext(party=party)),
+    )
+    ix1 = _make_interaction()
+    ix2 = _make_interaction()
+    await add_launcher.primary_button.callback(ix1)  # type: ignore[arg-type]
+    await add_launcher.primary_button.callback(ix2)  # type: ignore[arg-type]
+    m1 = ix1.response.send_modal.call_args.args[0]
+    m2 = ix2.response.send_modal.call_args.args[0]
+    assert isinstance(m1, AddPartyMembersModal)
+    assert isinstance(m2, AddPartyMembersModal)
+    assert m1 is not m2
+
+    # Submitting updates launcher card in-place (added vs all-skipped).
+    expires = datetime(2026, 5, 1, 13, 0, tzinfo=UTC)
+    await add_launcher.handle_add_submitted(
+        _make_interaction(),  # type: ignore[arg-type]
+        AddPartyMembersOutcome(
+            party=party,
+            added_user_ids=(200,),
+            skipped_user_ids=(),
+            membership_type=PartyMembershipType.TEMPORARY,
+            expires_at=expires,
+        ),
+    )
+    assert add_launcher.is_finished() is True
+    assert add_launcher.primary_button.disabled is True
+    assert add_launcher.cancel_button.disabled is True
+    rendered = _collect_text(add_launcher.container)
+    assert rendered.startswith("## Members Added\n")
+    assert "as temporary member(s)" in rendered
+
+    skipped_launcher = PartyLauncherView.for_add(view_ctx=ViewContext(author_id=100), party=party)
+    await skipped_launcher.handle_add_submitted(
+        _make_interaction(),  # type: ignore[arg-type]
+        AddPartyMembersOutcome(party=party, added_user_ids=(), skipped_user_ids=(100,)),
+    )
+    assert _collect_text(skipped_launcher.container).startswith("## No Members Added\n")
+
+    # Cancel button and external deletion.
+    cancel_launcher = PartyLauncherView.for_add(view_ctx=ViewContext(author_id=100), party=party)
+    await cancel_launcher.cancel_button.callback(_make_interaction())  # type: ignore[arg-type]
+    assert cancel_launcher.is_finished() is True
+    assert "Add Cancelled" in _collect_text(cancel_launcher.container)
+
+    missing_msg = SimpleNamespace(id=778, edit=AsyncMock())
+    missing_launcher = PartyLauncherView.for_add(view_ctx=ViewContext(author_id=100), party=party)
+    monkeypatch.setattr(
+        launcher_module,
+        "prepare_party_add",
+        AsyncMock(side_effect=PartyError.not_found(party_id=str(party.id))),
+    )
+    missing_ix = _make_interaction(message=missing_msg)
+    await missing_launcher.primary_button.callback(missing_ix)  # type: ignore[arg-type]
+    missing_ix.response.send_message.assert_awaited_once_with(PARTY_NO_LONGER_EXISTS_ERROR, ephemeral=True)
+    _assert_non_pinging_view_edit(missing_msg.edit, missing_launcher)
 
 
 async def test_party_self_view_opens_modal_refreshes_and_handles_missing_and_ephemeral(

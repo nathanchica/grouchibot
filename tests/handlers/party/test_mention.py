@@ -21,6 +21,7 @@ from services.party.types import (
     DemotePartyLeadersOutcome,
     LeavePartyResult,
     MovePartyMemberOutcome,
+    PartyAddContext,
     PartyDeleteContext,
     PartyEditContext,
     PartyInfoCardData,
@@ -348,6 +349,29 @@ async def test_handle_mention_party_leave_add_remove_promote_demote_and_idempote
         await handle_mention_party(bot=bot, context=leave_ctx, args="leave zak")
     assert "only a server admin can join" in leave_ctx.reply.await_args.kwargs["embed"].description
     assert is_mention_command_succeeded(context=leave_ctx) is True
+
+    # add without mentions -> opens Add Members launcher card
+    add_launcher_ctx = _make_context()
+    with (
+        patch("handlers.party.mention.prepare_party_add", new=AsyncMock(return_value=PartyAddContext(party=party))),
+        patch("handlers.party.mention.get_embed_color", new=AsyncMock(return_value=0x112233)),
+    ):
+        await handle_mention_party(bot=bot, context=add_launcher_ctx, args="zak add")
+    add_view = add_launcher_ctx.reply.await_args.kwargs["view"]
+    assert isinstance(add_view, PartyLauncherView)
+    assert add_view.mode == "add"
+    assert add_view.party == party
+    assert is_mention_command_succeeded(context=add_launcher_ctx) is True
+    add_view.stop()
+
+    add_launcher_perm_ctx = _make_context()
+    with patch(
+        "handlers.party.mention.prepare_party_add",
+        new=AsyncMock(side_effect=PartyError.permission_denied(action="add", alias="zak")),
+    ):
+        await handle_mention_party(bot=bot, context=add_launcher_perm_ctx, args="zak add")
+    assert "Only a party leader or a server admin can add `zak`." in add_launcher_perm_ctx.reply.await_args.args[0]
+    assert is_mention_command_succeeded(context=add_launcher_perm_ctx) is False
 
     # add (with added members -> marked succeeded immediately even if reply fails)
     target_id = 333333333333333333

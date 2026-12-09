@@ -35,8 +35,11 @@ PARTY_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
         ),
         CommandDoc(
             name="<alias> add",
-            args="@user...",
-            summary="(Leader/Admin) Add one or more mentioned server members as permanent members.",
+            args="[@user...]",
+            summary=(
+                "(Leader/Admin) Open a form to add permanent or temporary members, "
+                "or pass `@user...` to add permanent members directly."
+            ),
         ),
         CommandDoc(
             name="<alias> remove",

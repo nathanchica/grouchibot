@@ -14,6 +14,7 @@ from services.party.members import (
     get_party_self_info,
     join_server_party,
     leave_server_party,
+    prepare_party_add,
     prepare_party_join,
     promote_members_to_leaders,
     remove_member_from_party,
@@ -22,7 +23,7 @@ from services.party.members import (
 )
 from services.party.mutations import create_server_party, edit_server_party, prepare_party_delete, prepare_party_edit
 from services.party.queries import load_party_members_page
-from services.party.types import CreatePartyInput, EditPartyInput, JoinPartyInput, PartyRef
+from services.party.types import AddPartyMembersInput, CreatePartyInput, EditPartyInput, JoinPartyInput, PartyRef
 from tests.factories import make_party, make_party_member
 from tests.services.party.helpers import (
     ADMIN_ID,
@@ -858,3 +859,170 @@ async def test_temporary_leader_expiration_preserves_leadership_without_membersh
         party=PartyRef.by_id(created.party.id),
     )
     assert USER_2_ID in edit_ctx.party.leader_ids
+
+
+async def test_prepare_party_add_and_temporary_add_members_workflows(monkeypatch: pytest.MonkeyPatch):
+    store = patch_party_data_store(monkeypatch)
+    leader = make_member(user_id=LEADER_ID)
+    u2 = make_member(user_id=USER_2_ID)
+    u3 = make_member(user_id=USER_3_ID)
+    u4 = make_member(user_id=USER_4_ID)
+    admin = make_member(user_id=ADMIN_ID, role_ids=[ADMIN_ROLE_ID])
+    now = datetime(2026, 12, 4, 23, 0, 0, tzinfo=UTC)
+
+    created = await create_server_party(
+        ctx=make_party_ctx(now=now),
+        creator=LEADER_ID,
+        data=CreatePartyInput(name="Temp Add Party", alias="tmpadd", category="boss"),
+    )
+    party_id = created.party.id
+    assert party_id is not None
+
+    # Leader and server admin pass prepare_party_add; regular non-leader member is denied.
+    prep_leader = await prepare_party_add(ctx=make_party_ctx(now=now), actor=leader, party=PartyRef.by_alias("tmpadd"))
+    assert prep_leader.party.alias == "tmpadd"
+    prep_admin = await prepare_party_add(ctx=make_party_ctx(now=now), actor=admin, party=PartyRef.by_id(party_id))
+    assert prep_admin.party.id == party_id
+
+    with pytest.raises(PartyError) as perm_exc:
+        await prepare_party_add(ctx=make_party_ctx(now=now), actor=u2, party=PartyRef.by_alias("tmpadd"))
+    assert perm_exc.value.code is PartyErrorCode.PERMISSION_DENIED
+    assert perm_exc.value.context.is_leaderless is False
+
+    with pytest.raises(PartyError) as missing_exc:
+        await prepare_party_add(ctx=make_party_ctx(now=now), actor=leader, party=PartyRef.by_alias("nope"))
+    assert missing_exc.value.code is PartyErrorCode.PARTY_NOT_FOUND
+
+    # Leaderless party reports is_leaderless=True on non-admin prepare_party_add.
+    await demote_leaders_from_party(
+        ctx=make_party_ctx(now=now),
+        actor=admin,
+        party=PartyRef.by_id(party_id),
+        targets=[leader],
+    )
+    with pytest.raises(PartyError) as leaderless_exc:
+        await prepare_party_add(ctx=make_party_ctx(now=now), actor=leader, party=PartyRef.by_id(party_id))
+    assert leaderless_exc.value.code is PartyErrorCode.PERMISSION_DENIED
+    assert leaderless_exc.value.context.is_leaderless is True
+
+    # Invalid duration on temporary add raises DurationError; permanent add ignores raw_duration.
+    with pytest.raises(PartyError) as short_exc:
+        await add_members_to_party(
+            ctx=make_party_ctx(now=now),
+            actor=admin,
+            party=PartyRef.by_alias("tmpadd"),
+            targets=[u2],
+            data=AddPartyMembersInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="30s"),
+        )
+    assert short_exc.value.code is DurationErrorCode.TOO_SHORT
+
+    with pytest.raises(PartyError) as bad_dur_exc:
+        await add_members_to_party(
+            ctx=make_party_ctx(now=now),
+            actor=admin,
+            party=PartyRef.by_alias("tmpadd"),
+            targets=[u2],
+            data=AddPartyMembersInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="nonsense"),
+        )
+    assert bad_dur_exc.value.code is DurationErrorCode.UNPARSEABLE
+
+    perm_ignored = await add_members_to_party(
+        ctx=make_party_ctx(now=now),
+        actor=admin,
+        party=PartyRef.by_alias("tmpadd"),
+        targets=[u2],
+        data=AddPartyMembersInput(membership_type=PartyMembershipType.PERMANENT, raw_duration="nonsense"),
+    )
+    assert perm_ignored.membership_type == PartyMembershipType.PERMANENT
+    assert perm_ignored.expires_at is None
+    u2_member = next(m for m in perm_ignored.party.members if m.user_id == USER_2_ID)
+    assert u2_member.membership_type == PartyMembershipType.PERMANENT
+    assert u2_member.expires_at is None
+
+    # Temporary add with blank duration defaults to 30m; partial skip leaves existing member untouched.
+    temp_default = await add_members_to_party(
+        ctx=make_party_ctx(now=now),
+        actor=admin,
+        party=PartyRef.by_alias("tmpadd"),
+        targets=[u2, u3],
+        data=AddPartyMembersInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="   "),
+    )
+    assert temp_default.membership_type == PartyMembershipType.TEMPORARY
+    assert temp_default.expires_at == now + timedelta(minutes=30)
+    assert temp_default.added_user_ids == (USER_3_ID,)
+    assert temp_default.skipped_user_ids == (USER_2_ID,)
+    u2_still_perm = next(m for m in temp_default.party.members if m.user_id == USER_2_ID)
+    u3_temp = next(m for m in temp_default.party.members if m.user_id == USER_3_ID)
+    assert u2_still_perm.membership_type == PartyMembershipType.PERMANENT
+    assert u3_temp.membership_type == PartyMembershipType.TEMPORARY
+    assert u3_temp.expires_at == now + timedelta(minutes=30)
+
+    # Explicit temporary duration (2h).
+    temp_custom = await add_members_to_party(
+        ctx=make_party_ctx(now=now),
+        actor=admin,
+        party=PartyRef.by_alias("tmpadd"),
+        targets=[u4],
+        data=AddPartyMembersInput(membership_type="temporary", raw_duration="2h"),
+    )
+    assert temp_custom.membership_type == PartyMembershipType.TEMPORARY
+    assert temp_custom.expires_at == now + timedelta(hours=2)
+    u4_temp = next(m for m in temp_custom.party.members if m.user_id == USER_4_ID)
+    assert u4_temp.expires_at == now + timedelta(hours=2)
+
+    # Full capacity blocks prepare_party_add, while lazy expiration frees a slot first.
+    stored = store.parties[party_id]
+    expired_member = make_party_member(
+        party_id=party_id,
+        user_id=800000000000000000,
+        membership_type=PartyMembershipType.TEMPORARY,
+        joined_at=now - timedelta(hours=1),
+        expires_at=now - timedelta(minutes=1),
+    )
+    active_fill = tuple(
+        make_party_member(party_id=party_id, user_id=800000000000000001 + i, joined_at=now)
+        for i in range(PARTY_MAX_MEMBERS - 1)
+    )
+    store.parties[party_id] = make_party(
+        id=stored.id,
+        server_id=stored.server_id,
+        name=stored.name,
+        alias=stored.alias,
+        category=stored.category,
+        access=stored.access,
+        description=stored.description,
+        role_id=stored.role_id,
+        created_by=stored.created_by,
+        leader_ids=(LEADER_ID,),
+        members=(expired_member, *active_fill),
+        created_at=stored.created_at,
+        updated_at=stored.updated_at,
+    )
+    prep_after_prune = await prepare_party_add(
+        ctx=make_party_ctx(now=now),
+        actor=leader,
+        party=PartyRef.by_id(party_id),
+    )
+    assert len(prep_after_prune.party.members) == PARTY_MAX_MEMBERS - 1
+
+    store.parties[party_id] = make_party(
+        id=stored.id,
+        server_id=stored.server_id,
+        name=stored.name,
+        alias=stored.alias,
+        category=stored.category,
+        access=stored.access,
+        description=stored.description,
+        role_id=stored.role_id,
+        created_by=stored.created_by,
+        leader_ids=(LEADER_ID,),
+        members=tuple(
+            make_party_member(party_id=party_id, user_id=800000000000000000 + i, joined_at=now)
+            for i in range(PARTY_MAX_MEMBERS)
+        ),
+        created_at=stored.created_at,
+        updated_at=stored.updated_at,
+    )
+    with pytest.raises(PartyError) as full_exc:
+        await prepare_party_add(ctx=make_party_ctx(now=now), actor=leader, party=PartyRef.by_id(party_id))
+    assert full_exc.value.code is PartyErrorCode.CAPACITY_REACHED

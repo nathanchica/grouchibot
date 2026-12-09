@@ -14,6 +14,7 @@ from services.party.members import (
     demote_leaders_from_party,
     get_party_self_info,
     leave_server_party,
+    prepare_party_add,
     prepare_party_join,
     promote_members_to_leaders,
     remove_member_from_party,
@@ -170,6 +171,21 @@ async def _dispatch_mention_party_view_or_action(
         return
 
     if action == "add":
+        if not command.targets:
+            add_ctx = await prepare_party_add(
+                ctx=ctx,
+                actor=context.author,
+                party=_require_command_alias(command=command),
+            )
+            embed_color = await get_embed_color(guild_id=ctx.guild_id)
+            view_ctx = ViewContext.from_command(context=context, bot=bot, embed_color=embed_color)
+            view = PartyLauncherView.for_add(
+                view_ctx=view_ctx,
+                party=add_ctx.party,
+            )
+            await _send_party_view_reply(context=context, view=view)
+            return
+
         outcome = await add_members_to_party(
             ctx=ctx,
             actor=context.author,

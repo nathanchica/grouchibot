@@ -5,9 +5,10 @@ import discord
 
 from data.party.models import Party
 from services.party.errors import PartyError, PartyErrorCode
-from services.party.members import prepare_party_join
+from services.party.members import prepare_party_add, prepare_party_join
 from services.party.mutations import prepare_party_delete, prepare_party_edit
 from services.party.types import (
+    AddPartyMembersOutcome,
     CreatePartyResult,
     DeletePartyResult,
     EditPartyResult,
@@ -33,19 +34,21 @@ from views.party.formatting import (
     format_party_edited_message,
     format_party_error_message,
     format_party_joined_message,
+    format_party_members_added_message,
     format_party_role_warnings,
 )
 from views.party.info_view import PartyInfoView
-from views.party.modals import CreatePartyModal, EditPartyModal, JoinPartyModal
+from views.party.modals import AddPartyMembersModal, CreatePartyModal, EditPartyModal, JoinPartyModal
 
 logger = logging.getLogger(__name__)
 
-LauncherMode = Literal["create", "edit", "join"]
+LauncherMode = Literal["create", "edit", "join", "add"]
 
 _PRIMARY_LABELS: Final[dict[LauncherMode, str]] = {
     "create": "Create Party",
     "edit": "Edit Party",
     "join": "Join Party",
+    "add": "Add members",
 }
 
 
@@ -112,6 +115,41 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
                 on_party_deleted=view.handle_party_missing,
             )
             await interaction.response.send_modal(edit_modal)
+            return
+
+        if view.mode == "add":
+            try:
+                add_ctx = await prepare_party_add(
+                    ctx=ctx,
+                    actor=interaction.user,
+                    party=PartyRef.by_id(view.party_id),
+                )
+            except PartyError as err:
+                if err.code is PartyErrorCode.PARTY_NOT_FOUND:
+                    await view.handle_party_missing(interaction)
+                    return
+                await send_ephemeral_notice(
+                    interaction=interaction,
+                    message=format_party_error_message(error=err),
+                )
+                return
+            except Exception as err:
+                logger.exception("Failed to prepare party add launcher for party %s", view.party_id)
+                await send_ephemeral_notice(
+                    interaction=interaction,
+                    message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
+                )
+                return
+
+            view.party = add_ctx.party
+            add_modal = AddPartyMembersModal(
+                party_id=view.party_id,
+                party_alias=add_ctx.party.alias,
+                author_id=view.author_id,
+                on_success=view.handle_add_submitted,
+                on_party_deleted=view.handle_party_missing,
+            )
+            await interaction.response.send_modal(add_modal)
             return
 
         try:
@@ -229,6 +267,7 @@ class _CancelLauncherButton(discord.ui.Button["PartyLauncherView"]):
             "create": ("Creation Cancelled", "Party creation was cancelled."),
             "edit": ("Edit Cancelled", "No changes were made to the party."),
             "join": ("Join Cancelled", "You did not join the party."),
+            "add": ("Add Cancelled", "No members were added to the party."),
         }
         title, body = cancelled_titles[view.mode]
         view.render_status_layout(title=title, body=body)
@@ -248,7 +287,7 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
     ) -> None:
         if mode not in _PRIMARY_LABELS:
             raise ValueError(f"Unsupported party launcher mode: {mode!r}")
-        if mode in {"edit", "join"} and (party is None or party.id is None):
+        if mode in {"edit", "join", "add"} and (party is None or party.id is None):
             raise ValueError(f"party with id is required for {mode!r} launcher mode")
 
         super().__init__(timeout=timeout)
@@ -307,6 +346,21 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
             timeout=timeout,
         )
 
+    @classmethod
+    def for_add(
+        cls,
+        *,
+        view_ctx: ViewContext,
+        party: Party,
+        timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
+    ) -> Self:
+        return cls(
+            view_ctx=view_ctx,
+            mode="add",
+            party=party,
+            timeout=timeout,
+        )
+
     def _build_prompt_text(self) -> str:
         if self.mode == "create":
             return "## Create a Party\nClick **Create Party** below to open the party setup form."
@@ -317,6 +371,11 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
             return (
                 f"## [{escaped_alias}] Edit {escaped_name}\n"
                 "Click **Edit Party** below to update this party's settings, or **Delete** to remove it."
+            )
+        if self.mode == "add":
+            return (
+                f"## [{escaped_alias}] Add members to {escaped_name}\n"
+                "Click **Add members** below to open a form to add members to this party."
             )
         return (
             f"## [{escaped_alias}] Join {escaped_name}\n"
@@ -392,6 +451,21 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
         self.render_status_layout(
             title="Joined Party",
             body=format_party_joined_message(result=result, actor_id=interaction.user.id),
+        )
+        await edit_view_from_interaction(interaction=interaction, view=self)
+
+    async def handle_add_submitted(
+        self,
+        interaction: discord.Interaction,
+        outcome: AddPartyMembersOutcome,
+    ) -> None:
+        self.party = outcome.party
+        self.disable_all()
+        self.stop()
+        title = "Members Added" if outcome.added_user_ids else "No Members Added"
+        self.render_status_layout(
+            title=title,
+            body=format_party_members_added_message(outcome=outcome),
         )
         await edit_view_from_interaction(interaction=interaction, view=self)
 
