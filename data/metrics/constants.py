@@ -57,6 +57,8 @@ class MetricName(StrEnum):
     # Caches
     CACHE_SERVER_CONFIG_HIT = "cache.server_config.hit"
     CACHE_SERVER_CONFIG_MISS = "cache.server_config.miss"
+    CACHE_USER_SETTINGS_HIT = "cache.user_settings.hit"
+    CACHE_USER_SETTINGS_MISS = "cache.user_settings.miss"
     CACHE_USER_TIMEOUT_HIT = "cache.user_timeout.hit"
     CACHE_USER_TIMEOUT_MISS = "cache.user_timeout.miss"
     CACHE_AVATAR_HIT = "cache.avatar.hit"
