@@ -5,13 +5,14 @@ import pytest
 
 from data.user_settings.models import UserSettings
 from services.user_settings.errors import UserSettingsError
-from services.user_settings.types import UpdateTimezoneResult
+from services.user_settings.types import TimezoneClearImpact, UpdateTimezoneResult
 from utils.timezone import TimezoneErrorCode, TimezoneInfo, get_timezone_info
 from views.user_settings.formatting import (
     MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH,
     format_local_clock_time,
     format_mention_settings_redirect_message,
     format_timezone_autocomplete_label,
+    format_timezone_clear_confirm_prompt,
     format_timezone_setting_display,
     format_timezone_updated_message,
     format_user_settings_error_message,
@@ -89,6 +90,67 @@ def test_format_timezone_updated_message_all_four_outcomes() -> None:
         format_timezone_updated_message(result=set_unchanged)
         == "Your timezone is already set to `America/Los_Angeles` — Pacific Standard Time (`UTC-08:00`)."
     )
+
+    cleared_with_active_avail = UpdateTimezoneResult(
+        settings=UserSettings(user_id=222, timezone=None),
+        previous_timezone="America/Los_Angeles",
+        timezone_info=None,
+        changed=True,
+        availability_cleared=True,
+        active_availability_cleared=True,
+    )
+    assert (
+        format_timezone_updated_message(result=cleared_with_active_avail)
+        == "Cleared your timezone setting and deleted your saved availability."
+    )
+
+    set_with_avail = UpdateTimezoneResult(
+        settings=UserSettings(user_id=222, timezone="America/Los_Angeles"),
+        previous_timezone="UTC",
+        timezone_info=la_info,
+        changed=True,
+        has_saved_availability=True,
+    )
+    assert "Your saved availability hours and special dates will now be interpreted in this timezone." in (
+        format_timezone_updated_message(result=set_with_avail)
+    )
+
+
+def test_format_timezone_clear_confirm_prompt_variants() -> None:
+    la_info = get_timezone_info(iana="America/Los_Angeles", now=datetime(2026, 1, 15, 18, 0, tzinfo=UTC))
+
+    weekly_only = TimezoneClearImpact(
+        user_id=222,
+        current_timezone="America/Los_Angeles",
+        timezone_info=la_info,
+        has_weekly_windows=True,
+        has_active_overrides=False,
+        has_any_availability_rows=True,
+    )
+    assert "your recurring weekly schedule" in format_timezone_clear_confirm_prompt(impact=weekly_only)
+    assert "upcoming special hours" not in format_timezone_clear_confirm_prompt(impact=weekly_only)
+
+    special_only = TimezoneClearImpact(
+        user_id=222,
+        current_timezone="America/Los_Angeles",
+        timezone_info=la_info,
+        has_weekly_windows=False,
+        has_active_overrides=True,
+        has_any_availability_rows=True,
+    )
+    assert "your upcoming special hours" in format_timezone_clear_confirm_prompt(impact=special_only)
+
+    both = TimezoneClearImpact(
+        user_id=222,
+        current_timezone="America/Los_Angeles",
+        timezone_info=la_info,
+        has_weekly_windows=True,
+        has_active_overrides=True,
+        has_any_availability_rows=True,
+    )
+    both_text = format_timezone_clear_confirm_prompt(impact=both)
+    assert "your recurring weekly schedule and your upcoming special hours" in both_text
+    assert "`America/Los_Angeles`" in both_text
 
 
 def test_format_timezone_autocomplete_label_normal_and_truncated() -> None:

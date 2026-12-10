@@ -2,8 +2,8 @@ from datetime import datetime
 from typing import Final, assert_never
 
 from services.user_settings.errors import UserSettingsError
-from services.user_settings.types import UpdateTimezoneResult
-from utils.text import format_code_preview
+from services.user_settings.types import TimezoneClearImpact, UpdateTimezoneResult
+from utils.text import format_code_preview, format_english_list
 from utils.timezone import (
     MAX_TIMEZONE_INPUT_LENGTH,
     TimezoneErrorCode,
@@ -12,6 +12,7 @@ from utils.timezone import (
 )
 
 MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH: Final[int] = 100
+TIMEZONE_CLEAR_TIMEOUT_SECONDS: Final[float] = 60.0
 
 
 def format_local_clock_time(*, local_time: datetime) -> str:
@@ -40,11 +41,34 @@ def format_timezone_updated_message(*, result: UpdateTimezoneResult) -> str:
     info = result.timezone_info
     if info is None:
         if result.changed:
+            if result.active_availability_cleared:
+                return "Cleared your timezone setting and deleted your saved availability."
             return "Cleared your timezone setting."
         return "Your timezone is already unset."
     if result.changed:
-        return f"Updated your timezone to `{info.iana}` — {info.display_name} (`{info.utc_offset}`)."
+        base = f"Updated your timezone to `{info.iana}` — {info.display_name} (`{info.utc_offset}`)."
+        if result.has_saved_availability:
+            return f"{base}\nYour saved availability hours and special dates will now be interpreted in this timezone."
+        return base
     return f"Your timezone is already set to `{info.iana}` — {info.display_name} (`{info.utc_offset}`)."
+
+
+def format_timezone_clear_confirm_prompt(*, impact: TimezoneClearImpact) -> str:
+    """Formats the confirmation prompt warning about cascading availability deletion."""
+    targets: list[str] = []
+    if impact.has_weekly_windows:
+        targets.append("your recurring weekly schedule")
+    if impact.has_active_overrides:
+        targets.append("your upcoming special hours")
+
+    tz_label = f" (`{impact.current_timezone}`)" if impact.current_timezone else ""
+    if targets:
+        target_summary = format_english_list(items=targets)
+        return (
+            f"Clearing your timezone{tz_label} will also permanently delete {target_summary} "
+            "so hours are never left without a timezone. This cannot be undone."
+        )
+    return f"Are you sure you want to clear your timezone{tz_label}?"
 
 
 def format_timezone_autocomplete_label(*, info: TimezoneInfo) -> str:

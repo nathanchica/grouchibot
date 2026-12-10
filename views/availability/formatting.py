@@ -1,0 +1,627 @@
+from collections.abc import Sequence
+from datetime import date
+from typing import Final, assert_never
+
+from data.config.constants import DEFAULT_EMBED_COLOR
+from services.availability.errors import (
+    AvailabilityError,
+    AvailabilityErrorCode,
+    AvailabilityErrorContext,
+    AvailabilityParseIssue,
+    AvailabilityParseIssueCode,
+)
+from services.availability.mention_parser import AvailabilityMentionAction
+from services.availability.parser import format_minute_12h, format_schedule_for_editor
+from services.availability.special_parser import (
+    format_special_date_range_label,
+    format_special_schedule_for_editor,
+)
+from services.availability.types import (
+    AVAILABILITY_OVERRIDE_MAX_HORIZON_DAYS,
+    MAX_SCHEDULE_INPUT_LENGTH,
+    MAX_SCHEDULE_RULES,
+    MAX_SPECIAL_DATE_RANGE_DAYS,
+    MINUTES_PER_DAY,
+    MONTH_ABBREVS,
+    USER_MAX_AVAILABILITY_OVERRIDES,
+    WEEKDAY_ABBREVS,
+    AvailabilityClearScope,
+    AvailabilityOverrideMode,
+    ClearUserAvailabilityResult,
+    EffectiveAvailabilityView,
+    ProjectedDisplayDay,
+    ProjectedDisplayWindow,
+    SaveAvailabilityResult,
+    SpecialOverrideDateFeedback,
+    UpdateSpecialOverrideModesResult,
+    UpsertSpecialAvailabilityResult,
+    UserAvailabilityState,
+    require_non_negative_int,
+    require_positive_int,
+)
+from services.errors import CommonErrorCode, EmptyErrorContext
+from utils.constants import GUILD_ONLY_ERROR
+from utils.text import (
+    escape_discord_text,
+    format_code_preview,
+    format_discord_timestamp,
+    format_english_list,
+    normalize_single_line,
+)
+
+AVAILABILITY_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
+AVAILABILITY_VIEW_TIMEOUT_SECONDS: Final[float] = 300.0
+AVAILABILITY_CONFIRM_TIMEOUT_SECONDS: Final[float] = 60.0
+AVAILABILITY_MODAL_TIMEOUT_SECONDS: Final[float] = 300.0
+AVAILABILITY_MAX_DISPLAY_ISSUES: Final[int] = 8
+AVAILABILITY_MAX_FURTHER_SPECIAL_LINES: Final[int] = 10
+AVAILABILITY_MAX_FEEDBACK_LINES: Final[int] = 12
+
+
+def format_weekly_hours_total(*, total_minutes: int) -> str:
+    """Formats a non-negative total minute count cleanly (e.g. `0m`, `30m`, `2h`, `25h 30m`)."""
+    minutes_int = require_non_negative_int(value=total_minutes, name="total_minutes")
+    hours, rem = divmod(minutes_int, 60)
+    if hours == 0:
+        return f"{rem}m"
+    if rem == 0:
+        return f"{hours}h"
+    return f"{hours}h {rem}m"
+
+
+def format_display_window_12h(*, window: ProjectedDisplayWindow) -> str:
+    """Formats a projected display window (`[start_minute, end_minute)`) in 12-hour notation."""
+    return f"{format_minute_12h(minute=window.start_minute)} - {format_minute_12h(minute=window.end_minute)}"
+
+
+def format_projected_day_line(*, day: ProjectedDisplayDay) -> str:
+    """Formats a single projected calendar date row for `AvailabilityView`."""
+    weekday = WEEKDAY_ABBREVS[day.display_date.weekday()]
+    month = MONTH_ABBREVS[day.display_date.month - 1]
+    label = f"{weekday}, {month} {day.display_date.day}"
+    if day.is_special:
+        if day.is_empty:
+            return f"**{label}:** Day off *(special)*"
+        if day.is_all_day:
+            return f"**{label}:** All day *(special)*"
+        windows_text = ", ".join(format_display_window_12h(window=w) for w in day.windows)
+        return f"**{label}:** {windows_text} *(special)*"
+
+    if day.is_empty:
+        return f"**{label}:** Unavailable"
+    if day.is_all_day:
+        return f"**{label}:** All day"
+    windows_text = ", ".join(format_display_window_12h(window=w) for w in day.windows)
+    return f"**{label}:** {windows_text}"
+
+
+def format_effective_availability_days(*, days: Sequence[ProjectedDisplayDay]) -> str:
+    """Formats projected effective availability days line by line."""
+    return "\n".join(format_projected_day_line(day=day) for day in days)
+
+
+def format_further_special_days(
+    *,
+    days: Sequence[ProjectedDisplayDay],
+    max_lines: int = AVAILABILITY_MAX_FURTHER_SPECIAL_LINES,
+) -> str:
+    """Formats upcoming special-date entries beyond the primary horizon, capping displayed lines."""
+    cap = require_positive_int(value=max_lines, name="max_lines")
+    shown = [format_projected_day_line(day=day) for day in days[:cap]]
+    remaining = len(days) - len(shown)
+    if remaining > 0:
+        noun = "date" if remaining == 1 else "dates"
+        shown.append(f"-# ...and {remaining} more upcoming special {noun}.")
+    return "\n".join(shown)
+
+
+def format_availability_timezone_banner(*, view: EffectiveAvailabilityView) -> str:
+    """Formats the timezone context line for an `AvailabilityView` without leaking target IANA zones."""
+    if view.forced_utc:
+        return "Times shown in **UTC**."
+    if not view.viewer_has_timezone:
+        return (
+            "Times shown in **UTC**. Set your timezone with `/settings timezone <timezone>` to view in your local time."
+        )
+    tz = view.display_timezone
+    if tz.abbreviation and not tz.abbreviation.startswith(("+", "-")):
+        return f"Times shown in your timezone: `{tz.iana}` ({tz.abbreviation}, `{tz.utc_offset}`)"
+    return f"Times shown in your timezone: `{tz.iana}` (`{tz.utc_offset}`)"
+
+
+def format_availability_view_header(
+    *,
+    view: EffectiveAvailabilityView,
+    is_ephemeral: bool,
+    target_display_name: str | None = None,
+    note: str | None = None,
+) -> str:
+    """Formats the card header for an `AvailabilityView` with an optional transient status note."""
+    if view.is_self and is_ephemeral:
+        heading = "## Your Availability"
+    else:
+        cleaned = normalize_single_line(text=target_display_name) if isinstance(target_display_name, str) else None
+        if cleaned is not None:
+            heading = f"## {escape_discord_text(text=cleaned, escape_brackets=True)}'s Availability"
+        else:
+            heading = f"## User {view.target_user_id}'s Availability"
+    if note:
+        return f"{heading}\n{note}"
+    return heading
+
+
+def format_availability_view_empty_body(
+    *,
+    view: EffectiveAvailabilityView,
+    is_ephemeral: bool,
+) -> str:
+    """Formats the empty-state body of an `AvailabilityView` while protecting target timezone privacy."""
+    if not view.is_self:
+        return f"<@{view.target_user_id}> hasn't set their availability yet."
+
+    if not view.target_has_timezone:
+        if is_ephemeral:
+            return (
+                "You haven't set a timezone yet.\n"
+                "Use `/settings timezone <timezone>` first, then run `/availability edit` to set your hours."
+            )
+        return (
+            f"<@{view.target_user_id}> hasn't set their availability yet.\n"
+            "Use `/settings timezone <timezone>` and `/availability edit` to get started."
+        )
+
+    if is_ephemeral:
+        return (
+            "You haven't set any availability yet.\n"
+            "Use `/availability edit` for weekly hours or `/availability special add` for specific dates."
+        )
+    return f"<@{view.target_user_id}> hasn't set their availability yet."
+
+
+def format_availability_view_footer(
+    *,
+    view: EffectiveAvailabilityView,
+    show_timezone_hint: bool = False,
+) -> str | None:
+    """Formats the muted footer line with update timestamp and optional UTC-button hint."""
+    parts: list[str] = []
+    if view.updated_at is not None:
+        parts.append(f"Updated {format_discord_timestamp(timestamp=view.updated_at, style='R')}")
+    if show_timezone_hint:
+        parts.append("Click View in My Timezone for your local hours")
+    if not parts:
+        return None
+    return f"-# {' · '.join(parts)}"
+
+
+def format_weekly_saved_message(*, result: SaveAvailabilityResult) -> str:
+    """Formats the ephemeral confirmation text after saving recurring weekly availability."""
+    tz = result.timezone_info
+    if not result.weekly_windows:
+        if result.changed:
+            if result.active_overrides:
+                return "Cleared your recurring weekly availability. Your active special hours are still saved."
+            return "Cleared your recurring weekly availability."
+        return "Your recurring weekly availability is already empty."
+
+    formatted = format_schedule_for_editor(windows=result.weekly_windows)
+    total_label = format_weekly_hours_total(total_minutes=result.total_weekly_minutes)
+    if result.changed:
+        header = f"Saved your recurring weekly availability (`{tz.iana}`, `{tz.utc_offset}`, **{total_label}**/week):"
+    else:
+        header = (
+            f"Your recurring weekly availability is unchanged (`{tz.iana}`, `{tz.utc_offset}`, **{total_label}**/week):"
+        )
+    return f"{header}\n```text\n{formatted}\n```"
+
+
+def format_special_replaced_message(*, result: SaveAvailabilityResult) -> str:
+    """Formats the ephemeral confirmation text after replacing all special-date overrides."""
+    tz = result.timezone_info
+    if not result.active_overrides:
+        if result.changed:
+            return "Cleared all your special hours."
+        return "You don't have any active special hours to update."
+
+    formatted = format_special_schedule_for_editor(
+        overrides=result.active_overrides,
+        reference_date=tz.local_time.date(),
+    )
+    lines = formatted.splitlines()
+    if len(lines) > AVAILABILITY_MAX_FEEDBACK_LINES:
+        remaining = len(lines) - AVAILABILITY_MAX_FEEDBACK_LINES
+        noun = "entry" if remaining == 1 else "entries"
+        formatted = "\n".join([*lines[:AVAILABILITY_MAX_FEEDBACK_LINES], f"...and {remaining} more {noun}."])
+
+    header = (
+        f"Saved your special hours (`{tz.iana}`, `{tz.utc_offset}`):"
+        if result.changed
+        else f"Your special hours are unchanged (`{tz.iana}`, `{tz.utc_offset}`):"
+    )
+    return f"{header}\n```text\n{formatted}\n```"
+
+
+def _format_effective_ranges_summary(*, feedback: SpecialOverrideDateFeedback) -> str:
+    if not feedback.effective_ranges:
+        return "Unavailable"
+    if feedback.effective_ranges == ((0, MINUTES_PER_DAY),):
+        return "All day"
+    return ", ".join(
+        f"{format_minute_12h(minute=start)} - {format_minute_12h(minute=end)}"
+        for start, end in feedback.effective_ranges
+    )
+
+
+def format_special_override_feedback_lines(
+    *,
+    feedback: Sequence[SpecialOverrideDateFeedback],
+    reference_date: date | None = None,
+    max_lines: int = AVAILABILITY_MAX_FEEDBACK_LINES,
+) -> str:
+    """Formats effective local hours per affected date with mode badges and redundant-ADD notes."""
+    cap = require_positive_int(value=max_lines, name="max_lines")
+    lines: list[str] = []
+    for entry in feedback[:cap]:
+        ov = entry.override
+        date_label = format_special_date_range_label(
+            start_date=ov.override_date,
+            end_date=ov.override_date,
+            reference_date=reference_date,
+        )
+        if ov.is_day_off:
+            mode_label = "Day off"
+        elif ov.override_mode == AvailabilityOverrideMode.ADD:
+            mode_label = "Add"
+        else:
+            mode_label = "Replace"
+
+        summary = _format_effective_ranges_summary(feedback=entry)
+        line = f"- **{date_label}** ({mode_label}): {summary}"
+        if entry.already_covered_by_weekly:
+            line += (
+                "\n  *(already covered by your regular weekly hours — switch to Replace if you meant to "
+                "narrow that day)*"
+            )
+        lines.append(line)
+
+    remaining = len(feedback) - len(lines)
+    if remaining > 0:
+        noun = "date" if remaining == 1 else "dates"
+        lines.append(f"-# ...and {remaining} more updated {noun}.")
+    return "\n".join(lines)
+
+
+def format_special_feedback_header(
+    *,
+    result: UpsertSpecialAvailabilityResult | UpdateSpecialOverrideModesResult,
+) -> str:
+    """Formats the heading for `SpecialOverrideFeedbackView`."""
+    if isinstance(result, UpsertSpecialAvailabilityResult):
+        return "## Special Hours Saved" if result.changed else "## Special Hours Unchanged"
+    return "## Special Hours Updated" if result.changed else "## Special Hours Unchanged"
+
+
+def format_special_feedback_body(
+    *,
+    result: UpsertSpecialAvailabilityResult | UpdateSpecialOverrideModesResult,
+) -> str:
+    """Formats the timezone context, per-date effective feedback lines, and any missing-date notices."""
+    tz = result.timezone_info
+    ref_date = tz.local_time.date()
+    lines_text = format_special_override_feedback_lines(
+        feedback=result.date_feedback,
+        reference_date=ref_date,
+    )
+    parts = [
+        f"Effective local hours (`{tz.iana}`, `{tz.utc_offset}`):",
+        lines_text,
+    ]
+    if isinstance(result, UpdateSpecialOverrideModesResult) and result.missing_dates:
+        missing_labels = [
+            format_special_date_range_label(
+                start_date=missing_date,
+                end_date=missing_date,
+                reference_date=ref_date,
+            )
+            for missing_date in result.missing_dates
+        ]
+        parts.append(
+            f"-# Note: Skipped {format_english_list(items=missing_labels)} because those overrides no longer exist."
+        )
+    return "\n".join(parts)
+
+
+def format_availability_clear_prompt(
+    *,
+    scope: AvailabilityClearScope,
+    state: UserAvailabilityState,
+) -> tuple[str, str]:
+    """Formats `(title, body)` for the `/availability clear` confirmation card."""
+    weekly_total = format_weekly_hours_total(total_minutes=state.total_weekly_minutes)
+    override_count = len(state.active_overrides)
+    override_noun = "special date" if override_count == 1 else "special dates"
+
+    match scope:
+        case AvailabilityClearScope.ALL:
+            parts: list[str] = []
+            if state.has_weekly_windows:
+                parts.append(f"your recurring weekly schedule (**{weekly_total}**/week)")
+            if override_count > 0:
+                parts.append(f"**{override_count}** active {override_noun}")
+            target_desc = format_english_list(items=parts) if parts else "any saved availability data"
+            return (
+                "Clear All Availability?",
+                f"Are you sure you want to permanently clear {target_desc}? This cannot be undone.",
+            )
+        case AvailabilityClearScope.WEEKLY:
+            note = f" Your **{override_count}** active {override_noun} will be kept." if override_count > 0 else ""
+            return (
+                "Clear Weekly Availability?",
+                f"Are you sure you want to clear your recurring weekly schedule (**{weekly_total}**/week)?{note}",
+            )
+        case AvailabilityClearScope.SPECIAL:
+            note = (
+                f" Your recurring weekly schedule (**{weekly_total}**/week) will be kept."
+                if state.has_weekly_windows
+                else ""
+            )
+            return (
+                "Clear Special Hours?",
+                f"Are you sure you want to clear **{override_count}** active {override_noun}?{note}",
+            )
+        case _:
+            assert_never(scope)
+
+
+def format_availability_cleared_message(*, result: ClearUserAvailabilityResult) -> str:
+    """Formats the result message after clearing weekly, special, or all availability."""
+    match result.scope:
+        case AvailabilityClearScope.ALL:
+            if result.cleared_anything:
+                return "Cleared all your saved availability."
+            return "You don't have any saved availability to clear."
+        case AvailabilityClearScope.WEEKLY:
+            if result.cleared_anything:
+                return "Cleared your recurring weekly availability."
+            return "You don't have any recurring weekly availability to clear."
+        case AvailabilityClearScope.SPECIAL:
+            if result.cleared_anything:
+                return "Cleared all your special hours."
+            return "You don't have any special hours to clear."
+        case _:
+            assert_never(result.scope)
+
+
+def format_availability_display_update_failed_message(*, confirmation: str, changed: bool = True) -> str:
+    """Appends a notice when a mutation succeeded but updating the parent card failed."""
+    if changed:
+        return f"{confirmation}\n(Your availability was updated, but I couldn't refresh the card above.)"
+    return f"{confirmation}\n(I couldn't refresh the card above.)"
+
+
+def format_mention_availability_redirect_message(*, action: AvailabilityMentionAction) -> str:
+    """Formats the mention-command notice directing users to slash commands for availability edits."""
+    if action == "edit":
+        return "Please use `/availability edit` to edit your recurring weekly schedule."
+    if action == "special":
+        return "Please use `/availability special` to manage special hours and one-time dates."
+    if action == "clear":
+        return "Please use `/availability clear` to clear your saved availability."
+    return "Please use `/availability` slash commands to manage your availability."
+
+
+def format_availability_parse_issue(*, issue: AvailabilityParseIssue) -> str:
+    """Formats a single line-scoped `AvailabilityParseIssue` into clear user guidance."""
+    prefix = f"Line {issue.line_number}: "
+    token_preview = format_code_preview(text=issue.token) if issue.token else None
+    raw_preview = format_code_preview(text=issue.raw_line) if issue.raw_line else None
+
+    match issue.code:
+        case AvailabilityParseIssueCode.EMPTY_RULE:
+            return f"{prefix}Rule segment is empty (remove extra commas or semicolons)."
+        case AvailabilityParseIssueCode.SYNTAX_ERROR:
+            if token_preview is not None:
+                return f"{prefix}Could not understand `{token_preview}`."
+            if raw_preview is not None:
+                return f"{prefix}Could not understand `{raw_preview}`."
+            return f"{prefix}Could not understand this schedule rule."
+        case AvailabilityParseIssueCode.MISSING_DAYS:
+            return f"{prefix}Specify weekday(s) before the time range (e.g. `Mon-Fri 6-11pm`)."
+        case AvailabilityParseIssueCode.MISSING_DATES:
+            if token_preview is not None:
+                return f"{prefix}Missing a date before `{token_preview}` (e.g. `Dec 18 6-11pm`)."
+            return f"{prefix}Specify a calendar date before the time range (e.g. `Dec 18 6-11pm`)."
+        case AvailabilityParseIssueCode.MISSING_SCHEDULE:
+            return f"{prefix}Specify hours, `all day`, or `off` after the date(s) (e.g. `Dec 18 6-11pm`)."
+        case AvailabilityParseIssueCode.INCOMPLETE_TIME_RANGE:
+            if token_preview is not None:
+                return f"{prefix}Incomplete time `{token_preview}` — include both a start and end time (e.g. `6-11pm`)."
+            return f"{prefix}Incomplete time range — include both a start and end time."
+        case AvailabilityParseIssueCode.INVALID_TIME_VALUE:
+            if token_preview is not None:
+                return f"{prefix}`{token_preview}` is not a valid clock time."
+            return f"{prefix}Invalid clock time."
+        case AvailabilityParseIssueCode.INVALID_GRANULARITY:
+            if token_preview is not None:
+                return f"{prefix}Time `{token_preview}` must use `:00` or `:30` minutes."
+            return f"{prefix}Times must fall on `:00` or `:30` minute boundaries."
+        case AvailabilityParseIssueCode.INVALID_START_2400:
+            return f"{prefix}`24:00` can only be used as an end time; use `00:00` or `12am` to start at midnight."
+        case AvailabilityParseIssueCode.MISSING_MERIDIEM:
+            if token_preview is not None:
+                return f"{prefix}Add `am`/`pm` or use `HH:MM` 24-hour time for `{token_preview}`."
+            return f"{prefix}Add `am`/`pm` or use `HH:MM` 24-hour time."
+        case AvailabilityParseIssueCode.AMBIGUOUS_MERIDIEM_RANGE:
+            pair = (
+                f"`{format_code_preview(text=issue.start_token)}-{format_code_preview(text=issue.end_token)}`"
+                if issue.start_token and issue.end_token
+                else "this range"
+            )
+            if issue.suggested_range:
+                suggestion = format_code_preview(text=issue.suggested_range)
+                return f"{prefix}Range {pair} is ambiguous; specify both `am`/`pm` (did you mean `{suggestion}`?)."
+            return f"{prefix}Range {pair} is ambiguous; specify `am`/`pm` on both times."
+        case AvailabilityParseIssueCode.ZERO_LENGTH_RANGE:
+            return f"{prefix}Start and end times cannot be identical (use `12am-12am` or `all day` for 24 hours)."
+        case AvailabilityParseIssueCode.UNAVAILABLE_KEYWORD_NOT_SUPPORTED:
+            keyword = f"`{token_preview}`" if token_preview is not None else "unavailable keywords"
+            return (
+                f"{prefix}{keyword} is not supported in weekly schedules — simply omit days you are unavailable "
+                "(or use `/availability special` for specific dates off)."
+            )
+        case AvailabilityParseIssueCode.WEEKDAY_NOT_ALLOWED_IN_SPECIAL:
+            label = f"`{token_preview}`" if token_preview is not None else "recurring weekdays"
+            return (
+                f"{prefix}Recurring weekday expression {label} belongs in `/availability edit`; "
+                "use specific calendar dates here (e.g. `Dec 18 6-11pm`)."
+            )
+        case AvailabilityParseIssueCode.AMBIGUOUS_NUMERIC_DATE:
+            if token_preview is not None:
+                return f"{prefix}Numeric date `{token_preview}` is ambiguous; use month names or `YYYY-MM-DD`."
+            return f"{prefix}Numeric date is ambiguous; use month names or `YYYY-MM-DD`."
+        case AvailabilityParseIssueCode.INVALID_CALENDAR_DATE:
+            if token_preview is not None:
+                return f"{prefix}`{token_preview}` is not a valid calendar date."
+            return f"{prefix}Invalid calendar date."
+        case AvailabilityParseIssueCode.PAST_DATE:
+            date_note = f" (`{issue.resolved_date.isoformat()}`)" if issue.resolved_date is not None else ""
+            if token_preview is not None:
+                return f"{prefix}Date `{token_preview}`{date_note} is in the past in your timezone."
+            return f"{prefix}Date{date_note} is in the past in your timezone."
+        case AvailabilityParseIssueCode.DATE_OUT_OF_RANGE:
+            horizon = issue.limit if issue.limit is not None else AVAILABILITY_OVERRIDE_MAX_HORIZON_DAYS
+            if token_preview is not None:
+                return f"{prefix}Date `{token_preview}` is more than {horizon} days ahead."
+            return f"{prefix}Date is more than {horizon} days ahead."
+        case AvailabilityParseIssueCode.INVALID_DATE_RANGE:
+            if issue.start_token and issue.end_token:
+                start_prev = format_code_preview(text=issue.start_token)
+                end_prev = format_code_preview(text=issue.end_token)
+                return f"{prefix}Date range `{start_prev}` to `{end_prev}` ends before it starts."
+            return f"{prefix}Date range ends before it starts."
+        case AvailabilityParseIssueCode.DATE_RANGE_TOO_LONG:
+            max_days = issue.limit if issue.limit is not None else MAX_SPECIAL_DATE_RANGE_DAYS
+            actual = f" ({issue.actual_count} days)" if issue.actual_count is not None else ""
+            return f"{prefix}Date range{actual} exceeds the maximum of {max_days} days per rule."
+        case AvailabilityParseIssueCode.WEEKDAY_DATE_MISMATCH:
+            if token_preview is not None and issue.resolved_date is not None:
+                expected_day = WEEKDAY_ABBREVS[issue.resolved_date.weekday()]
+                return (
+                    f"{prefix}Weekday in `{token_preview}` does not match "
+                    f"{issue.resolved_date.isoformat()} ({expected_day})."
+                )
+            if token_preview is not None:
+                return f"{prefix}Weekday does not match the calendar date in `{token_preview}`."
+            return f"{prefix}Weekday does not match the calendar date."
+        case AvailabilityParseIssueCode.CONFLICTING_MODE_AND_OFF:
+            return f"{prefix}Cannot combine `+` / `add` with `off` on the same date rule."
+        case AvailabilityParseIssueCode.CONFLICTING_DATE_OVERRIDE:
+            date_note = f" ({issue.resolved_date.isoformat()})" if issue.resolved_date is not None else ""
+            return f"{prefix}Conflicting modes (`add` vs `replace`/`off`) for the same date{date_note}."
+        case AvailabilityParseIssueCode.INVALID_DURATION:
+            if token_preview is not None:
+                return f"{prefix}Could not parse duration `{token_preview}` (e.g. `now for 2h`, `for 1h 30m`)."
+            return f"{prefix}Could not parse duration."
+        case AvailabilityParseIssueCode.DURATION_OUT_OF_RANGE:
+            if token_preview is not None:
+                return f"{prefix}Duration `{token_preview}` must be between `30m` and `24h`."
+            return f"{prefix}Duration must be between `30m` and `24h`."
+        case AvailabilityParseIssueCode.INVALID_DURATION_GRANULARITY:
+            if token_preview is not None:
+                return f"{prefix}Duration `{token_preview}` must be in 30-minute increments (e.g. `30m`, `1h 30m`)."
+            return f"{prefix}Duration must be in 30-minute increments."
+        case AvailabilityParseIssueCode.OVERRIDE_SPAN_EXCEEDS_24H:
+            date_note = f" on `{issue.resolved_date.isoformat()}`" if issue.resolved_date is not None else ""
+            return f"{prefix}Combined special hours{date_note} cannot exceed 24 hours on a single date."
+        case _:
+            assert_never(issue.code)
+
+
+def format_availability_error_message(*, error: AvailabilityError) -> str:
+    """Formats a user-facing error message for expected availability domain and parse errors."""
+    if not isinstance(error, AvailabilityError):
+        raise TypeError(f"Unsupported availability error: {type(error).__name__}")
+
+    if error.code is CommonErrorCode.GUILD_ONLY:
+        if not isinstance(error.context, EmptyErrorContext):
+            raise TypeError(f"Unsupported availability error: {type(error).__name__} ({error.code!r})")
+        return GUILD_ONLY_ERROR
+
+    if not isinstance(error.code, AvailabilityErrorCode) or not isinstance(error.context, AvailabilityErrorContext):
+        raise TypeError(f"Unsupported availability error: {type(error).__name__} ({error.code!r})")
+
+    ctx = error.context
+    match error.code:
+        case AvailabilityErrorCode.INPUT_TOO_LONG:
+            limit = ctx.limit if ctx.limit is not None else MAX_SCHEDULE_INPUT_LENGTH
+            return f"Schedule input is too long (maximum {limit:,} characters)."
+        case AvailabilityErrorCode.TOO_MANY_RULES:
+            limit = ctx.limit if ctx.limit is not None else MAX_SCHEDULE_RULES
+            return f"Too many rules in one submission (maximum {limit})."
+        case AvailabilityErrorCode.TOO_MANY_OVERRIDE_DATES:
+            limit = ctx.limit if ctx.limit is not None else USER_MAX_AVAILABILITY_OVERRIDES
+            return f"Too many special-hour dates in one submission (maximum {limit})."
+        case AvailabilityErrorCode.INVALID_SCHEDULE:
+            issues = ctx.issues
+            shown = [
+                f"- {format_availability_parse_issue(issue=issue)}"
+                for issue in issues[:AVAILABILITY_MAX_DISPLAY_ISSUES]
+            ]
+            remaining = len(issues) - len(shown)
+            if remaining > 0:
+                noun = "issue" if remaining == 1 else "issues"
+                shown.append(f"...and {remaining} more {noun}.")
+            body = "\n".join(shown)
+            return f"Could not save availability due to schedule errors:\n{body}"
+        case AvailabilityErrorCode.TIMEZONE_REQUIRED:
+            return (
+                "Please set your timezone first using `/settings timezone <timezone>` "
+                "before managing your availability."
+            )
+        case AvailabilityErrorCode.BOT_TARGET:
+            return "Bots don't have availability schedules."
+        case AvailabilityErrorCode.MEMBER_NOT_FOUND:
+            if ctx.user_id:
+                return f"Could not find server member <@{ctx.user_id}>."
+            return "Could not find that server member."
+        case AvailabilityErrorCode.OVERRIDE_CAPACITY_REACHED:
+            limit = ctx.limit if ctx.limit is not None else USER_MAX_AVAILABILITY_OVERRIDES
+            return (
+                f"You can keep at most {limit} active special-hour dates at a time. "
+                "Remove or wait for existing dates to expire before adding more."
+            )
+        case AvailabilityErrorCode.OVERRIDE_NOT_FOUND:
+            if ctx.missing_dates:
+                labels = [format_special_date_range_label(start_date=d, end_date=d) for d in ctx.missing_dates]
+                return f"Could not find active special hours for {format_english_list(items=labels)}."
+            return "Those special hours no longer exist."
+        case AvailabilityErrorCode.CANNOT_SWITCH_DAY_OFF_TO_ADD:
+            return "A **Day off** override has no hours to add, so it cannot be switched to **Add** mode."
+        case AvailabilityErrorCode.INVALID_OVERRIDE_MODE:
+            if ctx.token:
+                return f"Invalid override mode `{format_code_preview(text=ctx.token)}`. Choose **Add** or **Replace**."
+            return "Invalid override mode. Choose **Add** or **Replace**."
+        case AvailabilityErrorCode.INVALID_CLEAR_SCOPE:
+            if ctx.token:
+                return (
+                    f"Invalid clear scope `{format_code_preview(text=ctx.token)}`. "
+                    "Choose **all**, **weekly**, or **special**."
+                )
+            return "Invalid clear scope. Choose **all**, **weekly**, or **special**."
+        case AvailabilityErrorCode.PARSE_UNEXPECTED_ARGS:
+            if ctx.action == "help":
+                return "Usage: `@grouchibot avail help`"
+            return "Unexpected extra arguments. Run `@grouchibot avail help` for usage."
+        case AvailabilityErrorCode.PARSE_UNKNOWN_ACTION:
+            safe_token = format_code_preview(text=ctx.token or "")
+            return f"Unknown availability subcommand `{safe_token}`. Run `@grouchibot avail help` for usage."
+        case AvailabilityErrorCode.PARSE_MULTIPLE_TARGETS:
+            return "Please mention only one user (Usage: `@grouchibot avail [@user]`)."
+        case AvailabilityErrorCode.PARSE_ROLE_TARGET:
+            return "You cannot view availability for a role. Mention a server member instead."
+        case AvailabilityErrorCode.PARSE_MASS_MENTION_TARGET:
+            return "You cannot view availability for `@everyone` or `@here`. Mention a server member instead."
+        case AvailabilityErrorCode.PARSE_INVALID_TARGET_USAGE:
+            return "Usage: `@grouchibot avail [@user]`"
+        case _:
+            assert_never(error.code)
