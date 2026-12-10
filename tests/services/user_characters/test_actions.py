@@ -10,6 +10,8 @@ from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUs
 from data.metrics.types import FlushUsageMetricsResult
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
+from services.classicrank.errors import ClassicRankError
+from services.classicrank.types import ClassicRankCharacter, ClassicRankLookupResult, ClassicRankLookupSource
 from services.context import GuildContext
 from services.errors import EMPTY_ERROR_CONTEXT, CommonErrorCode
 from services.user_characters import actions
@@ -20,6 +22,8 @@ from services.user_characters.errors import (
 )
 from services.user_characters.types import (
     AddUserCharacterResult,
+    CharacterAddLookupStatus,
+    PrepareAddUserCharacterResult,
     RemoveUserCharacterResult,
     UserCharactersSnapshot,
 )
@@ -87,14 +91,50 @@ def test_user_characters_error_constructors_and_frozen_dtos() -> None:
     snapshot = UserCharactersSnapshot(user_id=222, characters=(char,), max_characters=USER_MAX_CHARACTERS)
     add_res = AddUserCharacterResult(character=char)
     remove_res = RemoveUserCharacterResult(character=char)
+    lookup_res = ClassicRankLookupResult(
+        character=ClassicRankCharacter(
+            world="windia",
+            name="Hero",
+            display_name="Hero",
+            level=94,
+            fame=220,
+        ),
+        fetched_at=datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC),
+        source=ClassicRankLookupSource.API,
+    )
+    prepare_found = PrepareAddUserCharacterResult(
+        character_name="Hero",
+        lookup_status=CharacterAddLookupStatus.FOUND,
+        lookup_result=lookup_res,
+    )
+    prepare_missing = PrepareAddUserCharacterResult(
+        character_name="Ghost",
+        lookup_status=CharacterAddLookupStatus.NOT_FOUND,
+    )
     for obj, field_name, new_value in (
         (snapshot, "max_characters", 20),
         (add_res, "character", char),
         (remove_res, "character", char),
+        (prepare_found, "character_name", "Other"),
+        (prepare_missing, "lookup_status", CharacterAddLookupStatus.UNAVAILABLE),
     ):
         assert dataclasses.is_dataclass(obj)
         with pytest.raises(dataclasses.FrozenInstanceError):
             setattr(obj, field_name, new_value)
+
+    with pytest.raises(ValueError, match="lookup_result is required"):
+        PrepareAddUserCharacterResult(
+            character_name="Hero",
+            lookup_status=CharacterAddLookupStatus.FOUND,
+            lookup_result=None,
+        )
+    for non_found_status in (CharacterAddLookupStatus.NOT_FOUND, CharacterAddLookupStatus.UNAVAILABLE):
+        with pytest.raises(ValueError, match="lookup_result must be None"):
+            PrepareAddUserCharacterResult(
+                character_name="Hero",
+                lookup_status=non_found_status,
+                lookup_result=lookup_res,
+            )
 
 
 def test_validate_character_name_normalizes_and_rejects_invalid() -> None:
@@ -209,6 +249,164 @@ async def test_add_user_character_persists_translates_errors_and_records_metrics
     counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
     assert counter_map[(111, MetricName.USER_CHARACTER_ADDED)] == (1, MetricUserType.UNKNOWN)
     assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.USER_CHARACTER_ADDED)] == (1, MetricUserType.REGULAR)
+
+
+async def test_prepare_add_user_character_checks_eligibility_and_classicrank_outcomes(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    t1 = datetime(2026, 12, 9, 13, 0, 0, tzinfo=UTC)
+    ctx = GuildContext(guild_id=111, now=t0)
+
+    by_name_mock = AsyncMock(return_value=None)
+    get_chars_mock = AsyncMock(return_value=[])
+    lookup_mock = AsyncMock()
+    monkeypatch.setattr(actions, "get_user_character_by_name", by_name_mock)
+    monkeypatch.setattr(actions, "get_user_characters", get_chars_mock)
+    monkeypatch.setattr(actions, "lookup_classicrank_character", lookup_mock)
+
+    # Invalid name rejects before any DB or ClassicRank calls
+    with pytest.raises(UserCharactersError) as missing_exc:
+        await actions.prepare_add_user_character(user=222, raw_name="   ", ctx=ctx)
+    assert missing_exc.value.code is UserCharactersErrorCode.NAME_MISSING
+    with pytest.raises(UserCharactersError) as long_exc:
+        await actions.prepare_add_user_character(user=222, raw_name="x" * (USER_CHARACTER_NAME_MAX_LENGTH + 1), ctx=ctx)
+    assert long_exc.value.code is UserCharactersErrorCode.NAME_TOO_LONG
+    by_name_mock.assert_not_awaited()
+    get_chars_mock.assert_not_awaited()
+    lookup_mock.assert_not_awaited()
+
+    # Global match owned by caller raises ALREADY_EXISTS before get_user_characters or ClassicRank lookup
+    by_name_mock.return_value = UserCharacter(id=1, user_id=222, name="Hero", normalized_name="hero", created_at=t0)
+    with pytest.raises(UserCharactersError) as self_dup_exc:
+        await actions.prepare_add_user_character(user=222, raw_name="hero", ctx=ctx)
+    assert self_dup_exc.value.code is UserCharactersErrorCode.ALREADY_EXISTS
+    assert self_dup_exc.value.context.name == "hero"
+    get_chars_mock.assert_not_awaited()
+    lookup_mock.assert_not_awaited()
+
+    # Global match owned by another user raises ALREADY_REGISTERED_BY_OTHER before get_user_characters or ClassicRank
+    by_name_mock.return_value = UserCharacter(
+        id=2,
+        user_id=333,
+        name="TakenHero",
+        normalized_name="takenhero",
+        created_at=t0,
+    )
+    with pytest.raises(UserCharactersError) as other_dup_exc:
+        await actions.prepare_add_user_character(user=222, raw_name="TakenHero", ctx=ctx)
+    assert other_dup_exc.value.code is UserCharactersErrorCode.ALREADY_REGISTERED_BY_OTHER
+    assert other_dup_exc.value.context.name == "TakenHero"
+    get_chars_mock.assert_not_awaited()
+    lookup_mock.assert_not_awaited()
+
+    # Defense-in-depth self-duplicate check in get_user_characters raises ALREADY_EXISTS
+    by_name_mock.return_value = None
+    get_chars_mock.return_value = [
+        UserCharacter(id=3, user_id=222, name="Hero", normalized_name="hero", created_at=t0),
+    ]
+    with pytest.raises(UserCharactersError) as fallback_dup_exc:
+        await actions.prepare_add_user_character(user=222, raw_name="HERO", ctx=ctx)
+    assert fallback_dup_exc.value.code is UserCharactersErrorCode.ALREADY_EXISTS
+    get_chars_mock.assert_awaited_once_with(user_id=222, use_cache=False)
+    lookup_mock.assert_not_awaited()
+
+    # Capacity reached raises CAPACITY_REACHED before ClassicRank lookup
+    get_chars_mock.return_value = [
+        UserCharacter(id=idx + 1, user_id=222, name=f"Char {idx + 1}", normalized_name=f"char {idx + 1}")
+        for idx in range(USER_MAX_CHARACTERS)
+    ]
+    with pytest.raises(UserCharactersError) as cap_exc:
+        await actions.prepare_add_user_character(user=222, raw_name="Eleventh", ctx=ctx)
+    assert cap_exc.value.code is UserCharactersErrorCode.CAPACITY_REACHED
+    assert cap_exc.value.context.limit == USER_MAX_CHARACTERS
+    assert cap_exc.value.context.current_count == USER_MAX_CHARACTERS
+    lookup_mock.assert_not_awaited()
+
+    # ClassicRank FOUND adopts canonical capitalization when normalized key matches and passes ctx.now / explicit now
+    get_chars_mock.return_value = []
+    found_result = ClassicRankLookupResult(
+        character=ClassicRankCharacter(
+            world="windia",
+            name="Asianeu",
+            display_name="Asianeu",
+            level=94,
+            job="Hunter",
+            fame=220,
+        ),
+        fetched_at=t0,
+        source=ClassicRankLookupSource.API,
+    )
+    lookup_mock.return_value = found_result
+    prep_found = await actions.prepare_add_user_character(user=222, raw_name="  asianeu ", ctx=ctx)
+    assert prep_found.lookup_status is CharacterAddLookupStatus.FOUND
+    assert prep_found.lookup_result is found_result
+    assert prep_found.character_name == "Asianeu"
+    lookup_mock.assert_awaited_once_with(name="asianeu", now=t0)
+
+    # Mismatched ClassicRank name preserves requested name, and explicit `now` overrides `ctx.now`
+    mismatched_result = ClassicRankLookupResult(
+        character=ClassicRankCharacter(
+            world="windia",
+            name="OtherName",
+            display_name="OtherName",
+            level=50,
+            fame=10,
+        ),
+        fetched_at=t1,
+        source=ClassicRankLookupSource.CACHE,
+    )
+    lookup_mock.reset_mock()
+    lookup_mock.return_value = mismatched_result
+    prep_mismatched = await actions.prepare_add_user_character(user=222, raw_name="asianeu", ctx=ctx, now=t1)
+    assert prep_mismatched.lookup_status is CharacterAddLookupStatus.FOUND
+    assert prep_mismatched.lookup_result is mismatched_result
+    assert prep_mismatched.character_name == "asianeu"
+    lookup_mock.assert_awaited_once_with(name="asianeu", now=t1)
+
+    # NOT_FOUND and INVALID_NAME map to NOT_FOUND with lookup_result=None
+    for not_found_err, raw_name, expected_name in (
+        (ClassicRankError.not_found(name="Unscanned", world="windia"), "Unscanned", "Unscanned"),
+        (
+            ClassicRankError.invalid_name(name="Dark Knight", reason="whitespace"),
+            "  Dark   Knight ",
+            "Dark Knight",
+        ),
+    ):
+        lookup_mock.reset_mock()
+        lookup_mock.side_effect = not_found_err
+        prep_not_found = await actions.prepare_add_user_character(user=222, raw_name=raw_name, ctx=ctx)
+        assert prep_not_found.lookup_status is CharacterAddLookupStatus.NOT_FOUND
+        assert prep_not_found.lookup_result is None
+        assert prep_not_found.character_name == expected_name
+
+    # RATE_LIMITED, UPSTREAM_UNAVAILABLE, INVALID_RESPONSE map to UNAVAILABLE and emit a warning log
+    for avail_err in (
+        ClassicRankError.rate_limited(retry_after_seconds=30.0, name="Hero", world="windia"),
+        ClassicRankError.upstream_unavailable(status_code=503, reason="outage"),
+        ClassicRankError.invalid_response(reason="bad_json", status_code=200),
+    ):
+        caplog.clear()
+        lookup_mock.reset_mock()
+        lookup_mock.side_effect = avail_err
+        with caplog.at_level("WARNING", logger="services.user_characters.actions"):
+            prep_unavail = await actions.prepare_add_user_character(user=222, raw_name="Hero", ctx=ctx)
+        assert prep_unavail.lookup_status is CharacterAddLookupStatus.UNAVAILABLE
+        assert prep_unavail.lookup_result is None
+        assert prep_unavail.character_name == "Hero"
+        assert any(avail_err.code.value in rec.message for rec in caplog.records)
+
+    # AUTH_FAILED maps to UNAVAILABLE without emitting duplicate warning log from user_characters.actions
+    caplog.clear()
+    lookup_mock.reset_mock()
+    lookup_mock.side_effect = ClassicRankError.auth_failed(status_code=401, reason="bad_key")
+    with caplog.at_level("WARNING", logger="services.user_characters.actions"):
+        prep_auth = await actions.prepare_add_user_character(user=222, raw_name="Hero", ctx=ctx)
+    assert prep_auth.lookup_status is CharacterAddLookupStatus.UNAVAILABLE
+    assert prep_auth.lookup_result is None
+    assert prep_auth.character_name == "Hero"
+    assert caplog.records == []
 
 
 async def test_remove_user_character_deletes_translates_not_found_and_records_metrics(

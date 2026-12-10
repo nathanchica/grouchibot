@@ -5,7 +5,7 @@ from data.common.types import SnowflakeInput
 from data.user_characters import executors
 from data.user_characters.cache import get_cached_user_characters
 from data.user_characters.models import UserCharacter
-from data.user_characters.validators import GetUserCharactersInput
+from data.user_characters.validators import GetUserCharacterByNameInput, GetUserCharactersInput
 
 
 async def handle_get_user_characters(
@@ -21,5 +21,18 @@ async def handle_get_user_characters(
 
     async def _read(session: AsyncSession) -> list[UserCharacter]:
         return await executors.select_user_characters(session=session, user_id=params.user_id)
+
+    return await run_read(_read)
+
+
+async def handle_get_user_character_by_name(*, name: str) -> UserCharacter | None:
+    """Validates input and returns the globally registered character matching `name`, if any."""
+    params = GetUserCharacterByNameInput(name=name)
+
+    async def _read(session: AsyncSession) -> UserCharacter | None:
+        return await executors.select_user_character_by_normalized_name(
+            session=session,
+            normalized_name=params.normalized_name,
+        )
 
     return await run_read(_read)
