@@ -65,7 +65,12 @@ async def _dispatch_mention_characters_action(
     if action == "list":
         target = command.target_member if command.target_member is not None else context.author
         is_self = target.id == context.author.id
-        snapshot = await load_user_characters(user=target, use_cache=False)
+        snapshot = await load_user_characters(
+            user=target,
+            use_cache=False,
+            include_classicrank=True,
+            ctx=ctx,
+        )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
         embed = build_user_characters_list_embed(
             snapshot=snapshot,

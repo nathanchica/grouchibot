@@ -1,9 +1,10 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
+from data.classicrank.types import ClassicRankCharacter
 from data.user_characters.constants import USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
-from services.classicrank.types import ClassicRankLookupResult
+from services.classicrank.types import ClassicRankBatchLookupResult, ClassicRankLookupResult
 
 
 class CharacterAddLookupStatus(StrEnum):
@@ -36,6 +37,14 @@ class UserCharactersSnapshot:
     user_id: int
     characters: tuple[UserCharacter, ...]
     max_characters: int = USER_MAX_CHARACTERS
+    classicrank_lookup: ClassicRankBatchLookupResult | None = None
+
+    def get_classicrank_character(self, *, name: str) -> ClassicRankCharacter | None:
+        """Returns the resolved ClassicRank character profile for `name`, if available."""
+        if self.classicrank_lookup is None:
+            return None
+        lookup_result = self.classicrank_lookup.get(name=name)
+        return lookup_result.character if lookup_result is not None else None
 
 
 @dataclass(frozen=True, slots=True)

@@ -15,7 +15,7 @@ A simple Python Discord bot with various features
   - `/settings timezone <timezone>`: Sets or clears your personal timezone ephemerally with live autocomplete. See the [Personal User Settings Guide](docs/UserSettings.md) for details.
   - `/characters add <character_name>`: Looks up a character on ClassicRank and prompts for confirmation before registering it globally for your account (up to 10 characters, max 25 characters each). See the [User Characters Guide](docs/UserCharacters.md) for details.
   - `/characters remove <character_name>`: Removes one of your registered characters by name with live autocomplete. See the [User Characters Guide](docs/UserCharacters.md) for details.
-  - `/characters list [@user]`: Lists your registered characters (or another server member's) in oldest-first insert order. See the [User Characters Guide](docs/UserCharacters.md) for details.
+  - `/characters list [@user]`: Lists your registered characters (or another server member's) in oldest-first insert order with ClassicRank job, level, and profile links when available. See the [User Characters Guide](docs/UserCharacters.md) for details.
   - `/characters view <character_name>`: Looks up a Windia character on ClassicRank and displays their photo, job, level, and in-game fame. See the [User Characters Guide](docs/UserCharacters.md) for details.
 - **Mention Commands**:
   - `@grouchibot help`: Displays a usage overview of all available top-level mention commands.
@@ -25,7 +25,7 @@ A simple Python Discord bot with various features
   - `@grouchibot defame @user...`: Decrements 1–50 mentioned users' fame levels by 1 (ignoring any trailing text) with a plain non-pinging reply. See the [Fame Guide](docs/Fame.md) for details.
   - `@grouchibot config [show | edit | reset]` *(Admin only)*: View the current server configuration (`show` / `view`), open the interactive vertical editor (`edit` / `ui`), or reset all settings with confirmation (`reset`). See the [Server Configuration Guide](docs/ServerConfig.md) for details.
   - `@grouchibot settings`: Directs you to `/settings` to view or edit your personal settings. See the [Personal User Settings Guide](docs/UserSettings.md) for details.
-  - `@grouchibot characters [chars] <add | remove | list | view>`: Registers, removes, lists, or views game characters (ClassicRank API lookups for `view`). See the [User Characters Guide](docs/UserCharacters.md) for details.
+  - `@grouchibot characters [chars] <add | remove | list | view>`: Registers, removes, lists (with ClassicRank job, level, and profile links when available), or views game characters (ClassicRank API lookups for `list` and `view`). See the [User Characters Guide](docs/UserCharacters.md) for details.
   - `@grouchibot profile set avatar` *(Admin only; attach a PNG, JPEG, GIF, or WEBP image, up to 10 MB)*: Sets the bot's per-server profile picture.
   - `@grouchibot profile set banner` *(Admin only; attach a PNG, JPEG, GIF, or WEBP image, up to 10 MB)*: Sets the bot's per-server profile banner.
   - `@grouchibot profile set nick <nickname>` *(Admin only; requires `Change Nickname` permission)*: Sets the bot's per-server nickname (up to 32 characters).
