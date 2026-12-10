@@ -1,6 +1,6 @@
 """Enforce global uniqueness on user_characters.normalized_name.
 
-Revision ID: 0008_user_characters_global_unique
+Revision ID: 0008_user_chars_global_unique
 Revises: 0007_classicrank_characters
 Create Date: 2026-12-09
 """
@@ -9,7 +9,7 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0008_user_characters_global_unique"
+revision: str = "0008_user_chars_global_unique"
 down_revision: str | Sequence[str] | None = "0007_classicrank_characters"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

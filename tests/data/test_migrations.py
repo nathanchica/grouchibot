@@ -214,7 +214,14 @@ def test_alembic_script_directory_has_single_head():
     cfg = _make_alembic_config()
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0008_user_characters_global_unique"]
+    assert heads == ["0008_user_chars_global_unique"]
+
+
+def test_alembic_revision_ids_fit_version_num_column():
+    cfg = _make_alembic_config()
+    script = ScriptDirectory.from_config(cfg)
+    for rev in script.walk_revisions():
+        assert len(rev.revision) <= 32, f"Revision ID {rev.revision!r} exceeds alembic_version VARCHAR(32)"
 
 
 def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytest.MonkeyPatch):
@@ -287,7 +294,7 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
 
     step_down_0008_buf = io.StringIO()
     step_down_0008_cfg = _make_alembic_config(output_buffer=step_down_0008_buf)
-    command.downgrade(step_down_0008_cfg, "0008_user_characters_global_unique:0007_classicrank_characters", sql=True)
+    command.downgrade(step_down_0008_cfg, "0008_user_chars_global_unique:0007_classicrank_characters", sql=True)
     step_down_0008_sql = step_down_0008_buf.getvalue()
     assert "DROP CONSTRAINT uq_user_characters_normalized_name;" in step_down_0008_sql
     assert (
