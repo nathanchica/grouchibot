@@ -16,21 +16,26 @@ from services.user_characters.errors import (
 )
 from services.user_characters.types import (
     AddUserCharacterResult,
+    CharacterAddLookupStatus,
+    PrepareAddUserCharacterResult,
     RemoveUserCharacterResult,
     UserCharactersSnapshot,
 )
 from utils.constants import GUILD_ONLY_ERROR
 from views.user_characters.formatting import (
+    CHARACTER_REGISTER_CONFIRM_PROMPT,
     MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH,
     USER_CHARACTERS_EMBED_COLOR,
     build_user_characters_list_embed,
     format_character_added_message,
     format_character_autocomplete_label,
+    format_character_register_prompt,
     format_character_removed_message,
     format_character_view_details,
     format_character_view_footer,
     format_character_view_header,
     format_classicrank_error_message,
+    format_unverified_character_header,
     format_user_characters_error_message,
 )
 
@@ -441,3 +446,49 @@ def test_format_classicrank_error_message_exhaustive_and_type_checks() -> None:
     )
     with pytest.raises(TypeError, match="Unsupported ClassicRank error"):
         format_classicrank_error_message(error=bad_ctx_err)
+
+
+def test_format_unverified_character_header_and_register_prompt() -> None:
+    assert format_unverified_character_header(character_name="Asianeu") == "## Asianeu"
+    assert format_unverified_character_header(character_name="   ") == "## Unknown Character"
+
+    escaped_header = format_unverified_character_header(character_name="[a](https://x.com) *Hero* @everyone")
+    assert escaped_header == "## \\[a\\](https://x.com) \\*Hero\\* @\u200beveryone"
+    assert "@everyone" not in escaped_header
+
+    lookup_res = ClassicRankLookupResult(
+        character=ClassicRankCharacter(
+            world="windia",
+            name="Asianeu",
+            display_name="Asianeu",
+            level=94,
+            fame=220,
+        ),
+        fetched_at=datetime(2026, 12, 9, 15, 30, 0, tzinfo=UTC),
+        source=ClassicRankLookupSource.API,
+    )
+    found_prepared = PrepareAddUserCharacterResult(
+        character_name="Asianeu",
+        lookup_status=CharacterAddLookupStatus.FOUND,
+        lookup_result=lookup_res,
+    )
+    assert format_character_register_prompt(prepared=found_prepared) == CHARACTER_REGISTER_CONFIRM_PROMPT
+
+    not_found_prepared = PrepareAddUserCharacterResult(
+        character_name="[Ghost]* @here",
+        lookup_status=CharacterAddLookupStatus.NOT_FOUND,
+    )
+    not_found_prompt = format_character_register_prompt(prepared=not_found_prepared)
+    assert "not found on ClassicRank" in not_found_prompt
+    assert "may not have been scanned" in not_found_prompt
+    assert "typed your character name correctly" in not_found_prompt
+    assert "**\\[Ghost\\]\\* @\u200bhere**" in not_found_prompt
+    assert "@here" not in not_found_prompt
+
+    unavailable_prepared = PrepareAddUserCharacterResult(
+        character_name="Dark Knight",
+        lookup_status=CharacterAddLookupStatus.UNAVAILABLE,
+    )
+    unavailable_prompt = format_character_register_prompt(prepared=unavailable_prepared)
+    assert "Could not fetch character info for **Dark Knight** from ClassicRank right now." in unavailable_prompt
+    assert "typed your character name correctly" in unavailable_prompt
