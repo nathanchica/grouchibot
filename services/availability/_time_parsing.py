@@ -74,10 +74,16 @@ DAY_GROUP_MAP: Final[dict[str, tuple[Weekday, ...]]] = {
     "all days": ALL_WEEKDAYS,
 }
 
-DAY_PATTERN_ALTS: Final[str] = "|".join(
-    alias if alias.endswith(("day", "days")) else rf"{alias}\.?"
-    for alias in sorted(DAY_ALIAS_MAP, key=len, reverse=True)
-)
+
+def _build_day_pattern_alts(*, include_plurals: bool) -> str:
+    aliases = (alias for alias in DAY_ALIAS_MAP if include_plurals or not alias.endswith("days"))
+    return "|".join(
+        alias if alias.endswith(("day", "days")) else rf"{alias}\.?" for alias in sorted(aliases, key=len, reverse=True)
+    )
+
+
+DAY_PATTERN_ALTS: Final[str] = _build_day_pattern_alts(include_plurals=True)
+SINGULAR_DAY_PATTERN_ALTS: Final[str] = _build_day_pattern_alts(include_plurals=False)
 
 TWENTY_FOUR_SEVEN_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])24[ \t]*\/[ \t]*7(?![A-Za-z0-9])/i"
 ALL_DAY_PATTERN: Final[str] = (
@@ -349,8 +355,9 @@ def validate_time_atom_syntax(
     is_start: bool,
     line_number: int,
     raw_line: str,
+    require_slot_granularity: bool = True,
 ) -> AvailabilityParseIssue | None:
-    """Validates clock value ranges, `24:00` start prohibition, and 30-minute granularity."""
+    """Validates clock value ranges, `24:00` start prohibition, and optional 30-minute granularity."""
     if isinstance(atom, TimeWord):
         return None
 
@@ -362,7 +369,7 @@ def validate_time_atom_syntax(
                 code=AvailabilityParseIssueCode.INVALID_TIME_VALUE,
                 token=atom.raw,
             )
-        if atom.minute % AVAILABILITY_SLOT_MINUTES != 0:
+        if require_slot_granularity and atom.minute % AVAILABILITY_SLOT_MINUTES != 0:
             return AvailabilityParseIssue(
                 line_number=line_number,
                 raw_line=raw_line,
@@ -395,7 +402,7 @@ def validate_time_atom_syntax(
                 code=AvailabilityParseIssueCode.INVALID_TIME_VALUE,
                 token=atom.raw,
             )
-        if atom.minute % AVAILABILITY_SLOT_MINUTES != 0:
+        if require_slot_granularity and atom.minute % AVAILABILITY_SLOT_MINUTES != 0:
             return AvailabilityParseIssue(
                 line_number=line_number,
                 raw_line=raw_line,
@@ -435,6 +442,7 @@ def resolve_time_atom_to_minutes(
     is_start: bool,
     line_number: int,
     raw_line: str,
+    require_slot_granularity: bool = True,
 ) -> int | AvailabilityParseIssue:
     """Validates a standalone time atom (requiring meridiem or `:MM`) and resolves minute-of-day."""
     issue = validate_time_atom_syntax(
@@ -442,6 +450,7 @@ def resolve_time_atom_to_minutes(
         is_start=is_start,
         line_number=line_number,
         raw_line=raw_line,
+        require_slot_granularity=require_slot_granularity,
     )
     if issue is not None:
         return issue

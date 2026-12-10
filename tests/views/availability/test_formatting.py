@@ -12,6 +12,7 @@ from services.availability.errors import (
     AvailabilityError,
     AvailabilityErrorCode,
     AvailabilityErrorContext,
+    AvailabilityFindTimeReason,
     AvailabilityParseIssue,
     AvailabilityParseIssueCode,
 )
@@ -634,6 +635,10 @@ def test_format_availability_errors_exhaustive_and_safe() -> None:
         AvailabilityErrorCode.TOO_MANY_RULES: AvailabilityErrorContext(limit=50, actual_count=55),
         AvailabilityErrorCode.TOO_MANY_OVERRIDE_DATES: AvailabilityErrorContext(limit=60, actual_count=65),
         AvailabilityErrorCode.INVALID_SCHEDULE: AvailabilityErrorContext(issues=many_issues[:1]),
+        AvailabilityErrorCode.INVALID_FIND_TIME: AvailabilityErrorContext(
+            find_reason=AvailabilityFindTimeReason.MISSING_TIME,
+            token="@everyone",
+        ),
         AvailabilityErrorCode.TIMEZONE_REQUIRED: AvailabilityErrorContext(user_id="100"),
         AvailabilityErrorCode.BOT_TARGET: AvailabilityErrorContext(user_id="999", action="view"),
         AvailabilityErrorCode.MEMBER_NOT_FOUND: AvailabilityErrorContext(user_id="333", action="view"),
@@ -660,3 +665,108 @@ def test_format_availability_errors_exhaustive_and_safe() -> None:
         if code is not AvailabilityErrorCode.PARSE_MASS_MENTION_TARGET:
             assert "@everyone" not in rendered
             assert "@here" not in rendered
+
+    for reason in AvailabilityFindTimeReason:
+        err = AvailabilityError.invalid_find_time(
+            reason=reason,
+            token="@everyone @here",
+            resolved_date=date(2026, 12, 12),
+            limit=90,
+            actual_count=201,
+        )
+        rendered = formatting.format_availability_error_message(error=err)
+        assert rendered
+        assert "@everyone" not in rendered
+        assert "@here" not in rendered
+        assert "``" not in rendered
+
+        for empty_token in (None, "   "):
+            no_tok_err = AvailabilityError.invalid_find_time(
+                reason=reason,
+                token=empty_token,
+                resolved_date=date(2026, 12, 12),
+                limit=90,
+                actual_count=201,
+            )
+            no_tok_rendered = formatting.format_availability_error_message(error=no_tok_err)
+            assert no_tok_rendered
+            assert "``" not in no_tok_rendered
+
+    assert "specify a duration after `in`" in formatting.format_availability_error_message(
+        error=AvailabilityError.invalid_find_time(
+            reason=AvailabilityFindTimeReason.MISSING_DURATION,
+            token="in",
+        ),
+    )
+    assert "relative time `in in`" in formatting.format_availability_error_message(
+        error=AvailabilityError.invalid_find_time(
+            reason=AvailabilityFindTimeReason.INVALID_DURATION,
+            token="in",
+        ),
+    )
+    assert "Could not understand that relative time" in formatting.format_availability_error_message(
+        error=AvailabilityError.invalid_find_time(
+            reason=AvailabilityFindTimeReason.INVALID_DURATION,
+            token=None,
+        ),
+    )
+
+    assert "more than 1 day ahead" in formatting.format_availability_error_message(
+        error=AvailabilityError.invalid_find_time(
+            reason=AvailabilityFindTimeReason.OUT_OF_RANGE,
+            token="Dec 12 3pm",
+            limit=1,
+        ),
+    )
+    assert "more than 90 days ahead" in formatting.format_availability_error_message(
+        error=AvailabilityError.invalid_find_time(
+            reason=AvailabilityFindTimeReason.OUT_OF_RANGE,
+            token="Dec 12 3pm",
+            limit=90,
+        ),
+    )
+    assert "more than 1 day ahead" in formatting.format_availability_error_message(
+        error=AvailabilityError.invalid_find_time(
+            reason=AvailabilityFindTimeReason.DURATION_TOO_LONG,
+            token="2 days",
+            limit=1,
+        ),
+    )
+    assert "more than 1 day ahead" in formatting.format_availability_parse_issue(
+        issue=AvailabilityParseIssue(
+            line_number=1,
+            raw_line="Dec 20 off",
+            code=AvailabilityParseIssueCode.DATE_OUT_OF_RANGE,
+            token="Dec 20",
+            limit=1,
+        ),
+    )
+
+    for limit_secs, expected_phrase in (
+        (60, "at least 1 minute"),
+        (120, "at least 2 minutes"),
+        (30, "at least 30 seconds"),
+        (1, "at least 1 second"),
+    ):
+        assert expected_phrase in formatting.format_availability_error_message(
+            error=AvailabilityError.invalid_find_time(
+                reason=AvailabilityFindTimeReason.DURATION_TOO_SHORT,
+                token="10s",
+                limit=limit_secs,
+            ),
+        )
+
+    assert "finding available members" in formatting.format_availability_error_message(
+        error=AvailabilityError.timezone_required(user_id=100, action="find"),
+    )
+    assert "managing your availability" in formatting.format_availability_error_message(
+        error=AvailabilityError.timezone_required(user_id=100),
+    )
+
+    with pytest.raises(TypeError):
+        formatting.format_availability_error_message(
+            error=AvailabilityError(
+                code=AvailabilityErrorCode.INVALID_FIND_TIME,
+                context=AvailabilityErrorContext(),
+            )
+        )

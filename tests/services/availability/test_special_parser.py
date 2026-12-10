@@ -763,6 +763,7 @@ def test_parse_special_date_range_resolution_edge_cases():
         issue = exc_info.value.context.issues[0]
         assert issue.code is AvailabilityParseIssueCode.DATE_OUT_OF_RANGE
         assert issue.token == expected_token
+        assert issue.limit == 90
 
     # Reversed month-day ranges stay INVALID_DATE_RANGE
     for reversed_sample in ("Dec 26-24 off", "Jan 5 - Dec 20 off"):
@@ -821,6 +822,7 @@ def test_parse_special_date_range_resolution_edge_cases():
         (AvailabilityParseIssueCode.PAST_DATE, "Dec 9"),
         (AvailabilityParseIssueCode.DATE_OUT_OF_RANGE, "Dec 20"),
     ]
+    assert mixed_issues[1].limit == 5
 
 
 def test_parse_special_multiword_day_group_comma_year_and_bool_limits():

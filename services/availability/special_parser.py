@@ -1,6 +1,6 @@
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Final, Literal
@@ -8,24 +8,19 @@ from typing import Final, Literal
 from lark import Lark, Token, Transformer, UnexpectedInput
 
 from services.availability._date_parsing import (
+    DATE_ENDPOINT_GRAMMAR_RULES,
     DATE_ENDPOINT_TYPES,
-    MONTH_PATTERN_ALTS,
-    RELATIVE_DAY_OFFSETS,
-    WEEKDAY_COMMA_FOLLOW_ALTS,
+    DateEndpointTransformerMixin,
     DateItemNode,
     DateRangeNode,
     DateResolutionContext,
     DateSingleNode,
     DayPart,
-    IsoDateEndpoint,
-    MonthDateEndpoint,
     RejectedDateEndpoint,
-    RelativeDayEndpoint,
     ShorthandDayNode,
     YearPart,
+    build_date_endpoint_terminals,
     format_month_day,
-    normalize_month_token,
-    parse_day_number,
     resolve_date_items,
 )
 from services.availability._time_parsing import (
@@ -50,7 +45,6 @@ from services.availability._time_parsing import (
     extract_syntax_error_token,
     finalize_minute_range,
     format_minute_12h,
-    normalize_weekday_token,
     prepare_schedule_segments,
     resolve_time_atom_to_minutes,
     resolve_time_range,
@@ -90,8 +84,7 @@ _DURATION_PAYLOAD_TAIL: Final[str] = (
     r"[ \t]+[^ \t,&;\n][^,&;\n]*?(?=[ \t]*(?:[,&]|(?<![A-Za-z0-9])and(?![A-Za-z0-9])|$))"
 )
 
-SPECIAL_AVAILABILITY_GRAMMAR: Final[str] = (
-    r"""
+SPECIAL_AVAILABILITY_GRAMMAR: Final[str] = rf"""
     ?rule: rule_entry
 
     ?rule_entry: non_time_rule_entry
@@ -118,26 +111,11 @@ SPECIAL_AVAILABILITY_GRAMMAR: Final[str] = (
 
     shorthand_range_end: day_num year_opt -> shorthand_end
 
-    ?date_endpoint: month_first_date
-                  | day_first_date
-                  | ISO_DATE -> iso_date
-                  | REL_DAY -> rel_day
-                  | NUMERIC_DATE -> numeric_date
+    ?date_endpoint: date_endpoint_core
                   | DAY_GROUP -> bare_weekday
-                  | WEEKDAY_COMMA month_first_date -> wd_prefixed_date
-                  | WEEKDAY_COMMA day_first_date -> wd_prefixed_date
-                  | WEEKDAY_COMMA ISO_DATE -> wd_prefixed_iso
-                  | WEEKDAY month_first_date -> wd_prefixed_date
-                  | WEEKDAY ISO_DATE -> wd_prefixed_iso
-                  | WEEKDAY DAY_ORD MONTH year_opt -> wd_prefixed_ord_day_first
                   | WEEKDAY -> bare_weekday
 
-    month_first_date: MONTH day_num year_opt -> month_first
-    day_first_date: day_num MONTH year_opt -> day_first
-    year_opt: YEAR? -> opt_year
-            | COMMA_YEAR -> comma_year
-
-    day_num: INT | DAY_ORD
+{DATE_ENDPOINT_GRAMMAR_RULES}
 
     ?spontaneous_rule: NOW FOR_DURATION -> now_for_duration
                      | NOW FOR_BARE -> now_for_empty
@@ -179,74 +157,31 @@ SPECIAL_AVAILABILITY_GRAMMAR: Final[str] = (
              | INT -> time_bare
              | TIME_WORD -> time_word
 
-    TWENTY_FOUR_SEVEN.7: """
-    + TWENTY_FOUR_SEVEN_PATTERN
-    + r"""
-    ISO_DATE.6: /(?<![A-Za-z0-9])\d{4}-\d{1,2}-\d{1,2}(?![A-Za-z0-9])/
-    NUMERIC_DATE.6: /(?<![A-Za-z0-9])(?:\d{1,4}\/\d{1,2}(?:\/\d{1,4})?|\d{1,2}-\d{1,2}-\d{2,4})(?![A-Za-z0-9])/
-    COMMA_YEAR.6: /,[ \t]*\d{4}(?![A-Za-z0-9\/]|:\d|-\d{1,2}-\d{1,2}(?![A-Za-z0-9]))/
-    FOR_DURATION.5: /(?<![A-Za-z0-9])for"""
-    + _DURATION_PAYLOAD_TAIL
-    + r"""/i
-    NEXT_DURATION.5: /(?<![A-Za-z0-9])next"""
-    + _DURATION_PAYLOAD_TAIL
-    + r"""/i
-    ALL_DAY.5: """
-    + ALL_DAY_PATTERN
-    + r"""
-    UNAVAILABLE.5: """
-    + UNAVAILABLE_PATTERN
-    + r"""
-    REL_DAY.5: /(?<![A-Za-z0-9])(?:today|tomorrow|tmrw|tmr|yesterday)(?![A-Za-z0-9])/i
+    TWENTY_FOUR_SEVEN.7: {TWENTY_FOUR_SEVEN_PATTERN}
+    FOR_DURATION.5: /(?<![A-Za-z0-9])for{_DURATION_PAYLOAD_TAIL}/i
+    NEXT_DURATION.5: /(?<![A-Za-z0-9])next{_DURATION_PAYLOAD_TAIL}/i
+    ALL_DAY.5: {ALL_DAY_PATTERN}
+    UNAVAILABLE.5: {UNAVAILABLE_PATTERN}
     NOW.5: /(?<![A-Za-z0-9])now(?![A-Za-z0-9])/i
     UNTIL.5: /(?<![A-Za-z0-9])(?:until|till|til)(?![A-Za-z0-9])/i
     FOR_BARE.4: /(?<![A-Za-z0-9])for(?![A-Za-z0-9])/i
     NEXT_BARE.4: /(?<![A-Za-z0-9])next(?![A-Za-z0-9])/i
     MODE_ADD.4: /\+|(?<![A-Za-z0-9])(?:add|extra)(?![A-Za-z0-9])/i
     MODE_REPLACE.4: /(?<![A-Za-z0-9])(?:replace|only)(?![A-Za-z0-9])/i
-    MONTH.4: /(?<![A-Za-z0-9])(?:"""
-    + MONTH_PATTERN_ALTS
-    + r""")(?![A-Za-z0-9])/i
-    DAY_GROUP.4: """
-    + DAY_GROUP_PATTERN
-    + r"""
-    WEEKDAY_COMMA.4: /(?<![A-Za-z0-9])(?:"""
-    + DAY_PATTERN_ALTS
-    + r""")[ \t]*,(?=[ \t]*"""
-    + WEEKDAY_COMMA_FOLLOW_ALTS
-    + r""")/i
-    WEEKDAY.3: /(?<![A-Za-z0-9])(?:"""
-    + DAY_PATTERN_ALTS
-    + r""")(?![A-Za-z0-9])/i
-    TIME_WORD.3: """
-    + TIME_WORD_PATTERN
-    + r"""
-    TIME_12H.3: """
-    + TIME_12H_PATTERN
-    + r"""
-    DAY_ORD.3: /(?<![A-Za-z0-9])\d+(?:st|nd|rd|th)(?![A-Za-z0-9])/i
-    TIME_COLON.3: """
-    + TIME_COLON_PATTERN
-    + r"""
-    YEAR.2: /(?<![A-Za-z0-9])\d{4}(?![A-Za-z0-9]|:\d)/
-    INT.1: /(?<![A-Za-z0-9])\d+(?![A-Za-z0-9]|:\d)/
-    RANGE_SEP.2: """
-    + RANGE_SEP_PATTERN
-    + r"""
-    AND.2: """
-    + AND_PATTERN
-    + r"""
+    DAY_GROUP.4: {DAY_GROUP_PATTERN}
+{build_date_endpoint_terminals(weekday_alts=DAY_PATTERN_ALTS)}
+    TIME_WORD.3: {TIME_WORD_PATTERN}
+    TIME_12H.3: {TIME_12H_PATTERN}
+    TIME_COLON.3: {TIME_COLON_PATTERN}
+    RANGE_SEP.2: {RANGE_SEP_PATTERN}
+    AND.2: {AND_PATTERN}
     COMMA: ","
     AMP: "&"
     COLON: ":"
 
     %ignore /[ \t]+/
 """
-)
 
-_COMMA_YEAR_RE: Final[re.Pattern[str]] = re.compile(r"^,[ \t]*(\d{4})$")
-_ISO_DATE_RE: Final[re.Pattern[str]] = re.compile(r"^(\d{4})-(\d{1,2})-(\d{1,2})$")
-_WEEKDAY_COMMA_RE: Final[re.Pattern[str]] = re.compile(r"^([A-Za-z]+\.?)[ \t]*,$")
 _DURATION_PREFIX_RE: Final[re.Pattern[str]] = re.compile(r"^(?:for|next)[ \t]+(.+)$", re.IGNORECASE)
 
 _MODE_INPUT_ALIASES: Final[dict[str, AvailabilityOverrideMode]] = {
@@ -354,136 +289,18 @@ class _AccumulatedDateEntry:
     last_token: str
 
 
-class _SpecialAvailabilityRuleTransformer(TimeAtomTransformerMixin, Transformer[Token, tuple[_ParsedSpecialRule, ...]]):
+class _SpecialAvailabilityRuleTransformer(
+    DateEndpointTransformerMixin,
+    TimeAtomTransformerMixin,
+    Transformer[Token, tuple[_ParsedSpecialRule, ...]],
+):
     """Reduces LALR special-schedule tokens inline into typed internal rule nodes."""
-
-    def day_num(self, items: list[Token]) -> DayPart:
-        return parse_day_number(text=items[0].value)
-
-    def opt_year(self, items: list[Token]) -> YearPart:
-        if not items:
-            return YearPart(year=None, suffix="")
-        raw = items[0].value.strip()
-        return YearPart(year=int(raw), suffix=f" {raw}")
-
-    def comma_year(self, items: list[Token]) -> YearPart:
-        raw = items[0].value.strip()
-        match = _COMMA_YEAR_RE.match(raw)
-        if match is None:  # pragma: no cover - guaranteed by COMMA_YEAR terminal regex
-            raise ValueError(f"Unexpected COMMA_YEAR token: {raw!r}")
-        return YearPart(year=int(match.group(1)), suffix=raw)
-
-    def _build_month_date_endpoint(
-        self,
-        *,
-        month_raw: str,
-        day_part: DayPart,
-        year_part: YearPart,
-        is_month_first: bool,
-    ) -> MonthDateEndpoint:
-        base = f"{month_raw} {day_part.raw}" if is_month_first else f"{day_part.raw} {month_raw}"
-        return MonthDateEndpoint(
-            raw=f"{base}{year_part.suffix}",
-            month=normalize_month_token(text=month_raw),
-            day=day_part.day,
-            day_digits=day_part.day_digits,
-            year=year_part.year,
-        )
-
-    def month_first(self, items: list[object]) -> MonthDateEndpoint:
-        month_tok, day_part, year_part = items
-        assert isinstance(month_tok, Token)
-        assert isinstance(day_part, DayPart)
-        assert isinstance(year_part, YearPart)
-        return self._build_month_date_endpoint(
-            month_raw=month_tok.value.strip(),
-            day_part=day_part,
-            year_part=year_part,
-            is_month_first=True,
-        )
-
-    def day_first(self, items: list[object]) -> MonthDateEndpoint:
-        day_part, month_tok, year_part = items
-        assert isinstance(day_part, DayPart)
-        assert isinstance(month_tok, Token)
-        assert isinstance(year_part, YearPart)
-        return self._build_month_date_endpoint(
-            month_raw=month_tok.value.strip(),
-            day_part=day_part,
-            year_part=year_part,
-            is_month_first=False,
-        )
-
-    def iso_date(self, items: list[Token]) -> IsoDateEndpoint:
-        raw = items[0].value.strip()
-        match = _ISO_DATE_RE.match(raw)
-        if match is None:  # pragma: no cover - guaranteed by ISO_DATE terminal regex
-            raise ValueError(f"Unexpected ISO_DATE token: {raw!r}")
-        return IsoDateEndpoint(
-            raw=raw,
-            year=int(match.group(1)),
-            month=int(match.group(2)),
-            day=int(match.group(3)),
-        )
-
-    def rel_day(self, items: list[Token]) -> RelativeDayEndpoint:
-        raw = items[0].value.strip()
-        return RelativeDayEndpoint(raw=raw, offset_days=RELATIVE_DAY_OFFSETS[raw.lower()])
-
-    def numeric_date(self, items: list[Token]) -> RejectedDateEndpoint:
-        return RejectedDateEndpoint(
-            raw=items[0].value.strip(),
-            code=AvailabilityParseIssueCode.AMBIGUOUS_NUMERIC_DATE,
-        )
 
     def bare_weekday(self, items: list[Token]) -> RejectedDateEndpoint:
         return RejectedDateEndpoint(
             raw=items[0].value.strip(),
             code=AvailabilityParseIssueCode.WEEKDAY_NOT_ALLOWED_IN_SPECIAL,
         )
-
-    def _attach_weekday_prefix[EndpointT: (MonthDateEndpoint, IsoDateEndpoint)](
-        self,
-        *,
-        wd_raw: str,
-        endpoint: EndpointT,
-    ) -> EndpointT:
-        comma_match = _WEEKDAY_COMMA_RE.match(wd_raw.strip())
-        if comma_match is not None:
-            wd_name = comma_match.group(1)
-            prefix = f"{wd_name},"
-        else:
-            wd_name = wd_raw.strip()
-            prefix = wd_name
-        weekday_idx = normalize_weekday_token(text=wd_name)
-        return replace(endpoint, raw=f"{prefix} {endpoint.raw}", expected_weekday=weekday_idx)
-
-    def wd_prefixed_date(self, items: list[object]) -> MonthDateEndpoint:
-        wd_tok, endpoint = items
-        assert isinstance(wd_tok, Token)
-        assert isinstance(endpoint, MonthDateEndpoint)
-        return self._attach_weekday_prefix(wd_raw=wd_tok.value, endpoint=endpoint)
-
-    def wd_prefixed_iso(self, items: list[object]) -> IsoDateEndpoint:
-        wd_tok, iso_tok = items
-        assert isinstance(wd_tok, Token)
-        assert isinstance(iso_tok, Token)
-        return self._attach_weekday_prefix(wd_raw=wd_tok.value, endpoint=self.iso_date([iso_tok]))
-
-    def wd_prefixed_ord_day_first(self, items: list[object]) -> MonthDateEndpoint:
-        wd_tok, day_ord_tok, month_tok, year_part = items
-        assert isinstance(wd_tok, Token)
-        assert isinstance(day_ord_tok, Token)
-        assert isinstance(month_tok, Token)
-        assert isinstance(year_part, YearPart)
-        day_part = parse_day_number(text=day_ord_tok.value)
-        day_first_ep = self._build_month_date_endpoint(
-            month_raw=month_tok.value.strip(),
-            day_part=day_part,
-            year_part=year_part,
-            is_month_first=False,
-        )
-        return self._attach_weekday_prefix(wd_raw=wd_tok.value, endpoint=day_first_ep)
 
     def shorthand_end(self, items: list[object]) -> ShorthandDayNode:
         day_part, year_part = items

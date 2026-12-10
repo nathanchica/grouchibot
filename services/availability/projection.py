@@ -19,17 +19,12 @@ from services.availability.types import (
     SpecialOverrideDateFeedback,
     UtcAvailabilityInterval,
     WeeklyAvailabilityWindow,
+    coerce_zoneinfo,
     require_plain_date,
     require_positive_int,
 )
 
 _BATCH_OVERRIDE_DATE_BUFFER_DAYS: Final[int] = 2
-
-
-def _coerce_zoneinfo(*, tz: str | ZoneInfo) -> ZoneInfo:
-    if isinstance(tz, ZoneInfo):
-        return tz
-    return ZoneInfo(tz)
 
 
 def _find_offset_transition_utc(*, start_utc: datetime, end_utc: datetime, tz: ZoneInfo) -> datetime:
@@ -235,7 +230,7 @@ def project_user_availability_in_utc(
     if not weekly_windows and not overrides:
         return ()
 
-    tz = _coerce_zoneinfo(tz=timezone)
+    tz = coerce_zoneinfo(timezone=timezone)
     start_local_date = start_utc.astimezone(tz).date() - timedelta(days=1)
     end_local_date = end_utc.astimezone(tz).date() + timedelta(days=1)
 
@@ -352,7 +347,7 @@ def project_utc_intervals_to_display_dates(
     """Slices projected UTC intervals into `num_days` local calendar dates in `display_tz`."""
     resolved_start = require_plain_date(value=start_date, name="start_date")
     days_count = require_positive_int(value=num_days, name="num_days")
-    tz = _coerce_zoneinfo(tz=display_tz)
+    tz = coerce_zoneinfo(timezone=display_tz)
 
     effective_combined = _intervals_to_portion(intervals=intervals)
     baseline_combined = _intervals_to_portion(intervals=baseline_intervals) if baseline_intervals is not None else None
@@ -389,8 +384,8 @@ def project_effective_display_days(
     """Projects a user's schedule (with special-day diffing when overrides exist) into `display_tz` dates."""
     resolved_start = require_plain_date(value=start_date, name="start_date")
     days_count = require_positive_int(value=num_days, name="num_days")
-    owner_zone = _coerce_zoneinfo(tz=owner_tz)
-    disp_zone = _coerce_zoneinfo(tz=display_tz)
+    owner_zone = coerce_zoneinfo(timezone=owner_tz)
+    disp_zone = coerce_zoneinfo(timezone=display_tz)
 
     end_date = resolved_start + timedelta(days=days_count)
     window_start_utc = resolve_local_midnight_to_utc(local_date=resolved_start, tz=disp_zone)
@@ -454,8 +449,8 @@ def project_further_special_display_days(
         return ()
 
     resolved_after = require_plain_date(value=after_display_date, name="after_display_date")
-    owner_zone = _coerce_zoneinfo(tz=owner_tz)
-    disp_zone = _coerce_zoneinfo(tz=display_tz)
+    owner_zone = coerce_zoneinfo(timezone=owner_tz)
+    disp_zone = coerce_zoneinfo(timezone=display_tz)
 
     next_display_date = resolved_after + timedelta(days=1)
     cutoff_utc = resolve_local_midnight_to_utc(local_date=next_display_date, tz=disp_zone)

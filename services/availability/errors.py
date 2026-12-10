@@ -60,6 +60,28 @@ class AvailabilityParseIssue:
     actual_count: int | None = None
 
 
+class AvailabilityFindTimeReason(StrEnum):
+    """Structured diagnostic reasons for `/availability find <when>` parse/validation failures."""
+
+    TOO_LONG = "too_long"
+    SYNTAX_ERROR = "syntax_error"
+    MISSING_TIME = "missing_time"
+    INVALID_TIME_VALUE = "invalid_time_value"
+    INVALID_TIME_2400 = "invalid_time_2400"
+    MISSING_MERIDIEM = "missing_meridiem"
+    AMBIGUOUS_NUMERIC_DATE = "ambiguous_numeric_date"
+    INVALID_CALENDAR_DATE = "invalid_calendar_date"
+    WEEKDAY_DATE_MISMATCH = "weekday_date_mismatch"
+    PAST_TIME = "past_time"
+    OUT_OF_RANGE = "out_of_range"
+    MISSING_DURATION = "missing_duration"
+    INVALID_DURATION = "invalid_duration"
+    MISSING_DURATION_UNIT = "missing_duration_unit"
+    NON_POSITIVE_DURATION = "non_positive_duration"
+    DURATION_TOO_SHORT = "duration_too_short"
+    DURATION_TOO_LONG = "duration_too_long"
+
+
 class AvailabilityErrorCode(StrEnum):
     """Domain-specific error codes for the availability feature."""
 
@@ -67,6 +89,7 @@ class AvailabilityErrorCode(StrEnum):
     TOO_MANY_RULES = "availability_too_many_rules"
     TOO_MANY_OVERRIDE_DATES = "availability_too_many_override_dates"
     INVALID_SCHEDULE = "availability_invalid_schedule"
+    INVALID_FIND_TIME = "availability_invalid_find_time"
     TIMEZONE_REQUIRED = "availability_timezone_required"
     BOT_TARGET = "availability_bot_target"
     MEMBER_NOT_FOUND = "availability_member_not_found"
@@ -107,6 +130,8 @@ class AvailabilityErrorContext:
     token: str | None = None
     user_id: str | None = None
     missing_dates: tuple[date, ...] = ()
+    find_reason: AvailabilityFindTimeReason | None = None
+    resolved_date: date | None = None
 
 
 AvailabilityCode = AvailabilityErrorCode | Literal[CommonErrorCode.GUILD_ONLY]
@@ -167,10 +192,34 @@ class AvailabilityError(ServiceError[AvailabilityCode, AvailabilityContext]):
         )
 
     @classmethod
-    def timezone_required(cls, *, user_id: int | str | None = None) -> Self:
+    def invalid_find_time(
+        cls,
+        *,
+        reason: AvailabilityFindTimeReason,
+        token: str | None = None,
+        resolved_date: date | None = None,
+        limit: int | None = None,
+        actual_count: int | None = None,
+    ) -> Self:
+        return cls(
+            code=AvailabilityErrorCode.INVALID_FIND_TIME,
+            context=AvailabilityErrorContext(
+                find_reason=reason,
+                token=token,
+                resolved_date=resolved_date,
+                limit=limit,
+                actual_count=actual_count,
+            ),
+        )
+
+    @classmethod
+    def timezone_required(cls, *, user_id: int | str | None = None, action: str | None = None) -> Self:
         return cls(
             code=AvailabilityErrorCode.TIMEZONE_REQUIRED,
-            context=AvailabilityErrorContext(user_id=str(user_id) if user_id is not None else None),
+            context=AvailabilityErrorContext(
+                user_id=str(user_id) if user_id is not None else None,
+                action=action,
+            ),
         )
 
     @classmethod
