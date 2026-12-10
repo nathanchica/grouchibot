@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Self
 
 from sqlalchemy import BigInteger, Boolean, CheckConstraint, Index, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
@@ -10,6 +11,7 @@ from data.classicrank.constants import (
     CLASSICRANK_WORLD_MAX_LENGTH,
     CLASSICRANK_WORLD_PATTERN,
 )
+from data.classicrank.types import ClassicRankCharacter
 from data.common.models import Base, TimestampMixin, UTCDateTime
 
 
@@ -63,3 +65,52 @@ class ClassicRankCharacterRecord(TimestampMixin, Base):
         CheckConstraint("profile_url IS NULL OR profile_url ~ '[^[:space:]]'", name="profile_url_nonempty"),
         Index("ix_classicrank_characters_world_fetched_at", "world", "fetched_at"),
     )
+
+    def to_character(self) -> ClassicRankCharacter:
+        """Converts this persisted ORM row into a frozen `ClassicRankCharacter` snapshot."""
+        return ClassicRankCharacter(
+            world=self.world,
+            name=self.name,
+            display_name=self.display_name,
+            level=self.level,
+            job=self.job,
+            job_tier=self.job_tier,
+            job_tier_label=self.job_tier_label,
+            family=self.family,
+            fame=self.fame,
+            overall_rank=self.overall_rank,
+            job_rank=self.job_rank,
+            fame_rank=self.fame_rank,
+            photo_url=self.photo_url,
+            verified=self.verified,
+            last_checked=self.last_checked,
+            level_updated=self.level_updated,
+            profile_url=self.profile_url,
+        )
+
+    def clone(self) -> Self:
+        """Returns a detached copy so callers cannot mutate cached ORM state."""
+        return type(self)(
+            world=self.world,
+            normalized_name=self.normalized_name,
+            name=self.name,
+            display_name=self.display_name,
+            level=self.level,
+            job=self.job,
+            job_tier=self.job_tier,
+            job_tier_label=self.job_tier_label,
+            family=self.family,
+            fame=self.fame,
+            overall_rank=self.overall_rank,
+            job_rank=self.job_rank,
+            fame_rank=self.fame_rank,
+            photo_url=self.photo_url,
+            verified=self.verified,
+            last_checked=self.last_checked,
+            level_updated=self.level_updated,
+            profile_url=self.profile_url,
+            source_as_of=self.source_as_of,
+            fetched_at=self.fetched_at,
+            created_at=self.created_at,
+            updated_at=self.updated_at,
+        )

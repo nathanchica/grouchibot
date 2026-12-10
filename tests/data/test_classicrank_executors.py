@@ -7,13 +7,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data.classicrank import executors as cr_executors
 from data.classicrank.executors import (
     delete_classicrank_character_row,
+    delete_classicrank_character_rows,
     select_classicrank_character,
     select_classicrank_characters,
     upsert_classicrank_character_row,
     upsert_classicrank_character_rows,
 )
 from data.classicrank.models import ClassicRankCharacterRecord
-from data.classicrank.types import ClassicRankCharacterUpsertInput
+from data.classicrank.types import ClassicRankCharacter
 from data.classicrank.validators import ValidatedClassicRankCharacterUpsert
 
 
@@ -31,8 +32,8 @@ def _mock_session() -> MagicMock:
 
 
 def _make_validated_upsert(*, name: str = "Asianeu", world: str = "windia", level: int = 94, fame: int = 220):
-    return ValidatedClassicRankCharacterUpsert.from_upsert_input(
-        item=ClassicRankCharacterUpsertInput(
+    return ValidatedClassicRankCharacterUpsert.from_character(
+        item=ClassicRankCharacter(
             world=world,
             name=name,
             display_name=name,
@@ -118,8 +119,9 @@ async def test_upsert_classicrank_character_row_compiles_pg_upsert_preserving_cr
 
     result = await upsert_classicrank_character_row(
         session=session,
-        record=_make_validated_upsert(),
+        character=_make_validated_upsert(),
         curr_time=now,
+        source_as_of=now,
     )
     assert result is saved
 
@@ -133,6 +135,7 @@ async def test_upsert_classicrank_character_row_compiles_pg_upsert_preserving_cr
     assert "RETURNING classicrank_characters.world, classicrank_characters.normalized_name" in sql
     assert params["world"] == "windia"
     assert params["normalized_name"] == "asianeu"
+    assert params["source_as_of"] == now
     assert params["fetched_at"] == now
     assert params["created_at"] == now
     assert params["updated_at"] == now
@@ -142,7 +145,7 @@ async def test_upsert_classicrank_character_row_compiles_pg_upsert_preserving_cr
 async def test_upsert_classicrank_character_rows_sorts_and_chunks(monkeypatch):
     now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
-    assert await upsert_classicrank_character_rows(session=session, records=[], curr_time=now) == []
+    assert await upsert_classicrank_character_rows(session=session, characters=[], curr_time=now) == []
     session.scalars.assert_not_awaited()
 
     monkeypatch.setattr(cr_executors, "CLASSICRANK_UPSERT_BATCH_SIZE", 2)
@@ -194,8 +197,9 @@ async def test_upsert_classicrank_character_rows_sorts_and_chunks(monkeypatch):
 
     rows = await upsert_classicrank_character_rows(
         session=session,
-        records=[rec_c, rec_a, rec_b],
+        characters=[rec_c, rec_a, rec_b],
         curr_time=now,
+        source_as_of=now,
     )
     assert [row.normalized_name for row in rows] == ["alpha", "beta", "charlie"]
     assert session.scalars.await_count == 2
@@ -264,3 +268,28 @@ async def test_delete_classicrank_character_row_compiles_pg_delete_returning():
     assert deleted.level == 94
     assert deleted.fame == 220
     assert deleted.fetched_at == now
+
+
+async def test_delete_classicrank_character_rows_deduplicates_and_compiles_pg_delete():
+    session = _mock_session()
+    assert await delete_classicrank_character_rows(session=session, world="windia", normalized_names=[]) == 0
+    session.scalars.assert_not_awaited()
+
+    scalars_res = MagicMock()
+    scalars_res.all.return_value = ["alpha", "beta"]
+    session.scalars.return_value = scalars_res
+
+    deleted_count = await delete_classicrank_character_rows(
+        session=session,
+        world="windia",
+        normalized_names=["alpha", "beta", "alpha"],
+    )
+    assert deleted_count == 2
+
+    stmt = session.scalars.await_args.args[0]
+    sql, params = _compile_pg(stmt)
+    assert "DELETE FROM classicrank_characters WHERE classicrank_characters.world =" in sql
+    assert "classicrank_characters.normalized_name IN" in sql
+    assert "RETURNING classicrank_characters.normalized_name" in sql
+    assert params == {"world_1": "windia", "normalized_name_1": ["alpha", "beta"]}
+    assert stmt._execution_options.get("synchronize_session") is False

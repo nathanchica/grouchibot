@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data import client
 from data.classicrank import executors
 from data.classicrank.models import ClassicRankCharacterRecord
+from data.client import ClientCacheScope
 from data.common.retry import run_read
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from utils.cache import AsyncTTLCache
@@ -14,51 +15,26 @@ from utils.metrics import increment_metric
 CLASSICRANK_CACHE_MAXSIZE: Final[int] = 4096
 CLASSICRANK_CACHE_TTL_SECONDS: Final[int] = 900
 
-type _CacheScope = tuple[bool, int, int]
-type _CacheKey = tuple[bool, int, int, str, str]
-_cache_clear_generation: int = 0
+type _CacheKey = tuple[bool, int, str, str]
 _classicrank_character_cache: AsyncTTLCache[_CacheKey, ClassicRankCharacterRecord | None] = AsyncTTLCache(
     maxsize=CLASSICRANK_CACHE_MAXSIZE,
     ttl=CLASSICRANK_CACHE_TTL_SECONDS,
 )
 
 
-def get_classicrank_cache_scope() -> _CacheScope:
-    """Returns the current `(is_initialized, client_generation, clear_generation)` cache isolation scope."""
-    return (client.is_client_initialized(), client.get_client_generation(), _cache_clear_generation)
+def get_classicrank_cache_token() -> tuple[ClientCacheScope, int]:
+    """Returns `(client_scope, cache_generation)` for safe write-through after async DB mutations."""
+    return (client.get_client_cache_scope(), _classicrank_character_cache.generation)
 
 
-def _make_cache_key(*, world: str, normalized_name: str, scope: _CacheScope | None = None) -> _CacheKey:
-    initialized, client_generation, clear_generation = scope if scope is not None else get_classicrank_cache_scope()
-    return (initialized, client_generation, clear_generation, world, normalized_name)
+def _make_cache_key(*, world: str, normalized_name: str, scope: ClientCacheScope | None = None) -> _CacheKey:
+    initialized, client_generation = scope if scope is not None else client.get_client_cache_scope()
+    return (initialized, client_generation, world, normalized_name)
 
 
 def clone_classicrank_character(*, record: ClassicRankCharacterRecord) -> ClassicRankCharacterRecord:
     """Returns a detached copy of `ClassicRankCharacterRecord` so callers cannot mutate cached state."""
-    return ClassicRankCharacterRecord(
-        world=record.world,
-        normalized_name=record.normalized_name,
-        name=record.name,
-        display_name=record.display_name,
-        level=record.level,
-        job=record.job,
-        job_tier=record.job_tier,
-        job_tier_label=record.job_tier_label,
-        family=record.family,
-        fame=record.fame,
-        overall_rank=record.overall_rank,
-        job_rank=record.job_rank,
-        fame_rank=record.fame_rank,
-        photo_url=record.photo_url,
-        verified=record.verified,
-        last_checked=record.last_checked,
-        level_updated=record.level_updated,
-        profile_url=record.profile_url,
-        source_as_of=record.source_as_of,
-        fetched_at=record.fetched_at,
-        created_at=record.created_at,
-        updated_at=record.updated_at,
-    )
+    return record.clone()
 
 
 def _record_classicrank_cache_hit() -> None:
@@ -102,7 +78,7 @@ async def get_cached_classicrank_character(
     )
     if cached is None:
         return None
-    return clone_classicrank_character(record=cached)
+    return cached.clone()
 
 
 async def get_cached_classicrank_characters(
@@ -115,11 +91,11 @@ async def get_cached_classicrank_characters(
     if not unique_names:
         return []
 
-    scope = get_classicrank_cache_scope()
+    scope = client.get_client_cache_scope()
     cache_keys = [_make_cache_key(world=world, normalized_name=name, scope=scope) for name in unique_names]
 
     async def _load_batch(missed_cache_keys: list[_CacheKey]) -> dict[_CacheKey, ClassicRankCharacterRecord | None]:
-        missed_names = [key[4] for key in missed_cache_keys]
+        missed_names = [key[3] for key in missed_cache_keys]
 
         async def _read(session: AsyncSession) -> list[ClassicRankCharacterRecord]:
             return await executors.select_classicrank_characters(
@@ -140,7 +116,7 @@ async def get_cached_classicrank_characters(
     )
     records = [row for row in loaded_map.values() if row is not None]
     records.sort(key=lambda item: item.normalized_name)
-    return [clone_classicrank_character(record=row) for row in records]
+    return [row.clone() for row in records]
 
 
 def peek_cached_classicrank_character(
@@ -154,42 +130,37 @@ def peek_cached_classicrank_character(
         return False, None
     if cached is None:
         return True, None
-    return True, clone_classicrank_character(record=cached)
+    return True, cached.clone()
 
 
 def put_cached_classicrank_character(
     *,
     record: ClassicRankCharacterRecord,
-    scope: _CacheScope | None = None,
+    scope: ClientCacheScope | None = None,
+    cache_generation: int | None = None,
 ) -> None:
-    """Stores a detached clone of `record` in the L1 cache when the client scope still matches."""
-    if scope is not None and get_classicrank_cache_scope() != scope:
+    """Stores a detached clone of `record` in the L1 cache when the client scope and generation still match."""
+    if scope is not None and client.get_client_cache_scope() != scope:
         return
     _classicrank_character_cache.set(
         _make_cache_key(world=record.world, normalized_name=record.normalized_name, scope=scope),
-        clone_classicrank_character(record=record),
+        record.clone(),
+        expected_generation=cache_generation,
     )
 
 
-def invalidate_classicrank_character_cache_for_scope(
+def invalidate_classicrank_character_cache(
     *,
-    scope: _CacheScope,
     world: str,
     normalized_name: str,
+    scope: ClientCacheScope | None = None,
 ) -> bool:
-    """Invalidates the cached `ClassicRankCharacterRecord` for `(scope, world, normalized_name)`."""
+    """Invalidates the cached `ClassicRankCharacterRecord` for `(world, normalized_name)` in `scope`."""
     return _classicrank_character_cache.invalidate(
         _make_cache_key(world=world, normalized_name=normalized_name, scope=scope)
     )
 
 
-def invalidate_classicrank_character_cache(*, world: str, normalized_name: str) -> bool:
-    """Invalidates the cached `ClassicRankCharacterRecord` for `(world, normalized_name)`."""
-    return _classicrank_character_cache.invalidate(_make_cache_key(world=world, normalized_name=normalized_name))
-
-
 def clear_classicrank_character_cache() -> None:
     """Clears all cached ClassicRank character entries across all scopes."""
-    global _cache_clear_generation
-    _cache_clear_generation += 1
     _classicrank_character_cache.clear()

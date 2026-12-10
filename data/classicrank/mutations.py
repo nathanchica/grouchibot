@@ -5,49 +5,56 @@ from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.classicrank.models import ClassicRankCharacterRecord
 from data.classicrank.mutation_handlers import (
     handle_delete_classicrank_character,
+    handle_delete_classicrank_characters,
     handle_upsert_classicrank_character,
     handle_upsert_classicrank_characters,
 )
-from data.classicrank.types import ClassicRankCharacterUpsertInput
+from data.classicrank.types import ClassicRankCharacter
 
 
 async def upsert_classicrank_character(
     *,
-    record: ClassicRankCharacterUpsertInput,
+    character: ClassicRankCharacter,
     curr_time: datetime,
+    source_as_of: datetime | None = None,
 ) -> ClassicRankCharacterRecord:
     """Inserts or updates a ClassicRank character snapshot in PostgreSQL and refreshes the L1 cache.
 
     Args:
-        record: Character snapshot payload to persist.
+        character: Character snapshot payload to persist.
         curr_time: Current UTC timestamp written to `fetched_at` and `updated_at`.
+        source_as_of: Optional batch `as_of` timestamp reported by the ClassicRank API.
 
     Returns:
         The persisted `ClassicRankCharacterRecord` row.
     """
     return await handle_upsert_classicrank_character(
-        record=record,
+        character=character,
         curr_time=curr_time,
+        source_as_of=source_as_of,
     )
 
 
 async def upsert_classicrank_characters(
     *,
-    records: Sequence[ClassicRankCharacterUpsertInput],
+    characters: Sequence[ClassicRankCharacter],
     curr_time: datetime,
+    source_as_of: datetime | None = None,
 ) -> list[ClassicRankCharacterRecord]:
     """Inserts or updates multiple ClassicRank character snapshots in PostgreSQL and refreshes the L1 cache.
 
     Args:
-        records: Sequence of character snapshot payloads to persist.
+        characters: Sequence of character snapshot payloads to persist.
         curr_time: Current UTC timestamp written to `fetched_at` and `updated_at`.
+        source_as_of: Optional batch `as_of` timestamp reported by the ClassicRank API.
 
     Returns:
         List of persisted `ClassicRankCharacterRecord` rows.
     """
     return await handle_upsert_classicrank_characters(
-        records=records,
+        characters=characters,
         curr_time=curr_time,
+        source_as_of=source_as_of,
     )
 
 
@@ -67,5 +74,25 @@ async def delete_classicrank_character(
     """
     return await handle_delete_classicrank_character(
         name=name,
+        world=world,
+    )
+
+
+async def delete_classicrank_characters(
+    *,
+    names: Sequence[str],
+    world: str = CLASSICRANK_DEFAULT_WORLD,
+) -> int:
+    """Deletes multiple persisted ClassicRank character snapshots from PostgreSQL and invalidates the L1 cache.
+
+    Args:
+        names: Sequence of character names to delete (case-insensitive).
+        world: ClassicRank world identifier (defaults to `windia`).
+
+    Returns:
+        Number of deleted rows.
+    """
+    return await handle_delete_classicrank_characters(
+        names=names,
         world=world,
     )

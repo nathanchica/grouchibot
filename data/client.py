@@ -21,6 +21,8 @@ _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
 _client_generation: int = 0
 
+type ClientCacheScope = tuple[bool, int]
+
 DATABASE_URL_ENV_VAR: Final[str] = "DATABASE_URL"
 DEFAULT_POOL_SIZE: Final[int] = 5
 DEFAULT_MAX_OVERFLOW: Final[int] = 5
@@ -191,6 +193,11 @@ def get_client_generation() -> int:
 def is_client_initialized() -> bool:
     """Returns True when the singleton PostgreSQL engine and session factory are initialized."""
     return _engine is not None and _session_factory is not None
+
+
+def get_client_cache_scope() -> ClientCacheScope:
+    """Returns the current `(is_initialized, client_generation)` cache isolation scope."""
+    return (is_client_initialized(), get_client_generation())
 
 
 def get_engine() -> AsyncEngine:

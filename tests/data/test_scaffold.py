@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.classicrank.types import ClassicRankCharacterUpsertInput
+from data.classicrank.types import ClassicRankCharacter
 from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
 from data.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
 from data.fame.types import FameMessageReactionResult, UserFameTotalEntry, UserFameTotalsPage
@@ -58,6 +58,7 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
     },
     "data.classicrank.mutations": {
         "delete_classicrank_character",
+        "delete_classicrank_characters",
         "upsert_classicrank_character",
         "upsert_classicrank_characters",
     },
@@ -141,6 +142,7 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
 EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
     "data.classicrank.executors": {
         "delete_classicrank_character_row",
+        "delete_classicrank_character_rows",
         "select_classicrank_character",
         "select_classicrank_characters",
         "upsert_classicrank_character_row",
@@ -510,7 +512,7 @@ def test_metrics_result_and_input_dataclasses_are_frozen():
 
     for obj, field_name, new_value in (
         (
-            ClassicRankCharacterUpsertInput(
+            ClassicRankCharacter(
                 world="windia",
                 name="Asianeu",
                 display_name="Asianeu",
