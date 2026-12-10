@@ -26,14 +26,15 @@ from services.user_characters.parser import (
     UserCharactersMentionParseResult,
 )
 from services.user_characters.types import (
-    AddUserCharacterResult,
+    CharacterAddLookupStatus,
+    PrepareAddUserCharacterResult,
     RemoveUserCharacterResult,
     UserCharactersSnapshot,
 )
 from utils.constants import GUILD_ONLY_ERROR
 from views.user_characters.character_view import CharacterView
+from views.user_characters.confirm_view import CharacterRegisterConfirmView
 from views.user_characters.formatting import (
-    format_character_added_message,
     format_character_removed_message,
     format_classicrank_error_message,
     format_user_characters_error_message,
@@ -124,28 +125,93 @@ async def test_handle_mention_characters_add_remove_and_list():
     bot = MagicMock()
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
 
-    # Add success marks succeeded even before/regardless of reply return and formats confirmation
-    add_context = _make_context(in_guild=True, actor_id=222)
-    add_res = AddUserCharacterResult(
-        character=UserCharacter(id=1, user_id=222, name="Dark Knight", normalized_name="dark knight", created_at=t0),
+    # Add sends CharacterRegisterConfirmView for both FOUND and NOT_FOUND and marks succeeded
+    prepared_found = PrepareAddUserCharacterResult(
+        character_name="Asianeu",
+        lookup_status=CharacterAddLookupStatus.FOUND,
+        lookup_result=ClassicRankLookupResult(
+            character=ClassicRankCharacter(
+                world="windia",
+                name="Asianeu",
+                display_name="Asianeu",
+                level=94,
+                job="Hunter",
+                fame=220,
+                photo_url="https://classicrank.com/api/avatar/windia/Asianeu",
+                profile_url="https://classicrank.com/user/windia/Asianeu",
+            ),
+            fetched_at=t0,
+            source=ClassicRankLookupSource.API,
+        ),
     )
-    with patch("handlers.user_characters.mention.add_user_character", new=AsyncMock(return_value=add_res)) as mock_add:
-        await handle_mention_characters(bot=bot, context=add_context, args="add  Dark   Knight ")
+    prepared_not_found = PrepareAddUserCharacterResult(
+        character_name="Dark Knight",
+        lookup_status=CharacterAddLookupStatus.NOT_FOUND,
+    )
+    for raw_args, expected_raw_name, prepared in (
+        ("add  asianeu ", "asianeu", prepared_found),
+        ("add  Dark   Knight ", "Dark Knight", prepared_not_found),
+    ):
+        add_context = _make_context(in_guild=True, actor_id=222)
+        with (
+            patch(
+                "handlers.user_characters.mention.prepare_add_user_character",
+                new=AsyncMock(return_value=prepared),
+            ) as mock_prepare,
+            patch(
+                "handlers.user_characters.mention.get_embed_color",
+                new=AsyncMock(return_value=EmbedColor.GOLD.hex_value),
+            ) as mock_color,
+        ):
+            await handle_mention_characters(bot=bot, context=add_context, args=raw_args)
 
-    assert get_mention_metric_command(context=add_context) == "characters.add"
-    assert is_mention_command_succeeded(context=add_context) is True
-    assert mock_add.await_args.kwargs["user"] is add_context.author
-    assert mock_add.await_args.kwargs["raw_name"] == "Dark Knight"
-    assert isinstance(mock_add.await_args.kwargs["ctx"], GuildContext)
-    assert add_context.reply.await_args.args == (format_character_added_message(result=add_res),)
+        assert get_mention_metric_command(context=add_context) == "characters.add"
+        assert is_mention_command_succeeded(context=add_context) is True
+        assert mock_prepare.await_args.kwargs["user"] is add_context.author
+        assert mock_prepare.await_args.kwargs["raw_name"] == expected_raw_name
+        assert isinstance(mock_prepare.await_args.kwargs["ctx"], GuildContext)
+        mock_color.assert_awaited_once_with(guild_id=111)
+        assert add_context.reply.await_args.args == ()
+        assert "embed" not in add_context.reply.await_args.kwargs
+        sent_view = add_context.reply.await_args.kwargs["view"]
+        assert isinstance(sent_view, CharacterRegisterConfirmView)
+        assert sent_view.prepared is prepared
+        assert sent_view.author_id == 222
+        assert sent_view.embed_color == EmbedColor.GOLD.hex_value
+        assert sent_view.message is add_context.reply.return_value
+        sent_view.stop()
+
+    # Add delivery failure stops view, sets ERROR, and leaves succeeded False
+    failed_add_context = _make_context(in_guild=True, actor_id=222)
+    failed_add_context.reply = AsyncMock(return_value=None)
+    with (
+        patch(
+            "handlers.user_characters.mention.prepare_add_user_character",
+            new=AsyncMock(return_value=prepared_found),
+        ),
+        patch(
+            "handlers.user_characters.mention.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
+        ),
+    ):
+        await handle_mention_characters(bot=bot, context=failed_add_context, args="add Asianeu")
+    assert get_command_metric_outcome(target=failed_add_context) is MetricOutcome.ERROR
+    assert is_mention_command_succeeded(context=failed_add_context) is False
+    failed_sent_view = failed_add_context.reply.await_args.kwargs["view"]
+    assert isinstance(failed_sent_view, CharacterRegisterConfirmView)
+    assert failed_sent_view.is_finished() is True
 
     # Add domain rejections set REJECTED and leave succeeded False
     for domain_err, raw_name in (
+        (UserCharactersError.already_exists(name="Dark Knight"), "Dark Knight"),
         (UserCharactersError.capacity_reached(max_characters=10, current_count=10), "Eleventh"),
         (UserCharactersError.already_registered_by_other(name="TakenHero"), "TakenHero"),
     ):
         reject_context = _make_context(in_guild=True, actor_id=222)
-        with patch("handlers.user_characters.mention.add_user_character", new=AsyncMock(side_effect=domain_err)):
+        with patch(
+            "handlers.user_characters.mention.prepare_add_user_character",
+            new=AsyncMock(side_effect=domain_err),
+        ):
             await handle_mention_characters(bot=bot, context=reject_context, args=f"add {raw_name}")
         assert get_command_metric_outcome(target=reject_context) is MetricOutcome.REJECTED
         assert is_mention_command_succeeded(context=reject_context) is False

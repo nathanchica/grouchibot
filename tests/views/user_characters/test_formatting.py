@@ -15,7 +15,6 @@ from services.user_characters.errors import (
     UserCharactersErrorContext,
 )
 from services.user_characters.types import (
-    AddUserCharacterResult,
     CharacterAddLookupStatus,
     PrepareAddUserCharacterResult,
     RemoveUserCharacterResult,
@@ -27,7 +26,6 @@ from views.user_characters.formatting import (
     MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH,
     USER_CHARACTERS_EMBED_COLOR,
     build_user_characters_list_embed,
-    format_character_added_message,
     format_character_autocomplete_label,
     format_character_register_prompt,
     format_character_removed_message,
@@ -50,13 +48,8 @@ def _make_target(
     return SimpleNamespace(id=user_id, display_name=display_name, display_avatar=avatar)
 
 
-def test_format_character_added_and_removed_messages() -> None:
+def test_format_character_removed_message() -> None:
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
-    added = AddUserCharacterResult(
-        character=UserCharacter(id=1, user_id=222, name="Dark Knight", normalized_name="dark knight", created_at=t0),
-    )
-    assert format_character_added_message(result=added) == "Added character **Dark Knight**."
-
     removed = RemoveUserCharacterResult(
         character=UserCharacter(
             id=2,

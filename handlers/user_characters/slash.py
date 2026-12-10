@@ -16,8 +16,8 @@ from services.classicrank.errors import ClassicRankError
 from services.common import get_embed_color
 from services.context import GuildContext
 from services.user_characters.actions import (
-    add_user_character,
     load_user_characters,
+    prepare_add_user_character,
     remove_user_character,
     search_user_character_candidates,
     validate_character_name,
@@ -25,10 +25,11 @@ from services.user_characters.actions import (
 from services.user_characters.errors import UserCharactersError
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_followup_error
+from views.common import ViewContext
 from views.user_characters.character_view import CharacterView
+from views.user_characters.confirm_view import CharacterRegisterConfirmView
 from views.user_characters.formatting import (
     build_user_characters_list_embed,
-    format_character_added_message,
     format_character_autocomplete_label,
     format_character_removed_message,
     format_classicrank_error_message,
@@ -139,11 +140,12 @@ async def handle_slash_characters_add(
     ctx = GuildContext.from_interaction(interaction=interaction)
     await interaction.response.defer()
     try:
-        result = await add_user_character(
+        prepared = await prepare_add_user_character(
             user=interaction.user,
             raw_name=normalized_name,
             ctx=ctx,
         )
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except UserCharactersError as err:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_followup_error(
@@ -154,17 +156,30 @@ async def handle_slash_characters_add(
     except Exception as err:
         mark_command_error_outcome(target=interaction, exc=err)
         logger.exception(
-            "Failed to add character for user %s in server %s",
+            "Failed to prepare character registration for user %s in server %s",
             interaction.user.id,
             ctx.guild_id,
         )
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
-    await interaction.followup.send(
-        format_character_added_message(result=result),
-        allowed_mentions=discord.AllowedMentions.none(),
+    view_ctx = ViewContext.from_interaction(
+        interaction=interaction,
+        embed_color=embed_color,
     )
+    view = CharacterRegisterConfirmView(
+        view_ctx=view_ctx,
+        prepared=prepared,
+    )
+    try:
+        view.message = await interaction.followup.send(
+            view=view,
+            allowed_mentions=discord.AllowedMentions.none(),
+            wait=True,
+        )
+    except Exception:
+        view.stop()
+        raise
 
 
 async def handle_slash_characters_remove(

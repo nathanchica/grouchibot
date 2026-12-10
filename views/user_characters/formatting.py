@@ -22,7 +22,6 @@ from services.user_characters.errors import (
     UserCharactersErrorContext,
 )
 from services.user_characters.types import (
-    AddUserCharacterResult,
     CharacterAddLookupStatus,
     PrepareAddUserCharacterResult,
     RemoveUserCharacterResult,
@@ -50,12 +49,6 @@ def format_character_autocomplete_label(*, character: UserCharacter) -> str:
     if len(name) <= MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH:
         return name
     return name[: MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH - 3].rstrip() + "..."
-
-
-def format_character_added_message(*, result: AddUserCharacterResult) -> str:
-    """Formats confirmation text after registering a new character."""
-    escaped_name = escape_discord_text(text=result.character.name)
-    return f"Added character **{escaped_name}**."
 
 
 def format_character_removed_message(*, result: RemoveUserCharacterResult) -> str:
