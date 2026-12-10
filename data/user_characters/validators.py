@@ -5,6 +5,7 @@ from pydantic import BeforeValidator
 from data.common.validators import (
     DataInputModel,
     SnowflakeId,
+    UniqueSnowflakes,
     UtcDatetime,
     normalize_nfc_name,
     normalize_nfc_name_key,
@@ -46,6 +47,12 @@ class GetUserCharactersInput(DataInputModel):
 
     user_id: SnowflakeId
     use_cache: bool = True
+
+
+class GetFirstUserCharactersInput(DataInputModel):
+    """Validated input parameters for fetching each user's first registered character."""
+
+    user_ids: UniqueSnowflakes
 
 
 class GetUserCharacterByNameInput(DataInputModel):

@@ -15,7 +15,11 @@ from data.user_characters.cache import clear_user_characters_cache, peek_cached_
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
 from data.user_characters.mutations import create_user_character, delete_user_character
-from data.user_characters.queries import get_user_character_by_name, get_user_characters
+from data.user_characters.queries import (
+    get_first_user_characters,
+    get_user_character_by_name,
+    get_user_characters,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -385,3 +389,25 @@ async def test_get_user_characters_records_cache_hit_and_miss_metrics(monkeypatc
     counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
     assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CACHE_USER_CHARACTERS_MISS)] == (1, MetricUserType.SYSTEM)
     assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CACHE_USER_CHARACTERS_HIT)] == (1, MetricUserType.SYSTEM)
+
+
+async def test_get_first_user_characters_validation_and_execution(monkeypatch: pytest.MonkeyPatch):
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    expected = {
+        222: UserCharacter(id=1, user_id=222, name="Hero", normalized_name="hero", created_at=t0),
+    }
+    select_mock = AsyncMock(return_value=expected)
+    monkeypatch.setattr(executors, "select_first_user_characters", select_mock)
+
+    assert await get_first_user_characters(user_ids=[]) == {}
+    select_mock.assert_not_awaited()
+
+    result = await get_first_user_characters(user_ids=["333", 222, "222", 333])
+    assert result == expected
+    assert select_mock.await_count == 1
+    assert select_mock.await_args.kwargs["user_ids"] == [333, 222]
+
+    for bad_input in ([0], [-1], [True], ["abc"], "222"):
+        with pytest.raises(ValidationError):
+            await get_first_user_characters(user_ids=bad_input)  # type: ignore[arg-type]
+    assert select_mock.await_count == 1

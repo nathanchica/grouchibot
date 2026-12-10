@@ -48,6 +48,67 @@ async def select_user_availability_profile(
     return await session.scalar(statement)
 
 
+async def _select_profile_windows_and_overrides(
+    *,
+    session: AsyncSession,
+    profile_user_ids: Sequence[int],
+    override_start_date: date | None = None,
+    override_end_date: date | None = None,
+) -> tuple[dict[int, list[WeeklyAvailabilityWindow]], dict[int, list[AvailabilityOverride]]]:
+    if not profile_user_ids:
+        return {}, {}
+
+    windows_by_user: dict[int, list[WeeklyAvailabilityWindow]] = {}
+    overrides_by_user: dict[int, list[AvailabilityOverride]] = {}
+
+    windows_statement = (
+        select(
+            UserAvailabilityWindow.user_id,
+            UserAvailabilityWindow.day_of_week,
+            UserAvailabilityWindow.start_minute,
+            UserAvailabilityWindow.end_minute,
+        )
+        .where(UserAvailabilityWindow.user_id.in_(profile_user_ids))
+        .order_by(
+            UserAvailabilityWindow.user_id.asc(),
+            UserAvailabilityWindow.day_of_week.asc(),
+            UserAvailabilityWindow.start_minute.asc(),
+        )
+    )
+    window_rows = (await session.execute(windows_statement)).all()
+    for row in window_rows:
+        windows_by_user.setdefault(row.user_id, []).append(
+            WeeklyAvailabilityWindow(
+                day_of_week=row.day_of_week,
+                start_minute=row.start_minute,
+                end_minute=row.end_minute,
+            )
+        )
+
+    override_filters: list[object] = [UserAvailabilityOverride.user_id.in_(profile_user_ids)]
+    if override_start_date is not None:
+        override_filters.append(UserAvailabilityOverride.override_date >= override_start_date)
+    if override_end_date is not None:
+        override_filters.append(UserAvailabilityOverride.override_date <= override_end_date)
+
+    overrides_statement = (
+        select(UserAvailabilityOverride)
+        .where(*override_filters)
+        .options(selectinload(UserAvailabilityOverride.windows))
+        .order_by(
+            UserAvailabilityOverride.user_id.asc(),
+            UserAvailabilityOverride.override_date.asc(),
+            UserAvailabilityOverride.id.asc(),
+        )
+        .execution_options(populate_existing=True)
+    )
+    override_rows = (await session.scalars(overrides_statement)).all()
+    for override in override_rows:
+        overrides_by_user.setdefault(override.user_id, []).append(override.to_override())
+
+    return windows_by_user, overrides_by_user
+
+
 async def select_users_availability(
     *,
     session: AsyncSession,
@@ -87,54 +148,12 @@ async def select_users_availability(
     meta_by_user = {row.user_id: row for row in meta_rows}
     profile_user_ids = [row.user_id for row in meta_rows if row.updated_at is not None]
 
-    windows_by_user: dict[int, list[WeeklyAvailabilityWindow]] = {}
-    overrides_by_user: dict[int, list[AvailabilityOverride]] = {}
-
-    if profile_user_ids:
-        windows_statement = (
-            select(
-                UserAvailabilityWindow.user_id,
-                UserAvailabilityWindow.day_of_week,
-                UserAvailabilityWindow.start_minute,
-                UserAvailabilityWindow.end_minute,
-            )
-            .where(UserAvailabilityWindow.user_id.in_(profile_user_ids))
-            .order_by(
-                UserAvailabilityWindow.user_id.asc(),
-                UserAvailabilityWindow.day_of_week.asc(),
-                UserAvailabilityWindow.start_minute.asc(),
-            )
-        )
-        window_rows = (await session.execute(windows_statement)).all()
-        for row in window_rows:
-            windows_by_user.setdefault(row.user_id, []).append(
-                WeeklyAvailabilityWindow(
-                    day_of_week=row.day_of_week,
-                    start_minute=row.start_minute,
-                    end_minute=row.end_minute,
-                )
-            )
-
-        override_filters: list[object] = [UserAvailabilityOverride.user_id.in_(profile_user_ids)]
-        if override_start_date is not None:
-            override_filters.append(UserAvailabilityOverride.override_date >= override_start_date)
-        if override_end_date is not None:
-            override_filters.append(UserAvailabilityOverride.override_date <= override_end_date)
-
-        overrides_statement = (
-            select(UserAvailabilityOverride)
-            .where(*override_filters)
-            .options(selectinload(UserAvailabilityOverride.windows))
-            .order_by(
-                UserAvailabilityOverride.user_id.asc(),
-                UserAvailabilityOverride.override_date.asc(),
-                UserAvailabilityOverride.id.asc(),
-            )
-            .execution_options(populate_existing=True)
-        )
-        override_rows = (await session.scalars(overrides_statement)).all()
-        for override in override_rows:
-            overrides_by_user.setdefault(override.user_id, []).append(override.to_override())
+    windows_by_user, overrides_by_user = await _select_profile_windows_and_overrides(
+        session=session,
+        profile_user_ids=profile_user_ids,
+        override_start_date=override_start_date,
+        override_end_date=override_end_date,
+    )
 
     entries: list[UserAvailabilityBatchEntry] = []
     for user_id in ordered_ids:
@@ -157,6 +176,64 @@ async def select_users_availability(
             )
         )
     return entries
+
+
+async def select_all_users_availability(
+    *,
+    session: AsyncSession,
+    override_start_date: date | None = None,
+    override_end_date: date | None = None,
+) -> list[UserAvailabilityBatchEntry]:
+    """Batch-selects timezones, weekly windows, and bounded overrides for all users with saved availability.
+
+    Args:
+        session: Active SQLAlchemy async session.
+        override_start_date: Optional inclusive lower bound for override dates.
+        override_end_date: Optional inclusive upper bound for override dates.
+
+    Returns:
+        List of `UserAvailabilityBatchEntry` items ordered by `user_id` ascending.
+    """
+    meta_statement = (
+        select(
+            UserAvailabilityProfile.user_id,
+            UserSettings.timezone,
+            UserAvailabilityProfile.created_at,
+            UserAvailabilityProfile.updated_at,
+        )
+        .join(
+            UserSettings,
+            UserSettings.user_id == UserAvailabilityProfile.user_id,
+        )
+        .where(UserSettings.timezone.is_not(None))
+        .order_by(UserAvailabilityProfile.user_id.asc())
+    )
+    meta_rows = (await session.execute(meta_statement)).all()
+    if not meta_rows:
+        return []
+
+    profile_user_ids = [row.user_id for row in meta_rows]
+    windows_by_user, overrides_by_user = await _select_profile_windows_and_overrides(
+        session=session,
+        profile_user_ids=profile_user_ids,
+        override_start_date=override_start_date,
+        override_end_date=override_end_date,
+    )
+
+    return [
+        UserAvailabilityBatchEntry(
+            user_id=row.user_id,
+            timezone=row.timezone,
+            availability=UserAvailabilitySnapshot(
+                user_id=row.user_id,
+                created_at=row.created_at,
+                updated_at=row.updated_at,
+                weekly_windows=tuple(windows_by_user.get(row.user_id, ())),
+                overrides=tuple(overrides_by_user.get(row.user_id, ())),
+            ),
+        )
+        for row in meta_rows
+    ]
 
 
 async def upsert_user_availability_profile_row(

@@ -9,6 +9,7 @@ from data.user_characters.executors import (
     delete_user_character_row,
     insert_user_character_row,
     lock_user_characters_for_update,
+    select_first_user_characters,
     select_user_character_by_normalized_name,
     select_user_characters,
 )
@@ -149,3 +150,28 @@ async def test_delete_user_character_row_returns_deleted_or_none():
     )
     assert delete_statement._execution_options.get("synchronize_session") is False
     assert del_params == {"user_id_1": 222, "normalized_name_1": "hero"}
+
+
+async def test_select_first_user_characters_compiles_distinct_on_and_short_circuits_empty():
+    session = _mock_session()
+    assert await select_first_user_characters(session=session, user_ids=[]) == {}
+    session.scalars.assert_not_awaited()
+    session.execute.assert_not_awaited()
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    char_222 = UserCharacter(id=1, user_id=222, name="Hero", normalized_name="hero", created_at=t0)
+    char_333 = UserCharacter(id=5, user_id=333, name="Bandit", normalized_name="bandit", created_at=t0)
+    scalars_result = MagicMock()
+    scalars_result.all.return_value = [char_222, char_333]
+    session.scalars.return_value = scalars_result
+
+    result = await select_first_user_characters(session=session, user_ids=[444, 222, 333, 222])
+    assert result == {222: char_222, 333: char_333}
+
+    statement = session.scalars.await_args.args[0]
+    sql, params = _compile_pg(statement)
+    assert "SELECT DISTINCT ON (user_characters.user_id)" in sql
+    assert "FROM user_characters WHERE user_characters.user_id IN" in sql
+    assert "ORDER BY user_characters.user_id ASC, user_characters.created_at ASC, user_characters.id ASC" in sql
+    assert list(params.values()) == [[444, 222, 333]]
+    assert statement._execution_options.get("populate_existing") is True

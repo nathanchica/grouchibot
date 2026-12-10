@@ -13,6 +13,7 @@ from data.availability.executors import (
     delete_user_availability_profile_row,
     delete_user_availability_window_rows,
     insert_user_availability_window_rows,
+    select_all_users_availability,
     select_expired_availability_override_user_ids,
     select_user_availability_profile,
     select_users_availability,
@@ -171,6 +172,109 @@ async def test_select_users_availability_skips_child_queries_when_no_profiles():
     assert entries[0].availability.is_empty is True
     assert session.execute.await_count == 1
     session.scalars.assert_not_awaited()
+
+
+async def test_select_all_users_availability_empty_returns_empty_and_skips_child_queries():
+    session = _mock_session()
+    meta_result = MagicMock()
+    meta_result.all.return_value = []
+    session.execute.return_value = meta_result
+
+    entries = await select_all_users_availability(session=session)
+    assert entries == []
+    assert session.execute.await_count == 1
+    session.scalars.assert_not_awaited()
+
+    meta_sql, meta_params = _compile_pg(session.execute.await_args.args[0])
+    assert "JOIN user_settings ON user_settings.user_id = user_availability_profiles.user_id" in meta_sql
+    assert "user_settings.timezone IS NOT NULL" in meta_sql
+    assert "ORDER BY user_availability_profiles.user_id ASC" in meta_sql
+    assert meta_params == {}
+
+
+async def test_select_all_users_availability_hydrates_bounded_and_unbounded():
+    session = _mock_session()
+    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    start_date = date(2026, 12, 10)
+    end_date = date(2026, 12, 20)
+
+    meta_result = MagicMock()
+    meta_result.all.return_value = [
+        SimpleNamespace(user_id=111, timezone="UTC", created_at=now, updated_at=now),
+        SimpleNamespace(user_id=222, timezone="America/Los_Angeles", created_at=now, updated_at=now),
+    ]
+    win_result = MagicMock()
+    win_result.all.return_value = [
+        SimpleNamespace(user_id=222, day_of_week=0, start_minute=1080, end_minute=1380),
+    ]
+    session.execute.side_effect = [meta_result, win_result]
+
+    override_row = UserAvailabilityOverride(
+        id=10,
+        user_id=222,
+        override_date=date(2026, 12, 18),
+        override_mode=AvailabilityOverrideMode.ADD,
+        windows=[UserAvailabilityOverrideWindow(id=1, override_id=10, start_minute=780, end_minute=900)],
+    )
+    overrides_scalars = MagicMock()
+    overrides_scalars.all.return_value = [override_row]
+    session.scalars.return_value = overrides_scalars
+
+    bounded = await select_all_users_availability(
+        session=session,
+        override_start_date=start_date,
+        override_end_date=end_date,
+    )
+    assert [e.user_id for e in bounded] == [111, 222]
+    assert bounded[0].timezone == "UTC"
+    assert bounded[0].availability.is_empty is True
+    assert bounded[1].timezone == "America/Los_Angeles"
+    assert bounded[1].availability.weekly_windows == (
+        WeeklyAvailabilityWindow(day_of_week=0, start_minute=1080, end_minute=1380),
+    )
+    assert bounded[1].availability.overrides == (
+        AvailabilityOverride(
+            override_date=date(2026, 12, 18),
+            override_mode=AvailabilityOverrideMode.ADD,
+            windows=(OverrideAvailabilityWindow(start_minute=780, end_minute=900),),
+        ),
+    )
+
+    win_sql, win_params = _compile_pg(session.execute.await_args_list[1].args[0])
+    assert "FROM user_availability_windows" in win_sql
+    assert (
+        "ORDER BY user_availability_windows.user_id ASC, "
+        "user_availability_windows.day_of_week ASC, "
+        "user_availability_windows.start_minute ASC" in win_sql
+    )
+    assert list(win_params.values()) == [[111, 222]]
+
+    ovr_stmt = session.scalars.await_args.args[0]
+    ovr_sql, ovr_params = _compile_pg(ovr_stmt)
+    assert "FROM user_availability_overrides" in ovr_sql
+    assert "user_availability_overrides.override_date >=" in ovr_sql
+    assert "user_availability_overrides.override_date <=" in ovr_sql
+    assert (
+        "ORDER BY user_availability_overrides.user_id ASC, "
+        "user_availability_overrides.override_date ASC, "
+        "user_availability_overrides.id ASC" in ovr_sql
+    )
+    assert ovr_stmt._execution_options.get("populate_existing") is True
+    assert list(ovr_params.values()) == [[111, 222], start_date, end_date]
+
+    # Unbounded call omits override date predicates
+    session.execute.reset_mock()
+    session.scalars.reset_mock()
+    session.execute.side_effect = [meta_result, win_result]
+    session.scalars.return_value = overrides_scalars
+
+    unbounded = await select_all_users_availability(session=session)
+    assert [e.user_id for e in unbounded] == [111, 222]
+    unbounded_ovr_stmt = session.scalars.await_args.args[0]
+    unbounded_ovr_sql, unbounded_ovr_params = _compile_pg(unbounded_ovr_stmt)
+    assert "override_date >=" not in unbounded_ovr_sql
+    assert "override_date <=" not in unbounded_ovr_sql
+    assert list(unbounded_ovr_params.values()) == [[111, 222]]
 
 
 async def test_upsert_and_delete_user_availability_profile_row():

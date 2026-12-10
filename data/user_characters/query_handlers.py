@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.retry import run_read
@@ -5,7 +7,11 @@ from data.common.types import SnowflakeInput
 from data.user_characters import executors
 from data.user_characters.cache import get_cached_user_characters
 from data.user_characters.models import UserCharacter
-from data.user_characters.validators import GetUserCharacterByNameInput, GetUserCharactersInput
+from data.user_characters.validators import (
+    GetFirstUserCharactersInput,
+    GetUserCharacterByNameInput,
+    GetUserCharactersInput,
+)
 
 
 async def handle_get_user_characters(
@@ -34,5 +40,20 @@ async def handle_get_user_character_by_name(*, name: str) -> UserCharacter | Non
             session=session,
             normalized_name=params.normalized_name,
         )
+
+    return await run_read(_read)
+
+
+async def handle_get_first_user_characters(
+    *,
+    user_ids: Sequence[SnowflakeInput],
+) -> dict[int, UserCharacter]:
+    """Validates inputs and returns each user's oldest registered character from PostgreSQL."""
+    params = GetFirstUserCharactersInput(user_ids=user_ids)  # type: ignore[arg-type]
+    if not params.user_ids:
+        return {}
+
+    async def _read(session: AsyncSession) -> dict[int, UserCharacter]:
+        return await executors.select_first_user_characters(session=session, user_ids=params.user_ids)
 
     return await run_read(_read)

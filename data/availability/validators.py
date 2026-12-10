@@ -228,15 +228,14 @@ class GetUserAvailabilityInput(DataInputModel):
     use_cache: bool = True
 
 
-class GetUsersAvailabilityInput(DataInputModel):
-    """Validated input parameters for batch-fetching multiple users' availability snapshots."""
+class GetAllUsersAvailabilityInput(DataInputModel):
+    """Validated input parameters for batch-fetching all users' availability snapshots."""
 
-    user_ids: UniqueSnowflakes
     override_start_date: PlainDate | None = None
     override_end_date: PlainDate | None = None
 
     @model_validator(mode="after")
-    def _validate_date_range(self) -> "GetUsersAvailabilityInput":
+    def _validate_date_range(self) -> "GetAllUsersAvailabilityInput":
         if (
             self.override_start_date is not None
             and self.override_end_date is not None
@@ -244,6 +243,12 @@ class GetUsersAvailabilityInput(DataInputModel):
         ):
             raise ValueError("override_start_date must be on or before override_end_date")
         return self
+
+
+class GetUsersAvailabilityInput(GetAllUsersAvailabilityInput):
+    """Validated input parameters for batch-fetching multiple users' availability snapshots."""
+
+    user_ids: UniqueSnowflakes
 
 
 class ReplaceWeeklyAvailabilityInput(DataInputModel):

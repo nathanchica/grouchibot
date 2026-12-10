@@ -1,6 +1,9 @@
+from collections.abc import Sequence
+
 from data.common.types import SnowflakeInput
 from data.user_characters.models import UserCharacter
 from data.user_characters.query_handlers import (
+    handle_get_first_user_characters,
     handle_get_user_character_by_name,
     handle_get_user_characters,
 )
@@ -33,3 +36,18 @@ async def get_user_character_by_name(*, name: str) -> UserCharacter | None:
         The matching `UserCharacter` row, or `None` if no character is registered with that name.
     """
     return await handle_get_user_character_by_name(name=name)
+
+
+async def get_first_user_characters(
+    *,
+    user_ids: Sequence[SnowflakeInput],
+) -> dict[int, UserCharacter]:
+    """Returns each user's oldest registered character keyed by `user_id`.
+
+    Args:
+        user_ids: Sequence of user Discord snowflake IDs (deduplicated preserving order).
+
+    Returns:
+        Mapping of `user_id` to their first registered `UserCharacter` row (`created_at ASC, id ASC`).
+    """
+    return await handle_get_first_user_characters(user_ids=user_ids)

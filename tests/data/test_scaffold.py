@@ -69,6 +69,7 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
     "data.availability.queries": {
         "get_user_availability",
         "get_users_availability",
+        "get_all_users_availability",
     },
     "data.availability.mutations": {
         "replace_weekly_availability",
@@ -140,6 +141,7 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
     "data.user_characters.queries": {
         "get_user_characters",
         "get_user_character_by_name",
+        "get_first_user_characters",
     },
     "data.user_characters.mutations": {
         "create_user_character",
@@ -170,6 +172,7 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
     "data.availability.executors": {
         "select_user_availability_profile",
         "select_users_availability",
+        "select_all_users_availability",
         "upsert_user_availability_profile_row",
         "delete_user_availability_profile_row",
         "delete_user_availability_window_rows",
@@ -240,6 +243,7 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
     },
     "data.user_characters.executors": {
         "select_user_characters",
+        "select_first_user_characters",
         "select_user_character_by_normalized_name",
         "lock_user_characters_for_update",
         "insert_user_character_row",
