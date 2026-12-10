@@ -132,6 +132,30 @@ class UserCharacterCapacityError(ValueError):
         super().__init__(f"User cannot exceed {max_characters} characters")
 
 
+class UserTimezoneRequiredError(ValueError):
+    """Raised when saving availability without a configured user timezone."""
+
+    def __init__(self, *, user_id: int) -> None:
+        self.user_id = user_id
+        super().__init__(f"User '{user_id}' must configure a timezone before saving availability")
+
+
+class UserAvailabilityOverrideCapacityError(ValueError):
+    """Raised when saving overrides would exceed the maximum per-user active override limit."""
+
+    def __init__(
+        self,
+        *,
+        max_overrides: int,
+        current_count: int | None = None,
+        requested_count: int | None = None,
+    ) -> None:
+        self.max_overrides = max_overrides
+        self.current_count = current_count
+        self.requested_count = requested_count
+        super().__init__(f"User cannot exceed {max_overrides} availability overrides")
+
+
 def get_pg_sqlstate(*, exc: BaseException) -> str | None:
     """Extracts the PostgreSQL 5-character SQLSTATE code from a DBAPI or SQLAlchemy exception."""
     direct = getattr(exc, "sqlstate", None)
