@@ -1,5 +1,4 @@
 import logging
-from typing import Literal
 
 import discord
 
@@ -13,21 +12,22 @@ from services.availability.types import (
     SaveAvailabilityResult,
 )
 from utils.constants import GENERIC_ERROR
-from utils.interactions import send_ephemeral_notice
+from utils.interactions import edit_ephemeral_deferred_error, edit_original_view, send_ephemeral_notice
 from views.availability.clear_view import AvailabilityClearConfirmView
 from views.availability.formatting import (
     AVAILABILITY_VIEW_TIMEOUT_SECONDS,
     format_availability_cleared_message,
+    format_availability_days_heading,
     format_availability_error_message,
-    format_availability_timezone_banner,
+    format_availability_not_set_message,
+    format_availability_nothing_to_clear_message,
     format_availability_view_empty_body,
     format_availability_view_footer,
     format_availability_view_header,
     format_effective_availability_days,
     format_further_special_days,
-    format_weekly_hours_total,
 )
-from views.availability.modals import SpecialAvailabilityModal, WeeklyAvailabilityModal
+from views.availability.modals import AvailabilityModalKind, build_availability_modal
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
     ViewContext,
@@ -57,27 +57,11 @@ def _extract_user_avatar_url(*, user: object | None) -> str | None:
     return None
 
 
-async def _edit_deferred_ephemeral_error(*, interaction: discord.Interaction, message: str) -> None:
-    try:
-        await interaction.edit_original_response(
-            content=message,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-    except discord.HTTPException:
-        guild = getattr(interaction, "guild", None)
-        guild_id = getattr(guild, "id", None) or getattr(interaction, "guild_id", None)
-        logger.warning(
-            "Failed to edit deferred ephemeral availability response in server %s",
-            guild_id,
-            exc_info=True,
-        )
-
-
 async def _open_self_edit_modal(
     *,
     view: "AvailabilityView",
     interaction: discord.Interaction,
-    kind: Literal["weekly", "special"],
+    kind: AvailabilityModalKind,
 ) -> None:
     if not await authorize_caller_interaction(
         interaction=interaction,
@@ -113,19 +97,12 @@ async def _open_self_edit_modal(
         )
         return
 
-    modal: WeeklyAvailabilityModal | SpecialAvailabilityModal
-    if kind == "weekly":
-        modal = WeeklyAvailabilityModal(
-            state=state,
-            author_id=view.author_id,
-            on_success=view.handle_schedule_saved,
-        )
-    else:
-        modal = SpecialAvailabilityModal(
-            state=state,
-            author_id=view.author_id,
-            on_success=view.handle_schedule_saved,
-        )
+    modal = build_availability_modal(
+        kind=kind,
+        state=state,
+        author_id=view.author_id,
+        on_success=view.handle_schedule_saved,
+    )
     await interaction.response.send_modal(modal)
 
 
@@ -152,7 +129,7 @@ class _ViewInMyTimezoneButton(discord.ui.Button["AvailabilityView"]):
                 use_cache=False,
             )
         except AvailabilityError as err:
-            await _edit_deferred_ephemeral_error(
+            await edit_ephemeral_deferred_error(
                 interaction=interaction,
                 message=format_availability_error_message(error=err),
             )
@@ -163,9 +140,16 @@ class _ViewInMyTimezoneButton(discord.ui.Button["AvailabilityView"]):
                 view.target_user_id,
                 getattr(interaction.guild, "id", None),
             )
-            await _edit_deferred_ephemeral_error(
+            await edit_ephemeral_deferred_error(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
+            )
+            return
+
+        if not localized.target_has_availability:
+            await interaction.edit_original_response(
+                content=format_availability_not_set_message(target_user_id=localized.target_user_id),
+                allowed_mentions=discord.AllowedMentions.none(),
             )
             return
 
@@ -179,10 +163,7 @@ class _ViewInMyTimezoneButton(discord.ui.Button["AvailabilityView"]):
             show_edit_controls=False,
             show_timezone_button=False,
         )
-        await interaction.edit_original_response(
-            view=localized_view,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+        await edit_original_view(interaction=interaction, view=localized_view)
 
 
 class _EditWeeklyButton(discord.ui.Button["AvailabilityView"]):
@@ -243,7 +224,7 @@ class _ClearAvailabilityButton(discord.ui.Button["AvailabilityView"]):
             await view.reload_and_edit_from_interaction(interaction=interaction)
             await send_ephemeral_notice(
                 interaction=interaction,
-                message="You don't have any saved availability to clear.",
+                message=format_availability_nothing_to_clear_message(scope=AvailabilityClearScope.ALL),
             )
             return
 
@@ -355,38 +336,33 @@ class AvailabilityView(ViewContextMixin, discord.ui.LayoutView):
             note=note,
         )
         header_item = discord.ui.TextDisplay(header_text)
+        if not self.effective_view.target_has_availability:
+            primary_body_item = discord.ui.TextDisplay(
+                format_availability_view_empty_body(
+                    view=self.effective_view,
+                    is_ephemeral=self.is_ephemeral,
+                )
+            )
+        else:
+            days_heading = format_availability_days_heading(view=self.effective_view, days=self.days)
+            days_body = format_effective_availability_days(days=self.effective_view.effective_days)
+            primary_body_item = discord.ui.TextDisplay(f"**{days_heading}**\n{days_body}")
+
         container_items: list[discord.ui.Item] = []
         if self.target_avatar_url is not None:
             self.thumbnail = discord.ui.Thumbnail(self.target_avatar_url)
-            self.header_section = discord.ui.Section(header_item, accessory=self.thumbnail)
+            self.header_section = discord.ui.Section(
+                header_item,
+                primary_body_item,
+                accessory=self.thumbnail,
+            )
             container_items.append(self.header_section)
         else:
             self.thumbnail = None
             self.header_section = None
-            container_items.append(header_item)
+            container_items.extend([header_item, primary_body_item])
 
-        if not self.effective_view.target_has_availability:
-            container_items.extend(
-                [
-                    discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-                    discord.ui.TextDisplay(
-                        format_availability_view_empty_body(
-                            view=self.effective_view,
-                            is_ephemeral=self.is_ephemeral,
-                        )
-                    ),
-                ]
-            )
-        else:
-            days_heading = "Next 7 Days" if self.days == DEFAULT_EFFECTIVE_VIEW_DAYS else f"Next {self.days} Days"
-            days_body = format_effective_availability_days(days=self.effective_view.effective_days)
-            container_items.extend(
-                [
-                    discord.ui.TextDisplay(format_availability_timezone_banner(view=self.effective_view)),
-                    discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-                    discord.ui.TextDisplay(f"**{days_heading}**\n{days_body}"),
-                ]
-            )
+        if self.effective_view.target_has_availability:
             if self.effective_view.further_special_days:
                 special_body = format_further_special_days(days=self.effective_view.further_special_days)
                 container_items.extend(
@@ -395,10 +371,7 @@ class AvailabilityView(ViewContextMixin, discord.ui.LayoutView):
                         discord.ui.TextDisplay(f"**Upcoming Special Hours**\n{special_body}"),
                     ]
                 )
-            footer_text = format_availability_view_footer(
-                view=self.effective_view,
-                show_timezone_hint=self._shows_timezone_button,
-            )
+            footer_text = format_availability_view_footer(view=self.effective_view)
             if footer_text is not None:
                 container_items.append(discord.ui.TextDisplay(footer_text))
 
@@ -440,13 +413,7 @@ class AvailabilityView(ViewContextMixin, discord.ui.LayoutView):
         interaction: discord.Interaction,
         result: SaveAvailabilityResult,
     ) -> None:
-        if not result.changed:
-            note = "No changes were made to your availability."
-        elif result.weekly_windows:
-            total_label = format_weekly_hours_total(total_minutes=result.total_weekly_minutes)
-            note = f"Updated your availability ({total_label}/week recurring)."
-        else:
-            note = "Updated your availability."
+        note = "Updated your availability." if result.changed else "No changes were made to your availability."
         await self.reload_and_edit_from_interaction(interaction=interaction, note=note)
 
     async def handle_availability_cleared(

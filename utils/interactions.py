@@ -79,3 +79,53 @@ async def send_ephemeral_followup_error(*, interaction: discord.Interaction, mes
         )
         return
     await interaction.followup.send(message, ephemeral=True)
+
+
+async def edit_ephemeral_deferred_error(*, interaction: discord.Interaction, message: str) -> None:
+    """Replaces an ephemeral deferred loading response with a non-pinging error message."""
+    try:
+        await interaction.edit_original_response(
+            content=message,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    except discord.HTTPException:
+        guild = getattr(interaction, "guild", None)
+        guild_id = getattr(guild, "id", None) or getattr(interaction, "guild_id", None)
+        logger.warning(
+            "Failed to edit deferred ephemeral response with error in server %s",
+            guild_id,
+            exc_info=True,
+        )
+
+
+async def edit_original_view(
+    *,
+    interaction: discord.Interaction,
+    view: discord.ui.View | discord.ui.LayoutView,
+) -> None:
+    """Edits the original deferred interaction response with `view` without pinging, stopping `view` on error."""
+    try:
+        await interaction.edit_original_response(
+            view=view,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    except Exception:
+        view.stop()
+        raise
+
+
+async def send_followup_view(
+    *,
+    interaction: discord.Interaction,
+    view: discord.ui.View | discord.ui.LayoutView,
+) -> discord.Message:
+    """Sends a public followup `view` with `wait=True` and no mentions, stopping `view` on error."""
+    try:
+        return await interaction.followup.send(
+            view=view,
+            allowed_mentions=discord.AllowedMentions.none(),
+            wait=True,
+        )
+    except Exception:
+        view.stop()
+        raise

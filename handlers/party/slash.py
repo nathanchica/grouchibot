@@ -44,7 +44,7 @@ from services.party.types import (
     PartyRef,
 )
 from utils.constants import GENERIC_ERROR
-from utils.interactions import send_ephemeral_followup_error, send_ephemeral_notice
+from utils.interactions import edit_ephemeral_deferred_error, send_ephemeral_followup_error, send_ephemeral_notice
 from views.common import ViewContext
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.formatting import (
@@ -68,27 +68,6 @@ from views.party.modals import AddPartyMembersModal, CreatePartyModal, EditParty
 from views.party.self_view import PartySelfView
 
 logger = logging.getLogger(__name__)
-
-
-async def _edit_ephemeral_deferred_error(
-    *,
-    interaction: discord.Interaction,
-    message: str,
-) -> None:
-    """Replaces an ephemeral deferred loading response with a non-pinging error message."""
-    try:
-        await interaction.edit_original_response(
-            content=message,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-    except discord.HTTPException:
-        guild = getattr(interaction, "guild", None)
-        guild_id = getattr(guild, "id", None) or getattr(interaction, "guild_id", None)
-        logger.warning(
-            "Failed to edit deferred ephemeral response with error in server %s",
-            guild_id,
-            exc_info=True,
-        )
 
 
 async def handle_slash_party_alias_autocomplete(
@@ -727,7 +706,7 @@ async def handle_slash_party_self(
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await _edit_ephemeral_deferred_error(
+        await edit_ephemeral_deferred_error(
             interaction=interaction,
             message=format_party_error_message(error=err),
         )
@@ -735,7 +714,7 @@ async def handle_slash_party_self(
     except Exception as err:
         mark_command_error_outcome(target=interaction, exc=err)
         logger.exception("Failed to load /party self for %r in server %s", alias, ctx.guild_id)
-        await _edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
+        await edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
     view_ctx = ViewContext.from_interaction(
@@ -772,7 +751,7 @@ async def handle_slash_party_delete(
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await _edit_ephemeral_deferred_error(
+        await edit_ephemeral_deferred_error(
             interaction=interaction,
             message=format_party_error_message(error=err),
         )
@@ -780,7 +759,7 @@ async def handle_slash_party_delete(
     except Exception as err:
         mark_command_error_outcome(target=interaction, exc=err)
         logger.exception("Failed to prepare /party delete for %r in server %s", alias, ctx.guild_id)
-        await _edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
+        await edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
     async def _on_confirmed(confirm_interaction: discord.Interaction, result: DeletePartyResult) -> None:

@@ -6,8 +6,11 @@ import pytest
 from discord.ext import commands
 
 from utils.interactions import (
+    edit_ephemeral_deferred_error,
+    edit_original_view,
     send_ephemeral_followup_error,
     send_ephemeral_notice,
+    send_followup_view,
     send_non_pinging_reply,
 )
 
@@ -26,6 +29,7 @@ def _make_interaction(*, done: bool = False, guild_id: int | None = 111) -> Magi
     interaction.response = MagicMock()
     interaction.response.is_done.return_value = done
     interaction.response.send_message = AsyncMock()
+    interaction.edit_original_response = AsyncMock()
     interaction.delete_original_response = AsyncMock()
     interaction.followup = MagicMock()
     interaction.followup.send = AsyncMock()
@@ -150,3 +154,61 @@ async def test_send_ephemeral_followup_error_handles_delete_success_not_found_an
         await send_ephemeral_followup_error(interaction=failed_delete, message="kept private")
     failed_delete.followup.send.assert_not_awaited()
     assert "Failed to delete deferred response (status=500)" in caplog.text
+
+
+async def test_edit_ephemeral_deferred_error_handles_success_and_http_exception(caplog: pytest.LogCaptureFixture):
+    normal = _make_interaction()
+    await edit_ephemeral_deferred_error(interaction=normal, message="bad input")
+    normal.edit_original_response.assert_awaited_once()
+    kwargs = normal.edit_original_response.await_args.kwargs
+    assert kwargs["content"] == "bad input"
+    _assert_no_mentions(kwargs["allowed_mentions"])
+
+    failing = _make_interaction(guild_id=None)
+    failing.guild_id = 777
+    failing.edit_original_response = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=500, reason="Error"), {"code": 0, "message": "Err"})
+    )
+    with caplog.at_level(logging.WARNING):
+        await edit_ephemeral_deferred_error(interaction=failing, message="ignored")
+    assert "Failed to edit deferred ephemeral response with error in server 777" in caplog.text
+
+
+async def test_edit_original_view_and_send_followup_view_stop_view_on_error():
+    ok_ix = _make_interaction()
+    ok_view = MagicMock(spec=discord.ui.LayoutView)
+    await edit_original_view(interaction=ok_ix, view=ok_view)
+    ok_ix.edit_original_response.assert_awaited_once()
+    assert ok_ix.edit_original_response.await_args.kwargs["view"] is ok_view
+    _assert_no_mentions(ok_ix.edit_original_response.await_args.kwargs["allowed_mentions"])
+    ok_view.stop.assert_not_called()
+
+    fail_ix = _make_interaction()
+    fail_ix.edit_original_response = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=500, reason="Error"), {"code": 0, "message": "Err"})
+    )
+    fail_view = MagicMock(spec=discord.ui.LayoutView)
+    with pytest.raises(discord.HTTPException):
+        await edit_original_view(interaction=fail_ix, view=fail_view)
+    fail_view.stop.assert_called_once_with()
+
+    sent_msg = MagicMock(spec=discord.Message)
+    pub_ix = _make_interaction()
+    pub_ix.followup.send = AsyncMock(return_value=sent_msg)
+    pub_view = MagicMock(spec=discord.ui.LayoutView)
+    returned = await send_followup_view(interaction=pub_ix, view=pub_view)
+    assert returned is sent_msg
+    pub_kwargs = pub_ix.followup.send.await_args.kwargs
+    assert pub_kwargs["view"] is pub_view
+    assert pub_kwargs["wait"] is True
+    _assert_no_mentions(pub_kwargs["allowed_mentions"])
+    pub_view.stop.assert_not_called()
+
+    pub_fail_ix = _make_interaction()
+    pub_fail_ix.followup.send = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=500, reason="Error"), {"code": 0, "message": "Err"})
+    )
+    pub_fail_view = MagicMock(spec=discord.ui.LayoutView)
+    with pytest.raises(discord.HTTPException):
+        await send_followup_view(interaction=pub_fail_ix, view=pub_fail_view)
+    pub_fail_view.stop.assert_called_once_with()

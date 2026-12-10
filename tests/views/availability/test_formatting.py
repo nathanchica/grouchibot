@@ -92,7 +92,7 @@ def test_format_weekly_hours_total_and_display_days() -> None:
     assert "-# ...and 2 more upcoming special dates." in truncated
 
 
-def test_format_availability_timezone_banner_header_empty_and_footer_privacy() -> None:
+def test_format_availability_timezone_label_header_empty_and_footer_privacy() -> None:
     now_utc = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
     utc_tz = get_timezone_info(iana="UTC", now=now_utc)
     la_tz = get_timezone_info(iana="America/Los_Angeles", now=now_utc)
@@ -109,8 +109,9 @@ def test_format_availability_timezone_banner_header_empty_and_footer_privacy() -
         effective_days=(),
         forced_utc=True,
     )
-    assert formatting.format_availability_timezone_banner(view=forced_utc_view) == "Times shown in **UTC**."
-    assert "America/Los_Angeles" not in formatting.format_availability_timezone_banner(view=forced_utc_view)
+    assert formatting.format_availability_timezone_label(view=forced_utc_view) == "UTC"
+    assert formatting.format_availability_days_heading(view=forced_utc_view, days=7) == "Next 7 Days (UTC)"
+    assert "America/Los_Angeles" not in formatting.format_availability_timezone_label(view=forced_utc_view)
 
     unset_viewer_view = EffectiveAvailabilityView(
         target_user_id=222,
@@ -123,9 +124,7 @@ def test_format_availability_timezone_banner_header_empty_and_footer_privacy() -
         effective_days=(),
         forced_utc=False,
     )
-    assert "Set your timezone with `/settings timezone <timezone>`" in formatting.format_availability_timezone_banner(
-        view=unset_viewer_view
-    )
+    assert formatting.format_availability_days_heading(view=unset_viewer_view, days=7) == "Next 7 Days (UTC)"
 
     la_viewer_view = EffectiveAvailabilityView(
         target_user_id=222,
@@ -138,10 +137,8 @@ def test_format_availability_timezone_banner_header_empty_and_footer_privacy() -
         effective_days=(),
         forced_utc=False,
     )
-    assert (
-        formatting.format_availability_timezone_banner(view=la_viewer_view)
-        == "Times shown in your timezone: `America/Los_Angeles` (PST, `UTC-08:00`)"
-    )
+    assert formatting.format_availability_days_heading(view=la_viewer_view, days=7) == "Next 7 Days (PST, UTC-08:00)"
+    assert "America/Los_Angeles" not in formatting.format_availability_days_heading(view=la_viewer_view, days=7)
 
     sg_viewer_view = EffectiveAvailabilityView(
         target_user_id=222,
@@ -154,10 +151,20 @@ def test_format_availability_timezone_banner_header_empty_and_footer_privacy() -
         effective_days=(),
         forced_utc=False,
     )
-    assert (
-        formatting.format_availability_timezone_banner(view=sg_viewer_view)
-        == "Times shown in your timezone: `Asia/Singapore` (`UTC+08:00`)"
+    assert formatting.format_availability_days_heading(view=sg_viewer_view, days=7) == "Next 7 Days (UTC+08:00)"
+
+    utc_viewer_view = EffectiveAvailabilityView(
+        target_user_id=222,
+        is_self=True,
+        target_has_timezone=True,
+        target_has_availability=True,
+        updated_at=now_utc,
+        display_timezone=utc_tz,
+        viewer_has_timezone=True,
+        effective_days=(),
+        forced_utc=False,
     )
+    assert formatting.format_availability_days_heading(view=utc_viewer_view, days=7) == "Next 7 Days (UTC)"
 
     # Non-self empty views must never reveal whether target has configured a timezone.
     other_no_tz = EffectiveAvailabilityView(
@@ -186,6 +193,7 @@ def test_format_availability_timezone_banner_header_empty_and_footer_privacy() -
     empty_with_tz = formatting.format_availability_view_empty_body(view=other_with_tz, is_ephemeral=False)
     assert empty_no_tz == "<@222> hasn't set their availability yet."
     assert empty_no_tz == empty_with_tz
+    assert formatting.format_availability_not_set_message(target_user_id=222) == empty_no_tz
 
     self_no_tz = EffectiveAvailabilityView(
         target_user_id=100,
@@ -221,11 +229,10 @@ def test_format_availability_timezone_banner_header_empty_and_footer_privacy() -
         == "## Your Availability"
     )
 
-    footer = formatting.format_availability_view_footer(view=forced_utc_view, show_timezone_hint=True)
-    assert footer is not None
-    assert f"<t:{int(now_utc.timestamp())}:R>" in footer
-    assert "Click View in My Timezone for your local hours" in footer
-    assert formatting.format_availability_view_footer(view=other_no_tz, show_timezone_hint=False) is None
+    footer = formatting.format_availability_view_footer(view=forced_utc_view)
+    assert footer == f"-# Updated <t:{int(now_utc.timestamp())}:R>"
+    assert "Click View in My Timezone for your local hours" not in footer
+    assert formatting.format_availability_view_footer(view=other_no_tz) is None
 
 
 def test_format_mutation_feedback_clear_and_redirect_messages() -> None:
@@ -340,7 +347,9 @@ def test_format_mutation_feedback_clear_and_redirect_messages() -> None:
             profile_deleted=False,
         )
         assert formatting.format_availability_cleared_message(result=cleared)
-        assert formatting.format_availability_cleared_message(result=not_cleared)
+        assert formatting.format_availability_cleared_message(result=not_cleared) == (
+            formatting.format_availability_nothing_to_clear_message(scope=scope)
+        )
 
     assert "/availability edit" in formatting.format_mention_availability_redirect_message(action="edit")
     assert "/availability special" in formatting.format_mention_availability_redirect_message(action="special")

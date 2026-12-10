@@ -191,9 +191,14 @@ async def test_public_availability_view_privacy_localized_button_and_timeout(
     assert public_view.content_length() < 4000
     rendered_text = _collect_text(public_view.container)
     assert "## Bob's Availability" in rendered_text
-    assert "Times shown in **UTC**." in rendered_text
+    assert "**Next 7 Days (UTC)**" in rendered_text
+    assert "Times shown in" not in rendered_text
+    assert "Click View in My Timezone" not in rendered_text
     assert "**Upcoming Special Hours**" in rendered_text
     assert "America/" not in rendered_text
+    assert isinstance(public_view.container.children[0], discord.ui.Section)
+    assert len(public_view.container.children[0].children) == 2
+    assert isinstance(public_view.container.children[1], discord.ui.Separator)
     assert len(_collect_buttons(public_view.container)) == 1
     assert public_view.timezone_button.label == "View in My Timezone"
 
@@ -225,7 +230,25 @@ async def test_public_availability_view_privacy_localized_button_and_timeout(
     assert isinstance(localized_card, AvailabilityView)
     assert localized_card.timeout is None
     assert _collect_buttons(localized_card.container) == []
-    assert "America/New_York" in _collect_text(localized_card.container)
+    localized_text = _collect_text(localized_card.container)
+    assert "**Next 7 Days (EST, UTC-05:00)**" in localized_text
+    assert "America/New_York" not in localized_text
+
+    # If target cleared availability before the viewer clicked View in My Timezone, show plain non-pinging text.
+    load_mock.return_value = _make_effective_view(
+        target_has_availability=False,
+        forced_utc=False,
+        display_iana="America/New_York",
+        viewer_has_timezone=True,
+    )
+    cleared_ix = _make_interaction(guild_id=1, user_id=999, message=public_msg)
+    await public_view.timezone_button.callback(cleared_ix)  # type: ignore[arg-type]
+    cleared_kwargs = cleared_ix.edit_original_response.await_args.kwargs
+    assert cleared_kwargs["content"] == "<@222> hasn't set their availability yet."
+    assert "view" not in cleared_kwargs
+    allowed = cleared_kwargs["allowed_mentions"]
+    assert isinstance(allowed, discord.AllowedMentions)
+    assert not allowed.everyone and not allowed.users and not allowed.roles
 
     # Errors while loading localized view edit the deferred ephemeral response safely.
     load_mock.side_effect = DatabaseUnavailableError("db down")
@@ -349,7 +372,7 @@ async def test_self_availability_view_modals_clear_and_permissions(
         changed=True,
     )
     await self_view.handle_schedule_saved(modal_submit_ix, save_res)  # type: ignore[arg-type]
-    assert "Updated your availability (5h/week recurring)." in _collect_text(self_view.container)
+    assert "Updated your availability." in _collect_text(self_view.container)
     _assert_non_pinging_view_edit(modal_submit_ix.response.edit_message, self_view)
 
     # Clear button opens AvailabilityClearConfirmView and handle_availability_cleared updates parent.
