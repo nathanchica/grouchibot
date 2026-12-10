@@ -19,9 +19,10 @@ from handlers.user_settings.slash import (
 from services.context import GuildContext
 from services.errors import DatabaseUnavailableError
 from services.user_settings.errors import UserSettingsError
-from services.user_settings.types import UpdateTimezoneResult, UserSettingsSnapshot
+from services.user_settings.types import TimezoneClearImpact, UpdateTimezoneResult, UserSettingsSnapshot
 from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
 from utils.timezone import MAX_TIMEZONE_AUTOCOMPLETE_RESULTS, TimezoneErrorCode, get_timezone_info
+from views.user_settings.clear_timezone_view import TimezoneClearConfirmView
 from views.user_settings.formatting import (
     format_timezone_autocomplete_label,
     format_timezone_updated_message,
@@ -207,19 +208,34 @@ async def test_handle_slash_settings_timezone_sets_clears_and_handles_errors():
 @pytest.mark.parametrize("clear_input", ["clear", "  CLEAR  "])
 async def test_handle_slash_settings_timezone_clear_keyword_clears_timezone(clear_input: str):
     interaction = _make_interaction(guild_id=111, actor_id=222)
+    no_avail_impact = TimezoneClearImpact(
+        user_id=222,
+        current_timezone="America/Los_Angeles",
+        timezone_info=get_timezone_info(iana="America/Los_Angeles", now=datetime(2026, 6, 15, 12, 0, tzinfo=UTC)),
+        has_weekly_windows=False,
+        has_active_overrides=False,
+        has_any_availability_rows=True,
+    )
     cleared = UpdateTimezoneResult(
         settings=UserSettings(user_id=222, timezone=None),
         previous_timezone="America/Los_Angeles",
         timezone_info=None,
         changed=True,
+        availability_cleared=True,
+        active_availability_cleared=False,
     )
     with (
+        patch(
+            "handlers.user_settings.slash.inspect_timezone_clear_impact",
+            new=AsyncMock(return_value=no_avail_impact),
+        ) as mock_inspect,
         patch("handlers.user_settings.slash.clear_user_timezone", new=AsyncMock(return_value=cleared)) as mock_clear,
         patch("handlers.user_settings.slash.set_user_timezone", new=AsyncMock()) as mock_set,
     ):
         await handle_slash_settings_timezone(interaction=interaction, timezone=clear_input)
 
     interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+    mock_inspect.assert_awaited_once_with(user=interaction.user)
     mock_set.assert_not_awaited()
     mock_clear.assert_awaited_once_with(
         user=interaction.user,
@@ -227,6 +243,53 @@ async def test_handle_slash_settings_timezone_clear_keyword_clears_timezone(clea
     )
     kwargs = _assert_allowed_mentions_none(interaction.edit_original_response)
     assert kwargs["content"] == "Cleared your timezone setting."
+
+
+async def test_handle_slash_settings_timezone_clear_prompts_confirmation_when_saved_availability_exists():
+    interaction = _make_interaction(guild_id=111, actor_id=222)
+    with_avail_impact = TimezoneClearImpact(
+        user_id=222,
+        current_timezone="America/Los_Angeles",
+        timezone_info=get_timezone_info(iana="America/Los_Angeles", now=datetime(2026, 6, 15, 12, 0, tzinfo=UTC)),
+        has_weekly_windows=True,
+        has_active_overrides=False,
+        has_any_availability_rows=True,
+    )
+    with (
+        patch(
+            "handlers.user_settings.slash.inspect_timezone_clear_impact",
+            new=AsyncMock(return_value=with_avail_impact),
+        ),
+        patch("handlers.user_settings.slash.clear_user_timezone", new=AsyncMock()) as mock_clear,
+        patch("handlers.user_settings.slash.get_embed_color", new=AsyncMock(return_value=EmbedColor.GOLD.hex_value)),
+    ):
+        await handle_slash_settings_timezone(interaction=interaction, timezone="clear")
+
+    mock_clear.assert_not_awaited()
+    kwargs = _assert_allowed_mentions_none(interaction.edit_original_response)
+    confirm_view = kwargs["view"]
+    assert isinstance(confirm_view, TimezoneClearConfirmView)
+    assert confirm_view.impact == with_avail_impact
+    assert confirm_view.embed_color == EmbedColor.GOLD.hex_value
+    confirm_view.stop()
+
+    # If editing the original response with the confirmation view fails, it propagates once and stops the view.
+    failing_ix = _make_interaction(guild_id=111, actor_id=222)
+    failing_ix.edit_original_response = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=500, reason="Error"), {"code": 0, "message": "Err"})
+    )
+    with (
+        patch(
+            "handlers.user_settings.slash.inspect_timezone_clear_impact",
+            new=AsyncMock(return_value=with_avail_impact),
+        ),
+        patch("handlers.user_settings.slash.get_embed_color", new=AsyncMock(return_value=EmbedColor.GOLD.hex_value)),
+        patch.object(TimezoneClearConfirmView, "stop") as mock_stop,
+        pytest.raises(discord.HTTPException),
+    ):
+        await handle_slash_settings_timezone(interaction=failing_ix, timezone="clear")
+    failing_ix.edit_original_response.assert_awaited_once()
+    mock_stop.assert_called_once_with()
 
 
 async def test_handle_slash_settings_timezone_reports_validation_and_unexpected_errors():

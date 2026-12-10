@@ -1,8 +1,22 @@
 # Availability Guide
 
-> **Note:** This guide currently documents the core availability rules and schedule text syntax for both **Recurring Weekly Schedules** and **Special Hours / One-Time Availabilities**. Discord commands and interactive UI flows will be added here as the remaining milestones are built.
-
 Each Discord user can maintain a personal recurring weekly availability schedule (`Mon`–`Sun`) and date-specific special hours in **grouchibot**. Like [Personal User Settings](UserSettings.md) and [User Characters](UserCharacters.md), availability is tied to your Discord account and **applies globally across every server** where you use **grouchibot**.
+
+---
+
+## Commands
+
+| Command | Visibility | What it does |
+| :--- | :--- | :--- |
+| `/availability view [user] [public]` | Ephemeral *(or public with `public: true`)* | Shows the effective **Next 7 Days** plus any upcoming special dates beyond day 7. Private views convert times to your configured timezone (or UTC if unset) and include **Edit Weekly**, **Edit Special**, and **Clear** buttons on your own card; public cards render in **UTC** with a **View in My Timezone** button for any viewer. |
+| `/availability edit` | Ephemeral modal | Opens a pre-filled multi-line editor for your recurring weekly schedule (leave blank to clear weekly hours). |
+| `/availability special add <schedule> [mode]` | Ephemeral feedback card | Adds or updates special-date overrides (`add` or `replace`, with an inline **Switch to Replace** / **Switch to Add** toggle and redundant-ADD warning). |
+| `/availability special edit` | Ephemeral modal | Opens a pre-filled multi-line editor for all of your active special hours and days off (leave blank to clear all special hours). |
+| `/availability clear [scope]` | Ephemeral confirmation | Prompts before clearing `all` saved availability, `weekly` hours only, or `special` hours only. |
+| `@grouchibot availability [@user]` *(alias: `avail`)* | Public message | Posts the target user's (or your own) availability card in **UTC** with a **View in My Timezone** button, without pinging anyone. |
+| `@grouchibot availability help` *(or `avail help`)* | Public message | Displays the mention command usage summary. |
+
+> **Slash-only edits & expired sweeps:** `@grouchibot avail edit`, `special`, and `clear` redirect to their `/availability` slash commands so personal schedule edits stay ephemeral. Expired special-date overrides older than 2 UTC days are automatically pruned in the background every 6 hours.
 
 ---
 

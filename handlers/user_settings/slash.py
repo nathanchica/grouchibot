@@ -14,13 +14,18 @@ from services.common import get_embed_color
 from services.context import GuildContext
 from services.user_settings.actions import (
     clear_user_timezone,
+    inspect_timezone_clear_impact,
     load_user_settings,
     search_timezone_candidates,
     set_user_timezone,
 )
 from services.user_settings.errors import UserSettingsError
+from services.user_settings.types import TimezoneClearImpact, UpdateTimezoneResult
 from utils.constants import GENERIC_ERROR
+from utils.interactions import edit_ephemeral_deferred_error, edit_original_view
 from utils.timezone import MAX_TIMEZONE_AUTOCOMPLETE_RESULTS
+from views.common import ViewContext
+from views.user_settings.clear_timezone_view import TimezoneClearConfirmView
 from views.user_settings.formatting import (
     format_timezone_autocomplete_label,
     format_timezone_updated_message,
@@ -32,27 +37,6 @@ logger = logging.getLogger(__name__)
 
 CLEAR_TIMEZONE_KEYWORD: Final[str] = "clear"
 CLEAR_TIMEZONE_CHOICE_NAME: Final[str] = "Clear timezone (unset)"
-
-
-async def _edit_ephemeral_deferred_error(
-    *,
-    interaction: discord.Interaction,
-    message: str,
-) -> None:
-    """Replaces an ephemeral deferred loading response with a non-pinging error message."""
-    try:
-        await interaction.edit_original_response(
-            content=message,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-    except discord.HTTPException:
-        guild = getattr(interaction, "guild", None)
-        guild_id = getattr(guild, "id", None) or getattr(interaction, "guild_id", None)
-        logger.warning(
-            "Failed to edit deferred ephemeral response with error in server %s",
-            guild_id,
-            exc_info=True,
-        )
 
 
 async def handle_slash_settings_timezone_autocomplete(
@@ -108,17 +92,14 @@ async def handle_slash_settings_view(*, interaction: discord.Interaction) -> Non
             interaction.user.id,
             ctx.guild_id,
         )
-        await _edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
+        await edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
     view = UserSettingsView(
         snapshot=snapshot,
         embed_color=embed_color,
     )
-    await interaction.edit_original_response(
-        view=view,
-        allowed_mentions=discord.AllowedMentions.none(),
-    )
+    await edit_original_view(interaction=interaction, view=view)
 
 
 async def handle_slash_settings_timezone(
@@ -132,9 +113,17 @@ async def handle_slash_settings_timezone(
 
     ctx = GuildContext.from_interaction(interaction=interaction)
     await interaction.response.defer(ephemeral=True)
+    confirm_impact: TimezoneClearImpact | None = None
+    confirm_embed_color: int | None = None
+    result: UpdateTimezoneResult | None = None
     try:
         if timezone.strip().lower() == CLEAR_TIMEZONE_KEYWORD:
-            result = await clear_user_timezone(user=interaction.user, ctx=ctx)
+            impact = await inspect_timezone_clear_impact(user=interaction.user)
+            if impact.current_timezone is not None and impact.has_saved_availability:
+                confirm_impact = impact
+                confirm_embed_color = await get_embed_color(guild_id=ctx.guild_id)
+            else:
+                result = await clear_user_timezone(user=interaction.user, ctx=ctx)
         else:
             result = await set_user_timezone(
                 user=interaction.user,
@@ -143,7 +132,7 @@ async def handle_slash_settings_timezone(
             )
     except UserSettingsError as err:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await _edit_ephemeral_deferred_error(
+        await edit_ephemeral_deferred_error(
             interaction=interaction,
             message=format_user_settings_error_message(error=err),
         )
@@ -155,9 +144,20 @@ async def handle_slash_settings_timezone(
             interaction.user.id,
             ctx.guild_id,
         )
-        await _edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
+        await edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
+    if confirm_impact is not None and confirm_embed_color is not None:
+        view = TimezoneClearConfirmView(
+            view_ctx=ViewContext.from_interaction(interaction=interaction, embed_color=confirm_embed_color),
+            impact=confirm_impact,
+            is_ephemeral=True,
+            interaction=interaction,
+        )
+        await edit_original_view(interaction=interaction, view=view)
+        return
+
+    assert result is not None
     await interaction.edit_original_response(
         content=format_timezone_updated_message(result=result),
         allowed_mentions=discord.AllowedMentions.none(),

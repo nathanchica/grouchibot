@@ -83,7 +83,8 @@ async def _require_user_timezone_info(*, user_id: int, curr_time: datetime) -> T
     return get_timezone_info(iana=settings.timezone, now=curr_time)
 
 
-def _parse_clear_scope(*, raw_scope: AvailabilityClearScope | str) -> AvailabilityClearScope:
+def parse_clear_scope(*, raw_scope: AvailabilityClearScope | str) -> AvailabilityClearScope:
+    """Validates and normalizes a `/availability clear` scope string or enum."""
     if isinstance(raw_scope, AvailabilityClearScope):
         return raw_scope
     if not isinstance(raw_scope, str):
@@ -481,7 +482,7 @@ async def clear_user_availability(
     locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
 ) -> ClearUserAvailabilityResult:
     """Clears weekly, special, or all saved availability for a user."""
-    resolved_scope = _parse_clear_scope(raw_scope=scope)
+    resolved_scope = parse_clear_scope(raw_scope=scope)
     user_id = resolve_user_target_id(target=user)
     curr_time = resolve_action_now(now=now, ctx=ctx)
 

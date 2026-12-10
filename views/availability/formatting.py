@@ -115,18 +115,23 @@ def format_further_special_days(
     return "\n".join(shown)
 
 
-def format_availability_timezone_banner(*, view: EffectiveAvailabilityView) -> str:
-    """Formats the timezone context line for an `AvailabilityView` without leaking target IANA zones."""
-    if view.forced_utc:
-        return "Times shown in **UTC**."
-    if not view.viewer_has_timezone:
-        return (
-            "Times shown in **UTC**. Set your timezone with `/settings timezone <timezone>` to view in your local time."
-        )
+def format_availability_timezone_label(*, view: EffectiveAvailabilityView) -> str:
+    """Formats the compact timezone label (`UTC` or `PST, UTC-08:00`) without leaking target IANA zones."""
+    if view.forced_utc or not view.viewer_has_timezone:
+        return "UTC"
     tz = view.display_timezone
+    if tz.iana == "UTC" or tz.abbreviation == "UTC":
+        return "UTC"
     if tz.abbreviation and not tz.abbreviation.startswith(("+", "-")):
-        return f"Times shown in your timezone: `{tz.iana}` ({tz.abbreviation}, `{tz.utc_offset}`)"
-    return f"Times shown in your timezone: `{tz.iana}` (`{tz.utc_offset}`)"
+        return f"{tz.abbreviation}, {tz.utc_offset}"
+    return tz.utc_offset
+
+
+def format_availability_days_heading(*, view: EffectiveAvailabilityView, days: int) -> str:
+    """Formats the primary horizon heading with its display timezone suffix."""
+    days_count = require_positive_int(value=days, name="days")
+    tz_label = format_availability_timezone_label(view=view)
+    return f"Next {days_count} Days ({tz_label})"
 
 
 def format_availability_view_header(
@@ -150,14 +155,20 @@ def format_availability_view_header(
     return heading
 
 
+def format_availability_not_set_message(*, target_user_id: int) -> str:
+    """Formats the plain non-pinging notice when a user has not set any availability yet."""
+    return f"<@{target_user_id}> hasn't set their availability yet."
+
+
 def format_availability_view_empty_body(
     *,
     view: EffectiveAvailabilityView,
     is_ephemeral: bool,
 ) -> str:
     """Formats the empty-state body of an `AvailabilityView` while protecting target timezone privacy."""
+    not_set_message = format_availability_not_set_message(target_user_id=view.target_user_id)
     if not view.is_self:
-        return f"<@{view.target_user_id}> hasn't set their availability yet."
+        return not_set_message
 
     if not view.target_has_timezone:
         if is_ephemeral:
@@ -165,33 +176,21 @@ def format_availability_view_empty_body(
                 "You haven't set a timezone yet.\n"
                 "Use `/settings timezone <timezone>` first, then run `/availability edit` to set your hours."
             )
-        return (
-            f"<@{view.target_user_id}> hasn't set their availability yet.\n"
-            "Use `/settings timezone <timezone>` and `/availability edit` to get started."
-        )
+        return f"{not_set_message}\nUse `/settings timezone <timezone>` and `/availability edit` to get started."
 
     if is_ephemeral:
         return (
             "You haven't set any availability yet.\n"
             "Use `/availability edit` for weekly hours or `/availability special add` for specific dates."
         )
-    return f"<@{view.target_user_id}> hasn't set their availability yet."
+    return not_set_message
 
 
-def format_availability_view_footer(
-    *,
-    view: EffectiveAvailabilityView,
-    show_timezone_hint: bool = False,
-) -> str | None:
-    """Formats the muted footer line with update timestamp and optional UTC-button hint."""
-    parts: list[str] = []
-    if view.updated_at is not None:
-        parts.append(f"Updated {format_discord_timestamp(timestamp=view.updated_at, style='R')}")
-    if show_timezone_hint:
-        parts.append("Click View in My Timezone for your local hours")
-    if not parts:
+def format_availability_view_footer(*, view: EffectiveAvailabilityView) -> str | None:
+    """Formats the muted footer line with the last-updated timestamp."""
+    if view.updated_at is None:
         return None
-    return f"-# {' · '.join(parts)}"
+    return f"-# Updated {format_discord_timestamp(timestamp=view.updated_at, style='R')}"
 
 
 def format_weekly_saved_message(*, result: SaveAvailabilityResult) -> str:
@@ -373,21 +372,31 @@ def format_availability_clear_prompt(
             assert_never(scope)
 
 
-def format_availability_cleared_message(*, result: ClearUserAvailabilityResult) -> str:
-    """Formats the result message after clearing weekly, special, or all availability."""
-    match result.scope:
+def format_availability_nothing_to_clear_message(*, scope: AvailabilityClearScope) -> str:
+    """Formats the message shown when a user has no saved availability to clear for `scope`."""
+    match scope:
         case AvailabilityClearScope.ALL:
-            if result.cleared_anything:
-                return "Cleared all your saved availability."
             return "You don't have any saved availability to clear."
         case AvailabilityClearScope.WEEKLY:
-            if result.cleared_anything:
-                return "Cleared your recurring weekly availability."
             return "You don't have any recurring weekly availability to clear."
         case AvailabilityClearScope.SPECIAL:
-            if result.cleared_anything:
-                return "Cleared all your special hours."
             return "You don't have any special hours to clear."
+        case _:
+            assert_never(scope)
+
+
+def format_availability_cleared_message(*, result: ClearUserAvailabilityResult) -> str:
+    """Formats the result message after clearing weekly, special, or all availability."""
+    if not result.cleared_anything:
+        return format_availability_nothing_to_clear_message(scope=result.scope)
+
+    match result.scope:
+        case AvailabilityClearScope.ALL:
+            return "Cleared all your saved availability."
+        case AvailabilityClearScope.WEEKLY:
+            return "Cleared your recurring weekly availability."
+        case AvailabilityClearScope.SPECIAL:
+            return "Cleared all your special hours."
         case _:
             assert_never(result.scope)
 

@@ -1,5 +1,6 @@
 from typing import Final
 
+from command_docs.availability import AVAILABILITY_COMMAND_DOCS
 from command_docs.config import CONFIG_COMMAND_DOCS
 from command_docs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS
 from command_docs.party import PARTY_COMMAND_DOCS
@@ -21,6 +22,7 @@ HELP_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
         PARTY_COMMAND_DOCS,
         SETTINGS_COMMAND_DOCS,
         CHARACTERS_COMMAND_DOCS,
+        AVAILABILITY_COMMAND_DOCS,
         CommandDoc(
             name="help",
             summary="Show available top-level mention commands and their usage.",

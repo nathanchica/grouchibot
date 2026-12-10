@@ -1,0 +1,305 @@
+import logging
+
+import discord
+
+from data.metrics.constants import MetricOutcome
+from handlers.common import (
+    mark_command_error_outcome,
+    set_command_metric_outcome,
+    validate_interaction_guild,
+)
+from services.availability.actions import (
+    clear_user_availability,
+    load_availability_view,
+    load_user_availability,
+    parse_clear_scope,
+    upsert_special_availability,
+)
+from services.availability.errors import AvailabilityError
+from services.availability.types import AvailabilityClearScope
+from services.common import get_embed_color
+from services.context import GuildContext
+from utils.constants import GENERIC_ERROR
+from utils.interactions import (
+    edit_ephemeral_deferred_error,
+    edit_original_view,
+    send_ephemeral_followup_error,
+    send_ephemeral_notice,
+    send_followup_view,
+)
+from views.availability.availability_view import AvailabilityView
+from views.availability.clear_view import AvailabilityClearConfirmView
+from views.availability.formatting import (
+    format_availability_error_message,
+    format_availability_not_set_message,
+    format_availability_nothing_to_clear_message,
+)
+from views.availability.modals import AvailabilityModalKind, build_availability_modal
+from views.availability.special_feedback_view import SpecialOverrideFeedbackView
+from views.common import ViewContext
+
+logger = logging.getLogger(__name__)
+
+
+async def _send_deferred_error(
+    *,
+    interaction: discord.Interaction,
+    message: str,
+    is_ephemeral: bool,
+) -> None:
+    if is_ephemeral:
+        await edit_ephemeral_deferred_error(interaction=interaction, message=message)
+    else:
+        await send_ephemeral_followup_error(interaction=interaction, message=message)
+
+
+async def handle_slash_availability_view(
+    *,
+    interaction: discord.Interaction,
+    user: discord.Member | None = None,
+    public: bool = False,
+) -> None:
+    """Displays personal or member availability ephemerally (viewer TZ) or publicly (UTC)."""
+    if not await validate_interaction_guild(interaction=interaction):
+        return
+
+    target = user if user is not None else interaction.user
+    is_self = target.id == interaction.user.id
+    is_ephemeral = not public
+    ctx = GuildContext.from_interaction(interaction=interaction)
+    await interaction.response.defer(ephemeral=is_ephemeral)
+    should_render_card = False
+    embed_color: int | None = None
+    try:
+        effective_view = await load_availability_view(
+            target_user=target,
+            viewer_user=interaction.user,
+            force_utc=public,
+            use_cache=False,
+        )
+        should_render_card = effective_view.target_has_availability or (is_self and is_ephemeral)
+        if should_render_card:
+            embed_color = await get_embed_color(guild_id=ctx.guild_id)
+    except AvailabilityError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+        await _send_deferred_error(
+            interaction=interaction,
+            message=format_availability_error_message(error=err),
+            is_ephemeral=is_ephemeral,
+        )
+        return
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
+        logger.exception(
+            "Failed to load /availability view for target %s in server %s",
+            target.id,
+            ctx.guild_id,
+        )
+        await _send_deferred_error(
+            interaction=interaction,
+            message=GENERIC_ERROR,
+            is_ephemeral=is_ephemeral,
+        )
+        return
+
+    if not should_render_card:
+        message = format_availability_not_set_message(target_user_id=effective_view.target_user_id)
+        if is_ephemeral:
+            await interaction.edit_original_response(
+                content=message,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        else:
+            await interaction.followup.send(
+                message,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        return
+
+    assert embed_color is not None
+    view_ctx = ViewContext.from_interaction(interaction=interaction, embed_color=embed_color)
+    view = AvailabilityView(
+        view_ctx=view_ctx,
+        effective_view=effective_view,
+        target_user=target,
+        is_ephemeral=is_ephemeral,
+        show_edit_controls=(is_self and is_ephemeral),
+        interaction=interaction if is_ephemeral else None,
+    )
+    if is_ephemeral:
+        await edit_original_view(interaction=interaction, view=view)
+        return
+
+    view.message = await send_followup_view(interaction=interaction, view=view)
+
+
+async def _handle_slash_availability_modal(
+    *,
+    interaction: discord.Interaction,
+    kind: AvailabilityModalKind,
+) -> None:
+    if not await validate_interaction_guild(interaction=interaction):
+        return
+
+    ctx = GuildContext.from_interaction(interaction=interaction)
+    try:
+        state = await load_user_availability(user=interaction.user, use_cache=False)
+    except AvailabilityError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+        await send_ephemeral_notice(
+            interaction=interaction,
+            message=format_availability_error_message(error=err),
+        )
+        return
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
+        logger.exception(
+            "Failed to open /availability %s modal for user %s in server %s",
+            kind,
+            interaction.user.id,
+            ctx.guild_id,
+        )
+        await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
+        return
+
+    if state.timezone_info is None:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+        await send_ephemeral_notice(
+            interaction=interaction,
+            message=format_availability_error_message(
+                error=AvailabilityError.timezone_required(user_id=interaction.user.id),
+            ),
+        )
+        return
+
+    modal = build_availability_modal(kind=kind, state=state, author_id=interaction.user.id)
+    await interaction.response.send_modal(modal)
+
+
+async def handle_slash_availability_edit(*, interaction: discord.Interaction) -> None:
+    """Opens a pre-filled recurring weekly availability modal via `/availability edit`."""
+    await _handle_slash_availability_modal(interaction=interaction, kind="weekly")
+
+
+async def handle_slash_availability_special_edit(*, interaction: discord.Interaction) -> None:
+    """Opens a pre-filled special-hours availability modal via `/availability special edit`."""
+    await _handle_slash_availability_modal(interaction=interaction, kind="special")
+
+
+async def handle_slash_availability_special_add(
+    *,
+    interaction: discord.Interaction,
+    schedule: str,
+    mode: str | None = None,
+) -> None:
+    """Adds or updates special-date overrides via `/availability special add` with toggle feedback."""
+    if not await validate_interaction_guild(interaction=interaction):
+        return
+
+    ctx = GuildContext.from_interaction(interaction=interaction)
+    await interaction.response.defer(ephemeral=True)
+    try:
+        result = await upsert_special_availability(
+            user=interaction.user,
+            raw_text=schedule,
+            mode=mode,
+            ctx=ctx,
+        )
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
+    except AvailabilityError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+        await edit_ephemeral_deferred_error(
+            interaction=interaction,
+            message=format_availability_error_message(error=err),
+        )
+        return
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
+        logger.exception(
+            "Failed to upsert /availability special add for user %s in server %s",
+            interaction.user.id,
+            ctx.guild_id,
+        )
+        await edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
+        return
+
+    view_ctx = ViewContext.from_interaction(interaction=interaction, embed_color=embed_color)
+    view = SpecialOverrideFeedbackView(
+        view_ctx=view_ctx,
+        result=result,
+        is_ephemeral=True,
+        interaction=interaction,
+    )
+    await edit_original_view(interaction=interaction, view=view)
+
+
+async def handle_slash_availability_clear(
+    *,
+    interaction: discord.Interaction,
+    scope: AvailabilityClearScope | str = AvailabilityClearScope.ALL,
+) -> None:
+    """Prompts ephemerally before clearing weekly, special, or all saved availability."""
+    if not await validate_interaction_guild(interaction=interaction):
+        return
+
+    try:
+        resolved_scope = parse_clear_scope(raw_scope=scope)
+    except AvailabilityError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+        await send_ephemeral_notice(
+            interaction=interaction,
+            message=format_availability_error_message(error=err),
+        )
+        return
+
+    ctx = GuildContext.from_interaction(interaction=interaction)
+    await interaction.response.defer(ephemeral=True)
+    has_active = False
+    embed_color: int | None = None
+    try:
+        state = await load_user_availability(user=interaction.user, use_cache=False)
+        has_active = state.has_active_for_scope(scope=resolved_scope)
+        if not has_active:
+            if state.has_persisted_for_scope(scope=resolved_scope):
+                await clear_user_availability(
+                    user=interaction.user,
+                    scope=resolved_scope,
+                    ctx=ctx,
+                )
+        else:
+            embed_color = await get_embed_color(guild_id=ctx.guild_id)
+    except AvailabilityError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+        await edit_ephemeral_deferred_error(
+            interaction=interaction,
+            message=format_availability_error_message(error=err),
+        )
+        return
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
+        logger.exception(
+            "Failed to prepare /availability clear (%s) for user %s in server %s",
+            resolved_scope.value,
+            interaction.user.id,
+            ctx.guild_id,
+        )
+        await edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
+        return
+
+    if not has_active:
+        await interaction.edit_original_response(
+            content=format_availability_nothing_to_clear_message(scope=resolved_scope),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        return
+
+    assert embed_color is not None
+    view_ctx = ViewContext.from_interaction(interaction=interaction, embed_color=embed_color)
+    view = AvailabilityClearConfirmView(
+        view_ctx=view_ctx,
+        scope=resolved_scope,
+        state=state,
+        is_ephemeral=True,
+        interaction=interaction,
+    )
+    await edit_original_view(interaction=interaction, view=view)

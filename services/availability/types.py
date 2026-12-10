@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import IntEnum
-from typing import Final
+from typing import Final, assert_never
 
 from data.availability.constants import (
     AVAILABILITY_OVERRIDE_MAX_HORIZON_DAYS as AVAILABILITY_OVERRIDE_MAX_HORIZON_DAYS,
@@ -384,6 +384,30 @@ class UserAvailabilityState:
     def has_availability(self) -> bool:
         """Returns True when the user has either weekly windows or active overrides."""
         return bool(self.weekly_windows or self.active_overrides)
+
+    def has_active_for_scope(self, *, scope: AvailabilityClearScope) -> bool:
+        """Returns True when the user has active availability data within `scope`."""
+        match scope:
+            case AvailabilityClearScope.ALL:
+                return self.has_availability
+            case AvailabilityClearScope.WEEKLY:
+                return self.has_weekly_windows
+            case AvailabilityClearScope.SPECIAL:
+                return self.has_active_overrides
+            case _:
+                assert_never(scope)
+
+    def has_persisted_for_scope(self, *, scope: AvailabilityClearScope) -> bool:
+        """Returns True when the underlying snapshot holds persisted rows within `scope`."""
+        match scope:
+            case AvailabilityClearScope.ALL:
+                return self.snapshot.has_availability
+            case AvailabilityClearScope.WEEKLY:
+                return self.snapshot.has_weekly_windows
+            case AvailabilityClearScope.SPECIAL:
+                return self.snapshot.has_overrides
+            case _:
+                assert_never(scope)
 
 
 @dataclass(frozen=True, slots=True)

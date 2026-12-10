@@ -35,6 +35,7 @@ Stores a canonical [IANA timezone identifier](https://www.iana.org/time-zones) (
 - **IANA identifiers:** `America/Los_Angeles`, `Europe/London`, `Asia/Tokyo`, `UTC`, or legacy aliases like `US/Pacific` (normalized automatically to canonical IANA names).
 - **Common cities & countries:** e.g. `Seattle`, `New York`, `Montreal`, `Tokyo`, `London`, `Japan`, `Germany`.
 - **Unambiguous abbreviations:** e.g. `PST`, `PDT`, `EST`, `EDT`, `CET`, `CEST`, `JST`, `SGT`, `GMT`, `UTC`.
-- **Clear (`clear`):** Run `/settings timezone clear` (or choose **Clear timezone (unset)** in autocomplete) to unset your timezone.
+- **Clear (`clear`):** Run `/settings timezone clear` (or choose **Clear timezone (unset)** in autocomplete) to unset your timezone. If you have active recurring weekly hours or upcoming special dates in [Availability](Availability.md), **grouchibot** prompts for confirmation before clearing your timezone and deleting your saved availability.
+- **Availability coupling:** Updating your timezone to another zone preserves your saved local wall-clock hours and special dates and re-interprets them in the new timezone.
 
 > **Tip:** Ambiguous abbreviations (such as `CST` or `IST`) and fixed numeric offsets (such as `UTC-8` or `+05:30`) are rejected because fixed offsets do not track daylight saving time and abbreviations can overlap across regions. Use `/settings timezone` autocomplete or enter a city or IANA name instead.

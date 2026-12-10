@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -11,6 +12,8 @@ from data.availability.types import (
     UserAvailabilitySnapshot,
 )
 from services.availability.errors import AvailabilityError, AvailabilityParseIssue, AvailabilityParseIssueCode
+from services.availability.parser import parse_availability_schedule
+from services.availability.special_parser import parse_special_availability_schedule
 from services.availability.types import (
     MAX_SCHEDULE_INPUT_LENGTH,
     AvailabilityOverrideMode,
@@ -25,7 +28,7 @@ from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR, GUILD_ONLY_E
 from utils.timezone import get_timezone_info
 from views import common as common_views
 from views.availability import modals as modals_module
-from views.availability.modals import SpecialAvailabilityModal, WeeklyAvailabilityModal
+from views.availability.modals import SpecialAvailabilityModal, WeeklyAvailabilityModal, build_availability_modal
 from views.common import CALLER_ONLY_USER_CONTROL_ERROR, format_timeout_notice
 
 
@@ -77,6 +80,10 @@ def test_availability_modals_prefill_and_respect_discord_limits() -> None:
     assert len(empty_weekly.schedule_label.text) <= 45
     assert empty_weekly.schedule_label.description is not None
     assert len(empty_weekly.schedule_label.description) <= 100
+    assert empty_weekly.children == [empty_weekly.schedule_label, empty_weekly.examples_display]
+    assert isinstance(empty_weekly.examples_display, discord.ui.TextDisplay)
+    assert len(empty_weekly.examples_display.content) <= 4000
+    assert len(empty_weekly.to_components()) <= 5
 
     # Long IANA zone must still fit inside Discord's 100-char Label description limit.
     long_tz_state = _make_state(
@@ -109,6 +116,52 @@ def test_availability_modals_prefill_and_respect_discord_limits() -> None:
     assert special_modal.schedule_input.max_length == len(special_modal.schedule_input.default)
     assert special_modal.schedule_label.description is not None
     assert len(special_modal.schedule_label.description) <= 100
+    assert special_modal.children == [special_modal.schedule_label, special_modal.examples_display]
+    assert isinstance(special_modal.examples_display, discord.ui.TextDisplay)
+    assert len(special_modal.examples_display.content) <= 4000
+    assert len(special_modal.to_components()) <= 5
+
+
+def test_modal_examples_are_valid_schedule_inputs() -> None:
+    weekly_modal = WeeklyAvailabilityModal(state=_make_state())
+    weekly_examples = re.findall(r"`([^`]+)`", weekly_modal.examples_display.content)
+    assert len(weekly_examples) >= 10
+    for example in weekly_examples:
+        assert parse_availability_schedule(raw_text=example)
+
+    # Verify special-modal examples and placeholders remain valid across regular, month-end, and year-end dates.
+    for now in (
+        datetime(2026, 12, 10, 18, 0, tzinfo=UTC),
+        datetime(2026, 12, 26, 18, 0, tzinfo=UTC),
+        datetime(2027, 1, 15, 18, 0, tzinfo=UTC),
+    ):
+        tz_info = get_timezone_info(iana="America/Los_Angeles", now=now)
+        state = UserAvailabilityState(
+            user_id=100,
+            timezone_info=tz_info,
+            snapshot=UserAvailabilitySnapshot(user_id=100),
+            weekly_windows=(),
+            active_overrides=(),
+            total_weekly_minutes=0,
+        )
+        special_modal = SpecialAvailabilityModal(state=state)
+        placeholder = special_modal.schedule_input.placeholder
+        assert placeholder is not None
+        if now.date() == date(2026, 12, 10):
+            assert placeholder == "Dec 18 + 1-3pm\nDec 24-26 off"
+        elif now.date() == date(2027, 1, 15):
+            assert "Jan" in placeholder
+        assert parse_special_availability_schedule(raw_text=placeholder, local_now=tz_info.local_time)
+
+        special_examples = re.findall(r"`([^`]+)`", special_modal.examples_display.content)
+        assert len(special_examples) >= 12
+        for example in special_examples:
+            assert parse_special_availability_schedule(raw_text=example, local_now=tz_info.local_time)
+
+    built_weekly = build_availability_modal(kind="weekly", state=_make_state(), author_id=100)
+    built_special = build_availability_modal(kind="special", state=_make_state(), author_id=100)
+    assert isinstance(built_weekly, WeeklyAvailabilityModal)
+    assert isinstance(built_special, SpecialAvailabilityModal)
 
 
 async def test_modal_authorization_checks_and_deduplication(monkeypatch: pytest.MonkeyPatch) -> None:
