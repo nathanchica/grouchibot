@@ -1,0 +1,418 @@
+from datetime import UTC, date, datetime
+
+import pytest
+
+from data.availability.types import (
+    AvailabilityOverride,
+    ClearUserAvailabilityResult,
+    OverrideAvailabilityWindow,
+    UserAvailabilitySnapshot,
+)
+from services.availability.errors import (
+    AvailabilityError,
+    AvailabilityErrorCode,
+    AvailabilityErrorContext,
+    AvailabilityParseIssue,
+    AvailabilityParseIssueCode,
+)
+from services.availability.types import (
+    MINUTES_PER_DAY,
+    AvailabilityClearScope,
+    AvailabilityOverrideMode,
+    EffectiveAvailabilityView,
+    LocalAvailabilityWindow,
+    ProjectedDisplayDay,
+    ProjectedDisplayWindow,
+    SaveAvailabilityResult,
+    SpecialOverrideDateFeedback,
+    UpdateSpecialOverrideModesResult,
+    UpsertSpecialAvailabilityResult,
+    UserAvailabilityState,
+)
+from utils.constants import GUILD_ONLY_ERROR
+from utils.timezone import get_timezone_info
+from views.availability import formatting
+
+
+def test_format_weekly_hours_total_and_display_days() -> None:
+    assert formatting.format_weekly_hours_total(total_minutes=0) == "0m"
+    assert formatting.format_weekly_hours_total(total_minutes=30) == "30m"
+    assert formatting.format_weekly_hours_total(total_minutes=120) == "2h"
+    assert formatting.format_weekly_hours_total(total_minutes=1530) == "25h 30m"
+    with pytest.raises(ValueError, match="non-negative"):
+        formatting.format_weekly_hours_total(total_minutes=-30)
+
+    regular_day = ProjectedDisplayDay(
+        display_date=date(2026, 12, 10),
+        windows=(
+            ProjectedDisplayWindow(start_minute=540, end_minute=720),
+            ProjectedDisplayWindow(start_minute=1080, end_minute=1380),
+        ),
+        is_special=False,
+    )
+    unavailable_day = ProjectedDisplayDay(display_date=date(2026, 12, 11), windows=(), is_special=False)
+    all_day_regular = ProjectedDisplayDay(
+        display_date=date(2026, 12, 12),
+        windows=(ProjectedDisplayWindow(start_minute=0, end_minute=MINUTES_PER_DAY),),
+        is_special=False,
+    )
+    special_day_off = ProjectedDisplayDay(display_date=date(2026, 12, 13), windows=(), is_special=True)
+    special_all_day = ProjectedDisplayDay(
+        display_date=date(2026, 12, 14),
+        windows=(ProjectedDisplayWindow(start_minute=0, end_minute=MINUTES_PER_DAY),),
+        is_special=True,
+    )
+    special_timed = ProjectedDisplayDay(
+        display_date=date(2026, 12, 15),
+        windows=(ProjectedDisplayWindow(start_minute=1140, end_minute=1320),),
+        is_special=True,
+    )
+
+    assert (
+        formatting.format_projected_day_line(day=regular_day)
+        == "**Thu, Dec 10:** 9:00 AM - 12:00 PM, 6:00 PM - 11:00 PM"
+    )
+    assert formatting.format_projected_day_line(day=unavailable_day) == "**Fri, Dec 11:** Unavailable"
+    assert formatting.format_projected_day_line(day=all_day_regular) == "**Sat, Dec 12:** All day"
+    assert formatting.format_projected_day_line(day=special_day_off) == "**Sun, Dec 13:** Day off *(special)*"
+    assert formatting.format_projected_day_line(day=special_all_day) == "**Mon, Dec 14:** All day *(special)*"
+    assert formatting.format_projected_day_line(day=special_timed) == "**Tue, Dec 15:** 7:00 PM - 10:00 PM *(special)*"
+
+    further_days = [
+        ProjectedDisplayDay(
+            display_date=date(2026, 12, 20 + idx),
+            windows=(),
+            is_special=True,
+        )
+        for idx in range(4)
+    ]
+    truncated = formatting.format_further_special_days(days=further_days, max_lines=2)
+    assert "**Sun, Dec 20:** Day off *(special)*" in truncated
+    assert "**Mon, Dec 21:** Day off *(special)*" in truncated
+    assert "-# ...and 2 more upcoming special dates." in truncated
+
+
+def test_format_availability_timezone_banner_header_empty_and_footer_privacy() -> None:
+    now_utc = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    utc_tz = get_timezone_info(iana="UTC", now=now_utc)
+    la_tz = get_timezone_info(iana="America/Los_Angeles", now=now_utc)
+    sg_tz = get_timezone_info(iana="Asia/Singapore", now=now_utc)
+
+    forced_utc_view = EffectiveAvailabilityView(
+        target_user_id=222,
+        is_self=False,
+        target_has_timezone=True,
+        target_has_availability=True,
+        updated_at=now_utc,
+        display_timezone=utc_tz,
+        viewer_has_timezone=False,
+        effective_days=(),
+        forced_utc=True,
+    )
+    assert formatting.format_availability_timezone_banner(view=forced_utc_view) == "Times shown in **UTC**."
+    assert "America/Los_Angeles" not in formatting.format_availability_timezone_banner(view=forced_utc_view)
+
+    unset_viewer_view = EffectiveAvailabilityView(
+        target_user_id=222,
+        is_self=False,
+        target_has_timezone=True,
+        target_has_availability=True,
+        updated_at=now_utc,
+        display_timezone=utc_tz,
+        viewer_has_timezone=False,
+        effective_days=(),
+        forced_utc=False,
+    )
+    assert "Set your timezone with `/settings timezone <timezone>`" in formatting.format_availability_timezone_banner(
+        view=unset_viewer_view
+    )
+
+    la_viewer_view = EffectiveAvailabilityView(
+        target_user_id=222,
+        is_self=False,
+        target_has_timezone=True,
+        target_has_availability=True,
+        updated_at=now_utc,
+        display_timezone=la_tz,
+        viewer_has_timezone=True,
+        effective_days=(),
+        forced_utc=False,
+    )
+    assert (
+        formatting.format_availability_timezone_banner(view=la_viewer_view)
+        == "Times shown in your timezone: `America/Los_Angeles` (PST, `UTC-08:00`)"
+    )
+
+    sg_viewer_view = EffectiveAvailabilityView(
+        target_user_id=222,
+        is_self=True,
+        target_has_timezone=True,
+        target_has_availability=True,
+        updated_at=now_utc,
+        display_timezone=sg_tz,
+        viewer_has_timezone=True,
+        effective_days=(),
+        forced_utc=False,
+    )
+    assert (
+        formatting.format_availability_timezone_banner(view=sg_viewer_view)
+        == "Times shown in your timezone: `Asia/Singapore` (`UTC+08:00`)"
+    )
+
+    # Non-self empty views must never reveal whether target has configured a timezone.
+    other_no_tz = EffectiveAvailabilityView(
+        target_user_id=222,
+        is_self=False,
+        target_has_timezone=False,
+        target_has_availability=False,
+        updated_at=None,
+        display_timezone=utc_tz,
+        viewer_has_timezone=False,
+        effective_days=(),
+        forced_utc=True,
+    )
+    other_with_tz = EffectiveAvailabilityView(
+        target_user_id=222,
+        is_self=False,
+        target_has_timezone=True,
+        target_has_availability=False,
+        updated_at=None,
+        display_timezone=utc_tz,
+        viewer_has_timezone=False,
+        effective_days=(),
+        forced_utc=True,
+    )
+    empty_no_tz = formatting.format_availability_view_empty_body(view=other_no_tz, is_ephemeral=False)
+    empty_with_tz = formatting.format_availability_view_empty_body(view=other_with_tz, is_ephemeral=False)
+    assert empty_no_tz == "<@222> hasn't set their availability yet."
+    assert empty_no_tz == empty_with_tz
+
+    self_no_tz = EffectiveAvailabilityView(
+        target_user_id=100,
+        is_self=True,
+        target_has_timezone=False,
+        target_has_availability=False,
+        updated_at=None,
+        display_timezone=utc_tz,
+        viewer_has_timezone=False,
+        effective_days=(),
+        forced_utc=False,
+    )
+    assert "/settings timezone <timezone>" in formatting.format_availability_view_empty_body(
+        view=self_no_tz,
+        is_ephemeral=True,
+    )
+
+    header = formatting.format_availability_view_header(
+        view=forced_utc_view,
+        is_ephemeral=False,
+        target_display_name="[Alice] @everyone",
+        note="Updated!",
+    )
+    assert "@\u200beveryone" in header
+    assert "\\[Alice\\]" in header
+    assert header.endswith("\nUpdated!")
+    assert (
+        formatting.format_availability_view_header(
+            view=sg_viewer_view,
+            is_ephemeral=True,
+            target_display_name="Ignored",
+        )
+        == "## Your Availability"
+    )
+
+    footer = formatting.format_availability_view_footer(view=forced_utc_view, show_timezone_hint=True)
+    assert footer is not None
+    assert f"<t:{int(now_utc.timestamp())}:R>" in footer
+    assert "Click View in My Timezone for your local hours" in footer
+    assert formatting.format_availability_view_footer(view=other_no_tz, show_timezone_hint=False) is None
+
+
+def test_format_mutation_feedback_clear_and_redirect_messages() -> None:
+    now_utc = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    la_tz = get_timezone_info(iana="America/Los_Angeles", now=now_utc)
+    ov = AvailabilityOverride(
+        date(2026, 12, 18),
+        AvailabilityOverrideMode.ADD,
+        (OverrideAvailabilityWindow(1080, 1200),),
+    )
+
+    weekly_saved = SaveAvailabilityResult(
+        availability=UserAvailabilitySnapshot(user_id=100),
+        timezone_info=la_tz,
+        weekly_windows=(LocalAvailabilityWindow(0, 1080, 1380),),
+        active_overrides=(),
+        total_weekly_minutes=300,
+        changed=True,
+    )
+    weekly_text = formatting.format_weekly_saved_message(result=weekly_saved)
+    assert "America/Los_Angeles" in weekly_text
+    assert "**5h**/week" in weekly_text
+    assert "Mon 6:00 PM - 11:00 PM" in weekly_text
+
+    weekly_cleared = SaveAvailabilityResult(
+        availability=UserAvailabilitySnapshot(user_id=100),
+        timezone_info=la_tz,
+        weekly_windows=(),
+        active_overrides=(ov,),
+        total_weekly_minutes=0,
+        changed=True,
+    )
+    assert "active special hours are still saved" in formatting.format_weekly_saved_message(result=weekly_cleared)
+
+    special_saved = SaveAvailabilityResult(
+        availability=UserAvailabilitySnapshot(user_id=100),
+        timezone_info=la_tz,
+        weekly_windows=(),
+        active_overrides=(ov,),
+        total_weekly_minutes=0,
+        changed=True,
+    )
+    assert "Dec 18 + 6:00 PM - 8:00 PM" in formatting.format_special_replaced_message(result=special_saved)
+
+    upsert_res = UpsertSpecialAvailabilityResult(
+        availability=UserAvailabilitySnapshot(user_id=100, overrides=(ov,)),
+        timezone_info=la_tz,
+        affected_overrides=(ov,),
+        date_feedback=(
+            SpecialOverrideDateFeedback(
+                override=ov,
+                effective_ranges=((1080, 1260),),
+                already_covered_by_weekly=True,
+            ),
+        ),
+        changed=True,
+    )
+    assert formatting.format_special_feedback_header(result=upsert_res) == "## Special Hours Saved"
+    fb_body = formatting.format_special_feedback_body(result=upsert_res)
+    assert "**Dec 18** (Add): 6:00 PM - 9:00 PM" in fb_body
+    assert "already covered by your regular weekly hours" in fb_body
+
+    mode_res = UpdateSpecialOverrideModesResult(
+        availability=UserAvailabilitySnapshot(user_id=100, overrides=(ov,)),
+        timezone_info=la_tz,
+        updated_overrides=(ov,),
+        date_feedback=(
+            SpecialOverrideDateFeedback(
+                override=ov,
+                effective_ranges=((1080, 1200),),
+                already_covered_by_weekly=False,
+            ),
+        ),
+        missing_dates=(date(2026, 12, 20),),
+        changed=True,
+    )
+    assert formatting.format_special_feedback_header(result=mode_res) == "## Special Hours Updated"
+    mode_body = formatting.format_special_feedback_body(result=mode_res)
+    assert "Skipped Dec 20 because those overrides no longer exist." in mode_body
+
+    state = UserAvailabilityState(
+        user_id=100,
+        timezone_info=la_tz,
+        snapshot=UserAvailabilitySnapshot(user_id=100),
+        weekly_windows=(LocalAvailabilityWindow(0, 1080, 1380),),
+        active_overrides=(ov,),
+        total_weekly_minutes=300,
+    )
+    title_all, body_all = formatting.format_availability_clear_prompt(scope=AvailabilityClearScope.ALL, state=state)
+    assert title_all == "Clear All Availability?"
+    assert "**5h**/week" in body_all
+    assert "**1** active special date" in body_all
+
+    _, body_weekly = formatting.format_availability_clear_prompt(scope=AvailabilityClearScope.WEEKLY, state=state)
+    assert "active special date will be kept" in body_weekly
+    _, body_special = formatting.format_availability_clear_prompt(scope=AvailabilityClearScope.SPECIAL, state=state)
+    assert "recurring weekly schedule (**5h**/week) will be kept" in body_special
+
+    for scope in AvailabilityClearScope:
+        cleared = ClearUserAvailabilityResult(
+            availability=UserAvailabilitySnapshot(user_id=100),
+            scope=scope,
+            weekly_windows_deleted=1,
+            overrides_deleted=1,
+            profile_deleted=False,
+        )
+        not_cleared = ClearUserAvailabilityResult(
+            availability=UserAvailabilitySnapshot(user_id=100),
+            scope=scope,
+            weekly_windows_deleted=0,
+            overrides_deleted=0,
+            profile_deleted=False,
+        )
+        assert formatting.format_availability_cleared_message(result=cleared)
+        assert formatting.format_availability_cleared_message(result=not_cleared)
+
+    assert "/availability edit" in formatting.format_mention_availability_redirect_message(action="edit")
+    assert "/availability special" in formatting.format_mention_availability_redirect_message(action="special")
+    assert "/availability clear" in formatting.format_mention_availability_redirect_message(action="clear")
+    assert "/availability" in formatting.format_mention_availability_redirect_message(action="view")
+
+
+def test_format_availability_errors_exhaustive_and_safe() -> None:
+    assert formatting.format_availability_error_message(error=AvailabilityError.guild_only()) == GUILD_ONLY_ERROR
+
+    with pytest.raises(TypeError):
+        formatting.format_availability_error_message(error=RuntimeError("nope"))  # type: ignore[arg-type]
+
+    for issue_code in AvailabilityParseIssueCode:
+        issue = AvailabilityParseIssue(
+            line_number=2,
+            raw_line="Dec 18 @everyone `bad`",
+            code=issue_code,
+            token="@everyone `bad`",
+            start_token="9",
+            end_token="2am",
+            suggested_range="9pm-2am",
+            resolved_date=date(2026, 12, 18),
+            limit=90,
+            actual_count=95,
+        )
+        msg = formatting.format_availability_parse_issue(issue=issue)
+        assert msg.startswith("Line 2: ")
+        assert "@everyone" not in msg
+
+    many_issues = tuple(
+        AvailabilityParseIssue(
+            line_number=i + 1,
+            raw_line=f"bad line {i}",
+            code=AvailabilityParseIssueCode.SYNTAX_ERROR,
+            token=f"tok{i}",
+        )
+        for i in range(formatting.AVAILABILITY_MAX_DISPLAY_ISSUES + 3)
+    )
+    many_msg = formatting.format_availability_error_message(
+        error=AvailabilityError.invalid_schedule(issues=many_issues)
+    )
+    assert "...and 3 more issues." in many_msg
+
+    sample_contexts: dict[AvailabilityErrorCode, AvailabilityErrorContext] = {
+        AvailabilityErrorCode.INPUT_TOO_LONG: AvailabilityErrorContext(limit=1000, actual_count=1200),
+        AvailabilityErrorCode.TOO_MANY_RULES: AvailabilityErrorContext(limit=50, actual_count=55),
+        AvailabilityErrorCode.TOO_MANY_OVERRIDE_DATES: AvailabilityErrorContext(limit=60, actual_count=65),
+        AvailabilityErrorCode.INVALID_SCHEDULE: AvailabilityErrorContext(issues=many_issues[:1]),
+        AvailabilityErrorCode.TIMEZONE_REQUIRED: AvailabilityErrorContext(user_id="100"),
+        AvailabilityErrorCode.BOT_TARGET: AvailabilityErrorContext(user_id="999", action="view"),
+        AvailabilityErrorCode.MEMBER_NOT_FOUND: AvailabilityErrorContext(user_id="333", action="view"),
+        AvailabilityErrorCode.OVERRIDE_CAPACITY_REACHED: AvailabilityErrorContext(
+            limit=60, current_count=58, actual_count=5
+        ),
+        AvailabilityErrorCode.OVERRIDE_NOT_FOUND: AvailabilityErrorContext(missing_dates=(date(2026, 12, 18),)),
+        AvailabilityErrorCode.CANNOT_SWITCH_DAY_OFF_TO_ADD: AvailabilityErrorContext(),
+        AvailabilityErrorCode.INVALID_OVERRIDE_MODE: AvailabilityErrorContext(token="@everyone"),
+        AvailabilityErrorCode.INVALID_CLEAR_SCOPE: AvailabilityErrorContext(token="@here"),
+        AvailabilityErrorCode.PARSE_UNEXPECTED_ARGS: AvailabilityErrorContext(action="help"),
+        AvailabilityErrorCode.PARSE_UNKNOWN_ACTION: AvailabilityErrorContext(action="foo", token="@everyone"),
+        AvailabilityErrorCode.PARSE_MULTIPLE_TARGETS: AvailabilityErrorContext(action="view"),
+        AvailabilityErrorCode.PARSE_ROLE_TARGET: AvailabilityErrorContext(action="view"),
+        AvailabilityErrorCode.PARSE_MASS_MENTION_TARGET: AvailabilityErrorContext(action="view"),
+        AvailabilityErrorCode.PARSE_INVALID_TARGET_USAGE: AvailabilityErrorContext(action="view"),
+    }
+    assert set(sample_contexts) == set(AvailabilityErrorCode)
+    for code, context in sample_contexts.items():
+        rendered = formatting.format_availability_error_message(
+            error=AvailabilityError(code=code, context=context),
+        )
+        assert rendered
+        if code is not AvailabilityErrorCode.PARSE_MASS_MENTION_TARGET:
+            assert "@everyone" not in rendered
+            assert "@here" not in rendered

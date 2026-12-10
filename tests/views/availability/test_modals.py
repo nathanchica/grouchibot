@@ -1,0 +1,256 @@
+from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import discord
+import pytest
+
+from data.availability.types import (
+    AvailabilityOverride,
+    OverrideAvailabilityWindow,
+    UserAvailabilitySnapshot,
+)
+from services.availability.errors import AvailabilityError, AvailabilityParseIssue, AvailabilityParseIssueCode
+from services.availability.types import (
+    MAX_SCHEDULE_INPUT_LENGTH,
+    AvailabilityOverrideMode,
+    LocalAvailabilityWindow,
+    SaveAvailabilityResult,
+    UserAvailabilityState,
+)
+from services.common import UserRestriction
+from services.context import GuildContext
+from services.errors import DatabaseUnavailableError
+from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
+from utils.timezone import get_timezone_info
+from views import common as common_views
+from views.availability import modals as modals_module
+from views.availability.modals import SpecialAvailabilityModal, WeeklyAvailabilityModal
+from views.common import CALLER_ONLY_USER_CONTROL_ERROR, format_timeout_notice
+
+
+def _make_interaction(*, guild_id: int | None = 1, user_id: int = 100) -> SimpleNamespace:
+    guild = SimpleNamespace(id=guild_id) if guild_id is not None else None
+    user = SimpleNamespace(id=user_id, display_name="Alice")
+    response = SimpleNamespace(
+        is_done=MagicMock(return_value=False),
+        send_message=AsyncMock(),
+        edit_message=AsyncMock(),
+    )
+    followup = SimpleNamespace(send=AsyncMock())
+    return SimpleNamespace(
+        guild=guild,
+        user=user,
+        client=SimpleNamespace(),
+        response=response,
+        followup=followup,
+        edit_original_response=AsyncMock(),
+    )
+
+
+def _make_state(
+    *,
+    iana: str = "America/Los_Angeles",
+    weekly_windows: tuple[LocalAvailabilityWindow, ...] = (),
+    active_overrides: tuple[AvailabilityOverride, ...] = (),
+) -> UserAvailabilityState:
+    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    tz_info = get_timezone_info(iana=iana, now=now)
+    return UserAvailabilityState(
+        user_id=100,
+        timezone_info=tz_info,
+        snapshot=UserAvailabilitySnapshot(user_id=100),
+        weekly_windows=weekly_windows,
+        active_overrides=active_overrides,
+        total_weekly_minutes=sum(w.duration_minutes for w in weekly_windows),
+    )
+
+
+def test_availability_modals_prefill_and_respect_discord_limits() -> None:
+    empty_state = _make_state()
+    empty_weekly = WeeklyAvailabilityModal(state=empty_state)
+    assert len(empty_weekly.title) <= 45
+    assert empty_weekly.schedule_input.style is discord.TextStyle.paragraph
+    assert empty_weekly.schedule_input.required is False
+    assert empty_weekly.schedule_input.default is None
+    assert empty_weekly.schedule_input.max_length == MAX_SCHEDULE_INPUT_LENGTH
+    assert len(empty_weekly.schedule_label.text) <= 45
+    assert empty_weekly.schedule_label.description is not None
+    assert len(empty_weekly.schedule_label.description) <= 100
+
+    # Long IANA zone must still fit inside Discord's 100-char Label description limit.
+    long_tz_state = _make_state(
+        iana="America/Argentina/ComodRivadavia",
+        weekly_windows=(LocalAvailabilityWindow(0, 1080, 1380),),
+    )
+    long_weekly = WeeklyAvailabilityModal(state=long_tz_state)
+    assert long_weekly.schedule_label.description is not None
+    assert len(long_weekly.schedule_label.description) <= 100
+    assert long_weekly.schedule_input.default == "Mon 6:00 PM - 11:00 PM"
+
+    # Many active overrides scaling max_length > 1000 so Discord doesn't reject prefill.
+    base_date = date(2026, 12, 11)
+    many_overrides = tuple(
+        AvailabilityOverride(
+            base_date + timedelta(days=idx),
+            AvailabilityOverrideMode.REPLACE,
+            (
+                OverrideAvailabilityWindow(60 * ((idx % 4) + 1), 60 * ((idx % 4) + 2)),
+                OverrideAvailabilityWindow(60 * ((idx % 4) + 8), 60 * ((idx % 4) + 9)),
+            ),
+        )
+        for idx in range(55)
+    )
+    special_state = _make_state(active_overrides=many_overrides)
+    special_modal = SpecialAvailabilityModal(state=special_state)
+    assert len(special_modal.title) <= 45
+    assert special_modal.schedule_input.default is not None
+    assert len(special_modal.schedule_input.default) > MAX_SCHEDULE_INPUT_LENGTH
+    assert special_modal.schedule_input.max_length == len(special_modal.schedule_input.default)
+    assert special_modal.schedule_label.description is not None
+    assert len(special_modal.schedule_label.description) <= 100
+
+
+async def test_modal_authorization_checks_and_deduplication(monkeypatch: pytest.MonkeyPatch) -> None:
+    expires_at = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+    replace_mock = AsyncMock()
+    monkeypatch.setattr(modals_module, "replace_weekly_availability", replace_mock)
+
+    modal = WeeklyAvailabilityModal(state=_make_state(), author_id=100)
+
+    # 1. DM check.
+    dm_ix = _make_interaction(guild_id=None, user_id=100)
+    await modal.on_submit(dm_ix)  # type: ignore[arg-type]
+    dm_ix.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
+
+    # 2. Caller mismatch.
+    other_ix = _make_interaction(guild_id=1, user_id=999)
+    assert await modal.interaction_check(other_ix) is False  # type: ignore[arg-type]
+    other_ix.response.send_message.assert_awaited_once_with(CALLER_ONLY_USER_CONTROL_ERROR, ephemeral=True)
+
+    # 3. Timeout & blocked role.
+    monkeypatch.setattr(
+        common_views,
+        "check_user_restriction",
+        AsyncMock(return_value=UserRestriction.timeout(expires_at=expires_at)),
+    )
+    timed_out_ix = _make_interaction(guild_id=1, user_id=100)
+    assert await modal.interaction_check(timed_out_ix) is False  # type: ignore[arg-type]
+    timed_out_ix.response.send_message.assert_awaited_once_with(
+        format_timeout_notice(expires_at=expires_at),
+        ephemeral=True,
+    )
+
+    monkeypatch.setattr(
+        common_views,
+        "check_user_restriction",
+        AsyncMock(return_value=UserRestriction.blocked_role()),
+    )
+    blocked_ix = _make_interaction(guild_id=1, user_id=100)
+    await modal.on_submit(blocked_ix)  # type: ignore[arg-type]
+    blocked_ix.response.send_message.assert_awaited_once_with(BOT_ACCESS_DENIED_ERROR, ephemeral=True)
+    replace_mock.assert_not_awaited()
+
+    # 4. Deduplicate check_user_restriction between interaction_check and on_submit.
+    restriction_lookup = AsyncMock(return_value=None)
+    monkeypatch.setattr(common_views, "check_user_restriction", restriction_lookup)
+    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    replace_mock.return_value = SaveAvailabilityResult(
+        availability=UserAvailabilitySnapshot(user_id=100),
+        timezone_info=get_timezone_info(iana="UTC", now=now),
+        weekly_windows=(),
+        active_overrides=(),
+        total_weekly_minutes=0,
+        changed=False,
+    )
+
+    valid_ix = _make_interaction(guild_id=1, user_id=100)
+    assert await modal.interaction_check(valid_ix) is True  # type: ignore[arg-type]
+    await modal.on_submit(valid_ix)  # type: ignore[arg-type]
+    restriction_lookup.assert_awaited_once()
+    replace_mock.assert_awaited_once()
+
+
+async def test_modal_submission_success_callbacks_and_error_handling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    tz_info = get_timezone_info(iana="America/Los_Angeles", now=now)
+    saved_result = SaveAvailabilityResult(
+        availability=UserAvailabilitySnapshot(user_id=100),
+        timezone_info=tz_info,
+        weekly_windows=(LocalAvailabilityWindow(0, 1080, 1380),),
+        active_overrides=(),
+        total_weekly_minutes=300,
+        changed=True,
+    )
+    weekly_mock = AsyncMock(return_value=saved_result)
+    monkeypatch.setattr(modals_module, "replace_weekly_availability", weekly_mock)
+
+    on_success = AsyncMock()
+    modal = WeeklyAvailabilityModal(state=_make_state(), author_id=100, on_success=on_success)
+    modal.schedule_input._value = "Mon 6-11pm"  # type: ignore[attr-defined]
+    ix = _make_interaction(guild_id=42, user_id=100)
+    await modal.on_submit(ix)  # type: ignore[arg-type]
+
+    weekly_mock.assert_awaited_once_with(
+        user=ix.user,
+        raw_text="Mon 6-11pm",
+        ctx=GuildContext(guild_id=42, guild=ix.guild, bot=ix.client),
+    )
+    on_success.assert_awaited_once_with(ix, saved_result)
+
+    # Post-commit callback failure falls back to confirmation + refresh notice.
+    failing_callback = AsyncMock(side_effect=RuntimeError("discord failed"))
+    modal_fail_cb = WeeklyAvailabilityModal(state=_make_state(), author_id=100, on_success=failing_callback)
+    modal_fail_cb.schedule_input._value = "Mon 6-11pm"  # type: ignore[attr-defined]
+    cb_ix = _make_interaction(guild_id=42, user_id=100)
+    await modal_fail_cb.on_submit(cb_ix)  # type: ignore[arg-type]
+    sent_msg = cb_ix.response.send_message.await_args.args[0]
+    assert "Saved your recurring weekly availability" in sent_msg
+    assert "Your availability was updated, but I couldn't refresh the card above." in sent_msg
+
+    # Special modal without on_success sends ephemeral confirmation directly.
+    special_result = SaveAvailabilityResult(
+        availability=UserAvailabilitySnapshot(user_id=100),
+        timezone_info=tz_info,
+        weekly_windows=(),
+        active_overrides=(
+            AvailabilityOverride(
+                date(2026, 12, 18),
+                AvailabilityOverrideMode.ADD,
+                (OverrideAvailabilityWindow(1080, 1200),),
+            ),
+        ),
+        total_weekly_minutes=0,
+        changed=True,
+    )
+    special_mock = AsyncMock(return_value=special_result)
+    monkeypatch.setattr(modals_module, "replace_special_availability", special_mock)
+    special_modal = SpecialAvailabilityModal(state=_make_state())
+    special_modal.schedule_input._value = "Dec 18 + 6-8pm"  # type: ignore[attr-defined]
+    special_ix = _make_interaction(guild_id=42, user_id=100)
+    await special_modal.on_submit(special_ix)  # type: ignore[arg-type]
+    special_mock.assert_awaited_once()
+    assert "Saved your special hours" in special_ix.response.send_message.await_args.args[0]
+
+    # Domain AvailabilityError -> formatted parse issue notice.
+    special_mock.side_effect = AvailabilityError.invalid_schedule(
+        issues=(
+            AvailabilityParseIssue(
+                line_number=1,
+                raw_line="bad",
+                code=AvailabilityParseIssueCode.MISSING_SCHEDULE,
+            ),
+        )
+    )
+    err_ix = _make_interaction(guild_id=42, user_id=100)
+    await special_modal.on_submit(err_ix)  # type: ignore[arg-type]
+    assert "Line 1:" in err_ix.response.send_message.await_args.args[0]
+
+    # DatabaseUnavailableError -> GENERIC_ERROR.
+    special_mock.side_effect = DatabaseUnavailableError("db down")
+    db_ix = _make_interaction(guild_id=42, user_id=100)
+    await special_modal.on_submit(db_ix)  # type: ignore[arg-type]
+    db_ix.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
