@@ -32,7 +32,11 @@ from data.availability.validators import (
     UpsertAvailabilityOverridesInput,
     coalesce_override_windows,
 )
-from data.common.errors import UserAvailabilityOverrideCapacityError, UserTimezoneRequiredError
+from data.common.errors import (
+    UserAvailabilityDayOffModeError,
+    UserAvailabilityOverrideCapacityError,
+    UserTimezoneRequiredError,
+)
 from data.common.retry import run_transaction
 from data.common.types import SnowflakeInput
 from data.user_settings import executors as user_settings_executors
@@ -80,7 +84,10 @@ def _resolve_incoming_override(
         and prior.override_mode == AvailabilityOverrideMode.ADD
         and incoming.override_mode == AvailabilityOverrideMode.ADD
     ):
-        merged_windows = coalesce_override_windows(windows=(*prior.windows, *incoming.windows))
+        merged_windows = coalesce_override_windows(
+            windows=(*prior.windows, *incoming.windows),
+            override_date=incoming.override_date,
+        )
         return replace(incoming, windows=merged_windows)
     return incoming
 
@@ -359,10 +366,10 @@ async def handle_update_availability_override_modes(
             else:
                 found_overrides.append(found)
 
-        if params.override_mode == AvailabilityOverrideMode.ADD and any(
-            not override.windows for override in found_overrides
-        ):
-            raise ValueError("Cannot switch a day-off override with no windows to ADD mode")
+        if params.override_mode == AvailabilityOverrideMode.ADD:
+            day_off_dates = tuple(override.override_date for override in found_overrides if not override.windows)
+            if day_off_dates:
+                raise UserAvailabilityDayOffModeError(override_dates=day_off_dates)
 
         dates_to_update = [
             override.override_date for override in found_overrides if override.override_mode != params.override_mode

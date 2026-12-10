@@ -1,14 +1,23 @@
+import asyncio
 from datetime import datetime
 
-from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
+from data.availability.queries import get_user_availability
+from data.availability.types import UserAvailabilitySnapshot
+from data.metrics.constants import MetricName
 from data.user_settings.mutations import update_user_settings
 from data.user_settings.queries import get_user_settings
-from services.common import resolve_now
+from services.availability.projection import has_active_overrides
+from services.availability.types import DEFAULT_AVAILABILITY_LOCKS
+from services.common import resolve_action_now, resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
-from services.metrics import resolve_metric_user_type
+from services.metrics import record_user_scoped_metric
 from services.user_settings.errors import UserSettingsError
-from services.user_settings.types import UpdateTimezoneResult, UserSettingsSnapshot
-from utils.metrics import increment_metric
+from services.user_settings.types import (
+    TimezoneClearImpact,
+    UpdateTimezoneResult,
+    UserSettingsSnapshot,
+)
+from utils.lock import KeyedAsyncLock
 from utils.timezone import (
     MAX_TIMEZONE_AUTOCOMPLETE_RESULTS,
     InvalidTimezoneError,
@@ -19,24 +28,18 @@ from utils.timezone import (
 )
 
 
-def _record_user_settings_metric(
+def _summarize_active_availability(
     *,
-    metric_key: MetricName,
-    user: UserTarget,
-    ctx: GuildContext | None,
-) -> None:
-    if ctx is not None:
-        increment_metric(
-            server_id=ctx.guild_id,
-            metric_key=metric_key,
-            user_type=resolve_metric_user_type(guild_id=ctx.guild_id, user=user),
-        )
-        return
-    increment_metric(
-        server_id=GLOBAL_METRIC_SERVER_ID,
-        metric_key=metric_key,
-        user_type=MetricUserType.REGULAR,
+    snapshot: UserAvailabilitySnapshot,
+    timezone_info: TimezoneInfo | None,
+) -> tuple[bool, bool]:
+    has_weekly = snapshot.has_weekly_windows
+    has_active_ov = (
+        has_active_overrides(overrides=snapshot.overrides, local_now=timezone_info.local_time)
+        if timezone_info is not None
+        else False
     )
+    return has_weekly, has_active_ov
 
 
 async def load_user_settings(
@@ -53,32 +56,70 @@ async def load_user_settings(
     return UserSettingsSnapshot(settings=settings, timezone_info=tz_info)
 
 
+async def inspect_timezone_clear_impact(
+    *,
+    user: UserTarget,
+    now: datetime | None = None,
+) -> TimezoneClearImpact:
+    """Inspects whether clearing `user`'s timezone would delete active or saved availability."""
+    user_id = resolve_user_target_id(target=user)
+    curr_time = resolve_now(now=now)
+    settings, availability = await asyncio.gather(
+        get_user_settings(user_id=user_id, use_cache=False),
+        get_user_availability(user_id=user_id, use_cache=False),
+    )
+    tz_info = get_timezone_info(iana=settings.timezone, now=curr_time) if settings.timezone is not None else None
+    has_weekly, has_active_ov = _summarize_active_availability(
+        snapshot=availability,
+        timezone_info=tz_info,
+    )
+    return TimezoneClearImpact(
+        user_id=user_id,
+        current_timezone=settings.timezone,
+        timezone_info=tz_info,
+        has_weekly_windows=has_weekly,
+        has_active_overrides=has_active_ov,
+        has_any_availability_rows=availability.has_availability,
+    )
+
+
 async def set_user_timezone(
     *,
     user: UserTarget,
     raw_timezone: str | None,
     ctx: GuildContext | None = None,
     now: datetime | None = None,
+    locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
 ) -> UpdateTimezoneResult:
     """Validates and persists a user's timezone from friendly input."""
     user_id = resolve_user_target_id(target=user)
-    curr_time = resolve_now(now=now if now is not None else (ctx.now if ctx is not None else None))
+    curr_time = resolve_action_now(now=now, ctx=ctx)
 
     try:
         canonical_tz = resolve_timezone(raw_timezone=raw_timezone, now=curr_time)
     except InvalidTimezoneError as err:
         raise UserSettingsError.from_timezone_error(error=err) from err
 
-    current = await get_user_settings(user_id=user_id, use_cache=False)
-    previous_timezone = current.timezone
-    saved = await update_user_settings(
-        user_id=user_id,
-        curr_time=curr_time,
-        timezone=canonical_tz,
+    async with locks.acquire(user_id):
+        current, availability = await asyncio.gather(
+            get_user_settings(user_id=user_id, use_cache=False),
+            get_user_availability(user_id=user_id, use_cache=False),
+        )
+        previous_timezone = current.timezone
+        saved = await update_user_settings(
+            user_id=user_id,
+            curr_time=curr_time,
+            timezone=canonical_tz,
+        )
+
+    tz_info = get_timezone_info(iana=canonical_tz, now=curr_time)
+    has_weekly, has_active_ov = _summarize_active_availability(
+        snapshot=availability,
+        timezone_info=tz_info,
     )
     changed = saved.timezone != previous_timezone
     if changed:
-        _record_user_settings_metric(
+        record_user_scoped_metric(
             metric_key=MetricName.USER_SETTINGS_TIMEZONE_UPDATED,
             user=user,
             ctx=ctx,
@@ -86,8 +127,9 @@ async def set_user_timezone(
     return UpdateTimezoneResult(
         settings=saved,
         previous_timezone=previous_timezone,
-        timezone_info=get_timezone_info(iana=canonical_tz, now=curr_time),
+        timezone_info=tz_info,
         changed=changed,
+        has_saved_availability=has_weekly or has_active_ov,
     )
 
 
@@ -96,36 +138,59 @@ async def clear_user_timezone(
     user: UserTarget,
     ctx: GuildContext | None = None,
     now: datetime | None = None,
+    locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
 ) -> UpdateTimezoneResult:
-    """Clears a user's configured timezone if currently set."""
+    """Clears a user's configured timezone (and cascades any saved availability) if currently set."""
     user_id = resolve_user_target_id(target=user)
-    curr_time = resolve_now(now=now if now is not None else (ctx.now if ctx is not None else None))
+    curr_time = resolve_action_now(now=now, ctx=ctx)
 
-    current = await get_user_settings(user_id=user_id, use_cache=False)
-    if current.timezone is None:
-        return UpdateTimezoneResult(
-            settings=current,
-            previous_timezone=None,
-            timezone_info=None,
-            changed=False,
+    async with locks.acquire(user_id):
+        current = await get_user_settings(user_id=user_id, use_cache=False)
+        if current.timezone is None:
+            return UpdateTimezoneResult(
+                settings=current,
+                previous_timezone=None,
+                timezone_info=None,
+                changed=False,
+                has_saved_availability=False,
+                availability_cleared=False,
+                active_availability_cleared=False,
+            )
+
+        existing_avail = await get_user_availability(user_id=user_id, use_cache=False)
+        prev_tz_info = get_timezone_info(iana=current.timezone, now=curr_time)
+        has_weekly, has_active_ov = _summarize_active_availability(
+            snapshot=existing_avail,
+            timezone_info=prev_tz_info,
+        )
+        had_active_availability = has_weekly or has_active_ov
+        had_persisted_availability = existing_avail.has_availability
+        previous_timezone = current.timezone
+        saved = await update_user_settings(
+            user_id=user_id,
+            curr_time=curr_time,
+            timezone=None,
         )
 
-    previous_timezone = current.timezone
-    saved = await update_user_settings(
-        user_id=user_id,
-        curr_time=curr_time,
-        timezone=None,
-    )
-    _record_user_settings_metric(
+    record_user_scoped_metric(
         metric_key=MetricName.USER_SETTINGS_TIMEZONE_CLEARED,
         user=user,
         ctx=ctx,
     )
+    if had_persisted_availability:
+        record_user_scoped_metric(
+            metric_key=MetricName.USER_AVAILABILITY_CLEARED,
+            user=user,
+            ctx=ctx,
+        )
     return UpdateTimezoneResult(
         settings=saved,
         previous_timezone=previous_timezone,
         timezone_info=None,
         changed=True,
+        has_saved_availability=False,
+        availability_cleared=had_persisted_availability,
+        active_availability_cleared=had_active_availability,
     )
 
 
