@@ -1,8 +1,11 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Final
 
+from lark import Token
+
+from services.availability._time_parsing import normalize_weekday_token
 from services.availability.errors import (
     AvailabilityParseIssue,
     AvailabilityParseIssueCode,
@@ -56,13 +59,13 @@ _FULL_MONTH_NAMES: Final[frozenset[str]] = frozenset(
     }
 )
 
-MONTH_PATTERN_ALTS: Final[str] = "|".join(
+_MONTH_PATTERN_ALTS: Final[str] = "|".join(
     alias if alias in _FULL_MONTH_NAMES else rf"{alias}\.?" for alias in sorted(MONTH_ALIAS_MAP, key=len, reverse=True)
 )
 
-WEEKDAY_COMMA_FOLLOW_ALTS: Final[str] = (
-    rf"(?:(?:{MONTH_PATTERN_ALTS})|\d{{4}}-\d{{1,2}}-\d{{1,2}}"
-    rf"|\d+(?:st|nd|rd|th)?[ \t]+(?:{MONTH_PATTERN_ALTS}))(?![A-Za-z0-9])"
+_WEEKDAY_COMMA_FOLLOW_ALTS: Final[str] = (
+    rf"(?:(?:{_MONTH_PATTERN_ALTS})|\d{{4}}-\d{{1,2}}-\d{{1,2}}"
+    rf"|\d+(?:st|nd|rd|th)?[ \t]+(?:{_MONTH_PATTERN_ALTS}))(?![A-Za-z0-9])"
 )
 
 RELATIVE_DAY_OFFSETS: Final[dict[str, int]] = {
@@ -75,6 +78,58 @@ RELATIVE_DAY_OFFSETS: Final[dict[str, int]] = {
 
 _MONTH_MAX_DAYS: Final[tuple[int, ...]] = (0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 _ORDINAL_SUFFIX_RE: Final[re.Pattern[str]] = re.compile(r"^(\d+)(?:st|nd|rd|th)$", re.IGNORECASE)
+_COMMA_YEAR_RE: Final[re.Pattern[str]] = re.compile(r"^,[ \t]*(\d{4})$")
+_ISO_DATE_RE: Final[re.Pattern[str]] = re.compile(r"^(\d{4})-(\d{1,2})-(\d{1,2})$")
+_WEEKDAY_COMMA_RE: Final[re.Pattern[str]] = re.compile(r"^([A-Za-z]+\.?)[ \t]*,$")
+
+_ISO_DATE_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])\d{4}-\d{1,2}-\d{1,2}(?![A-Za-z0-9])/"
+_NUMERIC_DATE_PATTERN: Final[str] = (
+    r"/(?<![A-Za-z0-9])(?:\d{1,4}\/\d{1,2}(?:\/\d{1,4})?|\d{1,2}-\d{1,2}-\d{2,4})(?![A-Za-z0-9])/"
+)
+_COMMA_YEAR_PATTERN: Final[str] = r"/,[ \t]*\d{4}(?![A-Za-z0-9\/]|:\d|-\d{1,2}-\d{1,2}(?![A-Za-z0-9]))/"
+_REL_DAY_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])(?:today|tomorrow|tmrw|tmr|yesterday)(?![A-Za-z0-9])/i"
+_MONTH_PATTERN: Final[str] = rf"/(?<![A-Za-z0-9])(?:{_MONTH_PATTERN_ALTS})(?![A-Za-z0-9])/i"
+_DAY_ORD_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])\d+(?:st|nd|rd|th)(?![A-Za-z0-9])/i"
+_YEAR_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])\d{4}(?![A-Za-z0-9]|:\d)/"
+_INT_PATTERN: Final[str] = r"/(?<![A-Za-z0-9])\d+(?![A-Za-z0-9]|:\d)/"
+
+DATE_ENDPOINT_GRAMMAR_RULES: Final[str] = r"""
+    ?date_endpoint_core: month_first_date
+                       | day_first_date
+                       | ISO_DATE -> iso_date
+                       | REL_DAY -> rel_day
+                       | NUMERIC_DATE -> numeric_date
+                       | WEEKDAY_COMMA month_first_date -> wd_prefixed_date
+                       | WEEKDAY_COMMA day_first_date -> wd_prefixed_date
+                       | WEEKDAY_COMMA ISO_DATE -> wd_prefixed_iso
+                       | WEEKDAY month_first_date -> wd_prefixed_date
+                       | WEEKDAY ISO_DATE -> wd_prefixed_iso
+                       | WEEKDAY DAY_ORD MONTH year_opt -> wd_prefixed_ord_day_first
+
+    month_first_date: MONTH day_num year_opt -> month_first
+    day_first_date: day_num MONTH year_opt -> day_first
+    year_opt: YEAR? -> opt_year
+            | COMMA_YEAR -> comma_year
+
+    day_num: INT | DAY_ORD
+"""
+
+
+def build_date_endpoint_terminals(*, weekday_alts: str) -> str:
+    """Builds the shared Lark terminal declarations for calendar date endpoints."""
+    return (
+        rf"    ISO_DATE.6: {_ISO_DATE_PATTERN}" + "\n"
+        rf"    NUMERIC_DATE.6: {_NUMERIC_DATE_PATTERN}" + "\n"
+        rf"    COMMA_YEAR.6: {_COMMA_YEAR_PATTERN}" + "\n"
+        rf"    REL_DAY.5: {_REL_DAY_PATTERN}" + "\n"
+        rf"    MONTH.4: {_MONTH_PATTERN}" + "\n"
+        rf"    WEEKDAY_COMMA.4: /(?<![A-Za-z0-9])(?:{weekday_alts})[ \t]*,(?=[ \t]*{_WEEKDAY_COMMA_FOLLOW_ALTS})/i"
+        + "\n"
+        rf"    WEEKDAY.3: /(?<![A-Za-z0-9])(?:{weekday_alts})(?![A-Za-z0-9])/i" + "\n"
+        rf"    DAY_ORD.3: {_DAY_ORD_PATTERN}" + "\n"
+        rf"    YEAR.2: {_YEAR_PATTERN}" + "\n"
+        rf"    INT.1: {_INT_PATTERN}"
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,9 +233,9 @@ class DateResolutionContext:
     local_today: date
     horizon_end: date
     max_horizon_days: int
-    max_date_range_days: int
-    line_number: int
-    raw_line: str
+    max_date_range_days: int = 1
+    line_number: int = 1
+    raw_line: str = ""
 
     def issue(
         self,
@@ -241,6 +296,132 @@ def format_month_day(*, value: date) -> str:
     return f"{MONTH_ABBREVS[value.month - 1]} {value.day}"
 
 
+class DateEndpointTransformerMixin:
+    """Shared Lark transformer methods for calendar date endpoints."""
+
+    def day_num(self, items: list[Token]) -> DayPart:
+        return parse_day_number(text=items[0].value)
+
+    def opt_year(self, items: list[Token]) -> YearPart:
+        if not items:
+            return YearPart(year=None, suffix="")
+        raw = items[0].value.strip()
+        return YearPart(year=int(raw), suffix=f" {raw}")
+
+    def comma_year(self, items: list[Token]) -> YearPart:
+        raw = items[0].value.strip()
+        match = _COMMA_YEAR_RE.match(raw)
+        if match is None:  # pragma: no cover - guaranteed by COMMA_YEAR terminal regex
+            raise ValueError(f"Unexpected COMMA_YEAR token: {raw!r}")
+        return YearPart(year=int(match.group(1)), suffix=raw)
+
+    def _build_month_date_endpoint(
+        self,
+        *,
+        month_raw: str,
+        day_part: DayPart,
+        year_part: YearPart,
+        is_month_first: bool,
+    ) -> MonthDateEndpoint:
+        base = f"{month_raw} {day_part.raw}" if is_month_first else f"{day_part.raw} {month_raw}"
+        return MonthDateEndpoint(
+            raw=f"{base}{year_part.suffix}",
+            month=normalize_month_token(text=month_raw),
+            day=day_part.day,
+            day_digits=day_part.day_digits,
+            year=year_part.year,
+        )
+
+    def month_first(self, items: list[object]) -> MonthDateEndpoint:
+        month_tok, day_part, year_part = items
+        assert isinstance(month_tok, Token)
+        assert isinstance(day_part, DayPart)
+        assert isinstance(year_part, YearPart)
+        return self._build_month_date_endpoint(
+            month_raw=month_tok.value.strip(),
+            day_part=day_part,
+            year_part=year_part,
+            is_month_first=True,
+        )
+
+    def day_first(self, items: list[object]) -> MonthDateEndpoint:
+        day_part, month_tok, year_part = items
+        assert isinstance(day_part, DayPart)
+        assert isinstance(month_tok, Token)
+        assert isinstance(year_part, YearPart)
+        return self._build_month_date_endpoint(
+            month_raw=month_tok.value.strip(),
+            day_part=day_part,
+            year_part=year_part,
+            is_month_first=False,
+        )
+
+    def iso_date(self, items: list[Token]) -> IsoDateEndpoint:
+        raw = items[0].value.strip()
+        match = _ISO_DATE_RE.match(raw)
+        if match is None:  # pragma: no cover - guaranteed by ISO_DATE terminal regex
+            raise ValueError(f"Unexpected ISO_DATE token: {raw!r}")
+        return IsoDateEndpoint(
+            raw=raw,
+            year=int(match.group(1)),
+            month=int(match.group(2)),
+            day=int(match.group(3)),
+        )
+
+    def rel_day(self, items: list[Token]) -> RelativeDayEndpoint:
+        raw = items[0].value.strip()
+        return RelativeDayEndpoint(raw=raw, offset_days=RELATIVE_DAY_OFFSETS[raw.lower()])
+
+    def numeric_date(self, items: list[Token]) -> RejectedDateEndpoint:
+        return RejectedDateEndpoint(
+            raw=items[0].value.strip(),
+            code=AvailabilityParseIssueCode.AMBIGUOUS_NUMERIC_DATE,
+        )
+
+    def _attach_weekday_prefix[EndpointT: (MonthDateEndpoint, IsoDateEndpoint)](
+        self,
+        *,
+        wd_raw: str,
+        endpoint: EndpointT,
+    ) -> EndpointT:
+        comma_match = _WEEKDAY_COMMA_RE.match(wd_raw.strip())
+        if comma_match is not None:
+            wd_name = comma_match.group(1)
+            prefix = f"{wd_name},"
+        else:
+            wd_name = wd_raw.strip()
+            prefix = wd_name
+        weekday_idx = normalize_weekday_token(text=wd_name)
+        return replace(endpoint, raw=f"{prefix} {endpoint.raw}", expected_weekday=weekday_idx)
+
+    def wd_prefixed_date(self, items: list[object]) -> MonthDateEndpoint:
+        wd_tok, endpoint = items
+        assert isinstance(wd_tok, Token)
+        assert isinstance(endpoint, MonthDateEndpoint)
+        return self._attach_weekday_prefix(wd_raw=wd_tok.value, endpoint=endpoint)
+
+    def wd_prefixed_iso(self, items: list[object]) -> IsoDateEndpoint:
+        wd_tok, iso_tok = items
+        assert isinstance(wd_tok, Token)
+        assert isinstance(iso_tok, Token)
+        return self._attach_weekday_prefix(wd_raw=wd_tok.value, endpoint=self.iso_date([iso_tok]))
+
+    def wd_prefixed_ord_day_first(self, items: list[object]) -> MonthDateEndpoint:
+        wd_tok, day_ord_tok, month_tok, year_part = items
+        assert isinstance(wd_tok, Token)
+        assert isinstance(day_ord_tok, Token)
+        assert isinstance(month_tok, Token)
+        assert isinstance(year_part, YearPart)
+        day_part = parse_day_number(text=day_ord_tok.value)
+        day_first_ep = self._build_month_date_endpoint(
+            month_raw=month_tok.value.strip(),
+            day_part=day_part,
+            year_part=year_part,
+            is_month_first=False,
+        )
+        return self._attach_weekday_prefix(wd_raw=wd_tok.value, endpoint=day_first_ep)
+
+
 def _safe_date(*, year: int, month: int, day: int) -> date | None:
     try:
         return date(year, month, day)
@@ -271,6 +452,7 @@ def _check_date_bounds(
             code=AvailabilityParseIssueCode.DATE_OUT_OF_RANGE,
             token=token,
             resolved_date=resolved,
+            limit=ctx.max_horizon_days,
         )
     return None
 
@@ -337,6 +519,7 @@ def _resolve_inferred_month_day(
             code=AvailabilityParseIssueCode.DATE_OUT_OF_RANGE,
             token=token,
             resolved_date=d_this,
+            limit=ctx.max_horizon_days,
         )
 
     if d_next is not None and d_next <= ctx.horizon_end:
@@ -348,6 +531,7 @@ def _resolve_inferred_month_day(
                 code=AvailabilityParseIssueCode.DATE_OUT_OF_RANGE,
                 token=token,
                 resolved_date=d_next,
+                limit=ctx.max_horizon_days,
             )
         if d_this is not None and (ctx.local_today - d_this) <= timedelta(days=ctx.max_horizon_days):
             return d_this, ctx.issue(
@@ -371,6 +555,7 @@ def _resolve_inferred_month_day(
         code=AvailabilityParseIssueCode.DATE_OUT_OF_RANGE,
         token=token,
         resolved_date=d_next,
+        limit=ctx.max_horizon_days,
     )
 
 
@@ -720,6 +905,7 @@ def _resolve_date_range_node(
                     code=start_bound_issue.code,
                     token=f"{start.raw}{range_sep}{end.raw}",
                     resolved_date=start_bound_issue.resolved_date,
+                    limit=start_bound_issue.limit,
                 ),
             )
         else:
@@ -800,3 +986,20 @@ def resolve_date_items(
             ordered_dates.append(ep_res.resolved_date)
 
     return tuple(ordered_dates), issues
+
+
+def resolve_date_endpoint(
+    *,
+    endpoint: DateEndpoint,
+    ctx: DateResolutionContext,
+    check_bounds: bool = True,
+    override_year: int | None = None,
+) -> tuple[date | None, AvailabilityParseIssue | None]:
+    """Resolves a single parsed `DateEndpoint` AST node into `(resolved_date, issue)`."""
+    res = _resolve_endpoint(
+        endpoint=endpoint,
+        ctx=ctx,
+        check_bounds=check_bounds,
+        override_year=override_year,
+    )
+    return res.resolved_date, res.issue

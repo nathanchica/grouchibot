@@ -7,6 +7,7 @@ from services.availability.errors import (
     AvailabilityError,
     AvailabilityErrorCode,
     AvailabilityErrorContext,
+    AvailabilityFindTimeReason,
     AvailabilityParseIssue,
     AvailabilityParseIssueCode,
 )
@@ -20,9 +21,11 @@ from services.availability.special_parser import (
 )
 from services.availability.types import (
     AVAILABILITY_OVERRIDE_MAX_HORIZON_DAYS,
+    MAX_FIND_WHEN_INPUT_LENGTH,
     MAX_SCHEDULE_INPUT_LENGTH,
     MAX_SCHEDULE_RULES,
     MAX_SPECIAL_DATE_RANGE_DAYS,
+    MIN_FIND_OFFSET_SECONDS,
     MINUTES_PER_DAY,
     MONTH_ABBREVS,
     USER_MAX_AVAILABILITY_OVERRIDES,
@@ -540,11 +543,24 @@ def format_mention_availability_redirect_message(*, action: AvailabilityMentionA
     return "Please use `/availability` slash commands to manage your availability."
 
 
+def _format_day_count(*, count: int) -> str:
+    return f"{count} {'day' if count == 1 else 'days'}"
+
+
+def _format_weekday_date_mismatch(*, token_preview: str | None, resolved_date: date | None) -> str:
+    if token_preview is not None and resolved_date is not None:
+        expected_day = WEEKDAY_ABBREVS[resolved_date.weekday()]
+        return f"Weekday in `{token_preview}` does not match {resolved_date.isoformat()} ({expected_day})."
+    if token_preview is not None:
+        return f"Weekday does not match the calendar date in `{token_preview}`."
+    return "Weekday does not match the calendar date."
+
+
 def format_availability_parse_issue(*, issue: AvailabilityParseIssue) -> str:
     """Formats a single line-scoped `AvailabilityParseIssue` into clear user guidance."""
     prefix = f"Line {issue.line_number}: "
-    token_preview = format_code_preview(text=issue.token) if issue.token else None
-    raw_preview = format_code_preview(text=issue.raw_line) if issue.raw_line else None
+    token_preview = (format_code_preview(text=issue.token) or None) if issue.token else None
+    raw_preview = (format_code_preview(text=issue.raw_line) or None) if issue.raw_line else None
 
     match issue.code:
         case AvailabilityParseIssueCode.EMPTY_RULE:
@@ -620,9 +636,10 @@ def format_availability_parse_issue(*, issue: AvailabilityParseIssue) -> str:
             return f"{prefix}Date{date_note} is in the past in your timezone."
         case AvailabilityParseIssueCode.DATE_OUT_OF_RANGE:
             horizon = issue.limit if issue.limit is not None else AVAILABILITY_OVERRIDE_MAX_HORIZON_DAYS
+            day_label = _format_day_count(count=horizon)
             if token_preview is not None:
-                return f"{prefix}Date `{token_preview}` is more than {horizon} days ahead."
-            return f"{prefix}Date is more than {horizon} days ahead."
+                return f"{prefix}Date `{token_preview}` is more than {day_label} ahead."
+            return f"{prefix}Date is more than {day_label} ahead."
         case AvailabilityParseIssueCode.INVALID_DATE_RANGE:
             if issue.start_token and issue.end_token:
                 start_prev = format_code_preview(text=issue.start_token)
@@ -634,15 +651,11 @@ def format_availability_parse_issue(*, issue: AvailabilityParseIssue) -> str:
             actual = f" ({issue.actual_count} days)" if issue.actual_count is not None else ""
             return f"{prefix}Date range{actual} exceeds the maximum of {max_days} days per rule."
         case AvailabilityParseIssueCode.WEEKDAY_DATE_MISMATCH:
-            if token_preview is not None and issue.resolved_date is not None:
-                expected_day = WEEKDAY_ABBREVS[issue.resolved_date.weekday()]
-                return (
-                    f"{prefix}Weekday in `{token_preview}` does not match "
-                    f"{issue.resolved_date.isoformat()} ({expected_day})."
-                )
-            if token_preview is not None:
-                return f"{prefix}Weekday does not match the calendar date in `{token_preview}`."
-            return f"{prefix}Weekday does not match the calendar date."
+            mismatch = _format_weekday_date_mismatch(
+                token_preview=token_preview,
+                resolved_date=issue.resolved_date,
+            )
+            return f"{prefix}{mismatch}"
         case AvailabilityParseIssueCode.CONFLICTING_MODE_AND_OFF:
             return f"{prefix}Cannot combine `+` / `add` with `off` on the same date rule."
         case AvailabilityParseIssueCode.CONFLICTING_DATE_OVERRIDE:
@@ -665,6 +678,91 @@ def format_availability_parse_issue(*, issue: AvailabilityParseIssue) -> str:
             return f"{prefix}Combined special hours{date_note} cannot exceed 24 hours on a single date."
         case _:
             assert_never(issue.code)
+
+
+def format_availability_find_time_error(
+    *,
+    reason: AvailabilityFindTimeReason,
+    context: AvailabilityErrorContext,
+) -> str:
+    """Formats a user-facing error message for `/availability find <when>` parse/validation errors."""
+    token_preview = (format_code_preview(text=context.token) or None) if context.token else None
+
+    match reason:
+        case AvailabilityFindTimeReason.TOO_LONG:
+            limit = context.limit if context.limit is not None else MAX_FIND_WHEN_INPUT_LENGTH
+            return f"Time query is too long (maximum {limit:,} characters)."
+        case AvailabilityFindTimeReason.SYNTAX_ERROR:
+            head = (
+                f"Could not understand `{token_preview}`."
+                if token_preview is not None
+                else "Could not understand that time."
+            )
+            return f"{head} Try `now`, `in 2hrs`, `6pm`, `tomorrow 6pm`, `Fri 6pm`, or `Dec 12 3pm`."
+        case AvailabilityFindTimeReason.MISSING_TIME:
+            if token_preview is not None:
+                return f"Please include a time with `{token_preview}` (e.g. `tomorrow 6pm`, `Dec 12 3pm`, `Fri 6pm`)."
+            return "Please include a time with that date (e.g. `tomorrow 6pm`, `Dec 12 3pm`, `Fri 6pm`)."
+        case AvailabilityFindTimeReason.INVALID_TIME_VALUE:
+            if token_preview is not None:
+                return f"`{token_preview}` is not a valid clock time."
+            return "Invalid clock time."
+        case AvailabilityFindTimeReason.INVALID_TIME_2400:
+            return "`24:00` is not a valid time; use `00:00` or `12am` for midnight."
+        case AvailabilityFindTimeReason.MISSING_MERIDIEM:
+            if token_preview is not None:
+                return f"Add `am`/`pm` or use `HH:MM` 24-hour time for `{token_preview}` (e.g. `6pm` or `18:00`)."
+            return "Add `am`/`pm` or use `HH:MM` 24-hour time (e.g. `6pm` or `18:00`)."
+        case AvailabilityFindTimeReason.AMBIGUOUS_NUMERIC_DATE:
+            if token_preview is not None:
+                return (
+                    f"Numeric date `{token_preview}` is ambiguous; use month names or `YYYY-MM-DD` "
+                    "(e.g. `Dec 12 3pm` or `2026-12-12 3pm`)."
+                )
+            return "Numeric date is ambiguous; use month names or `YYYY-MM-DD` (e.g. `Dec 12 3pm` or `2026-12-12 3pm`)."
+        case AvailabilityFindTimeReason.INVALID_CALENDAR_DATE:
+            if token_preview is not None:
+                return f"`{token_preview}` is not a valid calendar date."
+            return "Invalid calendar date."
+        case AvailabilityFindTimeReason.WEEKDAY_DATE_MISMATCH:
+            return _format_weekday_date_mismatch(token_preview=token_preview, resolved_date=context.resolved_date)
+        case AvailabilityFindTimeReason.PAST_TIME:
+            if token_preview is not None:
+                return f"That time (`{token_preview}`) is in the past in your timezone."
+            return "That time is in the past in your timezone."
+        case AvailabilityFindTimeReason.OUT_OF_RANGE:
+            horizon = context.limit if context.limit is not None else AVAILABILITY_OVERRIDE_MAX_HORIZON_DAYS
+            day_label = _format_day_count(count=horizon)
+            if token_preview is not None:
+                return f"Time `{token_preview}` is more than {day_label} ahead."
+            return f"Time is more than {day_label} ahead."
+        case AvailabilityFindTimeReason.MISSING_DURATION:
+            return "Please specify a duration after `in` (e.g. `in 2hrs`, `in 30m`, `in 1h 30m`)."
+        case AvailabilityFindTimeReason.INVALID_DURATION:
+            if token_preview is not None:
+                return (
+                    f"Could not understand relative time `in {token_preview}` (e.g. `in 2hrs`, `in 30m`, `in 1h 30m`)."
+                )
+            return "Could not understand that relative time (e.g. `in 2hrs`, `in 30m`, `in 1h 30m`)."
+        case AvailabilityFindTimeReason.MISSING_DURATION_UNIT:
+            if token_preview is not None:
+                return f"Please include a time unit with `{token_preview}` (e.g. `in 2hrs`, `in 30m`)."
+            return "Please include a time unit (e.g. `in 2hrs`, `in 30m`)."
+        case AvailabilityFindTimeReason.NON_POSITIVE_DURATION:
+            return "Relative time offset must be greater than zero (e.g. `in 2hrs`, `in 30m`)."
+        case AvailabilityFindTimeReason.DURATION_TOO_SHORT:
+            min_seconds = context.limit if context.limit is not None else MIN_FIND_OFFSET_SECONDS
+            if min_seconds % 60 == 0:
+                mins = min_seconds // 60
+                unit_label = f"{mins} {'minute' if mins == 1 else 'minutes'}"
+            else:
+                unit_label = f"{min_seconds} {'second' if min_seconds == 1 else 'seconds'}"
+            return f"Relative time offset must be at least {unit_label} (e.g. `in 30m`, `in 2hrs`)."
+        case AvailabilityFindTimeReason.DURATION_TOO_LONG:
+            horizon = context.limit if context.limit is not None else AVAILABILITY_OVERRIDE_MAX_HORIZON_DAYS
+            return f"Relative time offset cannot be more than {_format_day_count(count=horizon)} ahead."
+        case _:
+            assert_never(reason)
 
 
 def format_availability_error_message(*, error: AvailabilityError) -> str:
@@ -703,7 +801,16 @@ def format_availability_error_message(*, error: AvailabilityError) -> str:
                 shown.append(f"...and {remaining} more {noun}.")
             body = "\n".join(shown)
             return f"Could not save availability due to schedule errors:\n{body}"
+        case AvailabilityErrorCode.INVALID_FIND_TIME:
+            if ctx.find_reason is None:
+                raise TypeError(f"Unsupported availability error: {type(error).__name__} ({error.code!r})")
+            return format_availability_find_time_error(reason=ctx.find_reason, context=ctx)
         case AvailabilityErrorCode.TIMEZONE_REQUIRED:
+            if ctx.action == "find":
+                return (
+                    "Please set your timezone first using `/settings timezone <timezone>` "
+                    "before finding available members."
+                )
             return (
                 "Please set your timezone first using `/settings timezone <timezone>` "
                 "before managing your availability."

@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import IntEnum
 from typing import Final, assert_never
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from data.availability.constants import (
     AVAILABILITY_OVERRIDE_MAX_HORIZON_DAYS as AVAILABILITY_OVERRIDE_MAX_HORIZON_DAYS,
@@ -53,6 +54,7 @@ from utils.lock import KeyedAsyncLock
 from utils.timezone import TimezoneInfo
 
 NOON_MINUTE: Final[int] = MINUTES_PER_DAY // 2
+SECONDS_PER_DAY: Final[int] = MINUTES_PER_DAY * 60
 WEEKDAY_ABBREVS: Final[tuple[str, ...]] = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 MONTH_ABBREVS: Final[tuple[str, ...]] = (
     "Jan",
@@ -71,8 +73,10 @@ MONTH_ABBREVS: Final[tuple[str, ...]] = (
 MAX_SCHEDULE_INPUT_LENGTH: Final[int] = 1000
 MAX_SCHEDULE_RULES: Final[int] = 50
 MAX_SPECIAL_DATE_RANGE_DAYS: Final[int] = 31
+MAX_FIND_WHEN_INPUT_LENGTH: Final[int] = 200
+MIN_FIND_OFFSET_SECONDS: Final[int] = 60
 MIN_SPONTANEOUS_DURATION_SECONDS: Final[int] = AVAILABILITY_SLOT_MINUTES * 60
-MAX_SPONTANEOUS_DURATION_SECONDS: Final[int] = MINUTES_PER_DAY * 60
+MAX_SPONTANEOUS_DURATION_SECONDS: Final[int] = SECONDS_PER_DAY
 DEFAULT_EFFECTIVE_VIEW_DAYS: Final[int] = 7
 DEFAULT_AVAILABILITY_LOCKS: Final[KeyedAsyncLock[int]] = KeyedAsyncLock()
 
@@ -94,6 +98,18 @@ class Weekday(IntEnum):
 WEEKDAYS: Final[tuple[Weekday, ...]] = (Weekday.MON, Weekday.TUE, Weekday.WED, Weekday.THU, Weekday.FRI)
 WEEKEND_DAYS: Final[tuple[Weekday, ...]] = (Weekday.SAT, Weekday.SUN)
 ALL_WEEKDAYS: Final[tuple[Weekday, ...]] = tuple(Weekday)
+
+
+def coerce_zoneinfo(*, timezone: str | ZoneInfo) -> ZoneInfo:
+    """Coerces an IANA timezone string or `ZoneInfo` instance into a validated `ZoneInfo`."""
+    if isinstance(timezone, ZoneInfo):
+        return timezone
+    if isinstance(timezone, str) and timezone.strip():
+        try:
+            return ZoneInfo(timezone.strip())
+        except ZoneInfoNotFoundError as err:
+            raise ValueError(f"Unknown IANA timezone: {timezone!r}") from err
+    raise ValueError("timezone must be a valid IANA timezone name or ZoneInfo")
 
 
 def require_plain_int(*, value: object, name: str) -> int:
@@ -524,3 +540,14 @@ class UpdateSpecialOverrideModesResult(_SpecialOverrideFeedbackMixin):
     @property
     def _feedback_overrides(self) -> tuple[AvailabilityOverride, ...]:
         return self.updated_overrides
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedFindTime:
+    """Resolved UTC target timestamp for `/availability find`."""
+
+    target_utc: datetime
+    is_now: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "target_utc", ensure_utc_datetime(self.target_utc))
