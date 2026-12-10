@@ -399,7 +399,13 @@ class DiscordErrorAlertHandler(logging.Handler):
 
     def _extra_secrets(self) -> tuple[str, ...]:
         secrets = [self._webhook_url]
-        for env_name in ("DISCORD_TOKEN", "DATABASE_URL", "DIRECT_DATABASE_URL", ALERT_WEBHOOK_ENV_VAR):
+        for env_name in (
+            "DISCORD_TOKEN",
+            "DATABASE_URL",
+            "DIRECT_DATABASE_URL",
+            "CLASSICRANK_API_KEY",
+            ALERT_WEBHOOK_ENV_VAR,
+        ):
             val = os.getenv(env_name, "").strip()
             if val:
                 secrets.append(val)
