@@ -17,9 +17,9 @@ from data.user_characters.models import UserCharacter
 from data.user_characters.mutations import create_user_character, delete_user_character
 from data.user_characters.queries import get_user_character_by_name, get_user_characters
 from data.user_characters.validators import normalize_character_name, normalize_character_name_key
-from services.classicrank.actions import lookup_classicrank_character
+from services.classicrank.actions import lookup_classicrank_character, lookup_classicrank_characters
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
-from services.classicrank.types import ClassicRankLookupResult
+from services.classicrank.types import ClassicRankBatchLookupResult, ClassicRankLookupResult
 from services.common import resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.metrics import resolve_metric_user_type
@@ -80,14 +80,42 @@ async def load_user_characters(
     *,
     user: UserTarget,
     use_cache: bool = True,
+    include_classicrank: bool = False,
+    ctx: GuildContext | None = None,
+    now: datetime | None = None,
 ) -> UserCharactersSnapshot:
-    """Loads a user's registered characters ordered oldest-first."""
+    """Loads a user's registered characters ordered oldest-first, optionally enriched via ClassicRank."""
     user_id = resolve_user_target_id(target=user)
     characters = await get_user_characters(user_id=user_id, use_cache=use_cache)
+    classicrank_lookup: ClassicRankBatchLookupResult | None = None
+    if include_classicrank and characters:
+        lookup_now = now if now is not None else (ctx.now if ctx is not None else None)
+        try:
+            classicrank_lookup = await lookup_classicrank_characters(
+                names=[char.name for char in characters],
+                now=lookup_now,
+            )
+        except ClassicRankError as err:
+            if err.code is not ClassicRankErrorCode.AUTH_FAILED:
+                logger.warning(
+                    "ClassicRank list lookup failed (%s) for user %s in server %s",
+                    err.code.value,
+                    user_id,
+                    ctx.guild_id if ctx is not None else None,
+                )
+        except Exception:
+            logger.warning(
+                "Unexpected error during ClassicRank list lookup for user %s in server %s",
+                user_id,
+                ctx.guild_id if ctx is not None else None,
+                exc_info=True,
+            )
+
     return UserCharactersSnapshot(
         user_id=user_id,
         characters=tuple(characters),
         max_characters=USER_MAX_CHARACTERS,
+        classicrank_lookup=classicrank_lookup,
     )
 
 

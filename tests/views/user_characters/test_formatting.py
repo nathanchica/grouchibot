@@ -8,7 +8,11 @@ from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_
 from data.user_characters.models import UserCharacter
 from services.classicrank.constants import CLASSICRANK_CHARACTER_NAME_MAX_LENGTH, CLASSICRANK_SITE_URL
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode, ClassicRankErrorContext
-from services.classicrank.types import ClassicRankLookupResult, ClassicRankLookupSource
+from services.classicrank.types import (
+    ClassicRankBatchLookupResult,
+    ClassicRankLookupResult,
+    ClassicRankLookupSource,
+)
 from services.user_characters.errors import (
     UserCharactersError,
     UserCharactersErrorCode,
@@ -34,6 +38,7 @@ from views.user_characters.formatting import (
     format_character_view_header,
     format_classicrank_error_message,
     format_unverified_character_header,
+    format_user_character_list_entry,
     format_user_characters_error_message,
 )
 
@@ -128,6 +133,136 @@ def test_build_user_characters_list_embed_empty_populated_and_fallbacks() -> Non
     )
     assert fallback_embed.author.name == "User 999's Characters"
     assert fallback_embed.author.icon_url is None
+
+
+def test_format_user_character_list_entry_and_enriched_list_embed() -> None:
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    target = _make_target(user_id=222, display_name="Alice")
+
+    char_linked = UserCharacter(id=1, user_id=222, name="grouchi", normalized_name="grouchi", created_at=t0)
+    char_unlinked = UserCharacter(id=2, user_id=222, name="NoLink", normalized_name="nolink", created_at=t0)
+    char_no_job = UserCharacter(id=3, user_id=222, name="Jobless", normalized_name="jobless", created_at=t0)
+    char_missing = UserCharacter(id=4, user_id=222, name="Dark Knight", normalized_name="dark knight", created_at=t0)
+    char_escaped = UserCharacter(
+        id=5,
+        user_id=222,
+        name="[Hero]* @here",
+        normalized_name="[hero]* @here",
+        created_at=t0,
+    )
+
+    cr_linked = ClassicRankCharacter(
+        world="windia",
+        name="grouchi",
+        display_name="Grouchi",
+        level=60,
+        job="Bandit",
+        fame=15,
+        profile_url="  https://classicrank.com/user/windia/grouchi  ",
+    )
+    cr_bad_url = ClassicRankCharacter(
+        world="windia",
+        name="NoLink",
+        display_name="NoLink",
+        level=45,
+        job="Cleric",
+        fame=2,
+        profile_url="javascript:alert(1)",
+    )
+    cr_no_job_linked = ClassicRankCharacter(
+        world="windia",
+        name="Jobless",
+        display_name="Jobless",
+        level=12,
+        job="   ",
+        fame=0,
+        profile_url="https://classicrank.com/user/windia/Jobless",
+    )
+    cr_no_job_unlinked = ClassicRankCharacter(
+        world="windia",
+        name="Jobless",
+        display_name="Jobless",
+        level=12,
+        job=None,
+        fame=0,
+        profile_url=None,
+    )
+    cr_escaped = ClassicRankCharacter(
+        world="windia",
+        name="[Hero]* @here",
+        display_name="[Hero]* @here",
+        level=75,
+        job="[Crusader]* @everyone",
+        fame=99,
+        profile_url="https://classicrank.com/user/windia/Hero",
+    )
+
+    assert format_user_character_list_entry(index=1, character=char_linked) == "**1.** grouchi"
+    assert (
+        format_user_character_list_entry(index=1, character=char_linked, classicrank_character=cr_linked)
+        == "**1.** [grouchi](https://classicrank.com/user/windia/grouchi) (Bandit Lv. 60)"
+    )
+    assert (
+        format_user_character_list_entry(index=2, character=char_unlinked, classicrank_character=cr_bad_url)
+        == "**2.** NoLink (Cleric Lv. 45)"
+    )
+    assert (
+        format_user_character_list_entry(index=3, character=char_no_job, classicrank_character=cr_no_job_linked)
+        == "**3.** [Jobless](https://classicrank.com/user/windia/Jobless) (Lv. 12)"
+    )
+    assert (
+        format_user_character_list_entry(index=3, character=char_no_job, classicrank_character=cr_no_job_unlinked)
+        == "**3.** Jobless (Lv. 12)"
+    )
+
+    escaped_entry = format_user_character_list_entry(index=5, character=char_escaped, classicrank_character=cr_escaped)
+    assert escaped_entry == (
+        "**5.** [\\[Hero\\]\\* @\u200bhere](https://classicrank.com/user/windia/Hero) "
+        "(\\[Crusader\\]\\* @\u200beveryone Lv. 75)"
+    )
+    assert "@here" not in escaped_entry
+    assert "@everyone" not in escaped_entry
+
+    # Batch lookup uses case-insensitive matching against UserCharacter.name and omits missing entries
+    batch_lookup = ClassicRankBatchLookupResult(
+        results=(
+            (
+                "GROUCHI",
+                ClassicRankLookupResult(character=cr_linked, fetched_at=t0, source=ClassicRankLookupSource.API),
+            ),
+            (
+                "nolink",
+                ClassicRankLookupResult(character=cr_bad_url, fetched_at=t0, source=ClassicRankLookupSource.CACHE),
+            ),
+            (
+                "jobless",
+                ClassicRankLookupResult(
+                    character=cr_no_job_linked,
+                    fetched_at=t0,
+                    source=ClassicRankLookupSource.STALE_FALLBACK,
+                ),
+            ),
+        ),
+        invalid_names=("Dark Knight",),
+    )
+    enriched_embed = build_user_characters_list_embed(
+        snapshot=UserCharactersSnapshot(
+            user_id=222,
+            characters=(char_linked, char_unlinked, char_no_job, char_missing),
+            max_characters=USER_MAX_CHARACTERS,
+            classicrank_lookup=batch_lookup,
+        ),
+        target=target,  # type: ignore[arg-type]
+        is_self=True,
+    )
+    assert enriched_embed.description is not None
+    assert enriched_embed.description.splitlines() == [
+        "**1.** [grouchi](https://classicrank.com/user/windia/grouchi) (Bandit Lv. 60)",
+        "**2.** NoLink (Cleric Lv. 45)",
+        "**3.** [Jobless](https://classicrank.com/user/windia/Jobless) (Lv. 12)",
+        "**4.** Dark Knight",
+    ]
+    assert enriched_embed.footer.text == "4/10 characters"
 
 
 def test_format_user_characters_error_message_exhaustive_and_type_checks() -> None:
@@ -473,7 +608,8 @@ def test_format_unverified_character_header_and_register_prompt() -> None:
     )
     not_found_prompt = format_character_register_prompt(prepared=not_found_prepared)
     assert "not found on ClassicRank" in not_found_prompt
-    assert "may not have been scanned" in not_found_prompt
+    assert "might not have been scanned yet" in not_found_prompt
+    assert "only Windia is currently supported" in not_found_prompt
     assert "typed your character name correctly" in not_found_prompt
     assert "**\\[Ghost\\]\\* @\u200bhere**" in not_found_prompt
     assert "@here" not in not_found_prompt

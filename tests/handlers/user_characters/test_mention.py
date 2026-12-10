@@ -15,6 +15,7 @@ from handlers.common import (
 from handlers.user_characters.mention import handle_mention_characters
 from services.classicrank.errors import ClassicRankError
 from services.classicrank.types import (
+    ClassicRankBatchLookupResult,
     ClassicRankCharacter,
     ClassicRankLookupResult,
     ClassicRankLookupSource,
@@ -234,9 +235,34 @@ async def test_handle_mention_characters_add_remove_and_list():
 
     # List self
     list_self_context = _make_context(in_guild=True, actor_id=222)
+    self_lookup = ClassicRankBatchLookupResult(
+        results=(
+            (
+                "grouchi",
+                ClassicRankLookupResult(
+                    character=ClassicRankCharacter(
+                        world="windia",
+                        name="grouchi",
+                        display_name="grouchi",
+                        level=60,
+                        job="Bandit",
+                        fame=10,
+                        profile_url="https://classicrank.com/user/windia/grouchi",
+                    ),
+                    fetched_at=t0,
+                    source=ClassicRankLookupSource.API,
+                ),
+            ),
+        ),
+        missing_names=("Hero",),
+    )
     self_snap = UserCharactersSnapshot(
         user_id=222,
-        characters=(UserCharacter(id=1, user_id=222, name="Hero", normalized_name="hero", created_at=t0),),
+        characters=(
+            UserCharacter(id=1, user_id=222, name="grouchi", normalized_name="grouchi", created_at=t0),
+            UserCharacter(id=2, user_id=222, name="Hero", normalized_name="hero", created_at=t0),
+        ),
+        classicrank_lookup=self_lookup,
     )
     with (
         patch(
@@ -249,13 +275,20 @@ async def test_handle_mention_characters_add_remove_and_list():
         ),
     ):
         await handle_mention_characters(bot=bot, context=list_self_context, args="list")
-    mock_load.assert_awaited_once_with(user=list_self_context.author, use_cache=False)
+    mock_load.assert_awaited_once()
+    assert mock_load.await_args.kwargs["user"] is list_self_context.author
+    assert mock_load.await_args.kwargs["use_cache"] is False
+    assert mock_load.await_args.kwargs["include_classicrank"] is True
+    assert isinstance(mock_load.await_args.kwargs["ctx"], GuildContext)
+    assert mock_load.await_args.kwargs["ctx"].guild_id == 111
     assert get_mention_metric_command(context=list_self_context) == "characters.list"
     assert is_mention_command_succeeded(context=list_self_context) is True
     sent_embed = list_self_context.reply.await_args.kwargs["embed"]
     assert isinstance(sent_embed, discord.Embed)
     assert sent_embed.author.name == "Alice's Characters"
-    assert sent_embed.description == "**1.** Hero"
+    assert sent_embed.description == (
+        "**1.** [grouchi](https://classicrank.com/user/windia/grouchi) (Bandit Lv. 60)\n**2.** Hero"
+    )
 
     # List target member and delivery failure handling
     target_member = MagicMock(spec=discord.Member)
@@ -284,7 +317,12 @@ async def test_handle_mention_characters_add_remove_and_list():
         ),
     ):
         await handle_mention_characters(bot=bot, context=list_other_context, args="list <@333>")
-    mock_other_load.assert_awaited_once_with(user=target_member, use_cache=False)
+    mock_other_load.assert_awaited_once()
+    assert mock_other_load.await_args.kwargs["user"] is target_member
+    assert mock_other_load.await_args.kwargs["use_cache"] is False
+    assert mock_other_load.await_args.kwargs["include_classicrank"] is True
+    assert isinstance(mock_other_load.await_args.kwargs["ctx"], GuildContext)
+    assert mock_other_load.await_args.kwargs["ctx"].guild_id == 111
     assert get_command_metric_outcome(target=list_other_context) is MetricOutcome.ERROR
     assert is_mention_command_succeeded(context=list_other_context) is False
 

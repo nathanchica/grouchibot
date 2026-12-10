@@ -3,8 +3,9 @@ from typing import Final, assert_never
 
 import discord
 
+from data.classicrank.constants import CLASSICRANK_URL_MAX_LENGTH
 from data.classicrank.types import ClassicRankCharacter
-from data.common.validators import ensure_utc_datetime
+from data.common.validators import ensure_utc_datetime, normalize_http_url
 from data.config.constants import DEFAULT_EMBED_COLOR
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
@@ -72,7 +73,9 @@ def format_character_register_prompt(*, prepared: PrepareAddUserCharacterResult)
             return CHARACTER_REGISTER_CONFIRM_PROMPT
         case CharacterAddLookupStatus.NOT_FOUND:
             return (
-                f"Character **{escaped_name}** was not found on ClassicRank — it may not have been scanned yet.\n"
+                f"Character **{escaped_name}** was not found on ClassicRank. "
+                "That character might not have been scanned yet, or your character may be in a different world "
+                "(only Windia is currently supported).\n"
                 f"Are you sure you typed your character name correctly and still want to register **{escaped_name}**?"
             )
         case CharacterAddLookupStatus.UNAVAILABLE:
@@ -82,6 +85,38 @@ def format_character_register_prompt(*, prepared: PrepareAddUserCharacterResult)
             )
         case _:
             assert_never(prepared.lookup_status)
+
+
+def _normalize_profile_url(*, profile_url: str | None) -> str | None:
+    if not isinstance(profile_url, str):
+        return None
+    return normalize_http_url(url=profile_url, max_length=CLASSICRANK_URL_MAX_LENGTH)
+
+
+def format_user_character_list_entry(
+    *,
+    index: int,
+    character: UserCharacter,
+    classicrank_character: ClassicRankCharacter | None = None,
+) -> str:
+    """Formats a numbered character list line with optional ClassicRank link, job, and level."""
+    escaped_name = escape_discord_text(text=character.name, escape_brackets=True)
+    if classicrank_character is None:
+        return f"**{index}.** {escaped_name}"
+
+    profile_url = _normalize_profile_url(profile_url=classicrank_character.profile_url)
+    name_display = f"[{escaped_name}]({profile_url})" if profile_url is not None else escaped_name
+
+    raw_job = (
+        normalize_single_line(text=classicrank_character.job) if isinstance(classicrank_character.job, str) else None
+    )
+    if raw_job is not None:
+        job_display = escape_discord_text(text=raw_job, escape_brackets=True)
+        details = f"{job_display} Lv. {classicrank_character.level}"
+    else:
+        details = f"Lv. {classicrank_character.level}"
+
+    return f"**{index}.** {name_display} ({details})"
 
 
 def build_user_characters_list_embed(
@@ -108,7 +143,11 @@ def build_user_characters_list_embed(
             description = f"<@{snapshot.user_id}> hasn't registered any characters yet."
     else:
         description = "\n".join(
-            f"**{index}.** {escape_discord_text(text=char.name)}"
+            format_user_character_list_entry(
+                index=index,
+                character=char,
+                classicrank_character=snapshot.get_classicrank_character(name=char.name),
+            )
             for index, char in enumerate(snapshot.characters, start=1)
         )
 
@@ -132,11 +171,7 @@ def format_character_view_header(*, character: ClassicRankCharacter) -> str:
         or normalize_single_line(text=character.name)
         or "Unknown Character"
     )
-    profile_url = (
-        character.profile_url.strip()
-        if isinstance(character.profile_url, str) and character.profile_url.strip()
-        else None
-    )
+    profile_url = _normalize_profile_url(profile_url=character.profile_url)
     escaped_display = escape_discord_text(text=raw_display, escape_brackets=True)
     if profile_url is not None:
         return f"## [{escaped_display}]({profile_url})"

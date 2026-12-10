@@ -247,7 +247,12 @@ async def handle_slash_characters_list(
     ctx = GuildContext.from_interaction(interaction=interaction)
     await interaction.response.defer()
     try:
-        snapshot = await load_user_characters(user=target, use_cache=False)
+        snapshot = await load_user_characters(
+            user=target,
+            use_cache=False,
+            include_classicrank=True,
+            ctx=ctx,
+        )
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except Exception as err:
         mark_command_error_outcome(target=interaction, exc=err)

@@ -11,7 +11,12 @@ from data.metrics.types import FlushUsageMetricsResult
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
 from services.classicrank.errors import ClassicRankError
-from services.classicrank.types import ClassicRankCharacter, ClassicRankLookupResult, ClassicRankLookupSource
+from services.classicrank.types import (
+    ClassicRankBatchLookupResult,
+    ClassicRankCharacter,
+    ClassicRankLookupResult,
+    ClassicRankLookupSource,
+)
 from services.context import GuildContext
 from services.errors import EMPTY_ERROR_CONTEXT, CommonErrorCode
 from services.user_characters import actions
@@ -174,7 +179,106 @@ async def test_load_user_characters_accepts_int_and_user_targets(monkeypatch: py
     user_obj = SimpleNamespace(id=222)
     snap_obj = await actions.load_user_characters(user=user_obj, use_cache=False)  # type: ignore[arg-type]
     assert snap_obj.user_id == 222
+    assert snap_obj.classicrank_lookup is None
     get_mock.assert_awaited_once_with(user_id=222, use_cache=False)
+
+
+async def test_load_user_characters_classicrank_enrichment_and_fallbacks(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    t1 = datetime(2026, 12, 9, 13, 0, 0, tzinfo=UTC)
+    ctx = GuildContext(guild_id=111, now=t0)
+
+    # UserCharactersSnapshot.get_classicrank_character handles None, missing, and case-insensitive match
+    grouchi_cr = ClassicRankCharacter(
+        world="windia",
+        name="grouchi",
+        display_name="grouchi",
+        level=60,
+        job="Bandit",
+        fame=10,
+        profile_url="https://classicrank.com/user/windia/grouchi",
+    )
+    batch_res = ClassicRankBatchLookupResult(
+        results=(
+            (
+                "grouchi",
+                ClassicRankLookupResult(
+                    character=grouchi_cr,
+                    fetched_at=t0,
+                    source=ClassicRankLookupSource.API,
+                ),
+            ),
+        ),
+        missing_names=("Unscanned",),
+    )
+    plain_snap = UserCharactersSnapshot(user_id=222, characters=())
+    assert plain_snap.get_classicrank_character(name="grouchi") is None
+    enriched_snap = UserCharactersSnapshot(user_id=222, characters=(), classicrank_lookup=batch_res)
+    assert enriched_snap.get_classicrank_character(name="GROUCHI") is grouchi_cr
+    assert enriched_snap.get_classicrank_character(name="Missing") is None
+
+    # Default include_classicrank=False and empty characters do not call lookup_classicrank_characters
+    chars = [
+        UserCharacter(id=1, user_id=222, name="grouchi", normalized_name="grouchi", created_at=t0),
+        UserCharacter(id=2, user_id=222, name="Unscanned", normalized_name="unscanned", created_at=t0),
+    ]
+    get_mock = AsyncMock(return_value=chars)
+    lookup_batch_mock = AsyncMock(return_value=batch_res)
+    monkeypatch.setattr(actions, "get_user_characters", get_mock)
+    monkeypatch.setattr(actions, "lookup_classicrank_characters", lookup_batch_mock)
+
+    no_enrich = await actions.load_user_characters(user=222, ctx=ctx)
+    assert no_enrich.classicrank_lookup is None
+    lookup_batch_mock.assert_not_awaited()
+
+    get_mock.return_value = []
+    empty_enrich = await actions.load_user_characters(user=222, include_classicrank=True, ctx=ctx)
+    assert empty_enrich.classicrank_lookup is None
+    lookup_batch_mock.assert_not_awaited()
+
+    # Populated characters with include_classicrank=True pass ctx.now (or explicit now override)
+    get_mock.return_value = chars
+    snap_ctx = await actions.load_user_characters(user=222, use_cache=False, include_classicrank=True, ctx=ctx)
+    assert snap_ctx.classicrank_lookup is batch_res
+    lookup_batch_mock.assert_awaited_once_with(names=["grouchi", "Unscanned"], now=t0)
+
+    lookup_batch_mock.reset_mock()
+    snap_now = await actions.load_user_characters(
+        user=222,
+        use_cache=False,
+        include_classicrank=True,
+        ctx=ctx,
+        now=t1,
+    )
+    assert snap_now.classicrank_lookup is batch_res
+    lookup_batch_mock.assert_awaited_once_with(names=["grouchi", "Unscanned"], now=t1)
+
+    # ClassicRankError (non-auth) and unexpected exceptions degrade gracefully with warning log
+    for err, expected_fragment in (
+        (ClassicRankError.invalid_name(name="bad", reason="invalid_chars"), "invalid_name"),
+        (RuntimeError("unexpected"), "Unexpected error during ClassicRank list lookup"),
+    ):
+        caplog.clear()
+        lookup_batch_mock.reset_mock()
+        lookup_batch_mock.side_effect = err
+        with caplog.at_level("WARNING", logger="services.user_characters.actions"):
+            degraded = await actions.load_user_characters(user=222, include_classicrank=True, ctx=ctx)
+        assert degraded.characters == tuple(chars)
+        assert degraded.classicrank_lookup is None
+        assert any(expected_fragment in rec.message for rec in caplog.records)
+
+    # AUTH_FAILED degrades gracefully without emitting duplicate warning log
+    caplog.clear()
+    lookup_batch_mock.reset_mock()
+    lookup_batch_mock.side_effect = ClassicRankError.auth_failed(status_code=401, reason="bad_key")
+    with caplog.at_level("WARNING", logger="services.user_characters.actions"):
+        auth_degraded = await actions.load_user_characters(user=222, include_classicrank=True, ctx=ctx)
+    assert auth_degraded.characters == tuple(chars)
+    assert auth_degraded.classicrank_lookup is None
+    assert caplog.records == []
 
 
 async def test_add_user_character_persists_translates_errors_and_records_metrics(
