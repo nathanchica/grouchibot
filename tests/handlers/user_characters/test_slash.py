@@ -163,18 +163,21 @@ async def test_handle_slash_characters_add_cases():
     assert "ephemeral" not in kwargs
 
     # Post-defer domain rejection sends ephemeral followup error
-    dup_err = UserCharactersError.already_exists(name="Dark Knight")
-    dup_interaction = _make_interaction(guild_id=111)
-    with (
-        patch("handlers.user_characters.slash.add_user_character", new=AsyncMock(side_effect=dup_err)),
-        patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
+    for domain_err in (
+        UserCharactersError.already_exists(name="Dark Knight"),
+        UserCharactersError.already_registered_by_other(name="Dark Knight"),
     ):
-        await handle_slash_characters_add(interaction=dup_interaction, character_name="Dark Knight")
-    assert get_command_metric_outcome(target=dup_interaction) is MetricOutcome.REJECTED
-    mock_err_followup.assert_awaited_once_with(
-        interaction=dup_interaction,
-        message=format_user_characters_error_message(error=dup_err),
-    )
+        dup_interaction = _make_interaction(guild_id=111)
+        with (
+            patch("handlers.user_characters.slash.add_user_character", new=AsyncMock(side_effect=domain_err)),
+            patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
+        ):
+            await handle_slash_characters_add(interaction=dup_interaction, character_name="Dark Knight")
+        assert get_command_metric_outcome(target=dup_interaction) is MetricOutcome.REJECTED
+        mock_err_followup.assert_awaited_once_with(
+            interaction=dup_interaction,
+            message=format_user_characters_error_message(error=domain_err),
+        )
 
     # Post-defer DB error marks DB_ERROR and sends GENERIC_ERROR ephemerally
     db_interaction = _make_interaction(guild_id=111)

@@ -213,6 +213,10 @@ def format_user_characters_error_message(*, error: UserCharactersError) -> str:
             if ctx.name:
                 return f"You have already registered character **{escape_discord_text(text=ctx.name)}**."
             return "You have already registered that character."
+        case UserCharactersErrorCode.ALREADY_REGISTERED_BY_OTHER:
+            if ctx.name:
+                return f"Character **{escape_discord_text(text=ctx.name)}** is already registered by another user."
+            return "That character is already registered by another user."
         case UserCharactersErrorCode.CAPACITY_REACHED:
             max_chars = ctx.limit if ctx.limit is not None else USER_MAX_CHARACTERS
             return f"You can register at most {max_chars} characters. Remove one before adding another."

@@ -31,6 +31,28 @@ async def select_user_characters(
     return list(result.all())
 
 
+async def select_user_character_by_normalized_name(
+    *,
+    session: AsyncSession,
+    normalized_name: str,
+) -> UserCharacter | None:
+    """Selects a `UserCharacter` row matching `normalized_name` globally, if any.
+
+    Args:
+        session: Active SQLAlchemy async session.
+        normalized_name: Case-insensitive NFC-normalized lookup key.
+
+    Returns:
+        The matching `UserCharacter`, or `None` if no character is registered with that name.
+    """
+    statement = (
+        select(UserCharacter)
+        .where(UserCharacter.normalized_name == normalized_name)
+        .execution_options(populate_existing=True)
+    )
+    return await session.scalar(statement)
+
+
 async def lock_user_characters_for_update(
     *,
     session: AsyncSession,

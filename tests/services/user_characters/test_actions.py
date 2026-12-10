@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from data.common.errors import DuplicateRecordError, UserCharacterCapacityError
+from data.common.errors import DuplicateRecordError, UserCharacterAlreadyRegisteredError, UserCharacterCapacityError
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from data.metrics.types import FlushUsageMetricsResult
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
@@ -45,6 +45,10 @@ def test_user_characters_error_constructors_and_frozen_dtos() -> None:
     assert exists_err.code is UserCharactersErrorCode.ALREADY_EXISTS
     assert exists_err.context.name == "Hero"
 
+    other_err = UserCharactersError.already_registered_by_other(name="Hero")
+    assert other_err.code is UserCharactersErrorCode.ALREADY_REGISTERED_BY_OTHER
+    assert other_err.context.name == "Hero"
+
     cap_err = UserCharactersError.capacity_reached(max_characters=10, current_count=10)
     assert cap_err.code is UserCharactersErrorCode.CAPACITY_REACHED
     assert cap_err.context.limit == 10
@@ -71,6 +75,11 @@ def test_user_characters_error_constructors_and_frozen_dtos() -> None:
     with pytest.raises(ValueError, match="Unsupported user characters parse error code"):
         UserCharactersError.parse(
             code=UserCharactersErrorCode.ALREADY_EXISTS,
+            action="add",
+        )
+    with pytest.raises(ValueError, match="Unsupported user characters parse error code"):
+        UserCharactersError.parse(
+            code=UserCharactersErrorCode.ALREADY_REGISTERED_BY_OTHER,
             action="add",
         )
 
@@ -156,6 +165,17 @@ async def test_add_user_character_persists_translates_errors_and_records_metrics
     res_global = await actions.add_user_character(user=222, raw_name="Bishop", now=t1)
     assert res_global.character is saved
     create_mock.assert_awaited_once_with(user_id=222, name="Bishop", curr_time=t1)
+
+    # UserCharacterAlreadyRegisteredError -> ALREADY_REGISTERED_BY_OTHER (no metric recorded)
+    monkeypatch.setattr(
+        actions,
+        "create_user_character",
+        AsyncMock(side_effect=UserCharacterAlreadyRegisteredError(name="Dark Knight", owner_user_id=333)),
+    )
+    with pytest.raises(UserCharactersError) as other_exc:
+        await actions.add_user_character(user=222, raw_name="Dark Knight", ctx=ctx)
+    assert other_exc.value.code is UserCharactersErrorCode.ALREADY_REGISTERED_BY_OTHER
+    assert other_exc.value.context.name == "Dark Knight"
 
     # DuplicateRecordError -> ALREADY_EXISTS (no metric recorded)
     monkeypatch.setattr(actions, "create_user_character", AsyncMock(side_effect=DuplicateRecordError("dup")))

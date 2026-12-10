@@ -172,6 +172,20 @@ def test_format_user_characters_error_message_exhaustive_and_type_checks() -> No
     )
     assert exists_unnamed == "You have already registered that character."
 
+    other_named = format_user_characters_error_message(
+        error=UserCharactersError.already_registered_by_other(name="*Hero* @everyone"),
+    )
+    assert other_named == "Character **\\*Hero\\* @\u200beveryone** is already registered by another user."
+    assert "@everyone" not in other_named
+
+    other_unnamed = format_user_characters_error_message(
+        error=UserCharactersError(
+            code=UserCharactersErrorCode.ALREADY_REGISTERED_BY_OTHER,
+            context=UserCharactersErrorContext(),
+        ),
+    )
+    assert other_unnamed == "That character is already registered by another user."
+
     assert (
         format_user_characters_error_message(error=UserCharactersError.capacity_reached(max_characters=10))
         == "You can register at most 10 characters. Remove one before adding another."

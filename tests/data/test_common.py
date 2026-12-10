@@ -21,8 +21,10 @@ from sqlalchemy.exc import (
 from data.client import DatabaseNotInitializedError
 from data.common.errors import (
     DatabaseUnavailableError,
+    DuplicateRecordError,
     PartyCapacityError,
     PartyLeaderCapacityError,
+    UserCharacterAlreadyRegisteredError,
     UserCharacterCapacityError,
     get_pg_constraint_name,
     get_pg_sqlstate,
@@ -174,6 +176,22 @@ def test_capacity_errors_record_metadata():
     assert char_err.current_count == 10
     assert char_err.requested_count == 1
     assert "10" in str(char_err)
+
+    reg_known = UserCharacterAlreadyRegisteredError(name="Hero", owner_user_id=333)
+    assert isinstance(reg_known, DuplicateRecordError)
+    assert reg_known.name == "Hero"
+    assert reg_known.owner_user_id == 333
+    assert str(reg_known) == "Character 'Hero' is already registered by user '333'"
+    assert not is_database_error(exc=reg_known)
+    assert not is_retryable_database_error(exc=reg_known)
+
+    reg_unknown = UserCharacterAlreadyRegisteredError(name="Hero")
+    assert isinstance(reg_unknown, DuplicateRecordError)
+    assert reg_unknown.name == "Hero"
+    assert reg_unknown.owner_user_id is None
+    assert str(reg_unknown) == "Character 'Hero' is already registered by another user"
+    assert not is_database_error(exc=reg_unknown)
+    assert not is_retryable_database_error(exc=reg_unknown)
 
 
 def test_pydantic_snowflake_and_uuid_types():

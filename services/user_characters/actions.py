@@ -1,7 +1,11 @@
 from datetime import datetime
 from typing import Final
 
-from data.common.errors import DuplicateRecordError, UserCharacterCapacityError
+from data.common.errors import (
+    DuplicateRecordError,
+    UserCharacterAlreadyRegisteredError,
+    UserCharacterCapacityError,
+)
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from data.user_characters.constants import (
     USER_CHARACTER_NAME_MAX_LENGTH,
@@ -98,6 +102,8 @@ async def add_user_character(
             name=name,
             curr_time=curr_time,
         )
+    except UserCharacterAlreadyRegisteredError as err:
+        raise UserCharactersError.already_registered_by_other(name=name) from err
     except DuplicateRecordError as err:
         raise UserCharactersError.already_exists(name=name) from err
     except UserCharacterCapacityError as err:

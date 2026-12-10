@@ -14,7 +14,7 @@ async def create_user_character(
     name: str,
     curr_time: datetime,
 ) -> UserCharacter:
-    """Registers a new character for a user, enforcing uniqueness and max character limit.
+    """Registers a new character for a user, enforcing global uniqueness and max character limit.
 
     Args:
         user_id: User Discord snowflake ID.

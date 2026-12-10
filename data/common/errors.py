@@ -67,6 +67,19 @@ class DuplicateRecordError(Exception):
     """Raised when a database write violates a unique key or idempotency constraint."""
 
 
+class UserCharacterAlreadyRegisteredError(DuplicateRecordError):
+    """Raised when a character name is already registered globally by another user."""
+
+    def __init__(self, *, name: str, owner_user_id: int | None = None) -> None:
+        self.name = name
+        self.owner_user_id = owner_user_id
+        if owner_user_id is not None:
+            message = f"Character '{name}' is already registered by user '{owner_user_id}'"
+        else:
+            message = f"Character '{name}' is already registered by another user"
+        super().__init__(message)
+
+
 class RoleOverlapError(ValueError):
     """Raised when admin_role_ids and blocked_role_ids contain overlapping role IDs."""
 

@@ -27,6 +27,7 @@ class UserCharactersErrorCode(StrEnum):
 
     # Conflict
     ALREADY_EXISTS = "user_character_already_exists"
+    ALREADY_REGISTERED_BY_OTHER = "user_character_already_registered_by_other"
     CAPACITY_REACHED = "user_character_capacity_reached"
 
 
@@ -94,6 +95,13 @@ class UserCharactersError(ServiceError[UserCharactersCode, UserCharactersContext
     def already_exists(cls, *, name: str) -> Self:
         return cls(
             code=UserCharactersErrorCode.ALREADY_EXISTS,
+            context=UserCharactersErrorContext(name=name),
+        )
+
+    @classmethod
+    def already_registered_by_other(cls, *, name: str) -> Self:
+        return cls(
+            code=UserCharactersErrorCode.ALREADY_REGISTERED_BY_OTHER,
             context=UserCharactersErrorContext(name=name),
         )
 
