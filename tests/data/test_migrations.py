@@ -203,7 +203,7 @@ def test_render_migration_item_renders_utc_datetime_as_sa_datetime():
         for column in table.columns
         if isinstance(column.type, UTCDateTime)
     ]
-    assert len(utc_columns) == 20
+    assert len(utc_columns) == 26
     for column in utc_columns:
         assert render._repr_type(column.type, autogen_ctx) == "sa.DateTime(timezone=True)"
 
@@ -214,7 +214,7 @@ def test_alembic_script_directory_has_single_head():
     cfg = _make_alembic_config()
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0006_user_characters"]
+    assert heads == ["0007_classicrank_characters"]
 
 
 def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytest.MonkeyPatch):
@@ -282,6 +282,13 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert downgrade_sql.index("DROP TABLE fame_card_targets;") < downgrade_sql.index("DROP TABLE fame_cards;")
     assert downgrade_sql.index("DROP TABLE party_members;") < downgrade_sql.index("DROP TABLE parties;")
     assert downgrade_sql.index("DROP TABLE party_leaders;") < downgrade_sql.index("DROP TABLE parties;")
+
+    step_down_0007_buf = io.StringIO()
+    step_down_0007_cfg = _make_alembic_config(output_buffer=step_down_0007_buf)
+    command.downgrade(step_down_0007_cfg, "0007_classicrank_characters:0006_user_characters", sql=True)
+    step_down_0007_sql = step_down_0007_buf.getvalue()
+    assert "DROP INDEX ix_classicrank_characters_world_fetched_at;" in step_down_0007_sql
+    assert "DROP TABLE classicrank_characters;" in step_down_0007_sql
 
     step_down_0006_buf = io.StringIO()
     step_down_0006_cfg = _make_alembic_config(output_buffer=step_down_0006_buf)

@@ -1,4 +1,3 @@
-import unicodedata
 from typing import Annotated
 
 from pydantic import BeforeValidator
@@ -7,7 +6,8 @@ from data.common.validators import (
     DataInputModel,
     SnowflakeId,
     UtcDatetime,
-    normalize_single_line,
+    normalize_nfc_name,
+    normalize_nfc_name_key,
 )
 from data.user_characters.constants import (
     USER_CHARACTER_NAME_MAX_LENGTH,
@@ -17,15 +17,12 @@ from data.user_characters.constants import (
 
 def normalize_character_name(*, name: str) -> str | None:
     """Strips unsafe chars, collapses whitespace, and NFC-normalizes a character name."""
-    normalized = normalize_single_line(text=name)
-    if normalized is None:
-        return None
-    return unicodedata.normalize("NFC", normalized)
+    return normalize_nfc_name(name=name)
 
 
 def normalize_character_name_key(*, name: str) -> str:
     """Computes the case-insensitive NFC-normalized lookup key for a character name."""
-    return unicodedata.normalize("NFC", name.casefold())
+    return normalize_nfc_name_key(name=name)
 
 
 def _coerce_character_name(value: object) -> str:

@@ -161,6 +161,19 @@ def normalize_single_line(*, text: str) -> str | None:
     return collapsed
 
 
+def normalize_nfc_name(*, name: str) -> str | None:
+    """Strips unsafe chars, collapses whitespace, and NFC-normalizes a name."""
+    normalized = normalize_single_line(text=name)
+    if normalized is None:
+        return None
+    return unicodedata.normalize("NFC", normalized)
+
+
+def normalize_nfc_name_key(*, name: str) -> str:
+    """Computes the case-insensitive NFC-normalized lookup key for a name."""
+    return unicodedata.normalize("NFC", name.casefold())
+
+
 def _coerce_emoji(value: object) -> str:
     normalized = normalize_emoji(value)
     if normalized.isascii() and normalized.isdigit():

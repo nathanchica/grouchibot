@@ -11,6 +11,17 @@ from urllib.parse import quote
 
 import aiohttp
 
+from data.classicrank.constants import (
+    CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH,
+    CLASSICRANK_TEXT_FIELD_MAX_LENGTH,
+    CLASSICRANK_URL_MAX_LENGTH,
+)
+from data.classicrank.validators import (
+    normalize_classicrank_character_name,
+    normalize_classicrank_character_name_key,
+    normalize_classicrank_world,
+)
+from data.common.validators import MAX_BIGINT, MIN_BIGINT, normalize_single_line
 from services.classicrank.constants import (
     CLASSICRANK_API_KEY_ENV_VAR,
     CLASSICRANK_BASE_URL,
@@ -121,7 +132,7 @@ def _parse_http_url(*, value: object) -> str | None:
     if not isinstance(value, str):
         return None
     stripped = value.strip()
-    if not stripped or not stripped.startswith(("https://", "http://")):
+    if not stripped or len(stripped) > CLASSICRANK_URL_MAX_LENGTH or not stripped.startswith(("https://", "http://")):
         return None
     if any(ch.isspace() or unicodedata.category(ch) in _UNSAFE_UNICODE_CATEGORIES for ch in stripped):
         return None
@@ -135,8 +146,42 @@ def _parse_optional_str(*, value: object) -> str | None:
     return stripped or None
 
 
-def _parse_optional_int(*, value: object) -> int | None:
+def _parse_optional_text(*, value: object, max_length: int = CLASSICRANK_TEXT_FIELD_MAX_LENGTH) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = normalize_single_line(text=value)
+    if normalized is None or len(normalized) > max_length:
+        return None
+    return normalized
+
+
+def _parse_valid_character_name(*, value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    normalized = normalize_classicrank_character_name(name=value)
+    if (
+        normalized is None
+        or len(normalized) > CLASSICRANK_NAME_MAX_LENGTH
+        or (
+            len(normalize_classicrank_character_name_key(name=normalized))
+            > CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH
+        )
+    ):
+        return None
+    return normalized
+
+
+def _parse_optional_int(
+    *,
+    value: object,
+    min_value: int | None = None,
+    max_value: int | None = None,
+) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if min_value is not None and value < min_value:
+        return None
+    if max_value is not None and value > max_value:
         return None
     return value
 
@@ -146,10 +191,13 @@ def _parse_required_int(
     value: object,
     field_name: str,
     min_value: int | None = None,
+    max_value: int | None = None,
 ) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ClassicRankError.invalid_response(reason=f"invalid_{field_name}", status_code=200)
     if min_value is not None and value < min_value:
+        raise ClassicRankError.invalid_response(reason=f"invalid_{field_name}", status_code=200)
+    if max_value is not None and value > max_value:
         raise ClassicRankError.invalid_response(reason=f"invalid_{field_name}", status_code=200)
     return value
 
@@ -158,15 +206,39 @@ def _parse_character_payload(*, payload: object, default_world: str) -> ClassicR
     if not isinstance(payload, dict):
         raise ClassicRankError.invalid_response(reason="invalid_character_payload", status_code=200)
 
-    name = _parse_optional_str(value=payload.get("name"))
-    if name is None:
+    raw_name = _parse_optional_str(value=payload.get("name"))
+    if raw_name is None:
         raise ClassicRankError.invalid_response(reason="missing_name", status_code=200)
+    name = _parse_valid_character_name(value=raw_name)
+    if name is None:
+        raise ClassicRankError.invalid_response(reason="invalid_name", status_code=200)
 
+    expected_world = normalize_classicrank_world(world=default_world)
     raw_world = _parse_optional_str(value=payload.get("world"))
-    world = raw_world.lower() if raw_world is not None else default_world
-    display_name = _parse_optional_str(value=payload.get("display_name")) or name
-    level = _parse_required_int(value=payload.get("level"), field_name="level", min_value=0)
-    fame = _parse_required_int(value=payload.get("fame"), field_name="fame")
+    if raw_world is not None:
+        try:
+            world = normalize_classicrank_world(world=raw_world)
+        except ValueError:
+            world = expected_world
+        else:
+            if world != expected_world:
+                raise ClassicRankError.invalid_response(reason="world_mismatch", status_code=200)
+    else:
+        world = expected_world
+
+    display_name = _parse_valid_character_name(value=payload.get("display_name")) or name
+    level = _parse_required_int(
+        value=payload.get("level"),
+        field_name="level",
+        min_value=0,
+        max_value=MAX_BIGINT,
+    )
+    fame = _parse_required_int(
+        value=payload.get("fame"),
+        field_name="fame",
+        min_value=MIN_BIGINT,
+        max_value=MAX_BIGINT,
+    )
     raw_verified = payload.get("verified")
     verified = raw_verified if isinstance(raw_verified, bool) else None
 
@@ -175,14 +247,14 @@ def _parse_character_payload(*, payload: object, default_world: str) -> ClassicR
         name=name,
         display_name=display_name,
         level=level,
-        job=_parse_optional_str(value=payload.get("job")),
-        job_tier=_parse_optional_int(value=payload.get("job_tier")),
-        job_tier_label=_parse_optional_str(value=payload.get("job_tier_label")),
-        family=_parse_optional_str(value=payload.get("family")),
+        job=_parse_optional_text(value=payload.get("job")),
+        job_tier=_parse_optional_int(value=payload.get("job_tier"), min_value=0, max_value=MAX_BIGINT),
+        job_tier_label=_parse_optional_text(value=payload.get("job_tier_label")),
+        family=_parse_optional_text(value=payload.get("family")),
         fame=fame,
-        overall_rank=_parse_optional_int(value=payload.get("overall_rank")),
-        job_rank=_parse_optional_int(value=payload.get("job_rank")),
-        fame_rank=_parse_optional_int(value=payload.get("fame_rank")),
+        overall_rank=_parse_optional_int(value=payload.get("overall_rank"), min_value=1, max_value=MAX_BIGINT),
+        job_rank=_parse_optional_int(value=payload.get("job_rank"), min_value=1, max_value=MAX_BIGINT),
+        fame_rank=_parse_optional_int(value=payload.get("fame_rank"), min_value=1, max_value=MAX_BIGINT),
         photo_url=_parse_http_url(value=payload.get("photo")),
         verified=verified,
         last_checked=_parse_iso_utc_datetime(value=payload.get("last_checked")),
@@ -209,9 +281,7 @@ class ClassicRankClient:
         if not normalized_base_url:
             raise ValueError("base_url must be non-empty")
 
-        normalized_world = world.strip().lower()
-        if not normalized_world:
-            raise ValueError("world must be non-empty")
+        normalized_world = normalize_classicrank_world(world=world)
 
         if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int | float) or timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
@@ -286,10 +356,7 @@ class ClassicRankClient:
     def _resolve_world(self, *, world: str | None) -> str:
         if world is None:
             return self._world
-        normalized = world.strip().lower()
-        if not normalized:
-            raise ValueError("world must be non-empty")
-        return normalized
+        return normalize_classicrank_world(world=world)
 
     @staticmethod
     async def _read_response_bytes(*, response: aiohttp.ClientResponse) -> bytes:
@@ -395,12 +462,15 @@ class ClassicRankClient:
         world: str | None = None,
     ) -> ClassicRankBatchResult:
         """Fetches multiple characters in bounded ClassicRank batch requests."""
+        if isinstance(names, str | bytes):
+            raise ValueError("names must be a sequence of character names")
+
         target_world = self._resolve_world(world=world)
         deduped_names: list[str] = []
         seen_keys: set[str] = set()
         for raw_name in names:
             normalized = normalize_classicrank_lookup_name(raw_name=raw_name)
-            key = normalized.casefold()
+            key = normalize_classicrank_character_name_key(name=normalized)
             if key in seen_keys:
                 continue
             seen_keys.add(key)
@@ -433,7 +503,7 @@ class ClassicRankClient:
 
             for item in raw_data:
                 character = _parse_character_payload(payload=item, default_world=target_world)
-                record_key = (character.world, character.name.casefold())
+                record_key = (character.world, normalize_classicrank_character_name_key(name=character.name))
                 if record_key not in seen_records:
                     seen_records.add(record_key)
                     results.append(character)

@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from data.classicrank.types import ClassicRankCharacterUpsertInput
 from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
 from data.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
 from data.fame.types import FameMessageReactionResult, UserFameTotalEntry, UserFameTotalsPage
@@ -51,6 +52,15 @@ from data.party.types import (
 )
 
 EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
+    "data.classicrank.queries": {
+        "get_classicrank_character",
+        "get_classicrank_characters",
+    },
+    "data.classicrank.mutations": {
+        "delete_classicrank_character",
+        "upsert_classicrank_character",
+        "upsert_classicrank_characters",
+    },
     "data.config.queries": {
         "get_server_config",
     },
@@ -129,6 +139,13 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
 }
 
 EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
+    "data.classicrank.executors": {
+        "delete_classicrank_character_row",
+        "select_classicrank_character",
+        "select_classicrank_characters",
+        "upsert_classicrank_character_row",
+        "upsert_classicrank_character_rows",
+    },
     "data.config.executors": {
         "select_server_config",
         "upsert_server_config_row",
@@ -492,6 +509,17 @@ def test_metrics_result_and_input_dataclasses_are_frozen():
     )
 
     for obj, field_name, new_value in (
+        (
+            ClassicRankCharacterUpsertInput(
+                world="windia",
+                name="Asianeu",
+                display_name="Asianeu",
+                level=94,
+                fame=220,
+            ),
+            "level",
+            95,
+        ),
         (counter_in, "delta", 5),
         (actor_in, "user_id", 999),
         (actor_day, "user_id", 999),

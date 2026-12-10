@@ -63,6 +63,8 @@ class MetricName(StrEnum):
     CACHE_USER_CHARACTERS_MISS = "cache.user_characters.miss"
     CACHE_USER_TIMEOUT_HIT = "cache.user_timeout.hit"
     CACHE_USER_TIMEOUT_MISS = "cache.user_timeout.miss"
+    CACHE_CLASSICRANK_HIT = "cache.classicrank.hit"
+    CACHE_CLASSICRANK_MISS = "cache.classicrank.miss"
     CACHE_AVATAR_HIT = "cache.avatar.hit"
     CACHE_AVATAR_MISS = "cache.avatar.miss"
 
@@ -91,6 +93,14 @@ class MetricName(StrEnum):
     USER_SETTINGS_TIMEZONE_CLEARED = "user_settings.timezone.cleared"
     USER_CHARACTER_ADDED = "user_character.added"
     USER_CHARACTER_REMOVED = "user_character.removed"
+
+    # ClassicRank
+    CLASSICRANK_LOOKUP_CACHE_HIT = "classicrank.lookup.cache_hit"
+    CLASSICRANK_LOOKUP_API_FETCH = "classicrank.lookup.api_fetch"
+    CLASSICRANK_LOOKUP_NEGATIVE_HIT = "classicrank.lookup.negative_hit"
+    CLASSICRANK_LOOKUP_STALE_FALLBACK = "classicrank.lookup.stale_fallback"
+    CLASSICRANK_LOOKUP_NOT_FOUND = "classicrank.lookup.not_found"
+    CLASSICRANK_LOOKUP_ERROR = "classicrank.lookup.error"
 
 
 def slash_command_metric_key(*, command: str, outcome: MetricOutcome) -> str:
