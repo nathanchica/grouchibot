@@ -1,6 +1,6 @@
 import unicodedata
-from collections.abc import Iterable
-from datetime import UTC, datetime, timedelta
+from collections.abc import Iterable, Mapping
+from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Final
 from uuid import UUID
@@ -39,6 +39,25 @@ class DataInputModel(BaseModel):
     )
 
 
+class FromAttributesInputModel(DataInputModel):
+    """Strict, frozen Pydantic base model accepting matching dataclass/ORM attributes."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+def coerce_non_string_iterable(value: object, *, error_message: str) -> tuple[object, ...]:
+    """Converts a non-string, non-mapping iterable into a tuple or raises `ValueError(error_message)`."""
+    if isinstance(value, str | bytes | Mapping) or not isinstance(value, Iterable):
+        raise ValueError(error_message)
+    return tuple(value)
+
+
+def _validate_plain_date(value: object) -> date:
+    if isinstance(value, datetime) or not isinstance(value, date):
+        raise ValueError("must be a date (not a datetime)")
+    return value
+
+
 def _coerce_snowflake(value: object) -> int:
     if isinstance(value, bool) or value is None:
         raise ValueError("snowflake must be a positive integer")
@@ -53,9 +72,12 @@ def _coerce_snowflake(value: object) -> int:
 
 
 def _coerce_iterable_to_list(value: object) -> list[object]:
-    if isinstance(value, str | bytes) or not isinstance(value, Iterable):
-        raise ValueError("must be an iterable of snowflake IDs, not a single string, bytes, or non-iterable")
-    return list(value)
+    return list(
+        coerce_non_string_iterable(
+            value,
+            error_message="must be an iterable of snowflake IDs, not a single string, bytes, mapping, or non-iterable",
+        )
+    )
 
 
 def _dedupe_preserve_order(items: list[int]) -> list[int]:
@@ -126,6 +148,7 @@ BigInt = Annotated[int, Field(ge=MIN_BIGINT, le=MAX_BIGINT)]
 NonNegativeBigInt = Annotated[int, Field(ge=0, le=MAX_BIGINT)]
 PositiveBigInt = Annotated[int, Field(ge=1, le=MAX_BIGINT)]
 PositiveTimedelta = Annotated[timedelta, Field(gt=timedelta(0))]
+PlainDate = Annotated[date, BeforeValidator(_validate_plain_date)]
 UtcDatetime = Annotated[datetime, BeforeValidator(_coerce_utc_datetime)]
 
 

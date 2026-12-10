@@ -20,7 +20,8 @@ async def update_user_settings(
             or `UNSET` to leave unchanged.
 
     Returns:
-        The persisted `UserSettings` row.
+        The persisted `UserSettings` row. Note: passing `timezone=None` also deletes
+        any saved user availability profile and invalidates its cache.
     """
     return await handle_update_user_settings(
         user_id=user_id,
@@ -39,6 +40,7 @@ async def delete_user_settings(
         user_id: User Discord snowflake ID.
 
     Returns:
-        The deleted `UserSettings`, or `None` if no settings row existed.
+        The deleted `UserSettings`, or `None` if no settings row existed. Note: deleting
+        user settings also cascades deletion of any saved user availability and invalidates its cache.
     """
     return await handle_delete_user_settings(user_id=user_id)

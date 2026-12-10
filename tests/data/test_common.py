@@ -24,8 +24,10 @@ from data.common.errors import (
     DuplicateRecordError,
     PartyCapacityError,
     PartyLeaderCapacityError,
+    UserAvailabilityOverrideCapacityError,
     UserCharacterAlreadyRegisteredError,
     UserCharacterCapacityError,
+    UserTimezoneRequiredError,
     get_pg_constraint_name,
     get_pg_sqlstate,
     is_check_violation,
@@ -42,9 +44,11 @@ from data.common.validators import (
     BigInt,
     CurrTimeInput,
     DataInputModel,
+    FromAttributesInputModel,
     NonEmptyStr,
     NormalizedEmoji,
     NormalizedUUID,
+    PlainDate,
     PositiveBigInt,
     PositiveTimedelta,
     SnowflakeId,
@@ -193,6 +197,22 @@ def test_capacity_errors_record_metadata():
     assert not is_database_error(exc=reg_unknown)
     assert not is_retryable_database_error(exc=reg_unknown)
 
+    tz_required = UserTimezoneRequiredError(user_id=222)
+    assert isinstance(tz_required, ValueError)
+    assert tz_required.user_id == 222
+    assert "222" in str(tz_required)
+    assert not is_database_error(exc=tz_required)
+    assert not is_retryable_database_error(exc=tz_required)
+
+    override_cap = UserAvailabilityOverrideCapacityError(max_overrides=60, current_count=58, requested_count=5)
+    assert isinstance(override_cap, ValueError)
+    assert override_cap.max_overrides == 60
+    assert override_cap.current_count == 58
+    assert override_cap.requested_count == 5
+    assert "60" in str(override_cap)
+    assert not is_database_error(exc=override_cap)
+    assert not is_retryable_database_error(exc=override_cap)
+
 
 def test_pydantic_snowflake_and_uuid_types():
     class _Model(DataInputModel):
@@ -230,6 +250,8 @@ def test_pydantic_snowflake_and_uuid_types():
         sfs_adapter.validate_python("12345")
     with pytest.raises(ValidationError):
         sfs_adapter.validate_python(b"12345")
+    with pytest.raises(ValidationError):
+        sfs_adapter.validate_python({111: "a"})
 
     uuid_adapter = TypeAdapter(NormalizedUUID)
     for bad_uuid in (None, 123, "not-a-uuid"):
@@ -352,6 +374,24 @@ def test_pydantic_string_enum_number_timedelta_and_datetime_types():
     for bad_dt in (date(2026, 12, 7), "2026-12-07T12:00:00Z"):
         with pytest.raises(ValidationError):
             dt_adapter.validate_python(bad_dt)
+
+    plain_date_adapter = TypeAdapter(PlainDate, config=DataInputModel.model_config)
+    assert plain_date_adapter.validate_python(date(2026, 12, 7)) == date(2026, 12, 7)
+    for bad_plain_date in (datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC), "2026-12-07", None):
+        with pytest.raises(ValidationError):
+            plain_date_adapter.validate_python(bad_plain_date)
+
+    class _AttrModel(FromAttributesInputModel):
+        day: PlainDate
+        count: PositiveBigInt
+
+    parsed_attr = _AttrModel.model_validate(SimpleNamespace(day=date(2026, 12, 7), count=3))
+    assert parsed_attr.day == date(2026, 12, 7)
+    assert parsed_attr.count == 3
+    with pytest.raises(ValidationError):
+        _AttrModel.model_validate(SimpleNamespace(day=datetime(2026, 12, 7, tzinfo=UTC), count=3))
+    with pytest.raises(ValidationError):
+        _AttrModel.model_validate(SimpleNamespace(day=date(2026, 12, 7), count=True))
 
 
 def test_pydantic_normalized_emoji_type():

@@ -2,6 +2,8 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from data.availability import executors as availability_executors
+from data.availability.cache import invalidate_user_availability_cache
 from data.common.retry import run_transaction
 from data.common.types import UNSET, SnowflakeInput, UnsetType
 from data.user_settings import executors
@@ -24,17 +26,25 @@ async def handle_update_user_settings(
     )
 
     async def _write(session: AsyncSession) -> UserSettings:
-        return await executors.upsert_user_settings_row(
+        saved = await executors.upsert_user_settings_row(
             session=session,
             user_id=params.user_id,
             curr_time=params.curr_time,
             timezone=params.timezone,
         )
+        if params.timezone is None:
+            await availability_executors.delete_user_availability_profile_row(
+                session=session,
+                user_id=params.user_id,
+            )
+        return saved
 
     try:
         return await run_transaction(_write, idempotent=True)
     finally:
         invalidate_user_settings_cache(user_id=params.user_id)
+        if params.timezone is None:
+            invalidate_user_availability_cache(user_id=params.user_id)
 
 
 async def handle_delete_user_settings(*, user_id: SnowflakeInput) -> UserSettings | None:
@@ -48,3 +58,4 @@ async def handle_delete_user_settings(*, user_id: SnowflakeInput) -> UserSetting
         return await run_transaction(_write)
     finally:
         invalidate_user_settings_cache(user_id=params.user_id)
+        invalidate_user_availability_cache(user_id=params.user_id)

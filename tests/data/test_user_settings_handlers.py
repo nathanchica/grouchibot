@@ -7,6 +7,12 @@ import pytest
 from pydantic import ValidationError
 
 from data import client
+from data.availability import executors as availability_executors
+from data.availability.cache import (
+    clear_user_availability_cache,
+    get_cached_user_availability,
+    peek_cached_user_availability,
+)
 from data.common.types import UNSET
 from data.user_settings import executors
 from data.user_settings.cache import clear_user_settings_cache, peek_cached_user_settings
@@ -19,6 +25,7 @@ from data.user_settings.queries import get_user_settings
 @pytest.fixture(autouse=True)
 def _clean_user_settings_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     clear_user_settings_cache()
+    clear_user_availability_cache()
     fake_session = MagicMock()
 
     @asynccontextmanager
@@ -29,6 +36,7 @@ def _clean_user_settings_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None
     monkeypatch.setattr(client, "get_transaction", _fake_session_ctx)
     yield
     clear_user_settings_cache()
+    clear_user_availability_cache()
 
 
 async def test_get_user_settings_defaults_cache_cloning_and_peek(monkeypatch: pytest.MonkeyPatch):
@@ -83,8 +91,10 @@ async def test_update_user_settings_canonicalizes_and_invalidates_cache(monkeypa
     initial = UserSettings(user_id=222, timezone=None)
     select_mock = AsyncMock(return_value=initial)
     upsert_mock = AsyncMock(return_value=UserSettings(user_id=222, timezone="America/Los_Angeles"))
+    delete_avail_mock = AsyncMock(return_value=False)
     monkeypatch.setattr(executors, "select_user_settings", select_mock)
     monkeypatch.setattr(executors, "upsert_user_settings_row", upsert_mock)
+    monkeypatch.setattr(availability_executors, "delete_user_availability_profile_row", delete_avail_mock)
 
     # Warm cache
     cached = await get_user_settings(user_id=222)
@@ -119,6 +129,8 @@ async def test_update_user_settings_canonicalizes_and_invalidates_cache(monkeypa
 
     await update_user_settings(user_id=222, curr_time=t0, timezone=None)
     assert upsert_mock.await_args.kwargs["timezone"] is None
+    delete_avail_mock.assert_awaited_once()
+    assert delete_avail_mock.await_args.kwargs["user_id"] == 222
 
 
 async def test_update_user_settings_invalidates_cache_on_transaction_failure(monkeypatch: pytest.MonkeyPatch):
@@ -222,3 +234,55 @@ async def test_get_user_settings_records_cache_hit_and_miss_metrics(monkeypatch:
     counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
     assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CACHE_USER_SETTINGS_MISS)] == (1, MetricUserType.SYSTEM)
     assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CACHE_USER_SETTINGS_HIT)] == (1, MetricUserType.SYSTEM)
+
+
+async def test_clearing_or_deleting_user_settings_wipes_availability_and_invalidates_cache(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr(availability_executors, "select_user_availability_profile", AsyncMock(return_value=None))
+    await get_cached_user_availability(user_id=222)
+    assert peek_cached_user_availability(user_id=222) is not None
+
+    upsert_mock = AsyncMock(return_value=UserSettings(user_id=222, timezone="America/Los_Angeles"))
+    delete_avail_mock = AsyncMock(return_value=True)
+    monkeypatch.setattr(executors, "upsert_user_settings_row", upsert_mock)
+    monkeypatch.setattr(availability_executors, "delete_user_availability_profile_row", delete_avail_mock)
+
+    # Updating timezone to another value preserves saved availability & its cache
+    await update_user_settings(user_id=222, curr_time=t0, timezone="Europe/London")
+    delete_avail_mock.assert_not_awaited()
+    assert peek_cached_user_availability(user_id=222) is not None
+
+    # UNSET also preserves saved availability & its cache
+    await update_user_settings(user_id=222, curr_time=t0)
+    delete_avail_mock.assert_not_awaited()
+    assert peek_cached_user_availability(user_id=222) is not None
+
+    # Setting timezone=None atomically deletes availability profile & invalidates availability cache
+    await update_user_settings(user_id=222, curr_time=t0, timezone=None)
+    delete_avail_mock.assert_awaited_once()
+    assert peek_cached_user_availability(user_id=222) is None
+
+    # Failure during transaction still invalidates availability cache on timezone=None
+    await get_cached_user_availability(user_id=222)
+    assert peek_cached_user_availability(user_id=222) is not None
+    monkeypatch.setattr(
+        availability_executors,
+        "delete_user_availability_profile_row",
+        AsyncMock(side_effect=RuntimeError("avail delete failed")),
+    )
+    with pytest.raises(RuntimeError, match="avail delete failed"):
+        await update_user_settings(user_id=222, curr_time=t0, timezone=None)
+    assert peek_cached_user_availability(user_id=222) is None
+
+    # Deleting user settings also invalidates availability cache
+    await get_cached_user_availability(user_id=222)
+    assert peek_cached_user_availability(user_id=222) is not None
+    monkeypatch.setattr(
+        executors,
+        "delete_user_settings_row",
+        AsyncMock(return_value=UserSettings(user_id=222, timezone="UTC")),
+    )
+    await delete_user_settings(user_id=222)
+    assert peek_cached_user_availability(user_id=222) is None

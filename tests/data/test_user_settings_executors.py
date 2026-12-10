@@ -8,6 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data.common.types import UNSET
 from data.user_settings.executors import (
     delete_user_settings_row,
+    lock_user_settings_for_update,
+    lock_user_settings_rows_for_update,
     select_user_settings,
     upsert_user_settings_row,
 )
@@ -149,3 +151,38 @@ async def test_delete_user_settings_row_returns_deleted_or_none():
     )
     assert delete_statement._execution_options.get("synchronize_session") is False
     assert list(del_params.values()) == [222]
+
+
+async def test_lock_user_settings_for_update_compiles_pg_sql_and_options():
+    session = _mock_session()
+    expected = UserSettings(user_id=222, timezone="America/Los_Angeles")
+    session.scalar.return_value = expected
+
+    result = await lock_user_settings_for_update(session=session, user_id=222)
+    assert result is expected
+
+    statement = session.scalar.await_args.args[0]
+    sql, params = _compile_pg(statement)
+    assert "FROM user_settings WHERE user_settings.user_id =" in sql
+    assert sql.endswith("FOR UPDATE")
+    assert list(params.values()) == [222]
+    assert statement._execution_options.get("populate_existing") is True
+
+
+async def test_lock_user_settings_rows_for_update_dedupes_sorts_and_short_circuits_empty():
+    session = _mock_session()
+    assert await lock_user_settings_rows_for_update(session=session, user_ids=[]) == []
+    session.scalars.assert_not_awaited()
+
+    scalars_result = MagicMock()
+    scalars_result.all.return_value = [111, 222]
+    session.scalars.return_value = scalars_result
+
+    locked = await lock_user_settings_rows_for_update(session=session, user_ids=[222, 111, 222])
+    assert locked == [111, 222]
+
+    statement = session.scalars.await_args.args[0]
+    sql, params = _compile_pg(statement)
+    assert "FROM user_settings WHERE user_settings.user_id IN" in sql
+    assert "ORDER BY user_settings.user_id ASC FOR UPDATE" in sql
+    assert list(params.values()) == [[111, 222]]

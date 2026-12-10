@@ -66,6 +66,18 @@ from data.party.types import (
 )
 
 EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
+    "data.availability.queries": {
+        "get_user_availability",
+        "get_users_availability",
+    },
+    "data.availability.mutations": {
+        "replace_weekly_availability",
+        "replace_availability_overrides",
+        "upsert_availability_overrides",
+        "update_availability_override_modes",
+        "clear_user_availability",
+        "delete_expired_availability_overrides",
+    },
     "data.classicrank.queries": {
         "get_classicrank_character",
         "get_classicrank_characters",
@@ -154,6 +166,20 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
 }
 
 EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
+    "data.availability.executors": {
+        "select_user_availability_profile",
+        "select_users_availability",
+        "upsert_user_availability_profile_row",
+        "delete_user_availability_profile_row",
+        "delete_user_availability_window_rows",
+        "insert_user_availability_window_rows",
+        "delete_user_availability_override_rows",
+        "upsert_user_availability_override_rows",
+        "update_user_availability_override_mode_rows",
+        "select_expired_availability_override_user_ids",
+        "delete_expired_availability_override_rows",
+        "delete_empty_availability_profile_rows",
+    },
     "data.classicrank.executors": {
         "delete_classicrank_character_row",
         "delete_classicrank_character_rows",
@@ -222,6 +248,8 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "select_user_settings",
         "upsert_user_settings_row",
         "delete_user_settings_row",
+        "lock_user_settings_for_update",
+        "lock_user_settings_rows_for_update",
     },
     "data.metrics.executors": {
         "upsert_daily_counter_rows",

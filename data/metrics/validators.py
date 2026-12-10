@@ -2,12 +2,14 @@ import re
 from datetime import date, datetime
 from typing import Annotated, Final
 
-from pydantic import BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import BeforeValidator, Field, model_validator
 
 from data.common.validators import (
     MAX_BIGINT,
     DataInputModel,
+    FromAttributesInputModel,
     NonNegativeBigInt,
+    PlainDate,
     PositiveBigInt,
     SnowflakeId,
     UtcDatetime,
@@ -27,24 +29,6 @@ from data.metrics.types import (
 )
 
 _METRIC_KEY_RE: Final[re.Pattern[str]] = re.compile(METRIC_KEY_PATTERN)
-
-
-class _FromAttributesInputModel(DataInputModel):
-    """Strict frozen Pydantic input model accepting matching dataclass attributes."""
-
-    model_config = ConfigDict(
-        strict=True,
-        arbitrary_types_allowed=True,
-        extra="forbid",
-        frozen=True,
-        from_attributes=True,
-    )
-
-
-def _validate_plain_date(value: object) -> date:
-    if isinstance(value, datetime) or not isinstance(value, date):
-        raise ValueError("must be a date (not a datetime)")
-    return value
 
 
 def _coerce_non_negative_server_id(value: object) -> int:
@@ -80,7 +64,6 @@ def _validate_metric_prefix(value: object) -> str:
     return normalized
 
 
-PlainDate = Annotated[date, BeforeValidator(_validate_plain_date)]
 MetricServerId = Annotated[int, BeforeValidator(_coerce_non_negative_server_id), Field(ge=0, le=MAX_BIGINT)]
 MetricKey = Annotated[str, BeforeValidator(_validate_metric_key)]
 MetricPrefix = Annotated[str, BeforeValidator(_validate_metric_prefix)]
@@ -88,7 +71,7 @@ MetricUserTypeInput = Annotated[MetricUserType, str_enum_validator(MetricUserTyp
 MetricActorTypeInput = Annotated[MetricActorType, str_enum_validator(MetricActorType)]
 
 
-class CounterIncrementItemInput(_FromAttributesInputModel):
+class CounterIncrementItemInput(FromAttributesInputModel):
     """Validated counter increment entry."""
 
     day: PlainDate
@@ -98,7 +81,7 @@ class CounterIncrementItemInput(_FromAttributesInputModel):
     delta: PositiveBigInt
 
 
-class ActorActivityItemInput(_FromAttributesInputModel):
+class ActorActivityItemInput(FromAttributesInputModel):
     """Validated actor activity entry."""
 
     day: PlainDate
@@ -172,7 +155,7 @@ class FlushUsageMetricsInput(DataInputModel):
         ]
 
 
-class GuildSnapshotItemInput(_FromAttributesInputModel):
+class GuildSnapshotItemInput(FromAttributesInputModel):
     """Validated guild reach entry for daily snapshots."""
 
     server_id: SnowflakeId

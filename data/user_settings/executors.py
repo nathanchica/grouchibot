@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import datetime
 
 from sqlalchemy import delete, select
@@ -102,3 +103,54 @@ async def delete_user_settings_row(
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
+
+
+async def lock_user_settings_for_update(
+    *,
+    session: AsyncSession,
+    user_id: int,
+) -> UserSettings | None:
+    """Locks and returns a `UserSettings` row for `user_id` with `FOR UPDATE`.
+
+    Args:
+        session: Active SQLAlchemy async session inside a transaction.
+        user_id: Normalized user Discord snowflake ID.
+
+    Returns:
+        The locked `UserSettings` row, or `None` if no row exists.
+    """
+    statement = (
+        select(UserSettings)
+        .where(UserSettings.user_id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return await session.scalar(statement)
+
+
+async def lock_user_settings_rows_for_update(
+    *,
+    session: AsyncSession,
+    user_ids: Sequence[int],
+) -> list[int]:
+    """Locks existing `user_settings` rows in ascending `user_id` order with `FOR UPDATE`.
+
+    Args:
+        session: Active SQLAlchemy async session inside a transaction.
+        user_ids: Sequence of normalized user Discord snowflake IDs to lock.
+
+    Returns:
+        Sorted list of locked `user_id` values present in `user_settings`.
+    """
+    ordered_ids = sorted(set(user_ids))
+    if not ordered_ids:
+        return []
+
+    statement = (
+        select(UserSettings.user_id)
+        .where(UserSettings.user_id.in_(ordered_ids))
+        .order_by(UserSettings.user_id.asc())
+        .with_for_update()
+    )
+    result = await session.scalars(statement)
+    return list(result.all())
