@@ -1,20 +1,21 @@
-# Weekly Availability Guide
+# Availability Guide
 
-> **Note:** This guide currently documents the core availability rules and schedule text syntax. Commands and interactive UI flows will be added here as the remaining milestones are built.
+> **Note:** This guide currently documents the core availability rules and schedule text syntax for both **Recurring Weekly Schedules** and **Special Hours / One-Time Availabilities**. Discord commands and interactive UI flows will be added here as the remaining milestones are built.
 
-Each Discord user can maintain a personal recurring weekly availability schedule (`Mon`–`Sun`) in **grouchibot**. Like [Personal User Settings](UserSettings.md) and [User Characters](UserCharacters.md), availability is tied to your Discord account and **applies globally across every server** where you use **grouchibot**.
+Each Discord user can maintain a personal recurring weekly availability schedule (`Mon`–`Sun`) and date-specific special hours in **grouchibot**. Like [Personal User Settings](UserSettings.md) and [User Characters](UserCharacters.md), availability is tied to your Discord account and **applies globally across every server** where you use **grouchibot**.
 
 ---
 
 ## Core Rules & Scope
 
 - **Recurring weekly schedule (`Mon`–`Sun`):** Represents your regular weekly training/play hours rather than specific calendar dates.
-- **30-minute granularity:** All start and end times must fall on `:00` or `:30` boundaries.
-- **Local wall-clock storage:** Hours are stored in your local time (`day_of_week`, start minute, end minute) rather than a fixed UTC offset so Daylight Saving Time changes never silently shift your schedule. Conversions for other viewers, charts, and party rotations are projected on demand using your configured timezone.
+- **Special hours & one-time dates:** Calendar-date overrides in your local timezone that can **add extra hours** (`+` / `add` / `extra`), **replace** a date's regular hours (`replace` / `only` or default), or mark **days off** (`off` / `unavailable`). Users with no recurring weekly schedule can also use special hours standalone for one-time dates.
+- **30-minute granularity:** All start and end times (and spontaneous durations) must fall on `:00` or `:30` boundaries.
+- **Local wall-clock storage:** Hours are stored in your local time (`day_of_week` or `override_date`, start minute, end minute) rather than a fixed UTC offset so Daylight Saving Time changes never silently shift your schedule. Conversions for other viewers, charts, and party rotations are projected on demand using your configured timezone.
 - **Timezone prerequisite & privacy:**
   - You must have a personal timezone configured in [User Settings](UserSettings.md) before saving availability.
-  - Changing your timezone keeps your saved local wall-clock hours and interprets them in the new timezone.
-  - Clearing your timezone requires confirmation if you have saved availability and deletes your saved schedule together with your timezone so hours are never left without a zone.
+  - Changing your timezone keeps your saved local wall-clock hours and dates and interprets them in the new timezone.
+  - Clearing your timezone requires confirmation if you have saved availability and deletes your saved schedule (weekly and special) together with your timezone so hours are never left without a zone.
   - Exact IANA timezone identifiers are never exposed publicly in channel messages.
 
 ---
@@ -123,3 +124,57 @@ All rules in a submission are validated together in one pass so every line error
 | **Separator-only input** | `;;;`, `,,,` | Contains separators without any rules. |
 | **Syntax errors** | `Funday 6-11pm`, `Mon 6pm 11pm`, `Mon 6:5pm-11pm` | Unrecognized day/token, missing separator between ranges, or malformed minute digits. |
 | **Size limits** | `> 1,000` chars or `> 50` rules | Exceeds the maximum submission length or rule count. |
+
+---
+
+## Special Hours & One-Time Availabilities
+
+Special hours let you override specific calendar dates (from **today** up to **90 days ahead** in your local timezone, capped at **60 active dates**) without altering your regular weekly schedule.
+
+### Override Modes
+
+- **`replace` (Modify / Limit hours — default for timed entries):** Replaces your regular recurring hours on that date with the specified windows (e.g. `Dec 18 8-10pm`, `Dec 18 only 8-10pm`, `Dec 18 replace 8-10pm`).
+- **`add` (Extra hours):** Adds extra windows on top of your regular recurring hours for that date using `+`, `add`, or `extra` (e.g. `Dec 18 + 1-3pm`, `Dec 18 add 1pm-3pm`), or via `/availability special add <schedule> [mode]`.
+- **Days off (`off` / `unavailable` / `none` / `busy` / `closed`):** Marks the date(s) as completely unavailable (`replace` with no windows), e.g. `Dec 24-26 off`.
+
+### Date Expressions
+
+Date expressions are **case-insensitive** and accept an optional trailing colon (`Dec 18:`):
+
+| Type | Accepted Formats | Notes |
+| :--- | :--- | :--- |
+| **Relative days** | `today`, `tomorrow` (`tmr`, `tmrw`) | Resolved against your local calendar date. |
+| **Month + Day** | `Dec 18`, `December 18`, `Dec 18th`, `18 Dec`, `18th Dec 2026`, `Dec 18, 2026` | Full & 3-letter month names (`Jan`–`Dec`, `Sept`, optional `.`). Omitted year infers the next upcoming occurrence within the 90-day horizon. |
+| **Optional weekday prefix** | `Fri Dec 18`, `Fri, Dec 18`, `Fri, 18 Dec`, `Fri 18th Dec`, `Fri, 2026-12-18` | Verified against the resolved calendar date; mismatches are rejected with the actual weekday. |
+| **ISO Date** | `2026-12-18` | Universally unambiguous `YYYY-MM-DD`. |
+| **Date ranges** | `Dec 24-26`, `Dec 24 to 26`, `Dec 24-26, 2026`, `Dec 30 - Jan 2`, `today - tomorrow`, `2026-12-24 to 2026-12-26` | Up to **31 days** per single range; cross-year rollover (`Dec 30 - Jan 2`) is inferred automatically. |
+| **Date lists** | `Dec 14, Dec 16, Dec 18`, `Dec 14, 16, 18`, `Dec 14, 16-18, 20`, `today & tomorrow` | Separated by `,`, `&`, or `and`. Shorthand day numbers inherit the preceding month (and explicit year, if given). |
+
+### Spontaneous & Duration Shortcuts
+
+- **`now for <duration>` / `for <duration>` / `next <duration>`:** Starts at the current 30-minute slot boundary in your local timezone (e.g. `14:17` → `2:00 PM`) and extends by `<duration>` (`30m` to `24h` in 30-minute increments, such as `now for 2h`, `for 1h 30m`, `next 3 hours`). Defaults to `add` mode unless `mode` or `only`/`replace` specifies otherwise.
+- **`now - <time>` / `now until <time>`:** Starts at the current 30-minute slot boundary and runs until `<time>` (e.g. `now - 11pm`, `now until midnight`, `now - 2am`).
+- **`<time> for <duration>`:** Starts at `<time>` and extends by `<duration>` (e.g. `Dec 19 8:00 AM for 24h`, `Dec 19 6pm for 3h`).
+
+### Overnight Spillover & Canonical Formatting
+
+- **Anchored overnight spillover:** Overnight special windows (such as `Dec 19 9pm-2am`) stay anchored to `Dec 19` (`9:00 PM - 2:00 AM`) and extend into `Dec 20` up to 24 hours total (`end_minute <= 2880`) without replacing `Dec 20`'s regular schedule.
+- **24-hour non-midnight windows:** A full 24-hour window starting after midnight (e.g. `Dec 19 8:00 AM for 24h`) is preserved canonically as `Dec 19 8:00 AM for 24h`.
+- **Canonical grouping:** Consecutive dates with identical mode and windows are compressed into ranges (e.g. `Dec 24-26 off`, up to 31 days per line) for lossless editing.
+
+### Special Hours Validation & Limits
+
+- **Limits:** Up to **1,000 characters**, **50 rules**, **60 active override dates**, **90-day horizon**, and **31 days** per single range.
+
+| Rejected Case | Example | Why It Is Rejected / How to Fix |
+| :--- | :--- | :--- |
+| **Ambiguous numeric dates** | `04/05 6-11pm`, `12/18/2026 off`, `12-18-2026 6-11pm` | Numeric slash/D-M-Y dates are rejected to avoid `MM/DD` vs `DD/MM` confusion; use `Apr 5` or ISO `2026-04-05`. |
+| **Weekday-only rules** | `Mon 6-11pm`, `Mon-Fri 6-11pm`, `weekdays 6-11pm`, `next Friday 6-11pm` | Recurring weekdays belong in `/availability edit`; provide specific calendar dates (e.g. `Fri, Dec 18 6-11pm`). |
+| **Invalid calendar date** | `Feb 30 6-11pm`, `Apr 31 off`, `2027-02-29 off` | Non-existent calendar date or leap-day in a non-leap year. |
+| **Past or out-of-horizon date** | `yesterday 6-11pm`, `Dec 5 6-11pm`, `2028-01-01 off` | Dates must fall between today and `today + 90 days` in your local timezone. |
+| **Invalid or oversized range** | `Dec 26-24 off`, `Dec 1 - Jan 15 off` | End date cannot precede start date, and a single range cannot exceed 31 days. |
+| **Weekday/date mismatch** | `Mon, Dec 18 6-11pm` | The stated weekday does not match the actual weekday of that calendar date. |
+| **Mode conflicts** | `Dec 18 + off`, `Dec 18 + 1-3pm, Dec 18 8-10pm`, `Dec 18 8-10pm, Dec 18 off` | Cannot combine `+`/`add` with `off`, or mix `add`, `replace`, and `off` for the same date in one submission. |
+| **Duration errors** | `now for 45m`, `now for 15m`, `now for 25h`, `now for` | Durations must be `30m`–`24h` in 30-minute increments. |
+| **Window > 24h on one date** | `Dec 18 8:00 AM for 24h, Dec 18 7:00 AM - 10:00 AM` | Merged availability anchored to a single date cannot span more than 24 continuous hours. |
+| **Missing dates** | `6-11pm`, `all day`, `24/7`, `off` | Every rule must specify a calendar date or spontaneous expression (`now for ...`). |

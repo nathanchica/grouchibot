@@ -1,15 +1,36 @@
 from collections.abc import Sequence
+from datetime import date, timedelta
 
 import portion as P
 
 from services.availability.types import (
     DAYS_PER_WEEK,
+    MAX_SPECIAL_DATE_RANGE_DAYS,
     MINUTES_PER_DAY,
+    AvailabilityOverride,
+    AvailabilityOverrideMode,
     GroupedDaySchedule,
+    GroupedSpecialSchedule,
     LocalAvailabilityWindow,
     MinuteRange,
+    OverrideAvailabilityWindow,
     RawLocalWindow,
+    RawOverrideWindow,
+    require_plain_date,
+    require_positive_int,
+    validate_override_window_bounds,
 )
+
+
+class OverrideSpanExceedsDayError(ValueError):
+    """Raised when normalized or coalesced override windows span more than 24 hours."""
+
+    def __init__(self, *, start_minute: int, end_minute: int) -> None:
+        self.start_minute = start_minute
+        self.end_minute = end_minute
+        super().__init__(
+            f"Override window ({start_minute}, {end_minute}) exceeds maximum span of {MINUTES_PER_DAY} minutes"
+        )
 
 
 def _extract_windows_from_day_intervals(
@@ -93,3 +114,111 @@ def group_identical_schedule_days(
     return tuple(
         GroupedDaySchedule(days=tuple(days), ranges=signature) for signature, days in signatures_to_days.items()
     )
+
+
+def _extract_override_windows(*, interval: P.Interval) -> tuple[OverrideAvailabilityWindow, ...]:
+    if interval.empty:
+        return ()
+    windows: list[OverrideAvailabilityWindow] = []
+    for atomic in interval:
+        start = int(atomic.lower)
+        end = int(atomic.upper)
+        if end - start > MINUTES_PER_DAY:
+            raise OverrideSpanExceedsDayError(start_minute=start, end_minute=end)
+        windows.append(OverrideAvailabilityWindow(start_minute=start, end_minute=end))
+    return tuple(windows)
+
+
+def normalize_override_windows(
+    *,
+    raw_windows: Sequence[RawOverrideWindow],
+) -> tuple[OverrideAvailabilityWindow, ...]:
+    """Anchors same-day/overnight override ranges to `[start, end)` (`end <= 2880`) and coalesces them."""
+    combined = P.empty()
+    for raw in raw_windows:
+        if raw.end_minute == 0:
+            resolved_end = MINUTES_PER_DAY
+        elif raw.start_minute < raw.end_minute:
+            resolved_end = raw.end_minute
+        else:
+            resolved_end = raw.end_minute + MINUTES_PER_DAY
+        combined |= P.closedopen(raw.start_minute, resolved_end)
+    return _extract_override_windows(interval=combined)
+
+
+def coalesce_override_windows(
+    *,
+    windows: Sequence[OverrideAvailabilityWindow],
+) -> tuple[OverrideAvailabilityWindow, ...]:
+    """Validates and merges overlapping or adjacent override windows, enforcing the 24h max span."""
+    combined = P.empty()
+    for window in windows:
+        start, end = validate_override_window_bounds(
+            start_minute=window.start_minute,
+            end_minute=window.end_minute,
+        )
+        combined |= P.closedopen(start, end)
+    return _extract_override_windows(interval=combined)
+
+
+def group_consecutive_overrides(
+    *,
+    overrides: Sequence[AvailabilityOverride],
+    max_run_days: int = MAX_SPECIAL_DATE_RANGE_DAYS,
+) -> tuple[GroupedSpecialSchedule, ...]:
+    """Sorts overrides by date and groups consecutive dates sharing identical mode and windows."""
+    max_run = require_positive_int(value=max_run_days, name="max_run_days")
+    if not overrides:
+        return ()
+
+    seen_dates: set[date] = set()
+    normalized: list[tuple[date, AvailabilityOverrideMode, tuple[OverrideAvailabilityWindow, ...]]] = []
+    for override in overrides:
+        override_date = require_plain_date(value=override.override_date, name="override_date")
+        if override_date in seen_dates:
+            raise ValueError(f"Duplicate override_date: {override_date.isoformat()}")
+        seen_dates.add(override_date)
+
+        mode = AvailabilityOverrideMode(override.override_mode)
+        windows = coalesce_override_windows(windows=override.windows)
+        if mode == AvailabilityOverrideMode.ADD and not windows:
+            raise ValueError("ADD override must include at least one window")
+        normalized.append((override_date, mode, windows))
+
+    normalized.sort(key=lambda entry: entry[0])
+
+    groups: list[GroupedSpecialSchedule] = []
+    run_start, run_mode, run_windows = normalized[0]
+    run_end = run_start
+    for curr_date, curr_mode, curr_windows in normalized[1:]:
+        can_extend = (
+            curr_date == run_end + timedelta(days=1)
+            and curr_mode == run_mode
+            and curr_windows == run_windows
+            and (run_end - run_start).days + 1 < max_run
+        )
+        if can_extend:
+            run_end = curr_date
+        else:
+            groups.append(
+                GroupedSpecialSchedule(
+                    start_date=run_start,
+                    end_date=run_end,
+                    override_mode=run_mode,
+                    windows=run_windows,
+                )
+            )
+            run_start = curr_date
+            run_end = curr_date
+            run_mode = curr_mode
+            run_windows = curr_windows
+
+    groups.append(
+        GroupedSpecialSchedule(
+            start_date=run_start,
+            end_date=run_end,
+            override_mode=run_mode,
+            windows=run_windows,
+        )
+    )
+    return tuple(groups)

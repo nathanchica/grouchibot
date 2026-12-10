@@ -657,8 +657,12 @@ def test_parse_reports_exact_rule_count_and_validates_bounds():
 
     with pytest.raises(ValueError, match="max_length"):
         parse_availability_schedule(raw_text="Mon 6-7pm", max_length=0)
+    with pytest.raises(ValueError, match="integer"):
+        parse_availability_schedule(raw_text="Mon 6-7pm", max_length=True)
     with pytest.raises(ValueError, match="max_rules"):
         parse_availability_schedule(raw_text="Mon 6-7pm", max_rules=0)
+    with pytest.raises(ValueError, match="integer"):
+        parse_availability_schedule(raw_text="Mon 6-7pm", max_rules=True)
     with pytest.raises(ValueError, match="minute"):
         format_minute_12h(minute=True)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="minute"):
