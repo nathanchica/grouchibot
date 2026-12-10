@@ -1,16 +1,27 @@
+from datetime import date, datetime
+
 import pytest
 
 from services.availability.intervals import (
+    OverrideSpanExceedsDayError,
     coalesce_local_windows,
+    coalesce_override_windows,
+    group_consecutive_overrides,
     group_identical_schedule_days,
     group_windows_by_day,
     normalize_local_windows,
+    normalize_override_windows,
     total_weekly_minutes,
 )
 from services.availability.types import (
+    AvailabilityOverride,
+    AvailabilityOverrideMode,
     GroupedDaySchedule,
+    GroupedSpecialSchedule,
     LocalAvailabilityWindow,
+    OverrideAvailabilityWindow,
     RawLocalWindow,
+    RawOverrideWindow,
     Weekday,
 )
 
@@ -150,3 +161,135 @@ def test_coalesce_total_minutes_and_grouping_helpers():
         GroupedDaySchedule(days=(Weekday.MON, Weekday.WED, Weekday.FRI), ranges=((1080, 1260),)),
         GroupedDaySchedule(days=(Weekday.SAT,), ranges=((600, 900),)),
     )
+
+
+def test_raw_override_window_and_grouped_special_schedule_validation():
+    overnight = RawOverrideWindow(start_minute=1260, end_minute=120)
+    assert (overnight.start_minute, overnight.end_minute) == (1260, 120)
+    full_24_from_8am = RawOverrideWindow(start_minute=480, end_minute=1920)
+    assert (full_24_from_8am.start_minute, full_24_from_8am.end_minute) == (480, 1920)
+
+    with pytest.raises(ValueError, match="integer"):
+        RawOverrideWindow(start_minute=True, end_minute=60)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="start_minute"):
+        RawOverrideWindow(start_minute=-30, end_minute=60)
+    with pytest.raises(ValueError, match="start_minute"):
+        RawOverrideWindow(start_minute=1440, end_minute=1470)
+    with pytest.raises(ValueError, match="end_minute"):
+        RawOverrideWindow(start_minute=0, end_minute=2910)
+    with pytest.raises(ValueError, match="multiples of 30"):
+        RawOverrideWindow(start_minute=15, end_minute=60)
+    with pytest.raises(ValueError, match="zero-length"):
+        RawOverrideWindow(start_minute=600, end_minute=600)
+    with pytest.raises(ValueError, match="exceed 1440"):
+        RawOverrideWindow(start_minute=120, end_minute=1680)
+
+    grouped_off = GroupedSpecialSchedule(
+        start_date=date(2026, 12, 24),
+        end_date=date(2026, 12, 26),
+        override_mode=AvailabilityOverrideMode.REPLACE,
+        windows=(),
+    )
+    assert grouped_off.is_day_off is True
+
+    with pytest.raises(ValueError, match="start_date"):
+        GroupedSpecialSchedule(
+            start_date=datetime(2026, 12, 24),  # type: ignore[arg-type]
+            end_date=date(2026, 12, 26),
+            override_mode=AvailabilityOverrideMode.REPLACE,
+        )
+    with pytest.raises(ValueError, match="end_date"):
+        GroupedSpecialSchedule(
+            start_date=date(2026, 12, 24),
+            end_date=datetime(2026, 12, 26),  # type: ignore[arg-type]
+            override_mode=AvailabilityOverrideMode.REPLACE,
+        )
+    with pytest.raises(ValueError, match="after end_date"):
+        GroupedSpecialSchedule(
+            start_date=date(2026, 12, 26),
+            end_date=date(2026, 12, 24),
+            override_mode=AvailabilityOverrideMode.REPLACE,
+        )
+    with pytest.raises(ValueError, match="ADD override"):
+        GroupedSpecialSchedule(
+            start_date=date(2026, 12, 24),
+            end_date=date(2026, 12, 24),
+            override_mode=AvailabilityOverrideMode.ADD,
+            windows=(),
+        )
+
+
+def test_normalize_and_coalesce_override_windows():
+    assert normalize_override_windows(raw_windows=[]) == ()
+    assert coalesce_override_windows(windows=[]) == ()
+
+    normalized = normalize_override_windows(
+        raw_windows=[
+            RawOverrideWindow(start_minute=1260, end_minute=120),  # 9pm-2am -> 1260..1560
+            RawOverrideWindow(start_minute=1080, end_minute=1260),  # 6pm-9pm -> merges to 1080..1560
+            RawOverrideWindow(start_minute=480, end_minute=600),
+            # 2am-12am -> 120..1440 -> merges with 480..600 & 1080..1560
+            RawOverrideWindow(start_minute=120, end_minute=0),
+        ]
+    )
+    # Wait: 120..1440 merged with 1080..1560 is 120..1560 (1440 minutes = 24h!)
+    assert normalized == (OverrideAvailabilityWindow(start_minute=120, end_minute=1560),)
+
+    # Exceeding 24h after coalescing raises OverrideSpanExceedsDayError
+    with pytest.raises(OverrideSpanExceedsDayError) as exc_info:
+        normalize_override_windows(
+            raw_windows=[
+                RawOverrideWindow(start_minute=480, end_minute=1920),  # 8am + 24h
+                RawOverrideWindow(start_minute=420, end_minute=600),  # 7am - 10am
+            ]
+        )
+    assert (exc_info.value.start_minute, exc_info.value.end_minute) == (420, 1920)
+
+    with pytest.raises(OverrideSpanExceedsDayError):
+        coalesce_override_windows(
+            windows=[
+                OverrideAvailabilityWindow(start_minute=0, end_minute=600),
+                OverrideAvailabilityWindow(start_minute=540, end_minute=1500),
+            ]
+        )
+
+
+def test_group_consecutive_overrides_merges_and_chunks_by_max_run_days():
+    assert group_consecutive_overrides(overrides=[]) == ()
+
+    w_evening = (OverrideAvailabilityWindow(start_minute=1080, end_minute=1320),)
+    overrides = [
+        AvailabilityOverride(date(2026, 12, 26), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 24), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 25), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 27), AvailabilityOverrideMode.ADD, w_evening),
+        AvailabilityOverride(date(2026, 12, 28), AvailabilityOverrideMode.REPLACE, w_evening),
+        AvailabilityOverride(date(2026, 12, 30), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 31), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2027, 1, 1), AvailabilityOverrideMode.REPLACE, ()),
+    ]
+    grouped = group_consecutive_overrides(overrides=overrides, max_run_days=2)
+    assert grouped == (
+        GroupedSpecialSchedule(date(2026, 12, 24), date(2026, 12, 25), AvailabilityOverrideMode.REPLACE, ()),
+        GroupedSpecialSchedule(date(2026, 12, 26), date(2026, 12, 26), AvailabilityOverrideMode.REPLACE, ()),
+        GroupedSpecialSchedule(date(2026, 12, 27), date(2026, 12, 27), AvailabilityOverrideMode.ADD, w_evening),
+        GroupedSpecialSchedule(date(2026, 12, 28), date(2026, 12, 28), AvailabilityOverrideMode.REPLACE, w_evening),
+        GroupedSpecialSchedule(date(2026, 12, 30), date(2026, 12, 31), AvailabilityOverrideMode.REPLACE, ()),
+        GroupedSpecialSchedule(date(2027, 1, 1), date(2027, 1, 1), AvailabilityOverrideMode.REPLACE, ()),
+    )
+
+    with pytest.raises(ValueError, match="Duplicate override_date"):
+        group_consecutive_overrides(
+            overrides=[
+                AvailabilityOverride(date(2026, 12, 24), AvailabilityOverrideMode.REPLACE, ()),
+                AvailabilityOverride(date(2026, 12, 24), AvailabilityOverrideMode.REPLACE, ()),
+            ]
+        )
+    with pytest.raises(ValueError, match="ADD override"):
+        group_consecutive_overrides(
+            overrides=[AvailabilityOverride(date(2026, 12, 24), AvailabilityOverrideMode.ADD, ())]
+        )
+    with pytest.raises(ValueError, match="max_run_days"):
+        group_consecutive_overrides(overrides=[], max_run_days=0)
+    with pytest.raises(ValueError, match="integer"):
+        group_consecutive_overrides(overrides=[], max_run_days=True)

@@ -1,7 +1,11 @@
 from dataclasses import dataclass
+from datetime import date, datetime
 from enum import IntEnum
 from typing import Final
 
+from data.availability.constants import (
+    AVAILABILITY_OVERRIDE_MAX_HORIZON_DAYS as AVAILABILITY_OVERRIDE_MAX_HORIZON_DAYS,
+)
 from data.availability.constants import (
     AVAILABILITY_SLOT_MINUTES as AVAILABILITY_SLOT_MINUTES,
 )
@@ -9,13 +13,45 @@ from data.availability.constants import (
     DAYS_PER_WEEK as DAYS_PER_WEEK,
 )
 from data.availability.constants import (
+    MAX_OVERRIDE_END_MINUTE as MAX_OVERRIDE_END_MINUTE,
+)
+from data.availability.constants import (
     MINUTES_PER_DAY as MINUTES_PER_DAY,
+)
+from data.availability.constants import (
+    USER_MAX_AVAILABILITY_OVERRIDES as USER_MAX_AVAILABILITY_OVERRIDES,
+)
+from data.availability.constants import (
+    AvailabilityOverrideMode as AvailabilityOverrideMode,
+)
+from data.availability.types import (
+    AvailabilityOverride as AvailabilityOverride,
+)
+from data.availability.types import (
+    OverrideAvailabilityWindow as OverrideAvailabilityWindow,
 )
 
 NOON_MINUTE: Final[int] = MINUTES_PER_DAY // 2
 WEEKDAY_ABBREVS: Final[tuple[str, ...]] = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+MONTH_ABBREVS: Final[tuple[str, ...]] = (
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
 MAX_SCHEDULE_INPUT_LENGTH: Final[int] = 1000
 MAX_SCHEDULE_RULES: Final[int] = 50
+MAX_SPECIAL_DATE_RANGE_DAYS: Final[int] = 31
+MIN_SPONTANEOUS_DURATION_SECONDS: Final[int] = AVAILABILITY_SLOT_MINUTES * 60
+MAX_SPONTANEOUS_DURATION_SECONDS: Final[int] = MINUTES_PER_DAY * 60
 
 MinuteRange = tuple[int, int]
 
@@ -42,6 +78,36 @@ def require_plain_int(*, value: object, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"{name} must be an integer")
     return value
+
+
+def require_positive_int(*, value: object, name: str) -> int:
+    """Validates that `value` is a non-boolean positive `int` (`> 0`) and returns it."""
+    int_val = require_plain_int(value=value, name=name)
+    if int_val <= 0:
+        raise ValueError(f"{name} must be positive, got {int_val}")
+    return int_val
+
+
+def require_non_negative_int(*, value: object, name: str) -> int:
+    """Validates that `value` is a non-boolean non-negative `int` (`>= 0`) and returns it."""
+    int_val = require_plain_int(value=value, name=name)
+    if int_val < 0:
+        raise ValueError(f"{name} must be non-negative, got {int_val}")
+    return int_val
+
+
+def require_plain_date(*, value: object, name: str) -> date:
+    """Validates that `value` is a `date` (not a `datetime`) and returns it."""
+    if isinstance(value, datetime) or not isinstance(value, date):
+        raise ValueError(f"{name} must be a date")
+    return value
+
+
+def _validate_slot_granularity(*, start: int, end: int) -> None:
+    if start % AVAILABILITY_SLOT_MINUTES != 0 or end % AVAILABILITY_SLOT_MINUTES != 0:
+        raise ValueError(
+            f"start_minute and end_minute must be multiples of {AVAILABILITY_SLOT_MINUTES}, got ({start}, {end})"
+        )
 
 
 def validate_weekday_index(*, day: object, name: str = "day_of_week") -> int:
@@ -82,10 +148,7 @@ class LocalAvailabilityWindow:
         )
         if not (start < end <= MINUTES_PER_DAY):
             raise ValueError(f"end_minute must satisfy {start} < end_minute <= {MINUTES_PER_DAY}, got {end}")
-        if start % AVAILABILITY_SLOT_MINUTES != 0 or end % AVAILABILITY_SLOT_MINUTES != 0:
-            raise ValueError(
-                f"start_minute and end_minute must be multiples of {AVAILABILITY_SLOT_MINUTES}, got ({start}, {end})"
-            )
+        _validate_slot_granularity(start=start, end=end)
 
     @property
     def duration_minutes(self) -> int:
@@ -109,10 +172,7 @@ class RawLocalWindow:
         )
         if not (0 <= end <= MINUTES_PER_DAY):
             raise ValueError(f"end_minute must be in 0..{MINUTES_PER_DAY}, got {end}")
-        if start % AVAILABILITY_SLOT_MINUTES != 0 or end % AVAILABILITY_SLOT_MINUTES != 0:
-            raise ValueError(
-                f"start_minute and end_minute must be multiples of {AVAILABILITY_SLOT_MINUTES}, got ({start}, {end})"
-            )
+        _validate_slot_granularity(start=start, end=end)
         if start > 0 and start == end:
             raise ValueError(f"Non-midnight zero-length range ({start}, {end}) is invalid")
 
@@ -123,3 +183,61 @@ class GroupedDaySchedule:
 
     days: tuple[int, ...]
     ranges: tuple[MinuteRange, ...]
+
+
+def validate_override_window_bounds(*, start_minute: object, end_minute: object) -> tuple[int, int]:
+    """Validates canonical override window bounds, 24h max duration, and 30-minute granularity."""
+    start = require_plain_int(value=start_minute, name="start_minute")
+    end = require_plain_int(value=end_minute, name="end_minute")
+    if not (0 <= start < MINUTES_PER_DAY):
+        raise ValueError(f"start_minute must be in 0..{MINUTES_PER_DAY - 1}, got {start}")
+    if not (start < end <= MAX_OVERRIDE_END_MINUTE):
+        raise ValueError(f"end_minute must satisfy {start} < end_minute <= {MAX_OVERRIDE_END_MINUTE}, got {end}")
+    if end - start > MINUTES_PER_DAY:
+        raise ValueError(f"override window duration cannot exceed {MINUTES_PER_DAY} minutes")
+    _validate_slot_granularity(start=start, end=end)
+    return start, end
+
+
+@dataclass(frozen=True, slots=True)
+class RawOverrideWindow:
+    """Pre-normalization local range for a special-date override, allowing overnight wrap or midnight end."""
+
+    start_minute: int
+    end_minute: int
+
+    def __post_init__(self) -> None:
+        start = require_plain_int(value=self.start_minute, name="start_minute")
+        end = require_plain_int(value=self.end_minute, name="end_minute")
+        if not (0 <= start < MINUTES_PER_DAY):
+            raise ValueError(f"start_minute must be in 0..{MINUTES_PER_DAY - 1}, got {start}")
+        if not (0 <= end <= MAX_OVERRIDE_END_MINUTE):
+            raise ValueError(f"end_minute must be in 0..{MAX_OVERRIDE_END_MINUTE}, got {end}")
+        _validate_slot_granularity(start=start, end=end)
+        if start > 0 and start == end:
+            raise ValueError(f"Non-midnight zero-length range ({start}, {end}) is invalid")
+        if end > MINUTES_PER_DAY and (end - start) > MINUTES_PER_DAY:
+            raise ValueError(f"override window duration cannot exceed {MINUTES_PER_DAY} minutes")
+
+
+@dataclass(frozen=True, slots=True)
+class GroupedSpecialSchedule:
+    """Contiguous range of calendar dates sharing an identical override mode and windows."""
+
+    start_date: date
+    end_date: date
+    override_mode: AvailabilityOverrideMode
+    windows: tuple[OverrideAvailabilityWindow, ...] = ()
+
+    def __post_init__(self) -> None:
+        start_date = require_plain_date(value=self.start_date, name="start_date")
+        end_date = require_plain_date(value=self.end_date, name="end_date")
+        if start_date > end_date:
+            raise ValueError(f"start_date {start_date} cannot be after end_date {end_date}")
+        if self.override_mode == AvailabilityOverrideMode.ADD and not self.windows:
+            raise ValueError("ADD override must include at least one window")
+
+    @property
+    def is_day_off(self) -> bool:
+        """Returns True when this grouped override marks dates as full days off."""
+        return self.override_mode == AvailabilityOverrideMode.REPLACE and not self.windows
