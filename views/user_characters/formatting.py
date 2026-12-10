@@ -23,6 +23,8 @@ from services.user_characters.errors import (
 )
 from services.user_characters.types import (
     AddUserCharacterResult,
+    CharacterAddLookupStatus,
+    PrepareAddUserCharacterResult,
     RemoveUserCharacterResult,
     UserCharactersSnapshot,
 )
@@ -35,6 +37,11 @@ from utils.text import (
 
 USER_CHARACTERS_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
 MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH: Final[int] = 100
+CHARACTER_REGISTER_CONFIRM_TIMEOUT_SECONDS: Final[float] = 60.0
+CHARACTER_REGISTER_CONFIRM_PROMPT: Final[str] = "Please confirm that this is your character"
+CHARACTER_REGISTER_CONFIRMED_MESSAGE: Final[str] = "Character successfully registered"
+CHARACTER_REGISTER_CANCELLED_MESSAGE: Final[str] = "Character registration cancelled"
+CHARACTER_REGISTER_TIMEOUT_MESSAGE: Final[str] = "Character registration timed out"
 
 
 def format_character_autocomplete_label(*, character: UserCharacter) -> str:
@@ -55,6 +62,33 @@ def format_character_removed_message(*, result: RemoveUserCharacterResult) -> st
     """Formats confirmation text after removing a registered character."""
     escaped_name = escape_discord_text(text=result.character.name)
     return f"Removed character **{escaped_name}**."
+
+
+def format_unverified_character_header(*, character_name: str) -> str:
+    """Formats the card heading when no ClassicRank profile was fetched for a character."""
+    normalized = normalize_single_line(text=character_name) or "Unknown Character"
+    escaped = escape_discord_text(text=normalized, escape_brackets=True)
+    return f"## {escaped}"
+
+
+def format_character_register_prompt(*, prepared: PrepareAddUserCharacterResult) -> str:
+    """Formats the registration confirmation prompt based on the ClassicRank lookup status."""
+    escaped_name = escape_discord_text(text=prepared.character_name, escape_brackets=True)
+    match prepared.lookup_status:
+        case CharacterAddLookupStatus.FOUND:
+            return CHARACTER_REGISTER_CONFIRM_PROMPT
+        case CharacterAddLookupStatus.NOT_FOUND:
+            return (
+                f"Character **{escaped_name}** was not found on ClassicRank — it may not have been scanned yet.\n"
+                f"Are you sure you typed your character name correctly and still want to register **{escaped_name}**?"
+            )
+        case CharacterAddLookupStatus.UNAVAILABLE:
+            return (
+                f"Could not fetch character info for **{escaped_name}** from ClassicRank right now.\n"
+                f"Are you sure you typed your character name correctly and still want to register **{escaped_name}**?"
+            )
+        case _:
+            assert_never(prepared.lookup_status)
 
 
 def build_user_characters_list_embed(
