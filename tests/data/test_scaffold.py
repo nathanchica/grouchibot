@@ -139,6 +139,7 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
     },
     "data.user_characters.queries": {
         "get_user_characters",
+        "get_user_character_by_name",
     },
     "data.user_characters.mutations": {
         "create_user_character",

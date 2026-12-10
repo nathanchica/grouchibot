@@ -48,6 +48,17 @@ class GetUserCharactersInput(DataInputModel):
     use_cache: bool = True
 
 
+class GetUserCharacterByNameInput(DataInputModel):
+    """Validated input parameters for looking up a registered character globally by name."""
+
+    name: CharacterName
+
+    @property
+    def normalized_name(self) -> str:
+        """Returns the case-insensitive NFC-normalized key for `name`."""
+        return normalize_character_name_key(name=self.name)
+
+
 class CreateUserCharacterInput(DataInputModel):
     """Validated input parameters for registering a new user character."""
 

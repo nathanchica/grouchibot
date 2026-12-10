@@ -15,7 +15,7 @@ from data.user_characters.cache import clear_user_characters_cache, peek_cached_
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
 from data.user_characters.mutations import create_user_character, delete_user_character
-from data.user_characters.queries import get_user_characters
+from data.user_characters.queries import get_user_character_by_name, get_user_characters
 
 
 @pytest.fixture(autouse=True)
@@ -76,6 +76,38 @@ async def test_get_user_characters_caching_cloning_and_peek(monkeypatch: pytest.
     assert peeked is not None
     assert [c.name for c in peeked] == ["First", "Second"]
     assert select_mock.await_count == 3
+
+
+async def test_get_user_character_by_name_normalizes_returns_match_and_validates_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    existing = UserCharacter(
+        id=7,
+        user_id=222,
+        name="Dark Knight",
+        normalized_name="dark knight",
+        created_at=t0,
+    )
+    select_by_name_mock = AsyncMock(side_effect=[existing, None, None])
+    monkeypatch.setattr(executors, "select_user_character_by_normalized_name", select_by_name_mock)
+
+    matched = await get_user_character_by_name(name="  Dark\n\t Knight  ")
+    assert matched is existing
+    assert select_by_name_mock.await_args.kwargs["normalized_name"] == "dark knight"
+
+    missing = await get_user_character_by_name(name="Ghost")
+    assert missing is None
+    assert select_by_name_mock.await_args.kwargs["normalized_name"] == "ghost"
+
+    await get_user_character_by_name(name="Cafe\u0301 \u00df")
+    assert select_by_name_mock.await_args.kwargs["normalized_name"] == "caf\u00e9 ss"
+    assert select_by_name_mock.await_count == 3
+
+    for bad_name in ("", "   ", "\u200b", "\x00", "x" * (USER_CHARACTER_NAME_MAX_LENGTH + 1), 123, None):
+        with pytest.raises(ValidationError):
+            await get_user_character_by_name(name=bad_name)  # type: ignore[arg-type]
+    assert select_by_name_mock.await_count == 3
 
 
 async def test_get_user_characters_cache_scope_isolates_across_client_generations(monkeypatch: pytest.MonkeyPatch):

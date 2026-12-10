@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 from typing import Final
 
@@ -14,19 +15,25 @@ from data.user_characters.constants import (
 )
 from data.user_characters.models import UserCharacter
 from data.user_characters.mutations import create_user_character, delete_user_character
-from data.user_characters.queries import get_user_characters
+from data.user_characters.queries import get_user_character_by_name, get_user_characters
 from data.user_characters.validators import normalize_character_name, normalize_character_name_key
+from services.classicrank.actions import lookup_classicrank_character
+from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
+from services.classicrank.types import ClassicRankLookupResult
 from services.common import resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.metrics import resolve_metric_user_type
 from services.user_characters.errors import UserCharactersError
 from services.user_characters.types import (
     AddUserCharacterResult,
+    CharacterAddLookupStatus,
+    PrepareAddUserCharacterResult,
     RemoveUserCharacterResult,
     UserCharactersSnapshot,
 )
 from utils.metrics import increment_metric
 
+logger = logging.getLogger(__name__)
 MAX_CHARACTER_AUTOCOMPLETE_RESULTS: Final[int] = 25
 
 
@@ -81,6 +88,85 @@ async def load_user_characters(
         user_id=user_id,
         characters=tuple(characters),
         max_characters=USER_MAX_CHARACTERS,
+    )
+
+
+def _resolve_canonical_character_name(*, requested_name: str, lookup_result: ClassicRankLookupResult) -> str:
+    requested_key = normalize_character_name_key(name=requested_name)
+    for raw_candidate in (lookup_result.character.display_name, lookup_result.character.name):
+        if not isinstance(raw_candidate, str):
+            continue
+        normalized = normalize_character_name(name=raw_candidate)
+        if normalized is None:
+            continue
+        if len(normalized) > USER_CHARACTER_NAME_MAX_LENGTH:
+            continue
+        candidate_key = normalize_character_name_key(name=normalized)
+        if len(candidate_key) > USER_CHARACTER_NORMALIZED_NAME_MAX_LENGTH:
+            continue
+        if candidate_key == requested_key:
+            return normalized
+    return requested_name
+
+
+async def prepare_add_user_character(
+    *,
+    user: UserTarget,
+    raw_name: str | None,
+    ctx: GuildContext | None = None,
+    now: datetime | None = None,
+) -> PrepareAddUserCharacterResult:
+    """Validates registration eligibility and fetches optional ClassicRank profile info prior to confirmation."""
+    user_id = resolve_user_target_id(target=user)
+    name = validate_character_name(raw_name=raw_name, action="add")
+
+    existing_by_name = await get_user_character_by_name(name=name)
+    if existing_by_name is not None:
+        if existing_by_name.user_id == user_id:
+            raise UserCharactersError.already_exists(name=name)
+        raise UserCharactersError.already_registered_by_other(name=name)
+
+    existing_user_characters = await get_user_characters(user_id=user_id, use_cache=False)
+    normalized_key = normalize_character_name_key(name=name)
+    if any(char.normalized_name == normalized_key for char in existing_user_characters):
+        raise UserCharactersError.already_exists(name=name)
+    if len(existing_user_characters) >= USER_MAX_CHARACTERS:
+        raise UserCharactersError.capacity_reached(
+            max_characters=USER_MAX_CHARACTERS,
+            current_count=len(existing_user_characters),
+        )
+
+    lookup_now = now if now is not None else (ctx.now if ctx is not None else None)
+    try:
+        lookup_result = await lookup_classicrank_character(name=name, now=lookup_now)
+    except ClassicRankError as err:
+        if err.code in (ClassicRankErrorCode.NOT_FOUND, ClassicRankErrorCode.INVALID_NAME):
+            return PrepareAddUserCharacterResult(
+                character_name=name,
+                lookup_status=CharacterAddLookupStatus.NOT_FOUND,
+                lookup_result=None,
+            )
+        if err.code is not ClassicRankErrorCode.AUTH_FAILED:
+            logger.warning(
+                "ClassicRank pre-registration lookup unavailable (%s) for %r in server %s",
+                err.code.value,
+                name,
+                ctx.guild_id if ctx is not None else None,
+            )
+        return PrepareAddUserCharacterResult(
+            character_name=name,
+            lookup_status=CharacterAddLookupStatus.UNAVAILABLE,
+            lookup_result=None,
+        )
+
+    resolved_name = _resolve_canonical_character_name(
+        requested_name=name,
+        lookup_result=lookup_result,
+    )
+    return PrepareAddUserCharacterResult(
+        character_name=resolved_name,
+        lookup_status=CharacterAddLookupStatus.FOUND,
+        lookup_result=lookup_result,
     )
 
 
