@@ -10,9 +10,11 @@ from services.availability.errors import (
     AvailabilityParseIssue,
     AvailabilityParseIssueCode,
 )
+from services.availability.intervals import group_consecutive_overrides, group_identical_schedule_days
 from services.availability.mention_parser import AvailabilityMentionAction
-from services.availability.parser import format_minute_12h, format_schedule_for_editor
+from services.availability.parser import format_day_group_label, format_minute_12h, format_schedule_for_editor
 from services.availability.special_parser import (
+    format_override_window_12h,
     format_special_date_range_label,
     format_special_schedule_for_editor,
 )
@@ -29,6 +31,9 @@ from services.availability.types import (
     AvailabilityOverrideMode,
     ClearUserAvailabilityResult,
     EffectiveAvailabilityView,
+    OverrideAvailabilityWindow,
+    PreparedAvailabilityEdit,
+    PreparedWeeklyAvailability,
     ProjectedDisplayDay,
     ProjectedDisplayWindow,
     SaveAvailabilityResult,
@@ -238,6 +243,122 @@ def format_special_replaced_message(*, result: SaveAvailabilityResult) -> str:
         else f"Your special hours are unchanged (`{tz.iana}`, `{tz.utc_offset}`):"
     )
     return f"{header}\n```text\n{formatted}\n```"
+
+
+def format_availability_edit_confirm_header(*, prepared: PreparedAvailabilityEdit) -> str:
+    """Formats the heading for `AvailabilityEditConfirmView`."""
+    if isinstance(prepared, PreparedWeeklyAvailability):
+        return "## Confirm Weekly Availability"
+    return "## Confirm Special Hours"
+
+
+def format_availability_edit_preview_body(
+    *,
+    prepared: PreparedAvailabilityEdit,
+    max_lines: int = AVAILABILITY_MAX_FEEDBACK_LINES,
+) -> str:
+    """Formats the preview of new hours (without previous hours) for `AvailabilityEditConfirmView`."""
+    tz = prepared.timezone_info
+    if isinstance(prepared, PreparedWeeklyAvailability):
+        if not prepared.weekly_windows:
+            return (
+                f"Times in `{tz.iana}` (`{tz.utc_offset}`)\n"
+                "*(No recurring weekly hours — this will clear your weekly availability.)*"
+            )
+        total_label = format_weekly_hours_total(total_minutes=prepared.total_weekly_minutes)
+        lines = [f"Times in `{tz.iana}` (`{tz.utc_offset}`) · **{total_label}**/week"]
+        for group in group_identical_schedule_days(windows=prepared.weekly_windows):
+            day_label = format_day_group_label(days=group.days)
+            if group.ranges == ((0, MINUTES_PER_DAY),):
+                ranges_text = "All day"
+            else:
+                ranges_text = ", ".join(
+                    f"{format_minute_12h(minute=start)} - {format_minute_12h(minute=end)}"
+                    for start, end in group.ranges
+                )
+            lines.append(f"- **{day_label}:** {ranges_text}")
+        return "\n".join(lines)
+
+    if not prepared.overrides:
+        return (
+            f"Times in `{tz.iana}` (`{tz.utc_offset}`)\n*(No special hours — this will clear all your special hours.)*"
+        )
+
+    cap = require_positive_int(value=max_lines, name="max_lines")
+    ref_date = tz.local_time.date()
+    groups = group_consecutive_overrides(
+        overrides=prepared.overrides,
+        max_run_days=MAX_SPECIAL_DATE_RANGE_DAYS,
+    )
+    lines = [f"Times in `{tz.iana}` (`{tz.utc_offset}`)"]
+    for group in groups[:cap]:
+        date_label = format_special_date_range_label(
+            start_date=group.start_date,
+            end_date=group.end_date,
+            reference_date=ref_date,
+        )
+        if group.is_day_off:
+            lines.append(f"- **{date_label}** (Day off)")
+            continue
+        mode_label = "Add" if group.override_mode == AvailabilityOverrideMode.ADD else "Replace"
+        if group.windows == (OverrideAvailabilityWindow(start_minute=0, end_minute=MINUTES_PER_DAY),):
+            windows_text = "All day"
+        else:
+            windows_text = ", ".join(format_override_window_12h(window=w) for w in group.windows)
+        lines.append(f"- **{date_label}** ({mode_label}): {windows_text}")
+
+    remaining = len(groups) - min(len(groups), cap)
+    if remaining > 0:
+        noun = "entry" if remaining == 1 else "entries"
+        lines.append(f"-# ...and {remaining} more {noun}.")
+    return "\n".join(lines)
+
+
+def format_availability_edit_confirm_prompt(*, prepared: PreparedAvailabilityEdit) -> str:
+    """Formats the confirmation prompt shown above the Confirm/Cancel buttons."""
+    if isinstance(prepared, PreparedWeeklyAvailability):
+        if prepared.weekly_windows:
+            return "Please confirm to replace your weekly availability with these hours."
+        return "Please confirm to clear your recurring weekly availability."
+    if prepared.overrides:
+        return "Please confirm to replace your special hours with these entries."
+    return "Please confirm to clear all your special hours."
+
+
+def format_availability_edit_confirmed_message(
+    *,
+    prepared: PreparedAvailabilityEdit,
+    result: SaveAvailabilityResult,
+) -> str:
+    """Formats the resolved status message after confirming a weekly or special-hours edit."""
+    if isinstance(prepared, PreparedWeeklyAvailability):
+        if not prepared.weekly_windows:
+            if result.changed:
+                if result.active_overrides:
+                    return "Cleared your recurring weekly availability. Your active special hours are still saved."
+                return "Cleared your recurring weekly availability."
+            return "Your recurring weekly availability is already empty."
+        return "Weekly availability saved." if result.changed else "Your recurring weekly availability is unchanged."
+
+    if not prepared.overrides:
+        if result.changed:
+            return "Cleared all your special hours."
+        return "You don't have any active special hours to update."
+    return "Special hours saved." if result.changed else "Your special hours are unchanged."
+
+
+def format_availability_edit_cancelled_message(*, prepared: PreparedAvailabilityEdit) -> str:
+    """Formats the resolved status message after cancelling a weekly or special-hours edit."""
+    if isinstance(prepared, PreparedWeeklyAvailability):
+        return "Weekly availability update cancelled. No changes were made."
+    return "Special hours update cancelled. No changes were made."
+
+
+def format_availability_edit_timeout_message(*, prepared: PreparedAvailabilityEdit) -> str:
+    """Formats the resolved status message when a weekly or special-hours edit confirmation times out."""
+    if isinstance(prepared, PreparedWeeklyAvailability):
+        return "Weekly availability confirmation timed out. No changes were made."
+    return "Special hours confirmation timed out. No changes were made."
 
 
 def _format_effective_ranges_summary(*, feedback: SpecialOverrideDateFeedback) -> str:

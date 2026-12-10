@@ -18,7 +18,8 @@ from services.availability.types import (
     MAX_SCHEDULE_INPUT_LENGTH,
     AvailabilityOverrideMode,
     LocalAvailabilityWindow,
-    SaveAvailabilityResult,
+    PreparedSpecialAvailability,
+    PreparedWeeklyAvailability,
     UserAvailabilityState,
 )
 from services.common import UserRestriction
@@ -28,6 +29,7 @@ from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR, GUILD_ONLY_E
 from utils.timezone import get_timezone_info
 from views import common as common_views
 from views.availability import modals as modals_module
+from views.availability.confirm_view import AvailabilityEditConfirmView
 from views.availability.modals import SpecialAvailabilityModal, WeeklyAvailabilityModal, build_availability_modal
 from views.common import CALLER_ONLY_USER_CONTROL_ERROR, format_timeout_notice
 
@@ -166,8 +168,8 @@ def test_modal_examples_are_valid_schedule_inputs() -> None:
 
 async def test_modal_authorization_checks_and_deduplication(monkeypatch: pytest.MonkeyPatch) -> None:
     expires_at = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
-    replace_mock = AsyncMock()
-    monkeypatch.setattr(modals_module, "replace_weekly_availability", replace_mock)
+    prepare_mock = AsyncMock()
+    monkeypatch.setattr(modals_module, "prepare_replace_weekly_availability", prepare_mock)
 
     modal = WeeklyAvailabilityModal(state=_make_state(), author_id=100)
 
@@ -202,47 +204,46 @@ async def test_modal_authorization_checks_and_deduplication(monkeypatch: pytest.
     blocked_ix = _make_interaction(guild_id=1, user_id=100)
     await modal.on_submit(blocked_ix)  # type: ignore[arg-type]
     blocked_ix.response.send_message.assert_awaited_once_with(BOT_ACCESS_DENIED_ERROR, ephemeral=True)
-    replace_mock.assert_not_awaited()
+    prepare_mock.assert_not_awaited()
 
     # 4. Deduplicate check_user_restriction between interaction_check and on_submit.
     restriction_lookup = AsyncMock(return_value=None)
     monkeypatch.setattr(common_views, "check_user_restriction", restriction_lookup)
     now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
-    replace_mock.return_value = SaveAvailabilityResult(
-        availability=UserAvailabilitySnapshot(user_id=100),
+    prepare_mock.return_value = PreparedWeeklyAvailability(
         timezone_info=get_timezone_info(iana="UTC", now=now),
         weekly_windows=(),
-        active_overrides=(),
         total_weekly_minutes=0,
-        changed=False,
     )
 
     valid_ix = _make_interaction(guild_id=1, user_id=100)
     assert await modal.interaction_check(valid_ix) is True  # type: ignore[arg-type]
     await modal.on_submit(valid_ix)  # type: ignore[arg-type]
     restriction_lookup.assert_awaited_once()
-    replace_mock.assert_awaited_once()
+    prepare_mock.assert_awaited_once()
 
 
-async def test_modal_submission_success_callbacks_and_error_handling(
+async def test_modal_submission_opens_confirm_view_and_handles_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
     now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
     tz_info = get_timezone_info(iana="America/Los_Angeles", now=now)
-    saved_result = SaveAvailabilityResult(
-        availability=UserAvailabilitySnapshot(user_id=100),
+    prepared_weekly = PreparedWeeklyAvailability(
         timezone_info=tz_info,
         weekly_windows=(LocalAvailabilityWindow(0, 1080, 1380),),
-        active_overrides=(),
         total_weekly_minutes=300,
-        changed=True,
     )
-    weekly_mock = AsyncMock(return_value=saved_result)
-    monkeypatch.setattr(modals_module, "replace_weekly_availability", weekly_mock)
+    weekly_mock = AsyncMock(return_value=prepared_weekly)
+    monkeypatch.setattr(modals_module, "prepare_replace_weekly_availability", weekly_mock)
 
     on_success = AsyncMock()
-    modal = WeeklyAvailabilityModal(state=_make_state(), author_id=100, on_success=on_success)
+    modal = WeeklyAvailabilityModal(
+        state=_make_state(),
+        author_id=100,
+        embed_color=0x123456,
+        on_success=on_success,
+    )
     modal.schedule_input._value = "Mon 6-11pm"  # type: ignore[attr-defined]
     ix = _make_interaction(guild_id=42, user_id=100)
     await modal.on_submit(ix)  # type: ignore[arg-type]
@@ -252,41 +253,64 @@ async def test_modal_submission_success_callbacks_and_error_handling(
         raw_text="Mon 6-11pm",
         ctx=GuildContext(guild_id=42, guild=ix.guild, bot=ix.client),
     )
-    on_success.assert_awaited_once_with(ix, saved_result)
+    on_success.assert_not_awaited()
+    send_kwargs = ix.response.send_message.await_args.kwargs
+    confirm_view = send_kwargs["view"]
+    assert isinstance(confirm_view, AvailabilityEditConfirmView)
+    assert send_kwargs["ephemeral"] is True
+    assert send_kwargs["allowed_mentions"].to_dict() == {"parse": []}
+    assert confirm_view.prepared is prepared_weekly
+    assert confirm_view.embed_color == 0x123456
+    assert confirm_view.on_confirmed is on_success
+    assert confirm_view.interaction is ix
+    confirm_view.stop()
 
-    # Post-commit callback failure falls back to confirmation + refresh notice.
-    failing_callback = AsyncMock(side_effect=RuntimeError("discord failed"))
-    modal_fail_cb = WeeklyAvailabilityModal(state=_make_state(), author_id=100, on_success=failing_callback)
-    modal_fail_cb.schedule_input._value = "Mon 6-11pm"  # type: ignore[attr-defined]
-    cb_ix = _make_interaction(guild_id=42, user_id=100)
-    await modal_fail_cb.on_submit(cb_ix)  # type: ignore[arg-type]
-    sent_msg = cb_ix.response.send_message.await_args.args[0]
-    assert "Saved your recurring weekly availability" in sent_msg
-    assert "Your availability was updated, but I couldn't refresh the card above." in sent_msg
+    # If send_message raises while sending confirmation view, view is stopped and error notice is sent.
+    failing_ix = _make_interaction(guild_id=42, user_id=100)
+    failing_ix.response.send_message = AsyncMock(
+        side_effect=[RuntimeError("discord send failed"), None],
+    )
+    created_views: list[AvailabilityEditConfirmView] = []
+    orig_confirm_cls = modals_module.AvailabilityEditConfirmView
 
-    # Special modal without on_success sends ephemeral confirmation directly.
-    special_result = SaveAvailabilityResult(
-        availability=UserAvailabilitySnapshot(user_id=100),
+    def _capture_confirm_view(**kwargs: object) -> AvailabilityEditConfirmView:
+        v = orig_confirm_cls(**kwargs)  # type: ignore[arg-type]
+        created_views.append(v)
+        return v
+
+    monkeypatch.setattr(modals_module, "AvailabilityEditConfirmView", _capture_confirm_view)
+    await modal.on_submit(failing_ix)  # type: ignore[arg-type]
+    assert len(created_views) == 1
+    assert created_views[0].is_finished() is True
+    assert failing_ix.response.send_message.await_count == 2
+    assert failing_ix.response.send_message.await_args_list[1].args == (GENERIC_ERROR,)
+    assert failing_ix.response.send_message.await_args_list[1].kwargs == {"ephemeral": True}
+    monkeypatch.setattr(modals_module, "AvailabilityEditConfirmView", orig_confirm_cls)
+
+    # Special modal prepares overrides and opens ephemeral confirmation view.
+    prepared_special = PreparedSpecialAvailability(
         timezone_info=tz_info,
-        weekly_windows=(),
-        active_overrides=(
+        overrides=(
             AvailabilityOverride(
                 date(2026, 12, 18),
                 AvailabilityOverrideMode.ADD,
                 (OverrideAvailabilityWindow(1080, 1200),),
             ),
         ),
-        total_weekly_minutes=0,
-        changed=True,
     )
-    special_mock = AsyncMock(return_value=special_result)
-    monkeypatch.setattr(modals_module, "replace_special_availability", special_mock)
-    special_modal = SpecialAvailabilityModal(state=_make_state())
+    special_mock = AsyncMock(return_value=prepared_special)
+    monkeypatch.setattr(modals_module, "prepare_replace_special_availability", special_mock)
+    special_modal = SpecialAvailabilityModal(state=_make_state(), embed_color=0xABCDEF)
     special_modal.schedule_input._value = "Dec 18 + 6-8pm"  # type: ignore[attr-defined]
     special_ix = _make_interaction(guild_id=42, user_id=100)
     await special_modal.on_submit(special_ix)  # type: ignore[arg-type]
     special_mock.assert_awaited_once()
-    assert "Saved your special hours" in special_ix.response.send_message.await_args.args[0]
+    special_view = special_ix.response.send_message.await_args.kwargs["view"]
+    assert isinstance(special_view, AvailabilityEditConfirmView)
+    assert special_view.prepared is prepared_special
+    assert special_view.embed_color == 0xABCDEF
+    assert special_view.interaction is special_ix
+    special_view.stop()
 
     # Domain AvailabilityError -> formatted parse issue notice.
     special_mock.side_effect = AvailabilityError.invalid_schedule(

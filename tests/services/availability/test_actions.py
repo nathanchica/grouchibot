@@ -35,6 +35,9 @@ from services.availability.errors import (
     AvailabilityParseIssueCode,
 )
 from services.availability.types import (
+    LocalAvailabilityWindow,
+    PreparedSpecialAvailability,
+    PreparedWeeklyAvailability,
     ProjectedDisplayDay,
     ProjectedDisplayWindow,
     SaveAvailabilityResult,
@@ -281,6 +284,141 @@ async def test_replace_weekly_and_special_availability_actions(monkeypatch: pyte
         await actions.replace_special_availability(user=222, raw_text="Dec 24 off", now=t0)
     assert cap_exc.value.code is AvailabilityErrorCode.OVERRIDE_CAPACITY_REACHED
     assert cap_exc.value.context.limit == 60
+
+    await collector.flush_once()
+    counters, _, _ = flush_mock.await_args.args
+    counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
+    assert counter_map[(111, MetricName.USER_AVAILABILITY_WEEKLY_UPDATED)] == (1, MetricUserType.UNKNOWN)
+    assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.USER_AVAILABILITY_SPECIAL_UPDATED)] == (
+        1,
+        MetricUserType.REGULAR,
+    )
+
+
+async def test_prepare_and_save_prepared_weekly_and_special_actions(monkeypatch: pytest.MonkeyPatch) -> None:
+    t0 = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)  # 2026-12-10 10:00 PST
+    t_later = datetime(2026, 12, 11, 8, 30, tzinfo=UTC)  # 2026-12-11 00:30 PST (after midnight)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    get_settings_mock = AsyncMock(return_value=UserSettings(user_id=222, timezone=None))
+    monkeypatch.setattr(actions, "get_user_settings", get_settings_mock)
+    replace_weekly_mock = AsyncMock()
+    replace_special_mock = AsyncMock()
+    monkeypatch.setattr(actions.data_mutations, "replace_weekly_availability", replace_weekly_mock)
+    monkeypatch.setattr(actions.data_mutations, "replace_availability_overrides", replace_special_mock)
+
+    # Missing timezone rejects before parsing or DB write
+    with pytest.raises(AvailabilityError) as tz_weekly_exc:
+        await actions.prepare_replace_weekly_availability(user=222, raw_text="Mon 6-11pm", now=t0)
+    assert tz_weekly_exc.value.code is AvailabilityErrorCode.TIMEZONE_REQUIRED
+    with pytest.raises(AvailabilityError) as tz_special_exc:
+        await actions.prepare_replace_special_availability(user=222, raw_text="Dec 24 off", now=t0)
+    assert tz_special_exc.value.code is AvailabilityErrorCode.TIMEZONE_REQUIRED
+    replace_weekly_mock.assert_not_awaited()
+    replace_special_mock.assert_not_awaited()
+
+    get_settings_mock.return_value = UserSettings(user_id=222, timezone="America/Los_Angeles")
+    # Invalid syntax rejects without DB write
+    with pytest.raises(AvailabilityError) as parse_weekly_exc:
+        await actions.prepare_replace_weekly_availability(user=222, raw_text="Funday 6-11pm", now=t0)
+    assert parse_weekly_exc.value.code is AvailabilityErrorCode.INVALID_SCHEDULE
+    with pytest.raises(AvailabilityError) as parse_special_exc:
+        await actions.prepare_replace_special_availability(user=222, raw_text="Dec 24", now=t0)
+    assert parse_special_exc.value.code is AvailabilityErrorCode.INVALID_SCHEDULE
+    replace_weekly_mock.assert_not_awaited()
+    replace_special_mock.assert_not_awaited()
+
+    # Prepare weekly (populated and blank clear) does not write DB or emit metrics
+    ctx = GuildContext(guild_id=111, now=t0)
+    prepared_weekly = await actions.prepare_replace_weekly_availability(
+        user=222,
+        raw_text="Mon 6-11pm",
+        ctx=ctx,
+    )
+    assert isinstance(prepared_weekly, PreparedWeeklyAvailability)
+    assert prepared_weekly.weekly_windows == (LocalAvailabilityWindow(0, 1080, 1380),)
+    assert prepared_weekly.total_weekly_minutes == 300
+    assert prepared_weekly.timezone_info.iana == "America/Los_Angeles"
+
+    prepared_weekly_clear = await actions.prepare_replace_weekly_availability(user=222, raw_text="   ", now=t0)
+    assert prepared_weekly_clear.weekly_windows == ()
+    assert prepared_weekly_clear.total_weekly_minutes == 0
+
+    # Prepare special (`now for 2h` at 10:00 PST -> 600..720 on Dec 10, blank -> empty)
+    prepared_special = await actions.prepare_replace_special_availability(
+        user=222,
+        raw_text="now for 2h",
+        now=t0,
+    )
+    assert isinstance(prepared_special, PreparedSpecialAvailability)
+    expected_ov = AvailabilityOverride(
+        date(2026, 12, 10),
+        AvailabilityOverrideMode.ADD,
+        (OverrideAvailabilityWindow(600, 720),),
+    )
+    assert prepared_special.overrides == (expected_ov,)
+
+    prepared_special_clear = await actions.prepare_replace_special_availability(user=222, raw_text="", now=t0)
+    assert prepared_special_clear.overrides == ()
+    replace_weekly_mock.assert_not_awaited()
+    replace_special_mock.assert_not_awaited()
+
+    await collector.flush_once()
+    flush_mock.assert_not_awaited()
+
+    # Save prepared weekly records metric only when changed=True
+    saved_weekly_snap = UserAvailabilitySnapshot(
+        user_id=222,
+        updated_at=t0,
+        weekly_windows=(WeeklyAvailabilityWindow(0, 1080, 1380),),
+    )
+    replace_weekly_mock.return_value = ReplaceWeeklyAvailabilityResult(availability=saved_weekly_snap, changed=True)
+    weekly_res = await actions.save_prepared_weekly_availability(user=222, prepared=prepared_weekly, ctx=ctx)
+    assert weekly_res.changed is True
+    assert weekly_res.weekly_windows == (LocalAvailabilityWindow(0, 1080, 1380),)
+    replace_weekly_mock.assert_awaited_once_with(
+        user_id=222,
+        windows=(WeeklyAvailabilityWindow(0, 1080, 1380),),
+        curr_time=t0,
+    )
+
+    replace_weekly_mock.return_value = ReplaceWeeklyAvailabilityResult(availability=saved_weekly_snap, changed=False)
+    weekly_unchanged = await actions.save_prepared_weekly_availability(user=222, prepared=prepared_weekly, ctx=ctx)
+    assert weekly_unchanged.changed is False
+
+    # Save prepared special commits exact prepared overrides even if `now` advances past midnight
+    replace_special_mock.return_value = ReplaceAvailabilityOverridesResult(
+        availability=UserAvailabilitySnapshot(user_id=222, overrides=(expected_ov,)),
+        changed=True,
+    )
+    special_res = await actions.save_prepared_special_availability(
+        user=222,
+        prepared=prepared_special,
+        now=t_later,
+    )
+    assert special_res.changed is True
+    replace_special_mock.assert_awaited_once_with(
+        user_id=222,
+        overrides=(expected_ov,),
+        curr_time=t_later,
+    )
+
+    # Data-layer errors still translate on commit
+    replace_weekly_mock.side_effect = UserTimezoneRequiredError(user_id=222)
+    with pytest.raises(AvailabilityError) as commit_tz_exc:
+        await actions.save_prepared_weekly_availability(user=222, prepared=prepared_weekly, now=t0)
+    assert commit_tz_exc.value.code is AvailabilityErrorCode.TIMEZONE_REQUIRED
+
+    replace_special_mock.side_effect = UserAvailabilityOverrideCapacityError(
+        max_overrides=60,
+        current_count=0,
+        requested_count=61,
+    )
+    with pytest.raises(AvailabilityError) as commit_cap_exc:
+        await actions.save_prepared_special_availability(user=222, prepared=prepared_special, now=t0)
+    assert commit_cap_exc.value.code is AvailabilityErrorCode.OVERRIDE_CAPACITY_REACHED
 
     await collector.flush_once()
     counters, _, _ = flush_mock.await_args.args

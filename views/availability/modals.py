@@ -1,13 +1,14 @@
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from functools import partial
 from typing import Final, Literal, assert_never
 
 import discord
 
-from services.availability.actions import replace_special_availability, replace_weekly_availability
+from services.availability.actions import (
+    prepare_replace_special_availability,
+    prepare_replace_weekly_availability,
+)
 from services.availability.errors import AvailabilityError
 from services.availability.parser import format_schedule_for_editor
 from services.availability.special_parser import format_special_date_range_label, format_special_schedule_for_editor
@@ -15,6 +16,9 @@ from services.availability.types import (
     MAX_SCHEDULE_INPUT_LENGTH,
     MONTH_ABBREVS,
     WEEKDAY_ABBREVS,
+    PreparedAvailabilityEdit,
+    PreparedSpecialAvailability,
+    PreparedWeeklyAvailability,
     SaveAvailabilityResult,
     UserAvailabilityState,
 )
@@ -22,15 +26,15 @@ from services.context import GuildContext
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from utils.timezone import TimezoneInfo
+from views.availability.confirm_view import AvailabilityEditConfirmView
 from views.availability.formatting import (
+    AVAILABILITY_EMBED_COLOR,
     AVAILABILITY_MODAL_TIMEOUT_SECONDS,
-    format_availability_display_update_failed_message,
     format_availability_error_message,
-    format_special_replaced_message,
-    format_weekly_saved_message,
 )
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
+    ViewContext,
     authorize_caller_interaction,
     authorize_guild_user_interaction,
     sanitize_db_error_message,
@@ -94,15 +98,6 @@ def _build_special_modal_copy(*, reference_date: date | None) -> tuple[str, str]
     return placeholder, examples_text
 
 
-@dataclass(frozen=True, slots=True)
-class _ModalPostCommitAction:
-    """Post-commit callback and fallback notices returned after a modal mutation succeeds."""
-
-    fallback_message: str
-    display_error_message: str
-    on_success: Callable[[], Awaitable[None]] | None = None
-
-
 def _format_modal_tz_description(*, timezone_info: TimezoneInfo | None, suffix: str) -> str:
     if timezone_info is not None:
         full = f"Times in {timezone_info.iana} ({timezone_info.utc_offset}). {suffix}"
@@ -117,17 +112,21 @@ def _format_modal_tz_description(*, timezone_info: TimezoneInfo | None, suffix: 
 
 
 class _BaseAvailabilityModal(discord.ui.Modal):
-    """Shared base modal enforcing server presence, caller ownership, restrictions, and domain errors."""
+    """Shared base modal enforcing server presence, caller ownership, restrictions, and confirmation prompt."""
 
     def __init__(
         self,
         *,
         title: str,
         author_id: int | None = None,
+        embed_color: int = AVAILABILITY_EMBED_COLOR,
+        on_success: Callable[[discord.Interaction, SaveAvailabilityResult], Awaitable[None]] | None = None,
         timeout: float = AVAILABILITY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
         super().__init__(title=title, timeout=timeout)
         self.author_id = author_id
+        self.embed_color = embed_color
+        self.on_success = on_success
         self._authorized_interaction_id: int | None = None
 
     def _init_schedule_editor(
@@ -181,38 +180,19 @@ class _BaseAvailabilityModal(discord.ui.Modal):
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
         return await self._authorize_submission(interaction=interaction)
 
-    async def _execute_submission(
+    async def _prepare_submission(
         self,
         *,
         interaction: discord.Interaction,
-    ) -> _ModalPostCommitAction | None:
+    ) -> PreparedAvailabilityEdit:
         raise NotImplementedError
-
-    def _build_post_commit_action[ResultT](
-        self,
-        *,
-        interaction: discord.Interaction,
-        result: ResultT,
-        on_success: Callable[[discord.Interaction, ResultT], Awaitable[None]] | None,
-        confirmation: str,
-        changed: bool = True,
-    ) -> _ModalPostCommitAction:
-        callback = partial(on_success, interaction, result) if on_success is not None else None
-        return _ModalPostCommitAction(
-            fallback_message=confirmation,
-            display_error_message=format_availability_display_update_failed_message(
-                confirmation=confirmation,
-                changed=changed,
-            ),
-            on_success=callback,
-        )
 
     async def on_submit(self, interaction: discord.Interaction, /) -> None:
         if not await self._authorize_submission(interaction=interaction):
             return
 
         try:
-            post_commit = await self._execute_submission(interaction=interaction)
+            prepared = await self._prepare_submission(interaction=interaction)
         except AvailabilityError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
@@ -231,28 +211,28 @@ class _BaseAvailabilityModal(discord.ui.Modal):
             )
             return
 
-        if post_commit is None:
-            return
-
-        if post_commit.on_success is None:
-            await send_ephemeral_notice(
-                interaction=interaction,
-                message=post_commit.fallback_message,
-            )
-            return
-
+        view_ctx = ViewContext.from_interaction(interaction=interaction, embed_color=self.embed_color)
+        confirm_view = AvailabilityEditConfirmView(
+            view_ctx=view_ctx,
+            prepared=prepared,
+            is_ephemeral=True,
+            on_confirmed=self.on_success,
+        )
         try:
-            await post_commit.on_success()
+            await interaction.response.send_message(
+                view=confirm_view,
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            confirm_view.interaction = interaction
         except Exception:
+            confirm_view.stop()
             logger.exception(
-                "Post-commit callback failed for modal %s in server %s",
+                "Failed to send confirmation view for modal %s in server %s",
                 type(self).__name__,
                 getattr(interaction.guild, "id", None),
             )
-            await send_ephemeral_notice(
-                interaction=interaction,
-                message=post_commit.display_error_message,
-            )
+            await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
 
 
 class WeeklyAvailabilityModal(_BaseAvailabilityModal):
@@ -263,12 +243,15 @@ class WeeklyAvailabilityModal(_BaseAvailabilityModal):
         *,
         state: UserAvailabilityState,
         author_id: int | None = None,
+        embed_color: int = AVAILABILITY_EMBED_COLOR,
         on_success: Callable[[discord.Interaction, SaveAvailabilityResult], Awaitable[None]] | None = None,
         timeout: float = AVAILABILITY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
         super().__init__(
             title="Edit Weekly Availability",
             author_id=author_id,
+            embed_color=embed_color,
+            on_success=on_success,
             timeout=timeout,
         )
         self._init_schedule_editor(
@@ -281,23 +264,16 @@ class WeeklyAvailabilityModal(_BaseAvailabilityModal):
             on_success=on_success,
         )
 
-    async def _execute_submission(
+    async def _prepare_submission(
         self,
         *,
         interaction: discord.Interaction,
-    ) -> _ModalPostCommitAction:
+    ) -> PreparedWeeklyAvailability:
         ctx = GuildContext.from_interaction(interaction=interaction)
-        result = await replace_weekly_availability(
+        return await prepare_replace_weekly_availability(
             user=interaction.user,
             raw_text=self.schedule_input.value,
             ctx=ctx,
-        )
-        return self._build_post_commit_action(
-            interaction=interaction,
-            result=result,
-            on_success=self.on_success,
-            confirmation=format_weekly_saved_message(result=result),
-            changed=result.changed,
         )
 
 
@@ -309,12 +285,15 @@ class SpecialAvailabilityModal(_BaseAvailabilityModal):
         *,
         state: UserAvailabilityState,
         author_id: int | None = None,
+        embed_color: int = AVAILABILITY_EMBED_COLOR,
         on_success: Callable[[discord.Interaction, SaveAvailabilityResult], Awaitable[None]] | None = None,
         timeout: float = AVAILABILITY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
         super().__init__(
             title="Edit Special Hours",
             author_id=author_id,
+            embed_color=embed_color,
+            on_success=on_success,
             timeout=timeout,
         )
         reference_date = state.timezone_info.local_time.date() if state.timezone_info is not None else None
@@ -332,23 +311,16 @@ class SpecialAvailabilityModal(_BaseAvailabilityModal):
             on_success=on_success,
         )
 
-    async def _execute_submission(
+    async def _prepare_submission(
         self,
         *,
         interaction: discord.Interaction,
-    ) -> _ModalPostCommitAction:
+    ) -> PreparedSpecialAvailability:
         ctx = GuildContext.from_interaction(interaction=interaction)
-        result = await replace_special_availability(
+        return await prepare_replace_special_availability(
             user=interaction.user,
             raw_text=self.schedule_input.value,
             ctx=ctx,
-        )
-        return self._build_post_commit_action(
-            interaction=interaction,
-            result=result,
-            on_success=self.on_success,
-            confirmation=format_special_replaced_message(result=result),
-            changed=result.changed,
         )
 
 
@@ -357,13 +329,24 @@ def build_availability_modal(
     kind: AvailabilityModalKind,
     state: UserAvailabilityState,
     author_id: int | None = None,
+    embed_color: int = AVAILABILITY_EMBED_COLOR,
     on_success: Callable[[discord.Interaction, SaveAvailabilityResult], Awaitable[None]] | None = None,
 ) -> WeeklyAvailabilityModal | SpecialAvailabilityModal:
     """Instantiates the weekly or special availability modal for `kind`."""
     match kind:
         case "weekly":
-            return WeeklyAvailabilityModal(state=state, author_id=author_id, on_success=on_success)
+            return WeeklyAvailabilityModal(
+                state=state,
+                author_id=author_id,
+                embed_color=embed_color,
+                on_success=on_success,
+            )
         case "special":
-            return SpecialAvailabilityModal(state=state, author_id=author_id, on_success=on_success)
+            return SpecialAvailabilityModal(
+                state=state,
+                author_id=author_id,
+                embed_color=embed_color,
+                on_success=on_success,
+            )
         case _:
             assert_never(kind)
