@@ -214,7 +214,7 @@ def test_alembic_script_directory_has_single_head():
     cfg = _make_alembic_config()
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0007_classicrank_characters"]
+    assert heads == ["0008_user_characters_global_unique"]
 
 
 def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytest.MonkeyPatch):
@@ -252,6 +252,8 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert "WHERE expires_at IS NOT NULL" in upgrade_sql
     assert "total_fame DESC" in upgrade_sql
     assert "timestamp DESC" in upgrade_sql
+    assert "DELETE FROM user_characters WHERE id IN (" in upgrade_sql
+    assert "ADD CONSTRAINT uq_user_characters_normalized_name UNIQUE (normalized_name);" in upgrade_sql
 
     migration_tables, migration_indexes = _extract_migration_ddl(upgrade_sql)
     dialect = postgresql.dialect()
@@ -282,6 +284,16 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert downgrade_sql.index("DROP TABLE fame_card_targets;") < downgrade_sql.index("DROP TABLE fame_cards;")
     assert downgrade_sql.index("DROP TABLE party_members;") < downgrade_sql.index("DROP TABLE parties;")
     assert downgrade_sql.index("DROP TABLE party_leaders;") < downgrade_sql.index("DROP TABLE parties;")
+
+    step_down_0008_buf = io.StringIO()
+    step_down_0008_cfg = _make_alembic_config(output_buffer=step_down_0008_buf)
+    command.downgrade(step_down_0008_cfg, "0008_user_characters_global_unique:0007_classicrank_characters", sql=True)
+    step_down_0008_sql = step_down_0008_buf.getvalue()
+    assert "DROP CONSTRAINT uq_user_characters_normalized_name;" in step_down_0008_sql
+    assert (
+        "ADD CONSTRAINT uq_user_characters_user_id_normalized_name UNIQUE (user_id, normalized_name);"
+        in step_down_0008_sql
+    )
 
     step_down_0007_buf = io.StringIO()
     step_down_0007_cfg = _make_alembic_config(output_buffer=step_down_0007_buf)

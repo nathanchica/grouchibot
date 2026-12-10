@@ -22,7 +22,7 @@ class UserCharacter(CreatedAtMixin, Base):
     )
 
     __table_args__ = (
-        UniqueConstraint("user_id", "normalized_name", name="uq_user_characters_user_id_normalized_name"),
+        UniqueConstraint("normalized_name", name="uq_user_characters_normalized_name"),
         CheckConstraint("user_id > 0", name="user_id_positive"),
         CheckConstraint("name ~ '[^[:space:]]'", name="name_nonempty"),
         CheckConstraint("normalized_name ~ '[^[:space:]]'", name="normalized_name_nonempty"),

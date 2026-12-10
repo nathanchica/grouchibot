@@ -139,14 +139,17 @@ async def test_handle_mention_characters_add_remove_and_list():
     assert isinstance(mock_add.await_args.kwargs["ctx"], GuildContext)
     assert add_context.reply.await_args.args == (format_character_added_message(result=add_res),)
 
-    # Add domain rejection sets REJECTED and leaves succeeded False
-    cap_err = UserCharactersError.capacity_reached(max_characters=10, current_count=10)
-    cap_context = _make_context(in_guild=True, actor_id=222)
-    with patch("handlers.user_characters.mention.add_user_character", new=AsyncMock(side_effect=cap_err)):
-        await handle_mention_characters(bot=bot, context=cap_context, args="add Eleventh")
-    assert get_command_metric_outcome(target=cap_context) is MetricOutcome.REJECTED
-    assert is_mention_command_succeeded(context=cap_context) is False
-    assert cap_context.reply.await_args.args == (format_user_characters_error_message(error=cap_err),)
+    # Add domain rejections set REJECTED and leave succeeded False
+    for domain_err, raw_name in (
+        (UserCharactersError.capacity_reached(max_characters=10, current_count=10), "Eleventh"),
+        (UserCharactersError.already_registered_by_other(name="TakenHero"), "TakenHero"),
+    ):
+        reject_context = _make_context(in_guild=True, actor_id=222)
+        with patch("handlers.user_characters.mention.add_user_character", new=AsyncMock(side_effect=domain_err)):
+            await handle_mention_characters(bot=bot, context=reject_context, args=f"add {raw_name}")
+        assert get_command_metric_outcome(target=reject_context) is MetricOutcome.REJECTED
+        assert is_mention_command_succeeded(context=reject_context) is False
+        assert reject_context.reply.await_args.args == (format_user_characters_error_message(error=domain_err),)
 
     # Remove success
     remove_context = _make_context(in_guild=True, actor_id=222)

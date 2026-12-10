@@ -12,7 +12,7 @@ Each Discord user can register and display their game characters using **grouchi
 - **Capacity:** Up to **10** characters per user.
 - **Naming rules:**
   - **1–25 characters** per name (single-line text; spaces are allowed, extra whitespace is collapsed, and unsafe/control characters are stripped).
-  - **Case-insensitive uniqueness:** Duplicate names differing only by letter case (for example, `Hero` and `hero`) are rejected for the same user, while your original capitalization is preserved for display.
+  - **Global case-insensitive uniqueness:** Character names are globally unique across all users. Duplicate names differing only by letter case (for example, `Hero` and `hero`) are rejected if already registered by you or another user, while your original capitalization is preserved for display.
 - **Ordering:** `/characters list` and `@grouchibot characters list` display characters in **insert order (oldest first)** without pagination.
 - **ClassicRank Character Lookup (`view`):**
   - Looks up Windia characters from the [ClassicRank API](https://classicrank.com) and caches snapshots in PostgreSQL/memory for **15 minutes** (with stale cached fallback if the API is temporarily rate-limited or unreachable).

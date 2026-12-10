@@ -359,7 +359,8 @@ def test_user_characters_postgres_ddl():
     assert f'normalized_name VARCHAR({USER_CHARACTER_NORMALIZED_NAME_MAX_LENGTH}) COLLATE "C" NOT NULL' in chars_sql
     assert "created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in chars_sql
     assert "CONSTRAINT pk_user_characters PRIMARY KEY (id)" in chars_sql
-    assert "CONSTRAINT uq_user_characters_user_id_normalized_name UNIQUE (user_id, normalized_name)" in chars_sql
+    assert "CONSTRAINT uq_user_characters_normalized_name UNIQUE (normalized_name)" in chars_sql
+    assert "uq_user_characters_user_id_normalized_name" not in chars_sql
     assert "CONSTRAINT ck_user_characters_user_id_positive CHECK (user_id > 0)" in chars_sql
     assert "CONSTRAINT ck_user_characters_name_nonempty CHECK (name ~ '[^[:space:]]')" in chars_sql
     assert (

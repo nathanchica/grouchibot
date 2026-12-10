@@ -9,6 +9,7 @@ from data.user_characters.executors import (
     delete_user_character_row,
     insert_user_character_row,
     lock_user_characters_for_update,
+    select_user_character_by_normalized_name,
     select_user_characters,
 )
 from data.user_characters.models import UserCharacter
@@ -48,6 +49,25 @@ async def test_select_user_characters_compiles_pg_sql_order_and_options():
     assert "FROM user_characters WHERE user_characters.user_id =" in sql
     assert "ORDER BY user_characters.created_at ASC, user_characters.id ASC" in sql
     assert list(params.values()) == [222]
+    assert statement._execution_options.get("populate_existing") is True
+
+
+async def test_select_user_character_by_normalized_name_compiles_pg_sql_and_options():
+    session = _mock_session()
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    expected = UserCharacter(id=1, user_id=222, name="Hero", normalized_name="hero", created_at=t0)
+
+    session.scalar.return_value = None
+    assert await select_user_character_by_normalized_name(session=session, normalized_name="hero") is None
+
+    session.scalar.return_value = expected
+    result = await select_user_character_by_normalized_name(session=session, normalized_name="hero")
+    assert result is expected
+
+    statement = session.scalar.await_args.args[0]
+    sql, params = _compile_pg(statement)
+    assert "FROM user_characters WHERE user_characters.normalized_name =" in sql
+    assert list(params.values()) == ["hero"]
     assert statement._execution_options.get("populate_existing") is True
 
 

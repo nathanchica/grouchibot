@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from data import client
-from data.common.errors import DuplicateRecordError, UserCharacterCapacityError
+from data.common.errors import DuplicateRecordError, UserCharacterAlreadyRegisteredError, UserCharacterCapacityError
 from data.user_characters import executors
 from data.user_characters.cache import clear_user_characters_cache, peek_cached_user_characters
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
@@ -106,6 +106,10 @@ async def test_create_user_character_normalizes_locks_and_invalidates_cache(monk
     async def _lock(**kwargs: object) -> None:
         call_order.append("lock")
 
+    async def _select_by_name(**kwargs: object) -> UserCharacter | None:
+        call_order.append("select_by_name")
+        return None
+
     async def _select(**kwargs: object) -> list[UserCharacter]:
         call_order.append("select")
         return []
@@ -123,9 +127,11 @@ async def test_create_user_character_normalizes_locks_and_invalidates_cache(monk
         return created_row
 
     lock_mock = AsyncMock(side_effect=_lock)
+    select_by_name_mock = AsyncMock(side_effect=_select_by_name)
     select_mock = AsyncMock(side_effect=_select)
     insert_mock = AsyncMock(side_effect=_insert)
     monkeypatch.setattr(executors, "lock_user_characters_for_update", lock_mock)
+    monkeypatch.setattr(executors, "select_user_character_by_normalized_name", select_by_name_mock)
     monkeypatch.setattr(executors, "select_user_characters", select_mock)
     monkeypatch.setattr(executors, "insert_user_character_row", insert_mock)
 
@@ -141,7 +147,7 @@ async def test_create_user_character_normalizes_locks_and_invalidates_cache(monk
         curr_time=t0,
     )
     assert saved is created_row
-    assert call_order == ["lock", "select", "insert"]
+    assert call_order == ["lock", "select_by_name", "select", "insert"]
     assert insert_mock.await_args.kwargs == {
         "session": insert_mock.await_args.kwargs["session"],
         "user_id": 222,
@@ -172,13 +178,43 @@ async def test_create_user_character_enforces_uniqueness_and_capacity(monkeypatc
     ]
 
     monkeypatch.setattr(executors, "lock_user_characters_for_update", AsyncMock())
-    monkeypatch.setattr(executors, "select_user_characters", AsyncMock(return_value=existing_ten))
+    monkeypatch.setattr(executors, "select_user_character_by_normalized_name", AsyncMock(return_value=existing_ten[0]))
+    select_user_chars_mock = AsyncMock(return_value=existing_ten)
+    monkeypatch.setattr(executors, "select_user_characters", select_user_chars_mock)
     insert_mock = AsyncMock()
     monkeypatch.setattr(executors, "insert_user_character_row", insert_mock)
 
-    # Duplicate check runs before capacity check at 10/10
-    with pytest.raises(DuplicateRecordError, match="already exists"):
+    # Same-user duplicate check runs before capacity check at 10/10 and raises plain DuplicateRecordError
+    with pytest.raises(DuplicateRecordError, match="already exists") as self_dup_exc:
         await create_user_character(user_id=222, name="  CHAR   1 ", curr_time=t0)
+    assert type(self_dup_exc.value) is DuplicateRecordError
+    insert_mock.assert_not_awaited()
+    select_user_chars_mock.assert_not_awaited()
+
+    # Cross-user duplicate raises UserCharacterAlreadyRegisteredError even at 10/10 capacity
+    other_owner_char = UserCharacter(
+        id=99,
+        user_id=333,
+        name="TakenHero",
+        normalized_name="takenhero",
+        created_at=t0,
+    )
+    monkeypatch.setattr(
+        executors,
+        "select_user_character_by_normalized_name",
+        AsyncMock(return_value=other_owner_char),
+    )
+    with pytest.raises(UserCharacterAlreadyRegisteredError) as other_dup_exc:
+        await create_user_character(user_id=222, name="takenhero", curr_time=t0)
+    assert other_dup_exc.value.name == "takenhero"
+    assert other_dup_exc.value.owner_user_id == 333
+    insert_mock.assert_not_awaited()
+
+    # Defense-in-depth self-duplicate check when select_user_character_by_normalized_name returns None
+    monkeypatch.setattr(executors, "select_user_character_by_normalized_name", AsyncMock(return_value=None))
+    with pytest.raises(DuplicateRecordError, match="already exists") as fallback_dup_exc:
+        await create_user_character(user_id=222, name="  CHAR   1 ", curr_time=t0)
+    assert type(fallback_dup_exc.value) is DuplicateRecordError
     insert_mock.assert_not_awaited()
 
     # Adding an 11th distinct character raises UserCharacterCapacityError
@@ -189,18 +225,33 @@ async def test_create_user_character_enforces_uniqueness_and_capacity(monkeypatc
     assert exc_info.value.requested_count == 1
     insert_mock.assert_not_awaited()
 
-    # Unique violation IntegrityError from DB insert also translates to DuplicateRecordError
+    # Concurrent DB unique violation translates to UserCharacterAlreadyRegisteredError with owner_user_id=None
     monkeypatch.setattr(executors, "select_user_characters", AsyncMock(return_value=[]))
     orig_unique = SimpleNamespace(
         sqlstate="23505",
-        diag=SimpleNamespace(constraint_name="uq_user_characters_user_id_normalized_name"),
+        diag=SimpleNamespace(constraint_name="uq_user_characters_normalized_name"),
     )
     monkeypatch.setattr(
         executors,
         "insert_user_character_row",
         AsyncMock(side_effect=IntegrityError("stmt", {}, orig_unique)),  # type: ignore[arg-type]
     )
-    with pytest.raises(DuplicateRecordError, match="already exists"):
+    with pytest.raises(UserCharacterAlreadyRegisteredError) as race_exc:
+        await create_user_character(user_id=222, name="Hero", curr_time=t0)
+    assert race_exc.value.name == "Hero"
+    assert race_exc.value.owner_user_id is None
+
+    # Non-unique IntegrityError still propagates untouched
+    orig_check = SimpleNamespace(
+        sqlstate="23514",
+        diag=SimpleNamespace(constraint_name="ck_user_characters_name_nonempty"),
+    )
+    monkeypatch.setattr(
+        executors,
+        "insert_user_character_row",
+        AsyncMock(side_effect=IntegrityError("stmt", {}, orig_check)),  # type: ignore[arg-type]
+    )
+    with pytest.raises(IntegrityError):
         await create_user_character(user_id=222, name="Hero", curr_time=t0)
 
 
@@ -213,6 +264,7 @@ async def test_create_user_character_invalidates_cache_on_failure_and_validates_
     assert peek_cached_user_characters(user_id=222) is not None
 
     monkeypatch.setattr(executors, "lock_user_characters_for_update", AsyncMock())
+    monkeypatch.setattr(executors, "select_user_character_by_normalized_name", AsyncMock(return_value=None))
     monkeypatch.setattr(executors, "insert_user_character_row", AsyncMock(side_effect=RuntimeError("db write failed")))
     with pytest.raises(RuntimeError, match="db write failed"):
         await create_user_character(user_id=222, name="Hero", curr_time=t0)
