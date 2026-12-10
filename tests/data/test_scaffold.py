@@ -1,13 +1,27 @@
 import dataclasses
 import importlib
 import inspect
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import get_type_hints
 from uuid import uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from data.availability.constants import AvailabilityClearScope, AvailabilityOverrideMode
+from data.availability.types import (
+    AvailabilityOverride,
+    ClearUserAvailabilityResult,
+    DeleteExpiredAvailabilityOverridesResult,
+    OverrideAvailabilityWindow,
+    ReplaceAvailabilityOverridesResult,
+    ReplaceWeeklyAvailabilityResult,
+    UpdateAvailabilityOverrideModesResult,
+    UpsertAvailabilityOverridesResult,
+    UserAvailabilityBatchEntry,
+    UserAvailabilitySnapshot,
+    WeeklyAvailabilityWindow,
+)
 from data.classicrank.types import ClassicRankCharacter
 from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
 from data.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
@@ -529,6 +543,111 @@ def test_metrics_result_and_input_dataclasses_are_frozen():
         (guild_in, "member_count", 100),
         (flush_res, "counters_upserted", 9),
         (domain_totals, "unique_fame_givers", 9),
+    ):
+        assert dataclasses.is_dataclass(obj)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(obj, field_name, new_value)
+
+
+def test_availability_dataclasses_are_frozen():
+    now = datetime.now(UTC)
+    target_date = date(2026, 12, 18)
+    weekly_win = WeeklyAvailabilityWindow(day_of_week=0, start_minute=1080, end_minute=1380)
+    assert weekly_win.duration_minutes == 300
+
+    same_day_override_win = OverrideAvailabilityWindow(start_minute=600, end_minute=900)
+    assert same_day_override_win.duration_minutes == 300
+    assert same_day_override_win.spills_overnight is False
+
+    overnight_override_win = OverrideAvailabilityWindow(start_minute=1260, end_minute=1560)
+    assert overnight_override_win.duration_minutes == 300
+    assert overnight_override_win.spills_overnight is True
+
+    add_override = AvailabilityOverride(
+        override_date=target_date,
+        override_mode=AvailabilityOverrideMode.ADD,
+        windows=(overnight_override_win,),
+    )
+    assert add_override.is_day_off is False
+
+    off_override = AvailabilityOverride(
+        override_date=date(2026, 12, 24),
+        override_mode=AvailabilityOverrideMode.REPLACE,
+        windows=(),
+    )
+    assert off_override.is_day_off is True
+
+    empty_snapshot = UserAvailabilitySnapshot(user_id=222)
+    assert empty_snapshot.has_weekly_windows is False
+    assert empty_snapshot.has_overrides is False
+    assert empty_snapshot.has_availability is False
+    assert empty_snapshot.is_empty is True
+
+    populated_snapshot = UserAvailabilitySnapshot(
+        user_id=222,
+        created_at=now,
+        updated_at=now,
+        weekly_windows=(weekly_win,),
+        overrides=(add_override, off_override),
+    )
+    assert populated_snapshot.has_weekly_windows is True
+    assert populated_snapshot.has_overrides is True
+    assert populated_snapshot.has_availability is True
+    assert populated_snapshot.is_empty is False
+
+    batch_entry = UserAvailabilityBatchEntry(
+        user_id=222,
+        timezone="America/Los_Angeles",
+        availability=populated_snapshot,
+    )
+    replace_weekly_res = ReplaceWeeklyAvailabilityResult(availability=populated_snapshot, changed=True)
+    replace_overrides_res = ReplaceAvailabilityOverridesResult(availability=populated_snapshot, changed=True)
+    upsert_overrides_res = UpsertAvailabilityOverridesResult(
+        availability=populated_snapshot,
+        affected_overrides=(add_override,),
+        changed=True,
+        expired_pruned=1,
+    )
+    update_modes_res = UpdateAvailabilityOverrideModesResult(
+        availability=populated_snapshot,
+        updated_overrides=(add_override,),
+        missing_dates=(date(2026, 12, 20),),
+        changed=True,
+    )
+    clear_res = ClearUserAvailabilityResult(
+        availability=empty_snapshot,
+        scope=AvailabilityClearScope.ALL,
+        weekly_windows_deleted=1,
+        overrides_deleted=2,
+        profile_deleted=True,
+    )
+    assert clear_res.cleared_anything is True
+    noop_clear_res = ClearUserAvailabilityResult(
+        availability=empty_snapshot,
+        scope=AvailabilityClearScope.SPECIAL,
+        weekly_windows_deleted=0,
+        overrides_deleted=0,
+        profile_deleted=False,
+    )
+    assert noop_clear_res.cleared_anything is False
+    sweep_res = DeleteExpiredAvailabilityOverridesResult(
+        overrides_deleted=3,
+        profiles_deleted=1,
+        affected_user_ids=(222,),
+    )
+
+    for obj, field_name, new_value in (
+        (weekly_win, "end_minute", 1440),
+        (same_day_override_win, "start_minute", 0),
+        (add_override, "override_mode", AvailabilityOverrideMode.REPLACE),
+        (populated_snapshot, "user_id", 333),
+        (batch_entry, "timezone", "UTC"),
+        (replace_weekly_res, "changed", False),
+        (replace_overrides_res, "profile_deleted", True),
+        (upsert_overrides_res, "expired_pruned", 0),
+        (update_modes_res, "changed", False),
+        (clear_res, "profile_deleted", False),
+        (sweep_res, "overrides_deleted", 0),
     ):
         assert dataclasses.is_dataclass(obj)
         with pytest.raises(dataclasses.FrozenInstanceError):

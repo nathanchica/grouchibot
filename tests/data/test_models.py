@@ -10,6 +10,23 @@ from sqlalchemy.orm import configure_mappers
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 import data.models as data_models
+from data.availability.constants import (
+    AVAILABILITY_OVERRIDE_MAX_HORIZON_DAYS,
+    AVAILABILITY_OVERRIDE_SWEEP_GRACE_DAYS,
+    AVAILABILITY_SLOT_MINUTES,
+    DAYS_PER_WEEK,
+    MAX_OVERRIDE_END_MINUTE,
+    MINUTES_PER_DAY,
+    USER_MAX_AVAILABILITY_OVERRIDES,
+    AvailabilityClearScope,
+    AvailabilityOverrideMode,
+)
+from data.availability.models import (
+    UserAvailabilityOverride,
+    UserAvailabilityOverrideWindow,
+    UserAvailabilityProfile,
+    UserAvailabilityWindow,
+)
 from data.classicrank.constants import (
     CLASSICRANK_CHARACTER_NAME_MAX_LENGTH,
     CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH,
@@ -74,6 +91,10 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "parties",
         "party_leaders",
         "party_members",
+        "user_availability_profiles",
+        "user_availability_windows",
+        "user_availability_overrides",
+        "user_availability_override_windows",
         "user_timeouts",
         "user_characters",
         "user_settings",
@@ -115,6 +136,17 @@ def test_all_domain_models_registered_and_compile_to_postgres_ddl():
 
     dialect = postgresql.dialect()
     for table in Base.metadata.sorted_tables:
+        assert len(table.name.encode("utf-8")) <= 63, f"Table name {table.name!r} exceeds 63 bytes"
+        for column in table.columns:
+            assert len(column.name.encode("utf-8")) <= 63, f"Column {table.name}.{column.name} exceeds 63 bytes"
+        for constraint in table.constraints:
+            if constraint.name is not None:
+                assert len(constraint.name.encode("utf-8")) <= 63, (
+                    f"Constraint {constraint.name!r} on {table.name} exceeds 63 bytes"
+                )
+        for idx in table.indexes:
+            if idx.name is not None:
+                assert len(idx.name.encode("utf-8")) <= 63, f"Index {idx.name!r} on {table.name} exceeds 63 bytes"
         table_sql = str(CreateTable(table).compile(dialect=dialect))
         assert f"CREATE TABLE {table.name}" in table_sql
         for idx in table.indexes:
@@ -349,6 +381,112 @@ def test_user_settings_postgres_ddl():
 
     settings_indexes = _compile_index_ddls("user_settings")
     assert settings_indexes == {}
+
+
+def test_user_availability_postgres_ddl():
+    profiles_sql = _compile_table_ddl("user_availability_profiles")
+    assert "user_id BIGINT NOT NULL" in profiles_sql
+    assert "created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in profiles_sql
+    assert "updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in profiles_sql
+    assert "CONSTRAINT pk_user_availability_profiles PRIMARY KEY (user_id)" in profiles_sql
+    assert "CONSTRAINT ck_user_availability_profiles_user_id_positive CHECK (user_id > 0)" in profiles_sql
+    assert (
+        "CONSTRAINT fk_user_availability_profiles_user_id_user_settings "
+        "FOREIGN KEY(user_id) REFERENCES user_settings (user_id) ON DELETE CASCADE" in profiles_sql
+    )
+    assert _compile_index_ddls("user_availability_profiles") == {}
+
+    windows_sql = _compile_table_ddl("user_availability_windows")
+    assert "id BIGINT GENERATED ALWAYS AS IDENTITY" in windows_sql
+    assert "user_id BIGINT NOT NULL" in windows_sql
+    assert "day_of_week SMALLINT NOT NULL" in windows_sql
+    assert "start_minute SMALLINT NOT NULL" in windows_sql
+    assert "end_minute SMALLINT NOT NULL" in windows_sql
+    assert "CONSTRAINT pk_user_availability_windows PRIMARY KEY (id)" in windows_sql
+    assert "CONSTRAINT ck_user_availability_windows_user_id_positive CHECK (user_id > 0)" in windows_sql
+    assert (
+        f"CONSTRAINT ck_user_availability_windows_day_of_week_range "
+        f"CHECK (day_of_week >= 0 AND day_of_week < {DAYS_PER_WEEK})" in windows_sql
+    )
+    assert (
+        f"CONSTRAINT ck_user_availability_windows_start_minute_range "
+        f"CHECK (start_minute >= 0 AND start_minute < {MINUTES_PER_DAY})" in windows_sql
+    )
+    assert (
+        f"CONSTRAINT ck_user_availability_windows_end_minute_range "
+        f"CHECK (end_minute > start_minute AND end_minute <= {MINUTES_PER_DAY})" in windows_sql
+    )
+    assert (
+        f"CONSTRAINT ck_user_availability_windows_slot_granularity "
+        f"CHECK (mod(start_minute, {AVAILABILITY_SLOT_MINUTES}) = 0 "
+        f"AND mod(end_minute, {AVAILABILITY_SLOT_MINUTES}) = 0)" in windows_sql
+    )
+    assert (
+        "CONSTRAINT fk_user_avail_windows_user_id_profiles "
+        "FOREIGN KEY(user_id) REFERENCES user_availability_profiles (user_id) ON DELETE CASCADE" in windows_sql
+    )
+
+    window_indexes = _compile_index_ddls("user_availability_windows")
+    assert window_indexes["uq_user_avail_windows_user_day_start"] == (
+        "CREATE UNIQUE INDEX uq_user_avail_windows_user_day_start "
+        "ON user_availability_windows (user_id, day_of_week, start_minute) INCLUDE (end_minute)"
+    )
+
+    overrides_sql = _compile_table_ddl("user_availability_overrides")
+    assert "id BIGINT GENERATED ALWAYS AS IDENTITY" in overrides_sql
+    assert "user_id BIGINT NOT NULL" in overrides_sql
+    assert "override_date DATE NOT NULL" in overrides_sql
+    assert "override_mode VARCHAR(32) NOT NULL" in overrides_sql
+    assert "CONSTRAINT pk_user_availability_overrides PRIMARY KEY (id)" in overrides_sql
+    assert "CONSTRAINT uq_user_avail_overrides_user_date UNIQUE (user_id, override_date)" in overrides_sql
+    assert "CONSTRAINT ck_user_availability_overrides_user_id_positive CHECK (user_id > 0)" in overrides_sql
+    assert (
+        "CONSTRAINT ck_user_availability_overrides_override_mode CHECK (override_mode IN ('replace', 'add'))"
+        in overrides_sql
+    )
+    assert (
+        "CONSTRAINT fk_user_avail_overrides_user_id_profiles "
+        "FOREIGN KEY(user_id) REFERENCES user_availability_profiles (user_id) ON DELETE CASCADE" in overrides_sql
+    )
+
+    override_indexes = _compile_index_ddls("user_availability_overrides")
+    assert override_indexes["ix_user_avail_overrides_date"] == (
+        "CREATE INDEX ix_user_avail_overrides_date ON user_availability_overrides (override_date)"
+    )
+
+    override_windows_sql = _compile_table_ddl("user_availability_override_windows")
+    assert "id BIGINT GENERATED ALWAYS AS IDENTITY" in override_windows_sql
+    assert "override_id BIGINT NOT NULL" in override_windows_sql
+    assert "start_minute SMALLINT NOT NULL" in override_windows_sql
+    assert "end_minute SMALLINT NOT NULL" in override_windows_sql
+    assert "CONSTRAINT pk_user_availability_override_windows PRIMARY KEY (id)" in override_windows_sql
+    assert (
+        f"CONSTRAINT ck_user_availability_override_windows_start_minute_range "
+        f"CHECK (start_minute >= 0 AND start_minute < {MINUTES_PER_DAY})" in override_windows_sql
+    )
+    assert (
+        f"CONSTRAINT ck_user_availability_override_windows_end_minute_range "
+        f"CHECK (end_minute > start_minute AND end_minute <= {MAX_OVERRIDE_END_MINUTE})" in override_windows_sql
+    )
+    assert (
+        f"CONSTRAINT ck_user_availability_override_windows_duration_max_day "
+        f"CHECK (end_minute - start_minute <= {MINUTES_PER_DAY})" in override_windows_sql
+    )
+    assert (
+        f"CONSTRAINT ck_user_availability_override_windows_slot_granularity "
+        f"CHECK (mod(start_minute, {AVAILABILITY_SLOT_MINUTES}) = 0 "
+        f"AND mod(end_minute, {AVAILABILITY_SLOT_MINUTES}) = 0)" in override_windows_sql
+    )
+    assert (
+        "CONSTRAINT fk_user_avail_override_windows_override_id "
+        "FOREIGN KEY(override_id) REFERENCES user_availability_overrides (id) ON DELETE CASCADE" in override_windows_sql
+    )
+
+    override_window_indexes = _compile_index_ddls("user_availability_override_windows")
+    assert override_window_indexes["uq_user_avail_override_windows_override_start"] == (
+        "CREATE UNIQUE INDEX uq_user_avail_override_windows_override_start "
+        "ON user_availability_override_windows (override_id, start_minute) INCLUDE (end_minute)"
+    )
 
 
 def test_user_characters_postgres_ddl():
@@ -586,6 +724,97 @@ def test_orm_model_instantiation_repr_and_properties():
     settings = UserSettings(user_id=222, timezone="America/Los_Angeles", created_at=now, updated_at=now)
     assert repr(settings) == "<UserSettings user_id=222>"
 
+    transient_avail_profile = UserAvailabilityProfile(created_at=now, updated_at=now)
+    assert repr(transient_avail_profile) == "<UserAvailabilityProfile (transient)>"
+
+    transient_avail_window = UserAvailabilityWindow(
+        user_id=222,
+        day_of_week=0,
+        start_minute=1080,
+        end_minute=1380,
+    )
+    assert repr(transient_avail_window) == "<UserAvailabilityWindow (transient)>"
+    assert transient_avail_window.duration_minutes == 300
+
+    avail_window = UserAvailabilityWindow(
+        id=11,
+        user_id=222,
+        day_of_week=0,
+        start_minute=1080,
+        end_minute=1380,
+    )
+    assert repr(avail_window) == "<UserAvailabilityWindow id=11>"
+    assert avail_window.to_window().duration_minutes == 300
+
+    transient_override_win = UserAvailabilityOverrideWindow(
+        override_id=21,
+        start_minute=1260,
+        end_minute=1560,
+    )
+    assert repr(transient_override_win) == "<UserAvailabilityOverrideWindow (transient)>"
+    assert transient_override_win.duration_minutes == 300
+    assert transient_override_win.spills_overnight is True
+
+    override_win = UserAvailabilityOverrideWindow(
+        id=31,
+        override_id=21,
+        start_minute=1260,
+        end_minute=1560,
+    )
+    assert repr(override_win) == "<UserAvailabilityOverrideWindow id=31>"
+    assert override_win.to_window().spills_overnight is True
+
+    same_day_override_win = UserAvailabilityOverrideWindow(
+        id=32,
+        override_id=22,
+        start_minute=600,
+        end_minute=1440,
+    )
+    assert same_day_override_win.spills_overnight is False
+
+    transient_override = UserAvailabilityOverride(
+        user_id=222,
+        override_date=date(2026, 12, 18),
+        override_mode=AvailabilityOverrideMode.REPLACE,
+        windows=[],
+    )
+    assert repr(transient_override) == "<UserAvailabilityOverride (transient)>"
+    assert transient_override.is_day_off is True
+
+    avail_override = UserAvailabilityOverride(
+        id=21,
+        user_id=222,
+        override_date=date(2026, 12, 19),
+        override_mode=AvailabilityOverrideMode.ADD,
+        windows=[override_win],
+    )
+    assert repr(avail_override) == "<UserAvailabilityOverride id=21>"
+    assert avail_override.is_day_off is False
+    assert avail_override.to_override().windows[0].end_minute == 1560
+
+    day_off_override = UserAvailabilityOverride(
+        id=22,
+        user_id=222,
+        override_date=date(2026, 12, 24),
+        override_mode=AvailabilityOverrideMode.REPLACE,
+        windows=[],
+    )
+    assert day_off_override.to_override().is_day_off is True
+
+    avail_profile = UserAvailabilityProfile(
+        user_id=222,
+        created_at=now,
+        updated_at=now,
+        windows=[avail_window],
+        overrides=[avail_override, day_off_override],
+    )
+    assert repr(avail_profile) == "<UserAvailabilityProfile user_id=222>"
+    avail_snapshot = avail_profile.to_snapshot()
+    assert avail_snapshot.user_id == 222
+    assert avail_snapshot.has_availability is True
+    assert len(avail_snapshot.weekly_windows) == 1
+    assert len(avail_snapshot.overrides) == 2
+
     transient_char = UserCharacter(user_id=222, name="Hero", normalized_name="hero", created_at=now)
     assert repr(transient_char) == "<UserCharacter (transient)>"
 
@@ -656,6 +885,15 @@ def test_domain_constants_and_enums():
     assert USER_MAX_CHARACTERS == 10
     assert USER_CHARACTER_NAME_MAX_LENGTH == 25
     assert USER_CHARACTER_NORMALIZED_NAME_MAX_LENGTH == 75
+    assert AVAILABILITY_SLOT_MINUTES == 30
+    assert MINUTES_PER_DAY == 1440
+    assert MAX_OVERRIDE_END_MINUTE == 2880
+    assert DAYS_PER_WEEK == 7
+    assert USER_MAX_AVAILABILITY_OVERRIDES == 60
+    assert AVAILABILITY_OVERRIDE_MAX_HORIZON_DAYS == 90
+    assert AVAILABILITY_OVERRIDE_SWEEP_GRACE_DAYS == 2
+    assert [m.value for m in AvailabilityOverrideMode] == ["replace", "add"]
+    assert [s.value for s in AvailabilityClearScope] == ["all", "weekly", "special"]
 
 
 def test_all_relationships_use_lazy_raise():
@@ -663,7 +901,7 @@ def test_all_relationships_use_lazy_raise():
     relationships = [
         (mapper.class_.__name__, rel.key, rel.lazy) for mapper in Base.registry.mappers for rel in mapper.relationships
     ]
-    assert len(relationships) == 8
+    assert len(relationships) == 14
     for model_name, rel_key, lazy_mode in relationships:
         assert lazy_mode == "raise", f"{model_name}.{rel_key} must use lazy='raise', got {lazy_mode!r}"
 
@@ -701,6 +939,8 @@ def test_all_datetime_columns_use_utc_normalization():
         "user_characters.created_at",
         "user_settings.created_at",
         "user_settings.updated_at",
+        "user_availability_profiles.created_at",
+        "user_availability_profiles.updated_at",
         "usage_daily_counters.updated_at",
         "usage_daily_actors.first_seen_at",
         "usage_daily_actors.last_seen_at",
