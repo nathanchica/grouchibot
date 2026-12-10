@@ -101,6 +101,7 @@ async def _open_self_edit_modal(
         kind=kind,
         state=state,
         author_id=view.author_id,
+        embed_color=view.embed_color,
         on_success=view.handle_schedule_saved,
     )
     await interaction.response.send_modal(modal)
@@ -408,34 +409,45 @@ class AvailabilityView(ViewContextMixin, discord.ui.LayoutView):
         self.render_layout(note=note)
         await edit_view_from_interaction(interaction=interaction, view=self)
 
-    async def handle_schedule_saved(
+    async def _reload_and_edit_parent(
         self,
-        interaction: discord.Interaction,
-        result: SaveAvailabilityResult,
-    ) -> None:
-        note = "Updated your availability." if result.changed else "No changes were made to your availability."
-        await self.reload_and_edit_from_interaction(interaction=interaction, note=note)
-
-    async def handle_availability_cleared(
-        self,
-        interaction: discord.Interaction,
-        result: ClearUserAvailabilityResult,
+        *,
+        viewer_user: discord.abc.User,
+        note: str,
     ) -> None:
         fresh = await load_availability_view(
             target_user=self.target_user_id,
-            viewer_user=interaction.user,
+            viewer_user=viewer_user,
             force_utc=self.effective_view.forced_utc,
             days=self.days,
             use_cache=False,
         )
         self.effective_view = fresh
-        self.render_layout(note=format_availability_cleared_message(result=result))
+        self.render_layout(note=note)
         await safe_edit_layout_view(
             view=self,
             is_ephemeral=self.is_ephemeral,
             message=self.message,
             interaction=self.interaction,
             context_label="availability card",
+        )
+
+    async def handle_schedule_saved(
+        self,
+        interaction: discord.Interaction,
+        result: SaveAvailabilityResult,
+    ) -> None:
+        note = "Updated your availability." if result.changed else "No changes were made to your availability."
+        await self._reload_and_edit_parent(viewer_user=interaction.user, note=note)
+
+    async def handle_availability_cleared(
+        self,
+        interaction: discord.Interaction,
+        result: ClearUserAvailabilityResult,
+    ) -> None:
+        await self._reload_and_edit_parent(
+            viewer_user=interaction.user,
+            note=format_availability_cleared_message(result=result),
         )
 
     def disable_all(self) -> None:

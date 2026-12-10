@@ -427,6 +427,26 @@ class EffectiveAvailabilityView:
 
 
 @dataclass(frozen=True, slots=True)
+class PreparedWeeklyAvailability:
+    """Validated recurring weekly availability waiting for user confirmation before saving."""
+
+    timezone_info: TimezoneInfo
+    weekly_windows: tuple[LocalAvailabilityWindow, ...]
+    total_weekly_minutes: int
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedSpecialAvailability:
+    """Validated special-date overrides waiting for user confirmation before saving."""
+
+    timezone_info: TimezoneInfo
+    overrides: tuple[AvailabilityOverride, ...]
+
+
+PreparedAvailabilityEdit = PreparedWeeklyAvailability | PreparedSpecialAvailability
+
+
+@dataclass(frozen=True, slots=True)
 class SaveAvailabilityResult:
     """Outcome of replacing a user's recurring weekly or special-date availability."""
 

@@ -1,4 +1,4 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -21,6 +21,8 @@ from services.availability.types import (
     AvailabilityOverrideMode,
     EffectiveAvailabilityView,
     LocalAvailabilityWindow,
+    PreparedSpecialAvailability,
+    PreparedWeeklyAvailability,
     ProjectedDisplayDay,
     ProjectedDisplayWindow,
     SaveAvailabilityResult,
@@ -355,6 +357,239 @@ def test_format_mutation_feedback_clear_and_redirect_messages() -> None:
     assert "/availability special" in formatting.format_mention_availability_redirect_message(action="special")
     assert "/availability clear" in formatting.format_mention_availability_redirect_message(action="clear")
     assert "/availability" in formatting.format_mention_availability_redirect_message(action="view")
+
+
+def test_format_availability_edit_confirmation_helpers() -> None:
+    now_utc = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    la_tz = get_timezone_info(iana="America/Los_Angeles", now=now_utc)
+
+    # Weekly populated (grouped + all day) & empty
+    weekly_windows = (
+        LocalAvailabilityWindow(0, 1080, 1380),
+        LocalAvailabilityWindow(1, 1080, 1380),
+        LocalAvailabilityWindow(5, 0, MINUTES_PER_DAY),
+    )
+    prepared_weekly = PreparedWeeklyAvailability(
+        timezone_info=la_tz,
+        weekly_windows=weekly_windows,
+        total_weekly_minutes=2040,
+    )
+    assert (
+        formatting.format_availability_edit_confirm_header(prepared=prepared_weekly) == "## Confirm Weekly Availability"
+    )
+    weekly_preview = formatting.format_availability_edit_preview_body(prepared=prepared_weekly)
+    assert "Times in `America/Los_Angeles` (`UTC-08:00`) · **34h**/week" in weekly_preview
+    assert "- **Mon-Tue:** 6:00 PM - 11:00 PM" in weekly_preview
+    assert "- **Sat:** All day" in weekly_preview
+    assert "replace your weekly availability" in formatting.format_availability_edit_confirm_prompt(
+        prepared=prepared_weekly
+    )
+    assert "Weekly availability update cancelled" in formatting.format_availability_edit_cancelled_message(
+        prepared=prepared_weekly
+    )
+    assert "Weekly availability confirmation timed out" in formatting.format_availability_edit_timeout_message(
+        prepared=prepared_weekly
+    )
+
+    prepared_weekly_empty = PreparedWeeklyAvailability(
+        timezone_info=la_tz,
+        weekly_windows=(),
+        total_weekly_minutes=0,
+    )
+    empty_weekly_preview = formatting.format_availability_edit_preview_body(prepared=prepared_weekly_empty)
+    assert "clear your weekly availability" in empty_weekly_preview
+    assert "clear your recurring weekly availability" in formatting.format_availability_edit_confirm_prompt(
+        prepared=prepared_weekly_empty
+    )
+
+    # Weekly confirmed messages (saved, unchanged, cleared with/without special, already empty)
+    assert (
+        formatting.format_availability_edit_confirmed_message(
+            prepared=prepared_weekly,
+            result=SaveAvailabilityResult(
+                availability=UserAvailabilitySnapshot(user_id=100),
+                timezone_info=la_tz,
+                weekly_windows=weekly_windows,
+                active_overrides=(),
+                total_weekly_minutes=2040,
+                changed=True,
+            ),
+        )
+        == "Weekly availability saved."
+    )
+    assert (
+        formatting.format_availability_edit_confirmed_message(
+            prepared=prepared_weekly,
+            result=SaveAvailabilityResult(
+                availability=UserAvailabilitySnapshot(user_id=100),
+                timezone_info=la_tz,
+                weekly_windows=weekly_windows,
+                active_overrides=(),
+                total_weekly_minutes=2040,
+                changed=False,
+            ),
+        )
+        == "Your recurring weekly availability is unchanged."
+    )
+    ov_add = AvailabilityOverride(
+        date(2026, 12, 18),
+        AvailabilityOverrideMode.ADD,
+        (OverrideAvailabilityWindow(1080, 1200),),
+    )
+    assert (
+        formatting.format_availability_edit_confirmed_message(
+            prepared=prepared_weekly_empty,
+            result=SaveAvailabilityResult(
+                availability=UserAvailabilitySnapshot(user_id=100, overrides=(ov_add,)),
+                timezone_info=la_tz,
+                weekly_windows=(),
+                active_overrides=(ov_add,),
+                total_weekly_minutes=0,
+                changed=True,
+            ),
+        )
+        == "Cleared your recurring weekly availability. Your active special hours are still saved."
+    )
+    assert (
+        formatting.format_availability_edit_confirmed_message(
+            prepared=prepared_weekly_empty,
+            result=SaveAvailabilityResult(
+                availability=UserAvailabilitySnapshot(user_id=100),
+                timezone_info=la_tz,
+                weekly_windows=(),
+                active_overrides=(),
+                total_weekly_minutes=0,
+                changed=True,
+            ),
+        )
+        == "Cleared your recurring weekly availability."
+    )
+    assert (
+        formatting.format_availability_edit_confirmed_message(
+            prepared=prepared_weekly_empty,
+            result=SaveAvailabilityResult(
+                availability=UserAvailabilitySnapshot(user_id=100),
+                timezone_info=la_tz,
+                weekly_windows=(),
+                active_overrides=(),
+                total_weekly_minutes=0,
+                changed=False,
+            ),
+        )
+        == "Your recurring weekly availability is already empty."
+    )
+
+    # Special populated (Add, Replace, Day off, All day, 24h) + truncation + empty
+    special_overrides = (
+        ov_add,
+        AvailabilityOverride(
+            date(2026, 12, 19),
+            AvailabilityOverrideMode.REPLACE,
+            (OverrideAvailabilityWindow(480, 480 + MINUTES_PER_DAY),),
+        ),
+        AvailabilityOverride(
+            date(2026, 12, 20),
+            AvailabilityOverrideMode.REPLACE,
+            (OverrideAvailabilityWindow(0, MINUTES_PER_DAY),),
+        ),
+        AvailabilityOverride(date(2026, 12, 24), AvailabilityOverrideMode.REPLACE, ()),
+        AvailabilityOverride(date(2026, 12, 25), AvailabilityOverrideMode.REPLACE, ()),
+    )
+    prepared_special = PreparedSpecialAvailability(timezone_info=la_tz, overrides=special_overrides)
+    assert formatting.format_availability_edit_confirm_header(prepared=prepared_special) == "## Confirm Special Hours"
+    special_preview = formatting.format_availability_edit_preview_body(prepared=prepared_special)
+    assert "Times in `America/Los_Angeles` (`UTC-08:00`)" in special_preview
+    assert "- **Dec 18** (Add): 6:00 PM - 8:00 PM" in special_preview
+    assert "- **Dec 19** (Replace): 8:00 AM for 24h" in special_preview
+    assert "- **Dec 20** (Replace): All day" in special_preview
+    assert "- **Dec 24-25** (Day off)" in special_preview
+    assert "replace your special hours" in formatting.format_availability_edit_confirm_prompt(prepared=prepared_special)
+    assert "Special hours update cancelled" in formatting.format_availability_edit_cancelled_message(
+        prepared=prepared_special
+    )
+    assert "Special hours confirmation timed out" in formatting.format_availability_edit_timeout_message(
+        prepared=prepared_special
+    )
+
+    # Truncation over max_lines
+    many_overrides = tuple(
+        AvailabilityOverride(
+            date(2026, 12, 11) + timedelta(days=idx * 2),
+            AvailabilityOverrideMode.REPLACE,
+            (),
+        )
+        for idx in range(formatting.AVAILABILITY_MAX_FEEDBACK_LINES + 3)
+    )
+    truncated_special = formatting.format_availability_edit_preview_body(
+        prepared=PreparedSpecialAvailability(timezone_info=la_tz, overrides=many_overrides),
+    )
+    assert "-# ...and 3 more entries." in truncated_special
+
+    prepared_special_empty = PreparedSpecialAvailability(timezone_info=la_tz, overrides=())
+    assert "clear all your special hours" in formatting.format_availability_edit_preview_body(
+        prepared=prepared_special_empty
+    )
+    assert "clear all your special hours" in formatting.format_availability_edit_confirm_prompt(
+        prepared=prepared_special_empty
+    )
+
+    # Special confirmed messages
+    assert (
+        formatting.format_availability_edit_confirmed_message(
+            prepared=prepared_special,
+            result=SaveAvailabilityResult(
+                availability=UserAvailabilitySnapshot(user_id=100, overrides=special_overrides),
+                timezone_info=la_tz,
+                weekly_windows=(),
+                active_overrides=special_overrides,
+                total_weekly_minutes=0,
+                changed=True,
+            ),
+        )
+        == "Special hours saved."
+    )
+    assert (
+        formatting.format_availability_edit_confirmed_message(
+            prepared=prepared_special,
+            result=SaveAvailabilityResult(
+                availability=UserAvailabilitySnapshot(user_id=100, overrides=special_overrides),
+                timezone_info=la_tz,
+                weekly_windows=(),
+                active_overrides=special_overrides,
+                total_weekly_minutes=0,
+                changed=False,
+            ),
+        )
+        == "Your special hours are unchanged."
+    )
+    assert (
+        formatting.format_availability_edit_confirmed_message(
+            prepared=prepared_special_empty,
+            result=SaveAvailabilityResult(
+                availability=UserAvailabilitySnapshot(user_id=100),
+                timezone_info=la_tz,
+                weekly_windows=(),
+                active_overrides=(),
+                total_weekly_minutes=0,
+                changed=True,
+            ),
+        )
+        == "Cleared all your special hours."
+    )
+    assert (
+        formatting.format_availability_edit_confirmed_message(
+            prepared=prepared_special_empty,
+            result=SaveAvailabilityResult(
+                availability=UserAvailabilitySnapshot(user_id=100),
+                timezone_info=la_tz,
+                weekly_windows=(),
+                active_overrides=(),
+                total_weekly_minutes=0,
+                changed=False,
+            ),
+        )
+        == "You don't have any active special hours to update."
+    )
 
 
 def test_format_availability_errors_exhaustive_and_safe() -> None:

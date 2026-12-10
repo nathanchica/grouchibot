@@ -33,11 +33,14 @@ from services.availability.types import (
     DEFAULT_AVAILABILITY_LOCKS,
     DEFAULT_EFFECTIVE_VIEW_DAYS,
     AvailabilityClearScope,
+    AvailabilityOverride,
     AvailabilityOverrideMode,
     ClearUserAvailabilityResult,
     DeleteExpiredAvailabilityOverridesResult,
     EffectiveAvailabilityView,
     LocalAvailabilityWindow,
+    PreparedSpecialAvailability,
+    PreparedWeeklyAvailability,
     SaveAvailabilityResult,
     UpdateSpecialOverrideModesResult,
     UpsertSpecialAvailabilityResult,
@@ -296,6 +299,147 @@ async def load_availability_view(
         effective_days=effective_days,
         further_special_days=further_special_days,
         forced_utc=force_utc,
+    )
+
+
+async def _commit_weekly_windows(
+    *,
+    user: UserTarget,
+    user_id: int,
+    local_windows: Sequence[LocalAvailabilityWindow],
+    ctx: GuildContext | None,
+    curr_time: datetime,
+    locks: KeyedAsyncLock[int],
+) -> SaveAvailabilityResult:
+    weekly_windows = _local_to_weekly_windows(windows=local_windows)
+    async with locks.acquire(user_id):
+        tz_info = await _require_user_timezone_info(user_id=user_id, curr_time=curr_time)
+        with _translate_availability_mutation_errors(user_id=user_id):
+            result = await data_mutations.replace_weekly_availability(
+                user_id=user_id,
+                windows=weekly_windows,
+                curr_time=curr_time,
+            )
+
+    if result.changed:
+        record_user_scoped_metric(
+            metric_key=MetricName.USER_AVAILABILITY_WEEKLY_UPDATED,
+            user=user,
+            ctx=ctx,
+        )
+
+    return _build_save_availability_result(result=result, tz_info=tz_info)
+
+
+async def _commit_special_overrides(
+    *,
+    user: UserTarget,
+    user_id: int,
+    overrides: Sequence[AvailabilityOverride],
+    ctx: GuildContext | None,
+    curr_time: datetime,
+    locks: KeyedAsyncLock[int],
+    raw_text: str | None = None,
+) -> SaveAvailabilityResult:
+    async with locks.acquire(user_id):
+        tz_info = await _require_user_timezone_info(user_id=user_id, curr_time=curr_time)
+        with _translate_availability_mutation_errors(user_id=user_id, raw_text=raw_text):
+            result = await data_mutations.replace_availability_overrides(
+                user_id=user_id,
+                overrides=overrides,
+                curr_time=curr_time,
+            )
+
+    if result.changed:
+        record_user_scoped_metric(
+            metric_key=MetricName.USER_AVAILABILITY_SPECIAL_UPDATED,
+            user=user,
+            ctx=ctx,
+        )
+
+    return _build_save_availability_result(result=result, tz_info=tz_info)
+
+
+async def prepare_replace_weekly_availability(
+    *,
+    user: UserTarget,
+    raw_text: str,
+    ctx: GuildContext | None = None,
+    now: datetime | None = None,
+) -> PreparedWeeklyAvailability:
+    """Validates and parses recurring weekly availability without persisting changes."""
+    user_id = resolve_user_target_id(target=user)
+    curr_time = resolve_action_now(now=now, ctx=ctx)
+    tz_info = await _require_user_timezone_info(user_id=user_id, curr_time=curr_time)
+    local_windows = parse_availability_schedule(raw_text=raw_text)
+    return PreparedWeeklyAvailability(
+        timezone_info=tz_info,
+        weekly_windows=local_windows,
+        total_weekly_minutes=total_weekly_minutes(windows=local_windows),
+    )
+
+
+async def prepare_replace_special_availability(
+    *,
+    user: UserTarget,
+    raw_text: str,
+    ctx: GuildContext | None = None,
+    now: datetime | None = None,
+) -> PreparedSpecialAvailability:
+    """Validates and parses replacement special-date overrides without persisting changes."""
+    user_id = resolve_user_target_id(target=user)
+    curr_time = resolve_action_now(now=now, ctx=ctx)
+    tz_info = await _require_user_timezone_info(user_id=user_id, curr_time=curr_time)
+    parsed_overrides = parse_special_availability_schedule(
+        raw_text=raw_text,
+        local_now=tz_info.local_time,
+        allow_empty=True,
+    )
+    return PreparedSpecialAvailability(
+        timezone_info=tz_info,
+        overrides=parsed_overrides,
+    )
+
+
+async def save_prepared_weekly_availability(
+    *,
+    user: UserTarget,
+    prepared: PreparedWeeklyAvailability,
+    ctx: GuildContext | None = None,
+    now: datetime | None = None,
+    locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
+) -> SaveAvailabilityResult:
+    """Atomically replaces a user's recurring weekly availability from a previously prepared edit."""
+    user_id = resolve_user_target_id(target=user)
+    curr_time = resolve_action_now(now=now, ctx=ctx)
+    return await _commit_weekly_windows(
+        user=user,
+        user_id=user_id,
+        local_windows=prepared.weekly_windows,
+        ctx=ctx,
+        curr_time=curr_time,
+        locks=locks,
+    )
+
+
+async def save_prepared_special_availability(
+    *,
+    user: UserTarget,
+    prepared: PreparedSpecialAvailability,
+    ctx: GuildContext | None = None,
+    now: datetime | None = None,
+    locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
+) -> SaveAvailabilityResult:
+    """Atomically replaces all special-date overrides for a user from a previously prepared edit."""
+    user_id = resolve_user_target_id(target=user)
+    curr_time = resolve_action_now(now=now, ctx=ctx)
+    return await _commit_special_overrides(
+        user=user,
+        user_id=user_id,
+        overrides=prepared.overrides,
+        ctx=ctx,
+        curr_time=curr_time,
+        locks=locks,
     )
 
 

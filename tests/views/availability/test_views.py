@@ -302,7 +302,7 @@ async def test_self_availability_view_modals_clear_and_permissions(
     # Populated self view enables Clear and wires all three actions.
     parent_ix = _make_interaction(guild_id=1, user_id=100)
     self_view = AvailabilityView(
-        view_ctx=ViewContext(author_id=100),
+        view_ctx=ViewContext(author_id=100, embed_color=0x654321),
         effective_view=_make_effective_view(
             target_user_id=100,
             is_self=True,
@@ -328,17 +328,19 @@ async def test_self_availability_view_modals_clear_and_permissions(
     load_state_mock = AsyncMock(return_value=_make_user_state(with_data=True, with_tz=True))
     monkeypatch.setattr(avail_view_module, "load_user_availability", load_state_mock)
 
-    # Edit Weekly & Edit Special open pre-filled modals.
+    # Edit Weekly & Edit Special open pre-filled modals with matching embed color.
     weekly_ix = _make_interaction(guild_id=1, user_id=100)
     await self_view.edit_weekly_button.callback(weekly_ix)  # type: ignore[arg-type]
     opened_weekly = weekly_ix.response.send_modal.await_args.args[0]
     assert isinstance(opened_weekly, WeeklyAvailabilityModal)
     assert opened_weekly.author_id == 100
+    assert opened_weekly.embed_color == self_view.embed_color
 
     special_ix = _make_interaction(guild_id=1, user_id=100)
     await self_view.edit_special_button.callback(special_ix)  # type: ignore[arg-type]
     opened_special = special_ix.response.send_modal.await_args.args[0]
     assert isinstance(opened_special, SpecialAvailabilityModal)
+    assert opened_special.embed_color == self_view.embed_color
 
     # If user cleared timezone externally before clicking edit, send TIMEZONE_REQUIRED notice.
     load_state_mock.return_value = _make_user_state(with_data=False, with_tz=False)
@@ -347,7 +349,7 @@ async def test_self_availability_view_modals_clear_and_permissions(
     no_tz_ix.response.send_modal.assert_not_awaited()
     assert "/settings timezone" in no_tz_ix.response.send_message.await_args.args[0]
 
-    # handle_schedule_saved reloads fresh view and edits from modal interaction.
+    # handle_schedule_saved reloads fresh view and updates parent card rather than the confirm interaction.
     now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
     tz_info = get_timezone_info(iana="America/Los_Angeles", now=now)
     load_eff_mock = AsyncMock(
@@ -362,7 +364,7 @@ async def test_self_availability_view_modals_clear_and_permissions(
         )
     )
     monkeypatch.setattr(avail_view_module, "load_availability_view", load_eff_mock)
-    modal_submit_ix = _make_interaction(guild_id=1, user_id=100)
+    confirm_ix = _make_interaction(guild_id=1, user_id=100)
     save_res = SaveAvailabilityResult(
         availability=UserAvailabilitySnapshot(user_id=100),
         timezone_info=tz_info,
@@ -371,9 +373,11 @@ async def test_self_availability_view_modals_clear_and_permissions(
         total_weekly_minutes=300,
         changed=True,
     )
-    await self_view.handle_schedule_saved(modal_submit_ix, save_res)  # type: ignore[arg-type]
+    await self_view.handle_schedule_saved(confirm_ix, save_res)  # type: ignore[arg-type]
     assert "Updated your availability." in _collect_text(self_view.container)
-    _assert_non_pinging_view_edit(modal_submit_ix.response.edit_message, self_view)
+    confirm_ix.response.edit_message.assert_not_awaited()
+    _assert_non_pinging_view_edit(parent_ix.edit_original_response, self_view)
+    parent_ix.edit_original_response.reset_mock()
 
     # Clear button opens AvailabilityClearConfirmView and handle_availability_cleared updates parent.
     load_state_mock.return_value = _make_user_state(with_data=True, with_tz=True)
