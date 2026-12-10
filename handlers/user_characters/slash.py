@@ -9,6 +9,10 @@ from handlers.common import (
     set_command_metric_outcome,
     validate_interaction_guild,
 )
+from handlers.user_characters.common import record_classicrank_error_outcome
+from services.classicrank.actions import lookup_classicrank_character
+from services.classicrank.client import normalize_classicrank_lookup_name
+from services.classicrank.errors import ClassicRankError
 from services.common import get_embed_color
 from services.context import GuildContext
 from services.user_characters.actions import (
@@ -21,11 +25,13 @@ from services.user_characters.actions import (
 from services.user_characters.errors import UserCharactersError
 from utils.constants import GENERIC_ERROR
 from utils.interactions import send_ephemeral_followup_error
+from views.user_characters.character_view import CharacterView
 from views.user_characters.formatting import (
     build_user_characters_list_embed,
     format_character_added_message,
     format_character_autocomplete_label,
     format_character_removed_message,
+    format_classicrank_error_message,
     format_user_characters_error_message,
 )
 
@@ -66,6 +72,48 @@ async def handle_slash_characters_remove_autocomplete(
         )
         for char in candidates
     ]
+
+
+async def handle_slash_characters_view_autocomplete(
+    *,
+    interaction: discord.Interaction,
+    current: str,
+) -> list[app_commands.Choice[str]]:
+    """Returns up to 25 registered character autocomplete choices valid for `/characters view`."""
+    try:
+        ctx = GuildContext.from_interaction(interaction=interaction)
+    except ValueError:
+        return []
+
+    try:
+        candidates = await search_user_character_candidates(
+            user=interaction.user,
+            query=current,
+            use_cache=True,
+        )
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
+        logger.warning(
+            "Failed to load character view autocomplete candidates for user %s in server %s",
+            interaction.user.id,
+            ctx.guild_id,
+            exc_info=True,
+        )
+        return []
+
+    choices: list[app_commands.Choice[str]] = []
+    for char in candidates:
+        try:
+            normalized = normalize_classicrank_lookup_name(raw_name=char.name)
+        except ClassicRankError:
+            continue
+        choices.append(
+            app_commands.Choice(
+                name=format_character_autocomplete_label(character=char),
+                value=normalized,
+            )
+        )
+    return choices
 
 
 async def handle_slash_characters_add(
@@ -204,5 +252,59 @@ async def handle_slash_characters_list(
     )
     await interaction.followup.send(
         embed=embed,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+async def handle_slash_characters_view(
+    *,
+    interaction: discord.Interaction,
+    character_name: str,
+) -> None:
+    """Looks up a character on ClassicRank and displays their profile via `/characters view`."""
+    if not await validate_interaction_guild(interaction=interaction):
+        return
+
+    try:
+        normalized_name = normalize_classicrank_lookup_name(raw_name=character_name)
+    except ClassicRankError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+        await interaction.response.send_message(
+            format_classicrank_error_message(error=err),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        return
+
+    ctx = GuildContext.from_interaction(interaction=interaction)
+    await interaction.response.defer()
+    try:
+        result = await lookup_classicrank_character(name=normalized_name)
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
+    except ClassicRankError as err:
+        record_classicrank_error_outcome(
+            target=interaction,
+            error=err,
+            character_name=normalized_name,
+            guild_id=ctx.guild_id,
+        )
+        await send_ephemeral_followup_error(
+            interaction=interaction,
+            message=format_classicrank_error_message(error=err),
+        )
+        return
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
+        logger.exception(
+            "Failed to view ClassicRank character %r in server %s",
+            normalized_name,
+            ctx.guild_id,
+        )
+        await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
+        return
+
+    view = CharacterView(result=result, embed_color=embed_color)
+    await interaction.followup.send(
+        view=view,
         allowed_mentions=discord.AllowedMentions.none(),
     )

@@ -13,6 +13,12 @@ from handlers.common import (
     is_mention_command_succeeded,
 )
 from handlers.user_characters.mention import handle_mention_characters
+from services.classicrank.errors import ClassicRankError
+from services.classicrank.types import (
+    ClassicRankCharacter,
+    ClassicRankLookupResult,
+    ClassicRankLookupSource,
+)
 from services.context import GuildContext
 from services.user_characters.errors import UserCharactersError, UserCharactersErrorCode
 from services.user_characters.parser import (
@@ -25,9 +31,11 @@ from services.user_characters.types import (
     UserCharactersSnapshot,
 )
 from utils.constants import GUILD_ONLY_ERROR
+from views.user_characters.character_view import CharacterView
 from views.user_characters.formatting import (
     format_character_added_message,
     format_character_removed_message,
+    format_classicrank_error_message,
     format_user_characters_error_message,
 )
 
@@ -210,3 +218,112 @@ async def test_handle_mention_characters_add_remove_and_list():
     mock_other_load.assert_awaited_once_with(user=target_member, use_cache=False)
     assert get_command_metric_outcome(target=list_other_context) is MetricOutcome.ERROR
     assert is_mention_command_succeeded(context=list_other_context) is False
+
+
+async def test_handle_mention_characters_view():
+    bot = MagicMock()
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+
+    # Missing character name sets characters.view + REJECTED
+    missing_name_context = _make_context(in_guild=True)
+    await handle_mention_characters(bot=bot, context=missing_name_context, args="view")
+    assert get_mention_metric_command(context=missing_name_context) == "characters.view"
+    assert get_command_metric_outcome(target=missing_name_context) is MetricOutcome.REJECTED
+    assert is_mention_command_succeeded(context=missing_name_context) is False
+    assert missing_name_context.reply.await_args.args == (
+        format_user_characters_error_message(error=UserCharactersError.name_missing(action="view")),
+    )
+
+    # Successful lookup sends embed and marks succeeded
+    view_context = _make_context(in_guild=True)
+    lookup_res = ClassicRankLookupResult(
+        character=ClassicRankCharacter(
+            world="windia",
+            name="Asianeu",
+            display_name="Asianeu",
+            level=94,
+            job="Hunter",
+            fame=220,
+            photo_url="https://classicrank.com/api/avatar/windia/Asianeu",
+            profile_url="https://classicrank.com/user/windia/Asianeu",
+        ),
+        fetched_at=t0,
+        source=ClassicRankLookupSource.API,
+    )
+    with (
+        patch(
+            "handlers.user_characters.mention.lookup_classicrank_character",
+            new=AsyncMock(return_value=lookup_res),
+        ) as mock_lookup,
+        patch(
+            "handlers.user_characters.mention.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.GOLD.hex_value),
+        ) as mock_color,
+    ):
+        await handle_mention_characters(bot=bot, context=view_context, args="view  Asianeu ")
+
+    mock_lookup.assert_awaited_once_with(name="Asianeu")
+    mock_color.assert_awaited_once_with(guild_id=111)
+    assert get_mention_metric_command(context=view_context) == "characters.view"
+    assert is_mention_command_succeeded(context=view_context) is True
+    assert "embed" not in view_context.reply.await_args.kwargs
+    sent_view = view_context.reply.await_args.kwargs["view"]
+    assert isinstance(sent_view, CharacterView)
+    assert sent_view.result is lookup_res
+    assert sent_view.embed_color == EmbedColor.GOLD.hex_value
+    assert sent_view.thumbnail is not None
+    assert sent_view.thumbnail.media.url == "https://classicrank.com/api/avatar/windia/Asianeu"
+
+    # Delivery failure sets ERROR and leaves succeeded False
+    failed_delivery_context = _make_context(in_guild=True)
+    failed_delivery_context.reply = AsyncMock(return_value=None)
+    with (
+        patch(
+            "handlers.user_characters.mention.lookup_classicrank_character",
+            new=AsyncMock(return_value=lookup_res),
+        ),
+        patch(
+            "handlers.user_characters.mention.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
+        ),
+    ):
+        await handle_mention_characters(bot=bot, context=failed_delivery_context, args="view Asianeu")
+    assert get_command_metric_outcome(target=failed_delivery_context) is MetricOutcome.ERROR
+    assert is_mention_command_succeeded(context=failed_delivery_context) is False
+
+    # Invalid name (e.g. spaces) flows through real lookup_classicrank_character -> REJECTED
+    spaces_context = _make_context(in_guild=True)
+    await handle_mention_characters(bot=bot, context=spaces_context, args="view Dark Knight")
+    assert get_mention_metric_command(context=spaces_context) == "characters.view"
+    assert get_command_metric_outcome(target=spaces_context) is MetricOutcome.REJECTED
+    assert is_mention_command_succeeded(context=spaces_context) is False
+    assert spaces_context.reply.await_args.args == (
+        format_classicrank_error_message(error=ClassicRankError.invalid_name(name="Dark Knight", reason="whitespace")),
+    )
+
+    # NOT_FOUND -> REJECTED; upstream failures -> ERROR
+    not_found_err = ClassicRankError.not_found(name="Ghost", world="windia")
+    not_found_context = _make_context(in_guild=True)
+    with patch(
+        "handlers.user_characters.mention.lookup_classicrank_character",
+        new=AsyncMock(side_effect=not_found_err),
+    ):
+        await handle_mention_characters(bot=bot, context=not_found_context, args="view Ghost")
+    assert get_command_metric_outcome(target=not_found_context) is MetricOutcome.REJECTED
+    assert is_mention_command_succeeded(context=not_found_context) is False
+    assert not_found_context.reply.await_args.args == (format_classicrank_error_message(error=not_found_err),)
+
+    for upstream_err in (
+        ClassicRankError.upstream_unavailable(status_code=503),
+        ClassicRankError.rate_limited(retry_after_seconds=30.0),
+        ClassicRankError.auth_failed(status_code=401),
+    ):
+        err_context = _make_context(in_guild=True)
+        with patch(
+            "handlers.user_characters.mention.lookup_classicrank_character",
+            new=AsyncMock(side_effect=upstream_err),
+        ):
+            await handle_mention_characters(bot=bot, context=err_context, args="view Asianeu")
+        assert get_command_metric_outcome(target=err_context) is MetricOutcome.ERROR
+        assert is_mention_command_succeeded(context=err_context) is False
+        assert err_context.reply.await_args.args == (format_classicrank_error_message(error=upstream_err),)

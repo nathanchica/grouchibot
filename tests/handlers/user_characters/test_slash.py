@@ -13,6 +13,15 @@ from handlers.user_characters.slash import (
     handle_slash_characters_list,
     handle_slash_characters_remove,
     handle_slash_characters_remove_autocomplete,
+    handle_slash_characters_view,
+    handle_slash_characters_view_autocomplete,
+)
+from services.classicrank.constants import CLASSICRANK_SITE_URL
+from services.classicrank.errors import ClassicRankError
+from services.classicrank.types import (
+    ClassicRankCharacter,
+    ClassicRankLookupResult,
+    ClassicRankLookupSource,
 )
 from services.context import GuildContext
 from services.errors import DatabaseUnavailableError
@@ -23,9 +32,11 @@ from services.user_characters.types import (
     UserCharactersSnapshot,
 )
 from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
+from views.user_characters.character_view import CharacterView
 from views.user_characters.formatting import (
     format_character_added_message,
     format_character_removed_message,
+    format_classicrank_error_message,
     format_user_characters_error_message,
 )
 
@@ -297,3 +308,173 @@ async def test_handle_slash_characters_list_cases():
         await handle_slash_characters_list(interaction=err_interaction)
     assert get_command_metric_outcome(target=err_interaction) is MetricOutcome.DB_ERROR
     mock_err_followup.assert_awaited_once_with(interaction=err_interaction, message=GENERIC_ERROR)
+
+
+async def test_handle_slash_characters_view_autocomplete_cases():
+    dm_interaction = _make_interaction(guild_id=None, raw_guild_id=None)
+    assert await handle_slash_characters_view_autocomplete(interaction=dm_interaction, current="as") == []
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    valid_char = UserCharacter(id=1, user_id=222, name="Asianeu", normalized_name="asianeu", created_at=t0)
+    spaced_char = UserCharacter(id=2, user_id=222, name="Dark Knight", normalized_name="dark knight", created_at=t0)
+    guild_interaction = _make_interaction(guild_id=111)
+    with patch(
+        "handlers.user_characters.slash.search_user_character_candidates",
+        new=AsyncMock(return_value=[valid_char, spaced_char]),
+    ) as mock_search:
+        choices = await handle_slash_characters_view_autocomplete(
+            interaction=guild_interaction,
+            current="a",
+        )
+
+    mock_search.assert_awaited_once_with(
+        user=guild_interaction.user,
+        query="a",
+        use_cache=True,
+    )
+    assert [(c.name, c.value) for c in choices] == [("Asianeu", "Asianeu")]
+
+    error_interaction = _make_interaction(guild_id=111)
+    with patch(
+        "handlers.user_characters.slash.search_user_character_candidates",
+        new=AsyncMock(side_effect=DatabaseUnavailableError("db down")),
+    ):
+        err_choices = await handle_slash_characters_view_autocomplete(
+            interaction=error_interaction,
+            current="as",
+        )
+    assert err_choices == []
+    assert get_command_metric_outcome(target=error_interaction) is MetricOutcome.DB_ERROR
+
+
+async def test_handle_slash_characters_view_cases(caplog):
+    dm_interaction = _make_interaction(guild_id=None)
+    await handle_slash_characters_view(interaction=dm_interaction, character_name="Asianeu")
+    dm_interaction.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
+    assert get_command_metric_outcome(target=dm_interaction) is MetricOutcome.REJECTED
+
+    # Pre-defer INVALID_NAME rejects ephemerally without calling defer
+    bad_interaction = _make_interaction(guild_id=111)
+    await handle_slash_characters_view(interaction=bad_interaction, character_name="Dark Knight")
+    bad_interaction.response.defer.assert_not_awaited()
+    bad_interaction.response.send_message.assert_awaited_once()
+    assert bad_interaction.response.send_message.await_args.kwargs["ephemeral"] is True
+    _assert_allowed_mentions_none(bad_interaction.response.send_message)
+    assert get_command_metric_outcome(target=bad_interaction) is MetricOutcome.REJECTED
+
+    # Success for fresh and stale fallback results
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    for source, expected_footer in (
+        (ClassicRankLookupSource.API, f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-09 12:00 UTC)"),
+        (
+            ClassicRankLookupSource.STALE_FALLBACK,
+            f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (cached; 2026-12-09 12:00 UTC)",
+        ),
+    ):
+        lookup_res = ClassicRankLookupResult(
+            character=ClassicRankCharacter(
+                world="windia",
+                name="Asianeu",
+                display_name="Asianeu",
+                level=94,
+                job="Hunter",
+                fame=220,
+                photo_url="https://classicrank.com/api/avatar/windia/Asianeu",
+                profile_url="https://classicrank.com/user/windia/Asianeu",
+            ),
+            fetched_at=t0,
+            source=source,
+        )
+        ok_interaction = _make_interaction(guild_id=111, actor_id=222)
+        with (
+            patch(
+                "handlers.user_characters.slash.lookup_classicrank_character",
+                new=AsyncMock(return_value=lookup_res),
+            ) as mock_lookup,
+            patch(
+                "handlers.user_characters.slash.get_embed_color",
+                new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
+            ) as mock_color,
+        ):
+            await handle_slash_characters_view(interaction=ok_interaction, character_name="  Asianeu ")
+
+        ok_interaction.response.defer.assert_awaited_once_with()
+        mock_lookup.assert_awaited_once_with(name="Asianeu")
+        mock_color.assert_awaited_once_with(guild_id=111)
+        kwargs = _assert_allowed_mentions_none(ok_interaction.followup.send)
+        assert "embed" not in kwargs
+        view = kwargs["view"]
+        assert isinstance(view, CharacterView)
+        assert view.result is lookup_res
+        assert view.embed_color == EmbedColor.BLURPLE.hex_value
+        assert view.thumbnail is not None
+        assert view.thumbnail.media.url == "https://classicrank.com/api/avatar/windia/Asianeu"
+        footer_display = view.container.children[-1]
+        assert isinstance(footer_display, discord.ui.TextDisplay)
+        assert footer_display.content == expected_footer
+        assert "ephemeral" not in kwargs
+
+    # Post-defer NOT_FOUND sets REJECTED
+    not_found_err = ClassicRankError.not_found(name="MissingChar", world="windia")
+    not_found_interaction = _make_interaction(guild_id=111)
+    with (
+        patch("handlers.user_characters.slash.lookup_classicrank_character", new=AsyncMock(side_effect=not_found_err)),
+        patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
+    ):
+        await handle_slash_characters_view(interaction=not_found_interaction, character_name="MissingChar")
+    assert get_command_metric_outcome(target=not_found_interaction) is MetricOutcome.REJECTED
+    mock_err_followup.assert_awaited_once_with(
+        interaction=not_found_interaction,
+        message=format_classicrank_error_message(error=not_found_err),
+    )
+
+    # Post-defer non-auth API errors set ERROR and log warning
+    for api_err in (
+        ClassicRankError.rate_limited(retry_after_seconds=12.0),
+        ClassicRankError.upstream_unavailable(status_code=503, reason="outage"),
+        ClassicRankError.invalid_response(reason="bad_json"),
+    ):
+        caplog.clear()
+        api_interaction = _make_interaction(guild_id=111)
+        with (
+            patch("handlers.user_characters.slash.lookup_classicrank_character", new=AsyncMock(side_effect=api_err)),
+            patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
+            caplog.at_level("WARNING", logger="handlers.user_characters.common"),
+        ):
+            await handle_slash_characters_view(interaction=api_interaction, character_name="Asianeu")
+        assert get_command_metric_outcome(target=api_interaction) is MetricOutcome.ERROR
+        assert any(api_err.code.value in rec.message for rec in caplog.records)
+        mock_err_followup.assert_awaited_once_with(
+            interaction=api_interaction,
+            message=format_classicrank_error_message(error=api_err),
+        )
+
+    # AUTH_FAILED sets ERROR without emitting duplicate warning from handler
+    caplog.clear()
+    auth_err = ClassicRankError.auth_failed(status_code=401, reason="invalid_key")
+    auth_interaction = _make_interaction(guild_id=111)
+    with (
+        patch("handlers.user_characters.slash.lookup_classicrank_character", new=AsyncMock(side_effect=auth_err)),
+        patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
+        caplog.at_level("WARNING", logger="handlers.user_characters.common"),
+    ):
+        await handle_slash_characters_view(interaction=auth_interaction, character_name="Asianeu")
+    assert get_command_metric_outcome(target=auth_interaction) is MetricOutcome.ERROR
+    assert caplog.records == []
+    mock_err_followup.assert_awaited_once_with(
+        interaction=auth_interaction,
+        message=format_classicrank_error_message(error=auth_err),
+    )
+
+    # Unexpected exception sets ERROR/DB_ERROR and sends GENERIC_ERROR
+    boom_interaction = _make_interaction(guild_id=111)
+    with (
+        patch(
+            "handlers.user_characters.slash.lookup_classicrank_character",
+            new=AsyncMock(side_effect=RuntimeError("boom")),
+        ),
+        patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
+    ):
+        await handle_slash_characters_view(interaction=boom_interaction, character_name="Asianeu")
+    assert get_command_metric_outcome(target=boom_interaction) is MetricOutcome.ERROR
+    mock_err_followup.assert_awaited_once_with(interaction=boom_interaction, message=GENERIC_ERROR)
