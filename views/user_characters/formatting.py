@@ -72,7 +72,9 @@ def format_character_register_prompt(*, prepared: PrepareAddUserCharacterResult)
             return CHARACTER_REGISTER_CONFIRM_PROMPT
         case CharacterAddLookupStatus.NOT_FOUND:
             return (
-                f"Character **{escaped_name}** was not found on ClassicRank — it may not have been scanned yet.\n"
+                f"Character **{escaped_name}** was not found on ClassicRank. "
+                "That character might not have been scanned yet, or your character may be in a different world "
+                "(only Windia is currently supported).\n"
                 f"Are you sure you typed your character name correctly and still want to register **{escaped_name}**?"
             )
         case CharacterAddLookupStatus.UNAVAILABLE:

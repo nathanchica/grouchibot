@@ -473,7 +473,8 @@ def test_format_unverified_character_header_and_register_prompt() -> None:
     )
     not_found_prompt = format_character_register_prompt(prepared=not_found_prepared)
     assert "not found on ClassicRank" in not_found_prompt
-    assert "may not have been scanned" in not_found_prompt
+    assert "might not have been scanned yet" in not_found_prompt
+    assert "only Windia is currently supported" in not_found_prompt
     assert "typed your character name correctly" in not_found_prompt
     assert "**\\[Ghost\\]\\* @\u200bhere**" in not_found_prompt
     assert "@here" not in not_found_prompt

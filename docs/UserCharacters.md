@@ -17,7 +17,7 @@ Each Discord user can register and display their game characters using **grouchi
   - Rejects immediately if the name is invalid, already registered (by you or another user), or you have already reached the 10-character limit.
   - Otherwise, looks up the character on ClassicRank and displays a confirmation card with caller-only **Confirm** and **Cancel** buttons (60-second timeout):
     - **Found on ClassicRank:** Shows the character profile card (photo, Job, Level, In-Game Fame, and ClassicRank source footer) with `'Please confirm that this is your character'`.
-    - **Not found / ClassicRank unavailable:** Notes that the character was not found on ClassicRank (it may not have been scanned yet) or could not be fetched right now, and asks if you are sure you typed the name correctly and still want to register it.
+    - **Not found / ClassicRank unavailable:** Notes that the character was not found on ClassicRank (it might not have been scanned yet, or may be in a different world since only Windia is currently supported) or could not be fetched right now, and asks if you are sure you typed the name correctly and still want to register it.
   - Clicking **Confirm** disables the buttons and updates the card to `'Character successfully registered'`; clicking **Cancel** disables the buttons and updates the card to `'Character registration cancelled'`.
 - **Ordering:** `/characters list` and `@grouchibot characters list` display characters in **insert order (oldest first)** without pagination.
 - **ClassicRank Character Lookup (`view`):**
