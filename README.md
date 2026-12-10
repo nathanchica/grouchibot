@@ -13,7 +13,7 @@ A simple Python Discord bot with various features
   - `/fame check [@user]`: Checks a user's fame level (defaults to yourself).
   - `/settings view`: Opens your private read-only personal settings card (cross-server). See the [Personal User Settings Guide](docs/UserSettings.md) for details.
   - `/settings timezone <timezone>`: Sets or clears your personal timezone ephemerally with live autocomplete. See the [Personal User Settings Guide](docs/UserSettings.md) for details.
-  - `/characters add <character_name>`: Registers a game character globally for your account (up to 10 characters, max 25 characters each). See the [User Characters Guide](docs/UserCharacters.md) for details.
+  - `/characters add <character_name>`: Looks up a character on ClassicRank and prompts for confirmation before registering it globally for your account (up to 10 characters, max 25 characters each). See the [User Characters Guide](docs/UserCharacters.md) for details.
   - `/characters remove <character_name>`: Removes one of your registered characters by name with live autocomplete. See the [User Characters Guide](docs/UserCharacters.md) for details.
   - `/characters list [@user]`: Lists your registered characters (or another server member's) in oldest-first insert order. See the [User Characters Guide](docs/UserCharacters.md) for details.
   - `/characters view <character_name>`: Looks up a Windia character on ClassicRank and displays their photo, job, level, and in-game fame. See the [User Characters Guide](docs/UserCharacters.md) for details.

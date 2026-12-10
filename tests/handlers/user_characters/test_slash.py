@@ -27,14 +27,15 @@ from services.context import GuildContext
 from services.errors import DatabaseUnavailableError
 from services.user_characters.errors import UserCharactersError
 from services.user_characters.types import (
-    AddUserCharacterResult,
+    CharacterAddLookupStatus,
+    PrepareAddUserCharacterResult,
     RemoveUserCharacterResult,
     UserCharactersSnapshot,
 )
 from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
 from views.user_characters.character_view import CharacterView
+from views.user_characters.confirm_view import CharacterRegisterConfirmView
 from views.user_characters.formatting import (
-    format_character_added_message,
     format_character_removed_message,
     format_classicrank_error_message,
     format_user_characters_error_message,
@@ -140,36 +141,128 @@ async def test_handle_slash_characters_add_cases():
     _assert_allowed_mentions_none(bad_interaction.response.send_message)
     assert get_command_metric_outcome(target=bad_interaction) is MetricOutcome.REJECTED
 
-    # Success sends public non-pinging followup
+    # FOUND ClassicRank profile sends CharacterRegisterConfirmView with wait=True
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
-    result = AddUserCharacterResult(
-        character=UserCharacter(id=1, user_id=222, name="Dark Knight", normalized_name="dark knight", created_at=t0),
+    prepared_found = PrepareAddUserCharacterResult(
+        character_name="Asianeu",
+        lookup_status=CharacterAddLookupStatus.FOUND,
+        lookup_result=ClassicRankLookupResult(
+            character=ClassicRankCharacter(
+                world="windia",
+                name="Asianeu",
+                display_name="Asianeu",
+                level=94,
+                job="Hunter",
+                fame=220,
+                photo_url="https://classicrank.com/api/avatar/windia/Asianeu",
+                profile_url="https://classicrank.com/user/windia/Asianeu",
+            ),
+            fetched_at=t0,
+            source=ClassicRankLookupSource.API,
+        ),
     )
+    sent_found_msg = MagicMock(spec=discord.Message)
     ok_interaction = _make_interaction(guild_id=111, actor_id=222)
-    with patch(
-        "handlers.user_characters.slash.add_user_character",
-        new=AsyncMock(return_value=result),
-    ) as mock_add:
-        await handle_slash_characters_add(interaction=ok_interaction, character_name="  Dark   Knight ")
+    ok_interaction.followup.send = AsyncMock(return_value=sent_found_msg)
+    with (
+        patch(
+            "handlers.user_characters.slash.prepare_add_user_character",
+            new=AsyncMock(return_value=prepared_found),
+        ) as mock_prepare,
+        patch(
+            "handlers.user_characters.slash.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
+        ) as mock_color,
+    ):
+        await handle_slash_characters_add(interaction=ok_interaction, character_name="  asianeu ")
 
     ok_interaction.response.defer.assert_awaited_once_with()
-    mock_add.assert_awaited_once()
-    assert mock_add.await_args.kwargs["user"] is ok_interaction.user
-    assert mock_add.await_args.kwargs["raw_name"] == "Dark Knight"
-    assert isinstance(mock_add.await_args.kwargs["ctx"], GuildContext)
-    assert mock_add.await_args.kwargs["ctx"].guild_id == 111
+    mock_prepare.assert_awaited_once()
+    assert mock_prepare.await_args.kwargs["user"] is ok_interaction.user
+    assert mock_prepare.await_args.kwargs["raw_name"] == "asianeu"
+    assert isinstance(mock_prepare.await_args.kwargs["ctx"], GuildContext)
+    assert mock_prepare.await_args.kwargs["ctx"].guild_id == 111
+    mock_color.assert_awaited_once_with(guild_id=111)
     kwargs = _assert_allowed_mentions_none(ok_interaction.followup.send)
-    assert ok_interaction.followup.send.await_args.args == (format_character_added_message(result=result),)
+    assert ok_interaction.followup.send.await_args.args == ()
+    assert kwargs["wait"] is True
     assert "ephemeral" not in kwargs
+    found_view = kwargs["view"]
+    assert isinstance(found_view, CharacterRegisterConfirmView)
+    assert found_view.prepared is prepared_found
+    assert found_view.author_id == 222
+    assert found_view.embed_color == EmbedColor.BLURPLE.hex_value
+    assert found_view.message is sent_found_msg
+    assert found_view.thumbnail is not None
+    found_view.stop()
+
+    # NOT_FOUND ClassicRank lookup still sends CharacterRegisterConfirmView without thumbnail
+    prepared_missing = PrepareAddUserCharacterResult(
+        character_name="Dark Knight",
+        lookup_status=CharacterAddLookupStatus.NOT_FOUND,
+    )
+    sent_missing_msg = MagicMock(spec=discord.Message)
+    missing_lookup_interaction = _make_interaction(guild_id=111, actor_id=222)
+    missing_lookup_interaction.followup.send = AsyncMock(return_value=sent_missing_msg)
+    with (
+        patch(
+            "handlers.user_characters.slash.prepare_add_user_character",
+            new=AsyncMock(return_value=prepared_missing),
+        ),
+        patch(
+            "handlers.user_characters.slash.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.GOLD.hex_value),
+        ),
+    ):
+        await handle_slash_characters_add(
+            interaction=missing_lookup_interaction,
+            character_name="  Dark   Knight ",
+        )
+
+    missing_kwargs = _assert_allowed_mentions_none(missing_lookup_interaction.followup.send)
+    missing_view = missing_kwargs["view"]
+    assert isinstance(missing_view, CharacterRegisterConfirmView)
+    assert missing_view.prepared.lookup_status is CharacterAddLookupStatus.NOT_FOUND
+    assert missing_view.character_name == "Dark Knight"
+    assert missing_view.thumbnail is None
+    assert missing_view.message is sent_missing_msg
+    missing_view.stop()
+
+    # Followup send failure stops the view and propagates
+    send_fail_interaction = _make_interaction(guild_id=111, actor_id=222)
+    send_fail_interaction.followup.send = AsyncMock(side_effect=RuntimeError("discord send failed"))
+    with (
+        patch(
+            "handlers.user_characters.slash.prepare_add_user_character",
+            new=AsyncMock(return_value=prepared_missing),
+        ),
+        patch(
+            "handlers.user_characters.slash.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
+        ),
+    ):
+        try:
+            await handle_slash_characters_add(interaction=send_fail_interaction, character_name="Dark Knight")
+        except RuntimeError as exc:
+            assert str(exc) == "discord send failed"
+        else:
+            raise AssertionError("Expected RuntimeError from followup.send")
+    failed_view = send_fail_interaction.followup.send.await_args.kwargs["view"]
+    assert isinstance(failed_view, CharacterRegisterConfirmView)
+    assert failed_view.is_finished() is True
 
     # Post-defer domain rejection sends ephemeral followup error
     for domain_err in (
         UserCharactersError.already_exists(name="Dark Knight"),
         UserCharactersError.already_registered_by_other(name="Dark Knight"),
+        UserCharactersError.capacity_reached(max_characters=10, current_count=10),
     ):
         dup_interaction = _make_interaction(guild_id=111)
         with (
-            patch("handlers.user_characters.slash.add_user_character", new=AsyncMock(side_effect=domain_err)),
+            patch(
+                "handlers.user_characters.slash.prepare_add_user_character",
+                new=AsyncMock(side_effect=domain_err),
+            ),
             patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
         ):
             await handle_slash_characters_add(interaction=dup_interaction, character_name="Dark Knight")
@@ -183,7 +276,7 @@ async def test_handle_slash_characters_add_cases():
     db_interaction = _make_interaction(guild_id=111)
     with (
         patch(
-            "handlers.user_characters.slash.add_user_character",
+            "handlers.user_characters.slash.prepare_add_user_character",
             new=AsyncMock(side_effect=DatabaseUnavailableError("db down")),
         ),
         patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,

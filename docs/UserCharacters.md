@@ -12,7 +12,13 @@ Each Discord user can register and display their game characters using **grouchi
 - **Capacity:** Up to **10** characters per user.
 - **Naming rules:**
   - **1–25 characters** per name (single-line text; spaces are allowed, extra whitespace is collapsed, and unsafe/control characters are stripped).
-  - **Global case-insensitive uniqueness:** Character names are globally unique across all users. Duplicate names differing only by letter case (for example, `Hero` and `hero`) are rejected if already registered by you or another user, while your original capitalization is preserved for display.
+  - **Global case-insensitive uniqueness:** Character names are globally unique across all users. Duplicate names differing only by letter case (for example, `Hero` and `hero`) are rejected if already registered by you or another user. When a ClassicRank match is confirmed, ClassicRank's capitalization is adopted for display; otherwise your original capitalization is preserved.
+- **Registration confirmation (`add`):**
+  - Rejects immediately if the name is invalid, already registered (by you or another user), or you have already reached the 10-character limit.
+  - Otherwise, looks up the character on ClassicRank and displays a confirmation card with caller-only **Confirm** and **Cancel** buttons (60-second timeout):
+    - **Found on ClassicRank:** Shows the character profile card (photo, Job, Level, In-Game Fame, and ClassicRank source footer) with `'Please confirm that this is your character'`.
+    - **Not found / ClassicRank unavailable:** Notes that the character was not found on ClassicRank (it may not have been scanned yet) or could not be fetched right now, and asks if you are sure you typed the name correctly and still want to register it.
+  - Clicking **Confirm** disables the buttons and updates the card to `'Character successfully registered'`; clicking **Cancel** disables the buttons and updates the card to `'Character registration cancelled'`.
 - **Ordering:** `/characters list` and `@grouchibot characters list` display characters in **insert order (oldest first)** without pagination.
 - **ClassicRank Character Lookup (`view`):**
   - Looks up Windia characters from the [ClassicRank API](https://classicrank.com) and caches snapshots in PostgreSQL/memory for **15 minutes** (with stale cached fallback if the API is temporarily rate-limited or unreachable).
@@ -25,7 +31,7 @@ Each Discord user can register and display their game characters using **grouchi
 
 | Command | What it does |
 | :--- | :--- |
-| `/characters add <character_name>` | Registers a new character for your account. |
+| `/characters add <character_name>` | Looks up a character on ClassicRank and prompts you to confirm before registering it to your account. |
 | `/characters remove <character_name>` | Removes one of your registered characters by name (with live autocomplete). |
 | `/characters list [@user]` | Lists your registered characters (or another server member's) in insert order. |
 | `/characters view <character_name>` | Views a Windia character's photo, job, level, and in-game fame from ClassicRank (with autocomplete from your registered characters). |
@@ -39,7 +45,7 @@ The mention command group supports both `@grouchibot characters` and the short a
 | Command | What it does |
 | :--- | :--- |
 | `@grouchibot characters` / `@grouchibot chars` | Shows the characters command usage embed. |
-| `@grouchibot characters add <character_name>` | Registers a new character for your account. |
+| `@grouchibot characters add <character_name>` | Looks up a character on ClassicRank and prompts you to confirm before registering it to your account. |
 | `@grouchibot characters remove <character_name>` | Removes one of your registered characters by name. |
 | `@grouchibot characters list [@user]` | Lists your registered characters (or another server member's) in insert order. |
 | `@grouchibot characters view <character_name>` | Views a Windia character's photo, job, level, and in-game fame from ClassicRank. |

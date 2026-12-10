@@ -15,8 +15,8 @@ from services.classicrank.errors import ClassicRankError
 from services.common import get_embed_color
 from services.context import GuildContext
 from services.user_characters.actions import (
-    add_user_character,
     load_user_characters,
+    prepare_add_user_character,
     remove_user_character,
 )
 from services.user_characters.errors import UserCharactersError
@@ -25,10 +25,11 @@ from services.user_characters.parser import (
     parse_user_characters_mention_args,
 )
 from utils.interactions import send_non_pinging_reply
+from views.common import ViewContext
 from views.user_characters.character_view import CharacterView
+from views.user_characters.confirm_view import CharacterRegisterConfirmView
 from views.user_characters.formatting import (
     build_user_characters_list_embed,
-    format_character_added_message,
     format_character_removed_message,
     format_classicrank_error_message,
     format_user_characters_error_message,
@@ -82,16 +83,28 @@ async def _dispatch_mention_characters_action(
     if action == "add":
         if command.character_name is None:
             raise ValueError("character_name is required for mention action 'add'")
-        result = await add_user_character(
+        prepared = await prepare_add_user_character(
             user=context.author,
             raw_name=command.character_name,
             ctx=ctx,
         )
-        mark_mention_command_succeeded(context=context)
-        await send_non_pinging_reply(
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
+        view_ctx = ViewContext.from_command(
             context=context,
-            message=format_character_added_message(result=result),
+            bot=bot,
+            embed_color=embed_color,
         )
+        view = CharacterRegisterConfirmView(
+            view_ctx=view_ctx,
+            prepared=prepared,
+        )
+        sent = await send_non_pinging_reply(context=context, view=view)
+        if sent is None:
+            view.stop()
+            set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
+            return
+        view.message = sent
+        mark_mention_command_succeeded(context=context)
         return
 
     if action == "remove":
