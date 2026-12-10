@@ -46,7 +46,7 @@ A simple Python Discord bot with various features
 - **In-Memory Caching**: Uses `async-lru` TTL caching in `data/` for server configurations, user timeouts, personal user settings, and user characters (minimizing PostgreSQL reads) and in `utils/` for Discord user/webhook bot checks and display names (alongside `bot.cached_messages` lookups to minimize REST calls).
 - **On-Demand Slash Command Sync**: Fast bot startup with rate-limit protection using `sync.py`.
 - **Hot Reloading**: Fast local development via `dev.py`.
-- **Automated Testing & Deployment**: GitHub Actions runs Ruff lint/format checks and the `pytest` suite on pull requests and merges to `main`, then deploys the verified commit over SSH to the GCP systemd service via `scripts/deploy.sh` (see the [Deployment Guide](docs/Deployment.md)).
+- **Automated Testing & Deployment**: GitHub Actions runs Ruff lint/format checks and the `pytest` suite on pull requests and merges to `main`, deploys the verified commit over SSH to the GCP systemd service via `scripts/deploy.sh`, and comments on the merged PR once production is updated (see the [Deployment Guide](docs/Deployment.md)).
 - **Runtime, Deployment & Health Alerting**: Sends deduplicated, rate-limited Discord webhook notifications via `ALERT_WEBHOOK_URL` on unexpected runtime errors (`utils/alerting.py`), if a `main` deploy workflow fails (`.github/workflows/deploy.yml`), or if VM health checks (`scripts/health_alert.sh`) detect service stops/restarts, kernel OOM kills, or RAM/swap/disk threshold breaches.
 
 ## Setup & Running

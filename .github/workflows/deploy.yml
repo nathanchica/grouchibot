@@ -142,6 +142,29 @@ jobs:
           exec bash "$APP_DIR/scripts/deploy.sh" --sync "$SYNC_MODE"
           REMOTE_SCRIPT
 
+  notify-pr:
+    name: Comment on Merged PR
+    needs: [ci, deploy]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.ci.result == 'success' && needs.deploy.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Post deploy confirmation on merged PR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message || '' }}
+        run: python3 scripts/notify_pr_deploy.py
+
   notify-failure:
     name: Notify Discord on Failure
     needs: [ci, deploy]
