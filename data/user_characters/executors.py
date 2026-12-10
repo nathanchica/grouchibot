@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import datetime
 
 from sqlalchemy import BigInteger, Text, cast, delete, func, select
@@ -29,6 +30,39 @@ async def select_user_characters(
     )
     result = await session.scalars(statement)
     return list(result.all())
+
+
+async def select_first_user_characters(
+    *,
+    session: AsyncSession,
+    user_ids: Sequence[int],
+) -> dict[int, UserCharacter]:
+    """Selects each user's oldest registered `UserCharacter` row in a single query.
+
+    Args:
+        session: Active SQLAlchemy async session.
+        user_ids: Sequence of normalized user Discord snowflake IDs.
+
+    Returns:
+        Mapping of `user_id` to their earliest `UserCharacter` row (`created_at ASC, id ASC`).
+    """
+    ordered_ids = list(dict.fromkeys(user_ids))
+    if not ordered_ids:
+        return {}
+
+    statement = (
+        select(UserCharacter)
+        .distinct(UserCharacter.user_id)
+        .where(UserCharacter.user_id.in_(ordered_ids))
+        .order_by(
+            UserCharacter.user_id.asc(),
+            UserCharacter.created_at.asc(),
+            UserCharacter.id.asc(),
+        )
+        .execution_options(populate_existing=True)
+    )
+    rows = (await session.scalars(statement)).all()
+    return {row.user_id: row for row in rows}
 
 
 async def select_user_character_by_normalized_name(
