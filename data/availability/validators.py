@@ -17,6 +17,7 @@ from data.availability.types import (
     OverrideAvailabilityWindow,
     WeeklyAvailabilityWindow,
 )
+from data.common.errors import UserAvailabilityOverrideSpanError
 from data.common.validators import (
     DataInputModel,
     FromAttributesInputModel,
@@ -76,6 +77,7 @@ def coalesce_weekly_windows(
 def coalesce_override_windows(
     *,
     windows: Sequence[OverrideAvailabilityWindow],
+    override_date: date | None = None,
 ) -> tuple[OverrideAvailabilityWindow, ...]:
     """Sorts and merges overlapping or adjacent override windows, enforcing the 24-hour max span."""
     if not windows:
@@ -85,12 +87,20 @@ def coalesce_override_windows(
     merged: list[OverrideAvailabilityWindow] = []
     for window in sorted_windows:
         if window.end_minute - window.start_minute > MINUTES_PER_DAY:
-            raise ValueError(f"override window duration cannot exceed {MINUTES_PER_DAY} minutes")
+            raise UserAvailabilityOverrideSpanError(
+                max_minutes=MINUTES_PER_DAY,
+                override_date=override_date,
+                merged=False,
+            )
         if merged and window.start_minute <= merged[-1].end_minute:
             prev = merged[-1]
             new_end = max(prev.end_minute, window.end_minute)
             if new_end - prev.start_minute > MINUTES_PER_DAY:
-                raise ValueError(f"merged override window duration cannot exceed {MINUTES_PER_DAY} minutes")
+                raise UserAvailabilityOverrideSpanError(
+                    max_minutes=MINUTES_PER_DAY,
+                    override_date=override_date,
+                    merged=True,
+                )
             merged[-1] = OverrideAvailabilityWindow(
                 start_minute=prev.start_minute,
                 end_minute=new_end,

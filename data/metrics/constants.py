@@ -93,6 +93,12 @@ class MetricName(StrEnum):
     TIMEOUT_CANCELLED = "timeout.cancelled"
     USER_SETTINGS_TIMEZONE_UPDATED = "user_settings.timezone.updated"
     USER_SETTINGS_TIMEZONE_CLEARED = "user_settings.timezone.cleared"
+    USER_AVAILABILITY_WEEKLY_UPDATED = "user_availability.weekly.updated"
+    USER_AVAILABILITY_SPECIAL_UPDATED = "user_availability.special.updated"
+    USER_AVAILABILITY_SPECIAL_UPSERTED = "user_availability.special.upserted"
+    USER_AVAILABILITY_SPECIAL_MODE_UPDATED = "user_availability.special.mode_updated"
+    USER_AVAILABILITY_CLEARED = "user_availability.cleared"
+    USER_AVAILABILITY_OVERRIDES_EXPIRED_SWEPT = "user_availability.overrides_expired_swept"
     USER_CHARACTER_ADDED = "user_character.added"
     USER_CHARACTER_REMOVED = "user_character.removed"
 

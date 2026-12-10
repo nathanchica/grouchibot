@@ -39,7 +39,12 @@ from data.availability.types import (
     UserAvailabilitySnapshot,
     WeeklyAvailabilityWindow,
 )
-from data.common.errors import UserAvailabilityOverrideCapacityError, UserTimezoneRequiredError
+from data.common.errors import (
+    UserAvailabilityDayOffModeError,
+    UserAvailabilityOverrideCapacityError,
+    UserAvailabilityOverrideSpanError,
+    UserTimezoneRequiredError,
+)
 from data.user_settings import executors as user_settings_executors
 from data.user_settings.models import UserSettings
 
@@ -565,7 +570,7 @@ async def test_upsert_availability_overrides_merges_add_prunes_expired_and_enfor
         ),
     )
     monkeypatch.setattr(executors, "select_user_availability_profile", AsyncMock(return_value=overnight_existing))
-    with pytest.raises(ValueError, match=r"24h|1440"):
+    with pytest.raises(UserAvailabilityOverrideSpanError, match=r"24h|1440") as span_exc:
         await upsert_availability_overrides(
             user_id=222,
             overrides=[
@@ -578,6 +583,8 @@ async def test_upsert_availability_overrides_merges_add_prunes_expired_and_enfor
             curr_time=t0,
             merge_add=True,
         )
+    assert span_exc.value.override_date == active_date
+    assert span_exc.value.merged is True
 
     # Incoming override before prune_before_date rejected by validator
     with pytest.raises(ValidationError):
@@ -661,13 +668,14 @@ async def test_update_availability_override_modes_and_day_off_guard(monkeypatch:
     monkeypatch.setattr(executors, "upsert_user_availability_profile_row", upsert_prof_mock)
 
     # Cannot switch day-off override to ADD
-    with pytest.raises(ValueError, match="day-off"):
+    with pytest.raises(UserAvailabilityDayOffModeError, match="day-off") as day_off_exc:
         await update_availability_override_modes(
             user_id=222,
             override_dates=[d2],
             override_mode=AvailabilityOverrideMode.ADD,
             curr_time=t0,
         )
+    assert day_off_exc.value.override_dates == (d2,)
 
     # Switch d1 REPLACE -> ADD with missing d_missing
     res = await update_availability_override_modes(

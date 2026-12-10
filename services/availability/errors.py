@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
-from typing import Literal, Self
+from typing import Final, Literal, Self
 
 from services.availability.types import (
     MAX_SCHEDULE_INPUT_LENGTH,
@@ -67,6 +67,32 @@ class AvailabilityErrorCode(StrEnum):
     TOO_MANY_RULES = "availability_too_many_rules"
     TOO_MANY_OVERRIDE_DATES = "availability_too_many_override_dates"
     INVALID_SCHEDULE = "availability_invalid_schedule"
+    TIMEZONE_REQUIRED = "availability_timezone_required"
+    BOT_TARGET = "availability_bot_target"
+    MEMBER_NOT_FOUND = "availability_member_not_found"
+    OVERRIDE_CAPACITY_REACHED = "availability_override_capacity_reached"
+    OVERRIDE_NOT_FOUND = "availability_override_not_found"
+    CANNOT_SWITCH_DAY_OFF_TO_ADD = "availability_cannot_switch_day_off_to_add"
+    INVALID_OVERRIDE_MODE = "availability_invalid_override_mode"
+    INVALID_CLEAR_SCOPE = "availability_invalid_clear_scope"
+    PARSE_UNEXPECTED_ARGS = "availability_parse_unexpected_args"
+    PARSE_UNKNOWN_ACTION = "availability_parse_unknown_action"
+    PARSE_MULTIPLE_TARGETS = "availability_parse_multiple_targets"
+    PARSE_ROLE_TARGET = "availability_parse_role_target"
+    PARSE_MASS_MENTION_TARGET = "availability_parse_mass_mention_target"
+    PARSE_INVALID_TARGET_USAGE = "availability_parse_invalid_target_usage"
+
+
+_AVAILABILITY_PARSE_ERROR_CODES: Final[frozenset[AvailabilityErrorCode]] = frozenset(
+    {
+        AvailabilityErrorCode.PARSE_UNEXPECTED_ARGS,
+        AvailabilityErrorCode.PARSE_UNKNOWN_ACTION,
+        AvailabilityErrorCode.PARSE_MULTIPLE_TARGETS,
+        AvailabilityErrorCode.PARSE_ROLE_TARGET,
+        AvailabilityErrorCode.PARSE_MASS_MENTION_TARGET,
+        AvailabilityErrorCode.PARSE_INVALID_TARGET_USAGE,
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +102,11 @@ class AvailabilityErrorContext:
     issues: tuple[AvailabilityParseIssue, ...] = ()
     limit: int | None = None
     actual_count: int | None = None
+    current_count: int | None = None
+    action: str | None = None
+    token: str | None = None
+    user_id: str | None = None
+    missing_dates: tuple[date, ...] = ()
 
 
 AvailabilityCode = AvailabilityErrorCode | Literal[CommonErrorCode.GUILD_ONLY]
@@ -133,4 +164,89 @@ class AvailabilityError(ServiceError[AvailabilityCode, AvailabilityContext]):
         return cls(
             code=AvailabilityErrorCode.INVALID_SCHEDULE,
             context=AvailabilityErrorContext(issues=resolved),
+        )
+
+    @classmethod
+    def timezone_required(cls, *, user_id: int | str | None = None) -> Self:
+        return cls(
+            code=AvailabilityErrorCode.TIMEZONE_REQUIRED,
+            context=AvailabilityErrorContext(user_id=str(user_id) if user_id is not None else None),
+        )
+
+    @classmethod
+    def bot_target(cls, *, user: object | None = None, action: str | None = None) -> Self:
+        raw_id = getattr(user, "id", None) if user is not None else None
+        return cls(
+            code=AvailabilityErrorCode.BOT_TARGET,
+            context=AvailabilityErrorContext(
+                user_id=str(raw_id) if raw_id is not None else None,
+                action=action,
+            ),
+        )
+
+    @classmethod
+    def member_not_found(cls, *, user_id: int | str, action: str = "view") -> Self:
+        return cls(
+            code=AvailabilityErrorCode.MEMBER_NOT_FOUND,
+            context=AvailabilityErrorContext(user_id=str(user_id), action=action),
+        )
+
+    @classmethod
+    def override_capacity_reached(
+        cls,
+        *,
+        max_overrides: int = USER_MAX_AVAILABILITY_OVERRIDES,
+        current_count: int | None = None,
+        requested_count: int | None = None,
+    ) -> Self:
+        return cls(
+            code=AvailabilityErrorCode.OVERRIDE_CAPACITY_REACHED,
+            context=AvailabilityErrorContext(
+                limit=max_overrides,
+                current_count=current_count,
+                actual_count=requested_count,
+            ),
+        )
+
+    @classmethod
+    def override_not_found(cls, *, missing_dates: Sequence[date] = ()) -> Self:
+        return cls(
+            code=AvailabilityErrorCode.OVERRIDE_NOT_FOUND,
+            context=AvailabilityErrorContext(missing_dates=tuple(missing_dates)),
+        )
+
+    @classmethod
+    def cannot_switch_day_off_to_add(cls) -> Self:
+        return cls(
+            code=AvailabilityErrorCode.CANNOT_SWITCH_DAY_OFF_TO_ADD,
+            context=AvailabilityErrorContext(),
+        )
+
+    @classmethod
+    def invalid_override_mode(cls, *, raw_mode: str | None = None) -> Self:
+        return cls(
+            code=AvailabilityErrorCode.INVALID_OVERRIDE_MODE,
+            context=AvailabilityErrorContext(token=raw_mode),
+        )
+
+    @classmethod
+    def invalid_clear_scope(cls, *, raw_scope: str | None = None) -> Self:
+        return cls(
+            code=AvailabilityErrorCode.INVALID_CLEAR_SCOPE,
+            context=AvailabilityErrorContext(token=raw_scope),
+        )
+
+    @classmethod
+    def parse(
+        cls,
+        *,
+        code: AvailabilityErrorCode,
+        action: str,
+        token: str | None = None,
+    ) -> Self:
+        if code not in _AVAILABILITY_PARSE_ERROR_CODES:
+            raise ValueError(f"Unsupported availability parse error code: {code!r}")
+        return cls(
+            code=code,
+            context=AvailabilityErrorContext(action=action, token=token),
         )

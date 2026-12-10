@@ -13,6 +13,7 @@ from data.metrics.constants import (
     CMD_AUTOCOMPLETE_PREFIX,
     CMD_MENTION_PREFIX,
     CMD_SLASH_PREFIX,
+    GLOBAL_METRIC_SERVER_ID,
     LATENCY_BUCKET_ORDER,
     LATENCY_MENTION_PREFIX,
     LATENCY_SLASH_PREFIX,
@@ -33,6 +34,8 @@ from data.metrics.queries import (
 )
 from data.metrics.types import ActorDayRecord, DomainUsageTotals, GuildSnapshotInput
 from services.common import resolve_now
+from services.context import GuildContext, UserTarget
+from utils.metrics import increment_metric
 from utils.perms import has_member_role_data, has_moderate_members_permission, is_server_admin
 
 WEBHOOK_REPORT_COLOR: Final[int] = 0x00FFFF
@@ -80,6 +83,30 @@ def resolve_metric_user_type(
     else:
         is_admin = has_moderate_members_permission(user=user)
     return MetricUserType.ADMIN if is_admin else MetricUserType.REGULAR
+
+
+def record_user_scoped_metric(
+    *,
+    metric_key: MetricName,
+    user: UserTarget,
+    ctx: GuildContext | None,
+    delta: int = 1,
+) -> None:
+    """Records a user-scoped counter metric against `ctx.guild_id`, or `GLOBAL_METRIC_SERVER_ID` outside a guild."""
+    if ctx is not None:
+        increment_metric(
+            server_id=ctx.guild_id,
+            metric_key=metric_key,
+            user_type=resolve_metric_user_type(guild_id=ctx.guild_id, user=user),
+            delta=delta,
+        )
+        return
+    increment_metric(
+        server_id=GLOBAL_METRIC_SERVER_ID,
+        metric_key=metric_key,
+        user_type=MetricUserType.REGULAR,
+        delta=delta,
+    )
 
 
 def to_metric_actor_type(*, user_type: MetricUserType) -> MetricActorType:

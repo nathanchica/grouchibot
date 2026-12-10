@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+from datetime import date
 from typing import Final
 
 from psycopg import errors as psycopg_errors
@@ -154,6 +156,31 @@ class UserAvailabilityOverrideCapacityError(ValueError):
         self.current_count = current_count
         self.requested_count = requested_count
         super().__init__(f"User cannot exceed {max_overrides} availability overrides")
+
+
+class UserAvailabilityOverrideSpanError(ValueError):
+    """Raised when an availability override window or merged span exceeds 24 hours."""
+
+    def __init__(
+        self,
+        *,
+        max_minutes: int = 1440,
+        override_date: date | None = None,
+        merged: bool = False,
+    ) -> None:
+        self.max_minutes = max_minutes
+        self.override_date = override_date
+        self.merged = merged
+        label = "merged override window duration" if merged else "override window duration"
+        super().__init__(f"{label} cannot exceed {max_minutes} minutes")
+
+
+class UserAvailabilityDayOffModeError(ValueError):
+    """Raised when attempting to switch a day-off override with no windows to ADD mode."""
+
+    def __init__(self, *, override_dates: Sequence[date] = ()) -> None:
+        self.override_dates = tuple(override_dates)
+        super().__init__("Cannot switch a day-off override with no windows to ADD mode")
 
 
 def get_pg_sqlstate(*, exc: BaseException) -> str | None:
