@@ -3,8 +3,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from data.classicrank.types import ClassicRankCharacter
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
+from services.classicrank.constants import CLASSICRANK_CHARACTER_NAME_MAX_LENGTH, CLASSICRANK_SITE_URL
+from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode, ClassicRankErrorContext
+from services.classicrank.types import ClassicRankLookupResult, ClassicRankLookupSource
 from services.user_characters.errors import (
     UserCharactersError,
     UserCharactersErrorCode,
@@ -23,6 +27,10 @@ from views.user_characters.formatting import (
     format_character_added_message,
     format_character_autocomplete_label,
     format_character_removed_message,
+    format_character_view_details,
+    format_character_view_footer,
+    format_character_view_header,
+    format_classicrank_error_message,
     format_user_characters_error_message,
 )
 
@@ -135,6 +143,10 @@ def test_format_user_characters_error_message_exhaustive_and_type_checks() -> No
         format_user_characters_error_message(error=UserCharactersError.name_missing(action="remove"))
         == "Please provide a character name to remove (Usage: `characters remove <character_name>`)."
     )
+    assert (
+        format_user_characters_error_message(error=UserCharactersError.name_missing(action="view"))
+        == "Please provide a character name to view (Usage: `characters view <character_name>`)."
+    )
     assert format_user_characters_error_message(error=UserCharactersError.name_missing()) == (
         "Character name cannot be empty."
     )
@@ -245,3 +257,173 @@ def test_format_user_characters_error_message_exhaustive_and_type_checks() -> No
     )
     with pytest.raises(TypeError, match="Unsupported user characters error"):
         format_user_characters_error_message(error=bad_domain_ctx)
+
+
+def test_format_character_view_header_details_and_footer() -> None:
+    linked_char = ClassicRankCharacter(
+        world="windia",
+        name="Asianeu",
+        display_name="Asianeu",
+        level=94,
+        job="Hunter",
+        fame=-12,
+        photo_url="https://classicrank.com/api/avatar/windia/Asianeu",
+        profile_url="https://classicrank.com/user/windia/Asianeu",
+    )
+    assert format_character_view_header(character=linked_char) == (
+        "## [Asianeu](https://classicrank.com/user/windia/Asianeu)"
+    )
+    assert format_character_view_details(character=linked_char) == (
+        "- **Job:** Hunter\n- **Level:** 94\n- **In-Game Fame:** -12"
+    )
+
+    escaped_linked = ClassicRankCharacter(
+        world="windia",
+        name="TestChar",
+        display_name="[Test]*Char* @everyone",
+        level=70,
+        job=None,
+        fame=5,
+        profile_url="  https://classicrank.com/user/windia/TestChar  ",
+    )
+    header = format_character_view_header(character=escaped_linked)
+    assert header.startswith("## [\\[Test\\]\\*Char\\* @\u200beveryone]")
+    assert header.endswith("(https://classicrank.com/user/windia/TestChar)")
+    assert format_character_view_details(character=escaped_linked) == (
+        "- **Job:** Unknown\n- **Level:** 70\n- **In-Game Fame:** 5"
+    )
+
+    unlinked_fallback = ClassicRankCharacter(
+        world="windia",
+        name="FallbackName",
+        display_name="   ",
+        level=50,
+        job="[Warrior] *Hero* @here",
+        fame=0,
+        profile_url="   ",
+    )
+    assert format_character_view_header(character=unlinked_fallback) == "## FallbackName"
+    assert format_character_view_details(character=unlinked_fallback) == (
+        "- **Job:** \\[Warrior\\] \\*Hero\\* @\u200bhere\n- **Level:** 50\n- **In-Game Fame:** 0"
+    )
+
+    unlinked_markdown = ClassicRankCharacter(
+        world="windia",
+        name="PlainName",
+        display_name="[label](https://example.com)",
+        level=25,
+        fame=0,
+        profile_url=None,
+    )
+    assert format_character_view_header(character=unlinked_markdown) == "## \\[label\\](https://example.com)"
+
+    blank_both = ClassicRankCharacter(
+        world="windia",
+        name="   ",
+        display_name="   ",
+        level=1,
+        fame=0,
+    )
+    assert format_character_view_header(character=blank_both) == "## Unknown Character"
+
+    fetched_at = datetime(2026, 12, 9, 15, 30, 0, tzinfo=UTC)
+    fresh_res = ClassicRankLookupResult(
+        character=linked_char,
+        fetched_at=fetched_at,
+        source=ClassicRankLookupSource.API,
+    )
+    assert format_character_view_footer(result=fresh_res) == (
+        f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-09 15:30 UTC)"
+    )
+
+    naive_fetched_at = datetime(2026, 12, 9, 14, 0, 0)
+    stale_res = ClassicRankLookupResult(
+        character=linked_char,
+        fetched_at=naive_fetched_at,
+        source=ClassicRankLookupSource.STALE_FALLBACK,
+    )
+    assert format_character_view_footer(result=stale_res) == (
+        f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (cached; 2026-12-09 14:00 UTC)"
+    )
+
+
+def test_format_classicrank_error_message_exhaustive_and_type_checks() -> None:
+    assert (
+        format_classicrank_error_message(error=ClassicRankError.invalid_name(reason="empty"))
+        == "Please provide a character name to view."
+    )
+    assert (
+        format_classicrank_error_message(error=ClassicRankError.invalid_name(reason="not_a_string"))
+        == "Please provide a character name to view."
+    )
+    assert (
+        format_classicrank_error_message(error=ClassicRankError.invalid_name(name="Dark Knight", reason="whitespace"))
+        == "Invalid character name: character names cannot contain spaces."
+    )
+    assert (
+        format_classicrank_error_message(error=ClassicRankError.invalid_name(name="x" * 30, reason="too_long"))
+        == f"Character name must be {CLASSICRANK_CHARACTER_NAME_MAX_LENGTH} characters or fewer."
+    )
+    for reason in ("unsafe_chars", "invalid_chars"):
+        assert (
+            format_classicrank_error_message(error=ClassicRankError.invalid_name(name="bad/name", reason=reason))
+            == "Invalid character name. Please check the spelling and remove any special characters."
+        )
+
+    fallback_named = format_classicrank_error_message(
+        error=ClassicRankError.invalid_name(name="*Bad* @everyone", reason="internal_reason_secret"),
+    )
+    assert "internal_reason_secret" not in fallback_named
+    assert "@\u200beveryone" in fallback_named
+    assert "\\*Bad\\*" in fallback_named
+    assert format_classicrank_error_message(error=ClassicRankError.invalid_name(reason="other")) == (
+        "Invalid character name."
+    )
+
+    not_found_named = format_classicrank_error_message(
+        error=ClassicRankError.not_found(name="*Ghost* @here", world="windia"),
+    )
+    assert not_found_named == "Could not find character **\\*Ghost\\* @\u200bhere** in Windia on ClassicRank."
+    assert (
+        format_classicrank_error_message(
+            error=ClassicRankError(code=ClassicRankErrorCode.NOT_FOUND, context=ClassicRankErrorContext())
+        )
+        == "Could not find that character on ClassicRank."
+    )
+
+    assert (
+        format_classicrank_error_message(error=ClassicRankError.rate_limited(retry_after_seconds=0.4))
+        == "ClassicRank is currently rate-limiting requests. Please try again in about 1 second."
+    )
+    assert (
+        format_classicrank_error_message(error=ClassicRankError.rate_limited(retry_after_seconds=45.2))
+        == "ClassicRank is currently rate-limiting requests. Please try again in about 46 seconds."
+    )
+    for retry_after in (121.0, 0.0, None):
+        assert (
+            format_classicrank_error_message(error=ClassicRankError.rate_limited(retry_after_seconds=retry_after))
+            == "ClassicRank is currently rate-limiting requests. Please try again later."
+        )
+
+    assert (
+        format_classicrank_error_message(error=ClassicRankError.auth_failed(status_code=401))
+        == "ClassicRank lookups are temporarily unavailable. Please try again later."
+    )
+    assert (
+        format_classicrank_error_message(error=ClassicRankError.upstream_unavailable(status_code=503))
+        == "ClassicRank is currently unreachable. Please try again later."
+    )
+    assert (
+        format_classicrank_error_message(error=ClassicRankError.invalid_response(reason="bad_json"))
+        == "Received an unexpected response from ClassicRank. Please try again later."
+    )
+
+    with pytest.raises(TypeError, match="Unsupported ClassicRank error"):
+        format_classicrank_error_message(error=ValueError("nope"))  # type: ignore[arg-type]
+
+    bad_ctx_err = ClassicRankError(
+        code=ClassicRankErrorCode.NOT_FOUND,
+        context="bad",  # type: ignore[arg-type]
+    )
+    with pytest.raises(TypeError, match="Unsupported ClassicRank error"):
+        format_classicrank_error_message(error=bad_ctx_err)

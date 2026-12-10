@@ -23,7 +23,7 @@ async def test_setup_registers_user_characters_cog_slash_group_autocomplete_and_
     slash_group = bot.tree.get_command("characters")
     assert isinstance(slash_group, app_commands.Group)
     assert slash_group.guild_only is True
-    assert {cmd.name for cmd in slash_group.commands} == {"add", "remove", "list"}
+    assert {cmd.name for cmd in slash_group.commands} == {"add", "remove", "list", "view"}
 
     add_cmd = slash_group.get_command("add")
     assert isinstance(add_cmd, app_commands.Command)
@@ -43,6 +43,13 @@ async def test_setup_registers_user_characters_cog_slash_group_autocomplete_and_
     assert [(p.name, p.required, p.type) for p in list_cmd.parameters] == [
         ("user", False, discord.AppCommandOptionType.user),
     ]
+
+    view_cmd = slash_group.get_command("view")
+    assert isinstance(view_cmd, app_commands.Command)
+    assert [(p.name, p.required, p.type) for p in view_cmd.parameters] == [
+        ("character_name", True, discord.AppCommandOptionType.string),
+    ]
+    assert view_cmd._params["character_name"].autocomplete is cog._autocomplete_view_character.__func__
 
     chars_group = bot.get_command("characters")
     assert isinstance(chars_group, commands.Group)
@@ -80,6 +87,18 @@ async def test_user_characters_cog_delegates_to_handlers():
     assert mock_list.await_count == 2
     assert mock_list.await_args_list[0].kwargs == {"interaction": interaction, "user": None}
     assert mock_list.await_args_list[1].kwargs == {"interaction": interaction, "user": member}
+
+    with patch("cogs.user_characters.handle_slash_characters_view", new=AsyncMock()) as mock_view:
+        await cog.view_character_slash.callback(cog, interaction, character_name="Asianeu")
+    mock_view.assert_awaited_once_with(interaction=interaction, character_name="Asianeu")
+
+    with patch(
+        "cogs.user_characters.handle_slash_characters_view_autocomplete",
+        new=AsyncMock(return_value=autocomplete_choices),
+    ) as mock_view_ac:
+        returned_view = await cog._autocomplete_view_character(interaction, "as")
+    assert returned_view == autocomplete_choices
+    mock_view_ac.assert_awaited_once_with(interaction=interaction, current="as")
 
     with patch("cogs.user_characters.handle_mention_characters", new=AsyncMock()) as mock_mention:
         await cog.characters_group.callback(cog, context)

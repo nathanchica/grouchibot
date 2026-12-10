@@ -8,6 +8,8 @@ from handlers.user_characters.slash import (
     handle_slash_characters_list,
     handle_slash_characters_remove,
     handle_slash_characters_remove_autocomplete,
+    handle_slash_characters_view,
+    handle_slash_characters_view_autocomplete,
 )
 
 
@@ -15,9 +17,9 @@ from handlers.user_characters.slash import (
 class UserCharactersCog(
     commands.GroupCog,
     group_name="characters",
-    group_description="Register and list your game characters across all servers",
+    group_description="Register, list, and view game characters",
 ):
-    """Slash and mention commands for global per-user game character registration."""
+    """Slash and mention commands for global per-user character registration and ClassicRank lookup."""
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -28,6 +30,16 @@ class UserCharactersCog(
         current: str,
     ) -> list[app_commands.Choice[str]]:
         return await handle_slash_characters_remove_autocomplete(
+            interaction=interaction,
+            current=current,
+        )
+
+    async def _autocomplete_view_character(
+        self,
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[str]]:
+        return await handle_slash_characters_view_autocomplete(
             interaction=interaction,
             current=current,
         )
@@ -66,9 +78,21 @@ class UserCharactersCog(
         """Lists registered characters in oldest-first insert order."""
         await handle_slash_characters_list(interaction=interaction, user=user)
 
+    @app_commands.command(name="view", description="View a character's job, level, and in-game fame")
+    @app_commands.describe(character_name="Character name to look up on ClassicRank")
+    @app_commands.autocomplete(character_name=_autocomplete_view_character)
+    async def view_character_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        character_name: str,
+    ) -> None:
+        """Looks up a character on ClassicRank and displays their profile."""
+        await handle_slash_characters_view(interaction=interaction, character_name=character_name)
+
     @commands.group(name="characters", aliases=["chars"], invoke_without_command=True, case_insensitive=True)
     async def characters_group(self, context: commands.Context, *, args: str | None = None) -> None:
-        """Register and list your game characters via mention commands."""
+        """Register, list, and view game characters via mention commands."""
         await handle_mention_characters(bot=self.bot, context=context, args=args)
 
 

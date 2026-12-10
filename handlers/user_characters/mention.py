@@ -9,6 +9,9 @@ from handlers.common import (
     set_mention_metric_command,
     validate_mention_guild,
 )
+from handlers.user_characters.common import record_classicrank_error_outcome
+from services.classicrank.actions import lookup_classicrank_character
+from services.classicrank.errors import ClassicRankError
 from services.common import get_embed_color
 from services.context import GuildContext
 from services.user_characters.actions import (
@@ -22,10 +25,12 @@ from services.user_characters.parser import (
     parse_user_characters_mention_args,
 )
 from utils.interactions import send_non_pinging_reply
+from views.user_characters.character_view import CharacterView
 from views.user_characters.formatting import (
     build_user_characters_list_embed,
     format_character_added_message,
     format_character_removed_message,
+    format_classicrank_error_message,
     format_user_characters_error_message,
 )
 
@@ -104,6 +109,19 @@ async def _dispatch_mention_characters_action(
         )
         return
 
+    if action == "view":
+        if command.character_name is None:
+            raise ValueError("character_name is required for mention action 'view'")
+        result = await lookup_classicrank_character(name=command.character_name)
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
+        view = CharacterView(result=result, embed_color=embed_color)
+        sent = await send_non_pinging_reply(context=context, view=view)
+        if sent is None:
+            set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
+            return
+        mark_mention_command_succeeded(context=context)
+        return
+
     raise ValueError(f"Unsupported user characters mention action: {action!r}")
 
 
@@ -141,4 +159,15 @@ async def handle_mention_characters(
         await send_non_pinging_reply(
             context=context,
             message=format_user_characters_error_message(error=err),
+        )
+    except ClassicRankError as err:
+        record_classicrank_error_outcome(
+            target=context,
+            error=err,
+            character_name=parsed.command.character_name,
+            guild_id=context.guild.id if context.guild is not None else None,
+        )
+        await send_non_pinging_reply(
+            context=context,
+            message=format_classicrank_error_message(error=err),
         )

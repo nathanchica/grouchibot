@@ -1,10 +1,20 @@
+import math
 from typing import Final, assert_never
 
 import discord
 
+from data.classicrank.types import ClassicRankCharacter
+from data.common.validators import ensure_utc_datetime
 from data.config.constants import DEFAULT_EMBED_COLOR
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
+from services.classicrank.constants import (
+    CLASSICRANK_CHARACTER_NAME_MAX_LENGTH,
+    CLASSICRANK_DEFAULT_WORLD,
+    CLASSICRANK_SITE_URL,
+)
+from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode, ClassicRankErrorContext
+from services.classicrank.types import ClassicRankLookupResult
 from services.errors import CommonErrorCode, EmptyErrorContext
 from services.user_characters.errors import (
     UserCharactersError,
@@ -17,7 +27,11 @@ from services.user_characters.types import (
     UserCharactersSnapshot,
 )
 from utils.constants import GUILD_ONLY_ERROR
-from utils.text import escape_discord_text, format_code_preview, normalize_single_line
+from utils.text import (
+    escape_discord_text,
+    format_code_preview,
+    normalize_single_line,
+)
 
 USER_CHARACTERS_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
 MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH: Final[int] = 100
@@ -77,6 +91,98 @@ def build_user_characters_list_embed(
     return embed
 
 
+def _format_classicrank_world_label(*, world: str) -> str:
+    cleaned = world.strip().replace("_", " ").replace("-", " ")
+    if not cleaned:
+        return CLASSICRANK_DEFAULT_WORLD.title()
+    return cleaned.title()
+
+
+def format_character_view_header(*, character: ClassicRankCharacter) -> str:
+    """Formats the character heading (linked to ClassicRank when `profile_url` is set)."""
+    raw_display = (
+        normalize_single_line(text=character.display_name)
+        or normalize_single_line(text=character.name)
+        or "Unknown Character"
+    )
+    profile_url = (
+        character.profile_url.strip()
+        if isinstance(character.profile_url, str) and character.profile_url.strip()
+        else None
+    )
+    escaped_display = escape_discord_text(text=raw_display, escape_brackets=True)
+    if profile_url is not None:
+        return f"## [{escaped_display}]({profile_url})"
+    return f"## {escaped_display}"
+
+
+def format_character_view_details(*, character: ClassicRankCharacter) -> str:
+    """Formats the stacked Job, Level, and In-Game Fame lines for `CharacterView`."""
+    raw_job = normalize_single_line(text=character.job) if isinstance(character.job, str) else None
+    job_display = escape_discord_text(text=raw_job, escape_brackets=True) if raw_job is not None else "Unknown"
+    return "\n".join(
+        (
+            f"- **Job:** {job_display}",
+            f"- **Level:** {character.level}",
+            f"- **In-Game Fame:** {character.fame}",
+        )
+    )
+
+
+def format_character_view_footer(*, result: ClassicRankLookupResult) -> str:
+    """Formats the clickable ClassicRank source and UTC timestamp footer subtext."""
+    fetched_at_utc = ensure_utc_datetime(result.fetched_at)
+    checked_at = fetched_at_utc.strftime("%Y-%m-%d %H:%M UTC")
+    if result.is_stale:
+        return f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (cached; {checked_at})"
+    return f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) ({checked_at})"
+
+
+def format_classicrank_error_message(*, error: ClassicRankError) -> str:
+    """Formats a user-facing error message for ClassicRank lookup validation and API failures."""
+    if (
+        not isinstance(error, ClassicRankError)
+        or not isinstance(error.code, ClassicRankErrorCode)
+        or not isinstance(error.context, ClassicRankErrorContext)
+    ):
+        raise TypeError(f"Unsupported ClassicRank error: {type(error).__name__}")
+
+    ctx = error.context
+    match error.code:
+        case ClassicRankErrorCode.INVALID_NAME:
+            if ctx.reason in {"empty", "not_a_string"}:
+                return "Please provide a character name to view."
+            if ctx.reason == "whitespace":
+                return "Invalid character name: character names cannot contain spaces."
+            if ctx.reason == "too_long":
+                return f"Character name must be {CLASSICRANK_CHARACTER_NAME_MAX_LENGTH} characters or fewer."
+            if ctx.reason in {"unsafe_chars", "invalid_chars"}:
+                return "Invalid character name. Please check the spelling and remove any special characters."
+            if ctx.name:
+                return f"Invalid character name **{escape_discord_text(text=ctx.name)}**."
+            return "Invalid character name."
+        case ClassicRankErrorCode.NOT_FOUND:
+            world_label = _format_classicrank_world_label(world=ctx.world or CLASSICRANK_DEFAULT_WORLD)
+            if ctx.name:
+                escaped_name = escape_discord_text(text=ctx.name)
+                return f"Could not find character **{escaped_name}** in {world_label} on ClassicRank."
+            return "Could not find that character on ClassicRank."
+        case ClassicRankErrorCode.RATE_LIMITED:
+            if ctx.retry_after_seconds is not None and 0 < ctx.retry_after_seconds <= 120:
+                secs = max(1, math.ceil(ctx.retry_after_seconds))
+                unit = "second" if secs == 1 else "seconds"
+                return f"ClassicRank is currently rate-limiting requests. Please try again in about {secs} {unit}."
+            return "ClassicRank is currently rate-limiting requests. Please try again later."
+        case ClassicRankErrorCode.AUTH_FAILED:
+            return "ClassicRank lookups are temporarily unavailable. Please try again later."
+        case ClassicRankErrorCode.UPSTREAM_UNAVAILABLE:
+            return "ClassicRank is currently unreachable. Please try again later."
+        case ClassicRankErrorCode.INVALID_RESPONSE:
+            return "Received an unexpected response from ClassicRank. Please try again later."
+        case _:
+            assert_never(error.code)
+
+
 def format_user_characters_error_message(*, error: UserCharactersError) -> str:
     """Formats a user-facing error message for expected user characters domain and validation rejections."""
     if not isinstance(error, UserCharactersError):
@@ -97,6 +203,8 @@ def format_user_characters_error_message(*, error: UserCharactersError) -> str:
                 return "Please provide a character name to add (Usage: `characters add <character_name>`)."
             if ctx.action == "remove":
                 return "Please provide a character name to remove (Usage: `characters remove <character_name>`)."
+            if ctx.action == "view":
+                return "Please provide a character name to view (Usage: `characters view <character_name>`)."
             return "Character name cannot be empty."
         case UserCharactersErrorCode.NAME_TOO_LONG:
             max_len = ctx.limit if ctx.limit is not None else USER_CHARACTER_NAME_MAX_LENGTH

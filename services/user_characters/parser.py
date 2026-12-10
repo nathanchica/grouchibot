@@ -14,13 +14,14 @@ from utils.user import (
     resolve_guild_member_by_id,
 )
 
-UserCharactersMentionAction = Literal["help", "list", "add", "remove"]
+UserCharactersMentionAction = Literal["help", "list", "add", "remove", "view"]
 
 _CANONICAL_USER_CHARACTERS_MENTION_ACTIONS: Final[dict[str, UserCharactersMentionAction]] = {
     "help": "help",
     "list": "list",
     "add": "add",
     "remove": "remove",
+    "view": "view",
 }
 
 _HEAD_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"^(\S+)(?:\s+([\s\S]*))?$")
@@ -99,6 +100,12 @@ def parse_user_characters_command_syntax(*, args: str | None) -> ParsedUserChara
     if cmd0 in {"add", "remove"}:
         name = validate_character_name(raw_name=rest0, action=cmd0)
         return ParsedUserCharactersSyntax(action=cmd0, character_name=name)
+
+    if cmd0 == "view":
+        raw_name = rest0.strip()
+        if not raw_name:
+            raise UserCharactersError.name_missing(action="view")
+        return ParsedUserCharactersSyntax(action="view", character_name=raw_name)
 
     if cmd0 == "list":
         if not rest0.strip():

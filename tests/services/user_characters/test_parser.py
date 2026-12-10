@@ -37,6 +37,16 @@ def test_parse_user_characters_command_syntax_routes_subcommands_and_rejects_inv
     assert remove_cmd.action == "remove"
     assert remove_cmd.character_name == "Ice Mage"
 
+    view_cmd = parser.parse_user_characters_command_syntax(args="VIEW   Asianeu ")
+    assert view_cmd.action == "view"
+    assert view_cmd.character_name == "Asianeu"
+
+    for missing_view in ("view", "VIEW   "):
+        with pytest.raises(UserCharactersError) as view_missing_exc:
+            parser.parse_user_characters_command_syntax(args=missing_view)
+        assert view_missing_exc.value.code is UserCharactersErrorCode.NAME_MISSING
+        assert view_missing_exc.value.context.action == "view"
+
     for verb in ("add", "remove"):
         with pytest.raises(UserCharactersError) as missing_exc:
             parser.parse_user_characters_command_syntax(args=verb)
@@ -107,6 +117,7 @@ async def test_parse_user_characters_mention_args_context_and_member_resolution(
     for raw_args, expected_action, expected_code in (
         ("add", "add", UserCharactersErrorCode.NAME_MISSING),
         ("remove", "remove", UserCharactersErrorCode.NAME_MISSING),
+        ("view", "view", UserCharactersErrorCode.NAME_MISSING),
         ("list nope", "list", UserCharactersErrorCode.PARSE_INVALID_TARGET_USAGE),
         ("help extra", "help", UserCharactersErrorCode.PARSE_UNEXPECTED_ARGS),
         ("edit Hero", None, UserCharactersErrorCode.PARSE_UNKNOWN_ACTION),
@@ -116,6 +127,13 @@ async def test_parse_user_characters_mention_args_context_and_member_resolution(
         assert res.error is not None
         assert res.error.code is expected_code
         assert res.resolved_action == expected_action
+
+    view_ok = await parser.parse_user_characters_mention_args(context=context, args="view  Asianeu ")
+    assert view_ok.success is True
+    assert view_ok.command is not None
+    assert view_ok.command.action == "view"
+    assert view_ok.command.character_name == "Asianeu"
+    assert view_ok.resolved_action == "view"
 
     # Self-mention fast-path returns context.author directly without fetching from guild
     context.guild.get_member.return_value = None

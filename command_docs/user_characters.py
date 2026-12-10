@@ -5,7 +5,7 @@ from utils.documentation import CommandDoc
 CHARACTERS_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     name="characters",
     aliases=("chars",),
-    summary="Register and list your game characters across all servers.",
+    summary="Register, list, and view game characters.",
     children=(
         CommandDoc(
             name="add",
@@ -21,6 +21,11 @@ CHARACTERS_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
             name="list",
             args="[@user]",
             summary="List your registered characters (or another server member's) in insert order.",
+        ),
+        CommandDoc(
+            name="view",
+            args="<character_name>",
+            summary="View a character's photo, job, level, and in-game fame from ClassicRank.",
         ),
         CommandDoc(
             name="help",
