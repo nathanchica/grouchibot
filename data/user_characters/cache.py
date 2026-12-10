@@ -21,12 +21,8 @@ _user_characters_cache: AsyncTTLCache[_CacheKey, tuple[UserCharacter, ...]] = As
 )
 
 
-def _get_cache_scope() -> tuple[bool, int]:
-    return (client.is_client_initialized(), client.get_client_generation())
-
-
 def _make_cache_key(*, user_id: int) -> _CacheKey:
-    initialized, generation = _get_cache_scope()
+    initialized, generation = client.get_client_cache_scope()
     return (initialized, generation, user_id)
 
 

@@ -12,16 +12,17 @@ from urllib.parse import quote
 import aiohttp
 
 from data.classicrank.constants import (
-    CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH,
+    CLASSICRANK_CHARACTER_NAME_MAX_LENGTH,
     CLASSICRANK_TEXT_FIELD_MAX_LENGTH,
     CLASSICRANK_URL_MAX_LENGTH,
 )
 from data.classicrank.validators import (
-    normalize_classicrank_character_name,
+    normalize_bounded_classicrank_name,
     normalize_classicrank_character_name_key,
+    normalize_classicrank_text,
     normalize_classicrank_world,
 )
-from data.common.validators import MAX_BIGINT, MIN_BIGINT, normalize_single_line
+from data.common.validators import MAX_BIGINT, MIN_BIGINT, normalize_http_url
 from services.classicrank.constants import (
     CLASSICRANK_API_KEY_ENV_VAR,
     CLASSICRANK_BASE_URL,
@@ -29,14 +30,14 @@ from services.classicrank.constants import (
     CLASSICRANK_DEFAULT_TIMEOUT_SECONDS,
     CLASSICRANK_DEFAULT_WORLD,
     CLASSICRANK_FREE_BATCH_LIMIT,
+    CLASSICRANK_MAX_ERROR_BODY_BYTES,
     CLASSICRANK_MAX_RESPONSE_BYTES,
-    CLASSICRANK_NAME_MAX_LENGTH,
     CLASSICRANK_RESPONSE_CHUNK_SIZE,
     CLASSICRANK_USER_AGENT_ENV_VAR,
     DEFAULT_CLASSICRANK_USER_AGENT,
 )
-from services.classicrank.errors import ClassicRankError
-from services.classicrank.types import ClassicRankBatchResult, ClassicRankCharacter
+from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
+from services.classicrank.types import ClassicRankApiBatch, ClassicRankCharacter
 
 _UNSAFE_UNICODE_CATEGORIES: Final[frozenset[str]] = frozenset({"Cc", "Cf", "Cs"})
 _FORBIDDEN_NAME_CHARS: Final[frozenset[str]] = frozenset({"/", "\\", "?", "#", ",", "%"})
@@ -81,7 +82,7 @@ def normalize_classicrank_lookup_name(*, raw_name: object) -> str:
         raise ClassicRankError.invalid_name(name=stripped, reason="invalid_chars")
 
     normalized = unicodedata.normalize("NFC", stripped)
-    if len(normalized) > CLASSICRANK_NAME_MAX_LENGTH:
+    if len(normalized) > CLASSICRANK_CHARACTER_NAME_MAX_LENGTH:
         raise ClassicRankError.invalid_name(name=normalized, reason="too_long")
 
     return normalized
@@ -131,12 +132,7 @@ def _parse_iso_utc_datetime(*, value: object) -> datetime | None:
 def _parse_http_url(*, value: object) -> str | None:
     if not isinstance(value, str):
         return None
-    stripped = value.strip()
-    if not stripped or len(stripped) > CLASSICRANK_URL_MAX_LENGTH or not stripped.startswith(("https://", "http://")):
-        return None
-    if any(ch.isspace() or unicodedata.category(ch) in _UNSAFE_UNICODE_CATEGORIES for ch in stripped):
-        return None
-    return stripped
+    return normalize_http_url(url=value, max_length=CLASSICRANK_URL_MAX_LENGTH)
 
 
 def _parse_optional_str(*, value: object) -> str | None:
@@ -149,26 +145,13 @@ def _parse_optional_str(*, value: object) -> str | None:
 def _parse_optional_text(*, value: object, max_length: int = CLASSICRANK_TEXT_FIELD_MAX_LENGTH) -> str | None:
     if not isinstance(value, str):
         return None
-    normalized = normalize_single_line(text=value)
-    if normalized is None or len(normalized) > max_length:
-        return None
-    return normalized
+    return normalize_classicrank_text(text=value, max_length=max_length)
 
 
 def _parse_valid_character_name(*, value: object) -> str | None:
     if not isinstance(value, str):
         return None
-    normalized = normalize_classicrank_character_name(name=value)
-    if (
-        normalized is None
-        or len(normalized) > CLASSICRANK_NAME_MAX_LENGTH
-        or (
-            len(normalize_classicrank_character_name_key(name=normalized))
-            > CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH
-        )
-    ):
-        return None
-    return normalized
+    return normalize_bounded_classicrank_name(name=value)
 
 
 def _parse_optional_int(
@@ -304,6 +287,11 @@ class ClassicRankClient:
         return self._world
 
     @property
+    def batch_limit(self) -> int:
+        """Maximum character names sent per ClassicRank batch API request."""
+        return self._batch_limit
+
+    @property
     def has_api_key(self) -> bool:
         """Returns True when an optional ClassicRank API key is configured."""
         return self._api_key is not None
@@ -374,6 +362,21 @@ class ClassicRankClient:
         return b"".join(chunks)
 
     @staticmethod
+    async def _read_error_preview_bytes(*, response: aiohttp.ClientResponse) -> bytes:
+        content_length = getattr(response, "content_length", None)
+        if isinstance(content_length, int) and content_length > CLASSICRANK_MAX_ERROR_BODY_BYTES:
+            return b""
+
+        chunks: list[bytes] = []
+        total_bytes = 0
+        async for chunk in response.content.iter_chunked(CLASSICRANK_RESPONSE_CHUNK_SIZE):
+            total_bytes += len(chunk)
+            if total_bytes > CLASSICRANK_MAX_ERROR_BODY_BYTES:
+                return b""
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    @staticmethod
     def _extract_error_message(*, body_bytes: bytes) -> str | None:
         if not body_bytes:
             return None
@@ -403,8 +406,11 @@ class ClassicRankClient:
         try:
             async with session.get(url, params=params, headers=headers) as response:
                 status = response.status
-                raw_bytes = await self._read_response_bytes(response=response)
                 response_headers = response.headers
+                if status == 200:
+                    raw_bytes = await self._read_response_bytes(response=response)
+                else:
+                    raw_bytes = await self._read_error_preview_bytes(response=response)
         except ClassicRankError:
             raise
         except (aiohttp.ClientError, TimeoutError, OSError) as err:
@@ -455,12 +461,12 @@ class ClassicRankClient:
         )
         return _parse_character_payload(payload=payload.get("data"), default_world=target_world)
 
-    async def fetch_characters_batch(
+    async def fetch_characters(
         self,
         *,
         names: Sequence[str],
         world: str | None = None,
-    ) -> ClassicRankBatchResult:
+    ) -> ClassicRankApiBatch:
         """Fetches multiple characters in bounded ClassicRank batch requests."""
         if isinstance(names, str | bytes):
             raise ValueError("names must be a sequence of character names")
@@ -477,7 +483,7 @@ class ClassicRankClient:
             deduped_names.append(normalized)
 
         if not deduped_names:
-            return ClassicRankBatchResult(characters=(), source_as_of=None)
+            return ClassicRankApiBatch(characters=(), source_as_of=None)
 
         fields_param = ",".join(CLASSICRANK_BATCH_FIELDS)
         results: list[ClassicRankCharacter] = []
@@ -486,16 +492,21 @@ class ClassicRankClient:
 
         for idx in range(0, len(deduped_names), self._batch_limit):
             chunk = deduped_names[idx : idx + self._batch_limit]
-            payload = await self._request_json(
-                path="/characters",
-                params={
-                    "names": ",".join(chunk),
-                    "world": target_world,
-                    "fields": fields_param,
-                    "limit": str(len(chunk)),
-                },
-                world=target_world,
-            )
+            try:
+                payload = await self._request_json(
+                    path="/characters",
+                    params={
+                        "names": ",".join(chunk),
+                        "world": target_world,
+                        "fields": fields_param,
+                        "limit": str(len(chunk)),
+                    },
+                    world=target_world,
+                )
+            except ClassicRankError as err:
+                if err.code is ClassicRankErrorCode.NOT_FOUND:
+                    continue
+                raise
 
             raw_data = payload.get("data")
             if not isinstance(raw_data, list):
@@ -503,7 +514,7 @@ class ClassicRankClient:
 
             for item in raw_data:
                 character = _parse_character_payload(payload=item, default_world=target_world)
-                record_key = (character.world, normalize_classicrank_character_name_key(name=character.name))
+                record_key = (character.world, character.normalized_name)
                 if record_key not in seen_records:
                     seen_records.add(record_key)
                     results.append(character)
@@ -514,7 +525,7 @@ class ClassicRankClient:
                 if chunk_as_of is not None and (source_as_of is None or chunk_as_of > source_as_of):
                     source_as_of = chunk_as_of
 
-        return ClassicRankBatchResult(characters=tuple(results), source_as_of=source_as_of)
+        return ClassicRankApiBatch(characters=tuple(results), source_as_of=source_as_of)
 
 
 def get_classicrank_client() -> ClassicRankClient:

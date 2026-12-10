@@ -1,10 +1,12 @@
 from dataclasses import dataclass
 from datetime import datetime
 
+from data.common.validators import normalize_nfc_name_key
+
 
 @dataclass(frozen=True, slots=True)
-class ClassicRankCharacterUpsertInput:
-    """Validated-to-be data-layer payload for upserting a ClassicRank character snapshot."""
+class ClassicRankCharacter:
+    """Normalized character snapshot from the ClassicRank API."""
 
     world: str
     name: str
@@ -23,4 +25,8 @@ class ClassicRankCharacterUpsertInput:
     last_checked: datetime | None = None
     level_updated: datetime | None = None
     profile_url: str | None = None
-    source_as_of: datetime | None = None
+
+    @property
+    def normalized_name(self) -> str:
+        """Returns the case-insensitive NFC-normalized lookup key for `name`."""
+        return normalize_nfc_name_key(name=self.name)

@@ -174,6 +174,19 @@ def normalize_nfc_name_key(*, name: str) -> str:
     return unicodedata.normalize("NFC", name.casefold())
 
 
+_UNSAFE_URL_CATEGORIES: Final[frozenset[str]] = frozenset({"Cc", "Cf", "Cs"})
+
+
+def normalize_http_url(*, url: str, max_length: int) -> str | None:
+    """Validates and strips an `http(s)` URL within length limits, returning `None` if invalid."""
+    stripped = url.strip()
+    if not stripped or len(stripped) > max_length or not stripped.startswith(("https://", "http://")):
+        return None
+    if any(ch.isspace() or unicodedata.category(ch) in _UNSAFE_URL_CATEGORIES for ch in stripped):
+        return None
+    return stripped
+
+
 def _coerce_emoji(value: object) -> str:
     normalized = normalize_emoji(value)
     if normalized.isascii() and normalized.isdigit():

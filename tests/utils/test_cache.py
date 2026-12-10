@@ -112,6 +112,21 @@ async def test_async_ttl_cache_coalesces_inflight_handles_invalidate_timeout_and
     assert cache.peek("k1") == (False, None)
 
 
+def test_async_ttl_cache_generation_and_expected_generation():
+    cache: AsyncTTLCache[str, str] = AsyncTTLCache(maxsize=4, ttl=60.0)
+    gen0 = cache.generation
+    assert cache.set("a", "v1", expected_generation=gen0) is True
+    assert cache.peek("a") == (True, "v1")
+
+    cache.clear()
+    gen1 = cache.generation
+    assert gen1 == gen0 + 1
+    assert cache.set("b", "stale", expected_generation=gen0) is False
+    assert cache.peek("b") == (False, None)
+    assert cache.set("b", "fresh", expected_generation=gen1) is True
+    assert cache.peek("b") == (True, "fresh")
+
+
 async def test_async_ttl_cache_set_stores_overwrites_and_supersedes_inflight():
     cache: AsyncTTLCache[str, str] = AsyncTTLCache(maxsize=4, ttl=60.0)
     cache.set("a", "v1")

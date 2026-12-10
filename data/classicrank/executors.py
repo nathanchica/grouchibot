@@ -36,29 +36,30 @@ _UPSERT_UPDATE_COLUMNS: Final[tuple[str, ...]] = (
 
 def _build_upsert_values(
     *,
-    record: ValidatedClassicRankCharacterUpsert,
+    character: ValidatedClassicRankCharacterUpsert,
     curr_time: datetime,
+    source_as_of: datetime | None = None,
 ) -> dict[str, object]:
     return {
-        "world": record.world,
-        "normalized_name": record.normalized_name,
-        "name": record.name,
-        "display_name": record.display_name,
-        "level": record.level,
-        "job": record.job,
-        "job_tier": record.job_tier,
-        "job_tier_label": record.job_tier_label,
-        "family": record.family,
-        "fame": record.fame,
-        "overall_rank": record.overall_rank,
-        "job_rank": record.job_rank,
-        "fame_rank": record.fame_rank,
-        "photo_url": record.photo_url,
-        "verified": record.verified,
-        "last_checked": record.last_checked,
-        "level_updated": record.level_updated,
-        "profile_url": record.profile_url,
-        "source_as_of": record.source_as_of,
+        "world": character.world,
+        "normalized_name": character.normalized_name,
+        "name": character.name,
+        "display_name": character.display_name,
+        "level": character.level,
+        "job": character.job,
+        "job_tier": character.job_tier,
+        "job_tier_label": character.job_tier_label,
+        "family": character.family,
+        "fame": character.fame,
+        "overall_rank": character.overall_rank,
+        "job_rank": character.job_rank,
+        "fame_rank": character.fame_rank,
+        "photo_url": character.photo_url,
+        "verified": character.verified,
+        "last_checked": character.last_checked,
+        "level_updated": character.level_updated,
+        "profile_url": character.profile_url,
+        "source_as_of": source_as_of,
         "fetched_at": curr_time,
         "created_at": curr_time,
         "updated_at": curr_time,
@@ -145,20 +146,24 @@ async def select_classicrank_characters(
 async def upsert_classicrank_character_row(
     *,
     session: AsyncSession,
-    record: ValidatedClassicRankCharacterUpsert,
+    character: ValidatedClassicRankCharacterUpsert,
     curr_time: datetime,
+    source_as_of: datetime | None = None,
 ) -> ClassicRankCharacterRecord:
     """Inserts or updates a single `classicrank_characters` row and returns the persisted record.
 
     Args:
         session: Active SQLAlchemy async session inside a transaction.
-        record: Validated character snapshot payload.
+        character: Validated character snapshot payload.
         curr_time: Current UTC timestamp written to `fetched_at`, `updated_at`, and `created_at` (on insert).
+        source_as_of: Optional batch `as_of` timestamp reported by the ClassicRank API.
 
     Returns:
         The persisted `ClassicRankCharacterRecord` row.
     """
-    statement = _build_upsert_statement(values=_build_upsert_values(record=record, curr_time=curr_time))
+    statement = _build_upsert_statement(
+        values=_build_upsert_values(character=character, curr_time=curr_time, source_as_of=source_as_of)
+    )
     result = await session.execute(statement)
     return result.scalar_one()
 
@@ -166,27 +171,31 @@ async def upsert_classicrank_character_row(
 async def upsert_classicrank_character_rows(
     *,
     session: AsyncSession,
-    records: Sequence[ValidatedClassicRankCharacterUpsert],
+    characters: Sequence[ValidatedClassicRankCharacterUpsert],
     curr_time: datetime,
+    source_as_of: datetime | None = None,
 ) -> list[ClassicRankCharacterRecord]:
     """Atomically inserts or updates a deduplicated batch of `classicrank_characters` rows.
 
     Args:
         session: Active SQLAlchemy async session inside a transaction.
-        records: Validated and deduplicated character snapshot payloads.
+        characters: Validated and deduplicated character snapshot payloads.
         curr_time: Current UTC timestamp written to `fetched_at`, `updated_at`, and `created_at` (on insert).
+        source_as_of: Optional batch `as_of` timestamp reported by the ClassicRank API.
 
     Returns:
         List of persisted `ClassicRankCharacterRecord` rows.
     """
-    if not records:
+    if not characters:
         return []
 
-    sorted_records = sorted(records, key=lambda item: (item.world, item.normalized_name))
+    sorted_characters = sorted(characters, key=lambda item: (item.world, item.normalized_name))
     persisted: list[ClassicRankCharacterRecord] = []
-    for start in range(0, len(sorted_records), CLASSICRANK_UPSERT_BATCH_SIZE):
-        chunk = sorted_records[start : start + CLASSICRANK_UPSERT_BATCH_SIZE]
-        values = [_build_upsert_values(record=item, curr_time=curr_time) for item in chunk]
+    for start in range(0, len(sorted_characters), CLASSICRANK_UPSERT_BATCH_SIZE):
+        chunk = sorted_characters[start : start + CLASSICRANK_UPSERT_BATCH_SIZE]
+        values = [
+            _build_upsert_values(character=item, curr_time=curr_time, source_as_of=source_as_of) for item in chunk
+        ]
         statement = _build_upsert_statement(values=values)
         result = await session.scalars(statement)
         persisted.extend(result.all())
@@ -222,3 +231,36 @@ async def delete_classicrank_character_row(
     if row is None:
         return None
     return ClassicRankCharacterRecord(**dict(row._mapping))
+
+
+async def delete_classicrank_character_rows(
+    *,
+    session: AsyncSession,
+    world: str,
+    normalized_names: Sequence[str],
+) -> int:
+    """Deletes `classicrank_characters` rows matching `(world, normalized_name)` in one statement.
+
+    Args:
+        session: Active SQLAlchemy async session inside a transaction.
+        world: Lowercase ClassicRank world identifier.
+        normalized_names: Case-insensitive NFC-normalized character keys to delete.
+
+    Returns:
+        Number of deleted rows.
+    """
+    unique_names = list(dict.fromkeys(normalized_names))
+    if not unique_names:
+        return 0
+
+    statement = (
+        delete(ClassicRankCharacterRecord)
+        .where(
+            ClassicRankCharacterRecord.world == world,
+            ClassicRankCharacterRecord.normalized_name.in_(unique_names),
+        )
+        .execution_options(synchronize_session=False)
+        .returning(ClassicRankCharacterRecord.normalized_name)
+    )
+    deleted = await session.scalars(statement)
+    return len(list(deleted.all()))

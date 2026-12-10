@@ -20,9 +20,10 @@ from services.classicrank.client import (
 from services.classicrank.constants import (
     CLASSICRANK_BASE_URL,
     CLASSICRANK_BATCH_FIELDS,
+    CLASSICRANK_CHARACTER_NAME_MAX_LENGTH,
     CLASSICRANK_DEFAULT_WORLD,
+    CLASSICRANK_MAX_ERROR_BODY_BYTES,
     CLASSICRANK_MAX_RESPONSE_BYTES,
-    CLASSICRANK_NAME_MAX_LENGTH,
     DEFAULT_CLASSICRANK_USER_AGENT,
 )
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
@@ -119,8 +120,8 @@ def _sample_character_dict(
 def test_normalize_classicrank_lookup_name_valid_and_invalid():
     assert normalize_classicrank_lookup_name(raw_name="  Asianeu  ") == "Asianeu"
     assert normalize_classicrank_lookup_name(raw_name="Cafe\u0301") == "Caf\u00e9"
-    assert normalize_classicrank_lookup_name(raw_name="a" * CLASSICRANK_NAME_MAX_LENGTH) == (
-        "a" * CLASSICRANK_NAME_MAX_LENGTH
+    assert normalize_classicrank_lookup_name(raw_name="a" * CLASSICRANK_CHARACTER_NAME_MAX_LENGTH) == (
+        "a" * CLASSICRANK_CHARACTER_NAME_MAX_LENGTH
     )
 
     for bad in (
@@ -141,7 +142,7 @@ def test_normalize_classicrank_lookup_name_valid_and_invalid():
         "..",
         "ctrl\x00char",
         "zw\u200bchar",
-        "a" * (CLASSICRANK_NAME_MAX_LENGTH + 1),
+        "a" * (CLASSICRANK_CHARACTER_NAME_MAX_LENGTH + 1),
     ):
         with pytest.raises(ClassicRankError) as exc_info:
             normalize_classicrank_lookup_name(raw_name=bad)
@@ -335,7 +336,7 @@ async def test_fetch_character_rejects_malformed_and_oversized_responses():
         assert exc_info.value.code is ClassicRankErrorCode.INVALID_RESPONSE
 
 
-async def test_fetch_characters_batch_deduplicates_chunks_and_handles_empty():
+async def test_fetch_characters_deduplicates_chunks_handles_empty_and_chunk_404():
     session = _make_mock_session(
         _make_mock_response(
             status=200,
@@ -353,18 +354,19 @@ async def test_fetch_characters_batch_deduplicates_chunks_and_handles_empty():
         ),
     )
     client = ClassicRankClient(batch_limit=2, session=session)
+    assert client.batch_limit == 2
 
-    empty_res = await client.fetch_characters_batch(names=[])
+    empty_res = await client.fetch_characters(names=[])
     assert empty_res.characters == ()
     assert empty_res.source_as_of is None
     assert len(session.recorded_calls) == 0
 
     with pytest.raises(ClassicRankError) as bad_exc:
-        await client.fetch_characters_batch(names=["ValidName", "bad name"])
+        await client.fetch_characters(names=["ValidName", "bad name"])
     assert bad_exc.value.code is ClassicRankErrorCode.INVALID_NAME
     assert len(session.recorded_calls) == 0
 
-    batch_res = await client.fetch_characters_batch(
+    batch_res = await client.fetch_characters(
         names=["Alpha", "alpha", "  Beta ", "Gamma"],
     )
     assert [c.name for c in batch_res.characters] == ["Alpha", "Gamma"]
@@ -388,6 +390,18 @@ async def test_fetch_characters_batch_deduplicates_chunks_and_handles_empty():
         "fields": ",".join(CLASSICRANK_BATCH_FIELDS),
         "limit": "1",
     }
+
+    # Chunk 1 succeeds while chunk 2 returns 404 -> chunk 1 results are preserved
+    partial_session = _make_mock_session(
+        _make_mock_response(
+            status=200,
+            payload={"data": [_sample_character_dict(name="Alpha", level=50)]},
+        ),
+        _make_mock_response(status=404, payload={"error": {"status": 404, "message": "Not found"}}),
+    )
+    partial_client = ClassicRankClient(batch_limit=1, session=partial_session)
+    partial_res = await partial_client.fetch_characters(names=["Alpha", "Ghost"])
+    assert [c.name for c in partial_res.characters] == ["Alpha"]
 
 
 async def test_session_and_singleton_lifecycle():
@@ -445,7 +459,7 @@ async def test_client_world_batch_type_and_payload_bounds_validation():
 
     client = ClassicRankClient(session=_make_mock_session())
     with pytest.raises(ValueError):
-        await client.fetch_characters_batch(names="Asianeu")  # type: ignore[arg-type]
+        await client.fetch_characters(names="Asianeu")  # type: ignore[arg-type]
 
     # Invalid optional fields (non-positive ranks, negative job_tier, overlong text/URLs, invalid world)
     # fall back safely to None / default_world; overlong display_name falls back to name.
@@ -455,7 +469,7 @@ async def test_client_world_batch_type_and_payload_bounds_validation():
             "data": {
                 "world": "Bad World!",
                 "name": "Hero",
-                "display_name": "X" * (CLASSICRANK_NAME_MAX_LENGTH + 5),
+                "display_name": "X" * (CLASSICRANK_CHARACTER_NAME_MAX_LENGTH + 5),
                 "level": 50,
                 "fame": 10,
                 "job": "J" * (CLASSICRANK_TEXT_FIELD_MAX_LENGTH + 1),
@@ -473,7 +487,7 @@ async def test_client_world_batch_type_and_payload_bounds_validation():
     bad_name_responses = [
         _make_mock_response(
             status=200,
-            payload={"data": {"name": "A" * (CLASSICRANK_NAME_MAX_LENGTH + 1), "level": 1, "fame": 0}},
+            payload={"data": {"name": "A" * (CLASSICRANK_CHARACTER_NAME_MAX_LENGTH + 1), "level": 1, "fame": 0}},
         ),
         _make_mock_response(status=200, payload={"data": {"name": "\u200b\u200c", "level": 1, "fame": 0}}),
     ]
@@ -527,7 +541,56 @@ async def test_fetch_character_and_batch_reject_mismatched_valid_world():
     assert matched.world == "windia"
 
     with pytest.raises(ClassicRankError) as batch_exc:
-        await client.fetch_characters_batch(names=["Asianeu"], world="windia")
+        await client.fetch_characters(names=["Asianeu"], world="windia")
     assert batch_exc.value.code is ClassicRankErrorCode.INVALID_RESPONSE
     assert batch_exc.value.context.reason == "world_mismatch"
     assert batch_exc.value.context.status_code == 200
+
+
+async def test_oversized_non_200_error_bodies_do_not_mask_http_status():
+    oversized_body = b"x" * (CLASSICRANK_MAX_RESPONSE_BYTES + 100)
+    oversized_preview = b"y" * (CLASSICRANK_MAX_ERROR_BODY_BYTES + 100)
+    session = _make_mock_session(
+        _make_mock_response(
+            status=429,
+            headers={"Retry-After": "42"},
+            content_length=CLASSICRANK_MAX_RESPONSE_BYTES + 100,
+            raw_body=oversized_body,
+        ),
+        _make_mock_response(
+            status=401,
+            chunks=[oversized_preview],
+        ),
+        _make_mock_response(
+            status=403,
+            headers={"Content-Type": "text/html; charset=UTF-8", "cf-mitigated": "challenge"},
+            content_length=CLASSICRANK_MAX_RESPONSE_BYTES + 100,
+            raw_body=oversized_body,
+        ),
+        _make_mock_response(
+            status=503,
+            content_length=CLASSICRANK_MAX_ERROR_BODY_BYTES + 1,
+            raw_body=oversized_preview,
+        ),
+    )
+    client = ClassicRankClient(session=session)
+
+    with pytest.raises(ClassicRankError) as err_429:
+        await client.fetch_character(name="Asianeu")
+    assert err_429.value.code is ClassicRankErrorCode.RATE_LIMITED
+    assert err_429.value.context.retry_after_seconds == 42.0
+
+    with pytest.raises(ClassicRankError) as err_401:
+        await client.fetch_character(name="Asianeu")
+    assert err_401.value.code is ClassicRankErrorCode.AUTH_FAILED
+    assert err_401.value.context.status_code == 401
+
+    with pytest.raises(ClassicRankError) as err_403:
+        await client.fetch_character(name="Asianeu")
+    assert err_403.value.code is ClassicRankErrorCode.UPSTREAM_UNAVAILABLE
+    assert err_403.value.context.reason == "cloudflare_challenge"
+
+    with pytest.raises(ClassicRankError) as err_503:
+        await client.fetch_character(name="Asianeu")
+    assert err_503.value.code is ClassicRankErrorCode.UPSTREAM_UNAVAILABLE
+    assert err_503.value.context.status_code == 503

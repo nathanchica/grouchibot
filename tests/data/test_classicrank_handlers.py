@@ -13,11 +13,12 @@ from data.classicrank.cache import clear_classicrank_character_cache, peek_cache
 from data.classicrank.models import ClassicRankCharacterRecord
 from data.classicrank.mutations import (
     delete_classicrank_character,
+    delete_classicrank_characters,
     upsert_classicrank_character,
     upsert_classicrank_characters,
 )
 from data.classicrank.queries import get_classicrank_character, get_classicrank_characters
-from data.classicrank.types import ClassicRankCharacterUpsertInput
+from data.classicrank.types import ClassicRankCharacter
 
 
 @pytest.fixture(autouse=True)
@@ -155,7 +156,7 @@ async def test_upsert_classicrank_character_and_batch_write_through_and_invalida
     monkeypatch.setattr(executors, "upsert_classicrank_character_row", upsert_one)
 
     res = await upsert_classicrank_character(
-        record=ClassicRankCharacterUpsertInput(
+        character=ClassicRankCharacter(
             world="  WINDIA  ",
             name="  Asianeu ",
             display_name="Asianeu",
@@ -164,9 +165,11 @@ async def test_upsert_classicrank_character_and_batch_write_through_and_invalida
             photo_url="https://classicrank.com/api/avatar/windia/Asianeu",
         ),
         curr_time=pst,
+        source_as_of=pst,
     )
     assert res.fame == -10
     assert upsert_one.await_args.kwargs["curr_time"] == t0
+    assert upsert_one.await_args.kwargs["source_as_of"] == t0
     found, peeked = peek_cached_classicrank_character(world="windia", normalized_name="asianeu")
     assert found is True
     assert peeked is not None and peeked is not res and peeked.fame == -10
@@ -175,7 +178,7 @@ async def test_upsert_classicrank_character_and_batch_write_through_and_invalida
     monkeypatch.setattr(executors, "upsert_classicrank_character_row", AsyncMock(side_effect=RuntimeError("db down")))
     with pytest.raises(RuntimeError, match="db down"):
         await upsert_classicrank_character(
-            record=ClassicRankCharacterUpsertInput(
+            character=ClassicRankCharacter(
                 world="windia",
                 name="Asianeu",
                 display_name="Asianeu",
@@ -187,21 +190,23 @@ async def test_upsert_classicrank_character_and_batch_write_through_and_invalida
     assert peek_cached_classicrank_character(world="windia", normalized_name="asianeu") == (False, None)
 
     # Batch upsert deduplicates keeping last occurrence
-    assert await upsert_classicrank_characters(records=[], curr_time=t0) == []
+    assert await upsert_classicrank_characters(characters=[], curr_time=t0) == []
     saved_batch = [_make_record(name="Alpha", normalized_name="alpha", level=77, fetched_at=t0)]
     upsert_batch = AsyncMock(return_value=saved_batch)
     monkeypatch.setattr(executors, "upsert_classicrank_character_rows", upsert_batch)
 
     batch_res = await upsert_classicrank_characters(
-        records=[
-            ClassicRankCharacterUpsertInput(world="windia", name="Alpha", display_name="Alpha", level=70, fame=1),
-            ClassicRankCharacterUpsertInput(world="windia", name="alpha", display_name="Alpha", level=77, fame=2),
+        characters=[
+            ClassicRankCharacter(world="windia", name="Alpha", display_name="Alpha", level=70, fame=1),
+            ClassicRankCharacter(world="windia", name="alpha", display_name="Alpha", level=77, fame=2),
         ],
         curr_time=t0,
+        source_as_of=t0,
     )
     assert len(batch_res) == 1
-    assert len(upsert_batch.await_args.kwargs["records"]) == 1
-    assert upsert_batch.await_args.kwargs["records"][0].level == 77
+    assert len(upsert_batch.await_args.kwargs["characters"]) == 1
+    assert upsert_batch.await_args.kwargs["characters"][0].level == 77
+    assert upsert_batch.await_args.kwargs["source_as_of"] == t0
     assert peek_cached_classicrank_character(world="windia", normalized_name="alpha")[0] is True
 
 
@@ -217,7 +222,7 @@ async def test_classicrank_data_validators_and_metrics(monkeypatch: pytest.Monke
         await get_classicrank_character(name="Asianeu", world="Bad World!")
     with pytest.raises(ValidationError):
         await upsert_classicrank_character(
-            record=ClassicRankCharacterUpsertInput(
+            character=ClassicRankCharacter(
                 world="windia",
                 name="Asianeu",
                 display_name="Asianeu",
@@ -228,7 +233,7 @@ async def test_classicrank_data_validators_and_metrics(monkeypatch: pytest.Monke
         )
     with pytest.raises(ValidationError):
         await upsert_classicrank_character(
-            record=ClassicRankCharacterUpsertInput(
+            character=ClassicRankCharacter(
                 world="windia",
                 name="Asianeu",
                 display_name="Asianeu",
@@ -256,7 +261,7 @@ async def test_classicrank_data_validators_and_metrics(monkeypatch: pytest.Monke
     # Strict bool validation rejects non-bool values
     with pytest.raises(ValidationError):
         await upsert_classicrank_character(
-            record=ClassicRankCharacterUpsertInput(
+            character=ClassicRankCharacter(
                 world="windia",
                 name="Asianeu",
                 display_name="Asianeu",
@@ -292,7 +297,7 @@ async def test_classicrank_batch_read_coalescing_and_concurrent_upsert_wins(monk
 
     # Concurrent upsert completes while batch read is still in flight; newer upsert must win in L1
     await upsert_classicrank_character(
-        record=ClassicRankCharacterUpsertInput(
+        character=ClassicRankCharacter(
             world="windia",
             name="Alpha",
             display_name="Alpha",
@@ -326,7 +331,7 @@ async def test_classicrank_inflight_upsert_across_generation_change_does_not_pol
     release = asyncio.Event()
     old_row = _make_record(name="Hero", normalized_name="hero", level=50, fetched_at=t0)
 
-    async def _slow_upsert(*, session, record, curr_time: datetime):
+    async def _slow_upsert(*, session, character, curr_time: datetime, source_as_of: datetime | None = None):
         started.set()
         await release.wait()
         return old_row
@@ -335,7 +340,7 @@ async def test_classicrank_inflight_upsert_across_generation_change_does_not_pol
 
     task = asyncio.create_task(
         upsert_classicrank_character(
-            record=ClassicRankCharacterUpsertInput(
+            character=ClassicRankCharacter(
                 world="windia",
                 name="Hero",
                 display_name="Hero",
@@ -404,7 +409,7 @@ async def test_classicrank_inflight_upsert_across_cache_clear_does_not_repopulat
     single_release = asyncio.Event()
     single_row = _make_record(name="SingleClear", normalized_name="singleclear", level=50, fetched_at=t0)
 
-    async def _slow_single_upsert(*, session, record, curr_time: datetime):
+    async def _slow_single_upsert(*, session, character, curr_time: datetime, source_as_of: datetime | None = None):
         single_started.set()
         await single_release.wait()
         return single_row
@@ -412,7 +417,7 @@ async def test_classicrank_inflight_upsert_across_cache_clear_does_not_repopulat
     monkeypatch.setattr(executors, "upsert_classicrank_character_row", AsyncMock(side_effect=_slow_single_upsert))
     single_task = asyncio.create_task(
         upsert_classicrank_character(
-            record=ClassicRankCharacterUpsertInput(
+            character=ClassicRankCharacter(
                 world="windia",
                 name="SingleClear",
                 display_name="SingleClear",
@@ -433,7 +438,7 @@ async def test_classicrank_inflight_upsert_across_cache_clear_does_not_repopulat
     batch_release = asyncio.Event()
     batch_row = _make_record(name="BatchClear", normalized_name="batchclear", level=70, fetched_at=t0)
 
-    async def _slow_batch_upsert(*, session, records, curr_time: datetime):
+    async def _slow_batch_upsert(*, session, characters, curr_time: datetime, source_as_of: datetime | None = None):
         batch_started.set()
         await batch_release.wait()
         return [batch_row]
@@ -441,8 +446,8 @@ async def test_classicrank_inflight_upsert_across_cache_clear_does_not_repopulat
     monkeypatch.setattr(executors, "upsert_classicrank_character_rows", AsyncMock(side_effect=_slow_batch_upsert))
     batch_task = asyncio.create_task(
         upsert_classicrank_characters(
-            records=[
-                ClassicRankCharacterUpsertInput(
+            characters=[
+                ClassicRankCharacter(
                     world="windia",
                     name="BatchClear",
                     display_name="BatchClear",
@@ -459,3 +464,24 @@ async def test_classicrank_inflight_upsert_across_cache_clear_does_not_repopulat
     saved_batch = await batch_task
     assert [row.name for row in saved_batch] == ["BatchClear"]
     assert peek_cached_classicrank_character(world="windia", normalized_name="batchclear") == (False, None)
+
+
+async def test_delete_classicrank_characters_bulk_invalidates_l1_and_handles_empty(monkeypatch: pytest.MonkeyPatch):
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    assert await delete_classicrank_characters(names=[]) == 0
+
+    alpha = _make_record(name="Alpha", normalized_name="alpha", fetched_at=t0)
+    beta = _make_record(name="Beta", normalized_name="beta", fetched_at=t0)
+    monkeypatch.setattr(executors, "select_classicrank_characters", AsyncMock(return_value=[alpha, beta]))
+    assert len(await get_classicrank_characters(names=["Alpha", "Beta"])) == 2
+    assert peek_cached_classicrank_character(world="windia", normalized_name="alpha")[0] is True
+    assert peek_cached_classicrank_character(world="windia", normalized_name="beta")[0] is True
+
+    delete_rows_spy = AsyncMock(return_value=2)
+    monkeypatch.setattr(executors, "delete_classicrank_character_rows", delete_rows_spy)
+    deleted = await delete_classicrank_characters(names=["  ALPHA ", "beta", "alpha"], world="  WINDIA ")
+    assert deleted == 2
+    assert delete_rows_spy.await_args.kwargs["world"] == "windia"
+    assert delete_rows_spy.await_args.kwargs["normalized_names"] == ["alpha", "beta"]
+    assert peek_cached_classicrank_character(world="windia", normalized_name="alpha") == (False, None)
+    assert peek_cached_classicrank_character(world="windia", normalized_name="beta") == (False, None)

@@ -24,6 +24,12 @@ class AsyncTTLCache[K: Hashable, V]:
             raise ValueError("ttl must be positive")
         self._cache: TTLCache[K, V] = TTLCache(maxsize=maxsize, ttl=ttl, timer=timer)
         self._inflight: dict[K, asyncio.Future[V]] = {}
+        self._generation: int = 0
+
+    @property
+    def generation(self) -> int:
+        """Monotonic counter incremented whenever `clear()` is called."""
+        return self._generation
 
     def peek(self, key: K) -> tuple[bool, V | None]:
         """Synchronously returns `(found, value)` when `key` is cached and unexpired."""
@@ -171,10 +177,13 @@ class AsyncTTLCache[K: Hashable, V]:
 
         return results
 
-    def set(self, key: K, value: V) -> None:
+    def set(self, key: K, value: V, *, expected_generation: int | None = None) -> bool:
         """Stores `value` in the TTL cache and detaches any superseded in-flight load for `key`."""
+        if expected_generation is not None and expected_generation != self._generation:
+            return False
         self._inflight.pop(key, None)
         self._cache[key] = value
+        return True
 
     def invalidate(self, key: K) -> bool:
         """Removes `key` from both the TTL cache and any in-flight tracking."""
@@ -183,6 +192,7 @@ class AsyncTTLCache[K: Hashable, V]:
         return removed_cache or removed_inflight
 
     def clear(self) -> None:
-        """Clears all cached entries and detaches any tracked in-flight tasks."""
+        """Clears all cached entries, advances `generation`, and detaches any tracked in-flight tasks."""
+        self._generation += 1
         self._cache.clear()
         self._inflight.clear()
