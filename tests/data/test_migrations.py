@@ -203,7 +203,7 @@ def test_render_migration_item_renders_utc_datetime_as_sa_datetime():
         for column in table.columns
         if isinstance(column.type, UTCDateTime)
     ]
-    assert len(utc_columns) == 26
+    assert len(utc_columns) == 28
     for column in utc_columns:
         assert render._repr_type(column.type, autogen_ctx) == "sa.DateTime(timezone=True)"
 
@@ -214,7 +214,7 @@ def test_alembic_script_directory_has_single_head():
     cfg = _make_alembic_config()
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0008_user_chars_global_unique"]
+    assert heads == ["0009_user_availability"]
 
 
 def test_alembic_revision_ids_fit_version_num_column():
@@ -261,6 +261,9 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert "timestamp DESC" in upgrade_sql
     assert "DELETE FROM user_characters WHERE id IN (" in upgrade_sql
     assert "ADD CONSTRAINT uq_user_characters_normalized_name UNIQUE (normalized_name);" in upgrade_sql
+    assert "INCLUDE (end_minute)" in upgrade_sql
+    assert "mod(start_minute, 30) = 0 AND mod(end_minute, 30) = 0" in upgrade_sql
+    assert "override_mode IN ('replace', 'add')" in upgrade_sql
 
     migration_tables, migration_indexes = _extract_migration_ddl(upgrade_sql)
     dialect = postgresql.dialect()
@@ -291,6 +294,39 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert downgrade_sql.index("DROP TABLE fame_card_targets;") < downgrade_sql.index("DROP TABLE fame_cards;")
     assert downgrade_sql.index("DROP TABLE party_members;") < downgrade_sql.index("DROP TABLE parties;")
     assert downgrade_sql.index("DROP TABLE party_leaders;") < downgrade_sql.index("DROP TABLE parties;")
+    assert downgrade_sql.index("DROP TABLE user_availability_override_windows;") < downgrade_sql.index(
+        "DROP TABLE user_availability_overrides;"
+    )
+    assert downgrade_sql.index("DROP TABLE user_availability_overrides;") < downgrade_sql.index(
+        "DROP TABLE user_availability_profiles;"
+    )
+    assert downgrade_sql.index("DROP TABLE user_availability_windows;") < downgrade_sql.index(
+        "DROP TABLE user_availability_profiles;"
+    )
+    assert downgrade_sql.index("DROP TABLE user_availability_profiles;") < downgrade_sql.index(
+        "DROP TABLE user_settings;"
+    )
+
+    step_down_0009_buf = io.StringIO()
+    step_down_0009_cfg = _make_alembic_config(output_buffer=step_down_0009_buf)
+    command.downgrade(step_down_0009_cfg, "0009_user_availability:0008_user_chars_global_unique", sql=True)
+    step_down_0009_sql = step_down_0009_buf.getvalue()
+    assert "DROP INDEX uq_user_avail_override_windows_override_start;" in step_down_0009_sql
+    assert "DROP TABLE user_availability_override_windows;" in step_down_0009_sql
+    assert "DROP INDEX ix_user_avail_overrides_date;" in step_down_0009_sql
+    assert "DROP TABLE user_availability_overrides;" in step_down_0009_sql
+    assert "DROP INDEX uq_user_avail_windows_user_day_start;" in step_down_0009_sql
+    assert "DROP TABLE user_availability_windows;" in step_down_0009_sql
+    assert "DROP TABLE user_availability_profiles;" in step_down_0009_sql
+    assert step_down_0009_sql.index("DROP TABLE user_availability_override_windows;") < step_down_0009_sql.index(
+        "DROP TABLE user_availability_overrides;"
+    )
+    assert step_down_0009_sql.index("DROP TABLE user_availability_overrides;") < step_down_0009_sql.index(
+        "DROP TABLE user_availability_profiles;"
+    )
+    assert step_down_0009_sql.index("DROP TABLE user_availability_windows;") < step_down_0009_sql.index(
+        "DROP TABLE user_availability_profiles;"
+    )
 
     step_down_0008_buf = io.StringIO()
     step_down_0008_cfg = _make_alembic_config(output_buffer=step_down_0008_buf)

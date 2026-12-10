@@ -1,3 +1,9 @@
+from data.availability.models import (
+    UserAvailabilityOverride,
+    UserAvailabilityOverrideWindow,
+    UserAvailabilityProfile,
+    UserAvailabilityWindow,
+)
 from data.classicrank.models import ClassicRankCharacterRecord
 from data.common.models import Base
 from data.config.models import ServerConfig, ServerConfigRole
@@ -22,6 +28,10 @@ __all__ = [
     "UsageDailyActor",
     "UsageDailyCounter",
     "UsageDailySnapshot",
+    "UserAvailabilityOverride",
+    "UserAvailabilityOverrideWindow",
+    "UserAvailabilityProfile",
+    "UserAvailabilityWindow",
     "UserCharacter",
     "UserFameTotal",
     "UserSettings",

@@ -2,10 +2,17 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import Final
 
-AVAILABILITY_SLOT_MINUTES: Final[int] = 30
-MINUTES_PER_DAY: Final[int] = 1440
+from data.availability.constants import (
+    AVAILABILITY_SLOT_MINUTES as AVAILABILITY_SLOT_MINUTES,
+)
+from data.availability.constants import (
+    DAYS_PER_WEEK as DAYS_PER_WEEK,
+)
+from data.availability.constants import (
+    MINUTES_PER_DAY as MINUTES_PER_DAY,
+)
+
 NOON_MINUTE: Final[int] = MINUTES_PER_DAY // 2
-DAYS_PER_WEEK: Final[int] = 7
 WEEKDAY_ABBREVS: Final[tuple[str, ...]] = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 MAX_SCHEDULE_INPUT_LENGTH: Final[int] = 1000
 MAX_SCHEDULE_RULES: Final[int] = 50
