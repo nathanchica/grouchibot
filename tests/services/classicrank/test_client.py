@@ -7,10 +7,9 @@ import aiohttp
 import pytest
 from multidict import CIMultiDict, CIMultiDictProxy
 
-from services.classicrank import (
+from services.classicrank.client import (
     ClassicRankClient,
-    ClassicRankError,
-    ClassicRankErrorCode,
+    _parse_retry_after_seconds,
     close_classicrank_client,
     get_classicrank_api_key,
     get_classicrank_client,
@@ -18,7 +17,6 @@ from services.classicrank import (
     normalize_classicrank_lookup_name,
     set_classicrank_client,
 )
-from services.classicrank.client import _parse_retry_after_seconds
 from services.classicrank.constants import (
     CLASSICRANK_BASE_URL,
     CLASSICRANK_BATCH_FIELDS,
@@ -27,6 +25,7 @@ from services.classicrank.constants import (
     CLASSICRANK_NAME_MAX_LENGTH,
     DEFAULT_CLASSICRANK_USER_AGENT,
 )
+from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 
 
 def _make_mock_response(
@@ -436,3 +435,99 @@ async def test_session_and_singleton_lifecycle():
     # Clearing via set_classicrank_client(None) closes the previous owned session.
     await set_classicrank_client(None)
     assert second_owned.is_closed is True
+
+
+async def test_client_world_batch_type_and_payload_bounds_validation():
+    from data.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH, CLASSICRANK_URL_MAX_LENGTH
+
+    with pytest.raises(ValueError):
+        ClassicRankClient(world="bad world!")
+
+    client = ClassicRankClient(session=_make_mock_session())
+    with pytest.raises(ValueError):
+        await client.fetch_characters_batch(names="Asianeu")  # type: ignore[arg-type]
+
+    # Invalid optional fields (non-positive ranks, negative job_tier, overlong text/URLs, invalid world)
+    # fall back safely to None / default_world; overlong display_name falls back to name.
+    bounded_response = _make_mock_response(
+        status=200,
+        payload={
+            "data": {
+                "world": "Bad World!",
+                "name": "Hero",
+                "display_name": "X" * (CLASSICRANK_NAME_MAX_LENGTH + 5),
+                "level": 50,
+                "fame": 10,
+                "job": "J" * (CLASSICRANK_TEXT_FIELD_MAX_LENGTH + 1),
+                "job_tier": -1,
+                "job_tier_label": "L" * (CLASSICRANK_TEXT_FIELD_MAX_LENGTH + 1),
+                "family": "F" * (CLASSICRANK_TEXT_FIELD_MAX_LENGTH + 1),
+                "overall_rank": 0,
+                "job_rank": -5,
+                "fame_rank": 0,
+                "photo": "https://classicrank.com/" + ("a" * CLASSICRANK_URL_MAX_LENGTH),
+                "profile_url": "https://classicrank.com/" + ("b" * CLASSICRANK_URL_MAX_LENGTH),
+            }
+        },
+    )
+    bad_name_responses = [
+        _make_mock_response(
+            status=200,
+            payload={"data": {"name": "A" * (CLASSICRANK_NAME_MAX_LENGTH + 1), "level": 1, "fame": 0}},
+        ),
+        _make_mock_response(status=200, payload={"data": {"name": "\u200b\u200c", "level": 1, "fame": 0}}),
+    ]
+    session = _make_mock_session(bounded_response, *bad_name_responses)
+    client = ClassicRankClient(session=session)
+
+    parsed = await client.fetch_character(name="Hero")
+    assert parsed.world == "windia"
+    assert parsed.name == "Hero"
+    assert parsed.display_name == "Hero"
+    assert parsed.job is None
+    assert parsed.job_tier is None
+    assert parsed.job_tier_label is None
+    assert parsed.family is None
+    assert parsed.overall_rank is None
+    assert parsed.job_rank is None
+    assert parsed.fame_rank is None
+    assert parsed.photo_url is None
+    assert parsed.profile_url is None
+
+    for _ in bad_name_responses:
+        with pytest.raises(ClassicRankError) as exc_info:
+            await client.fetch_character(name="Hero")
+        assert exc_info.value.code is ClassicRankErrorCode.INVALID_RESPONSE
+
+
+async def test_fetch_character_and_batch_reject_mismatched_valid_world():
+    session = _make_mock_session(
+        _make_mock_response(
+            status=200,
+            payload={"data": _sample_character_dict(name="Asianeu", world="scania")},
+        ),
+        _make_mock_response(
+            status=200,
+            payload={"data": _sample_character_dict(name="Asianeu", world="Windia")},
+        ),
+        _make_mock_response(
+            status=200,
+            payload={"data": [_sample_character_dict(name="Asianeu", world="scania")]},
+        ),
+    )
+    client = ClassicRankClient(world="windia", session=session)
+
+    with pytest.raises(ClassicRankError) as single_exc:
+        await client.fetch_character(name="Asianeu", world="windia")
+    assert single_exc.value.code is ClassicRankErrorCode.INVALID_RESPONSE
+    assert single_exc.value.context.reason == "world_mismatch"
+    assert single_exc.value.context.status_code == 200
+
+    matched = await client.fetch_character(name="Asianeu", world="windia")
+    assert matched.world == "windia"
+
+    with pytest.raises(ClassicRankError) as batch_exc:
+        await client.fetch_characters_batch(names=["Asianeu"], world="windia")
+    assert batch_exc.value.code is ClassicRankErrorCode.INVALID_RESPONSE
+    assert batch_exc.value.context.reason == "world_mismatch"
+    assert batch_exc.value.context.status_code == 200

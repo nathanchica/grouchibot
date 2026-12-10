@@ -10,6 +10,14 @@ from sqlalchemy.orm import configure_mappers
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 import data.models as data_models
+from data.classicrank.constants import (
+    CLASSICRANK_CHARACTER_NAME_MAX_LENGTH,
+    CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH,
+    CLASSICRANK_TEXT_FIELD_MAX_LENGTH,
+    CLASSICRANK_WORLD_MAX_LENGTH,
+    CLASSICRANK_WORLD_PATTERN,
+)
+from data.classicrank.models import ClassicRankCharacterRecord
 from data.common.models import Base, UTCDateTime, ensure_utc_datetime
 from data.config.constants import (
     DEFAULT_EMBED_COLOR,
@@ -56,6 +64,7 @@ from data.user_settings.models import UserSettings
 
 EXPECTED_TABLES: frozenset[str] = frozenset(
     {
+        "classicrank_characters",
         "server_configs",
         "server_config_roles",
         "user_fame_totals",
@@ -364,6 +373,46 @@ def test_user_characters_postgres_ddl():
     )
 
 
+def test_classicrank_characters_postgres_ddl():
+    cr_sql = _compile_table_ddl("classicrank_characters")
+    assert f'world VARCHAR({CLASSICRANK_WORLD_MAX_LENGTH}) COLLATE "C" NOT NULL' in cr_sql
+    assert f'normalized_name VARCHAR({CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH}) COLLATE "C" NOT NULL' in cr_sql
+    assert f"name VARCHAR({CLASSICRANK_CHARACTER_NAME_MAX_LENGTH}) NOT NULL" in cr_sql
+    assert f"display_name VARCHAR({CLASSICRANK_CHARACTER_NAME_MAX_LENGTH}) NOT NULL" in cr_sql
+    assert "level BIGINT NOT NULL" in cr_sql
+    assert f"job VARCHAR({CLASSICRANK_TEXT_FIELD_MAX_LENGTH})" in cr_sql
+    assert "job_tier BIGINT" in cr_sql
+    assert f"job_tier_label VARCHAR({CLASSICRANK_TEXT_FIELD_MAX_LENGTH})" in cr_sql
+    assert f"family VARCHAR({CLASSICRANK_TEXT_FIELD_MAX_LENGTH})" in cr_sql
+    assert "fame BIGINT NOT NULL" in cr_sql
+    assert "overall_rank BIGINT" in cr_sql
+    assert "job_rank BIGINT" in cr_sql
+    assert "fame_rank BIGINT" in cr_sql
+    assert "photo_url TEXT" in cr_sql
+    assert "verified BOOLEAN" in cr_sql
+    assert "last_checked TIMESTAMP WITH TIME ZONE" in cr_sql
+    assert "level_updated TIMESTAMP WITH TIME ZONE" in cr_sql
+    assert "profile_url TEXT" in cr_sql
+    assert "source_as_of TIMESTAMP WITH TIME ZONE" in cr_sql
+    assert "fetched_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in cr_sql
+    assert "created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in cr_sql
+    assert "updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in cr_sql
+    assert "CONSTRAINT pk_classicrank_characters PRIMARY KEY (world, normalized_name)" in cr_sql
+    assert f"CONSTRAINT ck_classicrank_characters_world_format CHECK (world ~ '{CLASSICRANK_WORLD_PATTERN}')" in cr_sql
+    assert "CONSTRAINT ck_classicrank_characters_level_nonnegative CHECK (level >= 0)" in cr_sql
+    assert (
+        "CONSTRAINT ck_classicrank_characters_overall_rank_positive CHECK (overall_rank IS NULL OR overall_rank > 0)"
+        in cr_sql
+    )
+    assert "btrim(" not in cr_sql
+
+    cr_indexes = _compile_index_ddls("classicrank_characters")
+    assert (
+        cr_indexes["ix_classicrank_characters_world_fetched_at"]
+        == "CREATE INDEX ix_classicrank_characters_world_fetched_at ON classicrank_characters (world, fetched_at)"
+    )
+
+
 def test_metrics_postgres_ddl():
     counters_sql = _compile_table_ddl("usage_daily_counters")
     assert "day DATE NOT NULL" in counters_sql
@@ -542,6 +591,22 @@ def test_orm_model_instantiation_repr_and_properties():
     char = UserCharacter(id=7, user_id=222, name="Hero", normalized_name="hero", created_at=now)
     assert repr(char) == "<UserCharacter id=7>"
 
+    transient_cr = ClassicRankCharacterRecord(name="Asianeu", display_name="Asianeu", level=94, fame=220)
+    assert repr(transient_cr) == "<ClassicRankCharacterRecord (transient)>"
+
+    cr_record = ClassicRankCharacterRecord(
+        world="windia",
+        normalized_name="asianeu",
+        name="Asianeu",
+        display_name="Asianeu",
+        level=94,
+        fame=220,
+        fetched_at=now,
+        created_at=now,
+        updated_at=now,
+    )
+    assert repr(cr_record) == "<ClassicRankCharacterRecord world='windia', normalized_name='asianeu'>"
+
     counter = UsageDailyCounter(
         day=date(2026, 12, 9),
         server_id=GLOBAL_METRIC_SERVER_ID,
@@ -613,6 +678,12 @@ def test_all_datetime_columns_use_utc_normalization():
         if isinstance(column.type, DateTime | UTCDateTime)
     }
     assert datetime_columns == {
+        "classicrank_characters.last_checked",
+        "classicrank_characters.level_updated",
+        "classicrank_characters.source_as_of",
+        "classicrank_characters.fetched_at",
+        "classicrank_characters.created_at",
+        "classicrank_characters.updated_at",
         "server_configs.created_at",
         "server_configs.updated_at",
         "server_config_roles.created_at",

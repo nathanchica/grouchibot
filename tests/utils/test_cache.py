@@ -110,3 +110,149 @@ async def test_async_ttl_cache_coalesces_inflight_handles_invalidate_timeout_and
 
     cache.clear()
     assert cache.peek("k1") == (False, None)
+
+
+async def test_async_ttl_cache_set_stores_overwrites_and_supersedes_inflight():
+    cache: AsyncTTLCache[str, str] = AsyncTTLCache(maxsize=4, ttl=60.0)
+    cache.set("a", "v1")
+    assert cache.peek("a") == (True, "v1")
+
+    cache.set("a", "v2")
+    assert cache.peek("a") == (True, "v2")
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _slow_loader() -> str:
+        started.set()
+        await release.wait()
+        return "stale-load"
+
+    inflight = asyncio.create_task(cache.get_or_load("b", loader=_slow_loader))
+    await started.wait()
+
+    cache.set("b", "newer-write")
+    release.set()
+    assert await inflight == "stale-load"
+    assert cache.peek("b") == (True, "newer-write")
+
+
+async def test_async_ttl_cache_get_many_or_load_partial_coalescing_and_supersede():
+    cache: AsyncTTLCache[str, str | None] = AsyncTTLCache(maxsize=10, ttl=60.0)
+    cache.set("cached", "v-cached")
+
+    single_started = asyncio.Event()
+    single_release = asyncio.Event()
+
+    async def _single_loader() -> str | None:
+        single_started.set()
+        await single_release.wait()
+        return "v-single"
+
+    single_task = asyncio.create_task(cache.get_or_load("single", loader=_single_loader))
+    await single_started.wait()
+
+    batch_started = asyncio.Event()
+    batch_release = asyncio.Event()
+    batch_calls: list[list[str]] = []
+
+    async def _batch_loader(keys: list[str]) -> dict[str, str | None]:
+        batch_calls.append(list(keys))
+        batch_started.set()
+        await batch_release.wait()
+        return {k: f"v-{k}" for k in keys if k != "missing"}
+
+    events: list[str] = []
+    batch_task = asyncio.create_task(
+        cache.get_many_or_load(
+            ["cached", "single", "m1", "m2", "missing", "m1"],
+            loader=_batch_loader,
+            missing_value=None,
+            on_hit=lambda: events.append("hit"),
+            on_miss=lambda: events.append("miss"),
+        )
+    )
+    await batch_started.wait()
+    assert batch_calls == [["m1", "m2", "missing"]]
+    assert events == ["hit", "hit", "miss", "miss", "miss"]
+
+    # Concurrent get_or_load and get_many_or_load coalesce onto the in-flight batch futures
+    coalesced_single = asyncio.create_task(
+        cache.get_or_load("m1", loader=_single_loader, on_hit=lambda: events.append("hit"))
+    )
+    coalesced_batch = asyncio.create_task(
+        cache.get_many_or_load(
+            ["m2", "missing"],
+            loader=_batch_loader,
+            missing_value=None,
+            on_hit=lambda: events.append("hit"),
+        )
+    )
+    await asyncio.sleep(0)
+
+    # Supersede m2 via set() and missing via invalidate() while batch is in flight
+    cache.set("m2", "newer-m2")
+    assert cache.invalidate("missing") is True
+
+    single_release.set()
+    batch_release.set()
+
+    res_batch = await batch_task
+    assert res_batch == {
+        "cached": "v-cached",
+        "single": "v-single",
+        "m1": "v-m1",
+        "m2": "v-m2",
+        "missing": None,
+    }
+    assert await single_task == "v-single"
+    assert await coalesced_single == "v-m1"
+    assert await coalesced_batch == {"m2": "v-m2", "missing": None}
+    assert len(batch_calls) == 1
+    assert cache.peek("m1") == (True, "v-m1")
+    assert cache.peek("m2") == (True, "newer-m2")
+    assert cache.peek("missing") == (False, None)
+
+
+async def test_async_ttl_cache_get_many_or_load_errors_do_not_leak_unretrieved_futures():
+    loop = asyncio.get_running_loop()
+    loop_errors: list[dict[str, object]] = []
+    previous_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, context: loop_errors.append(context))
+    try:
+        cache: AsyncTTLCache[str, str | None] = AsyncTTLCache(maxsize=4, ttl=60.0)
+        assert await cache.get_many_or_load([], loader=lambda _k: asyncio.sleep(0), missing_value=None) == {}
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _failing_loader(_keys: list[str]) -> dict[str, str | None]:
+            started.set()
+            await release.wait()
+            raise RuntimeError("batch boom")
+
+        caller = asyncio.create_task(
+            asyncio.wait_for(
+                cache.get_many_or_load(["k1", "k2"], loader=_failing_loader, missing_value=None),
+                timeout=0.01,
+            )
+        )
+        await started.wait()
+        with pytest.raises(TimeoutError):
+            await caller
+
+        release.set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert cache.peek("k1") == (False, None)
+        assert cache.peek("k2") == (False, None)
+        assert loop_errors == []
+
+        async def _immediate_fail(_keys: list[str]) -> dict[str, str | None]:
+            raise RuntimeError("boom2")
+
+        with pytest.raises(RuntimeError, match="boom2"):
+            await cache.get_many_or_load(["k3"], loader=_immediate_fail, missing_value=None)
+        assert cache.peek("k3") == (False, None)
+    finally:
+        loop.set_exception_handler(previous_handler)

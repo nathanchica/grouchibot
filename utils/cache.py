@@ -1,6 +1,6 @@
 import asyncio
 import time
-from collections.abc import Awaitable, Callable, Hashable
+from collections.abc import Awaitable, Callable, Hashable, Mapping, Sequence
 from typing import Final
 
 from cachetools import TTLCache
@@ -23,7 +23,7 @@ class AsyncTTLCache[K: Hashable, V]:
         if isinstance(ttl, bool) or not isinstance(ttl, int | float) or ttl <= 0:
             raise ValueError("ttl must be positive")
         self._cache: TTLCache[K, V] = TTLCache(maxsize=maxsize, ttl=ttl, timer=timer)
-        self._inflight: dict[K, asyncio.Task[V]] = {}
+        self._inflight: dict[K, asyncio.Future[V]] = {}
 
     def peek(self, key: K) -> tuple[bool, V | None]:
         """Synchronously returns `(found, value)` when `key` is cached and unexpired."""
@@ -76,6 +76,105 @@ class AsyncTTLCache[K: Hashable, V]:
 
         task.add_done_callback(_on_done)
         return await asyncio.shield(task)
+
+    async def get_many_or_load(
+        self,
+        keys: Sequence[K],
+        *,
+        loader: Callable[[list[K]], Awaitable[Mapping[K, V]]],
+        missing_value: V,
+        on_hit: Callable[[], None] | None = None,
+        on_miss: Callable[[], None] | None = None,
+    ) -> dict[K, V]:
+        """Returns cached values, joins any in-flight loads, and batch-loads remaining missed keys."""
+        unique_keys = list(dict.fromkeys(keys))
+        if not unique_keys:
+            return {}
+
+        loop = asyncio.get_running_loop()
+        results: dict[K, V] = {}
+        inflight_waits: dict[K, asyncio.Future[V]] = {}
+        missed_keys: list[K] = []
+
+        for key in unique_keys:
+            found, cached = self.peek(key)
+            if found:
+                if on_hit is not None:
+                    on_hit()
+                results[key] = cached  # type: ignore[assignment]
+                continue
+
+            existing = self._inflight.get(key)
+            if existing is not None:
+                if existing.get_loop() is loop:
+                    if on_hit is not None:
+                        on_hit()
+                    inflight_waits[key] = existing
+                    continue
+                self._inflight.pop(key, None)
+
+            if on_miss is not None:
+                on_miss()
+            missed_keys.append(key)
+
+        if missed_keys:
+            pending_futures: dict[K, asyncio.Future[V]] = {key: loop.create_future() for key in missed_keys}
+            for key, fut in pending_futures.items():
+                self._inflight[key] = fut
+
+            try:
+                batch_task = loop.create_task(loader(list(missed_keys)))
+            except Exception:
+                for key, fut in pending_futures.items():
+                    if self._inflight.get(key) is fut:
+                        self._inflight.pop(key, None)
+                    if not fut.done():
+                        fut.cancel()
+                raise
+
+            def _on_batch_done(done_task: asyncio.Task[Mapping[K, V]]) -> None:
+                try:
+                    if done_task.cancelled():
+                        for fut in pending_futures.values():
+                            if not fut.done():
+                                fut.cancel()
+                        return
+
+                    exc = done_task.exception()
+                    if exc is not None:
+                        for fut in pending_futures.values():
+                            if not fut.done():
+                                fut.set_exception(exc)
+                                fut.exception()
+                        return
+
+                    loaded = done_task.result()
+                    for key, fut in pending_futures.items():
+                        val = loaded.get(key, missing_value)
+                        if self._inflight.get(key) is fut:
+                            self._cache[key] = val
+                        if not fut.done():
+                            fut.set_result(val)
+                finally:
+                    for key, fut in pending_futures.items():
+                        if self._inflight.get(key) is fut:
+                            self._inflight.pop(key, None)
+
+            batch_task.add_done_callback(_on_batch_done)
+            inflight_waits.update(pending_futures)
+
+        if inflight_waits:
+            wait_keys = [key for key in unique_keys if key in inflight_waits]
+            wait_values = await asyncio.gather(*(asyncio.shield(inflight_waits[key]) for key in wait_keys))
+            for key, val in zip(wait_keys, wait_values, strict=True):
+                results[key] = val
+
+        return results
+
+    def set(self, key: K, value: V) -> None:
+        """Stores `value` in the TTL cache and detaches any superseded in-flight load for `key`."""
+        self._inflight.pop(key, None)
+        self._cache[key] = value
 
     def invalidate(self, key: K) -> bool:
         """Removes `key` from both the TTL cache and any in-flight tracking."""

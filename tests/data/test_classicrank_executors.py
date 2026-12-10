@@ -1,0 +1,266 @@
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock
+
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from data.classicrank import executors as cr_executors
+from data.classicrank.executors import (
+    delete_classicrank_character_row,
+    select_classicrank_character,
+    select_classicrank_characters,
+    upsert_classicrank_character_row,
+    upsert_classicrank_character_rows,
+)
+from data.classicrank.models import ClassicRankCharacterRecord
+from data.classicrank.types import ClassicRankCharacterUpsertInput
+from data.classicrank.validators import ValidatedClassicRankCharacterUpsert
+
+
+def _compile_pg(statement: object) -> tuple[str, dict[str, object]]:
+    compiled = statement.compile(dialect=postgresql.dialect())  # type: ignore[attr-defined]
+    return " ".join(str(compiled).split()), dict(compiled.params)
+
+
+def _mock_session() -> MagicMock:
+    session = MagicMock(spec=AsyncSession)
+    session.scalar = AsyncMock()
+    session.scalars = AsyncMock()
+    session.execute = AsyncMock()
+    return session
+
+
+def _make_validated_upsert(*, name: str = "Asianeu", world: str = "windia", level: int = 94, fame: int = 220):
+    return ValidatedClassicRankCharacterUpsert.from_upsert_input(
+        item=ClassicRankCharacterUpsertInput(
+            world=world,
+            name=name,
+            display_name=name,
+            level=level,
+            fame=fame,
+            job="Hunter",
+            job_tier=2,
+            job_tier_label="2nd Job",
+            family="Bowman",
+            overall_rank=1,
+            job_rank=1,
+            fame_rank=295,
+            photo_url=f"https://classicrank.com/api/avatar/{world}/{name}",
+            verified=True,
+            profile_url=f"https://classicrank.com/user/{world}/{name}",
+        )
+    )
+
+
+async def test_select_classicrank_character_compiles_pg_sql():
+    session = _mock_session()
+    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    expected = ClassicRankCharacterRecord(
+        world="windia",
+        normalized_name="asianeu",
+        name="Asianeu",
+        display_name="Asianeu",
+        level=94,
+        fame=220,
+        fetched_at=now,
+        created_at=now,
+        updated_at=now,
+    )
+    session.scalar.return_value = expected
+
+    result = await select_classicrank_character(session=session, world="windia", normalized_name="asianeu")
+    assert result is expected
+
+    statement = session.scalar.await_args.args[0]
+    sql, params = _compile_pg(statement)
+    assert "FROM classicrank_characters WHERE classicrank_characters.world =" in sql
+    assert "AND classicrank_characters.normalized_name =" in sql
+    assert params == {"world_1": "windia", "normalized_name_1": "asianeu"}
+    assert statement._execution_options.get("populate_existing") is True
+
+
+async def test_select_classicrank_characters_handles_empty_and_deduplicates():
+    session = _mock_session()
+    assert await select_classicrank_characters(session=session, world="windia", normalized_names=[]) == []
+    session.scalars.assert_not_awaited()
+
+    scalars_result = MagicMock()
+    scalars_result.all.return_value = []
+    session.scalars.return_value = scalars_result
+
+    await select_classicrank_characters(session=session, world="windia", normalized_names=["beta", "alpha", "beta"])
+    statement = session.scalars.await_args.args[0]
+    sql, params = _compile_pg(statement)
+    assert "WHERE classicrank_characters.world =" in sql
+    assert "classicrank_characters.normalized_name IN" in sql
+    assert "ORDER BY classicrank_characters.normalized_name ASC" in sql
+    assert params == {"world_1": "windia", "normalized_name_1": ["beta", "alpha"]}
+    assert statement._execution_options.get("populate_existing") is True
+
+
+async def test_upsert_classicrank_character_row_compiles_pg_upsert_preserving_created_at():
+    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    session = _mock_session()
+    saved = ClassicRankCharacterRecord(
+        world="windia",
+        normalized_name="asianeu",
+        name="Asianeu",
+        display_name="Asianeu",
+        level=94,
+        fame=220,
+        fetched_at=now,
+        created_at=now,
+        updated_at=now,
+    )
+    execute_result = MagicMock()
+    execute_result.scalar_one.return_value = saved
+    session.execute.return_value = execute_result
+
+    result = await upsert_classicrank_character_row(
+        session=session,
+        record=_make_validated_upsert(),
+        curr_time=now,
+    )
+    assert result is saved
+
+    statement = session.execute.await_args.args[0]
+    sql, params = _compile_pg(statement)
+    assert "INSERT INTO classicrank_characters (" in sql
+    assert "ON CONFLICT (world, normalized_name) DO UPDATE SET" in sql
+    assert "fetched_at = excluded.fetched_at" in sql
+    assert "updated_at = excluded.updated_at" in sql
+    assert "created_at = excluded.created_at" not in sql
+    assert "RETURNING classicrank_characters.world, classicrank_characters.normalized_name" in sql
+    assert params["world"] == "windia"
+    assert params["normalized_name"] == "asianeu"
+    assert params["fetched_at"] == now
+    assert params["created_at"] == now
+    assert params["updated_at"] == now
+    assert statement._execution_options.get("populate_existing") is True
+
+
+async def test_upsert_classicrank_character_rows_sorts_and_chunks(monkeypatch):
+    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    session = _mock_session()
+    assert await upsert_classicrank_character_rows(session=session, records=[], curr_time=now) == []
+    session.scalars.assert_not_awaited()
+
+    monkeypatch.setattr(cr_executors, "CLASSICRANK_UPSERT_BATCH_SIZE", 2)
+
+    rec_c = _make_validated_upsert(name="Charlie", fame=-5)
+    rec_a = _make_validated_upsert(name="Alpha", fame=10)
+    rec_b = _make_validated_upsert(name="Beta", fame=0)
+
+    r1 = MagicMock()
+    r1.all.return_value = [
+        ClassicRankCharacterRecord(
+            world="windia",
+            normalized_name="alpha",
+            name="Alpha",
+            display_name="Alpha",
+            level=94,
+            fame=10,
+            fetched_at=now,
+            created_at=now,
+            updated_at=now,
+        ),
+        ClassicRankCharacterRecord(
+            world="windia",
+            normalized_name="beta",
+            name="Beta",
+            display_name="Beta",
+            level=94,
+            fame=0,
+            fetched_at=now,
+            created_at=now,
+            updated_at=now,
+        ),
+    ]
+    r2 = MagicMock()
+    r2.all.return_value = [
+        ClassicRankCharacterRecord(
+            world="windia",
+            normalized_name="charlie",
+            name="Charlie",
+            display_name="Charlie",
+            level=94,
+            fame=-5,
+            fetched_at=now,
+            created_at=now,
+            updated_at=now,
+        ),
+    ]
+    session.scalars.side_effect = [r1, r2]
+
+    rows = await upsert_classicrank_character_rows(
+        session=session,
+        records=[rec_c, rec_a, rec_b],
+        curr_time=now,
+    )
+    assert [row.normalized_name for row in rows] == ["alpha", "beta", "charlie"]
+    assert session.scalars.await_count == 2
+
+    stmt_0 = session.scalars.await_args_list[0].args[0]
+    sql_0, params_0 = _compile_pg(stmt_0)
+    assert "ON CONFLICT (world, normalized_name) DO UPDATE SET" in sql_0
+    assert params_0["normalized_name_m0"] == "alpha"
+    assert params_0["normalized_name_m1"] == "beta"
+
+    stmt_1 = session.scalars.await_args_list[1].args[0]
+    _, params_1 = _compile_pg(stmt_1)
+    assert params_1["normalized_name_m0"] == "charlie"
+
+
+async def test_delete_classicrank_character_row_compiles_pg_delete_returning():
+    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    session = _mock_session()
+
+    miss_result = MagicMock()
+    miss_result.one_or_none.return_value = None
+    session.execute.return_value = miss_result
+
+    assert await delete_classicrank_character_row(session=session, world="windia", normalized_name="missing") is None
+    miss_stmt = session.execute.await_args.args[0]
+    sql, params = _compile_pg(miss_stmt)
+    assert "DELETE FROM classicrank_characters WHERE classicrank_characters.world =" in sql
+    assert "AND classicrank_characters.normalized_name =" in sql
+    assert "RETURNING classicrank_characters.world, classicrank_characters.normalized_name" in sql
+    assert params == {"world_1": "windia", "normalized_name_1": "missing"}
+    assert miss_stmt._execution_options.get("synchronize_session") is False
+
+    row_obj = MagicMock()
+    row_obj._mapping = {
+        "world": "windia",
+        "normalized_name": "asianeu",
+        "name": "Asianeu",
+        "display_name": "Asianeu",
+        "level": 94,
+        "job": "Hunter",
+        "job_tier": 2,
+        "job_tier_label": "2nd Job",
+        "family": "Bowman",
+        "fame": 220,
+        "overall_rank": 1,
+        "job_rank": 1,
+        "fame_rank": 295,
+        "photo_url": "https://classicrank.com/api/avatar/windia/Asianeu",
+        "verified": True,
+        "last_checked": now,
+        "level_updated": now,
+        "profile_url": "https://classicrank.com/user/windia/Asianeu",
+        "source_as_of": now,
+        "fetched_at": now,
+        "created_at": now,
+        "updated_at": now,
+    }
+    hit_result = MagicMock()
+    hit_result.one_or_none.return_value = row_obj
+    session.execute.return_value = hit_result
+
+    deleted = await delete_classicrank_character_row(session=session, world="windia", normalized_name="asianeu")
+    assert isinstance(deleted, ClassicRankCharacterRecord)
+    assert deleted.world == "windia"
+    assert deleted.normalized_name == "asianeu"
+    assert deleted.level == 94
+    assert deleted.fame == 220
+    assert deleted.fetched_at == now
