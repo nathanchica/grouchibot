@@ -12,7 +12,8 @@ Grouchibot uses **GitHub Actions** to run checks on pull requests and automatica
   4. Reinstalls `requirements.txt` (`--no-cache-dir`) only if `requirements.txt` changed.
   5. Runs `alembic upgrade head` (using `DIRECT_DATABASE_URL` when configured in `.env`, otherwise falling back to `DATABASE_URL`)—a fast idempotent no-op when the database is already at `head`, or applies any pending migrations.
   6. Restarts `grouchibot.service` and verifies systemd reports `active (running)`.
-  7. If `ci` or `deploy` fails on `main` (and `ALERT_WEBHOOK_URL` is configured), sends a failure alert embed to Discord.
+  7. On `push` events (e.g., after merging a PR), posts or updates a confirmation comment on the merged pull request (`scripts/notify_pr_deploy.py`) showing the deployed commit and whether production is on the latest `main` head.
+  8. If `ci` or `deploy` fails on `main` (and `ALERT_WEBHOOK_URL` is configured), sends a failure alert embed to Discord.
 - **Manual Deploy / Slash Command Sync** (`workflow_dispatch` on `.github/workflows/deploy.yml`): Lets you manually redeploy and optionally run `sync.py` (`none`, `guild`, or `global`).
 
 ---
