@@ -1,8 +1,9 @@
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
-from typing import Final
+from typing import Final, Literal
 
 import discord
 
@@ -34,13 +35,15 @@ from services.party.types import (
     UpdatePartySelfResult,
 )
 from utils.constants import GENERIC_ERROR
-from utils.interactions import send_ephemeral_notice
+from utils.interactions import DeferredNoticeMode
 from utils.user import is_bot_or_system_user
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
     authorize_caller_interaction,
     authorize_guild_user_interaction,
+    precheck_interaction_guild_caller,
     sanitize_db_error_message,
+    send_deferred_ephemeral_notice,
 )
 from views.party.formatting import (
     CATEGORY_DISPLAY_NAMES,
@@ -60,7 +63,23 @@ _PARTY_BIO_PLACEHOLDER: Final[str] = "e.g. Cleric Lv 70 / Top-platform"
 _TEMP_DURATION_PLACEHOLDER: Final[str] = "e.g. 30m, 1h 30m, 2d (ignored if Permanent)"
 _MAX_USER_SELECT_VALUES: Final[int] = 25
 
+ModalResponseMode = Literal["public_message", "update_message", "ephemeral_notice"]
+
 PartyDeletedModalCallback = Callable[[discord.Interaction], Awaitable[None]]
+
+
+def _resolve_modal_response_mode(
+    *,
+    response_mode: ModalResponseMode | None,
+    has_on_success: bool,
+) -> ModalResponseMode:
+    if response_mode is None:
+        return "public_message" if has_on_success else "ephemeral_notice"
+    if response_mode not in ("public_message", "update_message", "ephemeral_notice"):
+        raise ValueError(f"Unsupported modal response_mode: {response_mode!r}")
+    if response_mode == "public_message" and not has_on_success:
+        raise ValueError("response_mode='public_message' requires an on_success callback")
+    return response_mode
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +198,14 @@ async def _resolve_modal_selected_members(
     return resolved
 
 
+class _ModalValidationError(Exception):
+    """Internal signal for synchronous modal field validation errors before executing a mutation."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
 class _BasePartyModal(discord.ui.Modal):
     """Shared base modal enforcing server presence, user restriction checks, and domain error handling."""
 
@@ -187,32 +214,63 @@ class _BasePartyModal(discord.ui.Modal):
         *,
         title: str,
         author_id: int | None = None,
+        response_mode: ModalResponseMode = "ephemeral_notice",
         on_party_deleted: PartyDeletedModalCallback | None = None,
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
         super().__init__(title=title, timeout=timeout)
         self.author_id = author_id
+        self.response_mode: ModalResponseMode = response_mode
         self.on_party_deleted = on_party_deleted
-        self._authorized_interaction_id: int | None = None
+        self._authorized_submission: tuple[discord.Interaction, DeferredNoticeMode] | None = None
 
-    async def _authorize_submission(self, *, interaction: discord.Interaction) -> bool:
-        if self._authorized_interaction_id == id(interaction):
-            return True
+    async def _prepare_and_authorize_submission(
+        self,
+        *,
+        interaction: discord.Interaction,
+    ) -> tuple[bool, DeferredNoticeMode]:
+        """Runs synchronous caller checks, defers before DB restriction lookups, and authorizes submission."""
+        if self._authorized_submission is not None and self._authorized_submission[0] is interaction:
+            return True, self._authorized_submission[1]
+
+        if not await precheck_interaction_guild_caller(
+            interaction=interaction,
+            author_id=self.author_id,
+            caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
+        ):
+            return False, DeferredNoticeMode.NONE
+
+        try:
+            deferred_mode = await self._defer_submission(interaction=interaction)
+        except discord.HTTPException:
+            logger.exception(
+                "Failed to defer modal %s in server %s",
+                type(self).__name__,
+                getattr(interaction.guild, "id", None),
+            )
+            return False, DeferredNoticeMode.NONE
 
         if self.author_id is not None:
             allowed = await authorize_caller_interaction(
                 interaction=interaction,
                 author_id=self.author_id,
                 caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
+                deferred_mode=deferred_mode,
             )
         else:
-            allowed = await authorize_guild_user_interaction(interaction=interaction)
+            allowed = await authorize_guild_user_interaction(
+                interaction=interaction,
+                deferred_mode=deferred_mode,
+            )
         if allowed:
-            self._authorized_interaction_id = id(interaction)
-        return allowed
+            self._authorized_submission = (interaction, deferred_mode)
+        else:
+            self._authorized_submission = None
+        return allowed, deferred_mode
 
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
-        return await self._authorize_submission(interaction=interaction)
+        allowed, _ = await self._prepare_and_authorize_submission(interaction=interaction)
+        return allowed
 
     async def _execute_submission(
         self,
@@ -240,12 +298,38 @@ class _BasePartyModal(discord.ui.Modal):
             on_success=callback,
         )
 
+    async def _defer_submission(self, *, interaction: discord.Interaction) -> DeferredNoticeMode:
+        """Defers `interaction` per `self.response_mode` and returns the active deferred notice mode."""
+        is_done = getattr(interaction.response, "is_done", None)
+        if callable(is_done) and is_done() is True:
+            return DeferredNoticeMode.NONE
+
+        if self.response_mode == "update_message":
+            await interaction.response.defer()
+            return DeferredNoticeMode.MESSAGE_UPDATE
+
+        if self.response_mode == "public_message":
+            await interaction.response.defer(ephemeral=False, thinking=True)
+            return DeferredNoticeMode.PUBLIC_THINKING
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        return DeferredNoticeMode.EPHEMERAL_THINKING
+
     async def on_submit(self, interaction: discord.Interaction, /) -> None:
-        if not await self._authorize_submission(interaction=interaction):
+        allowed, deferred_mode = await self._prepare_and_authorize_submission(interaction=interaction)
+        self._authorized_submission = None
+        if not allowed:
             return
 
         try:
             post_commit = await self._execute_submission(interaction=interaction)
+        except _ModalValidationError as err:
+            await send_deferred_ephemeral_notice(
+                interaction=interaction,
+                message=err.message,
+                deferred_mode=deferred_mode,
+            )
+            return
         except PartyError as err:
             if (
                 err.code is PartyErrorCode.PARTY_NOT_FOUND
@@ -253,11 +337,15 @@ class _BasePartyModal(discord.ui.Modal):
                 and err.context.alias is None
                 and self.on_party_deleted is not None
             ):
+                if deferred_mode is DeferredNoticeMode.PUBLIC_THINKING:
+                    with contextlib.suppress(discord.HTTPException):
+                        await interaction.delete_original_response()
                 await self.on_party_deleted(interaction)
                 return
-            await send_ephemeral_notice(
+            await send_deferred_ephemeral_notice(
                 interaction=interaction,
                 message=format_party_error_message(error=err),
+                deferred_mode=deferred_mode,
             )
             return
         except Exception as err:
@@ -266,9 +354,10 @@ class _BasePartyModal(discord.ui.Modal):
                 type(self).__name__,
                 getattr(interaction.guild, "id", None),
             )
-            await send_ephemeral_notice(
+            await send_deferred_ephemeral_notice(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
+                deferred_mode=deferred_mode,
             )
             return
 
@@ -276,9 +365,10 @@ class _BasePartyModal(discord.ui.Modal):
             return
 
         if post_commit.on_success is None:
-            await send_ephemeral_notice(
+            await send_deferred_ephemeral_notice(
                 interaction=interaction,
                 message=post_commit.fallback_message,
+                deferred_mode=deferred_mode,
             )
             return
 
@@ -290,9 +380,10 @@ class _BasePartyModal(discord.ui.Modal):
                 type(self).__name__,
                 getattr(interaction.guild, "id", None),
             )
-            await send_ephemeral_notice(
+            await send_deferred_ephemeral_notice(
                 interaction=interaction,
                 message=post_commit.display_error_message,
+                deferred_mode=deferred_mode,
             )
 
 
@@ -304,6 +395,7 @@ class _PartyMetadataModalBase(_BasePartyModal):
         *,
         title: str,
         author_id: int | None = None,
+        response_mode: ModalResponseMode = "ephemeral_notice",
         initial_party: Party | None = None,
         on_party_deleted: PartyDeletedModalCallback | None = None,
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
@@ -311,6 +403,7 @@ class _PartyMetadataModalBase(_BasePartyModal):
         super().__init__(
             title=title,
             author_id=author_id,
+            response_mode=response_mode,
             on_party_deleted=on_party_deleted,
             timeout=timeout,
         )
@@ -373,11 +466,16 @@ class CreatePartyModal(_PartyMetadataModalBase):
         *,
         author_id: int | None = None,
         on_success: Callable[[discord.Interaction, CreatePartyResult], Awaitable[None]] | None = None,
+        response_mode: ModalResponseMode | None = None,
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
         super().__init__(
             title="Create Party",
             author_id=author_id,
+            response_mode=_resolve_modal_response_mode(
+                response_mode=response_mode,
+                has_on_success=(on_success is not None),
+            ),
             timeout=timeout,
         )
         self.on_success = on_success
@@ -389,11 +487,7 @@ class CreatePartyModal(_PartyMetadataModalBase):
     ) -> _ModalPostCommitAction | None:
         category_value = _selected_select_value(select=self.category_select)
         if not category_value:
-            await send_ephemeral_notice(
-                interaction=interaction,
-                message="Please select a party category.",
-            )
-            return None
+            raise _ModalValidationError("Please select a party category.")
 
         access_value = _selected_radio_value(radio=self.access_radio) or PartyAccess.PUBLIC.value
         ctx = GuildContext.from_interaction(interaction=interaction)
@@ -426,6 +520,7 @@ class EditPartyModal(_PartyMetadataModalBase):
         author_id: int | None = None,
         on_success: Callable[[discord.Interaction, EditPartyResult], Awaitable[None]] | None = None,
         on_party_deleted: PartyDeletedModalCallback | None = None,
+        response_mode: ModalResponseMode | None = None,
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
         if party.id is None:
@@ -433,6 +528,10 @@ class EditPartyModal(_PartyMetadataModalBase):
         super().__init__(
             title=f"[{party.alias}] Edit Party",
             author_id=author_id,
+            response_mode=_resolve_modal_response_mode(
+                response_mode=response_mode,
+                has_on_success=(on_success is not None),
+            ),
             initial_party=party,
             on_party_deleted=on_party_deleted,
             timeout=timeout,
@@ -447,11 +546,7 @@ class EditPartyModal(_PartyMetadataModalBase):
     ) -> _ModalPostCommitAction | None:
         category_value = _selected_select_value(select=self.category_select)
         if not category_value:
-            await send_ephemeral_notice(
-                interaction=interaction,
-                message="Please select a party category.",
-            )
-            return None
+            raise _ModalValidationError("Please select a party category.")
 
         access_value = _selected_radio_value(radio=self.access_radio) or PartyAccess.PUBLIC.value
         ctx = GuildContext.from_interaction(interaction=interaction)
@@ -486,11 +581,16 @@ class JoinPartyModal(_BasePartyModal):
         author_id: int | None = None,
         on_success: Callable[[discord.Interaction, JoinPartyResult], Awaitable[None]] | None = None,
         on_party_deleted: PartyDeletedModalCallback | None = None,
+        response_mode: ModalResponseMode | None = None,
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
         super().__init__(
             title=f"[{party_alias}] Join Party",
             author_id=author_id,
+            response_mode=_resolve_modal_response_mode(
+                response_mode=response_mode,
+                has_on_success=(on_success is not None),
+            ),
             on_party_deleted=on_party_deleted,
             timeout=timeout,
         )
@@ -556,11 +656,16 @@ class AddPartyMembersModal(_BasePartyModal):
         author_id: int | None = None,
         on_success: Callable[[discord.Interaction, AddPartyMembersOutcome], Awaitable[None]] | None = None,
         on_party_deleted: PartyDeletedModalCallback | None = None,
+        response_mode: ModalResponseMode | None = None,
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
         super().__init__(
             title=f"[{party_alias}] Add members",
             author_id=author_id,
+            response_mode=_resolve_modal_response_mode(
+                response_mode=response_mode,
+                has_on_success=(on_success is not None),
+            ),
             on_party_deleted=on_party_deleted,
             timeout=timeout,
         )
@@ -601,11 +706,7 @@ class AddPartyMembersModal(_BasePartyModal):
         interaction: discord.Interaction,
     ) -> _ModalPostCommitAction | None:
         if not self.members_select.values:
-            await send_ephemeral_notice(
-                interaction=interaction,
-                message="Please select at least one server member to add.",
-            )
-            return None
+            raise _ModalValidationError("Please select at least one server member to add.")
 
         resolved_targets = await _resolve_modal_selected_members(
             values=self.members_select.values,
@@ -644,11 +745,16 @@ class PartySelfModal(_BasePartyModal):
         author_id: int | None = None,
         on_success: Callable[[discord.Interaction, UpdatePartySelfResult], Awaitable[None]] | None = None,
         on_party_deleted: PartyDeletedModalCallback | None = None,
+        response_mode: ModalResponseMode | None = None,
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
         super().__init__(
             title=f"[{party_alias}] Edit My Info",
             author_id=author_id,
+            response_mode=_resolve_modal_response_mode(
+                response_mode=response_mode,
+                has_on_success=(on_success is not None),
+            ),
             on_party_deleted=on_party_deleted,
             timeout=timeout,
         )

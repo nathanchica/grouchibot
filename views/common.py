@@ -31,7 +31,12 @@ from utils.duration import (
     DurationErrorCode,
     DurationErrorContext,
 )
-from utils.interactions import send_ephemeral_notice
+from utils.interactions import (
+    DeferredNoticeMode,
+    edit_ephemeral_deferred_error,
+    send_ephemeral_followup_notice,
+    send_ephemeral_notice,
+)
 from utils.metrics import (
     get_target_metric_metadata,
     increment_metric,
@@ -231,10 +236,59 @@ def sanitize_db_error_message(*, err: BaseException, fallback: str) -> str:
     return GENERIC_ERROR if is_database_error(exc=err) else fallback
 
 
+async def send_deferred_ephemeral_notice(
+    *,
+    interaction: discord.Interaction,
+    message: str,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
+) -> None:
+    """Sends a private notice respecting how `interaction` was deferred (deleting/editing thinking states)."""
+    if deferred_mode is DeferredNoticeMode.PUBLIC_THINKING:
+        await send_ephemeral_followup_notice(interaction=interaction, message=message)
+        return
+    if deferred_mode is DeferredNoticeMode.EPHEMERAL_THINKING:
+        await edit_ephemeral_deferred_error(interaction=interaction, message=message)
+        return
+    await send_ephemeral_notice(interaction=interaction, message=message)
+
+
+async def precheck_interaction_guild_caller(
+    *,
+    interaction: discord.Interaction,
+    author_id: int | None = None,
+    caller_error: str = CALLER_ONLY_CONTROL_ERROR,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
+) -> bool:
+    """Synchronously verifies guild presence and optional caller identity before any async defer or lookup."""
+    if interaction.guild is None:
+        await send_deferred_ephemeral_notice(
+            interaction=interaction,
+            message=GUILD_ONLY_ERROR,
+            deferred_mode=deferred_mode,
+        )
+        return False
+
+    if author_id is not None and interaction.user.id != author_id:
+        increment_metric(
+            server_id=interaction.guild.id,
+            metric_key=MetricName.UI_INTERACTION_CALLER_DENIED,
+            user_type=resolve_metric_user_type(guild_id=interaction.guild.id, user=interaction.user),
+        )
+        await send_deferred_ephemeral_notice(
+            interaction=interaction,
+            message=caller_error,
+            deferred_mode=deferred_mode,
+        )
+        return False
+
+    return True
+
+
 async def _authorize_not_restricted(
     *,
     interaction: discord.Interaction,
     guild_id: int,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
 ) -> bool:
     try:
         restriction = await check_user_restriction(
@@ -243,7 +297,11 @@ async def _authorize_not_restricted(
             guild=interaction.guild,
         )
     except (DatabaseUnavailableError, RestrictionVerificationError):
-        await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
+        await send_deferred_ephemeral_notice(
+            interaction=interaction,
+            message=GENERIC_ERROR,
+            deferred_mode=deferred_mode,
+        )
         return False
     if restriction is not None:
         increment_metric(
@@ -251,9 +309,10 @@ async def _authorize_not_restricted(
             metric_key=MetricName.UI_INTERACTION_RESTRICTED,
             user_type=resolve_metric_user_type(guild_id=guild_id, user=getattr(interaction, "user", None)),
         )
-        await send_ephemeral_notice(
+        await send_deferred_ephemeral_notice(
             interaction=interaction,
             message=format_user_restriction_notice(restriction=restriction),
+            deferred_mode=deferred_mode,
         )
         return False
 
@@ -298,15 +357,20 @@ def _record_authorized_ui_interaction(
 async def authorize_guild_user_interaction(
     *,
     interaction: discord.Interaction,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
 ) -> bool:
     """Verifies guild presence and restriction status for shared interactive controls and modals."""
-    if interaction.guild is None:
-        await send_ephemeral_notice(interaction=interaction, message=GUILD_ONLY_ERROR)
+    if not await precheck_interaction_guild_caller(
+        interaction=interaction,
+        deferred_mode=deferred_mode,
+    ):
         return False
+    assert interaction.guild is not None
 
     if not await _authorize_not_restricted(
         interaction=interaction,
         guild_id=interaction.guild.id,
+        deferred_mode=deferred_mode,
     ):
         return False
     _record_authorized_ui_interaction(interaction=interaction, guild_id=interaction.guild.id)
@@ -318,23 +382,21 @@ async def _authorize_caller_not_restricted(
     interaction: discord.Interaction,
     author_id: int,
     caller_error: str,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
 ) -> bool:
-    if interaction.guild is None:
-        await send_ephemeral_notice(interaction=interaction, message=GUILD_ONLY_ERROR)
+    if not await precheck_interaction_guild_caller(
+        interaction=interaction,
+        author_id=author_id,
+        caller_error=caller_error,
+        deferred_mode=deferred_mode,
+    ):
         return False
-
-    if interaction.user.id != author_id:
-        increment_metric(
-            server_id=interaction.guild.id,
-            metric_key=MetricName.UI_INTERACTION_CALLER_DENIED,
-            user_type=resolve_metric_user_type(guild_id=interaction.guild.id, user=interaction.user),
-        )
-        await send_ephemeral_notice(interaction=interaction, message=caller_error)
-        return False
+    assert interaction.guild is not None
 
     return await _authorize_not_restricted(
         interaction=interaction,
         guild_id=interaction.guild.id,
+        deferred_mode=deferred_mode,
     )
 
 
@@ -343,12 +405,14 @@ async def authorize_caller_interaction(
     interaction: discord.Interaction,
     author_id: int,
     caller_error: str = CALLER_ONLY_CONTROL_ERROR,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
 ) -> bool:
     """Verifies guild, caller identity, and restriction status without checking admin permissions."""
     if not await _authorize_caller_not_restricted(
         interaction=interaction,
         author_id=author_id,
         caller_error=caller_error,
+        deferred_mode=deferred_mode,
     ):
         return False
     assert interaction.guild is not None

@@ -26,9 +26,11 @@ from services.party.types import (
     UpdatePartySelfResult,
 )
 from tests.factories import make_party, make_party_member
+from views import common as common_views
 from views.common import ViewContext
 from views.party import delete_view as delete_module
 from views.party import launcher_view as launcher_module
+from views.party import modals as modals_module
 from views.party import self_view as self_module
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.formatting import PARTY_NO_LONGER_EXISTS_ERROR
@@ -172,6 +174,35 @@ async def test_party_create_launcher_opens_fresh_modals_and_transforms_into_info
     assert isinstance(modal1, CreatePartyModal)
     assert isinstance(modal2, CreatePartyModal)
     assert modal1 is not modal2
+    assert modal1.response_mode == "update_message"
+
+    # Submitting with a real modal_submit-shaped interaction (message=None) edits the launcher card in-place.
+    party = _make_party()
+    msg = SimpleNamespace(id=555, edit=AsyncMock())
+    view.message = msg  # type: ignore[assignment]
+    modal1.name_input._value = party.name
+    modal1.alias_input._value = party.alias
+    modal1.category_select._values = [PartyCategory.BOSS.value]
+    modal1.access_radio._value = PartyAccess.PUBLIC.value
+    modal1.description_input._value = party.description or ""
+    submit_modal_ix = _make_interaction(message=None)
+    submit_modal_ix.response.defer = AsyncMock(
+        side_effect=lambda **_k: submit_modal_ix.response.is_done.configure_mock(return_value=True)
+    )
+
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        modals_module,
+        "create_server_party",
+        AsyncMock(return_value=CreatePartyResult(party=party)),
+    )
+    await modal1.on_submit(submit_modal_ix)  # type: ignore[arg-type]
+    submit_modal_ix.response.defer.assert_awaited_once_with()
+    submit_modal_ix.edit_original_response.assert_awaited_once()
+    edited_view = submit_modal_ix.edit_original_response.call_args.kwargs["view"]
+    assert isinstance(edited_view, PartyInfoView)
+    assert edited_view.message is msg
+    edited_view.stop()
 
     # Submitting transforms launcher message in-place into a live PartyInfoView card.
     party = _make_party()

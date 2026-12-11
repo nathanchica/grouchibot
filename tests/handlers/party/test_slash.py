@@ -105,6 +105,7 @@ def _make_interaction(
 
     interaction.user = _make_member(actor_id)
     interaction.client = _make_bot()
+    interaction.message = None
     interaction.response = MagicMock()
     interaction.response.is_done = MagicMock(return_value=response_done)
     interaction.response.send_message = AsyncMock()
@@ -992,3 +993,87 @@ async def test_handle_slash_party_availability_success_warnings_and_errors():
     assert boom_ix.followup.send.await_args.kwargs["ephemeral"] is True
     assert boom_ix.followup.send.await_args.args[0] == GENERIC_ERROR
     assert get_command_metric_outcome(target=boom_ix) is MetricOutcome.ERROR
+
+
+async def test_slash_create_modal_on_submit_defers_before_mutation_and_cleans_up_on_followup_error():
+    bot = _make_bot()
+    party = _make_party()
+
+    create_ix = _make_interaction()
+    await handle_slash_party_create(bot=bot, interaction=create_ix)
+    create_modal = create_ix.response.send_modal.await_args.args[0]
+    assert isinstance(create_modal, CreatePartyModal)
+    create_modal.name_input._value = party.name
+    create_modal.alias_input._value = party.alias
+    create_modal.category_select._values = [PartyCategory.BOSS.value]
+    create_modal.access_radio._value = PartyAccess.PUBLIC.value
+    create_modal.description_input._value = "Bring potions"
+
+    events: list[str] = []
+
+    async def _slow_restrict(**_kwargs: object) -> None:
+        events.append("restrict")
+        return None
+
+    async def _slow_create(**_kwargs: object) -> CreatePartyResult:
+        events.append("create")
+        return CreatePartyResult(party=party)
+
+    submit_ix = _make_interaction()
+    submit_ix.response.defer = AsyncMock(
+        side_effect=lambda **_k: (
+            events.append("defer"),
+            submit_ix.response.is_done.configure_mock(return_value=True),
+        )
+    )
+    created_msg = MagicMock(spec=discord.Message)
+    submit_ix.followup.send = AsyncMock(return_value=created_msg)
+
+    with (
+        patch("views.common.check_user_restriction", new=AsyncMock(side_effect=_slow_restrict)),
+        patch("views.party.modals.create_server_party", new=AsyncMock(side_effect=_slow_create)),
+        patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0xABCDEF)),
+    ):
+        await create_modal.on_submit(submit_ix)
+
+    assert events == ["defer", "restrict", "create"]
+    submit_ix.response.defer.assert_awaited_once_with(ephemeral=False, thinking=True)
+    submit_ix.response.send_message.assert_not_awaited()
+    submit_ix.delete_original_response.assert_not_awaited()
+    submit_ix.followup.send.assert_awaited_once()
+    posted_view = submit_ix.followup.send.await_args.kwargs["view"]
+    assert isinstance(posted_view, PartyInfoView)
+    assert posted_view.message is created_msg
+    posted_view.stop()
+
+    # Followup failure stops the constructed PartyInfoView, deletes the thinking placeholder, and reports ephemerally.
+    http_err = discord.HTTPException(MagicMock(status=500, reason="Error"), "followup failed")
+    fail_ix = _make_interaction()
+    fail_ix.response.defer = AsyncMock(
+        side_effect=lambda **_k: fail_ix.response.is_done.configure_mock(return_value=True)
+    )
+    fail_ix.followup.send = AsyncMock(side_effect=[http_err, None])
+    created_views: list[PartyInfoView] = []
+    orig_from_party = PartyInfoView.from_party
+
+    async def _capture_view(**kwargs: object) -> PartyInfoView:
+        view = await orig_from_party(**kwargs)  # type: ignore[arg-type]
+        created_views.append(view)
+        return view
+
+    with (
+        patch("views.common.check_user_restriction", new=AsyncMock(return_value=None)),
+        patch("views.party.modals.create_server_party", new=AsyncMock(return_value=CreatePartyResult(party=party))),
+        patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0xABCDEF)),
+        patch("handlers.party.slash.PartyInfoView.from_party", side_effect=_capture_view),
+    ):
+        await create_modal.on_submit(fail_ix)
+
+    assert len(created_views) == 1
+    assert created_views[0].is_finished() is True
+    fail_ix.delete_original_response.assert_awaited_once_with()
+    assert fail_ix.followup.send.await_count == 2
+    fallback_call = fail_ix.followup.send.await_args_list[1]
+    assert "Created party **Zakum Run** (`zak`)." in fallback_call.args[0]
+    assert "The change succeeded, but the display could not be updated." in fallback_call.args[0]
+    assert fallback_call.kwargs["ephemeral"] is True

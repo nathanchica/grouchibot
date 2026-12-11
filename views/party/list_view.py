@@ -160,6 +160,7 @@ class _PartyListCreateButton(discord.ui.Button["PartyListView"]):
         modal = CreatePartyModal(
             author_id=view.author_id,
             on_success=view.handle_create_submitted,
+            response_mode="update_message",
         )
         await interaction.response.send_modal(modal)
 

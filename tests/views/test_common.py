@@ -22,6 +22,7 @@ from utils.constants import (
     GUILD_ONLY_ERROR,
 )
 from utils.duration import DurationErrorCode, DurationErrorContext
+from utils.interactions import DeferredNoticeMode
 from views import common as common_views
 from views.common import (
     CALLER_ONLY_CONTROL_ERROR,
@@ -34,6 +35,7 @@ from views.common import (
     format_duration_error,
     format_timeout_notice,
     format_user_restriction_notice,
+    precheck_interaction_guild_caller,
     sanitize_db_error_message,
 )
 
@@ -214,6 +216,55 @@ async def test_authorize_caller_interaction_allows_valid_caller(monkeypatch: pyt
 
     assert allowed is True
     send_notice.assert_not_awaited()
+
+
+async def test_precheck_and_deferred_mode_auth_routing(monkeypatch: pytest.MonkeyPatch) -> None:
+    dm_ix = _make_interaction(guild_id=None, user_id=10)
+    assert await precheck_interaction_guild_caller(interaction=dm_ix, author_id=10) is False  # type: ignore[arg-type]
+    dm_ix.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
+
+    wrong_ix = _make_interaction(guild_id=1, user_id=99)
+    assert await precheck_interaction_guild_caller(interaction=wrong_ix, author_id=10) is False  # type: ignore[arg-type]
+    wrong_ix.response.send_message.assert_awaited_once_with(CALLER_ONLY_CONTROL_ERROR, ephemeral=True)
+
+    valid_ix = _make_interaction(guild_id=1, user_id=10)
+    assert await precheck_interaction_guild_caller(interaction=valid_ix, author_id=10) is True  # type: ignore[arg-type]
+
+    followup_notice = AsyncMock()
+    ephemeral_edit = AsyncMock()
+    monkeypatch.setattr(common_views, "send_ephemeral_followup_notice", followup_notice)
+    monkeypatch.setattr(common_views, "edit_ephemeral_deferred_error", ephemeral_edit)
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=UserRestriction.blocked_role()))
+    assert (
+        await authorize_caller_interaction(
+            interaction=valid_ix,  # type: ignore[arg-type]
+            author_id=10,
+            deferred_mode=DeferredNoticeMode.PUBLIC_THINKING,
+        )
+        is False
+    )
+    followup_notice.assert_awaited_once_with(interaction=valid_ix, message=BOT_ACCESS_DENIED_ERROR)
+
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(side_effect=TimeoutLookupError("db down")))
+    assert (
+        await authorize_guild_user_interaction(
+            interaction=valid_ix,  # type: ignore[arg-type]
+            deferred_mode=DeferredNoticeMode.PUBLIC_THINKING,
+        )
+        is False
+    )
+    assert followup_notice.await_count == 2
+    assert followup_notice.await_args_list[1].kwargs == {"interaction": valid_ix, "message": GENERIC_ERROR}
+
+    assert (
+        await authorize_caller_interaction(
+            interaction=valid_ix,  # type: ignore[arg-type]
+            author_id=10,
+            deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+        )
+        is False
+    )
+    ephemeral_edit.assert_awaited_once_with(interaction=valid_ix, message=GENERIC_ERROR)
 
 
 async def test_authorize_admin_config_and_interaction_handle_caller_perms_db_and_success(

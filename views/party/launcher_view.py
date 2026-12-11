@@ -75,6 +75,7 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
             modal = CreatePartyModal(
                 author_id=view.author_id,
                 on_success=view.handle_create_submitted,
+                response_mode="update_message",
             )
             await interaction.response.send_modal(modal)
             return
@@ -114,6 +115,7 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
                 author_id=view.author_id,
                 on_success=view.handle_edit_submitted,
                 on_party_deleted=view.handle_party_missing,
+                response_mode="update_message",
             )
             await interaction.response.send_modal(edit_modal)
             return
@@ -149,6 +151,7 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
                 author_id=view.author_id,
                 on_success=view.handle_add_submitted,
                 on_party_deleted=view.handle_party_missing,
+                response_mode="update_message",
             )
             await interaction.response.send_modal(add_modal)
             return
@@ -183,6 +186,7 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
             author_id=view.author_id,
             on_success=view.handle_join_submitted,
             on_party_deleted=view.handle_party_missing,
+            response_mode="update_message",
         )
         await interaction.response.send_modal(join_modal)
 
@@ -422,7 +426,11 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
             fallback_user=interaction.user,
         )
         info_view.message = interaction.message or self.message
-        await edit_view_from_interaction(interaction=interaction, view=info_view)
+        try:
+            await edit_view_from_interaction(interaction=interaction, view=info_view)
+        except Exception:
+            info_view.stop()
+            raise
         warning_text = format_party_role_warnings(warnings=result.role_warnings)
         if warning_text is not None:
             await send_ephemeral_notice(interaction=interaction, message=warning_text)
