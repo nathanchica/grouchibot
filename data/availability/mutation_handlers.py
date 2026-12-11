@@ -16,6 +16,7 @@ from data.availability.types import (
     DeleteExpiredAvailabilityOverridesResult,
     ReplaceAvailabilityOverridesResult,
     ReplaceWeeklyAvailabilityResult,
+    SetUserAvailabilityPausedResult,
     UserAvailabilitySnapshot,
     WeeklyAvailabilityWindow,
 )
@@ -24,6 +25,7 @@ from data.availability.validators import (
     DeleteExpiredAvailabilityOverridesInput,
     ReplaceAvailabilityOverridesInput,
     ReplaceWeeklyAvailabilityInput,
+    SetUserAvailabilityPausedInput,
 )
 from data.common.errors import (
     UserAvailabilityOverrideCapacityError,
@@ -61,6 +63,7 @@ def _snapshot_from_profile(
         updated_at=profile.updated_at,
         weekly_windows=weekly_windows,
         overrides=overrides,
+        is_paused=bool(profile.is_paused),
     )
 
 
@@ -358,3 +361,73 @@ async def handle_delete_expired_availability_overrides(
     finally:
         if invalidated_user_ids:
             invalidate_users_availability_cache(user_ids=invalidated_user_ids)
+
+
+async def handle_set_user_availability_paused(
+    *,
+    user_id: SnowflakeInput,
+    is_paused: bool,
+    curr_time: datetime,
+) -> SetUserAvailabilityPausedResult:
+    """Validates inputs, toggles `is_paused` on an existing availability profile, and invalidates cache."""
+    params = SetUserAvailabilityPausedInput(
+        user_id=user_id,
+        is_paused=is_paused,
+        curr_time=curr_time,
+    )
+
+    async def _write(session: AsyncSession) -> SetUserAvailabilityPausedResult:
+        settings = await user_settings_executors.lock_user_settings_for_update(
+            session=session,
+            user_id=params.user_id,
+        )
+        if settings is None:
+            return SetUserAvailabilityPausedResult(
+                availability=UserAvailabilitySnapshot(user_id=params.user_id),
+                changed=False,
+                has_profile=False,
+            )
+
+        has_profile, existing = await _load_existing_snapshot(session=session, user_id=params.user_id)
+        if not has_profile:
+            return SetUserAvailabilityPausedResult(
+                availability=existing,
+                changed=False,
+                has_profile=False,
+            )
+
+        if existing.is_paused == params.is_paused:
+            return SetUserAvailabilityPausedResult(
+                availability=existing,
+                changed=False,
+                has_profile=True,
+            )
+
+        profile = await executors.update_user_availability_profile_row(
+            session=session,
+            user_id=params.user_id,
+            is_paused=params.is_paused,
+            curr_time=params.curr_time,
+        )
+        if profile is None:
+            return SetUserAvailabilityPausedResult(
+                availability=UserAvailabilitySnapshot(user_id=params.user_id),
+                changed=False,
+                has_profile=False,
+            )
+
+        updated = _snapshot_from_profile(
+            profile=profile,
+            weekly_windows=existing.weekly_windows,
+            overrides=existing.overrides,
+        )
+        return SetUserAvailabilityPausedResult(
+            availability=updated,
+            changed=True,
+            has_profile=True,
+        )
+
+    try:
+        return await run_transaction(_write, idempotent=False)
+    finally:
+        invalidate_user_availability_cache(user_id=params.user_id)

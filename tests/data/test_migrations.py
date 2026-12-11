@@ -214,7 +214,7 @@ def test_alembic_script_directory_has_single_head():
     cfg = _make_alembic_config()
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0009_user_availability"]
+    assert heads == ["0010_user_availability_paused"]
 
 
 def test_alembic_revision_ids_fit_version_num_column():
@@ -264,6 +264,7 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert "INCLUDE (end_minute)" in upgrade_sql
     assert "mod(start_minute, 30) = 0 AND mod(end_minute, 30) = 0" in upgrade_sql
     assert "override_mode IN ('replace', 'add')" in upgrade_sql
+    assert "ADD COLUMN is_paused BOOLEAN DEFAULT false NOT NULL;" in upgrade_sql
 
     migration_tables, migration_indexes = _extract_migration_ddl(upgrade_sql)
     dialect = postgresql.dialect()
@@ -306,6 +307,12 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert downgrade_sql.index("DROP TABLE user_availability_profiles;") < downgrade_sql.index(
         "DROP TABLE user_settings;"
     )
+
+    step_down_0010_buf = io.StringIO()
+    step_down_0010_cfg = _make_alembic_config(output_buffer=step_down_0010_buf)
+    command.downgrade(step_down_0010_cfg, "0010_user_availability_paused:0009_user_availability", sql=True)
+    step_down_0010_sql = step_down_0010_buf.getvalue()
+    assert "ALTER TABLE user_availability_profiles DROP COLUMN is_paused;" in step_down_0010_sql
 
     step_down_0009_buf = io.StringIO()
     step_down_0009_cfg = _make_alembic_config(output_buffer=step_down_0009_buf)

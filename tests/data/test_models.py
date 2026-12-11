@@ -386,6 +386,7 @@ def test_user_settings_postgres_ddl():
 def test_user_availability_postgres_ddl():
     profiles_sql = _compile_table_ddl("user_availability_profiles")
     assert "user_id BIGINT NOT NULL" in profiles_sql
+    assert "is_paused BOOLEAN DEFAULT false NOT NULL" in profiles_sql
     assert "created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in profiles_sql
     assert "updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in profiles_sql
     assert "CONSTRAINT pk_user_availability_profiles PRIMARY KEY (user_id)" in profiles_sql
@@ -812,8 +813,19 @@ def test_orm_model_instantiation_repr_and_properties():
     avail_snapshot = avail_profile.to_snapshot()
     assert avail_snapshot.user_id == 222
     assert avail_snapshot.has_availability is True
+    assert avail_snapshot.is_paused is False
     assert len(avail_snapshot.weekly_windows) == 1
     assert len(avail_snapshot.overrides) == 2
+
+    paused_profile = UserAvailabilityProfile(
+        user_id=222,
+        is_paused=True,
+        created_at=now,
+        updated_at=now,
+        windows=[avail_window],
+        overrides=[],
+    )
+    assert paused_profile.to_snapshot().is_paused is True
 
     transient_char = UserCharacter(user_id=222, name="Hero", normalized_name="hero", created_at=now)
     assert repr(transient_char) == "<UserCharacter (transient)>"
