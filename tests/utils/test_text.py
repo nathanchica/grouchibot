@@ -100,6 +100,43 @@ def test_escape_discord_text_escapes_mentions_markdown_brackets_and_keeps_custom
     )
 
 
+def test_escape_discord_text_preserves_single_pipes_and_breaks_consecutive_pipes() -> None:
+    assert escape_discord_text(text="Alice | Bob") == "Alice | Bob"
+    assert escape_discord_text(text="Alice | Bob", escape_brackets=True) == "Alice | Bob"
+
+    assert escape_discord_text(text="||secret||") == "|\u200b|secret|\u200b|"
+    assert escape_discord_text(text="||secret||", escape_brackets=True) == "|\u200b|secret|\u200b|"
+    assert escape_discord_text(text="|||triple||||") == "|\u200b|\u200b|triple|\u200b|\u200b|\u200b|"
+    assert escape_discord_text(text=r"\||x||", escape_brackets=True) == "\\\\|\u200b|x|\u200b|"
+    assert escape_discord_text(text="[||click||](url)") == "\\[|\u200b|click|\u200b|](url)"
+    assert escape_discord_text(text="[||click||](url)", escape_brackets=True) == "\\[|\u200b|click|\u200b|\\](url)"
+    assert escape_discord_text(text="|\u200b|secret|\u200b|", escape_brackets=True) == "|\u200b|secret|\u200b|"
+
+    # Ensure non-bracket mode still escapes block-level Discord markdown without touching single pipes.
+    assert escape_discord_text(text="## heading | one\n> quote\n- item") == "\\## heading | one\n\\> quote\n\\- item"
+
+
+def test_escape_discord_text_neutralizes_multiple_and_nested_markdown_links() -> None:
+    assert (
+        escape_discord_text(text="[one](https://a.example) [two](https://b.example)")
+        == "\\[one](https://a.example) \\[two](https://b.example)"
+    )
+    assert (
+        escape_discord_text(text="[one](https://a.example) *bold* [two](https://b.example)")
+        == "\\[one](https://a.example) \\*bold\\* \\[two](https://b.example)"
+    )
+    assert escape_discord_text(text="[*bold*](https://a.example)") == "\\[\\*bold\\*](https://a.example)"
+    assert (
+        escape_discord_text(text="[a [nested](https://x.example)](https://y.example)")
+        == "\\[a \\[nested](https://x.example)](https://y.example)"
+    )
+    assert escape_discord_text(text="[a [b] c](https://y.example)") == "\\[a [b] c](https://y.example)"
+    assert (
+        escape_discord_text(text="[not a link] and [real](https://a.example)")
+        == "[not a link] and \\[real](https://a.example)"
+    )
+
+
 def test_escape_discord_mentions() -> None:
     raw = "@EVERYONE @Here <@&123456789012345> <@123456789012345> <@!123456789012345678>"
     all_escaped = escape_discord_mentions(text=raw)

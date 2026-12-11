@@ -184,6 +184,14 @@ def test_build_fame_embeds_and_profile_link_formatting() -> None:
         format_fame_profile_link(user_id=1, display_name="Alice", max_length=0)
 
     assert format_fame_profile_link(user_id=42, display_name="   ") == "[User 42](https://discord.com/users/42)"
+    assert (
+        format_fame_profile_link(user_id=42, display_name="Alice | Bob")
+        == "[Alice | Bob](https://discord.com/users/42)"
+    )
+    assert (
+        format_fame_profile_link(user_id=42, display_name="||secret||")
+        == "[|\u200b|secret|\u200b|](https://discord.com/users/42)"
+    )
     assert format_fame_profile_link(user_id=42, display_name="A[B]*C*", max_length=6) == (
         r"[A\[B\]\*…](https://discord.com/users/42)"
     )

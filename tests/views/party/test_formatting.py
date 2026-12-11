@@ -113,10 +113,22 @@ def test_category_access_and_member_name_formatting() -> None:
     assert format_party_member_name(user_id="100", display_name="A" * 25) == f"{'A' * 15}…"
     assert format_party_member_name(user_id="100", display_name="Alice", max_length=1) == "…"
     assert format_party_profile_link(user_id="100", display_name="Alice") == "[Alice](https://discord.com/users/100)"
+    assert (
+        format_party_profile_link(user_id="100", display_name="Alice | Bob")
+        == "[Alice | Bob](https://discord.com/users/100)"
+    )
+    assert (
+        format_party_profile_link(user_id="100", display_name="||secret||")
+        == "[|\u200b|secret|\u200b|](https://discord.com/users/100)"
+    )
 
     escaped_stars = format_party_member_name(user_id="100", display_name="*" * 30)
     assert len(escaped_stars) <= MAX_PARTY_MEMBER_NAME_LENGTH
     assert "\\*" in escaped_stars
+
+    escaped_pipes = format_party_member_name(user_id="100", display_name="|" * 30)
+    assert len(escaped_pipes) <= MAX_PARTY_MEMBER_NAME_LENGTH
+    assert "||" not in escaped_pipes
 
 
 def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
