@@ -10,6 +10,7 @@ from services.user_characters.errors import UserCharactersError, UserCharactersE
 from utils.user import (
     UserMentionErrorReason,
     UserMentionParseError,
+    extract_leading_user_mention_id,
     extract_user_mentions,
     is_bot_or_system_user,
     resolve_guild_member_by_id,
@@ -49,6 +50,11 @@ class ParsedUserCharactersSyntax:
     character_name: str | None = None
     target_user_id: int | None = None
 
+    @property
+    def is_admin_action(self) -> bool:
+        """Returns True when the parsed action targets another user as an admin command."""
+        return self.action in _ADMIN_ACTIONS
+
 
 @dataclass(frozen=True, slots=True)
 class ParsedUserCharactersMentionCommand:
@@ -58,25 +64,10 @@ class ParsedUserCharactersMentionCommand:
     character_name: str | None = None
     target_member: discord.Member | None = None
 
-
-@dataclass(frozen=True, slots=True)
-class UserCharactersMentionParseResult:
-    """Outcome of parsing and resolving a `@grouchibot characters ...` mention command."""
-
-    command: ParsedUserCharactersMentionCommand | None = None
-    error: UserCharactersError | None = None
-    action: UserCharactersMentionAction | None = None
-    is_admin: bool = False
-
     @property
-    def success(self) -> bool:
-        """Returns True when parsing and resolution succeeded without errors."""
-        return self.error is None and self.command is not None
-
-    @property
-    def resolved_action(self) -> UserCharactersMentionAction | None:
-        """Returns the canonical characters subcommand action when known (even on parse rejection)."""
-        return self.command.action if self.command is not None else self.action
+    def is_admin_action(self) -> bool:
+        """Returns True when the resolved command targets another user as an admin action."""
+        return self.action in _ADMIN_ACTIONS
 
 
 def _split_head(*, text: str) -> tuple[str, str]:
@@ -88,14 +79,11 @@ def _split_head(*, text: str) -> tuple[str, str]:
 
 
 def is_admin_target_syntax(*, args: str | None) -> bool:
-    """Returns True when the first token is a user mention (`@grouchibot chars @user add|remove ...`)."""
-    if args is None or not args.strip():
-        return False
-    first_token, _ = _split_head(text=args)
-    return first_token.startswith("<@") and not first_token.startswith("<@&")
+    """Returns True when `args` starts with a `<@id>` / `<@!id>` user mention."""
+    return extract_leading_user_mention_id(text=args) is not None
 
 
-def _parse_admin_target_syntax(*, args: str) -> ParsedUserCharactersSyntax:
+def _parse_admin_target_syntax(*, args: str, author_id: int | None = None) -> ParsedUserCharactersSyntax:
     try:
         extracted = extract_user_mentions(text=args, max_targets=1, allow_trailing=True)
     except UserMentionParseError as err:
@@ -110,16 +98,27 @@ def _parse_admin_target_syntax(*, args: str) -> ParsedUserCharactersSyntax:
     sub = sub_token.lower()
     if sub not in {"add", "remove"}:
         raise UserCharactersError.parse(code=UserCharactersErrorCode.PARSE_ADMIN_USAGE, action="admin")
+
+    target_user_id = extracted.user_ids[0]
+    if author_id is not None and target_user_id == author_id:
+        self_action: UserCharactersMentionAction = "add" if sub == "add" else "remove"
+        name = validate_character_name(raw_name=rest, action=self_action)
+        return ParsedUserCharactersSyntax(action=self_action, character_name=name)
+
     admin_action: UserCharactersMentionAction = "admin_add" if sub == "add" else "admin_remove"
     name = validate_character_name(raw_name=rest, action=admin_action)
     return ParsedUserCharactersSyntax(
         action=admin_action,
         character_name=name,
-        target_user_id=extracted.user_ids[0],
+        target_user_id=target_user_id,
     )
 
 
-def parse_user_characters_command_syntax(*, args: str | None) -> ParsedUserCharactersSyntax:
+def parse_user_characters_command_syntax(
+    *,
+    args: str | None,
+    author_id: int | None = None,
+) -> ParsedUserCharactersSyntax:
     """Parses `@grouchibot characters ...` subcommand routing and raw arguments."""
     if args is None or not args.strip():
         return ParsedUserCharactersSyntax(action="help")
@@ -128,7 +127,7 @@ def parse_user_characters_command_syntax(*, args: str | None) -> ParsedUserChara
     cmd0 = first_token.lower()
 
     if is_admin_target_syntax(args=args):
-        return _parse_admin_target_syntax(args=args)
+        return _parse_admin_target_syntax(args=args, author_id=author_id)
 
     if cmd0 == "help":
         if rest0.strip():
@@ -171,61 +170,51 @@ def parse_user_characters_command_syntax(*, args: str | None) -> ParsedUserChara
     )
 
 
-async def parse_user_characters_mention_args(
+def resolve_mention_error_action(*, error: UserCharactersError) -> UserCharactersMentionAction | None:
+    """Returns the canonical mention subcommand action for a parse/validation error when known."""
+    if error.code is UserCharactersErrorCode.PARSE_UNKNOWN_ACTION:
+        return None
+    err_action = getattr(error.context, "action", None)
+    if isinstance(err_action, str):
+        return _CANONICAL_USER_CHARACTERS_MENTION_ACTIONS.get(err_action)
+    return None
+
+
+def is_admin_parse_error(*, error: UserCharactersError) -> bool:
+    """Returns True when a `UserCharactersError` originated from admin target syntax."""
+    err_action = getattr(error.context, "action", None)
+    return isinstance(err_action, str) and (err_action == "admin" or err_action in _ADMIN_ACTIONS)
+
+
+async def resolve_user_characters_mention_command(
     *,
     context: commands.Context,
-    args: str | None,
-) -> UserCharactersMentionParseResult:
-    """Parses `@grouchibot characters ...` mention arguments and resolves any list target member."""
-    guild = getattr(context, "guild", None)
-    if guild is None:
-        return UserCharactersMentionParseResult(error=UserCharactersError.guild_only())
+    syntax: ParsedUserCharactersSyntax,
+) -> ParsedUserCharactersMentionCommand:
+    """Resolves guild target members for a syntactically parsed `@grouchibot characters ...` command."""
+    if getattr(context, "guild", None) is None:
+        raise UserCharactersError.guild_only()
 
-    if getattr(context, "author", None) is None:
+    author = getattr(context, "author", None)
+    if author is None:
         raise ValueError("context.author is required")
 
-    try:
-        syntax = parse_user_characters_command_syntax(args=args)
-    except UserCharactersError as err:
-        resolved_action: UserCharactersMentionAction | None = None
-        if err.code is not UserCharactersErrorCode.PARSE_UNKNOWN_ACTION:
-            err_action = getattr(err.context, "action", None)
-            if isinstance(err_action, str):
-                resolved_action = _CANONICAL_USER_CHARACTERS_MENTION_ACTIONS.get(err_action)
-        return UserCharactersMentionParseResult(
-            error=err,
-            action=resolved_action,
-            is_admin=is_admin_target_syntax(args=args),
-        )
-
-    if syntax.action in _ADMIN_ACTIONS and syntax.target_user_id is not None:
+    if syntax.is_admin_action and syntax.target_user_id is not None:
+        if syntax.target_user_id == author.id:
+            self_action: UserCharactersMentionAction = "add" if syntax.action == "admin_add" else "remove"
+            return ParsedUserCharactersMentionCommand(
+                action=self_action,
+                character_name=syntax.character_name,
+            )
         member = await resolve_guild_member_by_id(context=context, user_id=syntax.target_user_id)
         if member is None:
-            return UserCharactersMentionParseResult(
-                error=UserCharactersError.member_not_found(user_id=syntax.target_user_id, action=syntax.action),
-                action=syntax.action,
-                is_admin=True,
-            )
-        if member.id == context.author.id:
-            self_action: UserCharactersMentionAction = "add" if syntax.action == "admin_add" else "remove"
-            return UserCharactersMentionParseResult(
-                command=ParsedUserCharactersMentionCommand(action=self_action, character_name=syntax.character_name),
-                action=self_action,
-            )
+            raise UserCharactersError.member_not_found(user_id=syntax.target_user_id, action=syntax.action)
         if is_bot_or_system_user(member):
-            return UserCharactersMentionParseResult(
-                error=UserCharactersError.target_bot(user_id=member.id, action=syntax.action),
-                action=syntax.action,
-                is_admin=True,
-            )
-        return UserCharactersMentionParseResult(
-            command=ParsedUserCharactersMentionCommand(
-                action=syntax.action,
-                character_name=syntax.character_name,
-                target_member=member,
-            ),
+            raise UserCharactersError.bot_target(user_id=member.id, action=syntax.action)
+        return ParsedUserCharactersMentionCommand(
             action=syntax.action,
-            is_admin=True,
+            character_name=syntax.character_name,
+            target_member=member,
         )
 
     if syntax.action == "list" and syntax.target_user_id is not None:
@@ -234,22 +223,13 @@ async def parse_user_characters_mention_args(
             user_id=syntax.target_user_id,
         )
         if member is None:
-            return UserCharactersMentionParseResult(
-                error=UserCharactersError.member_not_found(user_id=syntax.target_user_id, action="list"),
-                action="list",
-            )
-        return UserCharactersMentionParseResult(
-            command=ParsedUserCharactersMentionCommand(
-                action="list",
-                target_member=member,
-            ),
+            raise UserCharactersError.member_not_found(user_id=syntax.target_user_id, action="list")
+        return ParsedUserCharactersMentionCommand(
             action="list",
+            target_member=member,
         )
 
-    return UserCharactersMentionParseResult(
-        command=ParsedUserCharactersMentionCommand(
-            action=syntax.action,
-            character_name=syntax.character_name,
-        ),
+    return ParsedUserCharactersMentionCommand(
         action=syntax.action,
+        character_name=syntax.character_name,
     )

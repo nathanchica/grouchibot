@@ -44,7 +44,7 @@ Server admins can add or remove characters on another member's list, for example
 - **Name already taken:** If a name is already registered by someone else, the error names the current owner. To move a name to its rightful owner, remove it from the current owner (`@grouchibot chars @squatter remove Hero`), then add it to the right user (`@grouchibot chars @owner add Hero`).
 - **Global lists:** Character lists are global across servers, so an admin's change is visible everywhere **grouchibot** runs.
 - **Autocomplete:** For admins, `/characters remove` autocomplete suggests the selected `user`'s characters. Non-admins get no suggestions for other members.
-- **Audit log:** Admin removals are written to the bot's log with the admin, target, and character.
+- **Audit log:** Admin additions and removals are written to the bot's log with the admin, target, and character.
 
 ---
 
@@ -52,8 +52,8 @@ Server admins can add or remove characters on another member's list, for example
 
 | Command | What it does |
 | :--- | :--- |
-| `/characters add <character_name> [user]` | Looks up a character on ClassicRank and prompts you to confirm before registering it to your account. `user` is admin only (see [Admin Moderation](#admin-moderation)). |
-| `/characters remove <character_name> [user]` | Removes one of your registered characters by name (with live autocomplete). `user` is admin only (see [Admin Moderation](#admin-moderation)). |
+| `/characters add <character_name> [@user]` | Looks up a character on ClassicRank and prompts you to confirm before registering it to your account. `user` is admin only (see [Admin Moderation](#admin-moderation)). |
+| `/characters remove <character_name> [@user]` | Removes one of your registered characters by name (with live autocomplete). `user` is admin only (see [Admin Moderation](#admin-moderation)). |
 | `/characters list [@user]` | Lists your registered characters (or another server member's) in insert order with ClassicRank job, level, and profile links when available. |
 | `/characters view <character_name>` | Views a Windia character's photo, job, level, and in-game fame from ClassicRank (with autocomplete from your registered characters). |
 

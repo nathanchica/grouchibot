@@ -1,13 +1,16 @@
 import logging
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
+
+import discord
 
 from data.common.errors import (
     DuplicateRecordError,
     UserCharacterAlreadyRegisteredError,
     UserCharacterCapacityError,
 )
-from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
+from data.metrics.constants import MetricName
 from data.user_characters.constants import (
     USER_CHARACTER_NAME_MAX_LENGTH,
     USER_CHARACTER_NORMALIZED_NAME_MAX_LENGTH,
@@ -20,9 +23,9 @@ from data.user_characters.validators import normalize_character_name, normalize_
 from services.classicrank.actions import lookup_classicrank_character, lookup_classicrank_characters
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 from services.classicrank.types import ClassicRankBatchLookupResult, ClassicRankLookupResult
-from services.common import resolve_now
+from services.common import authorize_server_admin, resolve_action_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
-from services.metrics import resolve_metric_user_type
+from services.metrics import record_user_scoped_metric
 from services.user_characters.errors import UserCharactersError
 from services.user_characters.types import (
     AddUserCharacterResult,
@@ -31,37 +34,103 @@ from services.user_characters.types import (
     RemoveUserCharacterResult,
     UserCharactersSnapshot,
 )
-from utils.metrics import increment_metric
 from utils.user import is_bot_or_system_user
 
 logger = logging.getLogger(__name__)
 MAX_CHARACTER_AUTOCOMPLETE_RESULTS: Final[int] = 25
 
 
-def _record_user_character_metric(
-    *,
-    metric_key: MetricName,
-    user: UserTarget,
-    ctx: GuildContext | None,
-) -> None:
-    if ctx is not None:
-        increment_metric(
-            server_id=ctx.guild_id,
-            metric_key=metric_key,
-            user_type=resolve_metric_user_type(guild_id=ctx.guild_id, user=user),
-        )
-        return
-    increment_metric(
-        server_id=GLOBAL_METRIC_SERVER_ID,
-        metric_key=metric_key,
-        user_type=MetricUserType.REGULAR,
-    )
+@dataclass(frozen=True, slots=True)
+class _ResolvedCharacterActionTarget:
+    """Resolved owner, metric attribution actor, and optional admin ID for character mutations."""
+
+    owner_user_id: int
+    owner: UserTarget
+    metric_actor: UserTarget
+    admin_actor_id: int | None = None
 
 
 def _reject_bot_target(*, user: UserTarget, action: str) -> None:
     """Rejects bot/system accounts as character owners."""
     if not isinstance(user, int) and is_bot_or_system_user(user):
-        raise UserCharactersError.target_bot(user_id=resolve_user_target_id(target=user), action=action)
+        raise UserCharactersError.bot_target(user_id=resolve_user_target_id(target=user), action=action)
+
+
+def _ensure_guild_member_target(*, target: UserTarget, guild_id: int, action: str) -> discord.Member:
+    """Verifies `target` is a `discord.Member` belonging to `guild_id`."""
+    target_id = resolve_user_target_id(target=target)
+    if not isinstance(target, discord.Member):
+        raise UserCharactersError.member_not_found(user_id=target_id, action=action)
+    target_guild_id = getattr(getattr(target, "guild", None), "id", None)
+    if isinstance(target_guild_id, int) and not isinstance(target_guild_id, bool) and target_guild_id != guild_id:
+        raise UserCharactersError.member_not_found(user_id=target_id, action=action)
+    return target
+
+
+async def _fetch_current_guild_member(
+    *,
+    guild: discord.Guild | None,
+    user_id: int,
+    action: str,
+) -> discord.Member:
+    """Fetches a member over REST (never the cache) so confirm-time membership checks are current."""
+    if guild is None:
+        raise UserCharactersError.member_not_found(user_id=user_id, action=action)
+    try:
+        member = await guild.fetch_member(user_id)
+    except discord.NotFound as err:
+        raise UserCharactersError.member_not_found(user_id=user_id, action=action) from err
+    if member is None:
+        raise UserCharactersError.member_not_found(user_id=user_id, action=action)
+    return member
+
+
+async def _resolve_character_action_target(
+    *,
+    user: UserTarget,
+    actor: discord.User | discord.Member | None,
+    ctx: GuildContext | None,
+    action: str,
+    verify_member_via_rest: bool = False,
+) -> _ResolvedCharacterActionTarget:
+    """Authorizes admin delegation when `actor != user` and validates target membership and bot status."""
+    user_id = resolve_user_target_id(target=user)
+    actor_id = resolve_user_target_id(target=actor) if actor is not None else None
+    if actor is None or actor_id == user_id:
+        _reject_bot_target(user=user, action=action)
+        return _ResolvedCharacterActionTarget(
+            owner_user_id=user_id,
+            owner=user,
+            metric_actor=actor if actor is not None else user,
+            admin_actor_id=None,
+        )
+
+    if ctx is None:
+        raise UserCharactersError.guild_only()
+
+    admin_action = f"admin_{action}"
+    await authorize_server_admin(guild_id=ctx.guild_id, user=actor)
+
+    if verify_member_via_rest:
+        resolved_owner = await _fetch_current_guild_member(
+            guild=ctx.guild,
+            user_id=user_id,
+            action=admin_action,
+        )
+    else:
+        resolved_owner = _ensure_guild_member_target(
+            target=user,
+            guild_id=ctx.guild_id,
+            action=admin_action,
+        )
+
+    _reject_bot_target(user=resolved_owner, action=admin_action)
+    return _ResolvedCharacterActionTarget(
+        owner_user_id=user_id,
+        owner=resolved_owner,
+        metric_actor=actor,
+        admin_actor_id=actor_id,
+    )
 
 
 def validate_character_name(*, raw_name: object, action: str | None = None) -> str:
@@ -150,10 +219,16 @@ async def prepare_add_user_character(
     raw_name: str | None,
     ctx: GuildContext | None = None,
     now: datetime | None = None,
+    actor: discord.User | discord.Member | None = None,
 ) -> PrepareAddUserCharacterResult:
     """Validates registration eligibility and fetches optional ClassicRank profile info prior to confirmation."""
-    user_id = resolve_user_target_id(target=user)
-    _reject_bot_target(user=user, action="add")
+    resolved = await _resolve_character_action_target(
+        user=user,
+        actor=actor,
+        ctx=ctx,
+        action="add",
+    )
+    user_id = resolved.owner_user_id
     name = validate_character_name(raw_name=raw_name, action="add")
 
     existing_by_name = await get_user_character_by_name(name=name)
@@ -212,11 +287,19 @@ async def add_user_character(
     raw_name: str | None,
     ctx: GuildContext | None = None,
     now: datetime | None = None,
+    actor: discord.User | discord.Member | None = None,
+    verify_target_member: bool = False,
 ) -> AddUserCharacterResult:
     """Validates and registers a new character for a user."""
-    user_id = resolve_user_target_id(target=user)
-    _reject_bot_target(user=user, action="add")
-    curr_time = resolve_now(now=now if now is not None else (ctx.now if ctx is not None else None))
+    resolved = await _resolve_character_action_target(
+        user=user,
+        actor=actor,
+        ctx=ctx,
+        action="add",
+        verify_member_via_rest=verify_target_member,
+    )
+    user_id = resolved.owner_user_id
+    curr_time = resolve_action_now(now=now, ctx=ctx)
     name = validate_character_name(raw_name=raw_name, action="add")
 
     try:
@@ -235,11 +318,19 @@ async def add_user_character(
             current_count=err.current_count,
         ) from err
 
-    _record_user_character_metric(
+    record_user_scoped_metric(
         metric_key=MetricName.USER_CHARACTER_ADDED,
-        user=user,
+        user=resolved.metric_actor,
         ctx=ctx,
     )
+    if resolved.admin_actor_id is not None and ctx is not None:
+        logger.info(
+            "Admin %s added character %r to user %s in server %s",
+            resolved.admin_actor_id,
+            saved.name,
+            user_id,
+            ctx.guild_id,
+        )
     return AddUserCharacterResult(character=saved)
 
 
@@ -248,9 +339,16 @@ async def remove_user_character(
     user: UserTarget,
     raw_name: str | None,
     ctx: GuildContext | None = None,
+    actor: discord.User | discord.Member | None = None,
 ) -> RemoveUserCharacterResult:
     """Validates and removes one of a user's registered characters by name."""
-    user_id = resolve_user_target_id(target=user)
+    resolved = await _resolve_character_action_target(
+        user=user,
+        actor=actor,
+        ctx=ctx,
+        action="remove",
+    )
+    user_id = resolved.owner_user_id
     name = validate_character_name(raw_name=raw_name, action="remove")
 
     deleted = await delete_user_character(
@@ -260,11 +358,19 @@ async def remove_user_character(
     if deleted is None:
         raise UserCharactersError.character_not_found(name=name)
 
-    _record_user_character_metric(
+    record_user_scoped_metric(
         metric_key=MetricName.USER_CHARACTER_REMOVED,
-        user=user,
+        user=resolved.metric_actor,
         ctx=ctx,
     )
+    if resolved.admin_actor_id is not None and ctx is not None:
+        logger.info(
+            "Admin %s removed character %r from user %s in server %s",
+            resolved.admin_actor_id,
+            deleted.name,
+            user_id,
+            ctx.guild_id,
+        )
     return RemoveUserCharacterResult(character=deleted)
 
 
@@ -274,9 +380,16 @@ async def search_user_character_candidates(
     query: str = "",
     limit: int = MAX_CHARACTER_AUTOCOMPLETE_RESULTS,
     use_cache: bool = True,
+    ctx: GuildContext | None = None,
+    actor: discord.User | discord.Member | None = None,
 ) -> list[UserCharacter]:
     """Searches a user's registered characters for slash autocomplete, ranking prefix matches first."""
     user_id = resolve_user_target_id(target=user)
+    if actor is not None and resolve_user_target_id(target=actor) != user_id:
+        if ctx is None:
+            raise UserCharactersError.guild_only()
+        await authorize_server_admin(guild_id=ctx.guild_id, user=actor)
+
     if limit <= 0:
         return []
 

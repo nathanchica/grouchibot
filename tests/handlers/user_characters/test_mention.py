@@ -22,10 +22,7 @@ from services.classicrank.types import (
 )
 from services.context import GuildContext
 from services.user_characters.errors import UserCharactersError, UserCharactersErrorCode
-from services.user_characters.parser import (
-    ParsedUserCharactersMentionCommand,
-    UserCharactersMentionParseResult,
-)
+from services.user_characters.parser import ParsedUserCharactersMentionCommand
 from services.user_characters.types import (
     CharacterAddLookupStatus,
     PrepareAddUserCharacterResult,
@@ -299,13 +296,10 @@ async def test_handle_mention_characters_add_remove_and_list():
     list_other_context = _make_context(in_guild=True, actor_id=222)
     list_other_context.reply = AsyncMock(return_value=None)
     other_snap = UserCharactersSnapshot(user_id=333, characters=())
-    parsed_other = UserCharactersMentionParseResult(
-        command=ParsedUserCharactersMentionCommand(action="list", target_member=target_member),
-        action="list",
-    )
+    parsed_other = ParsedUserCharactersMentionCommand(action="list", target_member=target_member)
     with (
         patch(
-            "handlers.user_characters.mention.parse_user_characters_mention_args",
+            "handlers.user_characters.mention.resolve_user_characters_mention_command",
             new=AsyncMock(return_value=parsed_other),
         ),
         patch(
@@ -316,7 +310,7 @@ async def test_handle_mention_characters_add_remove_and_list():
             "handlers.user_characters.mention.get_embed_color", new=AsyncMock(return_value=EmbedColor.GOLD.hex_value)
         ),
     ):
-        await handle_mention_characters(bot=bot, context=list_other_context, args="list <@333>")
+        await handle_mention_characters(bot=bot, context=list_other_context, args="list <@333000000000000001>")
     mock_other_load.assert_awaited_once()
     assert mock_other_load.await_args.kwargs["user"] is target_member
     assert mock_other_load.await_args.kwargs["use_cache"] is False
@@ -452,15 +446,14 @@ async def test_handle_mention_characters_admin_add_remove_and_authorization():
         character_name="Unscanned",
         lookup_status=CharacterAddLookupStatus.NOT_FOUND,
     )
-    admin_cfg = MagicMock()
     resolve_patch = "services.user_characters.parser.resolve_guild_member_by_id"
-    auth_patch = "handlers.user_characters.mention.authorize_guild_admin_config"
+    auth_patch = "handlers.user_characters.mention.is_authorized_admin"
 
-    # admin add: prepares for the target and sends a confirm view for the target
+    # admin add: prepares for the target with actor and sends a confirm view for the target
     context = _make_context(in_guild=True, actor_id=222)
     with (
         patch(resolve_patch, new=AsyncMock(return_value=target)),
-        patch(auth_patch, new=AsyncMock(return_value=admin_cfg)) as auth_mock,
+        patch(auth_patch, new=AsyncMock(return_value=True)) as auth_mock,
         patch(
             "handlers.user_characters.mention.prepare_add_user_character",
             new=AsyncMock(return_value=prepared),
@@ -475,20 +468,21 @@ async def test_handle_mention_characters_admin_add_remove_and_authorization():
     assert get_mention_metric_command(context=context) == "characters.admin_add"
     assert is_mention_command_succeeded(context=context) is True
     assert prepare_mock.await_args.kwargs["user"] is target
+    assert prepare_mock.await_args.kwargs["actor"] is context.author
     sent_view = context.reply.await_args.kwargs["view"]
     assert isinstance(sent_view, CharacterRegisterConfirmView)
     assert sent_view.target_user is target
     assert sent_view.author_id == 222
     sent_view.stop()
 
-    # admin remove: removes from target and replies with target-aware message
+    # admin remove: removes from target with actor and replies with target-aware message
     removed = RemoveUserCharacterResult(
         character=UserCharacter(id=1, user_id=555000000000000001, name="Hero", normalized_name="hero", created_at=t0),
     )
     context = _make_context(in_guild=True, actor_id=222)
     with (
         patch(resolve_patch, new=AsyncMock(return_value=target)),
-        patch(auth_patch, new=AsyncMock(return_value=admin_cfg)),
+        patch(auth_patch, new=AsyncMock(return_value=True)),
         patch(
             "handlers.user_characters.mention.remove_user_character",
             new=AsyncMock(return_value=removed),
@@ -497,6 +491,7 @@ async def test_handle_mention_characters_admin_add_remove_and_authorization():
         await handle_mention_characters(bot=bot, context=context, args="<@555000000000000001> remove Hero")
     assert get_mention_metric_command(context=context) == "characters.admin_remove"
     assert remove_mock.await_args.kwargs["user"] is target
+    assert remove_mock.await_args.kwargs["actor"] is context.author
     assert is_mention_command_succeeded(context=context) is True
     assert context.reply.await_args.args == (
         format_character_removed_message(result=removed, target_user_id=555000000000000001),
@@ -506,7 +501,7 @@ async def test_handle_mention_characters_admin_add_remove_and_authorization():
     context = _make_context(in_guild=True, actor_id=222)
     with (
         patch(resolve_patch, new=AsyncMock(return_value=target)),
-        patch(auth_patch, new=AsyncMock(return_value=admin_cfg)),
+        patch(auth_patch, new=AsyncMock(return_value=True)),
         patch(
             "handlers.user_characters.mention.remove_user_character",
             new=AsyncMock(side_effect=UserCharactersError.character_not_found(name="Ghost")),
@@ -516,26 +511,28 @@ async def test_handle_mention_characters_admin_add_remove_and_authorization():
     assert get_command_metric_outcome(target=context) is MetricOutcome.REJECTED
     assert "<@555000000000000001>" in context.reply.await_args.args[0]
 
-    # non-admin: authorization fails first, nothing is dispatched or parsed-error replied by the handler
+    # non-admin: authorization fails BEFORE member resolution (zero REST fetch_member calls) or dispatch
     context = _make_context(in_guild=True, actor_id=222)
     with (
-        patch(resolve_patch, new=AsyncMock(return_value=target)),
-        patch(auth_patch, new=AsyncMock(return_value=None)),
+        patch(resolve_patch, new=AsyncMock(return_value=target)) as resolve_mock,
+        patch(auth_patch, new=AsyncMock(return_value=False)),
         patch("handlers.user_characters.mention.remove_user_character", new=AsyncMock()) as remove_mock,
         patch("handlers.user_characters.mention.prepare_add_user_character", new=AsyncMock()) as prepare_mock,
     ):
         await handle_mention_characters(bot=bot, context=context, args="<@555000000000000001> remove Hero")
         await handle_mention_characters(bot=bot, context=context, args="<@555000000000000001> add")
+        await handle_mention_characters(bot=bot, context=context, args="<@555000000000000001> add Hero")
+    resolve_mock.assert_not_awaited()
     remove_mock.assert_not_awaited()
     prepare_mock.assert_not_awaited()
     context.reply.assert_not_awaited()
 
     # admin parse errors are shown once authorized
     context = _make_context(in_guild=True, actor_id=222)
-    with patch(auth_patch, new=AsyncMock(return_value=admin_cfg)):
+    with patch(auth_patch, new=AsyncMock(return_value=True)):
         await handle_mention_characters(bot=bot, context=context, args="<@555000000000000001> add")
     assert get_command_metric_outcome(target=context) is MetricOutcome.REJECTED
-    assert "@user add|remove" in context.reply.await_args.args[0]
+    assert "@user add <character_name>" in context.reply.await_args.args[0]
 
     # bot target is rejected after authorization
     bot_target = _make_target(user_id=556000000000000001)
@@ -543,7 +540,7 @@ async def test_handle_mention_characters_admin_add_remove_and_authorization():
     context = _make_context(in_guild=True, actor_id=222)
     with (
         patch(resolve_patch, new=AsyncMock(return_value=bot_target)),
-        patch(auth_patch, new=AsyncMock(return_value=admin_cfg)),
+        patch(auth_patch, new=AsyncMock(return_value=True)),
         patch("handlers.user_characters.mention.prepare_add_user_character", new=AsyncMock()) as prepare_mock,
     ):
         await handle_mention_characters(bot=bot, context=context, args="<@556000000000000001> add Hero")
@@ -554,15 +551,15 @@ async def test_handle_mention_characters_admin_add_remove_and_authorization():
     context = _make_context(in_guild=True, actor_id=222)
     with (
         patch(resolve_patch, new=AsyncMock(return_value=None)),
-        patch(auth_patch, new=AsyncMock(return_value=admin_cfg)),
+        patch(auth_patch, new=AsyncMock(return_value=True)),
     ):
         await handle_mention_characters(bot=bot, context=context, args="<@557000000000000001> add Hero")
     assert context.reply.await_args.args == ("Could not find server member <@557000000000000001>.",)
 
-    # self-mention behaves like the plain command with no admin check
+    # self-mention (valid and missing-name) behaves like the plain command with no admin check and no member lookup
     context = _make_context(in_guild=True, actor_id=222000000000000001)
     with (
-        patch(resolve_patch, new=AsyncMock(return_value=context.author)),
+        patch(resolve_patch, new=AsyncMock()) as resolve_mock,
         patch(auth_patch, new=AsyncMock()) as auth_mock,
         patch(
             "handlers.user_characters.mention.prepare_add_user_character",
@@ -577,6 +574,22 @@ async def test_handle_mention_characters_admin_add_remove_and_authorization():
         context.author.system = False
         await handle_mention_characters(bot=bot, context=context, args="<@222000000000000001> add Unscanned")
     auth_mock.assert_not_awaited()
+    resolve_mock.assert_not_awaited()
     assert get_mention_metric_command(context=context) == "characters.add"
     assert prepare_mock.await_args.kwargs["user"] is context.author
     context.reply.await_args.kwargs["view"].stop()
+
+    self_missing_context = _make_context(in_guild=True, actor_id=222000000000000001)
+    with patch(auth_patch, new=AsyncMock()) as auth_mock:
+        await handle_mention_characters(bot=bot, context=self_missing_context, args="<@222000000000000001> add")
+    auth_mock.assert_not_awaited()
+    assert get_mention_metric_command(context=self_missing_context) == "characters.add"
+    assert "Usage: `characters add <character_name>`" in self_missing_context.reply.await_args.args[0]
+
+    # malformed mention prefix returns unknown action without calling is_authorized_admin
+    malformed_context = _make_context(in_guild=True, actor_id=222)
+    with patch(auth_patch, new=AsyncMock()) as auth_mock:
+        await handle_mention_characters(bot=bot, context=malformed_context, args="<@foo add Hero")
+    auth_mock.assert_not_awaited()
+    assert get_command_metric_outcome(target=malformed_context) is MetricOutcome.REJECTED
+    assert "Unknown characters subcommand" in malformed_context.reply.await_args.args[0]

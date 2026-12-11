@@ -70,6 +70,16 @@ def extract_user_id(*, token: str) -> int | None:
     return int(raw_id)
 
 
+def extract_leading_user_mention_id(*, text: str | None) -> int | None:
+    """Returns the Discord user ID when `text` starts with a `<@id>` / `<@!id>` mention, else None."""
+    if not text:
+        return None
+    match = _USER_MENTION_PREFIX_RE.match(text.lstrip())
+    if match is None:
+        return None
+    return int(match.group(1))
+
+
 def extract_user_mentions(
     *,
     text: str | None,

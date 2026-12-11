@@ -81,40 +81,27 @@ def format_character_register_prompt(
 ) -> str:
     """Formats the registration confirmation prompt based on the ClassicRank lookup status."""
     escaped_name = escape_discord_text(text=prepared.character_name, escape_brackets=True)
-    if target_user_id is not None:
-        target = f"<@{target_user_id}>"
-        confirm_line = f"Are you sure the name is correct and still want to register **{escaped_name}** to {target}?"
-        match prepared.lookup_status:
-            case CharacterAddLookupStatus.FOUND:
-                return f"Please confirm that this is {target}'s character"
-            case CharacterAddLookupStatus.NOT_FOUND:
-                return (
-                    f"Character **{escaped_name}** was not found on ClassicRank. "
-                    "That character might not have been scanned yet, or the character may be in a different world "
-                    "(only Windia is currently supported).\n"
-                    f"{confirm_line}"
-                )
-            case CharacterAddLookupStatus.UNAVAILABLE:
-                return (
-                    f"Could not fetch character info for **{escaped_name}** from ClassicRank right now.\n{confirm_line}"
-                )
-            case _:
-                assert_never(prepared.lookup_status)
+    target = f"<@{target_user_id}>" if target_user_id is not None else None
+    confirm_line = (
+        f"Are you sure the name is correct and still want to register **{escaped_name}** to {target}?"
+        if target is not None
+        else f"Are you sure you typed your character name correctly and still want to register **{escaped_name}**?"
+    )
     match prepared.lookup_status:
         case CharacterAddLookupStatus.FOUND:
+            if target is not None:
+                return f"Please confirm that this is {target}'s character"
             return CHARACTER_REGISTER_CONFIRM_PROMPT
         case CharacterAddLookupStatus.NOT_FOUND:
+            owner_scope = "the character" if target is not None else "your character"
             return (
                 f"Character **{escaped_name}** was not found on ClassicRank. "
-                "That character might not have been scanned yet, or your character may be in a different world "
+                f"That character might not have been scanned yet, or {owner_scope} may be in a different world "
                 "(only Windia is currently supported).\n"
-                f"Are you sure you typed your character name correctly and still want to register **{escaped_name}**?"
+                f"{confirm_line}"
             )
         case CharacterAddLookupStatus.UNAVAILABLE:
-            return (
-                f"Could not fetch character info for **{escaped_name}** from ClassicRank right now.\n"
-                f"Are you sure you typed your character name correctly and still want to register **{escaped_name}**?"
-            )
+            return f"Could not fetch character info for **{escaped_name}** from ClassicRank right now.\n{confirm_line}"
         case _:
             assert_never(prepared.lookup_status)
 
@@ -295,6 +282,10 @@ def format_user_characters_error_message(*, error: UserCharactersError, target_u
     is_admin_action = isinstance(ctx.action, str) and ctx.action.startswith("admin")
     match error.code:
         case UserCharactersErrorCode.NAME_MISSING:
+            if ctx.action == "admin_add":
+                return "Please provide a character name to add (Usage: `characters @user add <character_name>`)."
+            if ctx.action == "admin_remove":
+                return "Please provide a character name to remove (Usage: `characters @user remove <character_name>`)."
             if is_admin_action:
                 return "Please provide a character name (Usage: `characters @user add|remove <character_name>`)."
             if ctx.action == "add":
@@ -336,7 +327,9 @@ def format_user_characters_error_message(*, error: UserCharactersError, target_u
                 return f"You don't have a registered character named **{escape_discord_text(text=ctx.name)}**."
             return "Could not find that registered character."
         case UserCharactersErrorCode.MEMBER_NOT_FOUND:
-            return f"Could not find server member <@{ctx.user_id}>."
+            if ctx.user_id:
+                return f"Could not find server member <@{ctx.user_id}>."
+            return "Could not find that server member."
         case UserCharactersErrorCode.PARSE_UNEXPECTED_ARGS:
             if ctx.action == "help":
                 return "Usage: `characters help`"
@@ -344,7 +337,7 @@ def format_user_characters_error_message(*, error: UserCharactersError, target_u
         case UserCharactersErrorCode.PARSE_UNKNOWN_ACTION:
             safe_token = format_code_preview(text=ctx.token or "")
             return f"Unknown characters subcommand `{safe_token}`. Run `characters` for usage."
-        case UserCharactersErrorCode.TARGET_BOT:
+        case UserCharactersErrorCode.BOT_TARGET:
             return "Bots cannot have registered characters."
         case UserCharactersErrorCode.PARSE_ADMIN_USAGE:
             return "Usage: `characters @user add <character_name>` or `characters @user remove <character_name>`"

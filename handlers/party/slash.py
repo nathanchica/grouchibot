@@ -6,6 +6,7 @@ from discord.ext import commands
 
 from data.metrics.constants import MetricOutcome
 from handlers.common import (
+    extract_namespace_user_id,
     mark_command_error_outcome,
     set_command_metric_outcome,
     validate_interaction_guild,
@@ -111,21 +112,6 @@ async def handle_slash_party_alias_autocomplete(
     return build_party_autocomplete_choices(entries=entries)
 
 
-def _extract_namespace_user_id(*, interaction: discord.Interaction, param_name: str = "user") -> int | None:
-    raw = getattr(getattr(interaction, "namespace", None), param_name, None)
-    if isinstance(raw, int) and not isinstance(raw, bool):
-        return raw
-    if isinstance(raw, str):
-        stripped = raw.strip()
-        if stripped.isdigit():
-            return int(stripped)
-        return None
-    raw_id = getattr(raw, "id", None)
-    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
-        return raw_id
-    return None
-
-
 def _extract_namespace_alias(*, interaction: discord.Interaction, param_name: str) -> str | None:
     raw = getattr(getattr(interaction, "namespace", None), param_name, None)
     if isinstance(raw, str):
@@ -140,7 +126,7 @@ async def handle_slash_party_move_from_autocomplete(
     current: str,
 ) -> list[app_commands.Choice[str]]:
     """Returns `from_party` autocomplete choices scoped to the selected `user`, excluding `to_party`."""
-    target_user_id = _extract_namespace_user_id(interaction=interaction, param_name="user")
+    target_user_id = extract_namespace_user_id(interaction=interaction, param_name="user")
     excluded_to = _extract_namespace_alias(interaction=interaction, param_name="to_party")
     if target_user_id is not None:
         return await handle_slash_party_alias_autocomplete(

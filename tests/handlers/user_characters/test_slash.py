@@ -104,11 +104,13 @@ async def test_handle_slash_characters_remove_autocomplete_cases():
             current="he",
         )
 
-    mock_search.assert_awaited_once_with(
-        user=guild_only_id_interaction.user,
-        query="he",
-        use_cache=True,
-    )
+    assert mock_search.await_args is not None
+    assert mock_search.await_args.kwargs["user"] is guild_only_id_interaction.user
+    assert mock_search.await_args.kwargs["actor"] is guild_only_id_interaction.user
+    assert isinstance(mock_search.await_args.kwargs["ctx"], GuildContext)
+    assert mock_search.await_args.kwargs["ctx"].guild_id == 111
+    assert mock_search.await_args.kwargs["query"] == "he"
+    assert mock_search.await_args.kwargs["use_cache"] is True
     assert len(choices) == 1
     assert isinstance(choices[0], app_commands.Choice)
     assert choices[0].name == "Hero"
@@ -624,7 +626,6 @@ def _make_target(*, user_id: int = 555, bot: bool = False) -> MagicMock:
 
 async def test_handle_slash_characters_admin_target_add_and_remove():
     target = _make_target()
-    auth_patch = "handlers.user_characters.slash.authorize_server_admin"
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
 
     # admin add targets the member and passes target_user to the confirm view
@@ -635,7 +636,6 @@ async def test_handle_slash_characters_admin_target_add_and_remove():
     interaction = _make_interaction(guild_id=111, actor_id=222)
     interaction.followup.send = AsyncMock(return_value=MagicMock(spec=discord.Message))
     with (
-        patch(auth_patch, new=AsyncMock()) as auth_mock,
         patch(
             "handlers.user_characters.slash.prepare_add_user_character",
             new=AsyncMock(return_value=prepared),
@@ -646,8 +646,10 @@ async def test_handle_slash_characters_admin_target_add_and_remove():
         ),
     ):
         await handle_slash_characters_add(interaction=interaction, character_name="Unscanned", user=target)
-    auth_mock.assert_awaited_once_with(guild_id=111, user=interaction.user)
+    interaction.response.defer.assert_awaited_once_with()
     assert mock_prepare.await_args.kwargs["user"] is target
+    assert mock_prepare.await_args.kwargs["actor"] is interaction.user
+    assert mock_prepare.await_args.kwargs["raw_name"] == "Unscanned"
     view = interaction.followup.send.await_args.kwargs["view"]
     assert isinstance(view, CharacterRegisterConfirmView)
     assert view.target_user is target
@@ -659,24 +661,22 @@ async def test_handle_slash_characters_admin_target_add_and_remove():
         character=UserCharacter(id=1, user_id=555, name="Hero", normalized_name="hero", created_at=t0),
     )
     interaction = _make_interaction(guild_id=111, actor_id=222)
-    with (
-        patch(auth_patch, new=AsyncMock()),
-        patch(
-            "handlers.user_characters.slash.remove_user_character",
-            new=AsyncMock(return_value=removed),
-        ) as mock_remove,
-    ):
+    with patch(
+        "handlers.user_characters.slash.remove_user_character",
+        new=AsyncMock(return_value=removed),
+    ) as mock_remove:
         await handle_slash_characters_remove(interaction=interaction, character_name="Hero", user=target)
+    interaction.response.defer.assert_awaited_once_with()
     assert mock_remove.await_args.kwargs["user"] is target
+    assert mock_remove.await_args.kwargs["actor"] is interaction.user
     assert interaction.followup.send.await_args.args == (
         format_character_removed_message(result=removed, target_user_id=555),
     )
     _assert_allowed_mentions_none(interaction.followup.send)
 
-    # domain rejection on admin remove names the target
+    # domain rejection on admin remove names the target ephemerally via followup
     interaction = _make_interaction(guild_id=111, actor_id=222)
     with (
-        patch(auth_patch, new=AsyncMock()),
         patch(
             "handlers.user_characters.slash.remove_user_character",
             new=AsyncMock(side_effect=UserCharactersError.character_not_found(name="Ghost")),
@@ -684,6 +684,7 @@ async def test_handle_slash_characters_admin_target_add_and_remove():
         patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err,
     ):
         await handle_slash_characters_remove(interaction=interaction, character_name="Ghost", user=target)
+    assert get_command_metric_outcome(target=interaction) is MetricOutcome.REJECTED
     assert "<@555>" in mock_err.await_args.kwargs["message"]
 
 
@@ -691,75 +692,72 @@ async def test_handle_slash_characters_admin_target_rejections_and_self():
     from services.errors import AdminPermissionError
     from utils.constants import ADMIN_PERMISSION_ERROR
 
-    auth_patch = "handlers.user_characters.slash.authorize_server_admin"
     target = _make_target()
 
-    for handler in (handle_slash_characters_add, handle_slash_characters_remove):
-        service = "prepare_add_user_character" if handler is handle_slash_characters_add else "remove_user_character"
+    for handler, service_name in (
+        (handle_slash_characters_add, "prepare_add_user_character"),
+        (handle_slash_characters_remove, "remove_user_character"),
+    ):
+        # non-admin (including bot, non-Member, or bad-name inputs) defers and gets ADMIN_PERMISSION_ERROR ephemerally
+        plain_user = MagicMock(spec=discord.User)
+        plain_user.id = 778
+        for passed_target, raw_name in (
+            (target, "Hero"),
+            (_make_target(user_id=556, bot=True), "Hero"),
+            (plain_user, "Hero"),
+            (target, "   "),
+            (target, "x" * 200),
+        ):
+            interaction = _make_interaction(guild_id=111, actor_id=222)
+            with (
+                patch(
+                    f"handlers.user_characters.slash.{service_name}",
+                    new=AsyncMock(side_effect=AdminPermissionError()),
+                ) as mock_service,
+                patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err,
+            ):
+                await handler(interaction=interaction, character_name=raw_name, user=passed_target)  # type: ignore[arg-type]
+            interaction.response.defer.assert_awaited_once_with()
+            mock_service.assert_awaited_once()
+            mock_err.assert_awaited_once_with(interaction=interaction, message=ADMIN_PERMISSION_ERROR)
+            assert get_command_metric_outcome(target=interaction) is MetricOutcome.REJECTED
 
-        # non-admin rejected ephemerally before defer; no service call
+        # UserCharactersError rejections (MEMBER_NOT_FOUND, BOT_TARGET) send ephemeral followup error
+        for err, expected_msg in (
+            (UserCharactersError.member_not_found(user_id=777, action="admin"), "Could not find server member <@777>."),
+            (UserCharactersError.bot_target(user_id=556, action="admin"), "Bots cannot have registered characters."),
+        ):
+            interaction = _make_interaction(guild_id=111, actor_id=222)
+            with (
+                patch(
+                    f"handlers.user_characters.slash.{service_name}",
+                    new=AsyncMock(side_effect=err),
+                ),
+                patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err,
+            ):
+                await handler(interaction=interaction, character_name="Hero", user=target)
+            mock_err.assert_awaited_once_with(interaction=interaction, message=expected_msg)
+            assert get_command_metric_outcome(target=interaction) is MetricOutcome.REJECTED
+
+        # DatabaseUnavailableError marks DB_ERROR and sends GENERIC_ERROR ephemerally
         interaction = _make_interaction(guild_id=111, actor_id=222)
         with (
-            patch(auth_patch, new=AsyncMock(side_effect=AdminPermissionError())),
-            patch(f"handlers.user_characters.slash.{service}", new=AsyncMock()) as mock_service,
+            patch(
+                f"handlers.user_characters.slash.{service_name}",
+                new=AsyncMock(side_effect=DatabaseUnavailableError("db down")),
+            ),
+            patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err,
         ):
             await handler(interaction=interaction, character_name="Hero", user=target)
-        mock_service.assert_not_awaited()
-        interaction.response.defer.assert_not_awaited()
-        assert interaction.response.send_message.await_args.args == (ADMIN_PERMISSION_ERROR,)
-        assert interaction.response.send_message.await_args.kwargs["ephemeral"] is True
-        assert get_command_metric_outcome(target=interaction) is MetricOutcome.REJECTED
+        assert get_command_metric_outcome(target=interaction) is MetricOutcome.DB_ERROR
+        mock_err.assert_awaited_once_with(interaction=interaction, message=GENERIC_ERROR)
 
-        # non-admins get only the permission error, even for bot / non-Member targets
-        for hidden_target in (_make_target(user_id=556, bot=True), plain_hidden := MagicMock(spec=discord.User)):
-            if hidden_target is plain_hidden:
-                hidden_target.id = 778
-            interaction = _make_interaction(guild_id=111, actor_id=222)
-            with (
-                patch(auth_patch, new=AsyncMock(side_effect=AdminPermissionError())),
-                patch(f"handlers.user_characters.slash.{service}", new=AsyncMock()) as mock_service,
-            ):
-                await handler(interaction=interaction, character_name="Hero", user=hidden_target)  # type: ignore[arg-type]
-            mock_service.assert_not_awaited()
-            assert interaction.response.send_message.await_args.args == (ADMIN_PERMISSION_ERROR,)
+    # self passed as user: validates pre-defer on bad name, and passes target_user=None
+    bad_self = _make_interaction(guild_id=111, actor_id=222)
+    await handle_slash_characters_add(interaction=bad_self, character_name="   ", user=bad_self.user)
+    bad_self.response.defer.assert_not_awaited()
+    assert bad_self.response.send_message.await_args.kwargs["ephemeral"] is True
 
-        # non-admins get the permission error before any name validation
-        for bad_name in ("   ", "x" * 200):
-            interaction = _make_interaction(guild_id=111, actor_id=222)
-            with (
-                patch(auth_patch, new=AsyncMock(side_effect=AdminPermissionError())),
-                patch(f"handlers.user_characters.slash.{service}", new=AsyncMock()) as mock_service,
-            ):
-                await handler(interaction=interaction, character_name=bad_name, user=target)
-            mock_service.assert_not_awaited()
-            interaction.response.defer.assert_not_awaited()
-            assert interaction.response.send_message.await_args.args == (ADMIN_PERMISSION_ERROR,)
-
-        # non-Member user object
-        interaction = _make_interaction(guild_id=111, actor_id=222)
-        plain_user = MagicMock(spec=discord.User)
-        plain_user.id = 777
-        with (
-            patch(auth_patch, new=AsyncMock()) as auth_mock,
-            patch(f"handlers.user_characters.slash.{service}", new=AsyncMock()) as mock_service,
-        ):
-            await handler(interaction=interaction, character_name="Hero", user=plain_user)  # type: ignore[arg-type]
-        auth_mock.assert_awaited_once_with(guild_id=111, user=interaction.user)
-        mock_service.assert_not_awaited()
-        assert interaction.response.send_message.await_args.args == ("Could not find server member <@777>.",)
-
-        # bot target
-        interaction = _make_interaction(guild_id=111, actor_id=222)
-        with (
-            patch(auth_patch, new=AsyncMock()) as auth_mock,
-            patch(f"handlers.user_characters.slash.{service}", new=AsyncMock()) as mock_service,
-        ):
-            await handler(interaction=interaction, character_name="Hero", user=_make_target(user_id=556, bot=True))
-        auth_mock.assert_awaited_once_with(guild_id=111, user=interaction.user)
-        mock_service.assert_not_awaited()
-        assert interaction.response.send_message.await_args.args == ("Bots cannot have registered characters.",)
-
-    # self passed as user: normal path, no admin check, no target
     interaction = _make_interaction(guild_id=111, actor_id=222)
     removed = RemoveUserCharacterResult(
         character=UserCharacter(
@@ -770,16 +768,13 @@ async def test_handle_slash_characters_admin_target_rejections_and_self():
             created_at=datetime(2026, 12, 9, tzinfo=UTC),
         ),
     )
-    with (
-        patch(auth_patch, new=AsyncMock()) as auth_mock,
-        patch(
-            "handlers.user_characters.slash.remove_user_character",
-            new=AsyncMock(return_value=removed),
-        ) as mock_remove,
-    ):
+    with patch(
+        "handlers.user_characters.slash.remove_user_character",
+        new=AsyncMock(return_value=removed),
+    ) as mock_remove:
         await handle_slash_characters_remove(interaction=interaction, character_name="Hero", user=interaction.user)
-    auth_mock.assert_not_awaited()
     assert mock_remove.await_args.kwargs["user"] is interaction.user
+    assert mock_remove.await_args.kwargs["actor"] is interaction.user
     assert interaction.followup.send.await_args.args == (format_character_removed_message(result=removed),)
 
 
@@ -795,32 +790,30 @@ async def test_handle_slash_characters_remove_autocomplete_uses_namespace_user()
         interaction = _make_interaction(guild_id=111, actor_id=222)
         interaction.namespace = MagicMock()
         interaction.namespace.user = raw_user
-        with (
-            patch("handlers.user_characters.slash.authorize_server_admin", new=AsyncMock()) as mock_auth,
-            patch(
-                "handlers.user_characters.slash.search_user_character_candidates",
-                new=AsyncMock(return_value=[hero]),
-            ) as mock_search,
-        ):
+        with patch(
+            "handlers.user_characters.slash.search_user_character_candidates",
+            new=AsyncMock(return_value=[hero]),
+        ) as mock_search:
             choices = await handle_slash_characters_remove_autocomplete(interaction=interaction, current="he")
-        mock_auth.assert_awaited_once_with(guild_id=111, user=interaction.user)
-        mock_search.assert_awaited_once_with(user=expected, query="he", use_cache=True)
+        assert mock_search.await_args.kwargs["user"] == expected
+        assert mock_search.await_args.kwargs["actor"] is interaction.user
+        assert isinstance(mock_search.await_args.kwargs["ctx"], GuildContext)
+        assert mock_search.await_args.kwargs["ctx"].guild_id == 111
+        assert mock_search.await_args.kwargs["query"] == "he"
+        assert mock_search.await_args.kwargs["use_cache"] is True
         assert [c.value for c in choices] == ["Hero"]
 
     # Namespace user equal to caller falls back to the caller
     interaction = _make_interaction(guild_id=111, actor_id=222)
     interaction.namespace = MagicMock()
     interaction.namespace.user = _make_target(user_id=222)
-    with (
-        patch("handlers.user_characters.slash.authorize_server_admin", new=AsyncMock()) as mock_auth,
-        patch(
-            "handlers.user_characters.slash.search_user_character_candidates",
-            new=AsyncMock(return_value=[]),
-        ) as mock_search,
-    ):
+    with patch(
+        "handlers.user_characters.slash.search_user_character_candidates",
+        new=AsyncMock(return_value=[]),
+    ) as mock_search:
         await handle_slash_characters_remove_autocomplete(interaction=interaction, current="")
-    mock_auth.assert_not_awaited()
-    mock_search.assert_awaited_once_with(user=interaction.user, query="", use_cache=True)
+    assert mock_search.await_args.kwargs["user"] is interaction.user
+    assert mock_search.await_args.kwargs["actor"] is interaction.user
 
     # Non-admins get no suggestions for other members and no error outcome is recorded
     from services.errors import AdminPermissionError
@@ -828,17 +821,10 @@ async def test_handle_slash_characters_remove_autocomplete_uses_namespace_user()
     interaction = _make_interaction(guild_id=111, actor_id=222)
     interaction.namespace = MagicMock()
     interaction.namespace.user = _make_target(user_id=555)
-    with (
-        patch(
-            "handlers.user_characters.slash.authorize_server_admin",
-            new=AsyncMock(side_effect=AdminPermissionError()),
-        ),
-        patch(
-            "handlers.user_characters.slash.search_user_character_candidates",
-            new=AsyncMock(return_value=[hero]),
-        ) as mock_search,
+    with patch(
+        "handlers.user_characters.slash.search_user_character_candidates",
+        new=AsyncMock(side_effect=AdminPermissionError()),
     ):
         denied = await handle_slash_characters_remove_autocomplete(interaction=interaction, current="he")
     assert denied == []
-    mock_search.assert_not_awaited()
     assert get_command_metric_outcome(target=interaction) is not MetricOutcome.ERROR

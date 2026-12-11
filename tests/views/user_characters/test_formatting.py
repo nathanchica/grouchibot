@@ -676,9 +676,16 @@ def test_admin_target_formatting_variants() -> None:
     assert fmt(error=err(UserCharactersErrorCode.CHARACTER_NOT_FOUND, name="Hero"), target_user_id=5) == (
         "<@5> doesn't have a registered character named **Hero**."
     )
-    assert fmt(error=err(UserCharactersErrorCode.TARGET_BOT, user_id="5", action="admin_add")) == (
+    assert fmt(error=err(UserCharactersErrorCode.BOT_TARGET, user_id="5", action="admin_add")) == (
         "Bots cannot have registered characters."
     )
+    assert fmt(error=err(UserCharactersErrorCode.MEMBER_NOT_FOUND, action="admin_add")) == (
+        "Could not find that server member."
+    )
     assert "characters @user add <character_name>" in fmt(error=err(UserCharactersErrorCode.PARSE_ADMIN_USAGE))
-    assert "@user add|remove" in fmt(error=err(UserCharactersErrorCode.NAME_MISSING, action="admin_add"))
+    assert "@user add <character_name>" in fmt(error=err(UserCharactersErrorCode.NAME_MISSING, action="admin_add"))
+    assert "@user remove <character_name>" in fmt(
+        error=err(UserCharactersErrorCode.NAME_MISSING, action="admin_remove")
+    )
+    assert "@user add|remove <character_name>" in fmt(error=err(UserCharactersErrorCode.NAME_MISSING, action="admin"))
     assert "@user add|remove" in fmt(error=err(UserCharactersErrorCode.PARSE_MULTIPLE_TARGETS, action="admin"))

@@ -3,7 +3,6 @@ import logging
 import discord
 
 from data.user_characters.models import UserCharacter
-from services.common import authorize_server_admin
 from services.errors import AdminPermissionError
 from services.user_characters.actions import add_user_character
 from services.user_characters.errors import UserCharactersError, UserCharactersErrorCode
@@ -11,9 +10,11 @@ from services.user_characters.types import PrepareAddUserCharacterResult
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from views.common import (
+    CALLER_ONLY_CONTROL_ERROR,
     CALLER_ONLY_USER_CONTROL_ERROR,
     ViewContext,
     ViewContextMixin,
+    authorize_admin_interaction,
     authorize_caller_interaction,
     edit_view_from_interaction,
     safe_edit_layout_view,
@@ -33,16 +34,6 @@ from views.user_characters.formatting import (
 logger = logging.getLogger(__name__)
 
 
-async def _fetch_current_member(*, guild: discord.Guild | None, user_id: int) -> discord.Member | None:
-    """Fetches a member over REST (never the cache) so confirm-time membership checks are current."""
-    if guild is None:
-        return None
-    try:
-        return await guild.fetch_member(user_id)
-    except discord.NotFound:
-        return None
-
-
 class _ConfirmRegisterButton(discord.ui.Button["CharacterRegisterConfirmView"]):
     def __init__(self) -> None:
         super().__init__(label="Confirm", style=discord.ButtonStyle.success)
@@ -54,11 +45,18 @@ class _ConfirmRegisterButton(discord.ui.Button["CharacterRegisterConfirmView"]):
         if not view.is_ephemeral and view.message is None and interaction.message is not None:
             view.message = interaction.message
 
-        if not await authorize_caller_interaction(
-            interaction=interaction,
-            author_id=view.author_id,
-            caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
-        ):
+        if view.target_user is not None:
+            authorized = await authorize_admin_interaction(
+                interaction=interaction,
+                author_id=view.author_id,
+            )
+        else:
+            authorized = await authorize_caller_interaction(
+                interaction=interaction,
+                author_id=view.author_id,
+                caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
+            )
+        if not authorized:
             return
 
         if view._resolved or view._is_busy:
@@ -70,20 +68,12 @@ class _ConfirmRegisterButton(discord.ui.Button["CharacterRegisterConfirmView"]):
         try:
             ctx = view.sync_guild_context(interaction=interaction)
             try:
-                owner: discord.abc.User = interaction.user
-                if view.target_user is not None:
-                    await authorize_server_admin(
-                        guild_id=ctx.guild_id if ctx.guild_id is not None else interaction.guild_id,
-                        user=interaction.user,
-                    )
-                    fresh = await _fetch_current_member(guild=interaction.guild, user_id=view.target_user.id)
-                    if fresh is None:
-                        raise UserCharactersError.member_not_found(user_id=view.target_user.id, action="admin_add")
-                    owner = fresh
                 result = await add_user_character(
-                    user=owner,  # type: ignore[arg-type]
+                    user=view.target_user if view.target_user is not None else interaction.user,
+                    actor=interaction.user if view.target_user is not None else None,
                     raw_name=view.character_name,
                     ctx=ctx,
+                    verify_target_member=view.target_user is not None,
                 )
             except AdminPermissionError:
                 await send_ephemeral_notice(interaction=interaction, message=ADMIN_PERMISSION_ERROR)
@@ -92,7 +82,7 @@ class _ConfirmRegisterButton(discord.ui.Button["CharacterRegisterConfirmView"]):
                 if err.code in (
                     UserCharactersErrorCode.ALREADY_EXISTS,
                     UserCharactersErrorCode.ALREADY_REGISTERED_BY_OTHER,
-                    UserCharactersErrorCode.TARGET_BOT,
+                    UserCharactersErrorCode.BOT_TARGET,
                     UserCharactersErrorCode.MEMBER_NOT_FOUND,
                 ):
                     view._resolved = True
@@ -115,7 +105,7 @@ class _ConfirmRegisterButton(discord.ui.Button["CharacterRegisterConfirmView"]):
                 logger.exception(
                     "Failed to register character %r for user %s in server %s",
                     view.character_name,
-                    interaction.user.id,
+                    view.target_user_id if view.target_user_id is not None else interaction.user.id,
                     ctx.guild_id,
                 )
                 await send_ephemeral_notice(
@@ -148,10 +138,11 @@ class _CancelRegisterButton(discord.ui.Button["CharacterRegisterConfirmView"]):
         if not view.is_ephemeral and view.message is None and interaction.message is not None:
             view.message = interaction.message
 
+        caller_error = CALLER_ONLY_CONTROL_ERROR if view.target_user is not None else CALLER_ONLY_USER_CONTROL_ERROR
         if not await authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
-            caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
+            caller_error=caller_error,
         ):
             return
 
@@ -179,7 +170,7 @@ class CharacterRegisterConfirmView(ViewContextMixin, discord.ui.LayoutView):
         is_ephemeral: bool = False,
         interaction: discord.Interaction | None = None,
         timeout: float = CHARACTER_REGISTER_CONFIRM_TIMEOUT_SECONDS,
-        target_user: discord.abc.User | None = None,
+        target_user: discord.Member | discord.User | None = None,
     ) -> None:
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx

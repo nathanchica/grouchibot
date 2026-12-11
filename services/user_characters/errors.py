@@ -27,7 +27,7 @@ class UserCharactersErrorCode(StrEnum):
     MEMBER_NOT_FOUND = "user_character_member_not_found"
 
     # Target restrictions
-    TARGET_BOT = "user_character_target_bot"
+    BOT_TARGET = "user_character_bot_target"
 
     # Conflict
     ALREADY_EXISTS = "user_character_already_exists"
@@ -114,9 +114,9 @@ class UserCharactersError(ServiceError[UserCharactersCode, UserCharactersContext
         )
 
     @classmethod
-    def target_bot(cls, *, user_id: int | str, action: str = "add") -> Self:
+    def bot_target(cls, *, user_id: int | str, action: str = "add") -> Self:
         return cls(
-            code=UserCharactersErrorCode.TARGET_BOT,
+            code=UserCharactersErrorCode.BOT_TARGET,
             context=UserCharactersErrorContext(user_id=str(user_id), action=action),
         )
 

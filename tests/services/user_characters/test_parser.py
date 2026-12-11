@@ -91,118 +91,119 @@ def test_parse_user_characters_command_syntax_routes_subcommands_and_rejects_inv
     assert unknown_exc.value.context.token == "rename"
 
 
-async def test_parse_user_characters_mention_args_context_and_member_resolution(
+async def test_resolve_user_characters_mention_command_context_and_member_resolution(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     dm_context = MagicMock()
     dm_context.guild = None
-    dm_result = await parser.parse_user_characters_mention_args(context=dm_context, args="list")
-    assert dm_result.success is False
-    assert dm_result.error is not None
-    assert dm_result.error.code is CommonErrorCode.GUILD_ONLY
-    assert dm_result.resolved_action is None
+    with pytest.raises(UserCharactersError) as dm_exc:
+        await parser.resolve_user_characters_mention_command(
+            context=dm_context,
+            syntax=parser.ParsedUserCharactersSyntax(action="list"),
+        )
+    assert dm_exc.value.code is CommonErrorCode.GUILD_ONLY
 
     no_author_context = MagicMock()
     no_author_context.guild = MagicMock()
     no_author_context.author = None
     with pytest.raises(ValueError, match=r"context\.author is required"):
-        await parser.parse_user_characters_mention_args(context=no_author_context, args="list")
+        await parser.resolve_user_characters_mention_command(
+            context=no_author_context,
+            syntax=parser.ParsedUserCharactersSyntax(action="list"),
+        )
 
     actor = _make_member(user_id=111111111111111111)
     context = MagicMock()
     context.guild = MagicMock()
     context.author = actor
 
-    # Known-action errors preserve resolved_action; unknown-action errors clear it
-    for raw_args, expected_action, expected_code in (
-        ("add", "add", UserCharactersErrorCode.NAME_MISSING),
-        ("remove", "remove", UserCharactersErrorCode.NAME_MISSING),
-        ("view", "view", UserCharactersErrorCode.NAME_MISSING),
-        ("list nope", "list", UserCharactersErrorCode.PARSE_INVALID_TARGET_USAGE),
-        ("help extra", "help", UserCharactersErrorCode.PARSE_UNEXPECTED_ARGS),
-        ("edit Hero", None, UserCharactersErrorCode.PARSE_UNKNOWN_ACTION),
+    # Known-action errors preserve resolved action; unknown-action errors clear it
+    for raw_args, expected_action, expected_code, expected_admin_err in (
+        ("add", "add", UserCharactersErrorCode.NAME_MISSING, False),
+        ("remove", "remove", UserCharactersErrorCode.NAME_MISSING, False),
+        ("view", "view", UserCharactersErrorCode.NAME_MISSING, False),
+        ("list nope", "list", UserCharactersErrorCode.PARSE_INVALID_TARGET_USAGE, False),
+        ("help extra", "help", UserCharactersErrorCode.PARSE_UNEXPECTED_ARGS, False),
+        ("edit Hero", None, UserCharactersErrorCode.PARSE_UNKNOWN_ACTION, False),
+        ("<@555000000000000001> add", "admin_add", UserCharactersErrorCode.NAME_MISSING, True),
+        ("<@555000000000000001> list", None, UserCharactersErrorCode.PARSE_ADMIN_USAGE, True),
     ):
-        res = await parser.parse_user_characters_mention_args(context=context, args=raw_args)
-        assert res.success is False
-        assert res.error is not None
-        assert res.error.code is expected_code
-        assert res.resolved_action == expected_action
+        with pytest.raises(UserCharactersError) as exc_info:
+            parser.parse_user_characters_command_syntax(args=raw_args, author_id=actor.id)
+        assert exc_info.value.code is expected_code
+        assert parser.resolve_mention_error_action(error=exc_info.value) == expected_action
+        assert parser.is_admin_parse_error(error=exc_info.value) is expected_admin_err
 
-    view_ok = await parser.parse_user_characters_mention_args(context=context, args="view  Asianeu ")
-    assert view_ok.success is True
-    assert view_ok.command is not None
-    assert view_ok.command.action == "view"
-    assert view_ok.command.character_name == "Asianeu"
-    assert view_ok.resolved_action == "view"
+    view_syntax = parser.parse_user_characters_command_syntax(args="view  Asianeu ")
+    view_cmd = await parser.resolve_user_characters_mention_command(context=context, syntax=view_syntax)
+    assert view_cmd.action == "view"
+    assert view_cmd.character_name == "Asianeu"
+    assert view_cmd.is_admin_action is False
 
-    # Self-mention fast-path returns context.author directly without fetching from guild
+    # Self-mention fast-path on list returns context.author directly without fetching from guild
     context.guild.get_member.return_value = None
     context.guild.fetch_member = AsyncMock()
     context.message = None
-    list_self_mention = await parser.parse_user_characters_mention_args(
-        context=context,
-        args=f"list <@{actor.id}>",
-    )
-    assert list_self_mention.success is True
-    assert list_self_mention.command is not None
-    assert list_self_mention.command.target_member is actor
+    list_self_syntax = parser.parse_user_characters_command_syntax(args=f"list <@{actor.id}>")
+    list_self_cmd = await parser.resolve_user_characters_mention_command(context=context, syntax=list_self_syntax)
+    assert list_self_cmd.target_member is actor
     context.guild.fetch_member.assert_not_awaited()
 
     # list without target returns target_member=None without calling resolve_guild_member_by_id
     resolve_mock = AsyncMock()
     monkeypatch.setattr(parser, "resolve_guild_member_by_id", resolve_mock)
 
-    list_self = await parser.parse_user_characters_mention_args(context=context, args="list")
-    assert list_self.success is True
-    assert list_self.command is not None
-    assert list_self.command.action == "list"
-    assert list_self.command.target_member is None
-    assert list_self.resolved_action == "list"
+    list_cmd = await parser.resolve_user_characters_mention_command(
+        context=context,
+        syntax=parser.parse_user_characters_command_syntax(args="list"),
+    )
+    assert list_cmd.action == "list"
+    assert list_cmd.target_member is None
     resolve_mock.assert_not_awaited()
 
     # Other member resolved via resolve_guild_member_by_id
     target_member = _make_member(user_id=222222222222222222)
     resolve_mock.return_value = target_member
-    list_other = await parser.parse_user_characters_mention_args(
+    list_other_cmd = await parser.resolve_user_characters_mention_command(
         context=context,
-        args=f"list <@!{target_member.id}>",
+        syntax=parser.parse_user_characters_command_syntax(args=f"list <@!{target_member.id}>"),
     )
-    assert list_other.success is True
-    assert list_other.command is not None
-    assert list_other.command.target_member is target_member
+    assert list_other_cmd.target_member is target_member
     resolve_mock.assert_awaited_once_with(context=context, user_id=target_member.id)
 
-    # Missing target member maps to MEMBER_NOT_FOUND
+    # Missing target member raises MEMBER_NOT_FOUND
     resolve_mock.return_value = None
-    missing_member = await parser.parse_user_characters_mention_args(
-        context=context,
-        args="list <@333333333333333333>",
-    )
-    assert missing_member.success is False
-    assert missing_member.resolved_action == "list"
-    assert missing_member.error is not None
-    assert missing_member.error.code is UserCharactersErrorCode.MEMBER_NOT_FOUND
-    assert missing_member.error.context.user_id == "333333333333333333"
+    with pytest.raises(UserCharactersError) as missing_exc:
+        await parser.resolve_user_characters_mention_command(
+            context=context,
+            syntax=parser.parse_user_characters_command_syntax(args="list <@333333333333333333>"),
+        )
+    assert missing_exc.value.code is UserCharactersErrorCode.MEMBER_NOT_FOUND
+    assert missing_exc.value.context.user_id == "333333333333333333"
 
 
 def test_parse_admin_target_syntax_routes_add_remove_and_rejects_invalid() -> None:
     assert parser.is_admin_target_syntax(args="<@500000000000000001> add Hero") is True
     assert parser.is_admin_target_syntax(args="<@!500000000000000001> remove Hero") is True
     assert parser.is_admin_target_syntax(args="<@&5> add Hero") is False
+    assert parser.is_admin_target_syntax(args="<@foo add Hero") is False
+    assert parser.is_admin_target_syntax(args="<@123 add Hero") is False
     assert parser.is_admin_target_syntax(args="add Hero") is False
     assert parser.is_admin_target_syntax(args=None) is False
 
     add_cmd = parser.parse_user_characters_command_syntax(args="<@500000000000000001>  ADD  Dark   Knight ")
-    assert (add_cmd.action, add_cmd.character_name, add_cmd.target_user_id) == (
+    assert (add_cmd.action, add_cmd.character_name, add_cmd.target_user_id, add_cmd.is_admin_action) == (
         "admin_add",
         "Dark Knight",
         500000000000000001,
+        True,
     )
     remove_cmd = parser.parse_user_characters_command_syntax(args="<@!500000000000000001> remove Hero")
-    assert (remove_cmd.action, remove_cmd.character_name, remove_cmd.target_user_id) == (
+    assert (remove_cmd.action, remove_cmd.character_name, remove_cmd.target_user_id, remove_cmd.is_admin_action) == (
         "admin_remove",
         "Hero",
         500000000000000001,
+        True,
     )
 
     for raw, code in (
@@ -223,13 +224,38 @@ def test_parse_admin_target_syntax_routes_add_remove_and_rejects_invalid() -> No
         assert missing.value.code is UserCharactersErrorCode.NAME_MISSING
         assert missing.value.context.action == f"admin_{verb}"
 
-    # Role mention as first token is not admin syntax and stays an unknown action
-    with pytest.raises(UserCharactersError) as role:
-        parser.parse_user_characters_command_syntax(args="<@&5> add Hero")
-    assert role.value.code is UserCharactersErrorCode.PARSE_UNKNOWN_ACTION
+    # Self-mention collapses in syntax when author_id matches, including missing-name errors
+    self_id = 500000000000000001
+    self_add = parser.parse_user_characters_command_syntax(args=f"<@{self_id}> add Hero", author_id=self_id)
+    assert (self_add.action, self_add.character_name, self_add.target_user_id, self_add.is_admin_action) == (
+        "add",
+        "Hero",
+        None,
+        False,
+    )
+    with pytest.raises(UserCharactersError) as self_missing:
+        parser.parse_user_characters_command_syntax(args=f"<@{self_id}> add", author_id=self_id)
+    assert self_missing.value.code is UserCharactersErrorCode.NAME_MISSING
+    assert self_missing.value.context.action == "add"
+    assert parser.is_admin_parse_error(error=self_missing.value) is False
+
+    # Multi-target / bad subcommand with self still raises admin parse error
+    for self_admin_err in (
+        f"<@{self_id}> <@600000000000000001> add Hero",
+        f"<@{self_id}> list",
+    ):
+        with pytest.raises(UserCharactersError) as exc:
+            parser.parse_user_characters_command_syntax(args=self_admin_err, author_id=self_id)
+        assert parser.is_admin_parse_error(error=exc.value) is True
+
+    # Role mention or malformed mention as first token is not admin syntax and stays an unknown action
+    for non_admin_raw in ("<@&5> add Hero", "<@foo add Hero", "<@123 add Hero"):
+        with pytest.raises(UserCharactersError) as non_admin_exc:
+            parser.parse_user_characters_command_syntax(args=non_admin_raw)
+        assert non_admin_exc.value.code is UserCharactersErrorCode.PARSE_UNKNOWN_ACTION
 
 
-async def test_parse_admin_target_mention_args_resolves_member_bot_and_self(
+async def test_resolve_admin_target_mention_command_member_bot_and_self(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     actor = _make_member(user_id=111000000000000001)
@@ -243,51 +269,36 @@ async def test_parse_admin_target_mention_args_resolves_member_bot_and_self(
     resolve_mock = AsyncMock(return_value=target)
     monkeypatch.setattr(parser, "resolve_guild_member_by_id", resolve_mock)
 
-    ok = await parser.parse_user_characters_mention_args(context=context, args="<@555000000000000001> add Hero")
-    assert ok.success is True
-    assert ok.is_admin is True
-    assert ok.command is not None
-    assert (ok.command.action, ok.command.character_name, ok.command.target_member) == ("admin_add", "Hero", target)
+    syntax_ok = parser.parse_user_characters_command_syntax(args="<@555000000000000001> add Hero")
+    ok = await parser.resolve_user_characters_mention_command(context=context, syntax=syntax_ok)
+    assert ok.is_admin_action is True
+    assert (ok.action, ok.character_name, ok.target_member) == ("admin_add", "Hero", target)
     resolve_mock.assert_awaited_once_with(context=context, user_id=555000000000000001)
 
-    # Parse errors still flag admin syntax so handlers can authorize first
-    bad = await parser.parse_user_characters_mention_args(context=context, args="<@555000000000000001> add")
-    assert bad.success is False
-    assert bad.is_admin is True
-    assert bad.resolved_action == "admin_add"
-
-    # Member not found
+    # Member not found raises MEMBER_NOT_FOUND
     resolve_mock.return_value = None
-    missing = await parser.parse_user_characters_mention_args(context=context, args="<@555000000000000001> remove Hero")
-    assert missing.error is not None
-    assert missing.error.code is UserCharactersErrorCode.MEMBER_NOT_FOUND
-    assert missing.is_admin is True
+    syntax_missing = parser.parse_user_characters_command_syntax(args="<@555000000000000001> remove Hero")
+    with pytest.raises(UserCharactersError) as missing:
+        await parser.resolve_user_characters_mention_command(context=context, syntax=syntax_missing)
+    assert missing.value.code is UserCharactersErrorCode.MEMBER_NOT_FOUND
 
-    # Bot / system targets
+    # Bot / system targets raise BOT_TARGET
     for flags in ({"bot": True, "system": False}, {"bot": False, "system": True}):
         bot_target = _make_member(user_id=556000000000000001)
         bot_target.bot = flags["bot"]
         bot_target.system = flags["system"]
         resolve_mock.return_value = bot_target
-        res = await parser.parse_user_characters_mention_args(context=context, args="<@556000000000000001> add Hero")
-        assert res.error is not None
-        assert res.error.code is UserCharactersErrorCode.TARGET_BOT
-        assert res.is_admin is True
+        with pytest.raises(UserCharactersError) as bot_exc:
+            await parser.resolve_user_characters_mention_command(
+                context=context,
+                syntax=parser.parse_user_characters_command_syntax(args="<@556000000000000001> add Hero"),
+            )
+        assert bot_exc.value.code is UserCharactersErrorCode.BOT_TARGET
 
-    # Self target collapses to the normal self command with no admin flag
-    resolve_mock.return_value = actor
-    actor.bot = False
-    actor.system = False
-    selfie = await parser.parse_user_characters_mention_args(context=context, args="<@111000000000000001> remove Hero")
-    assert selfie.success is True
-    assert selfie.is_admin is False
-    assert selfie.command is not None
-    assert (selfie.command.action, selfie.command.character_name, selfie.command.target_member) == (
-        "remove",
-        "Hero",
-        None,
-    )
-
-    # Non-admin syntax is never flagged
-    plain = await parser.parse_user_characters_mention_args(context=context, args="add Hero")
-    assert plain.is_admin is False
+    # Self target collapses without calling resolve_guild_member_by_id even when syntax was parsed without author_id
+    resolve_mock.reset_mock()
+    self_syntax = parser.parse_user_characters_command_syntax(args="<@111000000000000001> remove Hero")
+    self_cmd = await parser.resolve_user_characters_mention_command(context=context, syntax=self_syntax)
+    assert self_cmd.is_admin_action is False
+    assert (self_cmd.action, self_cmd.character_name, self_cmd.target_member) == ("remove", "Hero", None)
+    resolve_mock.assert_not_awaited()
