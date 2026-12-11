@@ -1,9 +1,12 @@
+import math
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from datetime import timedelta
 from typing import Final, assert_never
 
 import discord
 
+from data.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH
 from data.config.constants import DEFAULT_EMBED_COLOR
 from data.party.constants import (
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
@@ -25,15 +28,23 @@ from data.party.types import (
     PartyMembersPage,
     PartySummary,
 )
+from services.availability.types import (
+    AVAILABILITY_FIND_LOOKAHEAD_DAYS,
+    MINUTES_PER_DAY,
+    require_positive_int,
+)
 from services.errors import CommonErrorCode, EmptyErrorContext
 from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
 from services.party.types import (
+    PARTY_AVAILABILITY_PAGE_SIZE,
     AddPartyMembersOutcome,
+    AvailablePartyMemberEntry,
     DemotePartyLeadersOutcome,
     EditPartyResult,
     JoinPartyResult,
     LeavePartyResult,
     MovePartyMemberOutcome,
+    PartyAvailabilityResult,
     PartyRoleWarningCode,
     PartySelfInfoResult,
     PromotePartyLeadersOutcome,
@@ -59,6 +70,7 @@ PARTY_PAGE_SIZE: Final[int] = DEFAULT_PARTY_PAGE_SIZE
 PARTY_MEMBERS_PAGE_SIZE: Final[int] = DEFAULT_PARTY_MEMBERS_PAGE_SIZE
 MAX_PARTY_MEMBER_NAME_LENGTH: Final[int] = 16
 MAX_PARTY_SELF_NAME_LENGTH: Final[int] = 32
+MAX_PARTY_AVAILABILITY_NAME_LENGTH: Final[int] = 32
 PARTY_SELF_PASSPORT_MIN_WIDTH_CHARS: Final[int] = 32
 
 PARTY_NO_LONGER_EXISTS_ERROR: Final[str] = "This party no longer exists."
@@ -342,6 +354,117 @@ def format_party_list_body(*, list_page: PartyListPage, has_active_filters: bool
             return "No parties match the selected filters."
         return "No parties have been created in this server yet."
     return "\n".join(format_party_list_row(entry=entry) for entry in list_page.entries)
+
+
+def format_availability_remaining_duration(
+    *,
+    remaining: timedelta,
+    extends_beyond_lookahead: bool = False,
+    lookahead_days: int = AVAILABILITY_FIND_LOOKAHEAD_DAYS,
+) -> str:
+    """Formats remaining continuous availability concisely (e.g. `2 hrs`, `1 hr 30 mins`, `7+ days`)."""
+    if not isinstance(remaining, timedelta) or remaining <= timedelta(0):
+        raise ValueError("remaining must be a positive timedelta")
+    lookahead = require_positive_int(value=lookahead_days, name="lookahead_days")
+
+    if extends_beyond_lookahead:
+        return f"{lookahead}+ day" if lookahead == 1 else f"{lookahead}+ days"
+
+    total_seconds = remaining.total_seconds()
+    if total_seconds < 60:
+        return "<1 min"
+
+    total_minutes = round(total_seconds / 60)
+    days, rem = divmod(total_minutes, MINUTES_PER_DAY)
+    hours, minutes = divmod(rem, 60)
+
+    parts: list[str] = []
+    if days:
+        parts.append("1 day" if days == 1 else f"{days} days")
+    if hours:
+        parts.append("1 hr" if hours == 1 else f"{hours} hrs")
+    if minutes:
+        parts.append("1 min" if minutes == 1 else f"{minutes} mins")
+    return " ".join(parts)
+
+
+def format_party_availability_header(*, result: PartyAvailabilityResult) -> str:
+    """Formats the `[alias] Name` heading and localized queried timestamp for `PartyAvailabilityView`."""
+    title = format_party_title(alias=result.summary.alias, name=result.summary.name)
+    if result.is_now:
+        subtitle = f"-# Available now • {format_discord_timestamp(timestamp=result.target_utc, style='F')}"
+    else:
+        full_ts = format_discord_timestamp(timestamp=result.target_utc, style="F")
+        rel_ts = format_discord_timestamp(timestamp=result.target_utc, style="R")
+        subtitle = f"-# Available at {full_ts} ({rel_ts})"
+    return f"{title}\n{subtitle}"
+
+
+def _format_available_member_details(*, entry: AvailablePartyMemberEntry) -> str | None:
+    if entry.classicrank_character is None:
+        return None
+    cr = entry.classicrank_character
+    raw_job = normalize_single_line(text=cr.job) if isinstance(cr.job, str) else None
+    if raw_job is not None:
+        bounded_job = (
+            raw_job
+            if len(raw_job) <= CLASSICRANK_TEXT_FIELD_MAX_LENGTH
+            else f"{raw_job[: CLASSICRANK_TEXT_FIELD_MAX_LENGTH - 1]}…"
+        )
+        return f"{escape_discord_text(text=bounded_job, escape_brackets=True)} Lv. {cr.level}"
+    return f"Lv. {cr.level}"
+
+
+def format_party_availability_entry(
+    *,
+    index: int,
+    entry: AvailablePartyMemberEntry,
+    lookahead_days: int = AVAILABILITY_FIND_LOOKAHEAD_DAYS,
+) -> str:
+    """Formats one two-line available party member entry with profile link, optional job/level, and duration."""
+    idx = require_positive_int(value=index, name="index")
+    profile_link = format_party_profile_link(
+        user_id=entry.user_id,
+        display_name=entry.display_name,
+        max_length=MAX_PARTY_AVAILABILITY_NAME_LENGTH,
+    )
+    details = _format_available_member_details(entry=entry)
+    line1 = f"**{idx}.** {profile_link} ({details})" if details is not None else f"**{idx}.** {profile_link}"
+    duration_label = format_availability_remaining_duration(
+        remaining=entry.remaining,
+        extends_beyond_lookahead=entry.extends_beyond_lookahead,
+        lookahead_days=lookahead_days,
+    )
+    return f"{line1}\n-# for {duration_label}"
+
+
+def format_party_availability_body(
+    *,
+    result: PartyAvailabilityResult,
+    page: int = 0,
+    page_size: int = PARTY_AVAILABILITY_PAGE_SIZE,
+) -> str:
+    """Formats the paginated body of `PartyAvailabilityView` (10 entries per page by default)."""
+    size = require_positive_int(value=page_size, name="page_size")
+    if result.is_empty:
+        if result.summary.member_count == 0:
+            return "No active members in this party."
+        if result.is_now:
+            return "No members of this party are available right now."
+        return "No members of this party are available at that time."
+
+    total_pages = max(1, math.ceil(len(result.entries) / size))
+    clamped_page = max(0, min(page, total_pages - 1))
+    start = clamped_page * size
+    page_entries = result.entries[start : start + size]
+    return "\n".join(
+        format_party_availability_entry(
+            index=start + offset + 1,
+            entry=entry,
+            lookahead_days=result.lookahead_days,
+        )
+        for offset, entry in enumerate(page_entries)
+    )
 
 
 def format_party_self_header(*, party: Party, note: str | None = None) -> str:

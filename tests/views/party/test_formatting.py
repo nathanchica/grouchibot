@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 
+from data.classicrank.types import ClassicRankCharacter
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party, PartyMember
 from data.party.types import PartyListEntry, PartyListPage, PartyMembersPage, PartySummary
@@ -19,11 +20,13 @@ from services.errors import (
 from services.party.errors import PartyError, PartyErrorCode, PartyErrorContext
 from services.party.types import (
     AddPartyMembersOutcome,
+    AvailablePartyMemberEntry,
     DemotePartyLeadersOutcome,
     EditPartyResult,
     JoinPartyResult,
     LeavePartyResult,
     MovePartyMemberOutcome,
+    PartyAvailabilityResult,
     PartySelfInfoResult,
     PromotePartyLeadersOutcome,
     RemovePartyMemberResult,
@@ -39,7 +42,11 @@ from views.party.formatting import (
     PARTY_NO_LONGER_EXISTS_ERROR,
     PRIVATE_EMPTY_PARTY_NOTICE,
     build_party_notice_embed,
+    format_availability_remaining_duration,
     format_party_access_label,
+    format_party_availability_body,
+    format_party_availability_entry,
+    format_party_availability_header,
     format_party_category_label,
     format_party_created_message,
     format_party_deleted_message,
@@ -1003,3 +1010,199 @@ def test_party_error_factories_enforce_invariants_and_deduplicate() -> None:
 
     dedup_target = PartyError.target_not_member(alias="zak", action="remove", user_ids=["2", "1", "2"])
     assert dedup_target.context.user_ids == ("2", "1")
+
+
+def test_format_availability_remaining_duration_and_validation() -> None:
+    assert format_availability_remaining_duration(remaining=timedelta(seconds=1)) == "<1 min"
+    assert format_availability_remaining_duration(remaining=timedelta(seconds=59)) == "<1 min"
+    assert format_availability_remaining_duration(remaining=timedelta(minutes=1)) == "1 min"
+    assert format_availability_remaining_duration(remaining=timedelta(minutes=45)) == "45 mins"
+    assert format_availability_remaining_duration(remaining=timedelta(minutes=59, seconds=40)) == "1 hr"
+    assert format_availability_remaining_duration(remaining=timedelta(hours=1)) == "1 hr"
+    assert format_availability_remaining_duration(remaining=timedelta(hours=2)) == "2 hrs"
+    assert format_availability_remaining_duration(remaining=timedelta(hours=1, minutes=30)) == "1 hr 30 mins"
+    assert format_availability_remaining_duration(remaining=timedelta(hours=2, minutes=1)) == "2 hrs 1 min"
+    assert format_availability_remaining_duration(remaining=timedelta(days=1)) == "1 day"
+    assert format_availability_remaining_duration(remaining=timedelta(days=1, hours=2)) == "1 day 2 hrs"
+    assert format_availability_remaining_duration(remaining=timedelta(days=1, minutes=30)) == "1 day 30 mins"
+    assert (
+        format_availability_remaining_duration(remaining=timedelta(days=2, hours=1, minutes=15))
+        == "2 days 1 hr 15 mins"
+    )
+    assert format_availability_remaining_duration(remaining=timedelta(days=7)) == "7 days"
+    assert (
+        format_availability_remaining_duration(
+            remaining=timedelta(days=7),
+            extends_beyond_lookahead=True,
+            lookahead_days=7,
+        )
+        == "7+ days"
+    )
+    assert (
+        format_availability_remaining_duration(
+            remaining=timedelta(days=1),
+            extends_beyond_lookahead=True,
+            lookahead_days=1,
+        )
+        == "1+ day"
+    )
+
+    with pytest.raises(ValueError, match="positive timedelta"):
+        format_availability_remaining_duration(remaining=timedelta(0))
+    with pytest.raises(ValueError, match="positive"):
+        format_availability_remaining_duration(remaining=timedelta(hours=1), lookahead_days=0)
+
+
+def test_format_party_availability_header_entry_and_body() -> None:
+    target_utc = datetime(2026, 12, 11, 2, 0, tzinfo=UTC)
+    epoch = int(target_utc.timestamp())
+    summary = PartySummary(
+        party_id=uuid4(),
+        server_id=1,
+        name="Zakum *Squad* [A]",
+        alias="zak_1",
+        category=PartyCategory.BOSS,
+        access=PartyAccess.PUBLIC,
+        description=None,
+        leader_ids=(100,),
+        member_count=3,
+    )
+
+    now_result = PartyAvailabilityResult(summary=summary, target_utc=target_utc, is_now=True)
+    now_header = format_party_availability_header(result=now_result)
+    assert now_header == f"## [zak\\_1] Zakum \\*Squad\\* \\[A\\]\n-# Available now • <t:{epoch}:F>"
+
+    future_result = PartyAvailabilityResult(summary=summary, target_utc=target_utc, is_now=False)
+    future_header = format_party_availability_header(result=future_result)
+    assert future_header == f"## [zak\\_1] Zakum \\*Squad\\* \\[A\\]\n-# Available at <t:{epoch}:F> (<t:{epoch}:R>)"
+
+    full_entry = AvailablePartyMemberEntry(
+        user_id=100,
+        display_name="Nate [Boss]",
+        available_until_utc=target_utc + timedelta(hours=2),
+        remaining=timedelta(hours=2),
+        character_name="grouchi",
+        classicrank_character=ClassicRankCharacter(
+            world="windia",
+            name="grouchi",
+            display_name="grouchi [1]",
+            level=60,
+            job="Bandit *Hero*",
+            fame=10,
+            profile_url="https://classicrank.com/chars/grouchi",
+        ),
+    )
+    full_rendered = format_party_availability_entry(index=1, entry=full_entry)
+    assert full_rendered == (
+        "**1.** [Nate \\[Boss\\]](https://discord.com/users/100) (Bandit \\*Hero\\* Lv. 60)\n-# for 2 hrs"
+    )
+    assert "classicrank.com" not in full_rendered
+
+    no_job_entry = AvailablePartyMemberEntry(
+        user_id=101,
+        display_name="Bob",
+        available_until_utc=target_utc + timedelta(days=7),
+        remaining=timedelta(days=7),
+        extends_beyond_lookahead=True,
+        character_name="Bobby",
+        classicrank_character=ClassicRankCharacter(
+            world="windia",
+            name="Bobby",
+            display_name="Bobby",
+            level=45,
+            job=None,
+            fame=0,
+            profile_url="javascript:alert(1)",
+        ),
+    )
+    assert format_party_availability_entry(index=2, entry=no_job_entry, lookahead_days=7) == (
+        "**2.** [Bob](https://discord.com/users/101) (Lv. 45)\n-# for 7+ days"
+    )
+
+    unverified_char_entry = AvailablePartyMemberEntry(
+        user_id=102,
+        display_name="Carol",
+        available_until_utc=target_utc + timedelta(minutes=30),
+        remaining=timedelta(minutes=30),
+        character_name="Carol [Wiz]",
+        classicrank_character=None,
+    )
+    assert format_party_availability_entry(index=3, entry=unverified_char_entry) == (
+        "**3.** [Carol](https://discord.com/users/102)\n-# for 30 mins"
+    )
+
+    long_job_entry = AvailablePartyMemberEntry(
+        user_id=103,
+        display_name="Dan",
+        available_until_utc=target_utc + timedelta(hours=1),
+        remaining=timedelta(hours=1),
+        character_name="DanChar",
+        classicrank_character=ClassicRankCharacter(
+            world="windia",
+            name="DanChar",
+            display_name="DanChar",
+            level=99,
+            job="*" * 100,
+            fame=0,
+        ),
+    )
+    assert format_party_availability_entry(index=4, entry=long_job_entry) == (
+        f"**4.** [Dan](https://discord.com/users/103) ({'\\*' * 63}… Lv. 99)\n-# for 1 hr"
+    )
+
+    no_char_entry = AvailablePartyMemberEntry(
+        user_id=104,
+        display_name="Eve",
+        available_until_utc=target_utc + timedelta(hours=1),
+        remaining=timedelta(hours=1),
+    )
+    assert format_party_availability_entry(index=5, entry=no_char_entry) == (
+        "**5.** [Eve](https://discord.com/users/104)\n-# for 1 hr"
+    )
+
+    with pytest.raises(ValueError, match="positive"):
+        format_party_availability_entry(index=0, entry=no_char_entry)
+
+    # Empty body variants
+    empty_party_res = PartyAvailabilityResult(
+        summary=replace(summary, member_count=0),
+        target_utc=target_utc,
+        is_now=True,
+    )
+    assert format_party_availability_body(result=empty_party_res) == "No active members in this party."
+    assert format_party_availability_body(result=now_result) == "No members of this party are available right now."
+    assert (
+        format_party_availability_body(result=future_result) == "No members of this party are available at that time."
+    )
+
+    # Multi-page slicing and clamping
+    entries = tuple(
+        AvailablePartyMemberEntry(
+            user_id=1000 + i,
+            display_name=f"Member{i}",
+            available_until_utc=target_utc + timedelta(hours=1),
+            remaining=timedelta(hours=1),
+        )
+        for i in range(1, 13)
+    )
+    paginated_res = PartyAvailabilityResult(
+        summary=replace(summary, member_count=12),
+        target_utc=target_utc,
+        is_now=True,
+        entries=entries,
+    )
+    page0 = format_party_availability_body(result=paginated_res, page=0, page_size=10)
+    assert "**1.** [Member1]" in page0
+    assert "**10.** [Member10]" in page0
+    assert "**11.**" not in page0
+
+    page1 = format_party_availability_body(result=paginated_res, page=1, page_size=10)
+    assert "**11.** [Member11]" in page1
+    assert "**12.** [Member12]" in page1
+    assert "**10.**" not in page1
+
+    clamped = format_party_availability_body(result=paginated_res, page=99, page_size=10)
+    assert clamped == page1
+
+    with pytest.raises(ValueError, match="positive"):
+        format_party_availability_body(result=paginated_res, page_size=0)
