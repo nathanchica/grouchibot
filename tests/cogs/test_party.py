@@ -28,7 +28,7 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
     assert cog.sweep_expired_members.seconds == PARTY_EXPIRATION_SWEEP_INTERVAL_SECONDS
     assert cog.sweep_expired_members.is_running() is False
 
-    # Slash group & all 13 subcommands
+    # Slash group & all 14 subcommands
     slash_group = bot.tree.get_command("party")
     assert isinstance(slash_group, app_commands.Group)
     assert slash_group.guild_only is True
@@ -36,6 +36,7 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
         "create",
         "list",
         "view",
+        "availability",
         "join",
         "leave",
         "self",
@@ -56,6 +57,7 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
 
     expected_autocomplete = {
         "view": cog._autocomplete_all_parties.__func__,
+        "availability": cog._autocomplete_all_parties.__func__,
         "join": cog._autocomplete_all_parties.__func__,
         "leave": cog._autocomplete_member_parties.__func__,
         "self": cog._autocomplete_member_parties.__func__,
@@ -95,6 +97,13 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
             ("user", True, discord.AppCommandOptionType.user),
         ]
         assert isinstance(user_cmd._params["user"]._annotation, app_commands.transformers.IdentityTransformer)
+
+    avail_cmd = slash_group.get_command("availability")
+    assert isinstance(avail_cmd, app_commands.Command)
+    assert [(p.name, p.required, p.type) for p in avail_cmd.parameters] == [
+        ("alias", True, discord.AppCommandOptionType.string),
+        ("when", False, discord.AppCommandOptionType.string),
+    ]
 
     move_cmd = slash_group.get_command("move")
     assert isinstance(move_cmd, app_commands.Command)
@@ -198,6 +207,14 @@ async def test_slash_and_mention_callbacks_delegate_to_handlers():
     with patch("cogs.party.handle_slash_party_view", new=AsyncMock()) as mock_h:
         await cog.view_party_slash.callback(cog, interaction, alias="zak")
     mock_h.assert_awaited_once_with(bot=bot, interaction=interaction, alias="zak")
+
+    with patch("cogs.party.handle_slash_party_availability", new=AsyncMock()) as mock_h:
+        await cog.party_availability_slash.callback(cog, interaction, alias="zak", when="in 2hrs")
+    mock_h.assert_awaited_once_with(bot=bot, interaction=interaction, alias="zak", when="in 2hrs")
+
+    with patch("cogs.party.handle_slash_party_availability", new=AsyncMock()) as mock_h:
+        await cog.party_availability_slash.callback(cog, interaction, alias="zak")
+    mock_h.assert_awaited_once_with(bot=bot, interaction=interaction, alias="zak", when=None)
 
     with patch("cogs.party.handle_slash_party_join", new=AsyncMock()) as mock_h:
         await cog.join_party_slash.callback(cog, interaction, alias="zak")

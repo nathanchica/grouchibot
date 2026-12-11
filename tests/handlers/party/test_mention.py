@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -8,20 +8,24 @@ from discord.ext import commands
 
 from command_docs.party import PARTY_COMMAND_DOCS
 from data.config.constants import EmbedColor
+from data.metrics.constants import MetricOutcome
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party
 from data.party.types import PartyListEntry, PartyListPage, PartySummary
-from handlers.common import is_mention_command_succeeded
+from handlers.common import get_command_metric_outcome, get_mention_metric_command, is_mention_command_succeeded
 from handlers.party.mention import handle_mention_party
+from services.availability.errors import AvailabilityError, AvailabilityFindTimeReason
 from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.party.errors import PartyError
 from services.party.types import (
     AddPartyMembersOutcome,
+    AvailablePartyMemberEntry,
     DemotePartyLeadersOutcome,
     LeavePartyResult,
     MovePartyMemberOutcome,
     PartyAddContext,
+    PartyAvailabilityResult,
     PartyDeleteContext,
     PartyEditContext,
     PartyInfoCardData,
@@ -34,6 +38,7 @@ from services.party.types import (
 )
 from tests.factories import make_party, make_party_member
 from utils.constants import GUILD_ONLY_ERROR
+from views.party.availability_view import PartyAvailabilityView
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.info_view import PartyInfoView
 from views.party.launcher_view import PartyLauncherView
@@ -682,3 +687,115 @@ async def test_handle_mention_party_attributes_known_subcommand_on_parse_rejecti
     await handle_mention_party(bot=bot, context=unknown_action_ctx, args="kpq bogus")
     assert get_mention_metric_command(context=unknown_action_ctx) is None
     assert get_command_metric_outcome(target=unknown_action_ctx) is MetricOutcome.REJECTED
+
+    alias_first_avail_ctx = _make_context()
+    await handle_mention_party(bot=bot, context=alias_first_avail_ctx, args="avail zak")
+    assert get_mention_metric_command(context=alias_first_avail_ctx) == "party.availability"
+    assert get_command_metric_outcome(target=alias_first_avail_ctx) is MetricOutcome.REJECTED
+    assert "Usage: `party <alias> avail [when]`" in alias_first_avail_ctx.reply.await_args.args[0]
+    assert is_mention_command_succeeded(context=alias_first_avail_ctx) is False
+
+
+async def test_handle_mention_party_availability_success_warnings_and_errors():
+    bot = _make_bot()
+    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    summary = PartySummary(
+        party_id=uuid4(),
+        server_id=111,
+        name="Zakum Run",
+        alias="zak",
+        category=PartyCategory.BOSS,
+        access=PartyAccess.PUBLIC,
+        description=None,
+        leader_ids=(222,),
+        member_count=1,
+    )
+    entry = AvailablePartyMemberEntry(
+        user_id=222,
+        display_name="Alice",
+        available_until_utc=now + timedelta(hours=2),
+        remaining=timedelta(hours=2),
+    )
+    avail_res = PartyAvailabilityResult(
+        summary=summary,
+        target_utc=now + timedelta(hours=2),
+        is_now=False,
+        entries=(entry,),
+        role_warnings=("expired_role_unassign_failed",),
+    )
+
+    # `zak avail in 2hrs` renders PartyAvailabilityView + role warning embed and marks succeeded
+    ok_ctx = _make_context()
+    with (
+        patch("handlers.party.mention.load_party_availability", new=AsyncMock(return_value=avail_res)) as mock_load,
+        patch("handlers.party.mention.get_embed_color", new=AsyncMock(return_value=0x112233)),
+    ):
+        await handle_mention_party(bot=bot, context=ok_ctx, args="zak avail in 2hrs")
+
+    mock_load.assert_awaited_once_with(
+        ctx=GuildContext(guild_id=111, guild=ok_ctx.guild, bot=bot),
+        requester=ok_ctx.author,
+        party=PartyRef.by_alias("zak"),
+        raw_when="in 2hrs",
+    )
+    assert get_mention_metric_command(context=ok_ctx) == "party.availability"
+    assert ok_ctx.reply.await_count == 2
+    avail_view = ok_ctx.reply.await_args_list[0].kwargs["view"]
+    assert isinstance(avail_view, PartyAvailabilityView)
+    assert "expired temporary member(s)" in ok_ctx.reply.await_args_list[1].kwargs["embed"].description
+    assert is_mention_command_succeeded(context=ok_ctx) is True
+    avail_view.stop()
+
+    # `zak availability` defaults raw_when=None
+    now_res = PartyAvailabilityResult(summary=summary, target_utc=now, is_now=True)
+    now_ctx = _make_context()
+    with (
+        patch("handlers.party.mention.load_party_availability", new=AsyncMock(return_value=now_res)) as mock_now,
+        patch("handlers.party.mention.get_embed_color", new=AsyncMock(return_value=0x112233)),
+    ):
+        await handle_mention_party(bot=bot, context=now_ctx, args="zak availability")
+    mock_now.assert_awaited_once_with(
+        ctx=GuildContext(guild_id=111, guild=now_ctx.guild, bot=bot),
+        requester=now_ctx.author,
+        party=PartyRef.by_alias("zak"),
+        raw_when=None,
+    )
+    assert now_ctx.reply.await_count == 1
+    assert is_mention_command_succeeded(context=now_ctx) is True
+    now_ctx.reply.await_args.kwargs["view"].stop()
+
+    # PartyError & AvailabilityError reply without marking succeeded
+    not_found_ctx = _make_context()
+    with patch(
+        "handlers.party.mention.load_party_availability",
+        new=AsyncMock(side_effect=PartyError.not_found(alias="zak")),
+    ):
+        await handle_mention_party(bot=bot, context=not_found_ctx, args="zak avail")
+    assert "Could not find a party with alias `zak`." in not_found_ctx.reply.await_args.args[0]
+    assert get_command_metric_outcome(target=not_found_ctx) is MetricOutcome.REJECTED
+    assert is_mention_command_succeeded(context=not_found_ctx) is False
+
+    tz_ctx = _make_context()
+    with patch(
+        "handlers.party.mention.load_party_availability",
+        new=AsyncMock(side_effect=AvailabilityError.timezone_required(user_id=222, action="find")),
+    ):
+        await handle_mention_party(bot=bot, context=tz_ctx, args="zak avail")
+    assert "set your timezone first" in tz_ctx.reply.await_args.args[0]
+    assert get_command_metric_outcome(target=tz_ctx) is MetricOutcome.REJECTED
+    assert is_mention_command_succeeded(context=tz_ctx) is False
+
+    bad_when_ctx = _make_context()
+    with patch(
+        "handlers.party.mention.load_party_availability",
+        new=AsyncMock(
+            side_effect=AvailabilityError.invalid_find_time(
+                reason=AvailabilityFindTimeReason.MISSING_TIME,
+                token="tomorrow",
+            )
+        ),
+    ):
+        await handle_mention_party(bot=bot, context=bad_when_ctx, args="zak avail tomorrow")
+    assert "Please include a time" in bad_when_ctx.reply.await_args.args[0]
+    assert get_command_metric_outcome(target=bad_when_ctx) is MetricOutcome.REJECTED
+    assert is_mention_command_succeeded(context=bad_when_ctx) is False

@@ -880,8 +880,8 @@ def test_domain_constants_and_enums():
         FameSource.FAME_MENTION_COMMAND,
         FameSource.DEFAME_MENTION_COMMAND,
     }
-    assert len(PARTY_RESERVED_ALIASES) == 16
-    assert {"create", "list", "view", "join", "leave", "move", "mv"}.issubset(PARTY_RESERVED_ALIASES)
+    assert len(PARTY_RESERVED_ALIASES) == 17
+    assert {"create", "list", "view", "join", "leave", "avail", "move", "mv"}.issubset(PARTY_RESERVED_ALIASES)
     assert USER_MAX_CHARACTERS == 10
     assert USER_CHARACTER_NAME_MAX_LENGTH == 25
     assert USER_CHARACTER_NORMALIZED_NAME_MAX_LENGTH == 75

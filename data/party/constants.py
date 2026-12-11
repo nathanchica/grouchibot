@@ -24,6 +24,7 @@ PARTY_RESERVED_ALIASES: Final[frozenset[str]] = frozenset(
         "leave",
         "help",
         "self",
+        "avail",
         "add",
         "remove",
         "kick",

@@ -21,6 +21,7 @@ A simple Python Discord bot with various features
   - `/availability edit`: Opens a pre-filled modal to edit or clear your recurring weekly schedule. See the [Availability Guide](docs/Availability.md) for details.
   - `/availability special`: Opens a pre-filled modal to edit or clear your date-specific special hours and days off. See the [Availability Guide](docs/Availability.md) for details.
   - `/availability clear [scope]`: Prompts for confirmation before clearing `all`, `weekly`, or `special` availability. See the [Availability Guide](docs/Availability.md) for details.
+  - `/party availability <alias> [when]`: Lists active members of a party available now or at a queried time, sorted by character level. See the [Party Guide](docs/Party.md) for details.
 - **Mention Commands**:
   - `@grouchibot help`: Displays a usage overview of all available top-level mention commands.
   - `@grouchibot fame @user...`: Increments 1–50 mentioned users' fame levels by 1 (ignoring any trailing text), supports party self-inclusion, seeds the fame emoji reaction on the author's message, and replies with a plain non-pinging live-counter message (`@actor and x other members have raised...`). See the [Fame Guide](docs/Fame.md) for details.
@@ -31,6 +32,7 @@ A simple Python Discord bot with various features
   - `@grouchibot settings`: Directs you to `/settings` to view or edit your personal settings. See the [Personal User Settings Guide](docs/UserSettings.md) for details.
   - `@grouchibot characters [chars] <add | remove | list | view>`: Registers, removes, lists (with ClassicRank job, level, and profile links when available), or views game characters (ClassicRank API lookups for `list` and `view`). See the [User Characters Guide](docs/UserCharacters.md) for details.
   - `@grouchibot availability [avail] [view @user | help]`: Posts an availability schedule card in UTC with a **View in My Timezone** button (edits redirect to `/availability` slash commands). See the [Availability Guide](docs/Availability.md) for details.
+  - `@grouchibot party <alias> availability [avail] [when]`: Lists active members of a party available now or at a queried time, sorted by character level. See the [Party Guide](docs/Party.md) for details.
   - `@grouchibot profile set avatar` *(Admin only; attach a PNG, JPEG, GIF, or WEBP image, up to 10 MB)*: Sets the bot's per-server profile picture.
   - `@grouchibot profile set banner` *(Admin only; attach a PNG, JPEG, GIF, or WEBP image, up to 10 MB)*: Sets the bot's per-server profile banner.
   - `@grouchibot profile set nick <nickname>` *(Admin only; requires `Change Nickname` permission)*: Sets the bot's per-server nickname (up to 32 characters).
