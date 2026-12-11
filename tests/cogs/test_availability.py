@@ -25,7 +25,7 @@ async def test_setup_registers_availability_cog_slash_group_and_mention_group() 
     slash_group = bot.tree.get_command("availability")
     assert isinstance(slash_group, app_commands.Group)
     assert slash_group.guild_only is True
-    assert {cmd.name for cmd in slash_group.commands} == {"view", "edit", "special", "clear"}
+    assert {cmd.name for cmd in slash_group.commands} == {"view", "edit", "special", "clear", "pause", "unpause"}
 
     view_cmd = slash_group.get_command("view")
     assert isinstance(view_cmd, app_commands.Command)
@@ -50,6 +50,20 @@ async def test_setup_registers_availability_cog_slash_group_and_mention_group() 
     assert isinstance(special_cmd, app_commands.Command)
     assert special_cmd.parameters == []
     assert special_cmd.description == "Edit all of your active special hours and days off"
+
+    pause_cmd = slash_group.get_command("pause")
+    assert isinstance(pause_cmd, app_commands.Command)
+    assert [(p.name, p.required, p.type) for p in pause_cmd.parameters] == [
+        ("user", False, discord.AppCommandOptionType.user),
+    ]
+    assert isinstance(pause_cmd._params["user"]._annotation, app_commands.transformers.MemberTransformer)
+
+    unpause_cmd = slash_group.get_command("unpause")
+    assert isinstance(unpause_cmd, app_commands.Command)
+    assert [(p.name, p.required, p.type) for p in unpause_cmd.parameters] == [
+        ("user", False, discord.AppCommandOptionType.user),
+    ]
+    assert isinstance(unpause_cmd._params["user"]._annotation, app_commands.transformers.MemberTransformer)
 
     mention_cmd = bot.get_command("availability")
     assert isinstance(mention_cmd, commands.Group)
@@ -89,6 +103,14 @@ async def test_availability_cog_delegates_to_handlers() -> None:
         "interaction": interaction,
         "scope": AvailabilityClearScope.ALL,
     }
+
+    with patch("cogs.availability.handle_slash_availability_pause", new=AsyncMock()) as mock_pause:
+        await cog.pause_availability_slash.callback(cog, interaction, user=member)
+    mock_pause.assert_awaited_once_with(interaction=interaction, user=member)
+
+    with patch("cogs.availability.handle_slash_availability_unpause", new=AsyncMock()) as mock_unpause:
+        await cog.unpause_availability_slash.callback(cog, interaction, user=member)
+    mock_unpause.assert_awaited_once_with(interaction=interaction, user=member)
 
     with patch("cogs.availability.handle_mention_availability", new=AsyncMock()) as mock_mention:
         await cog.availability_group.callback(cog, context, args="view")

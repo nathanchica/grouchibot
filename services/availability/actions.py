@@ -1,11 +1,19 @@
 import asyncio
+import logging
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
+
+import discord
 
 from data.availability import mutations as data_mutations
 from data.availability.queries import get_user_availability
-from data.availability.types import ReplaceAvailabilityOverridesResult, ReplaceWeeklyAvailabilityResult
+from data.availability.types import (
+    ReplaceAvailabilityOverridesResult,
+    ReplaceWeeklyAvailabilityResult,
+    UserAvailabilitySnapshot,
+)
 from data.common.errors import (
     UserAvailabilityOverrideCapacityError,
     UserAvailabilityOverrideSpanError,
@@ -32,6 +40,7 @@ from services.availability.types import (
     DEFAULT_EFFECTIVE_VIEW_DAYS,
     AvailabilityClearScope,
     AvailabilityOverride,
+    AvailabilityPauseOutcome,
     ClearUserAvailabilityResult,
     DeleteExpiredAvailabilityOverridesResult,
     EffectiveAvailabilityView,
@@ -39,17 +48,79 @@ from services.availability.types import (
     PreparedSpecialAvailability,
     PreparedWeeklyAvailability,
     SaveAvailabilityResult,
+    UpdateAvailabilityPauseResult,
     UserAvailabilityState,
     WeeklyAvailabilityWindow,
     require_positive_int,
 )
-from services.common import resolve_action_now, resolve_now
+from services.common import authorize_server_admin, resolve_action_now, resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.metrics import record_user_scoped_metric
 from utils.lock import KeyedAsyncLock
 from utils.metrics import increment_metric
 from utils.timezone import TimezoneInfo, get_timezone_info
 from utils.user import is_bot_or_system_user
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolvedAvailabilityActionTarget:
+    """Resolved owner, metric attribution actor, and optional admin ID for availability moderation."""
+
+    owner_user_id: int
+    metric_actor: UserTarget
+    admin_actor_id: int | None = None
+
+
+def _reject_bot_target(*, user: UserTarget, action: str) -> None:
+    if not isinstance(user, int) and is_bot_or_system_user(user):
+        raise AvailabilityError.bot_target(user=user, action=action)
+
+
+def _ensure_guild_member_target(*, target: UserTarget, guild_id: int, action: str) -> discord.Member:
+    target_id = resolve_user_target_id(target=target)
+    if not isinstance(target, discord.Member):
+        raise AvailabilityError.member_not_found(user_id=target_id, action=action)
+    target_guild_id = getattr(getattr(target, "guild", None), "id", None)
+    if isinstance(target_guild_id, int) and not isinstance(target_guild_id, bool) and target_guild_id != guild_id:
+        raise AvailabilityError.member_not_found(user_id=target_id, action=action)
+    return target
+
+
+async def _resolve_pause_action_target(
+    *,
+    user: UserTarget,
+    actor: discord.User | discord.Member | None,
+    ctx: GuildContext | None,
+    action: str,
+) -> _ResolvedAvailabilityActionTarget:
+    user_id = resolve_user_target_id(target=user)
+    actor_id = resolve_user_target_id(target=actor) if actor is not None else None
+    if actor is None or actor_id == user_id:
+        _reject_bot_target(user=user, action=action)
+        return _ResolvedAvailabilityActionTarget(
+            owner_user_id=user_id,
+            metric_actor=actor if actor is not None else user,
+            admin_actor_id=None,
+        )
+
+    if ctx is None:
+        raise AvailabilityError.guild_only()
+
+    admin_action = f"admin_{action}"
+    await authorize_server_admin(guild_id=ctx.guild_id, user=actor)
+    resolved_owner = _ensure_guild_member_target(
+        target=user,
+        guild_id=ctx.guild_id,
+        action=admin_action,
+    )
+    _reject_bot_target(user=resolved_owner, action=admin_action)
+    return _ResolvedAvailabilityActionTarget(
+        owner_user_id=user_id,
+        metric_actor=actor,
+        admin_actor_id=actor_id,
+    )
 
 
 def _weekly_to_local_windows(*, windows: Sequence[WeeklyAvailabilityWindow]) -> tuple[LocalAvailabilityWindow, ...]:
@@ -235,6 +306,22 @@ async def load_availability_view(
             effective_days=(),
             further_special_days=(),
             forced_utc=force_utc,
+            target_is_paused=False,
+        )
+
+    if target_snapshot.is_paused:
+        return EffectiveAvailabilityView(
+            target_user_id=target_id,
+            is_self=is_self,
+            target_has_timezone=True,
+            target_has_availability=True,
+            updated_at=target_snapshot.updated_at,
+            display_timezone=display_tz_info,
+            viewer_has_timezone=viewer_has_timezone,
+            effective_days=(),
+            further_special_days=(),
+            forced_utc=force_utc,
+            target_is_paused=True,
         )
 
     display_start_date = display_tz_info.local_time.date()
@@ -265,6 +352,7 @@ async def load_availability_view(
         effective_days=effective_days,
         further_special_days=further_special_days,
         forced_utc=force_utc,
+        target_is_paused=False,
     )
 
 
@@ -454,3 +542,126 @@ async def sweep_expired_special_availability(
             delta=result.overrides_deleted,
         )
     return result
+
+
+async def _update_availability_pause_state(
+    *,
+    user: UserTarget,
+    is_paused: bool,
+    ctx: GuildContext | None,
+    now: datetime | None,
+    actor: discord.User | discord.Member | None,
+    locks: KeyedAsyncLock[int],
+) -> UpdateAvailabilityPauseResult:
+    resolved = await _resolve_pause_action_target(
+        user=user,
+        actor=actor,
+        ctx=ctx,
+        action="pause" if is_paused else "unpause",
+    )
+    user_id = resolved.owner_user_id
+    curr_time = resolve_action_now(now=now, ctx=ctx)
+
+    async with locks.acquire(user_id):
+        settings, snapshot = await asyncio.gather(
+            get_user_settings(user_id=user_id, use_cache=False),
+            get_user_availability(user_id=user_id, use_cache=False),
+        )
+        tz_info = get_timezone_info(iana=settings.timezone, now=curr_time) if settings.timezone is not None else None
+        active_overrides = (
+            filter_active_overrides(overrides=snapshot.overrides, local_now=tz_info.local_time)
+            if tz_info is not None
+            else ()
+        )
+        has_active = tz_info is not None and bool(snapshot.weekly_windows or active_overrides)
+        if not has_active:
+            if snapshot.has_availability:
+                await data_mutations.clear_user_availability(
+                    user_id=user_id,
+                    curr_time=curr_time,
+                    scope=AvailabilityClearScope.ALL,
+                )
+            return UpdateAvailabilityPauseResult(
+                user_id=user_id,
+                availability=UserAvailabilitySnapshot(user_id=user_id),
+                outcome=AvailabilityPauseOutcome.NO_AVAILABILITY,
+            )
+
+        result = await data_mutations.set_user_availability_paused(
+            user_id=user_id,
+            is_paused=is_paused,
+            curr_time=curr_time,
+        )
+
+    if not result.has_profile:
+        return UpdateAvailabilityPauseResult(
+            user_id=user_id,
+            availability=result.availability,
+            outcome=AvailabilityPauseOutcome.NO_AVAILABILITY,
+        )
+
+    if is_paused:
+        outcome = AvailabilityPauseOutcome.PAUSED if result.changed else AvailabilityPauseOutcome.ALREADY_PAUSED
+        metric_key = MetricName.USER_AVAILABILITY_PAUSED
+    else:
+        outcome = AvailabilityPauseOutcome.UNPAUSED if result.changed else AvailabilityPauseOutcome.NOT_PAUSED
+        metric_key = MetricName.USER_AVAILABILITY_UNPAUSED
+
+    if result.changed:
+        record_user_scoped_metric(
+            metric_key=metric_key,
+            user=resolved.metric_actor,
+            ctx=ctx,
+        )
+        if resolved.admin_actor_id is not None and ctx is not None:
+            logger.info(
+                "Admin %s %s availability for user %s in server %s",
+                resolved.admin_actor_id,
+                "paused" if is_paused else "unpaused",
+                user_id,
+                ctx.guild_id,
+            )
+
+    return UpdateAvailabilityPauseResult(
+        user_id=user_id,
+        availability=result.availability,
+        outcome=outcome,
+    )
+
+
+async def pause_user_availability(
+    *,
+    user: UserTarget,
+    ctx: GuildContext | None = None,
+    now: datetime | None = None,
+    actor: discord.User | discord.Member | None = None,
+    locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
+) -> UpdateAvailabilityPauseResult:
+    """Pauses a user's saved availability schedule (with server admin authorization for other users)."""
+    return await _update_availability_pause_state(
+        user=user,
+        is_paused=True,
+        ctx=ctx,
+        now=now,
+        actor=actor,
+        locks=locks,
+    )
+
+
+async def unpause_user_availability(
+    *,
+    user: UserTarget,
+    ctx: GuildContext | None = None,
+    now: datetime | None = None,
+    actor: discord.User | discord.Member | None = None,
+    locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
+) -> UpdateAvailabilityPauseResult:
+    """Resumes a user's paused availability schedule (with server admin authorization for other users)."""
+    return await _update_availability_pause_state(
+        user=user,
+        is_paused=False,
+        ctx=ctx,
+        now=now,
+        actor=actor,
+        locks=locks,
+    )

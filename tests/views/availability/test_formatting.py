@@ -20,6 +20,7 @@ from services.availability.types import (
     MINUTES_PER_DAY,
     AvailabilityClearScope,
     AvailabilityOverrideMode,
+    AvailabilityPauseOutcome,
     EffectiveAvailabilityView,
     LocalAvailabilityWindow,
     PreparedSpecialAvailability,
@@ -27,6 +28,7 @@ from services.availability.types import (
     ProjectedDisplayDay,
     ProjectedDisplayWindow,
     SaveAvailabilityResult,
+    UpdateAvailabilityPauseResult,
     UserAvailabilityState,
 )
 from utils.constants import GUILD_ONLY_ERROR
@@ -294,6 +296,32 @@ def test_format_availability_timezone_label_header_empty_and_footer_privacy() ->
     assert "Click View in My Timezone for your local hours" not in footer
     assert formatting.format_availability_view_footer(view=other_no_tz) is None
 
+    # Paused views show paused message (ephemeral self vs others/public) and omit footer
+    paused_self_ephemeral = EffectiveAvailabilityView(
+        target_user_id=100,
+        is_self=True,
+        target_has_timezone=True,
+        target_has_availability=True,
+        updated_at=now_utc,
+        display_timezone=la_tz,
+        viewer_has_timezone=True,
+        effective_days=(),
+        forced_utc=False,
+        target_is_paused=True,
+    )
+    assert (
+        formatting.format_availability_view_empty_body(view=paused_self_ephemeral, is_ephemeral=True)
+        == "Your availabilities are currently paused. Use `/availability unpause` to unpause."
+    )
+    assert formatting.format_availability_view_empty_body(view=paused_self_ephemeral, is_ephemeral=False) == (
+        "<@100> has paused their availabilities."
+    )
+    assert formatting.format_availability_view_footer(view=paused_self_ephemeral) is None
+    assert (
+        formatting.format_availability_paused_message(target_user_id=222, is_self=False, is_ephemeral=True)
+        == "<@222> has paused their availabilities."
+    )
+
 
 def test_format_mutation_feedback_clear_and_redirect_messages() -> None:
     now_utc = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
@@ -345,7 +373,49 @@ def test_format_mutation_feedback_clear_and_redirect_messages() -> None:
     assert "/availability edit" in formatting.format_mention_availability_redirect_message(action="edit")
     assert "/availability special" in formatting.format_mention_availability_redirect_message(action="special")
     assert "/availability clear" in formatting.format_mention_availability_redirect_message(action="clear")
+    assert "/availability pause" in formatting.format_mention_availability_redirect_message(action="pause")
+    assert "/availability unpause" in formatting.format_mention_availability_redirect_message(action="unpause")
     assert "/availability" in formatting.format_mention_availability_redirect_message(action="view")
+
+
+def test_format_availability_pause_result_messages() -> None:
+    snap_paused = UserAvailabilitySnapshot(user_id=100, is_paused=True)
+    snap_unpaused = UserAvailabilitySnapshot(user_id=100, is_paused=False)
+
+    self_expected = {
+        AvailabilityPauseOutcome.PAUSED: "Paused your availabilities. Use `/availability unpause` to unpause.",
+        AvailabilityPauseOutcome.ALREADY_PAUSED: (
+            "Your availabilities are currently paused. Use `/availability unpause` to unpause."
+        ),
+        AvailabilityPauseOutcome.UNPAUSED: "Unpaused your availabilities.",
+        AvailabilityPauseOutcome.NOT_PAUSED: "Your availabilities are not currently paused.",
+        AvailabilityPauseOutcome.NO_AVAILABILITY: "You haven't set any availability yet.",
+    }
+    admin_expected = {
+        AvailabilityPauseOutcome.PAUSED: "Paused <@222>'s availabilities. Use `/availability unpause` to unpause.",
+        AvailabilityPauseOutcome.ALREADY_PAUSED: (
+            "<@222>'s availabilities are currently paused. Use `/availability unpause` to unpause."
+        ),
+        AvailabilityPauseOutcome.UNPAUSED: "Unpaused <@222>'s availabilities.",
+        AvailabilityPauseOutcome.NOT_PAUSED: "<@222>'s availabilities are not currently paused.",
+        AvailabilityPauseOutcome.NO_AVAILABILITY: "<@222> hasn't set their availability yet.",
+    }
+
+    assert set(self_expected) == set(AvailabilityPauseOutcome)
+    for outcome in AvailabilityPauseOutcome:
+        snap = (
+            snap_paused
+            if outcome in {AvailabilityPauseOutcome.PAUSED, AvailabilityPauseOutcome.ALREADY_PAUSED}
+            else snap_unpaused
+        )
+        self_res = UpdateAvailabilityPauseResult(user_id=100, availability=snap, outcome=outcome)
+        assert formatting.format_availability_pause_result_message(result=self_res) == self_expected[outcome]
+
+        admin_res = UpdateAvailabilityPauseResult(user_id=222, availability=snap, outcome=outcome)
+        assert (
+            formatting.format_availability_pause_result_message(result=admin_res, target_user_id=222)
+            == admin_expected[outcome]
+        )
 
 
 def test_format_availability_edit_confirmation_helpers() -> None:
@@ -406,6 +476,19 @@ def test_format_availability_edit_confirmation_helpers() -> None:
             ),
         )
         == "Weekly availability saved."
+    )
+    assert formatting.format_availability_edit_confirmed_message(
+        prepared=prepared_weekly,
+        result=SaveAvailabilityResult(
+            availability=UserAvailabilitySnapshot(user_id=100, is_paused=True),
+            timezone_info=la_tz,
+            weekly_windows=weekly_windows,
+            active_overrides=(),
+            total_weekly_minutes=2040,
+            changed=True,
+        ),
+    ) == (
+        "Weekly availability saved.\nYour availabilities are currently paused. Use `/availability unpause` to unpause."
     )
     assert (
         formatting.format_availability_edit_confirmed_message(

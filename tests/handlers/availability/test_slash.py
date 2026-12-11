@@ -15,7 +15,9 @@ from data.metrics.constants import MetricOutcome
 from handlers.availability.slash import (
     handle_slash_availability_clear,
     handle_slash_availability_edit,
+    handle_slash_availability_pause,
     handle_slash_availability_special,
+    handle_slash_availability_unpause,
     handle_slash_availability_view,
 )
 from handlers.common import get_command_metric_outcome
@@ -23,15 +25,17 @@ from services.availability.errors import AvailabilityError
 from services.availability.types import (
     AvailabilityClearScope,
     AvailabilityOverrideMode,
+    AvailabilityPauseOutcome,
     EffectiveAvailabilityView,
     LocalAvailabilityWindow,
     ProjectedDisplayDay,
     ProjectedDisplayWindow,
+    UpdateAvailabilityPauseResult,
     UserAvailabilityState,
 )
 from services.context import GuildContext
-from services.errors import DatabaseUnavailableError
-from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
+from services.errors import AdminPermissionError, DatabaseUnavailableError
+from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
 from utils.timezone import get_timezone_info
 from views.availability.availability_view import AvailabilityView
 from views.availability.clear_view import AvailabilityClearConfirmView
@@ -93,6 +97,7 @@ def _make_effective_view(
     is_self: bool = True,
     forced_utc: bool = False,
     target_has_availability: bool = True,
+    target_is_paused: bool = False,
 ) -> EffectiveAvailabilityView:
     now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
     tz_info = get_timezone_info(iana="UTC" if forced_utc else "America/Los_Angeles", now=now)
@@ -111,10 +116,11 @@ def _make_effective_view(
                     windows=(ProjectedDisplayWindow(start_minute=1080, end_minute=1380),),
                 ),
             )
-            if target_has_availability
+            if (target_has_availability and not target_is_paused)
             else ()
         ),
         forced_utc=forced_utc,
+        target_is_paused=target_is_paused,
     )
 
 
@@ -266,6 +272,33 @@ async def test_handle_slash_availability_view_ephemeral_public_and_errors() -> N
     assert _assert_allowed_mentions_none(db_ix.edit_original_response)["content"] == GENERIC_ERROR
     assert get_command_metric_outcome(target=db_ix) is MetricOutcome.DB_ERROR
 
+    # Paused views return a simple non-pinging text notice without rendering an AvailabilityView or loading embed color.
+    paused_self_ix = _make_interaction()
+    paused_self_view = _make_effective_view(is_self=True, forced_utc=False, target_is_paused=True)
+    with (
+        patch("handlers.availability.slash.load_availability_view", new=AsyncMock(return_value=paused_self_view)),
+        patch("handlers.availability.slash.get_embed_color") as mock_color,
+    ):
+        await handle_slash_availability_view(interaction=paused_self_ix)
+    mock_color.assert_not_awaited()
+    paused_self_kwargs = _assert_allowed_mentions_none(paused_self_ix.edit_original_response)
+    assert paused_self_kwargs["content"] == (
+        "Your availabilities are currently paused. Use `/availability unpause` to unpause."
+    )
+    assert "view" not in paused_self_kwargs
+
+    paused_pub_other_ix = _make_interaction()
+    paused_other_view = _make_effective_view(is_self=False, forced_utc=True, target_is_paused=True)
+    with (
+        patch("handlers.availability.slash.load_availability_view", new=AsyncMock(return_value=paused_other_view)),
+        patch("handlers.availability.slash.get_embed_color") as mock_color,
+    ):
+        await handle_slash_availability_view(interaction=paused_pub_other_ix, user=target, public=True)
+    mock_color.assert_not_awaited()
+    paused_pub_kwargs = _assert_allowed_mentions_none(paused_pub_other_ix.followup.send)
+    assert paused_pub_other_ix.followup.send.await_args.args == ("<@333> has paused their availabilities.",)
+    assert "view" not in paused_pub_kwargs
+
 
 async def test_handle_slash_availability_edit_and_special_modals() -> None:
     dm_ix = _make_interaction(guild_id=None)
@@ -400,5 +433,107 @@ async def test_handle_slash_availability_clear_scopes_expired_pruning_and_errors
         new=AsyncMock(side_effect=DatabaseUnavailableError("db down")),
     ):
         await handle_slash_availability_clear(interaction=db_ix)
+    assert get_command_metric_outcome(target=db_ix) is MetricOutcome.DB_ERROR
+    assert _assert_allowed_mentions_none(db_ix.edit_original_response)["content"] == GENERIC_ERROR
+
+
+async def test_handle_slash_availability_pause_and_unpause() -> None:
+    dm_ix = _make_interaction(guild_id=None)
+    await handle_slash_availability_pause(interaction=dm_ix)
+    dm_ix.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
+    assert get_command_metric_outcome(target=dm_ix) is MetricOutcome.REJECTED
+
+    # Self pause (and targeting self explicitly treats target_user_id as None)
+    self_pause_ix = _make_interaction(actor_id=222)
+    paused_res = UpdateAvailabilityPauseResult(
+        user_id=222,
+        availability=UserAvailabilitySnapshot(user_id=222, is_paused=True),
+        outcome=AvailabilityPauseOutcome.PAUSED,
+    )
+    with patch(
+        "handlers.availability.slash.pause_user_availability",
+        new=AsyncMock(return_value=paused_res),
+    ) as mock_pause:
+        await handle_slash_availability_pause(interaction=self_pause_ix, user=self_pause_ix.user)
+
+    self_pause_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+    mock_pause.assert_awaited_once_with(
+        user=self_pause_ix.user,
+        actor=self_pause_ix.user,
+        ctx=GuildContext(guild_id=111, guild=self_pause_ix.guild, bot=self_pause_ix.client),
+    )
+    assert (
+        _assert_allowed_mentions_none(self_pause_ix.edit_original_response)["content"]
+        == "Paused your availabilities. Use `/availability unpause` to unpause."
+    )
+
+    # Already paused self
+    already_ix = _make_interaction(actor_id=222)
+    already_res = UpdateAvailabilityPauseResult(
+        user_id=222,
+        availability=UserAvailabilitySnapshot(user_id=222, is_paused=True),
+        outcome=AvailabilityPauseOutcome.ALREADY_PAUSED,
+    )
+    with patch("handlers.availability.slash.pause_user_availability", new=AsyncMock(return_value=already_res)):
+        await handle_slash_availability_pause(interaction=already_ix)
+    assert (
+        _assert_allowed_mentions_none(already_ix.edit_original_response)["content"]
+        == "Your availabilities are currently paused. Use `/availability unpause` to unpause."
+    )
+
+    # Admin unpause targeting another member
+    target = MagicMock(spec=discord.Member)
+    target.id = 333
+    admin_unpause_ix = _make_interaction(actor_id=222)
+    unpaused_res = UpdateAvailabilityPauseResult(
+        user_id=333,
+        availability=UserAvailabilitySnapshot(user_id=333, is_paused=False),
+        outcome=AvailabilityPauseOutcome.UNPAUSED,
+    )
+    with patch(
+        "handlers.availability.slash.unpause_user_availability",
+        new=AsyncMock(return_value=unpaused_res),
+    ) as mock_unpause:
+        await handle_slash_availability_unpause(interaction=admin_unpause_ix, user=target)
+    mock_unpause.assert_awaited_once_with(
+        user=target,
+        actor=admin_unpause_ix.user,
+        ctx=GuildContext(guild_id=111, guild=admin_unpause_ix.guild, bot=admin_unpause_ix.client),
+    )
+    assert (
+        _assert_allowed_mentions_none(admin_unpause_ix.edit_original_response)["content"]
+        == "Unpaused <@333>'s availabilities."
+    )
+
+    # AdminPermissionError -> REJECTED + ADMIN_PERMISSION_ERROR
+    non_admin_ix = _make_interaction(actor_id=222)
+    with patch(
+        "handlers.availability.slash.pause_user_availability",
+        new=AsyncMock(side_effect=AdminPermissionError()),
+    ):
+        await handle_slash_availability_pause(interaction=non_admin_ix, user=target)
+    assert get_command_metric_outcome(target=non_admin_ix) is MetricOutcome.REJECTED
+    assert _assert_allowed_mentions_none(non_admin_ix.edit_original_response)["content"] == ADMIN_PERMISSION_ERROR
+
+    # AvailabilityError (e.g. bot target) -> REJECTED + formatted message
+    bot_ix = _make_interaction(actor_id=222)
+    bot_err = AvailabilityError.bot_target(user=target, action="admin_pause")
+    with patch(
+        "handlers.availability.slash.pause_user_availability",
+        new=AsyncMock(side_effect=bot_err),
+    ):
+        await handle_slash_availability_pause(interaction=bot_ix, user=target)
+    assert get_command_metric_outcome(target=bot_ix) is MetricOutcome.REJECTED
+    assert _assert_allowed_mentions_none(bot_ix.edit_original_response)["content"] == format_availability_error_message(
+        error=bot_err
+    )
+
+    # DB error -> DB_ERROR + GENERIC_ERROR
+    db_ix = _make_interaction(actor_id=222)
+    with patch(
+        "handlers.availability.slash.unpause_user_availability",
+        new=AsyncMock(side_effect=DatabaseUnavailableError("db down")),
+    ):
+        await handle_slash_availability_unpause(interaction=db_ix)
     assert get_command_metric_outcome(target=db_ix) is MetricOutcome.DB_ERROR
     assert _assert_allowed_mentions_none(db_ix.edit_original_response)["content"] == GENERIC_ERROR

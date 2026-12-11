@@ -31,6 +31,7 @@ from services.availability.types import (
     WEEKDAY_ABBREVS,
     AvailabilityClearScope,
     AvailabilityOverrideMode,
+    AvailabilityPauseOutcome,
     ClearUserAvailabilityResult,
     EffectiveAvailabilityView,
     OverrideAvailabilityWindow,
@@ -39,6 +40,7 @@ from services.availability.types import (
     ProjectedDisplayDay,
     ProjectedDisplayWindow,
     SaveAvailabilityResult,
+    UpdateAvailabilityPauseResult,
     UserAvailabilityState,
     require_non_negative_int,
     require_positive_int,
@@ -185,12 +187,67 @@ def format_availability_not_set_message(*, target_user_id: int) -> str:
     return f"<@{target_user_id}> hasn't set their availability yet."
 
 
+def format_availability_paused_message(
+    *,
+    target_user_id: int,
+    is_self: bool = False,
+    is_ephemeral: bool = False,
+) -> str:
+    """Formats the plain non-pinging notice when a user's availability is currently paused."""
+    if is_self and is_ephemeral:
+        return "Your availabilities are currently paused. Use `/availability unpause` to unpause."
+    return f"<@{target_user_id}> has paused their availabilities."
+
+
+def format_availability_pause_result_message(
+    *,
+    result: UpdateAvailabilityPauseResult,
+    target_user_id: int | None = None,
+) -> str:
+    """Formats the ephemeral confirmation/status message for `/availability pause` and `/availability unpause`."""
+    is_admin_target = target_user_id is not None
+    target_mention = f"<@{target_user_id}>" if target_user_id is not None else None
+
+    match result.outcome:
+        case AvailabilityPauseOutcome.PAUSED:
+            if is_admin_target:
+                return f"Paused {target_mention}'s availabilities. Use `/availability unpause` to unpause."
+            return "Paused your availabilities. Use `/availability unpause` to unpause."
+        case AvailabilityPauseOutcome.ALREADY_PAUSED:
+            if is_admin_target:
+                return (
+                    f"{target_mention}'s availabilities are currently paused. Use `/availability unpause` to unpause."
+                )
+            return "Your availabilities are currently paused. Use `/availability unpause` to unpause."
+        case AvailabilityPauseOutcome.UNPAUSED:
+            if is_admin_target:
+                return f"Unpaused {target_mention}'s availabilities."
+            return "Unpaused your availabilities."
+        case AvailabilityPauseOutcome.NOT_PAUSED:
+            if is_admin_target:
+                return f"{target_mention}'s availabilities are not currently paused."
+            return "Your availabilities are not currently paused."
+        case AvailabilityPauseOutcome.NO_AVAILABILITY:
+            if target_user_id is not None:
+                return format_availability_not_set_message(target_user_id=target_user_id)
+            return "You haven't set any availability yet."
+        case _:
+            assert_never(result.outcome)
+
+
 def format_availability_view_empty_body(
     *,
     view: EffectiveAvailabilityView,
     is_ephemeral: bool,
 ) -> str:
     """Formats the empty-state body of an `AvailabilityView` while protecting target timezone privacy."""
+    if view.target_is_paused:
+        return format_availability_paused_message(
+            target_user_id=view.target_user_id,
+            is_self=view.is_self,
+            is_ephemeral=is_ephemeral,
+        )
+
     not_set_message = format_availability_not_set_message(target_user_id=view.target_user_id)
     if not view.is_self:
         return not_set_message
@@ -213,7 +270,7 @@ def format_availability_view_empty_body(
 
 def format_availability_view_footer(*, view: EffectiveAvailabilityView) -> str | None:
     """Formats the muted footer line with display timezone and optional last-updated timestamp."""
-    if not view.target_has_availability:
+    if not view.target_has_availability or view.target_is_paused:
         return None
     parts = [f"Times shown in {format_availability_timezone_label(view=view)}"]
     if view.updated_at is not None:
@@ -310,16 +367,26 @@ def format_availability_edit_confirmed_message(
         if not prepared.weekly_windows:
             if result.changed:
                 if result.active_overrides:
-                    return "Cleared your recurring weekly availability. Your active special hours are still saved."
-                return "Cleared your recurring weekly availability."
-            return "Your recurring weekly availability is already empty."
-        return "Weekly availability saved." if result.changed else "Your recurring weekly availability is unchanged."
-
-    if not prepared.overrides:
+                    message = "Cleared your recurring weekly availability. Your active special hours are still saved."
+                else:
+                    message = "Cleared your recurring weekly availability."
+            else:
+                message = "Your recurring weekly availability is already empty."
+        else:
+            message = (
+                "Weekly availability saved." if result.changed else "Your recurring weekly availability is unchanged."
+            )
+    elif not prepared.overrides:
         if result.changed:
-            return "Cleared all your special hours."
-        return "You don't have any active special hours to update."
-    return "Special hours saved." if result.changed else "Your special hours are unchanged."
+            message = "Cleared all your special hours."
+        else:
+            message = "You don't have any active special hours to update."
+    else:
+        message = "Special hours saved." if result.changed else "Your special hours are unchanged."
+
+    if result.availability.is_paused:
+        return f"{message}\nYour availabilities are currently paused. Use `/availability unpause` to unpause."
+    return message
 
 
 def format_availability_edit_cancelled_message(*, prepared: PreparedAvailabilityEdit) -> str:
@@ -422,6 +489,10 @@ def format_mention_availability_redirect_message(*, action: AvailabilityMentionA
         return "Please use `/availability special` to manage special hours and one-time dates."
     if action == "clear":
         return "Please use `/availability clear` to clear your saved availability."
+    if action == "pause":
+        return "Please use `/availability pause` to pause your availabilities."
+    if action == "unpause":
+        return "Please use `/availability unpause` to unpause your availabilities."
     return "Please use `/availability` slash commands to manage your availability."
 
 

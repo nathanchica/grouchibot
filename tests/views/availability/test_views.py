@@ -94,6 +94,7 @@ def _make_effective_view(
     is_self: bool = False,
     target_has_timezone: bool = True,
     target_has_availability: bool = True,
+    target_is_paused: bool = False,
     forced_utc: bool = True,
     display_iana: str = "UTC",
     viewer_has_timezone: bool = False,
@@ -132,9 +133,10 @@ def _make_effective_view(
         updated_at=now if target_has_availability else None,
         display_timezone=tz_info,
         viewer_has_timezone=viewer_has_timezone,
-        effective_days=days if target_has_availability else (),
+        effective_days=days if (target_has_availability and not target_is_paused) else (),
         further_special_days=further,
         forced_utc=forced_utc,
+        target_is_paused=target_is_paused,
     )
 
 
@@ -239,6 +241,23 @@ async def test_public_availability_view_privacy_localized_button_and_timeout(
     assert "-# Times shown in EST (UTC-05:00) · Updated <t:" in localized_text
     assert "America/New_York" not in localized_text
 
+    # If target paused availability before the viewer clicked View in My Timezone, show paused notice.
+    load_mock.return_value = _make_effective_view(
+        target_has_availability=True,
+        target_is_paused=True,
+        forced_utc=False,
+        display_iana="America/New_York",
+        viewer_has_timezone=True,
+    )
+    paused_ix = _make_interaction(guild_id=1, user_id=999, message=public_msg)
+    await public_view.timezone_button.callback(paused_ix)  # type: ignore[arg-type]
+    paused_kwargs = paused_ix.edit_original_response.await_args.kwargs
+    assert paused_kwargs["content"] == "<@222> has paused their availabilities."
+    assert "view" not in paused_kwargs
+    paused_allowed = paused_kwargs["allowed_mentions"]
+    assert isinstance(paused_allowed, discord.AllowedMentions)
+    assert not paused_allowed.everyone and not paused_allowed.users and not paused_allowed.roles
+
     # If target cleared availability before the viewer clicked View in My Timezone, show plain non-pinging text.
     load_mock.return_value = _make_effective_view(
         target_has_availability=False,
@@ -261,6 +280,17 @@ async def test_public_availability_view_privacy_localized_button_and_timeout(
     await public_view.timezone_button.callback(err_ix)  # type: ignore[arg-type]
     err_ix.edit_original_response.assert_awaited_once()
     assert err_ix.edit_original_response.await_args.kwargs["content"] == GENERIC_ERROR
+
+    # AvailabilityView with target_is_paused=True renders paused body without footer or timezone button.
+    paused_public_view = AvailabilityView(
+        view_ctx=ViewContext(author_id=100),
+        effective_view=_make_effective_view(target_has_availability=True, target_is_paused=True, forced_utc=True),
+    )
+    assert paused_public_view.timeout is None
+    assert _collect_buttons(paused_public_view.container) == []
+    paused_rendered = _collect_text(paused_public_view.container)
+    assert "<@222> has paused their availabilities." in paused_rendered
+    assert "Times shown in" not in paused_rendered
 
     # Timeout disables the button and edits the public message.
     await public_view.on_timeout()

@@ -6,7 +6,9 @@ from handlers.availability.mention import handle_mention_availability
 from handlers.availability.slash import (
     handle_slash_availability_clear,
     handle_slash_availability_edit,
+    handle_slash_availability_pause,
     handle_slash_availability_special,
+    handle_slash_availability_unpause,
     handle_slash_availability_view,
 )
 from services.availability.types import AvailabilityClearScope
@@ -68,6 +70,33 @@ class AvailabilityCog(
             interaction=interaction,
             scope=scope.value if scope is not None else AvailabilityClearScope.ALL,
         )
+
+    @app_commands.command(
+        name="pause", description="Pause your availability schedule (or another member's, for admins)"
+    )
+    @app_commands.describe(user="(Admin only) Member whose availability to pause (defaults to yourself)")
+    async def pause_availability_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        user: discord.Member | None = None,
+    ) -> None:
+        """Pauses your saved availability schedule (or another member's, for admins)."""
+        await handle_slash_availability_pause(interaction=interaction, user=user)
+
+    @app_commands.command(
+        name="unpause",
+        description="Resume your paused availability schedule (or another member's, for admins)",
+    )
+    @app_commands.describe(user="(Admin only) Member whose availability to unpause (defaults to yourself)")
+    async def unpause_availability_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        user: discord.Member | None = None,
+    ) -> None:
+        """Resumes your paused availability schedule (or another member's, for admins)."""
+        await handle_slash_availability_unpause(interaction=interaction, user=user)
 
     @commands.group(name="availability", aliases=["avail"], invoke_without_command=True, case_insensitive=True)
     async def availability_group(self, context: commands.Context, *, args: str | None = None) -> None:
