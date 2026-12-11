@@ -27,9 +27,6 @@ from services.availability.types import (
     ProjectedDisplayDay,
     ProjectedDisplayWindow,
     SaveAvailabilityResult,
-    SpecialOverrideDateFeedback,
-    UpdateSpecialOverrideModesResult,
-    UpsertSpecialAvailabilityResult,
     UserAvailabilityState,
 )
 from utils.constants import GUILD_ONLY_ERROR
@@ -45,11 +42,18 @@ def test_format_weekly_hours_total_and_display_days() -> None:
     with pytest.raises(ValueError, match="non-negative"):
         formatting.format_weekly_hours_total(total_minutes=-30)
 
+    assert formatting.format_compact_minute_12h(minute=0) == "12am"
+    assert formatting.format_compact_minute_12h(minute=540) == "9am"
+    assert formatting.format_compact_minute_12h(minute=570) == "9:30am"
+    assert formatting.format_compact_minute_12h(minute=720) == "12pm"
+    assert formatting.format_compact_minute_12h(minute=1350) == "10:30pm"
+    assert formatting.format_compact_minute_12h(minute=1440) == "12am"
+
     regular_day = ProjectedDisplayDay(
         display_date=date(2026, 12, 10),
         windows=(
             ProjectedDisplayWindow(start_minute=540, end_minute=720),
-            ProjectedDisplayWindow(start_minute=1080, end_minute=1380),
+            ProjectedDisplayWindow(start_minute=1080, end_minute=1350),
         ),
         is_special=False,
     )
@@ -72,14 +76,29 @@ def test_format_weekly_hours_total_and_display_days() -> None:
     )
 
     assert (
-        formatting.format_projected_day_line(day=regular_day)
-        == "**Thu, Dec 10:** 9:00 AM - 12:00 PM, 6:00 PM - 11:00 PM"
+        formatting.format_projected_day_entry(day=regular_day) == "**Thu, Dec 10**\n**`9am-12pm`**  **`6pm-10:30pm`**"
     )
-    assert formatting.format_projected_day_line(day=unavailable_day) == "**Fri, Dec 11:** Unavailable"
-    assert formatting.format_projected_day_line(day=all_day_regular) == "**Sat, Dec 12:** All day"
-    assert formatting.format_projected_day_line(day=special_day_off) == "**Sun, Dec 13:** Day off *(special)*"
-    assert formatting.format_projected_day_line(day=special_all_day) == "**Mon, Dec 14:** All day *(special)*"
-    assert formatting.format_projected_day_line(day=special_timed) == "**Tue, Dec 15:** 7:00 PM - 10:00 PM *(special)*"
+    assert (
+        formatting.format_projected_day_entry(day=regular_day, reference_date=date(2026, 12, 10))
+        == "**Thu, Dec 10** · Today\n**`9am-12pm`**  **`6pm-10:30pm`**"
+    )
+    assert formatting.format_projected_day_entry(day=unavailable_day) == "**Fri, Dec 11**\nUnavailable"
+    assert formatting.format_projected_day_entry(day=all_day_regular) == "**Sat, Dec 12**\n`All day`"
+    assert formatting.format_projected_day_entry(day=special_day_off) == "**Sun, Dec 13** *(special)*\nDay off"
+    assert (
+        formatting.format_projected_day_entry(day=special_day_off, reference_date=date(2026, 12, 13))
+        == "**Sun, Dec 13** · Today *(special)*\nDay off"
+    )
+    assert formatting.format_projected_day_entry(day=special_all_day) == "**Mon, Dec 14** *(special)*\n`All day`"
+    assert formatting.format_projected_day_entry(day=special_timed) == "**Tue, Dec 15** *(special)*\n**`7pm-10pm`**"
+
+    effective_text = formatting.format_effective_availability_days(
+        days=(regular_day, unavailable_day),
+        reference_date=date(2026, 12, 10),
+    )
+    assert effective_text == (
+        "**Thu, Dec 10** · Today\n**`9am-12pm`**  **`6pm-10:30pm`**\n\n**Fri, Dec 11**\nUnavailable"
+    )
 
     further_days = [
         ProjectedDisplayDay(
@@ -90,9 +109,9 @@ def test_format_weekly_hours_total_and_display_days() -> None:
         for idx in range(4)
     ]
     truncated = formatting.format_further_special_days(days=further_days, max_lines=2)
-    assert "**Sun, Dec 20:** Day off *(special)*" in truncated
-    assert "**Mon, Dec 21:** Day off *(special)*" in truncated
-    assert "-# ...and 2 more upcoming special dates." in truncated
+    assert "**Sun, Dec 20** *(special)*\nDay off" in truncated
+    assert "**Mon, Dec 21** *(special)*\nDay off" in truncated
+    assert "\n\n-# ...and 2 more upcoming special dates." in truncated
 
 
 def test_format_availability_timezone_label_header_empty_and_footer_privacy() -> None:
@@ -113,7 +132,6 @@ def test_format_availability_timezone_label_header_empty_and_footer_privacy() ->
         forced_utc=True,
     )
     assert formatting.format_availability_timezone_label(view=forced_utc_view) == "UTC"
-    assert formatting.format_availability_days_heading(view=forced_utc_view, days=7) == "Next 7 Days (UTC)"
     assert "America/Los_Angeles" not in formatting.format_availability_timezone_label(view=forced_utc_view)
 
     unset_viewer_view = EffectiveAvailabilityView(
@@ -127,7 +145,7 @@ def test_format_availability_timezone_label_header_empty_and_footer_privacy() ->
         effective_days=(),
         forced_utc=False,
     )
-    assert formatting.format_availability_days_heading(view=unset_viewer_view, days=7) == "Next 7 Days (UTC)"
+    assert formatting.format_availability_timezone_label(view=unset_viewer_view) == "UTC"
 
     la_viewer_view = EffectiveAvailabilityView(
         target_user_id=222,
@@ -140,8 +158,8 @@ def test_format_availability_timezone_label_header_empty_and_footer_privacy() ->
         effective_days=(),
         forced_utc=False,
     )
-    assert formatting.format_availability_days_heading(view=la_viewer_view, days=7) == "Next 7 Days (PST, UTC-08:00)"
-    assert "America/Los_Angeles" not in formatting.format_availability_days_heading(view=la_viewer_view, days=7)
+    assert formatting.format_availability_timezone_label(view=la_viewer_view) == "PST (UTC-08:00)"
+    assert "America/Los_Angeles" not in formatting.format_availability_timezone_label(view=la_viewer_view)
 
     sg_viewer_view = EffectiveAvailabilityView(
         target_user_id=222,
@@ -154,7 +172,7 @@ def test_format_availability_timezone_label_header_empty_and_footer_privacy() ->
         effective_days=(),
         forced_utc=False,
     )
-    assert formatting.format_availability_days_heading(view=sg_viewer_view, days=7) == "Next 7 Days (UTC+08:00)"
+    assert formatting.format_availability_timezone_label(view=sg_viewer_view) == "UTC+08:00"
 
     utc_viewer_view = EffectiveAvailabilityView(
         target_user_id=222,
@@ -167,7 +185,7 @@ def test_format_availability_timezone_label_header_empty_and_footer_privacy() ->
         effective_days=(),
         forced_utc=False,
     )
-    assert formatting.format_availability_days_heading(view=utc_viewer_view, days=7) == "Next 7 Days (UTC)"
+    assert formatting.format_availability_timezone_label(view=utc_viewer_view) == "UTC"
 
     # Non-self empty views must never reveal whether target has configured a timezone.
     other_no_tz = EffectiveAvailabilityView(
@@ -214,15 +232,40 @@ def test_format_availability_timezone_label_header_empty_and_footer_privacy() ->
         is_ephemeral=True,
     )
 
+    self_with_tz = EffectiveAvailabilityView(
+        target_user_id=100,
+        is_self=True,
+        target_has_timezone=True,
+        target_has_availability=False,
+        updated_at=None,
+        display_timezone=la_tz,
+        viewer_has_timezone=True,
+        effective_days=(),
+        forced_utc=False,
+    )
+    self_empty_body = formatting.format_availability_view_empty_body(view=self_with_tz, is_ephemeral=True)
+    assert "/availability edit" in self_empty_body
+    assert "/availability special" in self_empty_body
+    assert "/availability special add" not in self_empty_body
+
     header = formatting.format_availability_view_header(
         view=forced_utc_view,
         is_ephemeral=False,
         target_display_name="[Alice] @everyone",
+        days=7,
         note="Updated!",
     )
-    assert "@\u200beveryone" in header
-    assert "\\[Alice\\]" in header
+    assert header.startswith("## \\[Alice\\] @\u200beveryone's availability for the next 7 days\n")
     assert header.endswith("\nUpdated!")
+    assert (
+        formatting.format_availability_view_header(
+            view=sg_viewer_view,
+            is_ephemeral=True,
+            target_display_name="Ignored",
+            days=7,
+        )
+        == "## Your availability for the next 7 days"
+    )
     assert (
         formatting.format_availability_view_header(
             view=sg_viewer_view,
@@ -233,7 +276,21 @@ def test_format_availability_timezone_label_header_empty_and_footer_privacy() ->
     )
 
     footer = formatting.format_availability_view_footer(view=forced_utc_view)
-    assert footer == f"-# Updated <t:{int(now_utc.timestamp())}:R>"
+    assert footer == f"-# Times shown in UTC · Updated <t:{int(now_utc.timestamp())}:R>"
+    la_footer = formatting.format_availability_view_footer(view=la_viewer_view)
+    assert la_footer == f"-# Times shown in PST (UTC-08:00) · Updated <t:{int(now_utc.timestamp())}:R>"
+    no_updated_view = EffectiveAvailabilityView(
+        target_user_id=222,
+        is_self=False,
+        target_has_timezone=True,
+        target_has_availability=True,
+        updated_at=None,
+        display_timezone=la_tz,
+        viewer_has_timezone=True,
+        effective_days=(),
+        forced_utc=False,
+    )
+    assert formatting.format_availability_view_footer(view=no_updated_view) == "-# Times shown in PST (UTC-08:00)"
     assert "Click View in My Timezone for your local hours" not in footer
     assert formatting.format_availability_view_footer(view=other_no_tz) is None
 
@@ -246,75 +303,6 @@ def test_format_mutation_feedback_clear_and_redirect_messages() -> None:
         AvailabilityOverrideMode.ADD,
         (OverrideAvailabilityWindow(1080, 1200),),
     )
-
-    weekly_saved = SaveAvailabilityResult(
-        availability=UserAvailabilitySnapshot(user_id=100),
-        timezone_info=la_tz,
-        weekly_windows=(LocalAvailabilityWindow(0, 1080, 1380),),
-        active_overrides=(),
-        total_weekly_minutes=300,
-        changed=True,
-    )
-    weekly_text = formatting.format_weekly_saved_message(result=weekly_saved)
-    assert "America/Los_Angeles" in weekly_text
-    assert "**5h**/week" in weekly_text
-    assert "Mon 6:00 PM - 11:00 PM" in weekly_text
-
-    weekly_cleared = SaveAvailabilityResult(
-        availability=UserAvailabilitySnapshot(user_id=100),
-        timezone_info=la_tz,
-        weekly_windows=(),
-        active_overrides=(ov,),
-        total_weekly_minutes=0,
-        changed=True,
-    )
-    assert "active special hours are still saved" in formatting.format_weekly_saved_message(result=weekly_cleared)
-
-    special_saved = SaveAvailabilityResult(
-        availability=UserAvailabilitySnapshot(user_id=100),
-        timezone_info=la_tz,
-        weekly_windows=(),
-        active_overrides=(ov,),
-        total_weekly_minutes=0,
-        changed=True,
-    )
-    assert "Dec 18 + 6:00 PM - 8:00 PM" in formatting.format_special_replaced_message(result=special_saved)
-
-    upsert_res = UpsertSpecialAvailabilityResult(
-        availability=UserAvailabilitySnapshot(user_id=100, overrides=(ov,)),
-        timezone_info=la_tz,
-        affected_overrides=(ov,),
-        date_feedback=(
-            SpecialOverrideDateFeedback(
-                override=ov,
-                effective_ranges=((1080, 1260),),
-                already_covered_by_weekly=True,
-            ),
-        ),
-        changed=True,
-    )
-    assert formatting.format_special_feedback_header(result=upsert_res) == "## Special Hours Saved"
-    fb_body = formatting.format_special_feedback_body(result=upsert_res)
-    assert "**Dec 18** (Add): 6:00 PM - 9:00 PM" in fb_body
-    assert "already covered by your regular weekly hours" in fb_body
-
-    mode_res = UpdateSpecialOverrideModesResult(
-        availability=UserAvailabilitySnapshot(user_id=100, overrides=(ov,)),
-        timezone_info=la_tz,
-        updated_overrides=(ov,),
-        date_feedback=(
-            SpecialOverrideDateFeedback(
-                override=ov,
-                effective_ranges=((1080, 1200),),
-                already_covered_by_weekly=False,
-            ),
-        ),
-        missing_dates=(date(2026, 12, 20),),
-        changed=True,
-    )
-    assert formatting.format_special_feedback_header(result=mode_res) == "## Special Hours Updated"
-    mode_body = formatting.format_special_feedback_body(result=mode_res)
-    assert "Skipped Dec 20 because those overrides no longer exist." in mode_body
 
     state = UserAvailabilityState(
         user_id=100,
@@ -379,7 +367,8 @@ def test_format_availability_edit_confirmation_helpers() -> None:
         formatting.format_availability_edit_confirm_header(prepared=prepared_weekly) == "## Confirm Weekly Availability"
     )
     weekly_preview = formatting.format_availability_edit_preview_body(prepared=prepared_weekly)
-    assert "Times in `America/Los_Angeles` (`UTC-08:00`) · **34h**/week" in weekly_preview
+    assert "Times in `America/Los_Angeles` (`UTC-08:00`)" in weekly_preview
+    assert "/week" not in weekly_preview
     assert "- **Mon-Tue:** 6:00 PM - 11:00 PM" in weekly_preview
     assert "- **Sat:** All day" in weekly_preview
     assert "replace your weekly availability" in formatting.format_availability_edit_confirm_prompt(
@@ -645,9 +634,6 @@ def test_format_availability_errors_exhaustive_and_safe() -> None:
         AvailabilityErrorCode.OVERRIDE_CAPACITY_REACHED: AvailabilityErrorContext(
             limit=60, current_count=58, actual_count=5
         ),
-        AvailabilityErrorCode.OVERRIDE_NOT_FOUND: AvailabilityErrorContext(missing_dates=(date(2026, 12, 18),)),
-        AvailabilityErrorCode.CANNOT_SWITCH_DAY_OFF_TO_ADD: AvailabilityErrorContext(),
-        AvailabilityErrorCode.INVALID_OVERRIDE_MODE: AvailabilityErrorContext(token="@everyone"),
         AvailabilityErrorCode.INVALID_CLEAR_SCOPE: AvailabilityErrorContext(token="@here"),
         AvailabilityErrorCode.PARSE_UNEXPECTED_ARGS: AvailabilityErrorContext(action="help"),
         AvailabilityErrorCode.PARSE_UNKNOWN_ACTION: AvailabilityErrorContext(action="foo", token="@everyone"),

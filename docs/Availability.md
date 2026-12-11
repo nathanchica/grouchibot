@@ -10,8 +10,7 @@ Each Discord user can maintain a personal recurring weekly availability schedule
 | :--- | :--- | :--- |
 | `/availability view [user] [public]` | Ephemeral *(or public with `public: true`)* | Shows the effective **Next 7 Days** plus any upcoming special dates beyond day 7. Private views convert times to your configured timezone (or UTC if unset) and include **Edit Weekly**, **Edit Special**, and **Clear** buttons on your own card; public cards render in **UTC** with a **View in My Timezone** button for any viewer. |
 | `/availability edit` | Ephemeral modal | Opens a pre-filled multi-line editor for your recurring weekly schedule (leave blank to clear weekly hours). |
-| `/availability special add <schedule> [mode]` | Ephemeral feedback card | Adds or updates special-date overrides (`add` or `replace`, with an inline **Switch to Replace** / **Switch to Add** toggle and redundant-ADD warning). |
-| `/availability special edit` | Ephemeral modal | Opens a pre-filled multi-line editor for all of your active special hours and days off (leave blank to clear all special hours). |
+| `/availability special` | Ephemeral modal | Opens a pre-filled multi-line editor for all of your active special hours and days off (leave blank to clear all special hours). |
 | `/availability clear [scope]` | Ephemeral confirmation | Prompts before clearing `all` saved availability, `weekly` hours only, or `special` hours only. |
 | `@grouchibot availability [@user]` *(alias: `avail`)* | Public message | Posts the target user's (or your own) availability card in **UTC** with a **View in My Timezone** button, without pinging anyone. |
 | `@grouchibot availability help` *(or `avail help`)* | Public message | Displays the mention command usage summary. |
@@ -148,7 +147,7 @@ Special hours let you override specific calendar dates (from **today** up to **9
 ### Override Modes
 
 - **`replace` (Modify / Limit hours — default for timed entries):** Replaces your regular recurring hours on that date with the specified windows (e.g. `Dec 18 8-10pm`, `Dec 18 only 8-10pm`, `Dec 18 replace 8-10pm`).
-- **`add` (Extra hours):** Adds extra windows on top of your regular recurring hours for that date using `+`, `add`, or `extra` (e.g. `Dec 18 + 1-3pm`, `Dec 18 add 1pm-3pm`), or via `/availability special add <schedule> [mode]`.
+- **`add` (Extra hours):** Adds extra windows on top of your regular recurring hours for that date using `+`, `add`, or `extra` (e.g. `Dec 18 + 1-3pm`, `Dec 18 add 1pm-3pm`).
 - **Days off (`off` / `unavailable` / `none` / `busy` / `closed`):** Marks the date(s) as completely unavailable (`replace` with no windows), e.g. `Dec 24-26 off`.
 
 ### Date Expressions
@@ -166,7 +165,7 @@ Date expressions are **case-insensitive** and accept an optional trailing colon 
 
 ### Spontaneous & Duration Shortcuts
 
-- **`now for <duration>` / `for <duration>` / `next <duration>`:** Starts at the current 30-minute slot boundary in your local timezone (e.g. `14:17` → `2:00 PM`) and extends by `<duration>` (`30m` to `24h` in 30-minute increments, such as `now for 2h`, `for 1h 30m`, `next 3 hours`). Defaults to `add` mode unless `mode` or `only`/`replace` specifies otherwise.
+- **`now for <duration>` / `for <duration>` / `next <duration>`:** Starts at the current 30-minute slot boundary in your local timezone (e.g. `14:17` → `2:00 PM`) and extends by `<duration>` (`30m` to `24h` in 30-minute increments, such as `now for 2h`, `for 1h 30m`, `next 3 hours`). Defaults to `add` mode unless `only`/`replace` specifies otherwise.
 - **`now - <time>` / `now until <time>`:** Starts at the current 30-minute slot boundary and runs until `<time>` (e.g. `now - 11pm`, `now until midnight`, `now - 2am`).
 - **`<time> for <duration>`:** Starts at `<time>` and extends by `<duration>` (e.g. `Dec 19 8:00 AM for 24h`, `Dec 19 6pm for 3h`).
 

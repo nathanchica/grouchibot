@@ -17,7 +17,7 @@ def _make_bot(*, connect_db: bool = False) -> MagicMock:
     return bot
 
 
-async def test_setup_registers_availability_cog_slash_group_special_subgroup_and_mention_group() -> None:
+async def test_setup_registers_availability_cog_slash_group_and_mention_group() -> None:
     bot = commands.Bot(command_prefix=commands.when_mentioned, intents=discord.Intents.none(), help_command=None)
     bot.connect_db = False
 
@@ -53,21 +53,10 @@ async def test_setup_registers_availability_cog_slash_group_special_subgroup_and
     ]
     assert [choice.value for choice in clear_cmd._params["scope"].choices] == ["all", "weekly", "special"]
 
-    special_group = slash_group.get_command("special")
-    assert isinstance(special_group, app_commands.Group)
-    assert {cmd.name for cmd in special_group.commands} == {"add", "edit"}
-
-    special_add = special_group.get_command("add")
-    assert isinstance(special_add, app_commands.Command)
-    assert [(p.name, p.required, p.type) for p in special_add.parameters] == [
-        ("schedule", True, discord.AppCommandOptionType.string),
-        ("mode", False, discord.AppCommandOptionType.string),
-    ]
-    assert [choice.value for choice in special_add._params["mode"].choices] == ["add", "replace"]
-
-    special_edit = special_group.get_command("edit")
-    assert isinstance(special_edit, app_commands.Command)
-    assert special_edit.parameters == []
+    special_cmd = slash_group.get_command("special")
+    assert isinstance(special_cmd, app_commands.Command)
+    assert special_cmd.parameters == []
+    assert special_cmd.description == "Edit all of your active special hours and days off"
 
     mention_cmd = bot.get_command("availability")
     assert isinstance(mention_cmd, commands.Group)
@@ -93,25 +82,9 @@ async def test_availability_cog_delegates_to_handlers() -> None:
         await cog.edit_availability_slash.callback(cog, interaction)
     mock_edit.assert_awaited_once_with(interaction=interaction)
 
-    mode_choice = app_commands.Choice(name="Add (extra hours)", value="add")
-    with patch("cogs.availability.handle_slash_availability_special_add", new=AsyncMock()) as mock_add:
-        await cog.special_add_slash.callback(cog, interaction, schedule="Dec 18 6-8pm", mode=mode_choice)
-        await cog.special_add_slash.callback(cog, interaction, schedule="Dec 18 off")
-    assert mock_add.await_count == 2
-    assert mock_add.await_args_list[0].kwargs == {
-        "interaction": interaction,
-        "schedule": "Dec 18 6-8pm",
-        "mode": "add",
-    }
-    assert mock_add.await_args_list[1].kwargs == {
-        "interaction": interaction,
-        "schedule": "Dec 18 off",
-        "mode": None,
-    }
-
-    with patch("cogs.availability.handle_slash_availability_special_edit", new=AsyncMock()) as mock_sp_edit:
-        await cog.special_edit_slash.callback(cog, interaction)
-    mock_sp_edit.assert_awaited_once_with(interaction=interaction)
+    with patch("cogs.availability.handle_slash_availability_special", new=AsyncMock()) as mock_special:
+        await cog.special_availability_slash.callback(cog, interaction)
+    mock_special.assert_awaited_once_with(interaction=interaction)
 
     scope_choice = app_commands.Choice(name="Weekly schedule only", value="weekly")
     with patch("cogs.availability.handle_slash_availability_clear", new=AsyncMock()) as mock_clear:

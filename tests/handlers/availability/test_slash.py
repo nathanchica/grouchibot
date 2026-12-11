@@ -15,8 +15,7 @@ from data.metrics.constants import MetricOutcome
 from handlers.availability.slash import (
     handle_slash_availability_clear,
     handle_slash_availability_edit,
-    handle_slash_availability_special_add,
-    handle_slash_availability_special_edit,
+    handle_slash_availability_special,
     handle_slash_availability_view,
 )
 from handlers.common import get_command_metric_outcome
@@ -28,8 +27,6 @@ from services.availability.types import (
     LocalAvailabilityWindow,
     ProjectedDisplayDay,
     ProjectedDisplayWindow,
-    SpecialOverrideDateFeedback,
-    UpsertSpecialAvailabilityResult,
     UserAvailabilityState,
 )
 from services.context import GuildContext
@@ -43,7 +40,6 @@ from views.availability.formatting import (
     format_availability_error_message,
 )
 from views.availability.modals import SpecialAvailabilityModal, WeeklyAvailabilityModal
-from views.availability.special_feedback_view import SpecialOverrideFeedbackView
 
 
 def _make_interaction(
@@ -271,7 +267,7 @@ async def test_handle_slash_availability_view_ephemeral_public_and_errors() -> N
     assert get_command_metric_outcome(target=db_ix) is MetricOutcome.DB_ERROR
 
 
-async def test_handle_slash_availability_edit_and_special_edit_modals() -> None:
+async def test_handle_slash_availability_edit_and_special_modals() -> None:
     dm_ix = _make_interaction(guild_id=None)
     await handle_slash_availability_edit(interaction=dm_ix)
     dm_ix.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
@@ -297,7 +293,7 @@ async def test_handle_slash_availability_edit_and_special_edit_modals() -> None:
 
     special_ix = _make_interaction()
     with patch("handlers.availability.slash.load_user_availability", new=AsyncMock(return_value=state)):
-        await handle_slash_availability_special_edit(interaction=special_ix)
+        await handle_slash_availability_special(interaction=special_ix)
     assert isinstance(special_ix.response.send_modal.await_args.args[0], SpecialAvailabilityModal)
 
     # Unexpected error sends GENERIC_ERROR.
@@ -306,65 +302,9 @@ async def test_handle_slash_availability_edit_and_special_edit_modals() -> None:
         "handlers.availability.slash.load_user_availability",
         new=AsyncMock(side_effect=DatabaseUnavailableError("db down")),
     ):
-        await handle_slash_availability_special_edit(interaction=err_ix)
+        await handle_slash_availability_special(interaction=err_ix)
     err_ix.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
     assert get_command_metric_outcome(target=err_ix) is MetricOutcome.DB_ERROR
-
-
-async def test_handle_slash_availability_special_add_feedback_and_errors() -> None:
-    dm_ix = _make_interaction(guild_id=None)
-    await handle_slash_availability_special_add(interaction=dm_ix, schedule="Dec 18 6-8pm")
-    dm_ix.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
-
-    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
-    tz_info = get_timezone_info(iana="America/Los_Angeles", now=now)
-    ov = AvailabilityOverride(
-        date(2026, 12, 18),
-        AvailabilityOverrideMode.ADD,
-        (OverrideAvailabilityWindow(1080, 1200),),
-    )
-    upsert_res = UpsertSpecialAvailabilityResult(
-        availability=UserAvailabilitySnapshot(user_id=222, overrides=(ov,)),
-        timezone_info=tz_info,
-        affected_overrides=(ov,),
-        date_feedback=(
-            SpecialOverrideDateFeedback(
-                override=ov,
-                effective_ranges=((1080, 1200),),
-                already_covered_by_weekly=False,
-            ),
-        ),
-        changed=True,
-    )
-
-    ix = _make_interaction()
-    with (
-        patch(
-            "handlers.availability.slash.upsert_special_availability", new=AsyncMock(return_value=upsert_res)
-        ) as m_up,
-        patch("handlers.availability.slash.get_embed_color", new=AsyncMock(return_value=EmbedColor.GOLD.hex_value)),
-    ):
-        await handle_slash_availability_special_add(interaction=ix, schedule="Dec 18 6-8pm", mode="add")
-
-    ix.response.defer.assert_awaited_once_with(ephemeral=True)
-    m_up.assert_awaited_once_with(
-        user=ix.user,
-        raw_text="Dec 18 6-8pm",
-        mode="add",
-        ctx=GuildContext(guild_id=111, guild=ix.guild, bot=ix.client),
-    )
-    fb_view = _assert_allowed_mentions_none(ix.edit_original_response)["view"]
-    assert isinstance(fb_view, SpecialOverrideFeedbackView)
-    fb_view.stop()
-
-    rej_ix = _make_interaction()
-    tz_err = AvailabilityError.timezone_required(user_id=222)
-    with patch("handlers.availability.slash.upsert_special_availability", new=AsyncMock(side_effect=tz_err)):
-        await handle_slash_availability_special_add(interaction=rej_ix, schedule="Dec 18 6-8pm")
-    assert get_command_metric_outcome(target=rej_ix) is MetricOutcome.REJECTED
-    assert _assert_allowed_mentions_none(rej_ix.edit_original_response)["content"] == (
-        format_availability_error_message(error=tz_err)
-    )
 
 
 async def test_handle_slash_availability_clear_scopes_expired_pruning_and_errors() -> None:

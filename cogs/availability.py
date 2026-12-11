@@ -10,12 +10,11 @@ from handlers.availability.mention import handle_mention_availability
 from handlers.availability.slash import (
     handle_slash_availability_clear,
     handle_slash_availability_edit,
-    handle_slash_availability_special_add,
-    handle_slash_availability_special_edit,
+    handle_slash_availability_special,
     handle_slash_availability_view,
 )
 from services.availability.actions import sweep_expired_special_availability
-from services.availability.types import AvailabilityClearScope, AvailabilityOverrideMode
+from services.availability.types import AvailabilityClearScope
 
 logger = logging.getLogger(__name__)
 
@@ -29,11 +28,6 @@ class AvailabilityCog(
     group_description="View and manage your personal availability schedule",
 ):
     """Slash and mention commands for global personal availability schedules plus expired-override sweeps."""
-
-    special = app_commands.Group(
-        name="special",
-        description="Manage date-specific special hours and days off",
-    )
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -83,35 +77,10 @@ class AvailabilityCog(
         """Opens a pre-filled modal to edit or clear your recurring weekly schedule."""
         await handle_slash_availability_edit(interaction=interaction)
 
-    @special.command(name="add", description="Add or update special hours or days off for specific dates")
-    @app_commands.describe(
-        schedule="Special schedule (e.g. 'Dec 18 8-10pm', 'Dec 24-26 off', 'now for 2h')",
-        mode="Whether to add onto or replace regular weekly hours (defaults to replace, or add for 'now for ...')",
-    )
-    @app_commands.choices(
-        mode=[
-            app_commands.Choice(name="Add (extra hours)", value=AvailabilityOverrideMode.ADD.value),
-            app_commands.Choice(name="Replace (override regular hours)", value=AvailabilityOverrideMode.REPLACE.value),
-        ]
-    )
-    async def special_add_slash(
-        self,
-        interaction: discord.Interaction,
-        *,
-        schedule: str,
-        mode: app_commands.Choice[str] | None = None,
-    ) -> None:
-        """Adds or updates special-date overrides and shows interactive Add/Replace feedback."""
-        await handle_slash_availability_special_add(
-            interaction=interaction,
-            schedule=schedule,
-            mode=mode.value if mode is not None else None,
-        )
-
-    @special.command(name="edit", description="Bulk-edit all of your active special hours and days off")
-    async def special_edit_slash(self, interaction: discord.Interaction) -> None:
+    @app_commands.command(name="special", description="Edit all of your active special hours and days off")
+    async def special_availability_slash(self, interaction: discord.Interaction) -> None:
         """Opens a pre-filled modal to edit or clear all active special-date overrides."""
-        await handle_slash_availability_special_edit(interaction=interaction)
+        await handle_slash_availability_special(interaction=interaction)
 
     @app_commands.command(name="clear", description="Clear your saved availability schedule")
     @app_commands.describe(scope="Which part of your saved availability to clear (defaults to all)")

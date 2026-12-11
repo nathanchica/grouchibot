@@ -15,7 +15,6 @@ from services.availability.special_parser import (
     format_override_window_12h,
     format_special_date_range_label,
     format_special_schedule_for_editor,
-    parse_override_mode,
     parse_special_availability_schedule,
 )
 from services.availability.types import (
@@ -34,24 +33,6 @@ def test_special_availability_grammar_has_zero_lalr_conflicts():
     parser = Lark(SPECIAL_AVAILABILITY_GRAMMAR, parser="lalr", start="rule")
     analyzer = LALR_Analyzer(parser.parser.parser_conf, debug=False, strict=True)
     analyzer.compute_lalr()
-
-
-def test_parse_override_mode_variants():
-    assert parse_override_mode(raw_mode=None) is None
-    assert parse_override_mode(raw_mode="") is None
-    assert parse_override_mode(raw_mode="   ") is None
-    assert parse_override_mode(raw_mode=AvailabilityOverrideMode.ADD) is AvailabilityOverrideMode.ADD
-    assert parse_override_mode(raw_mode=AvailabilityOverrideMode.REPLACE) is AvailabilityOverrideMode.REPLACE
-    assert parse_override_mode(raw_mode="add") is AvailabilityOverrideMode.ADD
-    assert parse_override_mode(raw_mode=" EXTRA ") is AvailabilityOverrideMode.ADD
-    assert parse_override_mode(raw_mode="+") is AvailabilityOverrideMode.ADD
-    assert parse_override_mode(raw_mode="replace") is AvailabilityOverrideMode.REPLACE
-    assert parse_override_mode(raw_mode="ONLY") is AvailabilityOverrideMode.REPLACE
-
-    with pytest.raises(ValueError, match="Invalid override mode"):
-        parse_override_mode(raw_mode="unknown")
-    with pytest.raises(ValueError, match="override mode"):
-        parse_override_mode(raw_mode=123)  # type: ignore[arg-type]
 
 
 def test_parse_special_empty_and_whitespace():
@@ -164,91 +145,36 @@ def test_parse_special_leap_year_and_september_variants():
 
 
 @pytest.mark.parametrize(
-    ("raw_text", "default_mode", "expected_mode", "expected_windows"),
+    ("raw_text", "expected_mode", "expected_windows"),
     [
-        ("Dec 18 8-10pm", None, AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1200, 1320),)),
-        (
-            "Dec 18 8-10pm",
-            AvailabilityOverrideMode.ADD,
-            AvailabilityOverrideMode.ADD,
-            (OverrideAvailabilityWindow(1200, 1320),),
-        ),
-        (
-            "Dec 18 8-10pm",
-            AvailabilityOverrideMode.REPLACE,
-            AvailabilityOverrideMode.REPLACE,
-            (OverrideAvailabilityWindow(1200, 1320),),
-        ),
-        ("Dec 18 + 8-10pm", None, AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(1200, 1320),)),
-        (
-            "Dec 18 + 8-10pm",
-            AvailabilityOverrideMode.REPLACE,
-            AvailabilityOverrideMode.ADD,
-            (OverrideAvailabilityWindow(1200, 1320),),
-        ),
-        (
-            "Dec 18 add 8-10pm",
-            AvailabilityOverrideMode.REPLACE,
-            AvailabilityOverrideMode.ADD,
-            (OverrideAvailabilityWindow(1200, 1320),),
-        ),
-        ("Dec 18 extra 8-10pm", None, AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(1200, 1320),)),
-        (
-            "Dec 18 only 8-10pm",
-            AvailabilityOverrideMode.ADD,
-            AvailabilityOverrideMode.REPLACE,
-            (OverrideAvailabilityWindow(1200, 1320),),
-        ),
-        (
-            "Dec 18 replace 8-10pm",
-            AvailabilityOverrideMode.ADD,
-            AvailabilityOverrideMode.REPLACE,
-            (OverrideAvailabilityWindow(1200, 1320),),
-        ),
-        ("Dec 18 all day", None, AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(0, 1440),)),
-        ("Dec 18 + all day", None, AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(0, 1440),)),
-        (
-            "Dec 18 24/7",
-            AvailabilityOverrideMode.ADD,
-            AvailabilityOverrideMode.ADD,
-            (OverrideAvailabilityWindow(0, 1440),),
-        ),
-        ("Dec 18 off", None, AvailabilityOverrideMode.REPLACE, ()),
-        ("Dec 18 unavailable", AvailabilityOverrideMode.ADD, AvailabilityOverrideMode.REPLACE, ()),
-        ("Dec 18 none", AvailabilityOverrideMode.ADD, AvailabilityOverrideMode.REPLACE, ()),
-        ("Dec 18 busy", None, AvailabilityOverrideMode.REPLACE, ()),
-        ("Dec 18 closed", None, AvailabilityOverrideMode.REPLACE, ()),
-        ("now for 2h", None, AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(840, 960),)),
-        (
-            "now for 2h",
-            AvailabilityOverrideMode.REPLACE,
-            AvailabilityOverrideMode.REPLACE,
-            (OverrideAvailabilityWindow(840, 960),),
-        ),
-        (
-            "only now for 2h",
-            AvailabilityOverrideMode.ADD,
-            AvailabilityOverrideMode.REPLACE,
-            (OverrideAvailabilityWindow(840, 960),),
-        ),
-        (
-            "+ now for 2h",
-            AvailabilityOverrideMode.REPLACE,
-            AvailabilityOverrideMode.ADD,
-            (OverrideAvailabilityWindow(840, 960),),
-        ),
+        ("Dec 18 8-10pm", AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1200, 1320),)),
+        ("Dec 18 + 8-10pm", AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(1200, 1320),)),
+        ("Dec 18 add 8-10pm", AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(1200, 1320),)),
+        ("Dec 18 extra 8-10pm", AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(1200, 1320),)),
+        ("Dec 18 only 8-10pm", AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1200, 1320),)),
+        ("Dec 18 replace 8-10pm", AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(1200, 1320),)),
+        ("Dec 18 all day", AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(0, 1440),)),
+        ("Dec 18 + all day", AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(0, 1440),)),
+        ("Dec 18 24/7", AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(0, 1440),)),
+        ("Dec 18 + 24/7", AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(0, 1440),)),
+        ("Dec 18 off", AvailabilityOverrideMode.REPLACE, ()),
+        ("Dec 18 unavailable", AvailabilityOverrideMode.REPLACE, ()),
+        ("Dec 18 none", AvailabilityOverrideMode.REPLACE, ()),
+        ("Dec 18 busy", AvailabilityOverrideMode.REPLACE, ()),
+        ("Dec 18 closed", AvailabilityOverrideMode.REPLACE, ()),
+        ("now for 2h", AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(840, 960),)),
+        ("only now for 2h", AvailabilityOverrideMode.REPLACE, (OverrideAvailabilityWindow(840, 960),)),
+        ("+ now for 2h", AvailabilityOverrideMode.ADD, (OverrideAvailabilityWindow(840, 960),)),
     ],
 )
 def test_parse_special_mode_resolution_matrix(
     raw_text: str,
-    default_mode: AvailabilityOverrideMode | None,
     expected_mode: AvailabilityOverrideMode,
     expected_windows: tuple[OverrideAvailabilityWindow, ...],
 ):
     parsed = parse_special_availability_schedule(
         raw_text=raw_text,
         local_now=BASE_NOW,
-        default_mode=default_mode,
     )
     assert len(parsed) == 1
     assert parsed[0].override_mode is expected_mode

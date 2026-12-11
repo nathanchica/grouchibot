@@ -184,14 +184,6 @@ SPECIAL_AVAILABILITY_GRAMMAR: Final[str] = rf"""
 
 _DURATION_PREFIX_RE: Final[re.Pattern[str]] = re.compile(r"^(?:for|next)[ \t]+(.+)$", re.IGNORECASE)
 
-_MODE_INPUT_ALIASES: Final[dict[str, AvailabilityOverrideMode]] = {
-    "add": AvailabilityOverrideMode.ADD,
-    "extra": AvailabilityOverrideMode.ADD,
-    "+": AvailabilityOverrideMode.ADD,
-    "replace": AvailabilityOverrideMode.REPLACE,
-    "only": AvailabilityOverrideMode.REPLACE,
-}
-
 
 class _DateOverrideKind(StrEnum):
     ADD = "add"
@@ -537,23 +529,6 @@ _SPECIAL_AVAILABILITY_LARK_PARSER: Final[Lark] = Lark(
 )
 
 
-def parse_override_mode(*, raw_mode: AvailabilityOverrideMode | str | None) -> AvailabilityOverrideMode | None:
-    """Normalizes a slash/UI override mode input (`add`, `replace`, or `None`) into `AvailabilityOverrideMode`."""
-    if raw_mode is None:
-        return None
-    if isinstance(raw_mode, AvailabilityOverrideMode):
-        return raw_mode
-    if not isinstance(raw_mode, str):
-        raise ValueError(f"override mode must be a string or AvailabilityOverrideMode, got {raw_mode!r}")
-    normalized = raw_mode.strip().lower()
-    if not normalized:
-        return None
-    mode = _MODE_INPUT_ALIASES.get(normalized)
-    if mode is None:
-        raise ValueError(f"Invalid override mode: {raw_mode!r}")
-    return mode
-
-
 def _detect_weekday_after_next(*, duration_raw: str) -> str | None:
     words = [w.rstrip(".:,") for w in duration_raw.strip().split()]
     if len(words) >= 2:
@@ -699,13 +674,10 @@ def _record_date_entry(
 def _resolve_rule_mode(
     *,
     inline_mode: AvailabilityOverrideMode | None,
-    default_mode: AvailabilityOverrideMode | None,
     is_spontaneous: bool,
 ) -> AvailabilityOverrideMode:
     if inline_mode is not None:
         return inline_mode
-    if default_mode is not None:
-        return default_mode
     return AvailabilityOverrideMode.ADD if is_spontaneous else AvailabilityOverrideMode.REPLACE
 
 
@@ -718,7 +690,6 @@ def _process_spontaneous_rule(
     rule: _SpontaneousScheduleRule,
     local_today: date,
     now_start_minute: int,
-    resolved_default_mode: AvailabilityOverrideMode | None,
     line_number: int,
     raw_line: str,
     entries_by_date: dict[date, _AccumulatedDateEntry],
@@ -777,7 +748,6 @@ def _process_spontaneous_rule(
 
     mode = _resolve_rule_mode(
         inline_mode=rule.inline_mode,
-        default_mode=resolved_default_mode,
         is_spontaneous=True,
     )
     _record_date_entry(
@@ -796,7 +766,6 @@ def _process_dated_rule(
     *,
     rule: _SpecialScheduleRule,
     resolved_dates: tuple[date, ...],
-    resolved_default_mode: AvailabilityOverrideMode | None,
     line_number: int,
     raw_line: str,
     entries_by_date: dict[date, _AccumulatedDateEntry],
@@ -828,7 +797,6 @@ def _process_dated_rule(
 
     mode = _resolve_rule_mode(
         inline_mode=rule.inline_mode,
-        default_mode=resolved_default_mode,
         is_spontaneous=False,
     )
     kind = _mode_to_date_kind(mode=mode)
@@ -922,7 +890,6 @@ def parse_special_availability_schedule(
     *,
     raw_text: str,
     local_now: datetime,
-    default_mode: AvailabilityOverrideMode | str | None = None,
     allow_empty: bool = True,
     max_length: int = MAX_SCHEDULE_INPUT_LENGTH,
     max_rules: int = MAX_SCHEDULE_RULES,
@@ -933,7 +900,6 @@ def parse_special_availability_schedule(
     """Parses special-hours / one-time schedule text into sorted canonical `AvailabilityOverride` entries."""
     if not isinstance(local_now, datetime):
         raise ValueError("local_now must be a datetime")
-    resolved_default_mode = parse_override_mode(raw_mode=default_mode)
     max_rules_int = require_positive_int(value=max_rules, name="max_rules")
     max_dates_int = require_positive_int(value=max_dates, name="max_dates")
     max_horizon_int = require_non_negative_int(value=max_horizon_days, name="max_horizon_days")
@@ -1011,7 +977,6 @@ def parse_special_availability_schedule(
                     rule=parsed_rule,
                     local_today=local_today,
                     now_start_minute=now_start_minute,
-                    resolved_default_mode=resolved_default_mode,
                     line_number=segment.line_number,
                     raw_line=segment.raw_line,
                     entries_by_date=entries_by_date,
@@ -1025,7 +990,6 @@ def parse_special_availability_schedule(
             _process_dated_rule(
                 rule=parsed_rule,
                 resolved_dates=resolved_dates,
-                resolved_default_mode=resolved_default_mode,
                 line_number=segment.line_number,
                 raw_line=segment.raw_line,
                 entries_by_date=entries_by_date,

@@ -13,7 +13,6 @@ from services.availability.actions import (
     load_availability_view,
     load_user_availability,
     parse_clear_scope,
-    upsert_special_availability,
 )
 from services.availability.errors import AvailabilityError
 from services.availability.types import AvailabilityClearScope
@@ -35,7 +34,6 @@ from views.availability.formatting import (
     format_availability_nothing_to_clear_message,
 )
 from views.availability.modals import AvailabilityModalKind, build_availability_modal
-from views.availability.special_feedback_view import SpecialOverrideFeedbackView
 from views.common import ViewContext
 
 logger = logging.getLogger(__name__)
@@ -181,56 +179,9 @@ async def handle_slash_availability_edit(*, interaction: discord.Interaction) ->
     await _handle_slash_availability_modal(interaction=interaction, kind="weekly")
 
 
-async def handle_slash_availability_special_edit(*, interaction: discord.Interaction) -> None:
-    """Opens a pre-filled special-hours availability modal via `/availability special edit`."""
+async def handle_slash_availability_special(*, interaction: discord.Interaction) -> None:
+    """Opens a pre-filled special-hours availability modal via `/availability special`."""
     await _handle_slash_availability_modal(interaction=interaction, kind="special")
-
-
-async def handle_slash_availability_special_add(
-    *,
-    interaction: discord.Interaction,
-    schedule: str,
-    mode: str | None = None,
-) -> None:
-    """Adds or updates special-date overrides via `/availability special add` with toggle feedback."""
-    if not await validate_interaction_guild(interaction=interaction):
-        return
-
-    ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer(ephemeral=True)
-    try:
-        result = await upsert_special_availability(
-            user=interaction.user,
-            raw_text=schedule,
-            mode=mode,
-            ctx=ctx,
-        )
-        embed_color = await get_embed_color(guild_id=ctx.guild_id)
-    except AvailabilityError as err:
-        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await edit_ephemeral_deferred_error(
-            interaction=interaction,
-            message=format_availability_error_message(error=err),
-        )
-        return
-    except Exception as err:
-        mark_command_error_outcome(target=interaction, exc=err)
-        logger.exception(
-            "Failed to upsert /availability special add for user %s in server %s",
-            interaction.user.id,
-            ctx.guild_id,
-        )
-        await edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
-        return
-
-    view_ctx = ViewContext.from_interaction(interaction=interaction, embed_color=embed_color)
-    view = SpecialOverrideFeedbackView(
-        view_ctx=view_ctx,
-        result=result,
-        is_ephemeral=True,
-        interaction=interaction,
-    )
-    await edit_original_view(interaction=interaction, view=view)
 
 
 async def handle_slash_availability_clear(

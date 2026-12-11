@@ -1,12 +1,11 @@
 from collections.abc import Sequence
 from datetime import date, datetime
 
-from sqlalchemy import delete, exists, insert, select, update
+from sqlalchemy import delete, exists, insert, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from data.availability.constants import AvailabilityOverrideMode
 from data.availability.models import (
     UserAvailabilityOverride,
     UserAvailabilityOverrideWindow,
@@ -349,7 +348,6 @@ async def delete_user_availability_override_rows(
     session: AsyncSession,
     user_id: int,
     override_dates: Sequence[date] | None = None,
-    before_date: date | None = None,
 ) -> int:
     """Deletes matching `user_availability_overrides` rows for `user_id`.
 
@@ -357,7 +355,6 @@ async def delete_user_availability_override_rows(
         session: Active SQLAlchemy async session inside a transaction.
         user_id: Normalized user Discord snowflake ID.
         override_dates: Optional specific local dates to delete.
-        before_date: Optional exclusive upper date bound (`override_date < before_date`).
 
     Returns:
         Number of deleted override rows.
@@ -368,8 +365,6 @@ async def delete_user_availability_override_rows(
         if not ordered_dates:
             return 0
         filters.append(UserAvailabilityOverride.override_date.in_(ordered_dates))
-    if before_date is not None:
-        filters.append(UserAvailabilityOverride.override_date < before_date)
 
     statement = delete(UserAvailabilityOverride).where(*filters).execution_options(synchronize_session=False)
     result = await session.execute(statement)
@@ -431,42 +426,6 @@ async def upsert_user_availability_override_rows(
     ]
     if window_rows:
         await session.execute(insert(UserAvailabilityOverrideWindow).values(window_rows))
-
-
-async def update_user_availability_override_mode_rows(
-    *,
-    session: AsyncSession,
-    user_id: int,
-    override_dates: Sequence[date],
-    override_mode: AvailabilityOverrideMode,
-) -> list[date]:
-    """Updates `override_mode` for existing override dates belonging to `user_id`.
-
-    Args:
-        session: Active SQLAlchemy async session inside a transaction.
-        user_id: Normalized user Discord snowflake ID.
-        override_dates: Local calendar dates whose `override_mode` should be updated.
-        override_mode: Target `AvailabilityOverrideMode` value.
-
-    Returns:
-        List of `override_date` values that existed and were updated.
-    """
-    ordered_dates = list(dict.fromkeys(override_dates))
-    if not ordered_dates:
-        return []
-
-    statement = (
-        update(UserAvailabilityOverride)
-        .where(
-            UserAvailabilityOverride.user_id == user_id,
-            UserAvailabilityOverride.override_date.in_(ordered_dates),
-        )
-        .values(override_mode=override_mode)
-        .execution_options(synchronize_session=False)
-        .returning(UserAvailabilityOverride.override_date)
-    )
-    result = await session.scalars(statement)
-    return list(result.all())
 
 
 async def select_expired_availability_override_user_ids(

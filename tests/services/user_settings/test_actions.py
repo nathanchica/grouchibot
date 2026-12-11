@@ -18,6 +18,7 @@ from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUs
 from data.metrics.types import FlushUsageMetricsResult
 from data.user_settings.models import UserSettings
 from services.availability import actions as availability_actions
+from services.availability.types import LocalAvailabilityWindow, PreparedWeeklyAvailability
 from services.context import GuildContext
 from services.user_settings import actions
 from services.user_settings.errors import UserSettingsError
@@ -328,12 +329,17 @@ async def test_timezone_and_availability_mutations_share_per_user_lock(
     monkeypatch.setattr(availability_actions.data_mutations, "replace_weekly_availability", _slow_replace_weekly)
 
     shared_locks: KeyedAsyncLock[int] = KeyedAsyncLock()
+    prepared = PreparedWeeklyAvailability(
+        timezone_info=get_timezone_info(iana="America/New_York", now=t0),
+        weekly_windows=(LocalAvailabilityWindow(0, 1080, 1140),),
+        total_weekly_minutes=60,
+    )
     await asyncio.gather(
         actions.set_user_timezone(user=222, raw_timezone="America/New_York", now=t0, locks=shared_locks),
         actions.clear_user_timezone(user=222, now=t0, locks=shared_locks),
-        availability_actions.replace_weekly_availability(
+        availability_actions.save_prepared_weekly_availability(
             user=222,
-            raw_text="Mon 6-7pm",
+            prepared=prepared,
             now=t0,
             locks=shared_locks,
         ),

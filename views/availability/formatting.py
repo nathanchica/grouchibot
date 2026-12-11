@@ -13,11 +13,10 @@ from services.availability.errors import (
 )
 from services.availability.intervals import group_consecutive_overrides, group_identical_schedule_days
 from services.availability.mention_parser import AvailabilityMentionAction
-from services.availability.parser import format_day_group_label, format_minute_12h, format_schedule_for_editor
+from services.availability.parser import format_day_group_label, format_minute_12h
 from services.availability.special_parser import (
     format_override_window_12h,
     format_special_date_range_label,
-    format_special_schedule_for_editor,
 )
 from services.availability.types import (
     AVAILABILITY_OVERRIDE_MAX_HORIZON_DAYS,
@@ -40,9 +39,6 @@ from services.availability.types import (
     ProjectedDisplayDay,
     ProjectedDisplayWindow,
     SaveAvailabilityResult,
-    SpecialOverrideDateFeedback,
-    UpdateSpecialOverrideModesResult,
-    UpsertSpecialAvailabilityResult,
     UserAvailabilityState,
     require_non_negative_int,
     require_positive_int,
@@ -77,69 +73,82 @@ def format_weekly_hours_total(*, total_minutes: int) -> str:
     return f"{hours}h {rem}m"
 
 
-def format_display_window_12h(*, window: ProjectedDisplayWindow) -> str:
+def format_compact_minute_12h(*, minute: int) -> str:
+    """Formats a minute-of-day (`0..1440`) compactly in 12-hour notation (`2am`, `11:30am`)."""
+    return format_minute_12h(minute=minute).replace(":00", "").replace(" ", "").lower()
+
+
+def format_display_window_12h(*, window: ProjectedDisplayWindow, compact: bool = False) -> str:
     """Formats a projected display window (`[start_minute, end_minute)`) in 12-hour notation."""
+    if compact:
+        start_label = format_compact_minute_12h(minute=window.start_minute)
+        end_label = format_compact_minute_12h(minute=window.end_minute)
+        return f"{start_label}-{end_label}"
     return f"{format_minute_12h(minute=window.start_minute)} - {format_minute_12h(minute=window.end_minute)}"
 
 
-def format_projected_day_line(*, day: ProjectedDisplayDay) -> str:
-    """Formats a single projected calendar date row for `AvailabilityView`."""
+def format_projected_day_entry(
+    *,
+    day: ProjectedDisplayDay,
+    reference_date: date | None = None,
+) -> str:
+    """Formats a two-line projected calendar date entry for `AvailabilityView`."""
     weekday = WEEKDAY_ABBREVS[day.display_date.weekday()]
     month = MONTH_ABBREVS[day.display_date.month - 1]
     label = f"{weekday}, {month} {day.display_date.day}"
+
+    header_parts = [f"**{label}**"]
+    if reference_date is not None and day.display_date == reference_date:
+        header_parts.append("· Today")
     if day.is_special:
-        if day.is_empty:
-            return f"**{label}:** Day off *(special)*"
-        if day.is_all_day:
-            return f"**{label}:** All day *(special)*"
-        windows_text = ", ".join(format_display_window_12h(window=w) for w in day.windows)
-        return f"**{label}:** {windows_text} *(special)*"
+        header_parts.append("*(special)*")
+    header_line = " ".join(header_parts)
 
     if day.is_empty:
-        return f"**{label}:** Unavailable"
-    if day.is_all_day:
-        return f"**{label}:** All day"
-    windows_text = ", ".join(format_display_window_12h(window=w) for w in day.windows)
-    return f"**{label}:** {windows_text}"
+        body_line = "Day off" if day.is_special else "Unavailable"
+    elif day.is_all_day:
+        body_line = "`All day`"
+    else:
+        body_line = "  ".join(f"**`{format_display_window_12h(window=w, compact=True)}`**" for w in day.windows)
+
+    return f"{header_line}\n{body_line}"
 
 
-def format_effective_availability_days(*, days: Sequence[ProjectedDisplayDay]) -> str:
-    """Formats projected effective availability days line by line."""
-    return "\n".join(format_projected_day_line(day=day) for day in days)
+def format_effective_availability_days(
+    *,
+    days: Sequence[ProjectedDisplayDay],
+    reference_date: date | None = None,
+) -> str:
+    """Formats projected effective availability days as spaced two-line entries."""
+    return "\n\n".join(format_projected_day_entry(day=day, reference_date=reference_date) for day in days)
 
 
 def format_further_special_days(
     *,
     days: Sequence[ProjectedDisplayDay],
     max_lines: int = AVAILABILITY_MAX_FURTHER_SPECIAL_LINES,
+    reference_date: date | None = None,
 ) -> str:
-    """Formats upcoming special-date entries beyond the primary horizon, capping displayed lines."""
+    """Formats upcoming special-date entries beyond the primary horizon, capping displayed entries."""
     cap = require_positive_int(value=max_lines, name="max_lines")
-    shown = [format_projected_day_line(day=day) for day in days[:cap]]
+    shown = [format_projected_day_entry(day=day, reference_date=reference_date) for day in days[:cap]]
     remaining = len(days) - len(shown)
     if remaining > 0:
         noun = "date" if remaining == 1 else "dates"
         shown.append(f"-# ...and {remaining} more upcoming special {noun}.")
-    return "\n".join(shown)
+    return "\n\n".join(shown)
 
 
 def format_availability_timezone_label(*, view: EffectiveAvailabilityView) -> str:
-    """Formats the compact timezone label (`UTC` or `PST, UTC-08:00`) without leaking target IANA zones."""
+    """Formats the compact timezone label (`UTC` or `PST (UTC-08:00)`) without leaking target IANA zones."""
     if view.forced_utc or not view.viewer_has_timezone:
         return "UTC"
     tz = view.display_timezone
     if tz.iana == "UTC" or tz.abbreviation == "UTC":
         return "UTC"
     if tz.abbreviation and not tz.abbreviation.startswith(("+", "-")):
-        return f"{tz.abbreviation}, {tz.utc_offset}"
+        return f"{tz.abbreviation} ({tz.utc_offset})"
     return tz.utc_offset
-
-
-def format_availability_days_heading(*, view: EffectiveAvailabilityView, days: int) -> str:
-    """Formats the primary horizon heading with its display timezone suffix."""
-    days_count = require_positive_int(value=days, name="days")
-    tz_label = format_availability_timezone_label(view=view)
-    return f"Next {days_count} Days ({tz_label})"
 
 
 def format_availability_view_header(
@@ -147,17 +156,25 @@ def format_availability_view_header(
     view: EffectiveAvailabilityView,
     is_ephemeral: bool,
     target_display_name: str | None = None,
+    days: int | None = None,
     note: str | None = None,
 ) -> str:
-    """Formats the card header for an `AvailabilityView` with an optional transient status note."""
+    """Formats the card header for an `AvailabilityView` with optional horizon and transient status note."""
+    horizon_suffix = ""
+    if days is not None:
+        days_count = require_positive_int(value=days, name="days")
+        day_noun = "day" if days_count == 1 else "days"
+        horizon_suffix = f" for the next {days_count} {day_noun}"
+    avail_noun = "availability" if horizon_suffix else "Availability"
+
     if view.is_self and is_ephemeral:
-        heading = "## Your Availability"
+        heading = f"## Your {avail_noun}{horizon_suffix}"
     else:
         cleaned = normalize_single_line(text=target_display_name) if isinstance(target_display_name, str) else None
         if cleaned is not None:
-            heading = f"## {escape_discord_text(text=cleaned, escape_brackets=True)}'s Availability"
+            heading = f"## {escape_discord_text(text=cleaned, escape_brackets=True)}'s {avail_noun}{horizon_suffix}"
         else:
-            heading = f"## User {view.target_user_id}'s Availability"
+            heading = f"## User {view.target_user_id}'s {avail_noun}{horizon_suffix}"
     if note:
         return f"{heading}\n{note}"
     return heading
@@ -189,63 +206,19 @@ def format_availability_view_empty_body(
     if is_ephemeral:
         return (
             "You haven't set any availability yet.\n"
-            "Use `/availability edit` for weekly hours or `/availability special add` for specific dates."
+            "Use `/availability edit` for weekly hours or `/availability special` for specific dates."
         )
     return not_set_message
 
 
 def format_availability_view_footer(*, view: EffectiveAvailabilityView) -> str | None:
-    """Formats the muted footer line with the last-updated timestamp."""
-    if view.updated_at is None:
+    """Formats the muted footer line with display timezone and optional last-updated timestamp."""
+    if not view.target_has_availability:
         return None
-    return f"-# Updated {format_discord_timestamp(timestamp=view.updated_at, style='R')}"
-
-
-def format_weekly_saved_message(*, result: SaveAvailabilityResult) -> str:
-    """Formats the ephemeral confirmation text after saving recurring weekly availability."""
-    tz = result.timezone_info
-    if not result.weekly_windows:
-        if result.changed:
-            if result.active_overrides:
-                return "Cleared your recurring weekly availability. Your active special hours are still saved."
-            return "Cleared your recurring weekly availability."
-        return "Your recurring weekly availability is already empty."
-
-    formatted = format_schedule_for_editor(windows=result.weekly_windows)
-    total_label = format_weekly_hours_total(total_minutes=result.total_weekly_minutes)
-    if result.changed:
-        header = f"Saved your recurring weekly availability (`{tz.iana}`, `{tz.utc_offset}`, **{total_label}**/week):"
-    else:
-        header = (
-            f"Your recurring weekly availability is unchanged (`{tz.iana}`, `{tz.utc_offset}`, **{total_label}**/week):"
-        )
-    return f"{header}\n```text\n{formatted}\n```"
-
-
-def format_special_replaced_message(*, result: SaveAvailabilityResult) -> str:
-    """Formats the ephemeral confirmation text after replacing all special-date overrides."""
-    tz = result.timezone_info
-    if not result.active_overrides:
-        if result.changed:
-            return "Cleared all your special hours."
-        return "You don't have any active special hours to update."
-
-    formatted = format_special_schedule_for_editor(
-        overrides=result.active_overrides,
-        reference_date=tz.local_time.date(),
-    )
-    lines = formatted.splitlines()
-    if len(lines) > AVAILABILITY_MAX_FEEDBACK_LINES:
-        remaining = len(lines) - AVAILABILITY_MAX_FEEDBACK_LINES
-        noun = "entry" if remaining == 1 else "entries"
-        formatted = "\n".join([*lines[:AVAILABILITY_MAX_FEEDBACK_LINES], f"...and {remaining} more {noun}."])
-
-    header = (
-        f"Saved your special hours (`{tz.iana}`, `{tz.utc_offset}`):"
-        if result.changed
-        else f"Your special hours are unchanged (`{tz.iana}`, `{tz.utc_offset}`):"
-    )
-    return f"{header}\n```text\n{formatted}\n```"
+    parts = [f"Times shown in {format_availability_timezone_label(view=view)}"]
+    if view.updated_at is not None:
+        parts.append(f"Updated {format_discord_timestamp(timestamp=view.updated_at, style='R')}")
+    return f"-# {' · '.join(parts)}"
 
 
 def format_availability_edit_confirm_header(*, prepared: PreparedAvailabilityEdit) -> str:
@@ -268,8 +241,7 @@ def format_availability_edit_preview_body(
                 f"Times in `{tz.iana}` (`{tz.utc_offset}`)\n"
                 "*(No recurring weekly hours — this will clear your weekly availability.)*"
             )
-        total_label = format_weekly_hours_total(total_minutes=prepared.total_weekly_minutes)
-        lines = [f"Times in `{tz.iana}` (`{tz.utc_offset}`) · **{total_label}**/week"]
+        lines = [f"Times in `{tz.iana}` (`{tz.utc_offset}`)"]
         for group in group_identical_schedule_days(windows=prepared.weekly_windows):
             day_label = format_day_group_label(days=group.days)
             if group.ranges == ((0, MINUTES_PER_DAY),):
@@ -362,96 +334,6 @@ def format_availability_edit_timeout_message(*, prepared: PreparedAvailabilityEd
     if isinstance(prepared, PreparedWeeklyAvailability):
         return "Weekly availability confirmation timed out. No changes were made."
     return "Special hours confirmation timed out. No changes were made."
-
-
-def _format_effective_ranges_summary(*, feedback: SpecialOverrideDateFeedback) -> str:
-    if not feedback.effective_ranges:
-        return "Unavailable"
-    if feedback.effective_ranges == ((0, MINUTES_PER_DAY),):
-        return "All day"
-    return ", ".join(
-        f"{format_minute_12h(minute=start)} - {format_minute_12h(minute=end)}"
-        for start, end in feedback.effective_ranges
-    )
-
-
-def format_special_override_feedback_lines(
-    *,
-    feedback: Sequence[SpecialOverrideDateFeedback],
-    reference_date: date | None = None,
-    max_lines: int = AVAILABILITY_MAX_FEEDBACK_LINES,
-) -> str:
-    """Formats effective local hours per affected date with mode badges and redundant-ADD notes."""
-    cap = require_positive_int(value=max_lines, name="max_lines")
-    lines: list[str] = []
-    for entry in feedback[:cap]:
-        ov = entry.override
-        date_label = format_special_date_range_label(
-            start_date=ov.override_date,
-            end_date=ov.override_date,
-            reference_date=reference_date,
-        )
-        if ov.is_day_off:
-            mode_label = "Day off"
-        elif ov.override_mode == AvailabilityOverrideMode.ADD:
-            mode_label = "Add"
-        else:
-            mode_label = "Replace"
-
-        summary = _format_effective_ranges_summary(feedback=entry)
-        line = f"- **{date_label}** ({mode_label}): {summary}"
-        if entry.already_covered_by_weekly:
-            line += (
-                "\n  *(already covered by your regular weekly hours — switch to Replace if you meant to "
-                "narrow that day)*"
-            )
-        lines.append(line)
-
-    remaining = len(feedback) - len(lines)
-    if remaining > 0:
-        noun = "date" if remaining == 1 else "dates"
-        lines.append(f"-# ...and {remaining} more updated {noun}.")
-    return "\n".join(lines)
-
-
-def format_special_feedback_header(
-    *,
-    result: UpsertSpecialAvailabilityResult | UpdateSpecialOverrideModesResult,
-) -> str:
-    """Formats the heading for `SpecialOverrideFeedbackView`."""
-    if isinstance(result, UpsertSpecialAvailabilityResult):
-        return "## Special Hours Saved" if result.changed else "## Special Hours Unchanged"
-    return "## Special Hours Updated" if result.changed else "## Special Hours Unchanged"
-
-
-def format_special_feedback_body(
-    *,
-    result: UpsertSpecialAvailabilityResult | UpdateSpecialOverrideModesResult,
-) -> str:
-    """Formats the timezone context, per-date effective feedback lines, and any missing-date notices."""
-    tz = result.timezone_info
-    ref_date = tz.local_time.date()
-    lines_text = format_special_override_feedback_lines(
-        feedback=result.date_feedback,
-        reference_date=ref_date,
-    )
-    parts = [
-        f"Effective local hours (`{tz.iana}`, `{tz.utc_offset}`):",
-        lines_text,
-    ]
-    if isinstance(result, UpdateSpecialOverrideModesResult) and result.missing_dates:
-        missing_labels = [
-            format_special_date_range_label(
-                start_date=missing_date,
-                end_date=missing_date,
-                reference_date=ref_date,
-            )
-            for missing_date in result.missing_dates
-        ]
-        parts.append(
-            f"-# Note: Skipped {format_english_list(items=missing_labels)} because those overrides no longer exist."
-        )
-    return "\n".join(parts)
 
 
 def format_availability_clear_prompt(
@@ -827,17 +709,6 @@ def format_availability_error_message(*, error: AvailabilityError) -> str:
                 f"You can keep at most {limit} active special-hour dates at a time. "
                 "Remove or wait for existing dates to expire before adding more."
             )
-        case AvailabilityErrorCode.OVERRIDE_NOT_FOUND:
-            if ctx.missing_dates:
-                labels = [format_special_date_range_label(start_date=d, end_date=d) for d in ctx.missing_dates]
-                return f"Could not find active special hours for {format_english_list(items=labels)}."
-            return "Those special hours no longer exist."
-        case AvailabilityErrorCode.CANNOT_SWITCH_DAY_OFF_TO_ADD:
-            return "A **Day off** override has no hours to add, so it cannot be switched to **Add** mode."
-        case AvailabilityErrorCode.INVALID_OVERRIDE_MODE:
-            if ctx.token:
-                return f"Invalid override mode `{format_code_preview(text=ctx.token)}`. Choose **Add** or **Replace**."
-            return "Invalid override mode. Choose **Add** or **Replace**."
         case AvailabilityErrorCode.INVALID_CLEAR_SCOPE:
             if ctx.token:
                 return (
