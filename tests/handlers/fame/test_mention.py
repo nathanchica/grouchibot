@@ -1,3 +1,4 @@
+import io
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
@@ -28,8 +29,13 @@ from services.fame.mentions import (
 from services.fame.parser import FameMentionParseResult
 from utils.constants import GENERIC_ERROR
 from utils.lock import KeyedAsyncLock
+from utils.user import ResolvedUserProfile
+from views.fame.board_image import FameBoardPayload
 from views.fame.board_view import FameBoardView
-from views.fame.formatting import FAME_BOARD_PAGE_SIZE
+from views.fame.formatting import (
+    FAME_BOARD_PAGE_SIZE,
+    build_fame_board_table_embed,
+)
 
 
 def _make_member(user_id: int, *, display_name: str | None = None) -> MagicMock:
@@ -627,7 +633,7 @@ async def test_handle_mention_fame_board_failure_outcomes(
     assert is_mention_command_succeeded(context=context) is False
 
 
-async def test_handle_mention_fame_board_single_page_replies_with_embed_only():
+async def test_handle_mention_fame_board_single_page_empty_and_graphic_reply():
     bot = _make_bot()
     context = _make_context()
     page = UserFameTotalsPage(
@@ -637,16 +643,20 @@ async def test_handle_mention_fame_board_single_page_replies_with_embed_only():
         total_count=1,
         total_pages=1,
     )
+    profiles = {"333": ResolvedUserProfile(display_name="Bob")}
     outcome = MentionFameBoardResult(
         status="success",
         page=page,
-        display_names={"333": "Bob"},
+        profiles=profiles,
         embed_color=EmbedColor.GOLD.hex_value,
     )
+    board_file = discord.File(io.BytesIO(b"png"), filename="fame_board_p1.png")
+    payload = FameBoardPayload(embed=None, file=board_file)
 
     with (
         patch("handlers.fame.mention.validate_mention_guild", new=AsyncMock(return_value=True)),
         patch("handlers.fame.mention.execute_mention_fame_board", new=AsyncMock(return_value=outcome)) as mock_exec,
+        patch("handlers.fame.mention.build_fame_board_payload", new=AsyncMock(return_value=payload)) as mock_payload,
     ):
         await handle_mention_fame_board(bot=bot, context=context, extra=None)
 
@@ -655,18 +665,48 @@ async def test_handle_mention_fame_board_single_page_replies_with_embed_only():
         extra=None,
         page_size=FAME_BOARD_PAGE_SIZE,
     )
+    mock_payload.assert_awaited_once_with(
+        board_page=page,
+        profiles=profiles,
+        embed_color=EmbedColor.GOLD.hex_value,
+        guild=context.guild,
+    )
     args, kwargs = _assert_non_pinging_reply(context)
     assert args == ()
     assert "view" not in kwargs
-    embed = kwargs["embed"]
-    assert isinstance(embed, discord.Embed)
-    assert embed.color is not None and embed.color.value == EmbedColor.GOLD.hex_value
-    assert embed.author.name == "Fame Board for Test Server"
-    assert embed.footer.text == "1 user"
-    assert "[Bob](https://discord.com/users/333)" in embed.fields[0].value
+    assert "embed" not in kwargs
+    assert kwargs["file"] is board_file
+    assert is_mention_command_succeeded(context=context) is True
+
+    # Empty board / table fallback sends embed with file=None
+    empty_ctx = _make_context()
+    empty_page = UserFameTotalsPage(entries=(), page=0, page_size=FAME_BOARD_PAGE_SIZE, total_count=0, total_pages=1)
+    empty_outcome = MentionFameBoardResult(
+        status="success",
+        page=empty_page,
+        profiles={},
+        embed_color=EmbedColor.GOLD.hex_value,
+    )
+    empty_embed = build_fame_board_table_embed(
+        entries=(),
+        embed_color=EmbedColor.GOLD.hex_value,
+        guild=empty_ctx.guild,
+    )
+    with (
+        patch("handlers.fame.mention.validate_mention_guild", new=AsyncMock(return_value=True)),
+        patch("handlers.fame.mention.execute_mention_fame_board", new=AsyncMock(return_value=empty_outcome)),
+        patch(
+            "handlers.fame.mention.build_fame_board_payload",
+            new=AsyncMock(return_value=FameBoardPayload(embed=empty_embed, file=None)),
+        ),
+    ):
+        await handle_mention_fame_board(bot=bot, context=empty_ctx, extra=None)
+    _, empty_kwargs = _assert_non_pinging_reply(empty_ctx)
+    assert empty_kwargs["embed"] is empty_embed
+    assert "file" not in empty_kwargs
 
 
-async def test_handle_mention_fame_board_multipage_replies_with_board_view_and_binds_message():
+async def test_handle_mention_fame_board_multipage_replies_with_board_view_and_stops_on_send_failure():
     bot = _make_bot()
     sent_message = MagicMock(spec=discord.Message)
     context = _make_context(reply_message=sent_message)
@@ -680,34 +720,47 @@ async def test_handle_mention_fame_board_multipage_replies_with_board_view_and_b
         total_count=FAME_BOARD_PAGE_SIZE + 5,
         total_pages=2,
     )
-    display_names = {str(entry.user_id): f"Member{entry.user_id}" for entry in entries}
+    profiles = {str(entry.user_id): ResolvedUserProfile(display_name=f"Member{entry.user_id}") for entry in entries}
     outcome = MentionFameBoardResult(
         status="success",
         page=page,
-        display_names=display_names,
+        profiles=profiles,
         embed_color=EmbedColor.GREEN.hex_value,
     )
+    board_file = discord.File(io.BytesIO(b"png"), filename="fame_board_p1.png")
+    payload = FameBoardPayload(embed=None, file=board_file)
 
     with (
         patch("handlers.fame.mention.validate_mention_guild", new=AsyncMock(return_value=True)),
         patch("handlers.fame.mention.execute_mention_fame_board", new=AsyncMock(return_value=outcome)),
+        patch("handlers.fame.mention.build_fame_board_payload", new=AsyncMock(return_value=payload)),
     ):
         await handle_mention_fame_board(bot=bot, context=context)
 
     args, kwargs = _assert_non_pinging_reply(context)
     assert args == ()
-    embed = kwargs["embed"]
-    assert isinstance(embed, discord.Embed)
-    assert embed.color is not None and embed.color.value == EmbedColor.GREEN.hex_value
-    assert embed.footer.text == f"Page 1 of 2 • {FAME_BOARD_PAGE_SIZE + 5} users"
+    assert "embed" not in kwargs
+    assert kwargs["file"] is board_file
 
     view = kwargs["view"]
     assert isinstance(view, FameBoardView)
     assert view.author_id == context.author.id
     assert view.board_page == page
-    assert view.display_names == display_names
+    assert view.profiles == profiles
     assert view.embed_color == EmbedColor.GREEN.hex_value
     assert view.guild is context.guild
     assert view.bot is bot
     assert view.message is sent_message
     assert is_mention_command_succeeded(context=context) is True
+
+    failed_ctx = _make_context()
+    with (
+        patch("handlers.fame.mention.validate_mention_guild", new=AsyncMock(return_value=True)),
+        patch("handlers.fame.mention.execute_mention_fame_board", new=AsyncMock(return_value=outcome)),
+        patch("handlers.fame.mention.build_fame_board_payload", new=AsyncMock(return_value=payload)),
+        patch("handlers.fame.mention.send_non_pinging_reply", new=AsyncMock(return_value=None)),
+        patch.object(FameBoardView, "stop", autospec=True) as mock_stop,
+    ):
+        await handle_mention_fame_board(bot=bot, context=failed_ctx)
+    mock_stop.assert_called_once()
+    assert is_mention_command_succeeded(context=failed_ctx) is False

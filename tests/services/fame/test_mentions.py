@@ -16,6 +16,7 @@ from services.errors import CommonErrorCode
 from services.fame.common import (
     MENTION_DROP_FAME,
     MENTION_RAISE_FAME,
+    FameBoardLoadResult,
     FameProfileSummary,
     ResolvedFameReactionEmoji,
 )
@@ -30,6 +31,7 @@ from services.fame.mentions import (
 )
 from services.fame.parser import FameCheckParseResult, FameMentionParseResult
 from utils.lock import KeyedAsyncLock
+from utils.user import ResolvedUserProfile
 
 ACTOR_ID = 222000000000000001
 TARGET_1_ID = 333000000000000001
@@ -340,13 +342,13 @@ async def test_execute_mention_fame_board_outcomes():
     assert isinstance(extra_res.error, FameError)
     assert extra_res.error.code is FameErrorCode.PARSE_INVALID_BOARD_USAGE
 
-    with patch("services.fame.mentions.load_server_fame_board_page", new=AsyncMock(side_effect=RuntimeError("boom"))):
+    with patch("services.fame.mentions.load_server_fame_board", new=AsyncMock(side_effect=RuntimeError("boom"))):
         err_res = await execute_mention_fame_board(context=ctx)
     assert err_res == MentionFameBoardResult(status="error")
 
     with (
         patch(
-            "services.fame.mentions.load_server_fame_board_page",
+            "services.fame.mentions.load_server_fame_board",
             new=AsyncMock(side_effect=OperationalError("SELECT 1", {}, Exception("db down"))),
         ),
         pytest.raises(OperationalError),
@@ -363,27 +365,26 @@ async def test_execute_mention_fame_board_outcomes():
         total_count=3,
         total_pages=2,
     )
-    resolved_names = {str(ACTOR_ID): "Alice", str(TARGET_1_ID): "Bob"}
-    with (
-        patch("services.fame.mentions.load_server_fame_board_page", new=AsyncMock(return_value=page1)) as mock_page,
-        patch(
-            "services.fame.mentions.get_embed_color",
-            new=AsyncMock(return_value=EmbedColor.ORANGE.hex_value),
-        ) as mock_color,
-        patch("services.fame.mentions.resolve_display_names", new=AsyncMock(return_value=resolved_names)) as mock_names,
-    ):
+    resolved_profiles = {
+        str(ACTOR_ID): ResolvedUserProfile(display_name="Alice", avatar_urls=("https://cdn.example/alice.png",)),
+        str(TARGET_1_ID): ResolvedUserProfile(display_name="Bob", avatar_urls=("https://cdn.example/bob.png",)),
+    }
+    loaded = FameBoardLoadResult(
+        page=page1,
+        profiles=resolved_profiles,
+        embed_color=EmbedColor.ORANGE.hex_value,
+    )
+    with patch("services.fame.mentions.load_server_fame_board", new=AsyncMock(return_value=loaded)) as mock_load:
         success = await execute_mention_fame_board(context=ctx, extra="   ", page_size=2)
 
-    mock_page.assert_awaited_once_with(server_id=111, page=0, page_size=2, curr_time=None)
-    mock_color.assert_awaited_once_with(guild_id=111)
-    mock_names.assert_awaited_once_with(
-        guild=ctx.guild,
-        bot=ctx.bot,
-        user_ids=[ACTOR_ID, TARGET_1_ID],
+    mock_load.assert_awaited_once_with(
+        ctx=GuildContext.from_command(context=ctx),
+        page=0,
+        page_size=2,
     )
     assert success == MentionFameBoardResult(
         status="success",
         page=page1,
-        display_names=resolved_names,
+        profiles=resolved_profiles,
         embed_color=EmbedColor.ORANGE.hex_value,
     )

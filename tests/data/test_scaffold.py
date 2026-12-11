@@ -368,7 +368,7 @@ def test_scaffold_constants_and_common_types():
     assert SnowflakeInput == (int | str)
     assert UUIDInput == (type(uuid4()) | str)
 
-    assert DEFAULT_FAME_BOARD_PAGE_SIZE == 25
+    assert DEFAULT_FAME_BOARD_PAGE_SIZE == 10
     assert DEFAULT_PARTY_PAGE_SIZE == 25
     assert DEFAULT_PARTY_MEMBERS_PAGE_SIZE == PARTY_MEMBERS_PAGE_SIZE == 15
     assert PartyMembershipUpdate == (PermanentMembership | TemporaryMembership)

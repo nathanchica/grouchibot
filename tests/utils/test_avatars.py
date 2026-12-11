@@ -24,6 +24,9 @@ from utils.avatars import (
     _resolve_avatar_urls,
     build_group_avatar_file,
     clear_avatar_cache,
+    extract_asset_url,
+    fetch_circular_avatars,
+    resolve_avatar_urls,
 )
 
 
@@ -519,3 +522,95 @@ async def test_avatar_cache_records_unified_hit_and_miss_metrics():
     counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
     assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CACHE_AVATAR_MISS)] == (2, MetricUserType.SYSTEM)
     assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.CACHE_AVATAR_HIT)] == (2, MetricUserType.SYSTEM)
+
+
+def test_resolve_avatar_urls_and_decode_circular_avatar_custom_size():
+    guild_icon = discord.Asset._from_guild_icon(None, 123, "abcdef")
+    assert extract_asset_url(asset=guild_icon) == "https://cdn.discordapp.com/icons/123/abcdef.png?size=128"
+    assert extract_asset_url(asset=MagicMock(url=" https://example.com/icon.png ")) == "https://example.com/icon.png"
+
+    member = _make_member(url="https://example.com/p.png", default_url="https://example.com/d.png")
+    assert resolve_avatar_urls(member=member) == ("https://example.com/p.png", "https://example.com/d.png")
+
+    with pytest.raises(ValueError, match="size must be positive"):
+        _decode_circular_avatar(raw_bytes=_make_png_bytes(), size=0)
+
+    circle = _decode_circular_avatar(raw_bytes=_make_png_bytes(color=(10, 20, 30, 255)), size=38)
+    assert circle is not None
+    assert circle.size == (38, 38)
+    assert circle.getpixel((0, 0))[3] == 0
+    assert circle.getpixel((19, 19)) == (10, 20, 30, 255)
+
+
+async def test_fetch_circular_avatars_handles_empty_fallbacks_caching_and_concurrency():
+    with pytest.raises(ValueError, match="size must be positive"):
+        await fetch_circular_avatars(avatar_urls_by_key={"1": ["https://example.com/a.png"]}, size=0)
+
+    with patch("utils.avatars._download_avatar_url", new=AsyncMock()) as mock_dl:
+        assert await fetch_circular_avatars(avatar_urls_by_key={}) == {}
+        assert await fetch_circular_avatars(avatar_urls_by_key={"1": ["", "   "]}) == {}
+    mock_dl.assert_not_awaited()
+
+    ok_bytes = _make_png_bytes(color=(10, 200, 120, 255))
+    http_fallback_bytes = _make_png_bytes(color=(80, 90, 240, 255))
+    decode_fallback_bytes = _make_png_bytes(color=(240, 120, 40, 255))
+    call_counts: dict[str, int] = {}
+
+    async def fake_download(*, url: str, timeout_seconds: float) -> bytes:
+        call_counts[url] = call_counts.get(url, 0) + 1
+        if url.endswith("missing.png"):
+            raise ValueError("404")
+        if url.endswith("corrupt.png"):
+            return b"not-an-image"
+        if url.endswith("ok.png"):
+            return ok_bytes
+        if url.endswith("fallback_http.png"):
+            return http_fallback_bytes
+        if url.endswith("fallback_decode.png"):
+            return decode_fallback_bytes
+        raise TimeoutError("unreachable")
+
+    with patch("utils.avatars._download_avatar_url", side_effect=fake_download):
+        avatars = await fetch_circular_avatars(
+            avatar_urls_by_key={
+                "1": [" https://example.com/ok.png ", "https://example.com/ok.png"],
+                "2": ["https://example.com/missing.png", "https://example.com/fallback_http.png"],
+                "3": ["https://example.com/corrupt.png", "https://example.com/fallback_decode.png"],
+                "4": ["https://example.com/corrupt.png", "https://example.com/unreachable.png"],
+                "5": [],
+            },
+            size=38,
+        )
+        # Second pass hits cache for successful URLs
+        avatars_cached = await fetch_circular_avatars(
+            avatar_urls_by_key={"1": ["https://example.com/ok.png"]},
+            size=38,
+        )
+
+    assert set(avatars.keys()) == {"1", "2", "3"}
+    assert avatars["1"].size == (38, 38)
+    assert avatars["1"].getpixel((19, 19))[:3] == (10, 200, 120)
+    assert avatars["2"].getpixel((19, 19))[:3] == (80, 90, 240)
+    assert avatars["3"].getpixel((19, 19))[:3] == (240, 120, 40)
+    assert call_counts["https://example.com/ok.png"] == 1
+    assert set(avatars_cached.keys()) == {"1"}
+
+    # Bounds concurrency to AVATAR_FETCH_CONCURRENCY
+    clear_avatar_cache()
+    active = 0
+    max_active = 0
+
+    async def tracked_download(*, url: str, timeout_seconds: float) -> bytes:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return ok_bytes
+
+    urls = {str(i): [f"https://example.com/u{i}.png"] for i in range(15)}
+    with patch("utils.avatars._download_avatar_url", side_effect=tracked_download):
+        bounded = await fetch_circular_avatars(avatar_urls_by_key=urls, size=38)
+
+    assert len(bounded) == 15
+    assert 1 <= max_active <= AVATAR_FETCH_CONCURRENCY

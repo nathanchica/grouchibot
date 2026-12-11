@@ -10,6 +10,7 @@ from discord.ext import commands
 from utils.user import (
     DISPLAY_NAME_FETCH_CONCURRENCY,
     ExtractedUserMentions,
+    ResolvedUserProfile,
     UserMentionParseError,
     clear_display_name_cache,
     clear_user_bot_cache,
@@ -18,11 +19,13 @@ from utils.user import (
     is_bot_or_system_user,
     is_bot_or_unresolvable,
     resolve_cached_display_names,
+    resolve_cached_user_profiles,
     resolve_display_names,
     resolve_guild_member,
     resolve_guild_member_by_id,
     resolve_reaction_author_id,
     resolve_user_id,
+    resolve_user_profiles,
 )
 
 
@@ -485,3 +488,125 @@ async def test_resolve_reaction_author_id_checks_cache_eligibility_payload_and_c
 
     channel.fetch_message = AsyncMock(side_effect=_make_not_found())
     assert await resolve_reaction_author_id(bot=bot, payload=payload_fetch) is None  # type: ignore[arg-type]
+
+
+async def test_resolve_user_profiles_resolves_caches_avatars_shared_cache_and_rate_limits() -> None:
+    guild = MagicMock()
+    guild.id = 20
+    local_member = SimpleNamespace(
+        display_name="LocalAlice",
+        display_avatar=SimpleNamespace(url="https://cdn.example/alice.png"),
+        default_avatar=SimpleNamespace(url="https://cdn.example/default0.png"),
+    )
+    guild.get_member.side_effect = lambda uid: local_member if uid == 100 else None
+
+    bot = MagicMock()
+    bot.get_user.side_effect = lambda uid: (
+        SimpleNamespace(
+            display_name="GlobalBob",
+            display_avatar=SimpleNamespace(url="https://cdn.example/bob.png"),
+            default_avatar=None,
+        )
+        if uid == 200
+        else None
+    )
+
+    cached_map, uncached = resolve_cached_user_profiles(
+        guild=guild,
+        bot=bot,
+        user_ids=["100", "200", "300", "400", "bad", "100"],
+        existing={"300": ResolvedUserProfile(display_name="ExistingCarol", avatar_urls=("https://cdn.example/c.png",))},
+    )
+    assert cached_map == {
+        "100": ResolvedUserProfile(
+            display_name="LocalAlice",
+            avatar_urls=("https://cdn.example/alice.png", "https://cdn.example/default0.png"),
+        ),
+        "200": ResolvedUserProfile(
+            display_name="GlobalBob",
+            avatar_urls=("https://cdn.example/bob.png",),
+        ),
+        "300": ResolvedUserProfile(
+            display_name="ExistingCarol",
+            avatar_urls=("https://cdn.example/c.png",),
+        ),
+        "bad": ResolvedUserProfile(display_name="User bad", avatar_urls=()),
+    }
+    assert uncached == ["400"]
+
+    async def fetch_member(uid: int) -> SimpleNamespace:
+        if uid == 400:
+            return SimpleNamespace(
+                display_name="FetchedDave",
+                display_avatar=SimpleNamespace(url="https://cdn.example/dave.png"),
+                default_avatar=SimpleNamespace(url="https://cdn.example/default1.png"),
+            )
+        raise _make_not_found()
+
+    async def fetch_user(uid: int) -> SimpleNamespace:
+        if uid == 500:
+            return SimpleNamespace(
+                display_name="UserEve",
+                display_avatar=SimpleNamespace(url="https://cdn.example/eve.png"),
+                default_avatar=None,
+            )
+        raise _make_not_found()
+
+    guild.fetch_member = AsyncMock(side_effect=fetch_member)
+    bot.fetch_user = AsyncMock(side_effect=fetch_user)
+
+    profiles = await resolve_user_profiles(
+        guild=guild,
+        bot=bot,
+        user_ids=["100", "400", "500", "600"],
+    )
+    assert profiles["100"].display_name == "LocalAlice"
+    assert profiles["400"] == ResolvedUserProfile(
+        display_name="FetchedDave",
+        avatar_urls=("https://cdn.example/dave.png", "https://cdn.example/default1.png"),
+    )
+    assert profiles["500"] == ResolvedUserProfile(
+        display_name="UserEve",
+        avatar_urls=("https://cdn.example/eve.png",),
+    )
+    assert profiles["600"] == ResolvedUserProfile(display_name="User 600", avatar_urls=())
+
+    # Shared cache: resolve_display_names reuses cached _fetch_cached_user_profile without extra REST calls
+    assert await resolve_display_names(guild=guild, bot=bot, user_ids=["400", "500"]) == {
+        "400": "FetchedDave",
+        "500": "UserEve",
+    }
+    assert guild.fetch_member.await_count == 3  # 400, 500, 600 once each; 400/500 served from cache below
+    assert await resolve_user_profiles(guild=None, bot=None, user_ids=["700"]) == {
+        "700": ResolvedUserProfile(display_name="User 700", avatar_urls=()),
+    }
+
+    # 429 rate-limit short-circuit
+    clear_display_name_cache()
+    guild_rl = MagicMock()
+    guild_rl.id = 21
+    guild_rl.get_member.return_value = None
+    rate_limit_triggered = asyncio.Event()
+    total_users = DISPLAY_NAME_FETCH_CONCURRENCY + 2
+
+    async def fetch_member_rl(uid: int) -> SimpleNamespace:
+        if uid == 1:
+            rate_limit_triggered.set()
+            raise _make_http_exception(status=429)
+        if uid <= DISPLAY_NAME_FETCH_CONCURRENCY:
+            await rate_limit_triggered.wait()
+            await asyncio.sleep(0.02)
+            return SimpleNamespace(display_name=f"Member{uid}")
+        raise AssertionError(f"unexpected fetch_member({uid}) after rate limit")
+
+    guild_rl.fetch_member = AsyncMock(side_effect=fetch_member_rl)
+    bot_rl = MagicMock()
+    bot_rl.get_user.return_value = None
+    rl_res = await resolve_user_profiles(
+        guild=guild_rl,
+        bot=bot_rl,
+        user_ids=[str(i) for i in range(1, total_users + 1)],
+    )
+    assert rl_res["1"] == ResolvedUserProfile(display_name="User 1")
+    for uid in range(DISPLAY_NAME_FETCH_CONCURRENCY + 1, total_users + 1):
+        assert rl_res[str(uid)] == ResolvedUserProfile(display_name=f"User {uid}")

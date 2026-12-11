@@ -3,7 +3,7 @@ from enum import StrEnum
 from typing import Final
 
 DEFAULT_FAME_BOARD_LOOKBACK: Final[timedelta] = timedelta(days=7)
-DEFAULT_FAME_BOARD_PAGE_SIZE: Final[int] = 25
+DEFAULT_FAME_BOARD_PAGE_SIZE: Final[int] = 10
 
 
 class FameTransactionType(StrEnum):

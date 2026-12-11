@@ -16,15 +16,18 @@ from services.fame.common import (
     MENTION_RAISE_FAME,
     SLASH_DROP_FAME,
     SLASH_RAISE_FAME,
+    FameBoardLoadResult,
     FameProfileSummary,
     ResolvedFameReactionEmoji,
     get_user_fame_summary,
+    load_server_fame_board,
     load_server_fame_board_page,
     persist_fame_message_safely,
     resolve_fame_join_emoji,
     validate_fame_target,
 )
 from services.fame.errors import FameError, FameErrorCode
+from utils.user import ResolvedUserProfile
 
 
 def test_validate_fame_target():
@@ -226,6 +229,50 @@ async def test_load_server_fame_board_page_loads_from_data():
     assert mock_totals.await_args.kwargs["curr_time"] == now
     assert mock_totals.await_args.kwargs["page"] == 1
     assert mock_totals.await_args.kwargs["page_size"] == 25
+
+
+async def test_load_server_fame_board_validates_and_resolves_profiles():
+    now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+    guild = MagicMock(spec=discord.Guild, id=111)
+    bot = MagicMock(spec=discord.Client)
+    ctx = GuildContext(guild_id=111, guild=guild, bot=bot, now=now)
+
+    with pytest.raises(ValueError, match="page_size must be positive"):
+        await load_server_fame_board(ctx=ctx, page_size=0)
+
+    expected_page = UserFameTotalsPage(
+        entries=(UserFameTotalEntry(user_id=333, total_fame=15, delta=3),),
+        page=0,
+        page_size=10,
+        total_count=1,
+        total_pages=1,
+    )
+    resolved_profiles = {"333": ResolvedUserProfile(display_name="Bob", avatar_urls=("https://cdn.example/bob.png",))}
+
+    with (
+        patch(
+            "services.fame.common.load_server_fame_board_page",
+            new=AsyncMock(return_value=expected_page),
+        ) as mock_page,
+        patch(
+            "services.fame.common.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.AQUA.hex_value),
+        ) as mock_clr,
+        patch(
+            "services.fame.common.resolve_user_profiles",
+            new=AsyncMock(return_value=resolved_profiles),
+        ) as mock_prof,
+    ):
+        loaded = await load_server_fame_board(ctx=ctx, page=0, page_size=10)
+
+    assert loaded == FameBoardLoadResult(
+        page=expected_page,
+        profiles=resolved_profiles,
+        embed_color=EmbedColor.AQUA.hex_value,
+    )
+    mock_page.assert_awaited_once_with(server_id=111, page=0, page_size=10, curr_time=now)
+    mock_clr.assert_awaited_once_with(guild_id=111)
+    mock_prof.assert_awaited_once_with(guild=guild, bot=bot, user_ids=[333])
 
 
 def test_fame_action_spec_presets():

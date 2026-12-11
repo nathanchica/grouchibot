@@ -8,13 +8,14 @@ from typing import Final, Literal
 import discord
 
 from data.config.queries import get_server_config
-from data.fame.constants import DEFAULT_FAME_BOARD_LOOKBACK, FameSource
+from data.fame.constants import DEFAULT_FAME_BOARD_LOOKBACK, DEFAULT_FAME_BOARD_PAGE_SIZE, FameSource
 from data.fame.mutations import create_fame_message
 from data.fame.queries import get_user_fame_total, get_user_fame_totals
 from data.fame.types import UserFameTotalsPage
 from services.common import get_embed_color, resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.fame.errors import FameError
+from utils.user import ResolvedUserProfile, resolve_user_profiles
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,15 @@ class FameProfileSummary:
     """Resolved fame total and server embed color for `/fame check`."""
 
     total_fame: int
+    embed_color: int
+
+
+@dataclass(frozen=True, slots=True)
+class FameBoardLoadResult:
+    """Loaded fame board page, resolved user profiles, and server embed color."""
+
+    page: UserFameTotalsPage
+    profiles: dict[str, ResolvedUserProfile]
     embed_color: int
 
 
@@ -225,7 +235,7 @@ async def load_server_fame_board_page(
     *,
     server_id: int | str,
     page: int = 0,
-    page_size: int = 25,
+    page_size: int = DEFAULT_FAME_BOARD_PAGE_SIZE,
     curr_time: datetime | None = None,
 ) -> UserFameTotalsPage:
     """Loads one paginated server fame leaderboard page from PostgreSQL."""
@@ -235,4 +245,35 @@ async def load_server_fame_board_page(
         page=page,
         page_size=page_size,
         lookback=DEFAULT_FAME_BOARD_LOOKBACK,
+    )
+
+
+async def load_server_fame_board(
+    *,
+    ctx: GuildContext,
+    page: int = 0,
+    page_size: int = DEFAULT_FAME_BOARD_PAGE_SIZE,
+) -> FameBoardLoadResult:
+    """Concurrently loads a server fame board page and embed color, then resolves page user profiles."""
+    if page_size <= 0:
+        raise ValueError("page_size must be positive")
+
+    board_page, embed_color = await asyncio.gather(
+        load_server_fame_board_page(
+            server_id=ctx.guild_id,
+            page=page,
+            page_size=page_size,
+            curr_time=ctx.now,
+        ),
+        get_embed_color(guild_id=ctx.guild_id),
+    )
+    profiles = await resolve_user_profiles(
+        guild=ctx.guild,
+        bot=ctx.bot,
+        user_ids=[entry.user_id for entry in board_page.entries],
+    )
+    return FameBoardLoadResult(
+        page=board_page,
+        profiles=profiles,
+        embed_color=embed_color,
     )
