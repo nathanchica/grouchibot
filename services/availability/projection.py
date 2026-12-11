@@ -1,17 +1,20 @@
+import logging
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Final
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import portion as P
 
-from data.availability.queries import get_users_availability
+from data.availability.queries import get_all_users_availability, get_users_availability
 from data.common.validators import ensure_utc_datetime
 from services.availability.types import (
+    AVAILABILITY_FIND_LOOKAHEAD_DAYS,
     DAYS_PER_WEEK,
     MINUTES_PER_DAY,
     AvailabilityOverride,
     AvailabilityOverrideMode,
+    AvailableUserWindow,
     MinuteRange,
     ProjectedDisplayDay,
     ProjectedDisplayWindow,
@@ -24,6 +27,8 @@ from services.availability.types import (
 )
 
 _BATCH_OVERRIDE_DATE_BUFFER_DAYS: Final[int] = 2
+
+logger = logging.getLogger(__name__)
 
 
 def _find_offset_transition_utc(*, start_utc: datetime, end_utc: datetime, tz: ZoneInfo) -> datetime:
@@ -487,3 +492,59 @@ async def resolve_users_availability_in_utc(
         missing_timezone_user_ids=frozenset(missing_timezone_user_ids),
         no_availability_user_ids=frozenset(no_availability_user_ids),
     )
+
+
+async def resolve_available_users_at_utc(
+    *,
+    target_utc: datetime,
+    lookahead_days: int = AVAILABILITY_FIND_LOOKAHEAD_DAYS,
+) -> tuple[AvailableUserWindow, ...]:
+    """Finds all users available at `target_utc` and computes their remaining continuous duration."""
+    if not isinstance(target_utc, datetime):
+        raise ValueError("target_utc must be a datetime")
+    window_start_utc = ensure_utc_datetime(target_utc)
+    lookahead = require_positive_int(value=lookahead_days, name="lookahead_days")
+
+    window_end_utc = window_start_utc + timedelta(days=lookahead)
+    probe_end_utc = window_end_utc + timedelta(minutes=1)
+
+    batch_entries = await get_all_users_availability(
+        override_start_date=window_start_utc.date() - timedelta(days=_BATCH_OVERRIDE_DATE_BUFFER_DAYS),
+        override_end_date=probe_end_utc.date() + timedelta(days=_BATCH_OVERRIDE_DATE_BUFFER_DAYS),
+    )
+
+    available: list[AvailableUserWindow] = []
+    for entry in batch_entries:
+        if entry.timezone is None or entry.availability.is_empty:
+            continue
+        try:
+            intervals = project_user_availability_in_utc(
+                weekly_windows=entry.availability.weekly_windows,
+                overrides=entry.availability.overrides,
+                timezone=entry.timezone,
+                window_start_utc=window_start_utc,
+                window_end_utc=probe_end_utc,
+            )
+        except (ZoneInfoNotFoundError, ValueError):
+            logger.warning(
+                "Skipping availability projection for user %s due to invalid timezone %r",
+                entry.user_id,
+                entry.timezone,
+                exc_info=True,
+            )
+            continue
+
+        if intervals and intervals[0].start_utc == window_start_utc:
+            first_end = intervals[0].end_utc
+            extends_beyond = first_end > window_end_utc
+            capped_end = window_end_utc if extends_beyond else first_end
+            available.append(
+                AvailableUserWindow(
+                    user_id=entry.user_id,
+                    available_until_utc=capped_end,
+                    remaining=capped_end - window_start_utc,
+                    extends_beyond_lookahead=extends_beyond,
+                )
+            )
+
+    return tuple(available)
