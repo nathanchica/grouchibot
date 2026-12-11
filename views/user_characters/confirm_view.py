@@ -21,9 +21,9 @@ from views.user_characters.character_view import build_character_profile_items
 from views.user_characters.formatting import (
     CHARACTER_REGISTER_CANCELLED_MESSAGE,
     CHARACTER_REGISTER_CONFIRM_TIMEOUT_SECONDS,
-    CHARACTER_REGISTER_CONFIRMED_MESSAGE,
     CHARACTER_REGISTER_TIMEOUT_MESSAGE,
     format_character_register_prompt,
+    format_character_registered_message,
     format_unverified_character_header,
     format_user_characters_error_message,
 )
@@ -59,7 +59,7 @@ class _ConfirmRegisterButton(discord.ui.Button["CharacterRegisterConfirmView"]):
             ctx = view.sync_guild_context(interaction=interaction)
             try:
                 result = await add_user_character(
-                    user=interaction.user,
+                    user=view.target_user if view.target_user is not None else interaction.user,
                     raw_name=view.character_name,
                     ctx=ctx,
                 )
@@ -67,17 +67,22 @@ class _ConfirmRegisterButton(discord.ui.Button["CharacterRegisterConfirmView"]):
                 if err.code in (
                     UserCharactersErrorCode.ALREADY_EXISTS,
                     UserCharactersErrorCode.ALREADY_REGISTERED_BY_OTHER,
+                    UserCharactersErrorCode.TARGET_BOT,
                 ):
                     view._resolved = True
                     view._timeout_pending = False
                     view.disable_all()
                     view.stop()
-                    view.render_layout(status_message=format_user_characters_error_message(error=err))
+                    view.render_layout(
+                        status_message=format_user_characters_error_message(
+                            error=err, target_user_id=view.target_user_id
+                        )
+                    )
                     await edit_view_from_interaction(interaction=interaction, view=view)
                     return
                 await send_ephemeral_notice(
                     interaction=interaction,
-                    message=format_user_characters_error_message(error=err),
+                    message=format_user_characters_error_message(error=err, target_user_id=view.target_user_id),
                 )
                 return
             except Exception as err:
@@ -98,7 +103,7 @@ class _ConfirmRegisterButton(discord.ui.Button["CharacterRegisterConfirmView"]):
             view._timeout_pending = False
             view.disable_all()
             view.stop()
-            view.render_layout(status_message=CHARACTER_REGISTER_CONFIRMED_MESSAGE)
+            view.render_layout(status_message=format_character_registered_message(target_user_id=view.target_user_id))
             await edit_view_from_interaction(interaction=interaction, view=view)
         finally:
             view._is_busy = False
@@ -148,9 +153,12 @@ class CharacterRegisterConfirmView(ViewContextMixin, discord.ui.LayoutView):
         is_ephemeral: bool = False,
         interaction: discord.Interaction | None = None,
         timeout: float = CHARACTER_REGISTER_CONFIRM_TIMEOUT_SECONDS,
+        target_user: discord.abc.User | None = None,
     ) -> None:
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx
+        self.target_user = target_user if target_user is not None and target_user.id != view_ctx.author_id else None
+        self.target_user_id: int | None = self.target_user.id if self.target_user is not None else None
         self.prepared = prepared
         self.character_name = prepared.character_name
         self.is_ephemeral = is_ephemeral
@@ -166,7 +174,12 @@ class CharacterRegisterConfirmView(ViewContextMixin, discord.ui.LayoutView):
         self.confirm_button = _ConfirmRegisterButton()
         self.cancel_button = _CancelRegisterButton()
         self.container: discord.ui.Container
-        self.render_layout(status_message=format_character_register_prompt(prepared=self.prepared))
+        self.render_layout(
+            status_message=format_character_register_prompt(
+                prepared=self.prepared,
+                target_user_id=self.target_user_id,
+            )
+        )
 
     def render_layout(self, *, status_message: str) -> None:
         """Builds or updates the confirmation card container with the given status text."""

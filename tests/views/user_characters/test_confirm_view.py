@@ -484,3 +484,82 @@ async def test_confirm_view_resolves_inflight_timeout_race(
     ok_ix.response.edit_message.assert_awaited_once()
     _assert_non_pinging_view_edit(ok_ix.response.edit_message, success_view)
     success_msg.edit.assert_not_awaited()
+
+
+async def test_confirm_view_admin_target_registers_for_target_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    prepared = PrepareAddUserCharacterResult(
+        character_name="Asianeu",
+        lookup_status=CharacterAddLookupStatus.FOUND,
+        lookup_result=_make_lookup_result(with_photo=True),
+    )
+    target = MagicMock(spec=discord.Member)
+    target.id = 777
+    monkeypatch.setattr(confirm_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    saved = UserCharacter(
+        id=1,
+        user_id=777,
+        name="Asianeu",
+        normalized_name="asianeu",
+        created_at=datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC),
+    )
+    add_mock = AsyncMock(return_value=AddUserCharacterResult(character=saved))
+    monkeypatch.setattr(confirm_module, "add_user_character", add_mock)
+
+    view = CharacterRegisterConfirmView(view_ctx=ViewContext(author_id=222), prepared=prepared, target_user=target)
+    assert view.target_user_id == 777
+    assert "<@777>'s character" in _collect_text(view.container)
+
+    ix = _make_interaction(guild_id=111, user_id=222, message=SimpleNamespace(id=501))
+    await view.confirm_button.callback(ix)  # type: ignore[arg-type]
+
+    assert add_mock.await_args.kwargs["user"] is target
+    assert "Character successfully registered to <@777>" in _collect_text(view.container)
+
+
+def test_confirm_view_target_same_as_author_is_ignored() -> None:
+    prepared = PrepareAddUserCharacterResult(
+        character_name="Asianeu",
+        lookup_status=CharacterAddLookupStatus.NOT_FOUND,
+    )
+    target = MagicMock(spec=discord.Member)
+    target.id = 222
+    view = CharacterRegisterConfirmView(view_ctx=ViewContext(author_id=222), prepared=prepared, target_user=target)
+    assert view.target_user is None
+    assert view.target_user_id is None
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_text"),
+    [
+        (
+            UserCharactersError.already_registered_by_other(name="Asianeu", owner_user_id=999),
+            "already registered by <@999>",
+        ),
+        (
+            UserCharactersError.target_bot(user_id=777, action="add"),
+            "Bots cannot have registered characters.",
+        ),
+    ],
+)
+async def test_confirm_view_admin_target_terminal_errors_resolve_card(
+    monkeypatch: pytest.MonkeyPatch,
+    error: UserCharactersError,
+    expected_text: str,
+) -> None:
+    prepared = PrepareAddUserCharacterResult(
+        character_name="Asianeu",
+        lookup_status=CharacterAddLookupStatus.NOT_FOUND,
+    )
+    target = MagicMock(spec=discord.Member)
+    target.id = 777
+    monkeypatch.setattr(confirm_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(confirm_module, "add_user_character", AsyncMock(side_effect=error))
+
+    view = CharacterRegisterConfirmView(view_ctx=ViewContext(author_id=222), prepared=prepared, target_user=target)
+    ix = _make_interaction(guild_id=111, user_id=222, message=SimpleNamespace(id=501))
+    await view.confirm_button.callback(ix)  # type: ignore[arg-type]
+
+    assert expected_text in _collect_text(view.container)
+    assert view.confirm_button.disabled is True
+    assert view.cancel_button.disabled is True
+    assert view.is_finished() is True

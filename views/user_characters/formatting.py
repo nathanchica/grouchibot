@@ -52,10 +52,19 @@ def format_character_autocomplete_label(*, character: UserCharacter) -> str:
     return name[: MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH - 3].rstrip() + "..."
 
 
-def format_character_removed_message(*, result: RemoveUserCharacterResult) -> str:
-    """Formats confirmation text after removing a registered character."""
+def format_character_removed_message(*, result: RemoveUserCharacterResult, target_user_id: int | None = None) -> str:
+    """Formats confirmation text after removing a registered character (optionally on behalf of another user)."""
     escaped_name = escape_discord_text(text=result.character.name)
+    if target_user_id is not None:
+        return f"Removed character **{escaped_name}** from <@{target_user_id}>."
     return f"Removed character **{escaped_name}**."
+
+
+def format_character_registered_message(*, target_user_id: int | None = None) -> str:
+    """Formats the success status after a character registration is confirmed."""
+    if target_user_id is not None:
+        return f"{CHARACTER_REGISTER_CONFIRMED_MESSAGE} to <@{target_user_id}>"
+    return CHARACTER_REGISTER_CONFIRMED_MESSAGE
 
 
 def format_unverified_character_header(*, character_name: str) -> str:
@@ -65,9 +74,32 @@ def format_unverified_character_header(*, character_name: str) -> str:
     return f"## {escaped}"
 
 
-def format_character_register_prompt(*, prepared: PrepareAddUserCharacterResult) -> str:
+def format_character_register_prompt(
+    *,
+    prepared: PrepareAddUserCharacterResult,
+    target_user_id: int | None = None,
+) -> str:
     """Formats the registration confirmation prompt based on the ClassicRank lookup status."""
     escaped_name = escape_discord_text(text=prepared.character_name, escape_brackets=True)
+    if target_user_id is not None:
+        target = f"<@{target_user_id}>"
+        confirm_line = f"Are you sure the name is correct and still want to register **{escaped_name}** to {target}?"
+        match prepared.lookup_status:
+            case CharacterAddLookupStatus.FOUND:
+                return f"Please confirm that this is {target}'s character"
+            case CharacterAddLookupStatus.NOT_FOUND:
+                return (
+                    f"Character **{escaped_name}** was not found on ClassicRank. "
+                    "That character might not have been scanned yet, or the character may be in a different world "
+                    "(only Windia is currently supported).\n"
+                    f"{confirm_line}"
+                )
+            case CharacterAddLookupStatus.UNAVAILABLE:
+                return (
+                    f"Could not fetch character info for **{escaped_name}** from ClassicRank right now.\n{confirm_line}"
+                )
+            case _:
+                assert_never(prepared.lookup_status)
     match prepared.lookup_status:
         case CharacterAddLookupStatus.FOUND:
             return CHARACTER_REGISTER_CONFIRM_PROMPT
@@ -245,7 +277,7 @@ def format_classicrank_error_message(*, error: ClassicRankError) -> str:
             assert_never(error.code)
 
 
-def format_user_characters_error_message(*, error: UserCharactersError) -> str:
+def format_user_characters_error_message(*, error: UserCharactersError, target_user_id: int | None = None) -> str:
     """Formats a user-facing error message for expected user characters domain and validation rejections."""
     if not isinstance(error, UserCharactersError):
         raise TypeError(f"Unsupported user characters error: {type(error).__name__}")
@@ -259,8 +291,12 @@ def format_user_characters_error_message(*, error: UserCharactersError) -> str:
         raise TypeError(f"Unsupported user characters error: {type(error).__name__} ({error.code!r})")
 
     ctx = error.context
+    target = f"<@{target_user_id}>" if target_user_id is not None else None
+    is_admin_action = isinstance(ctx.action, str) and ctx.action.startswith("admin")
     match error.code:
         case UserCharactersErrorCode.NAME_MISSING:
+            if is_admin_action:
+                return "Please provide a character name (Usage: `characters @user add|remove <character_name>`)."
             if ctx.action == "add":
                 return "Please provide a character name to add (Usage: `characters add <character_name>`)."
             if ctx.action == "remove":
@@ -272,17 +308,30 @@ def format_user_characters_error_message(*, error: UserCharactersError) -> str:
             max_len = ctx.limit if ctx.limit is not None else USER_CHARACTER_NAME_MAX_LENGTH
             return f"Character name must be {max_len} characters or fewer."
         case UserCharactersErrorCode.ALREADY_EXISTS:
+            if target is not None and ctx.name:
+                return f"{target} has already registered character **{escape_discord_text(text=ctx.name)}**."
+            if target is not None:
+                return f"{target} has already registered that character."
             if ctx.name:
                 return f"You have already registered character **{escape_discord_text(text=ctx.name)}**."
             return "You have already registered that character."
         case UserCharactersErrorCode.ALREADY_REGISTERED_BY_OTHER:
+            if target is not None and ctx.name and ctx.user_id:
+                return (
+                    f"Character **{escape_discord_text(text=ctx.name)}** is already registered by "
+                    f"<@{ctx.user_id}>. Remove it from their list first."
+                )
             if ctx.name:
                 return f"Character **{escape_discord_text(text=ctx.name)}** is already registered by another user."
             return "That character is already registered by another user."
         case UserCharactersErrorCode.CAPACITY_REACHED:
             max_chars = ctx.limit if ctx.limit is not None else USER_MAX_CHARACTERS
+            if target is not None:
+                return f"{target} already has the maximum of {max_chars} characters. Remove one before adding another."
             return f"You can register at most {max_chars} characters. Remove one before adding another."
         case UserCharactersErrorCode.CHARACTER_NOT_FOUND:
+            if target is not None and ctx.name:
+                return f"{target} doesn't have a registered character named **{escape_discord_text(text=ctx.name)}**."
             if ctx.name:
                 return f"You don't have a registered character named **{escape_discord_text(text=ctx.name)}**."
             return "Could not find that registered character."
@@ -295,7 +344,13 @@ def format_user_characters_error_message(*, error: UserCharactersError) -> str:
         case UserCharactersErrorCode.PARSE_UNKNOWN_ACTION:
             safe_token = format_code_preview(text=ctx.token or "")
             return f"Unknown characters subcommand `{safe_token}`. Run `characters` for usage."
+        case UserCharactersErrorCode.TARGET_BOT:
+            return "Bots cannot have registered characters."
+        case UserCharactersErrorCode.PARSE_ADMIN_USAGE:
+            return "Usage: `characters @user add <character_name>` or `characters @user remove <character_name>`"
         case UserCharactersErrorCode.PARSE_MULTIPLE_TARGETS:
+            if is_admin_action:
+                return "Please mention only one user (Usage: `characters @user add|remove <character_name>`)."
             return "Please mention only one user (Usage: `characters list [@user]`)."
         case UserCharactersErrorCode.PARSE_ROLE_TARGET:
             return "You cannot list characters for a role. Mention a server member instead."

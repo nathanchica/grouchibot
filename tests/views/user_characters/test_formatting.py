@@ -32,6 +32,7 @@ from views.user_characters.formatting import (
     build_user_characters_list_embed,
     format_character_autocomplete_label,
     format_character_register_prompt,
+    format_character_registered_message,
     format_character_removed_message,
     format_character_view_details,
     format_character_view_footer,
@@ -621,3 +622,63 @@ def test_format_unverified_character_header_and_register_prompt() -> None:
     unavailable_prompt = format_character_register_prompt(prepared=unavailable_prepared)
     assert "Could not fetch character info for **Dark Knight** from ClassicRank right now." in unavailable_prompt
     assert "typed your character name correctly" in unavailable_prompt
+
+
+def test_admin_target_formatting_variants() -> None:
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    removed = RemoveUserCharacterResult(
+        character=UserCharacter(id=1, user_id=5, name="Hero", normalized_name="hero", created_at=t0),
+    )
+    assert format_character_removed_message(result=removed, target_user_id=5) == "Removed character **Hero** from <@5>."
+    assert format_character_registered_message() == "Character successfully registered"
+    assert format_character_registered_message(target_user_id=5) == "Character successfully registered to <@5>"
+
+    found = PrepareAddUserCharacterResult(
+        character_name="Hero",
+        lookup_status=CharacterAddLookupStatus.FOUND,
+        lookup_result=ClassicRankLookupResult(
+            character=ClassicRankCharacter(world="windia", name="Hero", display_name="Hero", level=1, fame=0),
+            fetched_at=t0,
+            source=ClassicRankLookupSource.API,
+        ),
+    )
+    assert format_character_register_prompt(prepared=found, target_user_id=5) == (
+        "Please confirm that this is <@5>'s character"
+    )
+    for status in (CharacterAddLookupStatus.NOT_FOUND, CharacterAddLookupStatus.UNAVAILABLE):
+        prompt = format_character_register_prompt(
+            prepared=PrepareAddUserCharacterResult(character_name="Hero", lookup_status=status),
+            target_user_id=5,
+        )
+        assert prompt.endswith("still want to register **Hero** to <@5>?")
+        assert "your character" not in prompt
+
+    def err(code: UserCharactersErrorCode, **kw: object) -> UserCharactersError:
+        return UserCharactersError(code=code, context=UserCharactersErrorContext(**kw))  # type: ignore[arg-type]
+
+    fmt = format_user_characters_error_message
+    assert fmt(error=err(UserCharactersErrorCode.ALREADY_EXISTS, name="Hero"), target_user_id=5) == (
+        "<@5> has already registered character **Hero**."
+    )
+    assert (
+        fmt(
+            error=err(UserCharactersErrorCode.ALREADY_REGISTERED_BY_OTHER, name="Hero", user_id="9"),
+            target_user_id=5,
+        )
+        == "Character **Hero** is already registered by <@9>. Remove it from their list first."
+    )
+    assert "already registered by another user" in fmt(
+        error=err(UserCharactersErrorCode.ALREADY_REGISTERED_BY_OTHER, name="Hero", user_id="9"),
+    )
+    assert fmt(error=err(UserCharactersErrorCode.CAPACITY_REACHED, limit=10), target_user_id=5) == (
+        "<@5> already has the maximum of 10 characters. Remove one before adding another."
+    )
+    assert fmt(error=err(UserCharactersErrorCode.CHARACTER_NOT_FOUND, name="Hero"), target_user_id=5) == (
+        "<@5> doesn't have a registered character named **Hero**."
+    )
+    assert fmt(error=err(UserCharactersErrorCode.TARGET_BOT, user_id="5", action="admin_add")) == (
+        "Bots cannot have registered characters."
+    )
+    assert "characters @user add <character_name>" in fmt(error=err(UserCharactersErrorCode.PARSE_ADMIN_USAGE))
+    assert "@user add|remove" in fmt(error=err(UserCharactersErrorCode.NAME_MISSING, action="admin_add"))
+    assert "@user add|remove" in fmt(error=err(UserCharactersErrorCode.PARSE_MULTIPLE_TARGETS, action="admin"))
