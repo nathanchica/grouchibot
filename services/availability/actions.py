@@ -1,13 +1,12 @@
 import asyncio
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 
 from data.availability import mutations as data_mutations
 from data.availability.queries import get_user_availability
 from data.availability.types import ReplaceAvailabilityOverridesResult, ReplaceWeeklyAvailabilityResult
 from data.common.errors import (
-    UserAvailabilityDayOffModeError,
     UserAvailabilityOverrideCapacityError,
     UserAvailabilityOverrideSpanError,
     UserTimezoneRequiredError,
@@ -22,19 +21,17 @@ from services.availability.errors import (
 from services.availability.intervals import total_weekly_minutes
 from services.availability.parser import parse_availability_schedule
 from services.availability.projection import (
-    build_special_override_feedback,
     filter_active_overrides,
     project_effective_display_days,
     project_further_special_display_days,
 )
-from services.availability.special_parser import parse_override_mode, parse_special_availability_schedule
+from services.availability.special_parser import parse_special_availability_schedule
 from services.availability.types import (
     AVAILABILITY_OVERRIDE_SWEEP_GRACE_DAYS,
     DEFAULT_AVAILABILITY_LOCKS,
     DEFAULT_EFFECTIVE_VIEW_DAYS,
     AvailabilityClearScope,
     AvailabilityOverride,
-    AvailabilityOverrideMode,
     ClearUserAvailabilityResult,
     DeleteExpiredAvailabilityOverridesResult,
     EffectiveAvailabilityView,
@@ -42,8 +39,6 @@ from services.availability.types import (
     PreparedSpecialAvailability,
     PreparedWeeklyAvailability,
     SaveAvailabilityResult,
-    UpdateSpecialOverrideModesResult,
-    UpsertSpecialAvailabilityResult,
     UserAvailabilityState,
     WeeklyAvailabilityWindow,
     require_positive_int,
@@ -99,34 +94,8 @@ def parse_clear_scope(*, raw_scope: AvailabilityClearScope | str) -> Availabilit
         raise AvailabilityError.invalid_clear_scope(raw_scope=raw_scope) from err
 
 
-def _resolve_optional_override_mode(
-    *,
-    raw_mode: AvailabilityOverrideMode | str | None,
-) -> AvailabilityOverrideMode | None:
-    try:
-        return parse_override_mode(raw_mode=raw_mode)
-    except ValueError as err:
-        raise AvailabilityError.invalid_override_mode(
-            raw_mode=str(raw_mode) if raw_mode is not None else None,
-        ) from err
-
-
-def _resolve_required_override_mode(
-    *,
-    raw_mode: AvailabilityOverrideMode | str,
-) -> AvailabilityOverrideMode:
-    parsed_mode = _resolve_optional_override_mode(raw_mode=raw_mode)
-    if parsed_mode is None:
-        raise AvailabilityError.invalid_override_mode(raw_mode=None)
-    return parsed_mode
-
-
 @contextmanager
-def _translate_availability_mutation_errors(
-    *,
-    user_id: int,
-    raw_text: str | None = None,
-) -> Iterator[None]:
+def _translate_availability_mutation_errors(*, user_id: int) -> Iterator[None]:
     try:
         yield
     except UserTimezoneRequiredError as err:
@@ -138,20 +107,17 @@ def _translate_availability_mutation_errors(
             requested_count=err.requested_count,
         ) from err
     except UserAvailabilityOverrideSpanError as err:
-        stripped = (raw_text or "").strip()
         raise AvailabilityError.invalid_schedule(
             issues=(
                 AvailabilityParseIssue(
                     line_number=1,
-                    raw_line=stripped,
+                    raw_line="",
                     code=AvailabilityParseIssueCode.OVERRIDE_SPAN_EXCEEDS_24H,
-                    token=stripped or None,
+                    token=None,
                     resolved_date=err.override_date,
                 ),
             )
         ) from err
-    except UserAvailabilityDayOffModeError as err:
-        raise AvailabilityError.cannot_switch_day_off_to_add() from err
 
 
 def _build_save_availability_result(
@@ -339,11 +305,10 @@ async def _commit_special_overrides(
     ctx: GuildContext | None,
     curr_time: datetime,
     locks: KeyedAsyncLock[int],
-    raw_text: str | None = None,
 ) -> SaveAvailabilityResult:
     async with locks.acquire(user_id):
         tz_info = await _require_user_timezone_info(user_id=user_id, curr_time=curr_time)
-        with _translate_availability_mutation_errors(user_id=user_id, raw_text=raw_text):
+        with _translate_availability_mutation_errors(user_id=user_id):
             result = await data_mutations.replace_availability_overrides(
                 user_id=user_id,
                 overrides=overrides,
@@ -440,180 +405,6 @@ async def save_prepared_special_availability(
         ctx=ctx,
         curr_time=curr_time,
         locks=locks,
-    )
-
-
-async def replace_weekly_availability(
-    *,
-    user: UserTarget,
-    raw_text: str,
-    ctx: GuildContext | None = None,
-    now: datetime | None = None,
-    locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
-) -> SaveAvailabilityResult:
-    """Validates, parses, and atomically replaces a user's recurring weekly availability."""
-    user_id = resolve_user_target_id(target=user)
-    curr_time = resolve_action_now(now=now, ctx=ctx)
-
-    async with locks.acquire(user_id):
-        tz_info = await _require_user_timezone_info(user_id=user_id, curr_time=curr_time)
-        local_windows = parse_availability_schedule(raw_text=raw_text)
-        weekly_windows = _local_to_weekly_windows(windows=local_windows)
-        with _translate_availability_mutation_errors(user_id=user_id):
-            result = await data_mutations.replace_weekly_availability(
-                user_id=user_id,
-                windows=weekly_windows,
-                curr_time=curr_time,
-            )
-
-    if result.changed:
-        record_user_scoped_metric(
-            metric_key=MetricName.USER_AVAILABILITY_WEEKLY_UPDATED,
-            user=user,
-            ctx=ctx,
-        )
-
-    return _build_save_availability_result(result=result, tz_info=tz_info)
-
-
-async def replace_special_availability(
-    *,
-    user: UserTarget,
-    raw_text: str,
-    ctx: GuildContext | None = None,
-    now: datetime | None = None,
-    locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
-) -> SaveAvailabilityResult:
-    """Validates, parses, and atomically replaces all special-date overrides for a user."""
-    user_id = resolve_user_target_id(target=user)
-    curr_time = resolve_action_now(now=now, ctx=ctx)
-
-    async with locks.acquire(user_id):
-        tz_info = await _require_user_timezone_info(user_id=user_id, curr_time=curr_time)
-        parsed_overrides = parse_special_availability_schedule(
-            raw_text=raw_text,
-            local_now=tz_info.local_time,
-            allow_empty=True,
-        )
-        with _translate_availability_mutation_errors(user_id=user_id, raw_text=raw_text):
-            result = await data_mutations.replace_availability_overrides(
-                user_id=user_id,
-                overrides=parsed_overrides,
-                curr_time=curr_time,
-            )
-
-    if result.changed:
-        record_user_scoped_metric(
-            metric_key=MetricName.USER_AVAILABILITY_SPECIAL_UPDATED,
-            user=user,
-            ctx=ctx,
-        )
-
-    return _build_save_availability_result(result=result, tz_info=tz_info)
-
-
-async def upsert_special_availability(
-    *,
-    user: UserTarget,
-    raw_text: str,
-    mode: AvailabilityOverrideMode | str | None = None,
-    ctx: GuildContext | None = None,
-    now: datetime | None = None,
-    locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
-) -> UpsertSpecialAvailabilityResult:
-    """Parses and upserts one or more special-date overrides while preserving other active dates."""
-    parsed_mode = _resolve_optional_override_mode(raw_mode=mode)
-    user_id = resolve_user_target_id(target=user)
-    curr_time = resolve_action_now(now=now, ctx=ctx)
-
-    async with locks.acquire(user_id):
-        tz_info = await _require_user_timezone_info(user_id=user_id, curr_time=curr_time)
-        parsed_overrides = parse_special_availability_schedule(
-            raw_text=raw_text,
-            local_now=tz_info.local_time,
-            default_mode=parsed_mode,
-            allow_empty=False,
-        )
-        # Keep yesterday's override in case an overnight window spills into today's local hours.
-        prune_before_date = tz_info.local_time.date() - timedelta(days=1)
-        with _translate_availability_mutation_errors(user_id=user_id, raw_text=raw_text):
-            result = await data_mutations.upsert_availability_overrides(
-                user_id=user_id,
-                overrides=parsed_overrides,
-                curr_time=curr_time,
-                merge_add=True,
-                prune_before_date=prune_before_date,
-            )
-
-    if result.changed:
-        record_user_scoped_metric(
-            metric_key=MetricName.USER_AVAILABILITY_SPECIAL_UPSERTED,
-            user=user,
-            ctx=ctx,
-        )
-
-    date_feedback = build_special_override_feedback(
-        overrides=result.affected_overrides,
-        weekly_windows=result.availability.weekly_windows,
-    )
-    return UpsertSpecialAvailabilityResult(
-        availability=result.availability,
-        timezone_info=tz_info,
-        affected_overrides=result.affected_overrides,
-        date_feedback=date_feedback,
-        changed=result.changed,
-        expired_pruned=result.expired_pruned,
-    )
-
-
-async def update_special_override_modes(
-    *,
-    user: UserTarget,
-    override_dates: Sequence[date],
-    target_mode: AvailabilityOverrideMode | str,
-    ctx: GuildContext | None = None,
-    now: datetime | None = None,
-    locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
-) -> UpdateSpecialOverrideModesResult:
-    """Switches `override_mode` (`add` <-> `replace`) on existing special-date overrides."""
-    parsed_mode = _resolve_required_override_mode(raw_mode=target_mode)
-    if not override_dates:
-        raise AvailabilityError.override_not_found()
-
-    user_id = resolve_user_target_id(target=user)
-    curr_time = resolve_action_now(now=now, ctx=ctx)
-
-    async with locks.acquire(user_id):
-        tz_info = await _require_user_timezone_info(user_id=user_id, curr_time=curr_time)
-        with _translate_availability_mutation_errors(user_id=user_id):
-            result = await data_mutations.update_availability_override_modes(
-                user_id=user_id,
-                override_dates=override_dates,
-                override_mode=parsed_mode,
-                curr_time=curr_time,
-            )
-
-        if not result.updated_overrides:
-            raise AvailabilityError.override_not_found(missing_dates=result.missing_dates)
-
-    if result.changed:
-        record_user_scoped_metric(
-            metric_key=MetricName.USER_AVAILABILITY_SPECIAL_MODE_UPDATED,
-            user=user,
-            ctx=ctx,
-        )
-
-    date_feedback = build_special_override_feedback(
-        overrides=result.updated_overrides,
-        weekly_windows=result.availability.weekly_windows,
-    )
-    return UpdateSpecialOverrideModesResult(
-        availability=result.availability,
-        timezone_info=tz_info,
-        updated_overrides=result.updated_overrides,
-        date_feedback=date_feedback,
-        missing_dates=result.missing_dates,
-        changed=result.changed,
     )
 
 

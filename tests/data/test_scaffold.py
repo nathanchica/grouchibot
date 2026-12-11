@@ -16,8 +16,6 @@ from data.availability.types import (
     OverrideAvailabilityWindow,
     ReplaceAvailabilityOverridesResult,
     ReplaceWeeklyAvailabilityResult,
-    UpdateAvailabilityOverrideModesResult,
-    UpsertAvailabilityOverridesResult,
     UserAvailabilityBatchEntry,
     UserAvailabilitySnapshot,
     WeeklyAvailabilityWindow,
@@ -74,8 +72,6 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
     "data.availability.mutations": {
         "replace_weekly_availability",
         "replace_availability_overrides",
-        "upsert_availability_overrides",
-        "update_availability_override_modes",
         "clear_user_availability",
         "delete_expired_availability_overrides",
     },
@@ -179,7 +175,6 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "insert_user_availability_window_rows",
         "delete_user_availability_override_rows",
         "upsert_user_availability_override_rows",
-        "update_user_availability_override_mode_rows",
         "select_expired_availability_override_user_ids",
         "delete_expired_availability_override_rows",
         "delete_empty_availability_profile_rows",
@@ -635,18 +630,6 @@ def test_availability_dataclasses_are_frozen():
     )
     replace_weekly_res = ReplaceWeeklyAvailabilityResult(availability=populated_snapshot, changed=True)
     replace_overrides_res = ReplaceAvailabilityOverridesResult(availability=populated_snapshot, changed=True)
-    upsert_overrides_res = UpsertAvailabilityOverridesResult(
-        availability=populated_snapshot,
-        affected_overrides=(add_override,),
-        changed=True,
-        expired_pruned=1,
-    )
-    update_modes_res = UpdateAvailabilityOverrideModesResult(
-        availability=populated_snapshot,
-        updated_overrides=(add_override,),
-        missing_dates=(date(2026, 12, 20),),
-        changed=True,
-    )
     clear_res = ClearUserAvailabilityResult(
         availability=empty_snapshot,
         scope=AvailabilityClearScope.ALL,
@@ -677,8 +660,6 @@ def test_availability_dataclasses_are_frozen():
         (batch_entry, "timezone", "UTC"),
         (replace_weekly_res, "changed", False),
         (replace_overrides_res, "profile_deleted", True),
-        (upsert_overrides_res, "expired_pruned", 0),
-        (update_modes_res, "changed", False),
         (clear_res, "profile_deleted", False),
         (sweep_res, "overrides_deleted", 0),
     ):

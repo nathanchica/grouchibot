@@ -1,5 +1,4 @@
 from collections.abc import Sequence
-from dataclasses import replace
 from datetime import date, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,7 +8,6 @@ from data.availability.cache import invalidate_user_availability_cache, invalida
 from data.availability.constants import (
     USER_MAX_AVAILABILITY_OVERRIDES,
     AvailabilityClearScope,
-    AvailabilityOverrideMode,
 )
 from data.availability.models import UserAvailabilityProfile
 from data.availability.types import (
@@ -18,8 +16,6 @@ from data.availability.types import (
     DeleteExpiredAvailabilityOverridesResult,
     ReplaceAvailabilityOverridesResult,
     ReplaceWeeklyAvailabilityResult,
-    UpdateAvailabilityOverrideModesResult,
-    UpsertAvailabilityOverridesResult,
     UserAvailabilitySnapshot,
     WeeklyAvailabilityWindow,
 )
@@ -28,12 +24,8 @@ from data.availability.validators import (
     DeleteExpiredAvailabilityOverridesInput,
     ReplaceAvailabilityOverridesInput,
     ReplaceWeeklyAvailabilityInput,
-    UpdateAvailabilityOverrideModesInput,
-    UpsertAvailabilityOverridesInput,
-    coalesce_override_windows,
 )
 from data.common.errors import (
-    UserAvailabilityDayOffModeError,
     UserAvailabilityOverrideCapacityError,
     UserTimezoneRequiredError,
 )
@@ -70,26 +62,6 @@ def _snapshot_from_profile(
         weekly_windows=weekly_windows,
         overrides=overrides,
     )
-
-
-def _resolve_incoming_override(
-    *,
-    prior: AvailabilityOverride | None,
-    incoming: AvailabilityOverride,
-    merge_add: bool,
-) -> AvailabilityOverride:
-    if (
-        merge_add
-        and prior is not None
-        and prior.override_mode == AvailabilityOverrideMode.ADD
-        and incoming.override_mode == AvailabilityOverrideMode.ADD
-    ):
-        merged_windows = coalesce_override_windows(
-            windows=(*prior.windows, *incoming.windows),
-            override_date=incoming.override_date,
-        )
-        return replace(incoming, windows=merged_windows)
-    return incoming
 
 
 async def handle_replace_weekly_availability(
@@ -228,194 +200,6 @@ async def handle_replace_availability_overrides(
             overrides=params.overrides,
         )
         return ReplaceAvailabilityOverridesResult(availability=updated, changed=True, profile_deleted=False)
-
-    try:
-        return await run_transaction(_write, idempotent=True)
-    finally:
-        invalidate_user_availability_cache(user_id=params.user_id)
-
-
-async def handle_upsert_availability_overrides(
-    *,
-    user_id: SnowflakeInput,
-    overrides: Sequence[AvailabilityOverride],
-    curr_time: datetime,
-    merge_add: bool = True,
-    prune_before_date: date | None = None,
-) -> UpsertAvailabilityOverridesResult:
-    """Upserts one or more special-date overrides, optionally merging `ADD` windows and pruning expired dates."""
-    params = UpsertAvailabilityOverridesInput(
-        user_id=user_id,
-        overrides=overrides,  # type: ignore[arg-type]
-        curr_time=curr_time,
-        merge_add=merge_add,
-        prune_before_date=prune_before_date,
-    )
-
-    async def _write(session: AsyncSession) -> UpsertAvailabilityOverridesResult:
-        await _lock_user_settings_with_timezone(session=session, user_id=params.user_id)
-        _, existing = await _load_existing_snapshot(session=session, user_id=params.user_id)
-
-        active_by_date: dict[date, AvailabilityOverride] = {}
-        expired_count = 0
-        for existing_override in existing.overrides:
-            if params.prune_before_date is not None and existing_override.override_date < params.prune_before_date:
-                expired_count += 1
-            else:
-                active_by_date[existing_override.override_date] = existing_override
-
-        resulting_by_date = dict(active_by_date)
-        affected: list[AvailabilityOverride] = []
-        changed_upserts: list[AvailabilityOverride] = []
-        new_date_count = 0
-
-        for incoming in params.overrides:
-            prior = active_by_date.get(incoming.override_date)
-            if prior is None:
-                new_date_count += 1
-            resolved = _resolve_incoming_override(
-                prior=prior,
-                incoming=incoming,
-                merge_add=params.merge_add,
-            )
-            resulting_by_date[resolved.override_date] = resolved
-            affected.append(resolved)
-            if prior != resolved:
-                changed_upserts.append(resolved)
-
-        if len(resulting_by_date) > USER_MAX_AVAILABILITY_OVERRIDES:
-            raise UserAvailabilityOverrideCapacityError(
-                max_overrides=USER_MAX_AVAILABILITY_OVERRIDES,
-                current_count=len(active_by_date),
-                requested_count=new_date_count,
-            )
-
-        affected_tuple = tuple(affected)
-        if expired_count == 0 and not changed_upserts:
-            return UpsertAvailabilityOverridesResult(
-                availability=existing,
-                affected_overrides=affected_tuple,
-                changed=False,
-                expired_pruned=0,
-            )
-
-        final_overrides = tuple(resulting_by_date[target_date] for target_date in sorted(resulting_by_date))
-        profile = await executors.upsert_user_availability_profile_row(
-            session=session,
-            user_id=params.user_id,
-            curr_time=params.curr_time,
-        )
-        expired_pruned = 0
-        if expired_count > 0 and params.prune_before_date is not None:
-            expired_pruned = await executors.delete_user_availability_override_rows(
-                session=session,
-                user_id=params.user_id,
-                before_date=params.prune_before_date,
-            )
-        if changed_upserts:
-            await executors.upsert_user_availability_override_rows(
-                session=session,
-                user_id=params.user_id,
-                overrides=changed_upserts,
-            )
-
-        updated = _snapshot_from_profile(
-            profile=profile,
-            weekly_windows=existing.weekly_windows,
-            overrides=final_overrides,
-        )
-        return UpsertAvailabilityOverridesResult(
-            availability=updated,
-            affected_overrides=affected_tuple,
-            changed=True,
-            expired_pruned=expired_pruned,
-        )
-
-    try:
-        return await run_transaction(_write, idempotent=True)
-    finally:
-        invalidate_user_availability_cache(user_id=params.user_id)
-
-
-async def handle_update_availability_override_modes(
-    *,
-    user_id: SnowflakeInput,
-    override_dates: Sequence[date],
-    override_mode: AvailabilityOverrideMode | str,
-    curr_time: datetime,
-) -> UpdateAvailabilityOverrideModesResult:
-    """Updates `override_mode` on existing override dates without modifying their windows."""
-    params = UpdateAvailabilityOverrideModesInput(
-        user_id=user_id,
-        override_dates=override_dates,  # type: ignore[arg-type]
-        override_mode=override_mode,  # type: ignore[arg-type]
-        curr_time=curr_time,
-    )
-
-    async def _write(session: AsyncSession) -> UpdateAvailabilityOverrideModesResult:
-        await _lock_user_settings_with_timezone(session=session, user_id=params.user_id)
-        _, existing = await _load_existing_snapshot(session=session, user_id=params.user_id)
-
-        existing_by_date = {override.override_date: override for override in existing.overrides}
-        found_overrides: list[AvailabilityOverride] = []
-        missing_dates: list[date] = []
-        for target_date in params.override_dates:
-            found = existing_by_date.get(target_date)
-            if found is None:
-                missing_dates.append(target_date)
-            else:
-                found_overrides.append(found)
-
-        if params.override_mode == AvailabilityOverrideMode.ADD:
-            day_off_dates = tuple(override.override_date for override in found_overrides if not override.windows)
-            if day_off_dates:
-                raise UserAvailabilityDayOffModeError(override_dates=day_off_dates)
-
-        dates_to_update = [
-            override.override_date for override in found_overrides if override.override_mode != params.override_mode
-        ]
-        if not dates_to_update:
-            return UpdateAvailabilityOverrideModesResult(
-                availability=existing,
-                updated_overrides=tuple(found_overrides),
-                missing_dates=tuple(missing_dates),
-                changed=False,
-            )
-
-        await executors.update_user_availability_override_mode_rows(
-            session=session,
-            user_id=params.user_id,
-            override_dates=dates_to_update,
-            override_mode=params.override_mode,
-        )
-        profile = await executors.upsert_user_availability_profile_row(
-            session=session,
-            user_id=params.user_id,
-            curr_time=params.curr_time,
-        )
-
-        dates_updated_set = set(dates_to_update)
-        updated_by_date = {
-            override.override_date: (
-                replace(override, override_mode=params.override_mode)
-                if override.override_date in dates_updated_set
-                else override
-            )
-            for override in existing.overrides
-        }
-        new_overrides = tuple(updated_by_date[target_date] for target_date in sorted(updated_by_date))
-        updated_found = tuple(updated_by_date[override.override_date] for override in found_overrides)
-        updated_snapshot = _snapshot_from_profile(
-            profile=profile,
-            weekly_windows=existing.weekly_windows,
-            overrides=new_overrides,
-        )
-        return UpdateAvailabilityOverrideModesResult(
-            availability=updated_snapshot,
-            updated_overrides=updated_found,
-            missing_dates=tuple(missing_dates),
-            changed=True,
-        )
 
     try:
         return await run_transaction(_write, idempotent=True)

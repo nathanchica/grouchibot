@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from datetime import date
 from typing import Annotated
 
-from pydantic import AfterValidator, BeforeValidator, Field, model_validator
+from pydantic import BeforeValidator, Field, model_validator
 
 from data.availability.constants import (
     AVAILABILITY_SLOT_MINUTES,
@@ -31,21 +31,6 @@ from data.common.validators import (
 
 OverrideModeField = Annotated[AvailabilityOverrideMode, str_enum_validator(AvailabilityOverrideMode)]
 ClearScopeField = Annotated[AvailabilityClearScope, str_enum_validator(AvailabilityClearScope)]
-
-
-def _coerce_date_iterable(value: object) -> tuple[object, ...]:
-    return coerce_non_string_iterable(value, error_message="override_dates must be an iterable of dates")
-
-
-def _dedupe_sorted_dates(dates: tuple[date, ...]) -> tuple[date, ...]:
-    return tuple(sorted(set(dates)))
-
-
-UniquePlainDates = Annotated[
-    tuple[PlainDate, ...],
-    BeforeValidator(_coerce_date_iterable),
-    AfterValidator(_dedupe_sorted_dates),
-]
 
 
 def coalesce_weekly_windows(
@@ -264,36 +249,6 @@ class ReplaceAvailabilityOverridesInput(DataInputModel):
 
     user_id: SnowflakeId
     overrides: NormalizedAvailabilityOverrides
-    curr_time: UtcDatetime
-
-
-class UpsertAvailabilityOverridesInput(DataInputModel):
-    """Validated input parameters for upserting one or more special-date overrides."""
-
-    user_id: SnowflakeId
-    overrides: Annotated[NormalizedAvailabilityOverrides, Field(min_length=1)]
-    curr_time: UtcDatetime
-    merge_add: bool = True
-    prune_before_date: PlainDate | None = None
-
-    @model_validator(mode="after")
-    def _validate_incoming_not_pruned(self) -> "UpsertAvailabilityOverridesInput":
-        if self.prune_before_date is not None:
-            earliest = self.overrides[0]
-            if earliest.override_date < self.prune_before_date:
-                raise ValueError(
-                    f"override_date {earliest.override_date.isoformat()} cannot precede "
-                    f"prune_before_date {self.prune_before_date.isoformat()}"
-                )
-        return self
-
-
-class UpdateAvailabilityOverrideModesInput(DataInputModel):
-    """Validated input parameters for updating `override_mode` on existing override dates."""
-
-    user_id: SnowflakeId
-    override_dates: Annotated[UniquePlainDates, Field(min_length=1)]
-    override_mode: OverrideModeField
     curr_time: UtcDatetime
 
 

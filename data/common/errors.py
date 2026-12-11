@@ -1,4 +1,3 @@
-from collections.abc import Sequence
 from datetime import date
 from typing import Final
 
@@ -173,14 +172,6 @@ class UserAvailabilityOverrideSpanError(ValueError):
         self.merged = merged
         label = "merged override window duration" if merged else "override window duration"
         super().__init__(f"{label} cannot exceed {max_minutes} minutes")
-
-
-class UserAvailabilityDayOffModeError(ValueError):
-    """Raised when attempting to switch a day-off override with no windows to ADD mode."""
-
-    def __init__(self, *, override_dates: Sequence[date] = ()) -> None:
-        self.override_dates = tuple(override_dates)
-        super().__init__("Cannot switch a day-off override with no windows to ADD mode")
 
 
 def get_pg_sqlstate(*, exc: BaseException) -> str | None:

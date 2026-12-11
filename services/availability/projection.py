@@ -16,7 +16,6 @@ from services.availability.types import (
     ProjectedDisplayDay,
     ProjectedDisplayWindow,
     ProjectedUsersAvailability,
-    SpecialOverrideDateFeedback,
     UtcAvailabilityInterval,
     WeeklyAvailabilityWindow,
     coerce_zoneinfo,
@@ -133,75 +132,6 @@ def _resolve_local_day_minute_ranges(
     if override.override_mode == AvailabilityOverrideMode.REPLACE:
         return [(w.start_minute, w.end_minute) for w in override.windows]
     return [*weekly_ranges, *((w.start_minute, w.end_minute) for w in override.windows)]
-
-
-def compute_effective_local_ranges_for_date(
-    *,
-    target_date: date,
-    weekly_windows: Sequence[WeeklyAvailabilityWindow],
-    override: AvailabilityOverride | None,
-) -> tuple[MinuteRange, ...]:
-    """Computes coalesced effective local minute ranges anchored on `target_date`."""
-    resolved_date = require_plain_date(value=target_date, name="target_date")
-    weekly_ranges = [(w.start_minute, w.end_minute) for w in weekly_windows if w.day_of_week == resolved_date.weekday()]
-    day_ranges = _resolve_local_day_minute_ranges(weekly_ranges=weekly_ranges, override=override)
-
-    combined = P.empty()
-    for start_min, end_min in day_ranges:
-        combined |= P.closedopen(start_min, end_min)
-
-    return tuple((int(atomic.lower), int(atomic.upper)) for atomic in combined)
-
-
-def is_override_covered_by_weekly(
-    *,
-    override: AvailabilityOverride,
-    weekly_windows: Sequence[WeeklyAvailabilityWindow],
-) -> bool:
-    """Returns True when an `ADD` override's windows are already completely covered by recurring weekly hours."""
-    if override.override_mode != AvailabilityOverrideMode.ADD or not override.windows:
-        return False
-
-    target_weekday = override.override_date.weekday()
-    next_weekday = (target_weekday + 1) % DAYS_PER_WEEK
-    weekly_interval = P.empty()
-    for window in weekly_windows:
-        if window.day_of_week == target_weekday:
-            weekly_interval |= P.closedopen(window.start_minute, window.end_minute)
-        if window.day_of_week == next_weekday:
-            weekly_interval |= P.closedopen(
-                MINUTES_PER_DAY + window.start_minute,
-                MINUTES_PER_DAY + window.end_minute,
-            )
-
-    override_interval = P.empty()
-    for ov_window in override.windows:
-        override_interval |= P.closedopen(ov_window.start_minute, ov_window.end_minute)
-
-    return override_interval in weekly_interval
-
-
-def build_special_override_feedback(
-    *,
-    overrides: Sequence[AvailabilityOverride],
-    weekly_windows: Sequence[WeeklyAvailabilityWindow],
-) -> tuple[SpecialOverrideDateFeedback, ...]:
-    """Builds per-date effective hours and redundant-ADD flags for special-date mutation responses."""
-    return tuple(
-        SpecialOverrideDateFeedback(
-            override=override,
-            effective_ranges=compute_effective_local_ranges_for_date(
-                target_date=override.override_date,
-                weekly_windows=weekly_windows,
-                override=override,
-            ),
-            already_covered_by_weekly=is_override_covered_by_weekly(
-                override=override,
-                weekly_windows=weekly_windows,
-            ),
-        )
-        for override in overrides
-    )
 
 
 def _validate_utc_window(*, window_start_utc: datetime, window_end_utc: datetime) -> tuple[datetime, datetime]:

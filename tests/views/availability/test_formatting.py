@@ -27,9 +27,6 @@ from services.availability.types import (
     ProjectedDisplayDay,
     ProjectedDisplayWindow,
     SaveAvailabilityResult,
-    SpecialOverrideDateFeedback,
-    UpdateSpecialOverrideModesResult,
-    UpsertSpecialAvailabilityResult,
     UserAvailabilityState,
 )
 from utils.constants import GUILD_ONLY_ERROR
@@ -235,6 +232,22 @@ def test_format_availability_timezone_label_header_empty_and_footer_privacy() ->
         is_ephemeral=True,
     )
 
+    self_with_tz = EffectiveAvailabilityView(
+        target_user_id=100,
+        is_self=True,
+        target_has_timezone=True,
+        target_has_availability=False,
+        updated_at=None,
+        display_timezone=la_tz,
+        viewer_has_timezone=True,
+        effective_days=(),
+        forced_utc=False,
+    )
+    self_empty_body = formatting.format_availability_view_empty_body(view=self_with_tz, is_ephemeral=True)
+    assert "/availability edit" in self_empty_body
+    assert "/availability special" in self_empty_body
+    assert "/availability special add" not in self_empty_body
+
     header = formatting.format_availability_view_header(
         view=forced_utc_view,
         is_ephemeral=False,
@@ -290,75 +303,6 @@ def test_format_mutation_feedback_clear_and_redirect_messages() -> None:
         AvailabilityOverrideMode.ADD,
         (OverrideAvailabilityWindow(1080, 1200),),
     )
-
-    weekly_saved = SaveAvailabilityResult(
-        availability=UserAvailabilitySnapshot(user_id=100),
-        timezone_info=la_tz,
-        weekly_windows=(LocalAvailabilityWindow(0, 1080, 1380),),
-        active_overrides=(),
-        total_weekly_minutes=300,
-        changed=True,
-    )
-    weekly_text = formatting.format_weekly_saved_message(result=weekly_saved)
-    assert "America/Los_Angeles" in weekly_text
-    assert "**5h**/week" in weekly_text
-    assert "Mon 6:00 PM - 11:00 PM" in weekly_text
-
-    weekly_cleared = SaveAvailabilityResult(
-        availability=UserAvailabilitySnapshot(user_id=100),
-        timezone_info=la_tz,
-        weekly_windows=(),
-        active_overrides=(ov,),
-        total_weekly_minutes=0,
-        changed=True,
-    )
-    assert "active special hours are still saved" in formatting.format_weekly_saved_message(result=weekly_cleared)
-
-    special_saved = SaveAvailabilityResult(
-        availability=UserAvailabilitySnapshot(user_id=100),
-        timezone_info=la_tz,
-        weekly_windows=(),
-        active_overrides=(ov,),
-        total_weekly_minutes=0,
-        changed=True,
-    )
-    assert "Dec 18 + 6:00 PM - 8:00 PM" in formatting.format_special_replaced_message(result=special_saved)
-
-    upsert_res = UpsertSpecialAvailabilityResult(
-        availability=UserAvailabilitySnapshot(user_id=100, overrides=(ov,)),
-        timezone_info=la_tz,
-        affected_overrides=(ov,),
-        date_feedback=(
-            SpecialOverrideDateFeedback(
-                override=ov,
-                effective_ranges=((1080, 1260),),
-                already_covered_by_weekly=True,
-            ),
-        ),
-        changed=True,
-    )
-    assert formatting.format_special_feedback_header(result=upsert_res) == "## Special Hours Saved"
-    fb_body = formatting.format_special_feedback_body(result=upsert_res)
-    assert "**Dec 18** (Add): 6:00 PM - 9:00 PM" in fb_body
-    assert "already covered by your regular weekly hours" in fb_body
-
-    mode_res = UpdateSpecialOverrideModesResult(
-        availability=UserAvailabilitySnapshot(user_id=100, overrides=(ov,)),
-        timezone_info=la_tz,
-        updated_overrides=(ov,),
-        date_feedback=(
-            SpecialOverrideDateFeedback(
-                override=ov,
-                effective_ranges=((1080, 1200),),
-                already_covered_by_weekly=False,
-            ),
-        ),
-        missing_dates=(date(2026, 12, 20),),
-        changed=True,
-    )
-    assert formatting.format_special_feedback_header(result=mode_res) == "## Special Hours Updated"
-    mode_body = formatting.format_special_feedback_body(result=mode_res)
-    assert "Skipped Dec 20 because those overrides no longer exist." in mode_body
 
     state = UserAvailabilityState(
         user_id=100,
@@ -690,9 +634,6 @@ def test_format_availability_errors_exhaustive_and_safe() -> None:
         AvailabilityErrorCode.OVERRIDE_CAPACITY_REACHED: AvailabilityErrorContext(
             limit=60, current_count=58, actual_count=5
         ),
-        AvailabilityErrorCode.OVERRIDE_NOT_FOUND: AvailabilityErrorContext(missing_dates=(date(2026, 12, 18),)),
-        AvailabilityErrorCode.CANNOT_SWITCH_DAY_OFF_TO_ADD: AvailabilityErrorContext(),
-        AvailabilityErrorCode.INVALID_OVERRIDE_MODE: AvailabilityErrorContext(token="@everyone"),
         AvailabilityErrorCode.INVALID_CLEAR_SCOPE: AvailabilityErrorContext(token="@here"),
         AvailabilityErrorCode.PARSE_UNEXPECTED_ARGS: AvailabilityErrorContext(action="help"),
         AvailabilityErrorCode.PARSE_UNKNOWN_ACTION: AvailabilityErrorContext(action="foo", token="@everyone"),

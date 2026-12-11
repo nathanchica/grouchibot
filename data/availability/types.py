@@ -113,26 +113,6 @@ class ReplaceAvailabilityOverridesResult:
 
 
 @dataclass(frozen=True, slots=True)
-class UpsertAvailabilityOverridesResult:
-    """Outcome of upserting one or more special-date availability overrides for a user."""
-
-    availability: UserAvailabilitySnapshot
-    affected_overrides: tuple[AvailabilityOverride, ...]
-    changed: bool
-    expired_pruned: int = 0
-
-
-@dataclass(frozen=True, slots=True)
-class UpdateAvailabilityOverrideModesResult:
-    """Outcome of toggling or updating `override_mode` on existing special-date overrides."""
-
-    availability: UserAvailabilitySnapshot
-    updated_overrides: tuple[AvailabilityOverride, ...]
-    missing_dates: tuple[date, ...] = ()
-    changed: bool = False
-
-
-@dataclass(frozen=True, slots=True)
 class ClearUserAvailabilityResult:
     """Outcome of clearing weekly, special, or all saved availability for a user."""
 

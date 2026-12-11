@@ -362,15 +362,6 @@ class ProjectedDisplayDay:
 
 
 @dataclass(frozen=True, slots=True)
-class SpecialOverrideDateFeedback:
-    """Effective local hours and redundant-ADD detection for a saved special-date override."""
-
-    override: AvailabilityOverride
-    effective_ranges: tuple[MinuteRange, ...]
-    already_covered_by_weekly: bool
-
-
-@dataclass(frozen=True, slots=True)
 class UserAvailabilityState:
     """Owner's canonical availability state with timezone metadata and lazily filtered active overrides."""
 
@@ -473,73 +464,6 @@ class SaveAvailabilityResult:
     total_weekly_minutes: int
     changed: bool
     profile_deleted: bool = False
-
-
-class _SpecialOverrideFeedbackMixin:
-    """Shared toggle-mode and redundant-ADD inspection properties for special-override mutation results."""
-
-    __slots__ = ()
-    date_feedback: tuple[SpecialOverrideDateFeedback, ...]
-
-    @property
-    def _feedback_overrides(self) -> tuple[AvailabilityOverride, ...]:
-        raise NotImplementedError
-
-    @property
-    def toggleable_overrides(self) -> tuple[AvailabilityOverride, ...]:
-        """Returns non-day-off overrides eligible to toggle between ADD and REPLACE."""
-        return tuple(override for override in self._feedback_overrides if not override.is_day_off)
-
-    @property
-    def suggested_toggle_mode(self) -> AvailabilityOverrideMode | None:
-        """Returns the opposite mode if all toggleable overrides share a single mode, else `None`."""
-        toggleable = self.toggleable_overrides
-        if not toggleable:
-            return None
-        modes = {override.override_mode for override in toggleable}
-        if len(modes) != 1:
-            return None
-        current_mode = next(iter(modes))
-        if current_mode == AvailabilityOverrideMode.ADD:
-            return AvailabilityOverrideMode.REPLACE
-        return AvailabilityOverrideMode.ADD
-
-    @property
-    def has_redundant_add(self) -> bool:
-        """Returns True when any affected `ADD` override is already covered by recurring weekly hours."""
-        return any(feedback.already_covered_by_weekly for feedback in self.date_feedback)
-
-
-@dataclass(frozen=True, slots=True)
-class UpsertSpecialAvailabilityResult(_SpecialOverrideFeedbackMixin):
-    """Outcome of upserting one or more special-date overrides with effective feedback."""
-
-    availability: UserAvailabilitySnapshot
-    timezone_info: TimezoneInfo
-    affected_overrides: tuple[AvailabilityOverride, ...]
-    date_feedback: tuple[SpecialOverrideDateFeedback, ...]
-    changed: bool
-    expired_pruned: int = 0
-
-    @property
-    def _feedback_overrides(self) -> tuple[AvailabilityOverride, ...]:
-        return self.affected_overrides
-
-
-@dataclass(frozen=True, slots=True)
-class UpdateSpecialOverrideModesResult(_SpecialOverrideFeedbackMixin):
-    """Outcome of updating `override_mode` on existing special-date overrides."""
-
-    availability: UserAvailabilitySnapshot
-    timezone_info: TimezoneInfo
-    updated_overrides: tuple[AvailabilityOverride, ...]
-    date_feedback: tuple[SpecialOverrideDateFeedback, ...]
-    missing_dates: tuple[date, ...] = ()
-    changed: bool = False
-
-    @property
-    def _feedback_overrides(self) -> tuple[AvailabilityOverride, ...]:
-        return self.updated_overrides
 
 
 @dataclass(frozen=True, slots=True)

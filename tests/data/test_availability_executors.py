@@ -17,7 +17,6 @@ from data.availability.executors import (
     select_expired_availability_override_user_ids,
     select_user_availability_profile,
     select_users_availability,
-    update_user_availability_override_mode_rows,
     upsert_user_availability_override_rows,
     upsert_user_availability_profile_row,
 )
@@ -357,7 +356,7 @@ async def test_delete_and_insert_weekly_window_rows():
     }
 
 
-async def test_delete_and_upsert_override_rows_and_mode_updates():
+async def test_delete_and_upsert_override_rows():
     session = _mock_session()
     # Empty override_dates short-circuits
     assert await delete_user_availability_override_rows(session=session, user_id=222, override_dates=[]) == 0
@@ -367,13 +366,11 @@ async def test_delete_and_upsert_override_rows_and_mode_updates():
     del_result.rowcount = 2
     session.execute.return_value = del_result
     target_date = date(2026, 12, 18)
-    cutoff = date(2026, 12, 10)
 
     deleted = await delete_user_availability_override_rows(
         session=session,
         user_id=222,
         override_dates=[target_date, target_date],
-        before_date=cutoff,
     )
     assert deleted == 2
 
@@ -381,9 +378,8 @@ async def test_delete_and_upsert_override_rows_and_mode_updates():
     del_sql, del_params = _compile_pg(del_stmt)
     assert "DELETE FROM user_availability_overrides" in del_sql
     assert "user_availability_overrides.override_date IN" in del_sql
-    assert "user_availability_overrides.override_date <" in del_sql
     assert "RETURNING" not in del_sql
-    assert list(del_params.values()) == [222, [target_date], cutoff]
+    assert list(del_params.values()) == [222, [target_date]]
 
     # Empty upsert short-circuits
     session.execute.reset_mock()
@@ -432,35 +428,6 @@ async def test_delete_and_upsert_override_rows_and_mode_updates():
     ins_win_sql, ins_win_params = _compile_pg(session.execute.await_args_list[2].args[0])
     assert "INSERT INTO user_availability_override_windows (override_id, start_minute, end_minute)" in ins_win_sql
     assert ins_win_params == {"override_id_m0": 101, "start_minute_m0": 780, "end_minute_m0": 900}
-
-    # Mode update
-    session.scalars.reset_mock()
-    assert (
-        await update_user_availability_override_mode_rows(
-            session=session,
-            user_id=222,
-            override_dates=[],
-            override_mode=AvailabilityOverrideMode.REPLACE,
-        )
-        == []
-    )
-    session.scalars.assert_not_awaited()
-
-    updated_scalars = MagicMock()
-    updated_scalars.all.return_value = [d1]
-    session.scalars.return_value = updated_scalars
-    updated_dates = await update_user_availability_override_mode_rows(
-        session=session,
-        user_id=222,
-        override_dates=[d1, d1],
-        override_mode=AvailabilityOverrideMode.REPLACE,
-    )
-    assert updated_dates == [d1]
-    upd_stmt = session.scalars.await_args.args[0]
-    upd_sql, upd_params = _compile_pg(upd_stmt)
-    assert "UPDATE user_availability_overrides SET override_mode=" in upd_sql
-    assert "RETURNING user_availability_overrides.override_date" in upd_sql
-    assert list(upd_params.values()) == ["replace", 222, [d1]]
 
 
 async def test_expiry_sweep_executors_compile_pg_sql_and_short_circuit_empty():

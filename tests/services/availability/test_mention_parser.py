@@ -27,7 +27,7 @@ def test_parse_availability_command_syntax_routes_and_rejects_invalid() -> None:
         ("edit", "edit"),
         ("EDIT Mon 6-11pm", "edit"),
         ("special", "special"),
-        ("special add Dec 18 8-10pm", "special"),
+        ("special Dec 18 8-10pm", "special"),
         ("clear", "clear"),
         ("clear all", "clear"),
     ):

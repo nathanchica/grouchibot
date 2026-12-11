@@ -16,7 +16,6 @@ from services.availability import projection
 from services.availability.types import (
     ProjectedDisplayDay,
     ProjectedDisplayWindow,
-    SpecialOverrideDateFeedback,
     UtcAvailabilityInterval,
 )
 
@@ -329,65 +328,6 @@ def test_active_override_filtering_and_feedback_helpers():
         local_now=at_0159,
     )
     assert filtered == (yesterday_overnight, today_ov)
-
-    # Effective local ranges: all-day weekly + overnight ADD must succeed with > 1440 span
-    weekly_all_day_fri = (WeeklyAvailabilityWindow(day_of_week=4, start_minute=0, end_minute=1440),)
-    fri_add_overnight = AvailabilityOverride(
-        override_date=date(2026, 12, 18),  # Fri
-        override_mode=AvailabilityOverrideMode.ADD,
-        windows=(OverrideAvailabilityWindow(1320, 1560),),
-    )
-    assert projection.compute_effective_local_ranges_for_date(
-        target_date=date(2026, 12, 18),
-        weekly_windows=weekly_all_day_fri,
-        override=fri_add_overnight,
-    ) == ((0, 1560),)
-
-    # Redundant-ADD check: covered same-day, covered overnight into Sat morning, partial/uncovered, and REPLACE
-    weekly_fri_sat = (
-        WeeklyAvailabilityWindow(day_of_week=4, start_minute=1080, end_minute=1440),  # Fri 6pm-12am
-        WeeklyAvailabilityWindow(day_of_week=5, start_minute=0, end_minute=240),  # Sat 12am-4am
-    )
-    covered_ov = AvailabilityOverride(
-        date(2026, 12, 18),
-        AvailabilityOverrideMode.ADD,
-        (OverrideAvailabilityWindow(1260, 1560),),  # Fri 9pm-2am (covered across Fri+Sat!)
-    )
-    uncovered_ov = AvailabilityOverride(
-        date(2026, 12, 18),
-        AvailabilityOverrideMode.ADD,
-        (OverrideAvailabilityWindow(900, 1140),),  # Fri 3pm-7pm (partially outside 6pm-12am)
-    )
-    replace_ov = AvailabilityOverride(
-        date(2026, 12, 18),
-        AvailabilityOverrideMode.REPLACE,
-        (OverrideAvailabilityWindow(1200, 1320),),
-    )
-    assert projection.is_override_covered_by_weekly(override=covered_ov, weekly_windows=weekly_fri_sat) is True
-    assert projection.is_override_covered_by_weekly(override=uncovered_ov, weekly_windows=weekly_fri_sat) is False
-    assert projection.is_override_covered_by_weekly(override=replace_ov, weekly_windows=weekly_fri_sat) is False
-
-    feedback = projection.build_special_override_feedback(
-        overrides=[covered_ov, uncovered_ov, replace_ov],
-        weekly_windows=weekly_fri_sat,
-    )
-    assert feedback == (
-        SpecialOverrideDateFeedback(
-            override=covered_ov,
-            effective_ranges=((1080, 1560),),
-            already_covered_by_weekly=True,
-        ),
-        SpecialOverrideDateFeedback(
-            override=uncovered_ov,
-            effective_ranges=((900, 1440),),
-            already_covered_by_weekly=False,
-        ),
-        SpecialOverrideDateFeedback(
-            override=replace_ov,
-            effective_ranges=((1200, 1320),),
-            already_covered_by_weekly=False,
-        ),
-    )
 
 
 def test_project_further_special_display_days_cross_tz_and_redundant_filtering():

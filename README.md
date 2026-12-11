@@ -19,7 +19,7 @@ A simple Python Discord bot with various features
   - `/characters view <character_name>`: Looks up a Windia character on ClassicRank and displays their photo, job, level, and in-game fame. See the [User Characters Guide](docs/UserCharacters.md) for details.
   - `/availability view [user] [public]`: Displays your effective 7-day availability (or another member's) privately in your timezone or publicly in UTC with a **View in My Timezone** button. See the [Availability Guide](docs/Availability.md) for details.
   - `/availability edit`: Opens a pre-filled modal to edit or clear your recurring weekly schedule. See the [Availability Guide](docs/Availability.md) for details.
-  - `/availability special add <schedule> [mode]` / `/availability special edit`: Adds, updates, toggles (`add` ↔ `replace`), or bulk-edits date-specific special hours and days off. See the [Availability Guide](docs/Availability.md) for details.
+  - `/availability special`: Opens a pre-filled modal to edit or clear your date-specific special hours and days off. See the [Availability Guide](docs/Availability.md) for details.
   - `/availability clear [scope]`: Prompts for confirmation before clearing `all`, `weekly`, or `special` availability. See the [Availability Guide](docs/Availability.md) for details.
 - **Mention Commands**:
   - `@grouchibot help`: Displays a usage overview of all available top-level mention commands.
