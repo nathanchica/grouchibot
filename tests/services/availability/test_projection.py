@@ -565,19 +565,26 @@ async def test_resolve_available_users_at_utc_handles_timezones_overrides_bounda
     # Target: Fri 2026-12-11 03:00 UTC (Thu 2026-12-10 19:00 PST / Fri 2026-12-11 11:00 SGT)
     target_utc = datetime(2026, 12, 11, 3, 0, tzinfo=UTC)
 
-    get_all_mock = AsyncMock(return_value=[])
-    monkeypatch.setattr(projection, "get_all_users_availability", get_all_mock)
+    get_users_mock = AsyncMock(return_value=[])
+    monkeypatch.setattr(projection, "get_users_availability", get_users_mock)
 
-    assert await projection.resolve_available_users_at_utc(target_utc=target_utc) == ()
-    assert get_all_mock.await_args.kwargs == {
+    assert await projection.resolve_available_users_at_utc(user_ids=[], target_utc=target_utc) == ()
+    get_users_mock.assert_not_awaited()
+
+    assert await projection.resolve_available_users_at_utc(user_ids=[1], target_utc=target_utc) == ()
+    assert get_users_mock.await_args.kwargs == {
+        "user_ids": [1],
         "override_start_date": date(2026, 12, 9),
         "override_end_date": date(2026, 12, 20),
     }
 
     with pytest.raises(ValueError, match="datetime"):
-        await projection.resolve_available_users_at_utc(target_utc="2026-12-11T03:00:00Z")  # type: ignore[arg-type]
+        await projection.resolve_available_users_at_utc(
+            user_ids=[],
+            target_utc="2026-12-11T03:00:00Z",  # type: ignore[arg-type]
+        )
     with pytest.raises(ValueError, match="positive"):
-        await projection.resolve_available_users_at_utc(target_utc=target_utc, lookahead_days=0)
+        await projection.resolve_available_users_at_utc(user_ids=[], target_utc=target_utc, lookahead_days=0)
 
     # User 1: LA weekly Thu 6pm-11pm (19:00-23:00 PST => 4h left until 2026-12-11 07:00 UTC)
     u1 = UserAvailabilityBatchEntry(
@@ -661,7 +668,7 @@ async def test_resolve_available_users_at_utc_handles_timezones_overrides_bounda
             ),
         ),
     )
-    # User 8: Invalid timezone string -> skipped gracefully; User 9: None timezone / empty -> skipped
+    # User 8: Invalid timezone string -> skipped gracefully; User 9: None timezone -> skipped; User 10: empty -> skipped
     u8 = UserAvailabilityBatchEntry(
         user_id=8,
         timezone="Invalid/Zone",
@@ -678,9 +685,24 @@ async def test_resolve_available_users_at_utc_handles_timezones_overrides_bounda
             weekly_windows=(WeeklyAvailabilityWindow(day_of_week=4, start_minute=0, end_minute=1440),),
         ),
     )
+    u10 = UserAvailabilityBatchEntry(
+        user_id=10,
+        timezone="UTC",
+        availability=UserAvailabilitySnapshot(user_id=10),
+    )
 
-    get_all_mock.return_value = [u1, u2, u3, u4, u5, u6, u7, u8, u9]
-    res = await projection.resolve_available_users_at_utc(target_utc=target_utc, lookahead_days=7)
+    get_users_mock.reset_mock()
+    get_users_mock.return_value = [u1, u2, u3, u4, u5, u6, u7, u8, u9, u10]
+    res = await projection.resolve_available_users_at_utc(
+        user_ids=[1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 1],
+        target_utc=target_utc,
+        lookahead_days=7,
+    )
+    assert get_users_mock.await_args.kwargs == {
+        "user_ids": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        "override_start_date": date(2026, 12, 9),
+        "override_end_date": date(2026, 12, 20),
+    }
     assert res == (
         AvailableUserWindow(
             user_id=1,
@@ -707,3 +729,6 @@ async def test_resolve_available_users_at_utc_handles_timezones_overrides_bounda
             extends_beyond_lookahead=False,
         ),
     )
+
+    with pytest.raises(ValueError, match="positive timedelta"):
+        AvailableUserWindow(user_id=1, available_until_utc=target_utc, remaining=timedelta(0))

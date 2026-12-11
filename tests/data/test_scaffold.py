@@ -67,7 +67,6 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
     "data.availability.queries": {
         "get_user_availability",
         "get_users_availability",
-        "get_all_users_availability",
     },
     "data.availability.mutations": {
         "replace_weekly_availability",
@@ -168,7 +167,6 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
     "data.availability.executors": {
         "select_user_availability_profile",
         "select_users_availability",
-        "select_all_users_availability",
         "upsert_user_availability_profile_row",
         "delete_user_availability_profile_row",
         "delete_user_availability_window_rows",

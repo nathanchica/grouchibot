@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import portion as P
 
-from data.availability.queries import get_all_users_availability, get_users_availability
+from data.availability.queries import get_users_availability
 from data.common.validators import ensure_utc_datetime
 from services.availability.types import (
     AVAILABILITY_FIND_LOOKAHEAD_DAYS,
@@ -496,19 +496,25 @@ async def resolve_users_availability_in_utc(
 
 async def resolve_available_users_at_utc(
     *,
+    user_ids: Sequence[int],
     target_utc: datetime,
     lookahead_days: int = AVAILABILITY_FIND_LOOKAHEAD_DAYS,
 ) -> tuple[AvailableUserWindow, ...]:
-    """Finds all users available at `target_utc` and computes their remaining continuous duration."""
+    """Finds users in `user_ids` available at `target_utc` and computes their remaining continuous duration."""
     if not isinstance(target_utc, datetime):
         raise ValueError("target_utc must be a datetime")
     window_start_utc = ensure_utc_datetime(target_utc)
     lookahead = require_positive_int(value=lookahead_days, name="lookahead_days")
 
+    ordered_ids = list(dict.fromkeys(user_ids))
+    if not ordered_ids:
+        return ()
+
     window_end_utc = window_start_utc + timedelta(days=lookahead)
     probe_end_utc = window_end_utc + timedelta(minutes=1)
 
-    batch_entries = await get_all_users_availability(
+    batch_entries = await get_users_availability(
+        user_ids=ordered_ids,
         override_start_date=window_start_utc.date() - timedelta(days=_BATCH_OVERRIDE_DATE_BUFFER_DAYS),
         override_end_date=probe_end_utc.date() + timedelta(days=_BATCH_OVERRIDE_DATE_BUFFER_DAYS),
     )

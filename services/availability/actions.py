@@ -1,10 +1,7 @@
 import asyncio
-import logging
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta
-
-import discord
 
 from data.availability import mutations as data_mutations
 from data.availability.queries import get_user_availability
@@ -15,35 +12,29 @@ from data.common.errors import (
     UserTimezoneRequiredError,
 )
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
-from data.user_characters.queries import get_first_user_characters
 from data.user_settings.queries import get_user_settings
 from services.availability.errors import (
     AvailabilityError,
     AvailabilityParseIssue,
     AvailabilityParseIssueCode,
 )
-from services.availability.find_parser import parse_availability_find_time
 from services.availability.intervals import total_weekly_minutes
 from services.availability.parser import parse_availability_schedule
 from services.availability.projection import (
     filter_active_overrides,
     project_effective_display_days,
     project_further_special_display_days,
-    resolve_available_users_at_utc,
 )
 from services.availability.special_parser import parse_special_availability_schedule
 from services.availability.types import (
-    AVAILABILITY_FIND_LOOKAHEAD_DAYS,
     AVAILABILITY_OVERRIDE_SWEEP_GRACE_DAYS,
     DEFAULT_AVAILABILITY_LOCKS,
     DEFAULT_EFFECTIVE_VIEW_DAYS,
     AvailabilityClearScope,
     AvailabilityOverride,
-    AvailableMemberEntry,
     ClearUserAvailabilityResult,
     DeleteExpiredAvailabilityOverridesResult,
     EffectiveAvailabilityView,
-    FindAvailableUsersResult,
     LocalAvailabilityWindow,
     PreparedSpecialAvailability,
     PreparedWeeklyAvailability,
@@ -52,18 +43,13 @@ from services.availability.types import (
     WeeklyAvailabilityWindow,
     require_positive_int,
 )
-from services.classicrank.actions import lookup_classicrank_characters
-from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
-from services.classicrank.types import ClassicRankBatchLookupResult
 from services.common import resolve_action_now, resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.metrics import record_user_scoped_metric
 from utils.lock import KeyedAsyncLock
 from utils.metrics import increment_metric
 from utils.timezone import TimezoneInfo, get_timezone_info
-from utils.user import is_bot_or_system_user, resolve_guild_member_display_names
-
-logger = logging.getLogger(__name__)
+from utils.user import is_bot_or_system_user
 
 
 def _weekly_to_local_windows(*, windows: Sequence[WeeklyAvailabilityWindow]) -> tuple[LocalAvailabilityWindow, ...]:
@@ -88,15 +74,10 @@ def _local_to_weekly_windows(*, windows: Sequence[LocalAvailabilityWindow]) -> t
     )
 
 
-async def _require_user_timezone_info(
-    *,
-    user_id: int,
-    curr_time: datetime,
-    action: str | None = None,
-) -> TimezoneInfo:
+async def _require_user_timezone_info(*, user_id: int, curr_time: datetime) -> TimezoneInfo:
     settings = await get_user_settings(user_id=user_id, use_cache=False)
     if settings.timezone is None:
-        raise AvailabilityError.timezone_required(user_id=user_id, action=action)
+        raise AvailabilityError.timezone_required(user_id=user_id)
     return get_timezone_info(iana=settings.timezone, now=curr_time)
 
 
@@ -473,138 +454,3 @@ async def sweep_expired_special_availability(
             delta=result.overrides_deleted,
         )
     return result
-
-
-def _find_entry_sort_key(entry: AvailableMemberEntry) -> tuple[int, int, int, float, str, int]:
-    if entry.classicrank_character is not None:
-        tier = 0
-        neg_level = -entry.classicrank_character.level
-    elif entry.character_name is not None:
-        tier = 1
-        neg_level = 0
-    else:
-        tier = 2
-        neg_level = 0
-    beyond_rank = 0 if entry.extends_beyond_lookahead else 1
-    return (
-        tier,
-        neg_level,
-        beyond_rank,
-        -entry.remaining.total_seconds(),
-        entry.display_name.casefold(),
-        entry.user_id,
-    )
-
-
-async def find_available_users(
-    *,
-    requester: UserTarget,
-    ctx: GuildContext,
-    raw_when: str | None = None,
-    now: datetime | None = None,
-    lookahead_days: int = AVAILABILITY_FIND_LOOKAHEAD_DAYS,
-) -> FindAvailableUsersResult:
-    """Finds current server members available at `<when>` (defaulting to now), sorted by character level."""
-    requester_id = resolve_user_target_id(target=requester)
-    lookahead = require_positive_int(value=lookahead_days, name="lookahead_days")
-    curr_time = resolve_action_now(now=now, ctx=ctx)
-
-    guild = ctx.guild if ctx.guild is not None else (ctx.bot.get_guild(ctx.guild_id) if ctx.bot is not None else None)
-    if guild is None:
-        raise AvailabilityError.guild_only()
-
-    requester_tz = await _require_user_timezone_info(
-        user_id=requester_id,
-        curr_time=curr_time,
-        action="find",
-    )
-    parsed_when = parse_availability_find_time(
-        raw_when=raw_when,
-        now_utc=curr_time,
-        timezone=requester_tz.iana,
-    )
-
-    available_windows = await resolve_available_users_at_utc(
-        target_utc=parsed_when.target_utc,
-        lookahead_days=lookahead,
-    )
-    if not available_windows:
-        return FindAvailableUsersResult(
-            guild_id=ctx.guild_id,
-            target_utc=parsed_when.target_utc,
-            is_now=parsed_when.is_now,
-            lookahead_days=lookahead,
-            entries=(),
-        )
-
-    known_members: dict[int, discord.Member] = {}
-    if isinstance(requester, discord.Member):
-        requester_guild = getattr(requester, "guild", None)
-        requester_guild_id = getattr(requester_guild, "id", None)
-        if requester_guild is None or requester_guild_id == ctx.guild_id:
-            known_members[requester_id] = requester
-
-    member_names = await resolve_guild_member_display_names(
-        guild=guild,
-        user_ids=[w.user_id for w in available_windows],
-        known_members=known_members or None,
-    )
-    server_windows = [w for w in available_windows if w.user_id in member_names]
-    if not server_windows:
-        return FindAvailableUsersResult(
-            guild_id=ctx.guild_id,
-            target_utc=parsed_when.target_utc,
-            is_now=parsed_when.is_now,
-            lookahead_days=lookahead,
-            entries=(),
-        )
-
-    first_chars = await get_first_user_characters(user_ids=[w.user_id for w in server_windows])
-    classicrank_lookup: ClassicRankBatchLookupResult | None = None
-    if first_chars:
-        try:
-            classicrank_lookup = await lookup_classicrank_characters(
-                names=[char.name for char in first_chars.values()],
-                now=curr_time,
-            )
-        except ClassicRankError as err:
-            if err.code is not ClassicRankErrorCode.AUTH_FAILED:
-                logger.warning(
-                    "ClassicRank batch lookup failed (%s) during availability find in server %s",
-                    err.code.value,
-                    ctx.guild_id,
-                )
-        except Exception:
-            logger.warning(
-                "Unexpected error during ClassicRank batch lookup in availability find for server %s",
-                ctx.guild_id,
-                exc_info=True,
-            )
-
-    entries: list[AvailableMemberEntry] = []
-    for window in server_windows:
-        char = first_chars.get(window.user_id)
-        cr_result = (
-            classicrank_lookup.get(name=char.name) if (char is not None and classicrank_lookup is not None) else None
-        )
-        classicrank_char = cr_result.character if cr_result is not None else None
-        entries.append(
-            AvailableMemberEntry(
-                user_id=window.user_id,
-                display_name=member_names[window.user_id],
-                available_until_utc=window.available_until_utc,
-                remaining=window.remaining,
-                extends_beyond_lookahead=window.extends_beyond_lookahead,
-                character_name=char.name if char is not None else None,
-                classicrank_character=classicrank_char,
-            )
-        )
-
-    entries.sort(key=_find_entry_sort_key)
-    return FindAvailableUsersResult(
-        guild_id=ctx.guild_id,
-        target_utc=parsed_when.target_utc,
-        is_now=parsed_when.is_now,
-        lookahead_days=lookahead,
-        entries=tuple(entries),
-    )
