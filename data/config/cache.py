@@ -12,7 +12,9 @@ from utils.cache import AsyncTTLCache
 from utils.metrics import increment_metric
 
 SERVER_CONFIG_CACHE_MAXSIZE: Final[int] = 1024
-SERVER_CONFIG_CACHE_TTL_SECONDS: Final[int] = 60
+# Hit on every reaction event (`on_raw_reaction_add`) and command restriction check; single-process
+# deployment invalidates on every write and clears on deploy restart (out-of-band SQL edits wait for TTL/restart).
+SERVER_CONFIG_CACHE_TTL_SECONDS: Final[int] = 86_400
 
 _CacheKey = tuple[bool, int, int]
 _config_cache: AsyncTTLCache[_CacheKey, ServerConfig] = AsyncTTLCache(

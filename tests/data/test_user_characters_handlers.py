@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 
 from data import client
 from data.common.errors import DuplicateRecordError, UserCharacterAlreadyRegisteredError, UserCharacterCapacityError
+from data.user_characters import cache as user_characters_cache
 from data.user_characters import executors
 from data.user_characters.cache import clear_user_characters_cache, peek_cached_user_characters
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
@@ -411,3 +412,11 @@ async def test_get_first_user_characters_validation_and_execution(monkeypatch: p
         with pytest.raises(ValidationError):
             await get_first_user_characters(user_ids=bad_input)  # type: ignore[arg-type]
     assert select_mock.await_count == 1
+
+
+def test_user_characters_cache_ttl_configuration():
+    assert user_characters_cache.USER_CHARACTERS_CACHE_TTL_SECONDS == 21_600
+    assert (
+        user_characters_cache._user_characters_cache._cache.ttl
+        == user_characters_cache.USER_CHARACTERS_CACHE_TTL_SECONDS
+    )

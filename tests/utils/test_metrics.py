@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 from pydantic import BaseModel
 
-from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricActorType, MetricUserType
+from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricActorType, MetricName, MetricUserType
 from data.metrics.types import FlushUsageMetricsResult
 from utils.metrics import (
     MetricsCollector,
@@ -348,3 +348,285 @@ async def test_collector_drops_counters_but_requeues_actors_on_commit_ambiguous_
     res = await collector.flush_once()
     assert res == FlushUsageMetricsResult(counters_upserted=0, actors_upserted=1)
     assert collector.buffered_actor_count == 0
+
+
+async def test_collector_passive_only_buffering_caps_and_active_piggyback():
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(counters_upserted=2, actors_upserted=0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+
+    # Recording only passive counters leaves has_active_activity=False and skips only_if_active flushes.
+    collector.increment(
+        server_id=111,
+        metric_key=MetricName.REACTION_FAST_PATH_DROPPED,
+        user_type=MetricUserType.SYSTEM,
+    )
+    collector.increment(
+        server_id=111,
+        metric_key=MetricName.CACHE_SERVER_CONFIG_HIT,
+        user_type=MetricUserType.SYSTEM,
+    )
+    assert collector.buffered_counter_count == 2
+    assert collector.has_active_activity is False
+
+    skipped = await collector.flush_once(only_if_active=True)
+    assert skipped == FlushUsageMetricsResult(0, 0)
+    assert collector.buffered_counter_count == 2
+    flush_mock.assert_not_awaited()
+
+    # Unconditional flush_once() still persists accumulated passive counters.
+    flushed_passive = await collector.flush_once()
+    assert flushed_passive == FlushUsageMetricsResult(2, 0)
+    assert collector.buffered_counter_count == 0
+    assert collector.has_active_activity is False
+    assert flush_mock.await_count == 1
+
+    # Buffer passive metrics, then trigger active counter -> only_if_active flushes both together.
+    collector.increment(
+        server_id=111,
+        metric_key=MetricName.REACTION_FAST_PATH_DROPPED,
+        user_type=MetricUserType.SYSTEM,
+    )
+    assert collector.has_active_activity is False
+    collector.increment(
+        server_id=111,
+        metric_key="cmd.slash.time.ok",
+        user_type=MetricUserType.REGULAR,
+    )
+    assert collector.has_active_activity is True
+    await collector.flush_once(only_if_active=True)
+    assert flush_mock.await_count == 2
+    last_counters, _, _ = flush_mock.await_args.args
+    assert {c.metric_key for c in last_counters} == {
+        MetricName.REACTION_FAST_PATH_DROPPED.value,
+        "cmd.slash.time.ok",
+    }
+    assert collector.has_active_activity is False
+
+    # Recording an actor also marks active activity and aclose() drains passive-only metrics.
+    collector.record_actor(server_id=111, user_id=222, user_type=MetricActorType.REGULAR)
+    assert collector.has_active_activity is True
+    await collector.flush_once(only_if_active=True)
+    assert flush_mock.await_count == 3
+    assert collector.has_active_activity is False
+
+    collector.increment(
+        server_id=111,
+        metric_key=MetricName.CACHE_AVATAR_HIT,
+        user_type=MetricUserType.SYSTEM,
+    )
+    assert collector.has_active_activity is False
+    await collector.aclose()
+    assert flush_mock.await_count == 4
+    assert collector.buffered_counter_count == 0
+
+    # Dropped active counters/actors at buffer capacity must not flip has_active_activity to True.
+    capped = MetricsCollector(
+        flush_fn=flush_mock,
+        max_buffered_counters=1,
+        max_buffered_actors=1,
+        now_fn=lambda: t0,
+    )
+    capped.increment(server_id=111, metric_key=MetricName.REACTION_FAST_PATH_DROPPED, user_type=MetricUserType.SYSTEM)
+    capped.increment(server_id=111, metric_key="cmd.slash.time.ok", user_type=MetricUserType.REGULAR)  # dropped
+    assert capped.buffered_counter_count == 1
+    assert capped.has_active_activity is False
+
+    capped.record_actor(server_id=111, user_id=1, user_type=MetricActorType.REGULAR)
+    await capped.flush_once(only_if_active=True)
+    assert capped.has_active_activity is False
+
+
+async def test_collector_requeue_restores_has_active_activity_accurately(monkeypatch):
+    from contextlib import asynccontextmanager
+    from unittest.mock import MagicMock
+
+    from data import client
+    from data.common import retry
+    from data.metrics import executors
+    from data.metrics.mutations import flush_usage_metrics
+
+    monkeypatch.setattr(retry, "DEFAULT_DB_RETRY_INITIAL_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(retry, "DEFAULT_DB_RETRY_MAX_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(retry, "DEFAULT_DB_RETRY_JITTER_SECONDS", 0.0)
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    phase = "pre_commit"
+
+    @asynccontextmanager
+    async def flaky_tx():
+        if phase == "pre_commit":
+            raise ConnectionResetError("pre-commit failure")
+        yield MagicMock()
+        if phase == "commit_ambiguous":
+            raise ConnectionResetError("commit ack dropped")
+
+    monkeypatch.setattr(client, "get_transaction", flaky_tx)
+    monkeypatch.setattr(
+        executors, "upsert_daily_counter_rows", AsyncMock(side_effect=lambda *, session, rows, curr_time: len(rows))
+    )
+    monkeypatch.setattr(executors, "upsert_daily_actor_rows", AsyncMock(side_effect=lambda *, session, rows: len(rows)))
+
+    collector = MetricsCollector(
+        flush_fn=lambda counters, actors, curr_time: flush_usage_metrics(
+            counters=counters,
+            actors=actors,
+            curr_time=curr_time,
+        ),
+        now_fn=lambda: t0,
+    )
+
+    # 1. Pre-commit error on passive-only batch keeps has_active_activity=False.
+    collector.increment(server_id=111, metric_key=MetricName.CACHE_SERVER_CONFIG_HIT, user_type=MetricUserType.SYSTEM)
+    await collector.flush_once()
+    assert collector.buffered_counter_count == 1
+    assert collector.has_active_activity is False
+
+    # 2. Pre-commit error on active batch restores has_active_activity=True.
+    collector.increment(server_id=111, metric_key="cmd.slash.time.ok", user_type=MetricUserType.REGULAR)
+    await collector.flush_once()
+    assert collector.buffered_counter_count == 2
+    assert collector.has_active_activity is True
+
+    # 3. Commit-ambiguous error with no actors drops counters -> has_active_activity=False.
+    phase = "commit_ambiguous"
+    await collector.flush_once()
+    assert collector.buffered_counter_count == 0
+    assert collector.buffered_actor_count == 0
+    assert collector.has_active_activity is False
+
+    # 4. Commit-ambiguous error with an actor re-queues actor -> has_active_activity=True.
+    collector.record_actor(server_id=111, user_id=222, user_type=MetricActorType.REGULAR)
+    await collector.flush_once()
+    assert collector.buffered_actor_count == 1
+    assert collector.has_active_activity is True
+
+
+async def test_worker_loop_skips_passive_ticks_and_piggybacks_on_snapshot_and_active_events():
+    now_holder = [datetime(2026, 12, 9, 23, 59, 0, tzinfo=UTC)]
+    flushed_batches: list[list[str]] = []
+    snapshot_days: list[date] = []
+    midnight_flushed = asyncio.Event()
+    active_flushed = asyncio.Event()
+
+    async def _flush(counters, actors, curr_time):
+        del curr_time
+        flushed_batches.append([c.metric_key for c in counters])
+        if len(flushed_batches) == 1:
+            midnight_flushed.set()
+        elif len(flushed_batches) == 2:
+            active_flushed.set()
+        return FlushUsageMetricsResult(len(counters), len(actors))
+
+    async def _snapshot(day: date, curr_time: datetime) -> int:
+        del curr_time
+        snapshot_days.append(day)
+        return 1
+
+    collector = MetricsCollector(
+        flush_fn=_flush,
+        snapshot_fn=_snapshot,
+        flush_interval_seconds=0.01,
+        snapshot_interval_seconds=3600.0,
+        now_fn=lambda: now_holder[0],
+    )
+    # Seed passive metric before starting; startup snapshot already runs on day 1 unless marked done.
+    collector._last_snapshot_day = date(2026, 12, 9)
+    collector.increment(
+        server_id=111,
+        metric_key=MetricName.REACTION_FAST_PATH_DROPPED,
+        user_type=MetricUserType.SYSTEM,
+    )
+    collector.start()
+    await asyncio.sleep(0.04)
+
+    # Periodic ticks must NOT flush passive-only metrics when no snapshot ran.
+    assert flushed_batches == []
+    assert collector.buffered_counter_count == 1
+
+    # Roll over UTC midnight: capture_snapshot_if_due() runs and piggybacks an unconditional flush.
+    now_holder[0] = datetime(2026, 12, 10, 0, 1, 0, tzinfo=UTC)
+    await asyncio.wait_for(midnight_flushed.wait(), timeout=1.0)
+    assert snapshot_days == [date(2026, 12, 10)]
+    assert flushed_batches == [[MetricName.REACTION_FAST_PATH_DROPPED.value]]
+    assert collector.buffered_counter_count == 0
+
+    # Passive metric recorded after snapshot stays buffered on idle ticks.
+    collector.increment(
+        server_id=111,
+        metric_key=MetricName.CACHE_SERVER_CONFIG_HIT,
+        user_type=MetricUserType.SYSTEM,
+    )
+    await asyncio.sleep(0.03)
+    assert len(flushed_batches) == 1
+
+    # Recording an active metric flushes both active and buffered passive metrics on the next tick.
+    collector.increment(
+        server_id=111,
+        metric_key="cmd.slash.time.ok",
+        user_type=MetricUserType.REGULAR,
+    )
+    await asyncio.wait_for(active_flushed.wait(), timeout=1.0)
+    assert set(flushed_batches[1]) == {MetricName.CACHE_SERVER_CONFIG_HIT.value, "cmd.slash.time.ok"}
+    await collector.aclose()
+
+
+async def test_capture_snapshot_if_due_drains_passive_metrics_independently_without_double_flushing():
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    ready = False
+    flushed_batches: list[list[str]] = []
+
+    async def _flush(counters, actors, curr_time):
+        del curr_time
+        flushed_batches.append([c.metric_key for c in counters])
+        return FlushUsageMetricsResult(len(counters), len(actors))
+
+    async def _snapshot(day: date, curr_time: datetime) -> int | None:
+        del day, curr_time
+        return 2 if ready else None
+
+    collector = MetricsCollector(
+        flush_fn=_flush,
+        snapshot_fn=_snapshot,
+        flush_interval_seconds=0.01,
+        snapshot_interval_seconds=3600.0,
+        now_fn=lambda: t0,
+    )
+
+    # 1. When snapshot returns None (not ready), passive counters remain buffered and are not flushed.
+    collector.increment(
+        server_id=111,
+        metric_key=MetricName.REACTION_FAST_PATH_DROPPED,
+        user_type=MetricUserType.SYSTEM,
+    )
+    assert await collector.capture_snapshot_if_due() is False
+    assert flushed_batches == []
+    assert collector.buffered_counter_count == 1
+
+    # 2. Independent capture_snapshot_if_due() (like GrouchiBot.on_ready) drains buffered passive counters.
+    ready = True
+    assert await collector.capture_snapshot_if_due() is True
+    assert flushed_batches == [[MetricName.REACTION_FAST_PATH_DROPPED.value]]
+    assert collector.buffered_counter_count == 0
+
+    # 3. Subsequent skipped capture_snapshot_if_due() for the same UTC day does NOT flush passive counters.
+    collector.increment(
+        server_id=111,
+        metric_key=MetricName.CACHE_SERVER_CONFIG_HIT,
+        user_type=MetricUserType.SYSTEM,
+    )
+    assert await collector.capture_snapshot_if_due() is False
+    assert len(flushed_batches) == 1
+    assert collector.buffered_counter_count == 1
+
+    # 4. Starting the worker loop afterward neither re-captures nor flushes the passive counter on idle ticks.
+    collector.start()
+    await asyncio.sleep(0.03)
+    assert len(flushed_batches) == 1
+    assert collector.buffered_counter_count == 1
+
+    await collector.aclose()
+    assert flushed_batches == [
+        [MetricName.REACTION_FAST_PATH_DROPPED.value],
+        [MetricName.CACHE_SERVER_CONFIG_HIT.value],
+    ]

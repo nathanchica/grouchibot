@@ -12,7 +12,8 @@ from utils.cache import AsyncTTLCache
 from utils.metrics import increment_metric
 
 USER_AVAILABILITY_CACHE_MAXSIZE: Final[int] = 4096
-USER_AVAILABILITY_CACHE_TTL_SECONDS: Final[int] = 60
+# Write-through invalidation on mutations, expired-override sweeps, and timezone clears, plus read-time filtering.
+USER_AVAILABILITY_CACHE_TTL_SECONDS: Final[int] = 21_600
 
 _CacheKey = tuple[bool, int, int]
 _user_availability_cache: AsyncTTLCache[_CacheKey, UserAvailabilitySnapshot] = AsyncTTLCache(

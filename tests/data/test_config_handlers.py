@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 
 from data import client
 from data.common.errors import RoleOverlapError
+from data.config import cache as config_cache
 from data.config import executors
 from data.config.cache import clear_server_config_cache
 from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
@@ -258,3 +259,8 @@ async def test_get_server_config_records_unified_hit_and_miss_metrics(monkeypatc
     counter_map = {c.metric_key: (c.delta, c.user_type) for c in counters}
     assert counter_map[MetricName.CACHE_SERVER_CONFIG_MISS] == (1, MetricUserType.SYSTEM)
     assert counter_map[MetricName.CACHE_SERVER_CONFIG_HIT] == (1, MetricUserType.SYSTEM)
+
+
+def test_server_config_cache_ttl_configuration():
+    assert config_cache.SERVER_CONFIG_CACHE_TTL_SECONDS == 86_400
+    assert config_cache._config_cache._cache.ttl == config_cache.SERVER_CONFIG_CACHE_TTL_SECONDS

@@ -109,6 +109,25 @@ class MetricName(StrEnum):
     CLASSICRANK_LOOKUP_ERROR = "classicrank.lookup.error"
 
 
+# Pure in-memory telemetry keys that can fire while PostgreSQL is suspended; passive-only counters ride along on the
+# next active flush, daily UTC snapshot, or shutdown drain rather than waking Neon every 60 seconds.
+PASSIVE_METRIC_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        MetricName.REACTION_FAST_PATH_DROPPED,
+        MetricName.CACHE_SERVER_CONFIG_HIT,
+        MetricName.CACHE_USER_SETTINGS_HIT,
+        MetricName.CACHE_USER_AVAILABILITY_HIT,
+        MetricName.CACHE_USER_CHARACTERS_HIT,
+        MetricName.CACHE_USER_TIMEOUT_HIT,
+        MetricName.CACHE_CLASSICRANK_HIT,
+        MetricName.CACHE_AVATAR_HIT,
+        MetricName.SAFETY_MENTION_IDEMPOTENCY_DEDUPLICATED,
+        MetricName.CLASSICRANK_LOOKUP_CACHE_HIT,
+        MetricName.CLASSICRANK_LOOKUP_NEGATIVE_HIT,
+    }
+)
+
+
 def slash_command_metric_key(*, command: str, outcome: MetricOutcome) -> str:
     """Builds a normalized slash command counter metric key."""
     return f"{CMD_SLASH_PREFIX}{command}.{outcome.value}"
