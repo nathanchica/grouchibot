@@ -45,27 +45,35 @@ class UserCharactersCog(
         )
 
     @app_commands.command(name="add", description="Register a new game character")
-    @app_commands.describe(character_name="Character name (up to 25 characters)")
+    @app_commands.describe(
+        character_name="Character name (up to 25 characters)",
+        user="(Admin only) Member to register the character for",
+    )
     async def add_character_slash(
         self,
         interaction: discord.Interaction,
         *,
         character_name: str,
+        user: discord.Member | None = None,
     ) -> None:
-        """Registers a new character for your account."""
-        await handle_slash_characters_add(interaction=interaction, character_name=character_name)
+        """Registers a new character for your account (or a member's, for admins)."""
+        await handle_slash_characters_add(interaction=interaction, character_name=character_name, user=user)
 
     @app_commands.command(name="remove", description="Remove one of your registered game characters")
-    @app_commands.describe(character_name="Registered character name to remove")
+    @app_commands.describe(
+        character_name="Registered character name to remove",
+        user="(Admin only) Member to remove the character from",
+    )
     @app_commands.autocomplete(character_name=_autocomplete_remove_character)
     async def remove_character_slash(
         self,
         interaction: discord.Interaction,
         *,
         character_name: str,
+        user: discord.Member | None = None,
     ) -> None:
-        """Removes one of your registered characters by name."""
-        await handle_slash_characters_remove(interaction=interaction, character_name=character_name)
+        """Removes one of your registered characters by name (or a member's, for admins)."""
+        await handle_slash_characters_remove(interaction=interaction, character_name=character_name, user=user)
 
     @app_commands.command(name="list", description="List your registered game characters (or another member's)")
     @app_commands.describe(user="Server member to inspect (defaults to yourself)")

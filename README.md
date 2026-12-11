@@ -16,7 +16,7 @@ Commands are available as slash commands (`/`) and `@grouchibot` mention command
 - **[Availability](docs/Availability.md)** (`/availability`, `@grouchibot availability`):
   - Manage your recurring weekly schedule and date-specific special hours/days off, and view schedules in your personal timezone or UTC.
 - **[Characters](docs/UserCharacters.md)** (`/characters`, `@grouchibot characters`):
-  - Register and manage up to 10 game characters on your account and look up Windia character profiles on ClassicRank.
+  - Register and manage up to 10 game characters on your account and look up Windia character profiles on ClassicRank; server admins can add/remove characters on a member's list (`@grouchibot chars @user add|remove`, or the `user` option on `/characters add|remove`).
 - **[Personal Settings](docs/UserSettings.md)** (`/settings`, `@grouchibot settings`):
   - View your cross-server personal settings and configure your timezone with live autocomplete.
 - **Server Administration & Moderation** *(Admin only)*:

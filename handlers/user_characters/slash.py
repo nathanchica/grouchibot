@@ -13,8 +13,9 @@ from handlers.user_characters.common import record_classicrank_error_outcome
 from services.classicrank.actions import lookup_classicrank_character
 from services.classicrank.client import normalize_classicrank_lookup_name
 from services.classicrank.errors import ClassicRankError
-from services.common import get_embed_color
+from services.common import authorize_server_admin, get_embed_color
 from services.context import GuildContext
+from services.errors import AdminPermissionError
 from services.user_characters.actions import (
     load_user_characters,
     prepare_add_user_character,
@@ -23,8 +24,9 @@ from services.user_characters.actions import (
     validate_character_name,
 )
 from services.user_characters.errors import UserCharactersError
-from utils.constants import GENERIC_ERROR
+from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import send_ephemeral_followup_error
+from utils.user import is_bot_or_system_user
 from views.common import ViewContext
 from views.user_characters.character_view import CharacterView
 from views.user_characters.confirm_view import CharacterRegisterConfirmView
@@ -39,6 +41,69 @@ from views.user_characters.formatting import (
 logger = logging.getLogger(__name__)
 
 
+async def _reject_ephemeral(*, interaction: discord.Interaction, message: str) -> None:
+    set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+    await interaction.response.send_message(
+        message,
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+async def _resolve_slash_target(
+    *,
+    interaction: discord.Interaction,
+    user: discord.Member | None,
+    action: str,
+) -> tuple[bool, discord.Member | None]:
+    """Validates the optional admin `user` argument.
+
+    The actor is authorized first so non-admins never see target-specific validation results.
+    Returns `(ok, target)`. `target` is None for the self path. When `ok` is False a rejection reply was sent.
+    """
+    if user is None or user.id == interaction.user.id:
+        return True, None
+
+    try:
+        await authorize_server_admin(guild_id=interaction.guild_id, user=interaction.user)
+    except AdminPermissionError:
+        await _reject_ephemeral(interaction=interaction, message=ADMIN_PERMISSION_ERROR)
+        return False, None
+
+    if not isinstance(user, discord.Member):
+        await _reject_ephemeral(
+            interaction=interaction,
+            message=format_user_characters_error_message(
+                error=UserCharactersError.member_not_found(user_id=user.id, action=action),
+            ),
+        )
+        return False, None
+
+    if is_bot_or_system_user(user):
+        await _reject_ephemeral(
+            interaction=interaction,
+            message=format_user_characters_error_message(
+                error=UserCharactersError.target_bot(user_id=user.id, action=action),
+            ),
+        )
+        return False, None
+
+    return True, user
+
+
+def _autocomplete_target_id(*, interaction: discord.Interaction) -> int | None:
+    namespace = getattr(interaction, "namespace", None)
+    raw = getattr(namespace, "user", None)
+    raw_id = getattr(raw, "id", raw)
+    if isinstance(raw_id, bool):
+        return None
+    if isinstance(raw_id, int):
+        return raw_id
+    if isinstance(raw_id, str) and raw_id.isdigit():
+        return int(raw_id)
+    return None
+
+
 async def handle_slash_characters_remove_autocomplete(
     *,
     interaction: discord.Interaction,
@@ -51,8 +116,16 @@ async def handle_slash_characters_remove_autocomplete(
         return []
 
     try:
+        target_id = _autocomplete_target_id(interaction=interaction)
+        search_user: int | discord.Member | discord.User = interaction.user
+        if target_id is not None and target_id != interaction.user.id:
+            try:
+                await authorize_server_admin(guild_id=ctx.guild_id, user=interaction.user)
+            except AdminPermissionError:
+                return []
+            search_user = target_id
         candidates = await search_user_character_candidates(
-            user=interaction.user,
+            user=search_user,
             query=current,
             use_cache=True,
         )
@@ -121,10 +194,16 @@ async def handle_slash_characters_add(
     *,
     interaction: discord.Interaction,
     character_name: str,
+    user: discord.Member | None = None,
 ) -> None:
-    """Registers a new character for the caller via `/characters add`."""
+    """Registers a new character for the caller (or, for admins, a target member) via `/characters add`."""
     if not await validate_interaction_guild(interaction=interaction):
         return
+
+    ok, target = await _resolve_slash_target(interaction=interaction, user=user, action="admin_add")
+    if not ok:
+        return
+    target_user_id = target.id if target is not None else None
 
     try:
         normalized_name = validate_character_name(raw_name=character_name, action="add")
@@ -141,7 +220,7 @@ async def handle_slash_characters_add(
     await interaction.response.defer()
     try:
         prepared = await prepare_add_user_character(
-            user=interaction.user,
+            user=target if target is not None else interaction.user,
             raw_name=normalized_name,
             ctx=ctx,
         )
@@ -150,7 +229,7 @@ async def handle_slash_characters_add(
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_followup_error(
             interaction=interaction,
-            message=format_user_characters_error_message(error=err),
+            message=format_user_characters_error_message(error=err, target_user_id=target_user_id),
         )
         return
     except Exception as err:
@@ -170,6 +249,7 @@ async def handle_slash_characters_add(
     view = CharacterRegisterConfirmView(
         view_ctx=view_ctx,
         prepared=prepared,
+        target_user=target,
     )
     try:
         view.message = await interaction.followup.send(
@@ -186,10 +266,16 @@ async def handle_slash_characters_remove(
     *,
     interaction: discord.Interaction,
     character_name: str,
+    user: discord.Member | None = None,
 ) -> None:
-    """Removes one of the caller's registered characters via `/characters remove`."""
+    """Removes a registered character from the caller (or, for admins, a target member) via `/characters remove`."""
     if not await validate_interaction_guild(interaction=interaction):
         return
+
+    ok, target = await _resolve_slash_target(interaction=interaction, user=user, action="admin_remove")
+    if not ok:
+        return
+    target_user_id = target.id if target is not None else None
 
     try:
         normalized_name = validate_character_name(raw_name=character_name, action="remove")
@@ -206,7 +292,7 @@ async def handle_slash_characters_remove(
     await interaction.response.defer()
     try:
         result = await remove_user_character(
-            user=interaction.user,
+            user=target if target is not None else interaction.user,
             raw_name=normalized_name,
             ctx=ctx,
         )
@@ -214,7 +300,7 @@ async def handle_slash_characters_remove(
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_followup_error(
             interaction=interaction,
-            message=format_user_characters_error_message(error=err),
+            message=format_user_characters_error_message(error=err, target_user_id=target_user_id),
         )
         return
     except Exception as err:
@@ -227,8 +313,16 @@ async def handle_slash_characters_remove(
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
+    if target is not None:
+        logger.info(
+            "Admin %s removed character %r from user %s in server %s",
+            interaction.user.id,
+            result.character.name,
+            target.id,
+            ctx.guild_id,
+        )
     await interaction.followup.send(
-        format_character_removed_message(result=result),
+        format_character_removed_message(result=result, target_user_id=target_user_id),
         allowed_mentions=discord.AllowedMentions.none(),
     )
 
