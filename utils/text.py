@@ -23,7 +23,12 @@ _CUSTOM_EMOJI_RE = re.compile(r"(<a?:[a-zA-Z0-9_]{2,32}:[0-9]{17,20}>)")
 _ROLE_MENTION_RE = re.compile(r"<@&([0-9]+)>")
 _USER_MENTION_RE = re.compile(r"<@!?([0-9]{15,22})>")
 _MASS_MENTION_RE = re.compile(r"@(everyone|here)", re.IGNORECASE)
-_LINK_LABEL_ESCAPE_RE = re.compile(r"([\\_*~`|[\]])")
+_MARKDOWN_ESCAPE_RE = re.compile(
+    r"([_\\~*`]|^>(?:>>)?\s|\[(?=(?:[^\[\]\n]++|\[[^\[\]\n]*+\])++\]\([^)\n]+\))|^#{1,3}|^\s*-)",
+    re.MULTILINE,
+)
+_LINK_LABEL_ESCAPE_RE = re.compile(r"([\\_*~`[\]])")
+_CONSECUTIVE_PIPE_RE = re.compile(r"\|(?=\|)")
 _URL_OR_INVITE_RE = re.compile(
     r"(?:\b[a-z][a-z0-9+.-]*://\S+|\bwww\.\S+|\b(?:discord\.gg|discord(?:app)?\.com/invite)/\S+)",
     re.IGNORECASE,
@@ -120,8 +125,10 @@ def escape_discord_mentions(
 def escape_discord_text(*, text: str, escape_brackets: bool = False) -> str:
     """Escapes Discord markdown and mentions while preserving valid custom emojis.
 
-    When `escape_brackets` is True, also escapes standalone `[` and `]` (which
-    `discord.utils.escape_markdown` leaves unescaped) so text is safe inside `[label](url)` links.
+    Single `|` characters are left unescaped (preventing literal backslashes inside
+    `[label](url)` links), while consecutive pipes (`||+`) are broken with zero-width
+    spaces so spoiler syntax cannot trigger. When `escape_brackets` is True, also escapes
+    standalone `[` and `]` so text is safe inside `[label](url)` links.
     """
     parts = _CUSTOM_EMOJI_RE.split(text)
     escaped_parts: list[str] = []
@@ -129,12 +136,10 @@ def escape_discord_text(*, text: str, escape_brackets: bool = False) -> str:
         if index % 2 == 1:
             escaped_parts.append(part)
         else:
-            escaped_md = (
-                _LINK_LABEL_ESCAPE_RE.sub(r"\\\1", part)
-                if escape_brackets
-                else discord.utils.escape_markdown(part, ignore_links=False)
-            )
-            escaped_parts.append(escape_discord_mentions(text=escaped_md))
+            markdown_re = _LINK_LABEL_ESCAPE_RE if escape_brackets else _MARKDOWN_ESCAPE_RE
+            escaped_md = markdown_re.sub(r"\\\1", part)
+            escaped_pipes = _CONSECUTIVE_PIPE_RE.sub("|\u200b", escaped_md)
+            escaped_parts.append(escape_discord_mentions(text=escaped_pipes))
     return "".join(escaped_parts)
 
 
