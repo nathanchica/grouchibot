@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from data import client
+from data.availability import cache as availability_cache
 from data.availability import executors
 from data.availability.cache import (
     clear_user_availability_cache,
@@ -682,3 +683,10 @@ async def test_validators_reject_invalid_windows_and_overrides(monkeypatch: pyte
         await clear_user_availability(user_id=222, curr_time=t0, scope="invalid")
     with pytest.raises(ValidationError):
         await delete_expired_availability_overrides(cutoff_date=t0)  # type: ignore[arg-type]
+
+
+def test_user_availability_cache_ttl_configuration():
+    assert availability_cache.USER_AVAILABILITY_CACHE_TTL_SECONDS == 21_600
+    assert (
+        availability_cache._user_availability_cache._cache.ttl == availability_cache.USER_AVAILABILITY_CACHE_TTL_SECONDS
+    )

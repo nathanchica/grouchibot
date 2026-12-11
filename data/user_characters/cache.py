@@ -12,7 +12,8 @@ from utils.cache import AsyncTTLCache
 from utils.metrics import increment_metric
 
 USER_CHARACTERS_CACHE_MAXSIZE: Final[int] = 4096
-USER_CHARACTERS_CACHE_TTL_SECONDS: Final[int] = 60
+# Single-process write-through invalidation on every character mutation and deploy restart.
+USER_CHARACTERS_CACHE_TTL_SECONDS: Final[int] = 21_600
 
 _CacheKey = tuple[bool, int, int]
 _user_characters_cache: AsyncTTLCache[_CacheKey, tuple[UserCharacter, ...]] = AsyncTTLCache(

@@ -14,6 +14,7 @@ from data.availability.cache import (
     peek_cached_user_availability,
 )
 from data.common.types import UNSET
+from data.user_settings import cache as user_settings_cache
 from data.user_settings import executors
 from data.user_settings.cache import clear_user_settings_cache, peek_cached_user_settings
 from data.user_settings.constants import USER_TIMEZONE_MAX_LENGTH
@@ -286,3 +287,8 @@ async def test_clearing_or_deleting_user_settings_wipes_availability_and_invalid
     )
     await delete_user_settings(user_id=222)
     assert peek_cached_user_availability(user_id=222) is None
+
+
+def test_user_settings_cache_ttl_configuration():
+    assert user_settings_cache.USER_SETTINGS_CACHE_TTL_SECONDS == 21_600
+    assert user_settings_cache._user_settings_cache._cache.ttl == user_settings_cache.USER_SETTINGS_CACHE_TTL_SECONDS

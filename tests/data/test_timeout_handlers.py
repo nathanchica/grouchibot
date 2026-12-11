@@ -241,7 +241,7 @@ async def test_cached_timeout_accessors_filter_expired_entries_before_cloning(mo
     assert set(initial_map) == {222, 444}
     assert clone_spy.call_count == 2
 
-    # Advance to t0 + 5m: short_timeout has expired inside the 60s TTL window
+    # Advance to t0 + 5m: short_timeout has expired inside the cache TTL window
     clone_spy.reset_mock()
     t_later = t0 + timedelta(minutes=5)
     active_map = await timeout_cache.get_cached_server_timeouts(server_id=111, curr_time=t_later)
@@ -251,6 +251,8 @@ async def test_cached_timeout_accessors_filter_expired_entries_before_cloning(mo
     clone_spy.reset_mock()
     assert await timeout_cache.get_cached_user_timeout(server_id=111, user_id=222, curr_time=t_later) is None
     clone_spy.assert_not_called()
+    assert timeout_cache.TIMEOUT_CACHE_TTL_SECONDS == 86_400
+    assert timeout_cache._cache.ttl == timeout_cache.TIMEOUT_CACHE_TTL_SECONDS
 
 
 async def test_timeout_cache_invalidation_and_inflight_race(monkeypatch: pytest.MonkeyPatch):

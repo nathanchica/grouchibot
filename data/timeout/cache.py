@@ -15,7 +15,9 @@ from data.timeout.models import UserTimeout
 from utils.metrics import increment_metric
 
 TIMEOUT_CACHE_MAXSIZE: Final[int] = 1024
-TIMEOUT_CACHE_TTL_SECONDS: Final[int] = 60
+# Checked on every command/interaction (`check_user_restriction`); read accessors already filter `expires_at`
+# dynamically against `curr_time` and every timeout mutation/sweep invalidates the server's cache entry.
+TIMEOUT_CACHE_TTL_SECONDS: Final[int] = 86_400
 
 _CacheKey = tuple[bool, int, int]
 _CacheEntry = tuple[datetime, dict[int, UserTimeout]]

@@ -11,7 +11,8 @@ from utils.cache import AsyncTTLCache
 from utils.metrics import increment_metric
 
 USER_SETTINGS_CACHE_MAXSIZE: Final[int] = 4096
-USER_SETTINGS_CACHE_TTL_SECONDS: Final[int] = 60
+# Single-process write-through invalidation on every settings mutation and deploy restart.
+USER_SETTINGS_CACHE_TTL_SECONDS: Final[int] = 21_600
 
 _CacheKey = tuple[bool, int, int]
 _user_settings_cache: AsyncTTLCache[_CacheKey, UserSettings] = AsyncTTLCache(
