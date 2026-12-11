@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -22,6 +22,7 @@ from data.party.executors import (
     lock_parties_for_update,
     lock_party_for_update,
     resolve_party_id,
+    select_next_party_member_expiration,
     select_parties_page,
     select_party,
     select_party_members_page,
@@ -651,3 +652,23 @@ async def test_delete_expired_party_member_rows_and_child_executors():
     assert "UPDATE parties SET updated_at=" in touch_sql
     assert touch_statement._execution_options.get("synchronize_session") is False
     assert list(touch_params.values()) == [now, pid1]
+
+
+async def test_select_next_party_member_expiration():
+    session = _mock_session()
+    session.scalar.return_value = None
+    assert await select_next_party_member_expiration(session=session) is None
+
+    statement = session.scalar.await_args.args[0]
+    sql, params = _compile_pg(statement)
+    assert "SELECT min(party_members.expires_at)" in sql
+    assert "WHERE party_members.expires_at IS NOT NULL" in sql
+    assert params == {}
+
+    naive_dt = datetime(2026, 12, 7, 15, 30, 0)
+    session.scalar.return_value = naive_dt
+    assert await select_next_party_member_expiration(session=session) == datetime(2026, 12, 7, 15, 30, 0, tzinfo=UTC)
+
+    pst_dt = datetime(2026, 12, 7, 7, 30, 0, tzinfo=timezone(timedelta(hours=-8)))
+    session.scalar.return_value = pst_dt
+    assert await select_next_party_member_expiration(session=session) == datetime(2026, 12, 7, 15, 30, 0, tzinfo=UTC)

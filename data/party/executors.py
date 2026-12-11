@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from data.common.types import UNSET, UnsetType
+from data.common.validators import ensure_utc_datetime
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party, PartyLeader, PartyMember
 from data.party.types import ExpiredPartyMembers, PartyListEntry, PartyRoleSnapshot, PartySummary
@@ -503,6 +504,23 @@ async def select_party_role_ids(
     )
     result = await session.scalars(statement)
     return [int(rid) for rid in result.all() if rid is not None]
+
+
+async def select_next_party_member_expiration(
+    *,
+    session: AsyncSession,
+) -> datetime | None:
+    """Selects the earliest non-null `PartyMember.expires_at` timestamp across all parties.
+
+    Args:
+        session: Active SQLAlchemy async session.
+
+    Returns:
+        Earliest UTC expiration `datetime`, or `None` when no temporary members exist.
+    """
+    statement = select(func.min(PartyMember.expires_at)).where(PartyMember.expires_at.is_not(None))
+    result = await session.scalar(statement)
+    return ensure_utc_datetime(result) if result is not None else None
 
 
 async def lock_party_for_update(

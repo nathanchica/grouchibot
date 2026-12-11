@@ -9,6 +9,7 @@ from data.party.constants import (
 )
 from data.party.models import Party
 from data.party.query_handlers import (
+    handle_get_next_party_member_expiration,
     handle_get_parties,
     handle_get_party,
     handle_get_party_members,
@@ -199,3 +200,12 @@ async def get_party_role_ids(
         List of matching managed party role IDs in `server_id`.
     """
     return await handle_get_party_role_ids(server_id=server_id, role_ids=role_ids)
+
+
+async def get_next_party_member_expiration() -> datetime | None:
+    """Returns the earliest non-null temporary party member expiration timestamp across all parties.
+
+    Returns:
+        Earliest UTC expiration `datetime`, or `None` when no temporary members exist.
+    """
+    return await handle_get_next_party_member_expiration()

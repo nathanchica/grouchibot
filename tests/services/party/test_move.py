@@ -12,6 +12,7 @@ from services.party.errors import PartyError, PartyErrorCode
 from services.party.members import join_server_party
 from services.party.move import move_member_between_parties
 from services.party.mutations import create_server_party
+from services.party.scheduler import PartyExpirationScheduler, set_party_expiration_scheduler
 from services.party.types import CreatePartyInput, JoinPartyInput, MovePartyMemberOutcome, PartyRef
 from tests.services.party.helpers import (
     ADMIN_ID,
@@ -821,3 +822,67 @@ async def test_move_alias_rename_race_and_external_deletion_attribution(monkeypa
     assert del_dst_err.value.code is PartyErrorCode.PARTY_NOT_FOUND
     assert del_dst_err.value.context.alias == "dst"
     assert await store.get_party(party_id=src_final.party.id, server_id=GUILD_ID, curr_time=now) is not None
+
+
+async def test_move_invalidates_scheduler_only_when_removing_temp_member(monkeypatch: pytest.MonkeyPatch):
+    patch_party_data_store(monkeypatch)
+    now = datetime(2026, 12, 5, 18, 0, 0, tzinfo=UTC)
+    src_leader = make_member(user_id=LEADER_ID)
+    dst_leader = make_member(user_id=USER_2_ID)
+    u3 = make_member(user_id=USER_3_ID)
+    u4 = make_member(user_id=USER_4_ID)
+    u5 = make_member(user_id=600000000000000055)
+
+    await create_server_party(
+        ctx=make_party_ctx(now=now),
+        creator=src_leader,
+        data=CreatePartyInput(name="Src", alias="src", category="boss"),
+    )
+    await create_server_party(
+        ctx=make_party_ctx(now=now),
+        creator=dst_leader,
+        data=CreatePartyInput(name="Dst", alias="dst", category="boss"),
+    )
+    await join_server_party(
+        ctx=make_party_ctx(now=now),
+        actor=u3,
+        party=PartyRef.by_alias("src"),
+        data=JoinPartyInput(membership_type="temporary", raw_duration="15m"),
+    )
+    await join_server_party(
+        ctx=make_party_ctx(now=now),
+        actor=u4,
+        party=PartyRef.by_alias("src"),
+        data=JoinPartyInput(membership_type="permanent"),
+    )
+
+    mock_scheduler = MagicMock(spec=PartyExpirationScheduler)
+    set_party_expiration_scheduler(mock_scheduler)
+
+    # Moving a temp member out of src invalidates with their source expires_at
+    await move_member_between_parties(
+        ctx=make_party_ctx(now=now + timedelta(minutes=1)),
+        actor=dst_leader,
+        from_party=PartyRef.by_alias("src"),
+        to_party=PartyRef.by_alias("dst"),
+        target=u3,
+    )
+    mock_scheduler.invalidate_expiry.assert_called_once_with(cleared_expires_at=now + timedelta(minutes=15))
+
+    # Moving a permanent member or adding a user absent from src does not invalidate
+    mock_scheduler.invalidate_expiry.reset_mock()
+    await move_member_between_parties(
+        ctx=make_party_ctx(now=now + timedelta(minutes=2)),
+        actor=dst_leader,
+        from_party=PartyRef.by_alias("src"),
+        to_party=PartyRef.by_alias("dst"),
+        target=u4,
+    )
+    await move_member_between_parties(
+        ctx=make_party_ctx(now=now + timedelta(minutes=2)),
+        actor=dst_leader,
+        from_party=PartyRef.by_alias("src"),
+        to_party=PartyRef.by_alias("dst"),
+        target=u5,
+    )
+    mock_scheduler.invalidate_expiry.assert_not_called()

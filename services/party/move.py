@@ -20,6 +20,7 @@ from services.party.role_sync import (
     sync_party_role_for_users,
     unassign_expired_entries_reconciled,
 )
+from services.party.scheduler import invalidate_party_member_expiration
 from services.party.types import (
     MovePartyMemberOutcome,
     PartyRef,
@@ -57,6 +58,9 @@ async def move_member_between_parties(
             raise RuntimeError(f"Party '{loaded_from.alias}' is missing id")
         if loaded_to.id is None:
             raise RuntimeError(f"Party '{loaded_to.alias}' is missing id")
+
+        source_member = next((m for m in loaded_from.members if m.user_id == target_id), None)
+        cleared_expires_at = source_member.expires_at if source_member is not None else None
 
         try:
             result = await move_party_member(
@@ -96,6 +100,9 @@ async def move_member_between_parties(
         expired_entries = result.expired_entries
         removed_from_source = result.removed_from_source
         added_to_destination = result.added_to_destination
+
+    if removed_from_source and cleared_expires_at is not None:
+        invalidate_party_member_expiration(cleared_expires_at=cleared_expires_at)
 
     tx_expired_warnings = (
         await unassign_expired_entries_reconciled(ctx=party_ctx, expired_entries=expired_entries)

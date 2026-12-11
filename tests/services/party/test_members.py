@@ -23,6 +23,7 @@ from services.party.members import (
 )
 from services.party.mutations import create_server_party, edit_server_party, prepare_party_delete, prepare_party_edit
 from services.party.queries import load_party_members_page
+from services.party.scheduler import PartyExpirationScheduler, set_party_expiration_scheduler
 from services.party.types import AddPartyMembersInput, CreatePartyInput, EditPartyInput, JoinPartyInput, PartyRef
 from tests.factories import make_party, make_party_member
 from tests.services.party.helpers import (
@@ -1026,3 +1027,182 @@ async def test_prepare_party_add_and_temporary_add_members_workflows(monkeypatch
     with pytest.raises(PartyError) as full_exc:
         await prepare_party_add(ctx=make_party_ctx(now=now), actor=leader, party=PartyRef.by_id(party_id))
     assert full_exc.value.code is PartyErrorCode.CAPACITY_REACHED
+
+
+async def test_temp_party_joins_and_adds_notify_expiration_scheduler(monkeypatch: pytest.MonkeyPatch):
+    patch_party_data_store(monkeypatch)
+    now = datetime(2026, 12, 4, 23, 30, 0, tzinfo=UTC)
+    leader = make_member(user_id=LEADER_ID)
+    u2 = make_member(user_id=USER_2_ID)
+    u3 = make_member(user_id=USER_3_ID)
+    u4 = make_member(user_id=USER_4_ID)
+
+    mock_scheduler = MagicMock(spec=PartyExpirationScheduler)
+    set_party_expiration_scheduler(mock_scheduler)
+
+    created = await create_server_party(
+        ctx=make_party_ctx(now=now),
+        creator=leader,
+        data=CreatePartyInput(name="Notify Test", alias="ntfy", category="boss"),
+    )
+    assert created.party.id is not None
+
+    # Permanent join does not notify scheduler
+    await join_server_party(
+        ctx=make_party_ctx(now=now),
+        actor=u2,
+        party=PartyRef.by_alias("ntfy"),
+        data=JoinPartyInput(membership_type="permanent"),
+    )
+    mock_scheduler.notify_expiry.assert_not_called()
+
+    # Temporary join notifies scheduler with expires_at
+    temp_join = await join_server_party(
+        ctx=make_party_ctx(now=now),
+        actor=u3,
+        party=PartyRef.by_alias("ntfy"),
+        data=JoinPartyInput(membership_type="temporary", raw_duration="15m"),
+    )
+    assert temp_join.member.expires_at == now + timedelta(minutes=15)
+    mock_scheduler.notify_expiry.assert_called_once_with(expires_at=now + timedelta(minutes=15))
+
+    # Fully-skipped temporary add (already a member) does not notify scheduler
+    mock_scheduler.notify_expiry.reset_mock()
+    skipped_add = await add_members_to_party(
+        ctx=make_party_ctx(now=now),
+        actor=leader,
+        party=PartyRef.by_alias("ntfy"),
+        targets=[u2],
+        data=AddPartyMembersInput(membership_type="temporary", raw_duration="5m"),
+    )
+    assert skipped_add.added_user_ids == ()
+    mock_scheduler.notify_expiry.assert_not_called()
+
+    # Permanent add does not notify scheduler
+    await add_members_to_party(
+        ctx=make_party_ctx(now=now),
+        actor=leader,
+        party=PartyRef.by_alias("ntfy"),
+        targets=[u4],
+        data=AddPartyMembersInput(membership_type="permanent"),
+    )
+    mock_scheduler.notify_expiry.assert_not_called()
+
+    # Temporary add for new member notifies scheduler
+    departed_like = make_member(user_id=900000000000000001)
+    added_temp = await add_members_to_party(
+        ctx=make_party_ctx(now=now),
+        actor=leader,
+        party=PartyRef.by_alias("ntfy"),
+        targets=[departed_like],
+        data=AddPartyMembersInput(membership_type="temporary", raw_duration="10m"),
+    )
+    assert added_temp.added_user_ids == (900000000000000001,)
+    mock_scheduler.notify_expiry.assert_called_once_with(expires_at=now + timedelta(minutes=10))
+
+
+async def test_temp_party_upgrades_leaves_and_removals_invalidate_scheduler(monkeypatch: pytest.MonkeyPatch):
+    patch_party_data_store(monkeypatch)
+    now = datetime(2026, 12, 4, 23, 45, 0, tzinfo=UTC)
+    leader = make_member(user_id=LEADER_ID)
+    u2 = make_member(user_id=USER_2_ID)
+    u3 = make_member(user_id=USER_3_ID)
+    u4 = make_member(user_id=USER_4_ID)
+    u5 = make_member(user_id=900000000000000005)
+
+    created = await create_server_party(
+        ctx=make_party_ctx(now=now),
+        creator=leader,
+        data=CreatePartyInput(name="Invalidate Test", alias="inv", category="boss"),
+    )
+    party_id = created.party.id
+    assert party_id is not None
+
+    await join_server_party(
+        ctx=make_party_ctx(now=now),
+        actor=u2,
+        party=PartyRef.by_id(party_id),
+        data=JoinPartyInput(membership_type="temporary", raw_duration="10m"),
+    )
+    await join_server_party(
+        ctx=make_party_ctx(now=now),
+        actor=u3,
+        party=PartyRef.by_id(party_id),
+        data=JoinPartyInput(membership_type="temporary", raw_duration="20m"),
+    )
+    await join_server_party(
+        ctx=make_party_ctx(now=now),
+        actor=u4,
+        party=PartyRef.by_id(party_id),
+        data=JoinPartyInput(membership_type="temporary", raw_duration="30m"),
+    )
+    await join_server_party(
+        ctx=make_party_ctx(now=now),
+        actor=u5,
+        party=PartyRef.by_id(party_id),
+        data=JoinPartyInput(membership_type="permanent"),
+    )
+
+    mock_scheduler = MagicMock(spec=PartyExpirationScheduler)
+    set_party_expiration_scheduler(mock_scheduler)
+
+    # Bio-only update on temp member does not invalidate
+    await update_party_self_info(
+        ctx=make_party_ctx(now=now + timedelta(minutes=1)),
+        actor=u2,
+        party_id=party_id,
+        bio="still temp",
+    )
+    mock_scheduler.invalidate_expiry.assert_not_called()
+
+    # Temp -> permanent upgrade invalidates with the member's old expires_at
+    await update_party_self_info(
+        ctx=make_party_ctx(now=now + timedelta(minutes=1)),
+        actor=u2,
+        party_id=party_id,
+        upgrade_to_permanent=True,
+    )
+    mock_scheduler.invalidate_expiry.assert_called_once_with(cleared_expires_at=now + timedelta(minutes=10))
+
+    # Permanent upgrade / bio edit on already-permanent member does not invalidate
+    mock_scheduler.invalidate_expiry.reset_mock()
+    await update_party_self_info(
+        ctx=make_party_ctx(now=now + timedelta(minutes=1)),
+        actor=u5,
+        party_id=party_id,
+        upgrade_to_permanent=True,
+    )
+    mock_scheduler.invalidate_expiry.assert_not_called()
+
+    # Permanent leave does not invalidate; temporary leave invalidates with expires_at
+    await leave_server_party(
+        ctx=make_party_ctx(now=now + timedelta(minutes=2)),
+        actor=u5,
+        party=PartyRef.by_id(party_id),
+    )
+    mock_scheduler.invalidate_expiry.assert_not_called()
+
+    await leave_server_party(
+        ctx=make_party_ctx(now=now + timedelta(minutes=2)),
+        actor=u3,
+        party=PartyRef.by_id(party_id),
+    )
+    mock_scheduler.invalidate_expiry.assert_called_once_with(cleared_expires_at=now + timedelta(minutes=20))
+
+    # Permanent remove does not invalidate; temporary remove invalidates with expires_at
+    mock_scheduler.invalidate_expiry.reset_mock()
+    await remove_member_from_party(
+        ctx=make_party_ctx(now=now + timedelta(minutes=3)),
+        actor=leader,
+        party=PartyRef.by_id(party_id),
+        target=u2,
+    )
+    mock_scheduler.invalidate_expiry.assert_not_called()
+
+    await remove_member_from_party(
+        ctx=make_party_ctx(now=now + timedelta(minutes=3)),
+        actor=leader,
+        party=PartyRef.by_id(party_id),
+        target=u4,
+    )
+    mock_scheduler.invalidate_expiry.assert_called_once_with(cleared_expires_at=now + timedelta(minutes=30))

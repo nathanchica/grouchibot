@@ -4,6 +4,7 @@ import pytest
 
 from services.classicrank.actions import clear_classicrank_caches
 from services.classicrank.client import close_classicrank_client
+from services.party.scheduler import set_party_expiration_scheduler
 from utils.experimentation import FeatureFlag
 from utils.metrics import set_metrics_collector
 
@@ -34,3 +35,11 @@ def _reset_metrics_collector() -> Iterator[None]:
     set_metrics_collector(None)
     yield
     set_metrics_collector(None)
+
+
+@pytest.fixture(autouse=True)
+def _reset_party_expiration_scheduler() -> Iterator[None]:
+    """Ensures no global `PartyExpirationScheduler` leaks across tests."""
+    set_party_expiration_scheduler(None)
+    yield
+    set_party_expiration_scheduler(None)

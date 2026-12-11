@@ -277,3 +277,12 @@ async def handle_get_party_role_ids(
         )
 
     return await run_read(_read)
+
+
+async def handle_get_next_party_member_expiration() -> datetime | None:
+    """Returns the earliest non-null temporary party member expiration timestamp across all parties."""
+
+    async def _read(session: AsyncSession) -> datetime | None:
+        return await executors.select_next_party_member_expiration(session=session)
+
+    return await run_read(_read)

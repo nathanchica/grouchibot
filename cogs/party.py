@@ -1,11 +1,11 @@
-import logging
-from typing import Final
+from datetime import datetime
 
 import discord
 from discord import app_commands
-from discord.ext import commands, tasks
+from discord.ext import commands
 
 from data.client import is_client_initialized
+from data.party.queries import get_next_party_member_expiration
 from handlers.party.mention import handle_mention_party
 from handlers.party.slash import (
     handle_slash_party_add,
@@ -27,10 +27,11 @@ from handlers.party.slash import (
     handle_slash_party_view,
 )
 from services.party.members import sweep_expired_party_members
-
-logger = logging.getLogger(__name__)
-
-PARTY_EXPIRATION_SWEEP_INTERVAL_SECONDS: Final[int] = 60
+from services.party.scheduler import (
+    PartyExpirationScheduler,
+    get_party_expiration_scheduler,
+    set_party_expiration_scheduler,
+)
 
 
 @app_commands.guild_only()
@@ -43,31 +44,38 @@ class PartyCog(
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self.expiration_scheduler = PartyExpirationScheduler(
+            sweep_fn=self._sweep_expired_members,
+            next_expiry_fn=self._get_next_expiration,
+            wait_until_ready_fn=self._wait_until_ready,
+            is_client_initialized_fn=self._is_db_initialized,
+        )
 
     async def cog_load(self) -> None:
-        """Starts the background temporary-member expiration sweep when DB connections are enabled."""
-        if getattr(self.bot, "connect_db", False) and not self.sweep_expired_members.is_running():
-            self.sweep_expired_members.start()
+        """Starts the background temporary-member expiration scheduler when DB connections are enabled."""
+        if getattr(self.bot, "connect_db", False) and not self.expiration_scheduler.is_running:
+            self.expiration_scheduler.start()
+            set_party_expiration_scheduler(self.expiration_scheduler)
 
     async def cog_unload(self) -> None:
-        """Stops the background temporary-member expiration sweep when the cog unloads."""
-        if self.sweep_expired_members.is_running():
-            self.sweep_expired_members.cancel()
-
-    @tasks.loop(seconds=PARTY_EXPIRATION_SWEEP_INTERVAL_SECONDS)
-    async def sweep_expired_members(self) -> None:
-        """Silently prunes expired temporary party members across all servers."""
-        if not is_client_initialized():
-            return
+        """Stops the background temporary-member expiration scheduler when the cog unloads."""
         try:
-            await sweep_expired_party_members(bot=self.bot)
-        except Exception:
-            logger.exception("Background party expiration sweep failed")
+            await self.expiration_scheduler.aclose()
+        finally:
+            if get_party_expiration_scheduler() is self.expiration_scheduler:
+                set_party_expiration_scheduler(None)
 
-    @sweep_expired_members.before_loop
-    async def before_sweep_expired_members(self) -> None:
-        """Waits until the bot is ready before running background expiration sweeps."""
+    def _is_db_initialized(self) -> bool:
+        return is_client_initialized()
+
+    async def _wait_until_ready(self) -> None:
         await self.bot.wait_until_ready()
+
+    async def _get_next_expiration(self) -> datetime | None:
+        return await get_next_party_member_expiration()
+
+    async def _sweep_expired_members(self, now: datetime) -> None:
+        await sweep_expired_party_members(bot=self.bot, now=now)
 
     async def _autocomplete_all_parties(
         self,

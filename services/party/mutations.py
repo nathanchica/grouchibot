@@ -4,6 +4,7 @@ import discord
 
 from data.common.errors import DuplicateRecordError
 from data.common.types import UNSET, UnsetType
+from data.common.validators import ensure_utc_datetime
 from data.config.queries import get_server_config
 from data.metrics.constants import MetricName
 from data.party.mutations import create_party, delete_party, update_party
@@ -27,6 +28,7 @@ from services.party.role_sync import (
     unassign_expired_entries_reconciled,
 )
 from services.party.roles import create_party_role, delete_party_role
+from services.party.scheduler import invalidate_party_member_expiration
 from services.party.types import (
     CreatePartyInput,
     CreatePartyResult,
@@ -282,6 +284,13 @@ async def delete_server_party(
         deleted = await delete_party(party_id=party_oid, server_id=party_ctx.guild_id)
         if deleted is None:
             raise PartyError.not_found(alias=expected_alias, party_id=str(party_oid))
+
+    earliest_deleted_expiry = min(
+        (ensure_utc_datetime(m.expires_at) for m in deleted.members if m.expires_at is not None),
+        default=None,
+    )
+    if earliest_deleted_expiry is not None:
+        invalidate_party_member_expiration(cleared_expires_at=earliest_deleted_expiry)
 
     delete_warnings = await sync_party_role_delete(
         ctx=party_ctx,
