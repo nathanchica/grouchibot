@@ -49,6 +49,7 @@ from data.availability.types import (
 from data.availability.types import (
     WeeklyAvailabilityWindow as WeeklyAvailabilityWindow,
 )
+from data.classicrank.types import ClassicRankCharacter
 from data.common.validators import ensure_utc_datetime
 from utils.lock import KeyedAsyncLock
 from utils.timezone import TimezoneInfo
@@ -78,6 +79,8 @@ MIN_FIND_OFFSET_SECONDS: Final[int] = 60
 MIN_SPONTANEOUS_DURATION_SECONDS: Final[int] = AVAILABILITY_SLOT_MINUTES * 60
 MAX_SPONTANEOUS_DURATION_SECONDS: Final[int] = SECONDS_PER_DAY
 DEFAULT_EFFECTIVE_VIEW_DAYS: Final[int] = 7
+AVAILABILITY_FIND_PAGE_SIZE: Final[int] = 10
+AVAILABILITY_FIND_LOOKAHEAD_DAYS: Final[int] = 7
 DEFAULT_AVAILABILITY_LOCKS: Final[KeyedAsyncLock[int]] = KeyedAsyncLock()
 
 MinuteRange = tuple[int, int]
@@ -475,3 +478,66 @@ class ParsedFindTime:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "target_utc", ensure_utc_datetime(self.target_utc))
+
+
+@dataclass(frozen=True, slots=True)
+class AvailableUserWindow:
+    """Projected continuous UTC availability for a user starting at a queried instant."""
+
+    user_id: int
+    available_until_utc: datetime
+    remaining: timedelta
+    extends_beyond_lookahead: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "available_until_utc", ensure_utc_datetime(self.available_until_utc))
+        if not isinstance(self.remaining, timedelta) or self.remaining <= timedelta(0):
+            raise ValueError("remaining must be a positive timedelta")
+
+
+@dataclass(frozen=True, slots=True)
+class AvailableMemberEntry:
+    """Enriched server member entry returned by `/availability find`."""
+
+    user_id: int
+    display_name: str
+    available_until_utc: datetime
+    remaining: timedelta
+    extends_beyond_lookahead: bool = False
+    character_name: str | None = None
+    classicrank_character: ClassicRankCharacter | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "available_until_utc", ensure_utc_datetime(self.available_until_utc))
+        if not isinstance(self.remaining, timedelta) or self.remaining <= timedelta(0):
+            raise ValueError("remaining must be a positive timedelta")
+
+    @property
+    def character_level(self) -> int | None:
+        """Returns the ClassicRank level of the member's first character, if resolved."""
+        return self.classicrank_character.level if self.classicrank_character is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class FindAvailableUsersResult:
+    """Sorted availability find query results for a Discord guild at `target_utc`."""
+
+    guild_id: int
+    target_utc: datetime
+    is_now: bool
+    lookahead_days: int = AVAILABILITY_FIND_LOOKAHEAD_DAYS
+    entries: tuple[AvailableMemberEntry, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "target_utc", ensure_utc_datetime(self.target_utc))
+        require_positive_int(value=self.lookahead_days, name="lookahead_days")
+
+    @property
+    def total_count(self) -> int:
+        """Returns the total number of matching available server members."""
+        return len(self.entries)
+
+    @property
+    def is_empty(self) -> bool:
+        """Returns True when no server members are available at `target_utc`."""
+        return not self.entries

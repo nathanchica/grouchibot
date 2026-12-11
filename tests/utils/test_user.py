@@ -12,6 +12,7 @@ from utils.user import (
     ExtractedUserMentions,
     UserMentionParseError,
     clear_display_name_cache,
+    clear_guild_member_cache,
     clear_user_bot_cache,
     extract_user_id,
     extract_user_mentions,
@@ -21,6 +22,7 @@ from utils.user import (
     resolve_display_names,
     resolve_guild_member,
     resolve_guild_member_by_id,
+    resolve_guild_member_display_names,
     resolve_reaction_author_id,
     resolve_user_id,
 )
@@ -30,9 +32,11 @@ from utils.user import (
 def _reset_user_caches() -> Iterator[None]:
     clear_user_bot_cache()
     clear_display_name_cache()
+    clear_guild_member_cache()
     yield
     clear_user_bot_cache()
     clear_display_name_cache()
+    clear_guild_member_cache()
 
 
 def _make_http_exception(*, status: int) -> discord.HTTPException:
@@ -485,3 +489,143 @@ async def test_resolve_reaction_author_id_checks_cache_eligibility_payload_and_c
 
     channel.fetch_message = AsyncMock(side_effect=_make_not_found())
     assert await resolve_reaction_author_id(bot=bot, payload=payload_fetch) is None  # type: ignore[arg-type]
+
+
+async def test_resolve_guild_member_display_names_short_circuits_fast_paths_and_chunked() -> None:
+    assert await resolve_guild_member_display_names(guild=None, user_ids=[100]) == {}
+
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 1
+    guild.chunked = False
+    guild.get_member.return_value = None
+    guild.fetch_member = AsyncMock()
+
+    assert await resolve_guild_member_display_names(guild=guild, user_ids=[]) == {}
+    assert (
+        await resolve_guild_member_display_names(
+            guild=guild,
+            user_ids=[True, False, 0, -5, "100"],  # type: ignore[list-item]
+        )
+        == {}
+    )
+    guild.get_member.assert_not_called()
+    guild.fetch_member.assert_not_awaited()
+
+    known_human = SimpleNamespace(display_name="KnownAlice", bot=False, system=False)
+    known_blank = SimpleNamespace(display_name="   ", bot=False, system=False)
+    known_bot = SimpleNamespace(display_name="KnownBot", bot=True, system=False)
+    known_sys = SimpleNamespace(display_name="KnownSys", bot=False, system=True)
+    cached_human = SimpleNamespace(display_name="CachedBob", bot=False, system=False)
+    cached_bot = SimpleNamespace(display_name="CachedBot", bot=True, system=False)
+
+    guild.get_member.side_effect = lambda uid: {
+        200: cached_human,
+        201: cached_bot,
+    }.get(uid)
+
+    resolved = await resolve_guild_member_display_names(
+        guild=guild,
+        user_ids=[100, 101, 102, 103, 200, 201, 100, 200],
+        known_members={
+            100: known_human,  # type: ignore[dict-item]
+            101: known_blank,  # type: ignore[dict-item]
+            102: known_bot,  # type: ignore[dict-item]
+            103: known_sys,  # type: ignore[dict-item]
+        },
+    )
+    assert resolved == {
+        100: "KnownAlice",
+        101: "User 101",
+        200: "CachedBob",
+    }
+    guild.fetch_member.assert_not_awaited()
+    # known_members skipped guild.get_member entirely
+    assert [call.args[0] for call in guild.get_member.call_args_list] == [200, 201]
+
+    # When guild.chunked is True, uncached IDs are treated as non-members without REST calls
+    guild.chunked = True
+    guild.get_member.side_effect = lambda uid: cached_human if uid == 200 else None
+    assert await resolve_guild_member_display_names(guild=guild, user_ids=[200, 300]) == {200: "CachedBob"}
+    guild.fetch_member.assert_not_awaited()
+
+
+async def test_resolve_guild_member_display_names_rest_caching_and_errors() -> None:
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 2
+    guild.chunked = False
+    guild.get_member.return_value = None
+
+    async def fetch_member(uid: int) -> SimpleNamespace:
+        if uid == 10:
+            return SimpleNamespace(display_name="RestAlice", bot=False, system=False)
+        if uid == 11:
+            return SimpleNamespace(display_name="Bot11", bot=True, system=False)
+        if uid == 12:
+            raise _make_not_found()
+        raise AssertionError(f"unexpected uid={uid}")
+
+    guild.fetch_member = AsyncMock(side_effect=fetch_member)
+
+    first = await resolve_guild_member_display_names(guild=guild, user_ids=[10, 11, 12])
+    second = await resolve_guild_member_display_names(guild=guild, user_ids=[10, 11, 12])
+    assert first == {10: "RestAlice"}
+    assert second == {10: "RestAlice"}
+    assert guild.fetch_member.await_count == 3
+
+    clear_guild_member_cache()
+    await resolve_guild_member_display_names(guild=guild, user_ids=[10])
+    assert guild.fetch_member.await_count == 4
+
+    # Transient 500 fails closed AND stays uncached so subsequent retry succeeds
+    clear_guild_member_cache()
+    guild.fetch_member = AsyncMock(
+        side_effect=[
+            _make_http_exception(status=500),
+            SimpleNamespace(display_name="RecoveredUser", bot=False, system=False),
+        ]
+    )
+    assert await resolve_guild_member_display_names(guild=guild, user_ids=[20]) == {}
+    assert await resolve_guild_member_display_names(guild=guild, user_ids=[20]) == {20: "RecoveredUser"}
+    assert guild.fetch_member.await_count == 2
+
+    # 429 rate limit fails closed and halts remaining queued fetches
+    clear_guild_member_cache()
+    rate_limit_triggered = asyncio.Event()
+    total_users = DISPLAY_NAME_FETCH_CONCURRENCY + 2
+
+    async def fetch_rate_limited(uid: int) -> SimpleNamespace:
+        if uid == 1:
+            rate_limit_triggered.set()
+            raise _make_http_exception(status=429)
+        if uid <= DISPLAY_NAME_FETCH_CONCURRENCY:
+            await rate_limit_triggered.wait()
+            await asyncio.sleep(0.02)
+            return SimpleNamespace(display_name=f"Member{uid}", bot=False, system=False)
+        raise AssertionError(f"unexpected fetch_member({uid}) after rate limit")
+
+    guild.fetch_member = AsyncMock(side_effect=fetch_rate_limited)
+    res_429 = await resolve_guild_member_display_names(guild=guild, user_ids=list(range(1, total_users + 1)))
+    assert 1 not in res_429
+    for uid in range(2, DISPLAY_NAME_FETCH_CONCURRENCY + 1):
+        assert res_429[uid] == f"Member{uid}"
+    for uid in range(DISPLAY_NAME_FETCH_CONCURRENCY + 1, total_users + 1):
+        assert uid not in res_429
+
+    # Concurrency cap <= DISPLAY_NAME_FETCH_CONCURRENCY
+    clear_guild_member_cache()
+    active = 0
+    max_active = 0
+
+    async def fetch_concurrent(uid: int) -> SimpleNamespace:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return SimpleNamespace(display_name=f"Name{uid}", bot=False, system=False)
+
+    guild.fetch_member = AsyncMock(side_effect=fetch_concurrent)
+    batch_ids = list(range(1000, 1000 + DISPLAY_NAME_FETCH_CONCURRENCY * 3))
+    res_conc = await resolve_guild_member_display_names(guild=guild, user_ids=batch_ids)
+    assert len(res_conc) == len(batch_ids)
+    assert 1 < max_active <= DISPLAY_NAME_FETCH_CONCURRENCY

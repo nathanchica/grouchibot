@@ -14,6 +14,7 @@ from data.availability.types import (
 )
 from services.availability import projection
 from services.availability.types import (
+    AvailableUserWindow,
     ProjectedDisplayDay,
     ProjectedDisplayWindow,
     UtcAvailabilityInterval,
@@ -554,5 +555,155 @@ def test_has_active_overrides_and_project_effective_display_days():
             display_date=date(2026, 12, 11),
             windows=(),
             is_special=True,
+        ),
+    )
+
+
+async def test_resolve_available_users_at_utc_handles_timezones_overrides_boundaries_and_lookahead(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Target: Fri 2026-12-11 03:00 UTC (Thu 2026-12-10 19:00 PST / Fri 2026-12-11 11:00 SGT)
+    target_utc = datetime(2026, 12, 11, 3, 0, tzinfo=UTC)
+
+    get_all_mock = AsyncMock(return_value=[])
+    monkeypatch.setattr(projection, "get_all_users_availability", get_all_mock)
+
+    assert await projection.resolve_available_users_at_utc(target_utc=target_utc) == ()
+    assert get_all_mock.await_args.kwargs == {
+        "override_start_date": date(2026, 12, 9),
+        "override_end_date": date(2026, 12, 20),
+    }
+
+    with pytest.raises(ValueError, match="datetime"):
+        await projection.resolve_available_users_at_utc(target_utc="2026-12-11T03:00:00Z")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="positive"):
+        await projection.resolve_available_users_at_utc(target_utc=target_utc, lookahead_days=0)
+
+    # User 1: LA weekly Thu 6pm-11pm (19:00-23:00 PST => 4h left until 2026-12-11 07:00 UTC)
+    u1 = UserAvailabilityBatchEntry(
+        user_id=1,
+        timezone="America/Los_Angeles",
+        availability=UserAvailabilitySnapshot(
+            user_id=1,
+            weekly_windows=(WeeklyAvailabilityWindow(day_of_week=3, start_minute=1080, end_minute=1380),),
+        ),
+    )
+    # User 2: UTC 24/7 -> extends_beyond_lookahead=True, capped at target_utc + 7d
+    u2 = UserAvailabilityBatchEntry(
+        user_id=2,
+        timezone="UTC",
+        availability=UserAvailabilitySnapshot(
+            user_id=2,
+            weekly_windows=tuple(
+                WeeklyAvailabilityWindow(day_of_week=d, start_minute=0, end_minute=1440) for d in range(7)
+            ),
+        ),
+    )
+    # User 3: UTC half-open end boundary at exactly 03:00 UTC (00:00-03:00) -> excluded
+    u3 = UserAvailabilityBatchEntry(
+        user_id=3,
+        timezone="UTC",
+        availability=UserAvailabilitySnapshot(
+            user_id=3,
+            weekly_windows=(WeeklyAvailabilityWindow(day_of_week=4, start_minute=0, end_minute=180),),
+        ),
+    )
+    # User 4: UTC future window starting later at 04:00 UTC -> excluded
+    u4 = UserAvailabilityBatchEntry(
+        user_id=4,
+        timezone="UTC",
+        availability=UserAvailabilitySnapshot(
+            user_id=4,
+            weekly_windows=(WeeklyAvailabilityWindow(day_of_week=4, start_minute=240, end_minute=480),),
+        ),
+    )
+    # User 5: LA weekly Thu 6pm-11pm cancelled by REPLACE day-off on Dec 10 -> excluded
+    u5 = UserAvailabilityBatchEntry(
+        user_id=5,
+        timezone="America/Los_Angeles",
+        availability=UserAvailabilitySnapshot(
+            user_id=5,
+            weekly_windows=(WeeklyAvailabilityWindow(day_of_week=3, start_minute=1080, end_minute=1380),),
+            overrides=(AvailabilityOverride(date(2026, 12, 10), AvailabilityOverrideMode.REPLACE, ()),),
+        ),
+    )
+    # User 6: LA ADD overnight override on Dec 10 (6pm-2am = 1080..1560) -> 7h left until 2026-12-11 10:00 UTC
+    u6 = UserAvailabilityBatchEntry(
+        user_id=6,
+        timezone="America/Los_Angeles",
+        availability=UserAvailabilitySnapshot(
+            user_id=6,
+            overrides=(
+                AvailabilityOverride(
+                    date(2026, 12, 10),
+                    AvailabilityOverrideMode.ADD,
+                    (OverrideAvailabilityWindow(start_minute=1080, end_minute=1560),),
+                ),
+            ),
+        ),
+    )
+    # User 7: Continuous for exactly 7 days (03:00 UTC Dec 11 .. 03:00 UTC Dec 18), not beyond -> extends_beyond=False
+    u7 = UserAvailabilityBatchEntry(
+        user_id=7,
+        timezone="UTC",
+        availability=UserAvailabilitySnapshot(
+            user_id=7,
+            weekly_windows=(
+                WeeklyAvailabilityWindow(day_of_week=4, start_minute=180, end_minute=1440),  # Fri 03:00-24:00
+                *(WeeklyAvailabilityWindow(day_of_week=d, start_minute=0, end_minute=1440) for d in (5, 6, 0, 1, 2, 3)),
+            ),
+            overrides=(
+                AvailabilityOverride(
+                    date(2026, 12, 18),
+                    AvailabilityOverrideMode.REPLACE,
+                    (OverrideAvailabilityWindow(start_minute=0, end_minute=180),),
+                ),
+            ),
+        ),
+    )
+    # User 8: Invalid timezone string -> skipped gracefully; User 9: None timezone / empty -> skipped
+    u8 = UserAvailabilityBatchEntry(
+        user_id=8,
+        timezone="Invalid/Zone",
+        availability=UserAvailabilitySnapshot(
+            user_id=8,
+            weekly_windows=(WeeklyAvailabilityWindow(day_of_week=4, start_minute=0, end_minute=1440),),
+        ),
+    )
+    u9 = UserAvailabilityBatchEntry(
+        user_id=9,
+        timezone=None,
+        availability=UserAvailabilitySnapshot(
+            user_id=9,
+            weekly_windows=(WeeklyAvailabilityWindow(day_of_week=4, start_minute=0, end_minute=1440),),
+        ),
+    )
+
+    get_all_mock.return_value = [u1, u2, u3, u4, u5, u6, u7, u8, u9]
+    res = await projection.resolve_available_users_at_utc(target_utc=target_utc, lookahead_days=7)
+    assert res == (
+        AvailableUserWindow(
+            user_id=1,
+            available_until_utc=datetime(2026, 12, 11, 7, 0, tzinfo=UTC),
+            remaining=timedelta(hours=4),
+            extends_beyond_lookahead=False,
+        ),
+        AvailableUserWindow(
+            user_id=2,
+            available_until_utc=datetime(2026, 12, 18, 3, 0, tzinfo=UTC),
+            remaining=timedelta(days=7),
+            extends_beyond_lookahead=True,
+        ),
+        AvailableUserWindow(
+            user_id=6,
+            available_until_utc=datetime(2026, 12, 11, 10, 0, tzinfo=UTC),
+            remaining=timedelta(hours=7),
+            extends_beyond_lookahead=False,
+        ),
+        AvailableUserWindow(
+            user_id=7,
+            available_until_utc=datetime(2026, 12, 18, 3, 0, tzinfo=UTC),
+            remaining=timedelta(days=7),
+            extends_beyond_lookahead=False,
         ),
     )

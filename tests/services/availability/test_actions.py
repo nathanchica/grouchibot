@@ -1,9 +1,10 @@
 import asyncio
 import dataclasses
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
+import discord
 import pytest
 
 from data.availability.constants import AvailabilityClearScope, AvailabilityOverrideMode
@@ -17,6 +18,7 @@ from data.availability.types import (
     UserAvailabilitySnapshot,
     WeeklyAvailabilityWindow,
 )
+from data.classicrank.types import ClassicRankCharacter
 from data.common.errors import (
     UserAvailabilityOverrideCapacityError,
     UserAvailabilityOverrideSpanError,
@@ -24,14 +26,19 @@ from data.common.errors import (
 )
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from data.metrics.types import FlushUsageMetricsResult
+from data.user_characters.models import UserCharacter
 from data.user_settings.models import UserSettings
 from services.availability import actions
 from services.availability.errors import (
     AvailabilityError,
     AvailabilityErrorCode,
+    AvailabilityFindTimeReason,
     AvailabilityParseIssueCode,
 )
 from services.availability.types import (
+    AvailableMemberEntry,
+    AvailableUserWindow,
+    FindAvailableUsersResult,
     LocalAvailabilityWindow,
     PreparedSpecialAvailability,
     PreparedWeeklyAvailability,
@@ -39,6 +46,12 @@ from services.availability.types import (
     ProjectedDisplayWindow,
     UserAvailabilityState,
     UtcAvailabilityInterval,
+)
+from services.classicrank.errors import ClassicRankError
+from services.classicrank.types import (
+    ClassicRankBatchLookupResult,
+    ClassicRankLookupResult,
+    ClassicRankLookupSource,
 )
 from services.context import GuildContext
 from services.errors import EMPTY_ERROR_CONTEXT, CommonErrorCode
@@ -95,6 +108,59 @@ def test_availability_error_constructors_and_dtos() -> None:
     assert disp_day.is_empty is False
     assert ProjectedDisplayDay(display_date=date(2026, 12, 10)).is_empty is True
     assert dataclasses.is_dataclass(disp_day)
+
+    # Find DTOs validation & frozen immutability
+    avail_win = AvailableUserWindow(
+        user_id=222,
+        available_until_utc=t2,
+        remaining=timedelta(hours=2),
+        extends_beyond_lookahead=False,
+    )
+    assert avail_win.available_until_utc.tzinfo == UTC
+    with pytest.raises(ValueError, match="positive timedelta"):
+        AvailableUserWindow(user_id=222, available_until_utc=t2, remaining=timedelta(0))
+
+    cr_char = ClassicRankCharacter(world="windia", name="grouchi", display_name="grouchi", level=60, fame=10)
+    member_entry = AvailableMemberEntry(
+        user_id=222,
+        display_name="Nate",
+        available_until_utc=t2,
+        remaining=timedelta(hours=2),
+        character_name="grouchi",
+        classicrank_character=cr_char,
+    )
+    assert member_entry.character_level == 60
+    assert (
+        AvailableMemberEntry(
+            user_id=333,
+            display_name="Bob",
+            available_until_utc=t2,
+            remaining=timedelta(hours=2),
+        ).character_level
+        is None
+    )
+    with pytest.raises(ValueError, match="positive timedelta"):
+        AvailableMemberEntry(user_id=222, display_name="Nate", available_until_utc=t2, remaining=timedelta(seconds=-1))
+
+    find_res = FindAvailableUsersResult(
+        guild_id=111,
+        target_utc=t1,
+        is_now=True,
+        lookahead_days=7,
+        entries=(member_entry,),
+    )
+    assert find_res.total_count == 1
+    assert find_res.is_empty is False
+    assert FindAvailableUsersResult(guild_id=111, target_utc=t1, is_now=True).is_empty is True
+    with pytest.raises(ValueError, match="lookahead_days"):
+        FindAvailableUsersResult(guild_id=111, target_utc=t1, is_now=True, lookahead_days=0)
+    for dto, field_name, val in (
+        (avail_win, "user_id", 1),
+        (member_entry, "display_name", "X"),
+        (find_res, "is_now", False),
+    ):
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(dto, field_name, val)
 
 
 async def test_load_user_availability_and_effective_view(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -413,3 +479,167 @@ async def test_per_user_lock_serializes_concurrent_availability_mutations(
         actions.save_prepared_weekly_availability(user=222, prepared=prepared_tue, now=t0, locks=locks),
     )
     assert max_concurrent == 1
+
+
+async def test_find_available_users_prereqs_short_circuits_sorting_and_classicrank_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)  # 10:00 AM PST
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 111
+    ctx = GuildContext(guild_id=111, guild=guild, now=now)
+
+    # 1. Missing guild & bot -> GUILD_ONLY
+    with pytest.raises(AvailabilityError) as no_guild_exc:
+        await actions.find_available_users(requester=100, ctx=GuildContext(guild_id=111, now=now))
+    assert no_guild_exc.value.code is CommonErrorCode.GUILD_ONLY
+
+    # 2. Missing caller timezone -> TIMEZONE_REQUIRED with action="find" (even when raw_when=None)
+    get_settings_mock = AsyncMock(return_value=UserSettings(user_id=100, timezone=None))
+    resolve_avail_mock = AsyncMock(return_value=())
+    resolve_members_mock = AsyncMock(return_value={})
+    get_chars_mock = AsyncMock(return_value={})
+    cr_lookup_mock = AsyncMock()
+    monkeypatch.setattr(actions, "get_user_settings", get_settings_mock)
+    monkeypatch.setattr(actions, "resolve_available_users_at_utc", resolve_avail_mock)
+    monkeypatch.setattr(actions, "resolve_guild_member_display_names", resolve_members_mock)
+    monkeypatch.setattr(actions, "get_first_user_characters", get_chars_mock)
+    monkeypatch.setattr(actions, "lookup_classicrank_characters", cr_lookup_mock)
+
+    with pytest.raises(AvailabilityError) as tz_exc:
+        await actions.find_available_users(requester=100, ctx=ctx, raw_when=None)
+    assert tz_exc.value.code is AvailabilityErrorCode.TIMEZONE_REQUIRED
+    assert tz_exc.value.context.action == "find"
+    resolve_avail_mock.assert_not_awaited()
+
+    # 3. Invalid <when> fails before resolve_available_users_at_utc
+    get_settings_mock.return_value = UserSettings(user_id=100, timezone="America/Los_Angeles")
+    with pytest.raises(AvailabilityError) as bad_when_exc:
+        await actions.find_available_users(requester=100, ctx=ctx, raw_when="tomorrow")
+    assert bad_when_exc.value.code is AvailabilityErrorCode.INVALID_FIND_TIME
+    assert bad_when_exc.value.context.find_reason is AvailabilityFindTimeReason.MISSING_TIME
+    resolve_avail_mock.assert_not_awaited()
+
+    # 4. Empty global availability short-circuits member/character/ClassicRank lookups (also tests bot.get_guild)
+    bot_mock = MagicMock()
+    bot_mock.get_guild.return_value = guild
+    bot_ctx = GuildContext(guild_id=111, bot=bot_mock, now=now)
+    empty_global = await actions.find_available_users(requester=100, ctx=bot_ctx, raw_when="in 2hrs")
+    assert empty_global.is_empty is True
+    assert empty_global.target_utc == now + timedelta(hours=2)
+    assert empty_global.is_now is False
+    resolve_avail_mock.assert_awaited_once_with(target_utc=now + timedelta(hours=2), lookahead_days=7)
+    resolve_members_mock.assert_not_awaited()
+    get_chars_mock.assert_not_awaited()
+    cr_lookup_mock.assert_not_awaited()
+
+    # 5. Global users none in current server short-circuits character/ClassicRank lookups
+    resolve_avail_mock.return_value = (
+        AvailableUserWindow(user_id=999, available_until_utc=now + timedelta(hours=2), remaining=timedelta(hours=2)),
+    )
+    resolve_members_mock.return_value = {}
+    empty_server = await actions.find_available_users(requester=100, ctx=ctx)
+    assert empty_server.is_empty is True
+    assert empty_server.is_now is True
+    get_chars_mock.assert_not_awaited()
+    cr_lookup_mock.assert_not_awaited()
+
+    # 6. Full orchestration + deterministic ordering + requester discord.Member passed as known_members
+    target_utc = now
+    requester_member = MagicMock(spec=discord.Member)
+    requester_member.id = 100
+    requester_member.guild = guild
+
+    resolve_avail_mock.return_value = (
+        AvailableUserWindow(
+            user_id=10, available_until_utc=target_utc + timedelta(hours=2), remaining=timedelta(hours=2)
+        ),
+        AvailableUserWindow(
+            user_id=20, available_until_utc=target_utc + timedelta(hours=5), remaining=timedelta(hours=5)
+        ),
+        AvailableUserWindow(
+            user_id=30,
+            available_until_utc=target_utc + timedelta(days=7),
+            remaining=timedelta(days=7),
+            extends_beyond_lookahead=True,
+        ),
+        AvailableUserWindow(
+            user_id=40, available_until_utc=target_utc + timedelta(hours=2), remaining=timedelta(hours=2)
+        ),
+        AvailableUserWindow(
+            user_id=50, available_until_utc=target_utc + timedelta(hours=1), remaining=timedelta(hours=1)
+        ),
+        AvailableUserWindow(
+            user_id=60, available_until_utc=target_utc + timedelta(hours=8), remaining=timedelta(hours=8)
+        ),
+        AvailableUserWindow(
+            user_id=70, available_until_utc=target_utc + timedelta(hours=9), remaining=timedelta(hours=9)
+        ),
+        AvailableUserWindow(
+            user_id=999, available_until_utc=target_utc + timedelta(hours=9), remaining=timedelta(hours=9)
+        ),
+    )
+    resolve_members_mock.return_value = {
+        10: "Bob",
+        20: "Carol",
+        30: "Dan",
+        40: "Alice",
+        50: "Eve",
+        60: "Frank",
+        70: "Grace",
+    }
+    get_chars_mock.return_value = {
+        10: UserCharacter(id=1, user_id=10, name="CharBob", normalized_name="charbob", created_at=now),
+        20: UserCharacter(id=2, user_id=20, name="CharCarol", normalized_name="charcarol", created_at=now),
+        30: UserCharacter(id=3, user_id=30, name="CharDan", normalized_name="chardan", created_at=now),
+        40: UserCharacter(id=4, user_id=40, name="CharAlice", normalized_name="charalice", created_at=now),
+        50: UserCharacter(id=5, user_id=50, name="CharEve", normalized_name="chareve", created_at=now),
+        60: UserCharacter(id=6, user_id=60, name="CharFrank", normalized_name="charfrank", created_at=now),
+    }
+
+    def _cr_res(name: str, level: int) -> tuple[str, ClassicRankLookupResult]:
+        return (
+            name,
+            ClassicRankLookupResult(
+                character=ClassicRankCharacter(world="windia", name=name, display_name=name, level=level, fame=5),
+                fetched_at=now,
+                source=ClassicRankLookupSource.CACHE,
+            ),
+        )
+
+    cr_lookup_mock.return_value = ClassicRankBatchLookupResult(
+        results=(
+            _cr_res("CharEve", 120),
+            _cr_res("CharDan", 60),
+            _cr_res("CharCarol", 60),
+            _cr_res("CharAlice", 60),
+            _cr_res("CharBob", 60),
+        ),
+        missing_names=("CharFrank",),
+    )
+
+    result = await actions.find_available_users(requester=requester_member, ctx=ctx)
+    assert resolve_members_mock.await_args.kwargs["known_members"] == {100: requester_member}
+    assert resolve_members_mock.await_args.kwargs["user_ids"] == [10, 20, 30, 40, 50, 60, 70, 999]
+    assert get_chars_mock.await_args.kwargs["user_ids"] == [10, 20, 30, 40, 50, 60, 70]
+    assert result.total_count == 7
+    assert result.is_empty is False
+    # Order: Eve (120) > Dan (60, 7+ days) > Carol (60, 5h) > Alice (60, 2h) > Bob (60, 2h) > Frank > Grace
+    assert [e.user_id for e in result.entries] == [50, 30, 20, 40, 10, 60, 70]
+    assert result.entries[5].character_name == "CharFrank"
+    assert result.entries[5].classicrank_character is None
+    assert result.entries[6].character_name is None
+
+    # 7. ClassicRank failures degrade gracefully while keeping registered character names
+    for cr_err in (
+        ClassicRankError.upstream_unavailable(reason="down"),
+        ClassicRankError.auth_failed(status_code=401, reason="bad_key"),
+        RuntimeError("unexpected cr failure"),
+    ):
+        cr_lookup_mock.side_effect = cr_err
+        degraded = await actions.find_available_users(requester=100, ctx=ctx)
+        assert degraded.total_count == 7
+        assert all(e.classicrank_character is None for e in degraded.entries)
+        # Grace (no char) stays last; remaining sorted by duration descending (Dan 7+d, Frank 8h, Carol 5h, ...)
+        assert [e.user_id for e in degraded.entries] == [30, 60, 20, 40, 10, 50, 70]
+        assert degraded.entries[1].character_name == "CharFrank"

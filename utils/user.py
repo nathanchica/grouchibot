@@ -16,6 +16,8 @@ USER_BOT_CACHE_TTL_SECONDS: Final[int] = 3600
 DISPLAY_NAME_CACHE_MAXSIZE: Final[int] = 4096
 DISPLAY_NAME_CACHE_TTL_SECONDS: Final[int] = 600
 DISPLAY_NAME_FETCH_CONCURRENCY: Final[int] = 5
+GUILD_MEMBER_CACHE_MAXSIZE: Final[int] = 4096
+GUILD_MEMBER_CACHE_TTL_SECONDS: Final[int] = 600
 _USER_MENTION_OR_ID_RE: Final[re.Pattern[str]] = re.compile(r"^(?:<@!?([0-9]{15,22})>|([0-9]{15,22}))$")
 _USER_MENTION_PREFIX_RE: Final[re.Pattern[str]] = re.compile(r"<@!?([0-9]{15,22})>")
 _ROLE_MENTION_PREFIX_RE: Final[re.Pattern[str]] = re.compile(r"<@&[0-9]{15,22}>")
@@ -398,6 +400,105 @@ async def resolve_display_names(
     fetched = await asyncio.gather(*(_resolve_one(user_id_str) for user_id_str in uncached))
     for user_id_str, display_name in fetched:
         resolved[user_id_str] = display_name
+    return resolved
+
+
+@alru_cache(maxsize=GUILD_MEMBER_CACHE_MAXSIZE, ttl=GUILD_MEMBER_CACHE_TTL_SECONDS)
+async def _fetch_cached_guild_member_display_name(
+    *,
+    guild: discord.Guild,
+    user_id: int,
+) -> str | None:
+    """Fetches a guild member via REST and caches their display name, or `None` if absent/bot.
+
+    Transient `discord.HTTPException` errors (other than `NotFound`) are left uncached so
+    subsequent requests can retry.
+    """
+    try:
+        member = await guild.fetch_member(user_id)
+    except discord.NotFound:
+        return None
+    if is_bot_or_system_user(member):
+        return None
+    return _extract_nonempty_display_name(member) or f"User {user_id}"
+
+
+def clear_guild_member_cache() -> None:
+    """Clears all cached guild membership / display-name fetch entries."""
+    _fetch_cached_guild_member_display_name.cache_clear()
+
+
+async def resolve_guild_member_display_names(
+    *,
+    guild: discord.Guild | None,
+    user_ids: Sequence[int],
+    known_members: Mapping[int, discord.Member] | None = None,
+) -> dict[int, str]:
+    """Filters `user_ids` to verified non-bot current guild members mapped to their display names."""
+    if guild is None or not user_ids:
+        return {}
+
+    resolved: dict[int, str] = {}
+    uncached: list[int] = []
+    seen: set[int] = set()
+    is_chunked = getattr(guild, "chunked", False) is True
+
+    for uid in user_ids:
+        if isinstance(uid, bool) or not isinstance(uid, int) or uid <= 0 or uid in seen:
+            continue
+        seen.add(uid)
+
+        if known_members is not None and uid in known_members:
+            member = known_members[uid]
+            if not is_bot_or_system_user(member):
+                resolved[uid] = _extract_nonempty_display_name(member) or f"User {uid}"
+            continue
+
+        cached_member = guild.get_member(uid)
+        if cached_member is not None:
+            if not is_bot_or_system_user(cached_member):
+                resolved[uid] = _extract_nonempty_display_name(cached_member) or f"User {uid}"
+            continue
+
+        if is_chunked:
+            continue
+
+        uncached.append(uid)
+
+    if not uncached:
+        return resolved
+
+    semaphore = asyncio.Semaphore(DISPLAY_NAME_FETCH_CONCURRENCY)
+    rate_limited = False
+
+    async def _resolve_one(uid: int) -> tuple[int, str | None]:
+        nonlocal rate_limited
+        if rate_limited:
+            return uid, None
+        try:
+            async with semaphore:
+                if rate_limited:
+                    return uid, None
+                name = await _fetch_cached_guild_member_display_name(
+                    guild=guild,
+                    user_id=uid,
+                )
+        except discord.HTTPException as err:
+            if err.status == 429:
+                rate_limited = True
+            logger.warning(
+                "Failed to verify guild member %s in server %s (status=%s)",
+                uid,
+                getattr(guild, "id", None),
+                err.status,
+            )
+            return uid, None
+        return uid, name
+
+    fetched = await asyncio.gather(*(_resolve_one(uid) for uid in uncached))
+    for uid, display_name in fetched:
+        if display_name is not None:
+            resolved[uid] = display_name
     return resolved
 
 
