@@ -1,6 +1,6 @@
 # Usage Metrics & Reporting Guide
 
-Grouchibot tracks lightweight, privacy-conscious usage, retention, and engineering efficiency metrics directly in PostgreSQL using daily rollups (`data/metrics/`). All metric recording is **non-blocking and in-memory**, flushing to PostgreSQL in batches every 60 seconds only when buffered activity exists (plus a clean drain on shutdown).
+Grouchibot tracks lightweight, privacy-conscious usage, retention, and engineering efficiency metrics directly in PostgreSQL using daily rollups (`data/metrics/`). All metric recording is **non-blocking and in-memory**; periodic 60-second flushes write to PostgreSQL only when active (non-passive) usage or DB activity is buffered, while purely in-memory passive counters (`PASSIVE_METRIC_KEYS` such as `reaction.fast_path.dropped` and cache hits) piggyback on the next active flush, the daily UTC snapshot, or shutdown drain so idle servers do not wake PostgreSQL.
 
 ---
 

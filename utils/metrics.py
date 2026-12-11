@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, date, datetime
 from typing import Final
 
@@ -14,6 +14,7 @@ from data.metrics.constants import (
     LATENCY_BUCKETS,
     METRIC_KEY_MAX_LENGTH,
     METRIC_KEY_PATTERN,
+    PASSIVE_METRIC_KEYS,
     MetricActorType,
     MetricUserType,
     merge_actor_types,
@@ -99,6 +100,7 @@ class MetricsCollector:
         snapshot_interval_seconds: float = DEFAULT_SNAPSHOT_INTERVAL_SECONDS,
         max_buffered_counters: int = DEFAULT_MAX_BUFFERED_COUNTERS,
         max_buffered_actors: int = DEFAULT_MAX_BUFFERED_ACTORS,
+        passive_metric_keys: Iterable[str] = PASSIVE_METRIC_KEYS,
         now_fn: Callable[[], datetime] = _utc_now,
     ) -> None:
         if flush_interval_seconds <= 0:
@@ -116,10 +118,14 @@ class MetricsCollector:
         self._snapshot_interval_seconds = snapshot_interval_seconds
         self._max_buffered_counters = max_buffered_counters
         self._max_buffered_actors = max_buffered_actors
+        self._passive_metric_keys: frozenset[str] = frozenset(
+            key.strip().lower() for key in passive_metric_keys if isinstance(key, str) and key.strip()
+        )
         self._now_fn = now_fn
 
         self._counters: dict[tuple[date, int, str, MetricUserType], int] = {}
         self._actors: dict[tuple[date, int, int], tuple[MetricActorType, datetime, datetime]] = {}
+        self._has_active_activity: bool = False
         self._flush_lock = asyncio.Lock()
         self._snapshot_lock = asyncio.Lock()
         self._stop_event: asyncio.Event | None = None
@@ -168,6 +174,8 @@ class MetricsCollector:
             self._counters[key] = delta
         else:
             self._counters[key] = existing + delta
+        if normalized_key not in self._passive_metric_keys:
+            self._has_active_activity = True
 
     def record_actor(
         self,
@@ -200,6 +208,7 @@ class MetricsCollector:
             merged_first = min(existing[1], now)
             merged_last = max(existing[2], now)
             self._actors[key] = (merged_type, merged_first, merged_last)
+        self._has_active_activity = True
 
     def observe_latency_ms(
         self,
@@ -230,6 +239,19 @@ class MetricsCollector:
         """Returns the number of distinct actor keys currently buffered in memory."""
         return len(self._actors)
 
+    @property
+    def has_active_activity(self) -> bool:
+        """Returns True when buffered metrics include at least one non-passive counter or actor."""
+        return self._has_active_activity
+
+    def _recompute_active_flag(self) -> None:
+        if self._actors:
+            self._has_active_activity = True
+            return
+        self._has_active_activity = any(
+            metric_key not in self._passive_metric_keys for (_, _, metric_key, _) in self._counters
+        )
+
     def _remerge_counters(self, *, pending: dict[tuple[date, int, str, MetricUserType], int]) -> None:
         for key, delta in pending.items():
             existing = self._counters.get(key)
@@ -254,16 +276,19 @@ class MetricsCollector:
             elif len(self._actors) < self._max_buffered_actors:
                 self._actors[key] = (user_type, first_seen_at, last_seen_at)
 
-    async def flush_once(self) -> FlushUsageMetricsResult:
-        """Swaps out pending buffers and flushes them via `flush_fn`, skipping DB writes when empty."""
+    async def flush_once(self, *, only_if_active: bool = False) -> FlushUsageMetricsResult:
+        """Swaps out pending buffers and flushes them via `flush_fn`, skipping DB writes when empty or passive-only."""
         async with self._flush_lock:
             if not self._counters and not self._actors:
+                return FlushUsageMetricsResult(counters_upserted=0, actors_upserted=0)
+            if only_if_active and not self._has_active_activity:
                 return FlushUsageMetricsResult(counters_upserted=0, actors_upserted=0)
 
             pending_counters = self._counters
             pending_actors = self._actors
             self._counters = {}
             self._actors = {}
+            self._has_active_activity = False
 
             if self._flush_fn is None:
                 return FlushUsageMetricsResult(counters_upserted=0, actors_upserted=0)
@@ -303,17 +328,20 @@ class MetricsCollector:
                         exc_info=True,
                     )
                     self._remerge_actors(pending=pending_actors)
+                    self._recompute_active_flag()
                     return FlushUsageMetricsResult(counters_upserted=0, actors_upserted=0)
                 logger.warning("Failed to flush buffered usage metrics; re-queuing batch", exc_info=True)
                 self._remerge_counters(pending=pending_counters)
                 self._remerge_actors(pending=pending_actors)
+                self._recompute_active_flag()
                 return FlushUsageMetricsResult(counters_upserted=0, actors_upserted=0)
 
     async def capture_snapshot_if_due(self, *, force: bool = False) -> bool:
-        """Invokes `snapshot_fn` once per UTC date (or immediately when `force=True`)."""
+        """Invokes `snapshot_fn` once per UTC date (or immediately when `force=True`) and drains pending metrics."""
         if self._snapshot_fn is None or self._closed:
             return False
 
+        captured = False
         async with self._snapshot_lock:
             now = self._resolve_now()
             today = now.date()
@@ -330,7 +358,11 @@ class MetricsCollector:
                 return False
             self._last_snapshot_day = today
             self._last_snapshot_failure_monotonic = None
-            return True
+            captured = True
+
+        if captured:
+            await self.flush_once()
+        return captured
 
     def start(self) -> None:
         """Starts the periodic background flush/snapshot task on the active event loop."""
@@ -354,7 +386,7 @@ class MetricsCollector:
                 break
             except TimeoutError:
                 pass
-            await self.flush_once()
+            snapshot_captured = False
             if (
                 self._snapshot_fn is not None
                 and self._last_snapshot_day != self._resolve_now().date()
@@ -363,7 +395,9 @@ class MetricsCollector:
                     or (loop.time() - self._last_snapshot_failure_monotonic) >= self._snapshot_interval_seconds
                 )
             ):
-                await self.capture_snapshot_if_due()
+                snapshot_captured = await self.capture_snapshot_if_due()
+            if not snapshot_captured:
+                await self.flush_once(only_if_active=True)
 
     async def aclose(self, *, drain_timeout: float = DEFAULT_CLOSE_DRAIN_TIMEOUT_SECONDS) -> None:
         """Stops the background worker and drains pending metrics within `drain_timeout`."""
