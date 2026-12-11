@@ -30,6 +30,10 @@ def test_parse_availability_command_syntax_routes_and_rejects_invalid() -> None:
         ("special Dec 18 8-10pm", "special"),
         ("clear", "clear"),
         ("clear all", "clear"),
+        ("pause", "pause"),
+        ("PAUSE @bob", "pause"),
+        ("unpause", "unpause"),
+        ("Unpause", "unpause"),
     ):
         parsed = mention_parser.parse_availability_command_syntax(args=raw)
         assert parsed.action == expected_action

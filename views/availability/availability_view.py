@@ -20,6 +20,7 @@ from views.availability.formatting import (
     format_availability_error_message,
     format_availability_not_set_message,
     format_availability_nothing_to_clear_message,
+    format_availability_paused_message,
     format_availability_view_empty_body,
     format_availability_view_footer,
     format_availability_view_header,
@@ -138,6 +139,17 @@ class _ViewInMyTimezoneButton(discord.ui.Button["AvailabilityView"]):
             )
             return
 
+        if localized.target_is_paused:
+            await interaction.edit_original_response(
+                content=format_availability_paused_message(
+                    target_user_id=localized.target_user_id,
+                    is_self=localized.is_self,
+                    is_ephemeral=True,
+                ),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+
         if not localized.target_has_availability:
             await interaction.edit_original_response(
                 content=format_availability_not_set_message(target_user_id=localized.target_user_id),
@@ -251,8 +263,9 @@ class AvailabilityView(ViewContextMixin, discord.ui.LayoutView):
         interaction: discord.Interaction | None = None,
         timeout: float | None = AVAILABILITY_VIEW_TIMEOUT_SECONDS,
     ) -> None:
+        has_visible_schedule = effective_view.target_has_availability and not effective_view.target_is_paused
         has_tz_button = (
-            effective_view.forced_utc and effective_view.target_has_availability and not is_ephemeral
+            effective_view.forced_utc and has_visible_schedule and not is_ephemeral
             if show_timezone_button is None
             else show_timezone_button
         )
@@ -287,12 +300,16 @@ class AvailabilityView(ViewContextMixin, discord.ui.LayoutView):
         self._sync_buttons()
         self.render_layout()
 
+    @property
+    def _has_visible_schedule(self) -> bool:
+        return self.effective_view.target_has_availability and not self.effective_view.target_is_paused
+
     def _capture_message(self, *, interaction: discord.Interaction) -> None:
         if not self.is_ephemeral and self.message is None and interaction.message is not None:
             self.message = interaction.message
 
     def _sync_buttons(self) -> None:
-        self.timezone_button.disabled = self._disabled or not self.effective_view.target_has_availability
+        self.timezone_button.disabled = self._disabled or not self._has_visible_schedule
         self.edit_weekly_button.disabled = self._disabled or not self.effective_view.target_has_timezone
         self.edit_special_button.disabled = self._disabled or not self.effective_view.target_has_timezone
         self.clear_button.disabled = (
@@ -314,16 +331,17 @@ class AvailabilityView(ViewContextMixin, discord.ui.LayoutView):
 
     def render_layout(self, *, note: str | None = None) -> None:
         self._sync_buttons()
+        has_visible_schedule = self._has_visible_schedule
         header_text = format_availability_view_header(
             view=self.effective_view,
             is_ephemeral=self.is_ephemeral,
             target_display_name=self.target_display_name,
-            days=self.days if self.effective_view.target_has_availability else None,
+            days=self.days if has_visible_schedule else None,
             note=note,
         )
         header_item = discord.ui.TextDisplay(header_text)
         reference_date = self.effective_view.display_timezone.local_time.date()
-        if not self.effective_view.target_has_availability:
+        if not has_visible_schedule:
             primary_body_item = discord.ui.TextDisplay(
                 format_availability_view_empty_body(
                     view=self.effective_view,
@@ -343,7 +361,7 @@ class AvailabilityView(ViewContextMixin, discord.ui.LayoutView):
             primary_body_item,
         ]
 
-        if self.effective_view.target_has_availability:
+        if has_visible_schedule:
             if self.effective_view.further_special_days:
                 special_body = format_further_special_days(
                     days=self.effective_view.further_special_days,

@@ -13,7 +13,7 @@ from utils.user import (
     resolve_guild_member_by_id,
 )
 
-AvailabilityMentionAction = Literal["help", "view", "edit", "special", "clear"]
+AvailabilityMentionAction = Literal["help", "view", "edit", "special", "clear", "pause", "unpause"]
 
 _CANONICAL_AVAILABILITY_MENTION_ACTIONS: Final[dict[str, AvailabilityMentionAction]] = {
     "help": "help",
@@ -21,12 +21,16 @@ _CANONICAL_AVAILABILITY_MENTION_ACTIONS: Final[dict[str, AvailabilityMentionActi
     "edit": "edit",
     "special": "special",
     "clear": "clear",
+    "pause": "pause",
+    "unpause": "unpause",
 }
 
 _REDIRECT_AVAILABILITY_ACTIONS: Final[dict[str, AvailabilityMentionAction]] = {
     "edit": "edit",
     "special": "special",
     "clear": "clear",
+    "pause": "pause",
+    "unpause": "unpause",
 }
 
 _VIEW_MENTION_ERROR_CODES: Final[dict[UserMentionErrorReason, AvailabilityErrorCode]] = {

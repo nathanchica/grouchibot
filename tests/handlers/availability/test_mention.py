@@ -128,7 +128,7 @@ async def test_handle_mention_availability_help_and_send_failure() -> None:
     assert is_mention_command_succeeded(context=failed_ctx) is False
 
 
-@pytest.mark.parametrize("action", ["edit", "special", "clear"])
+@pytest.mark.parametrize("action", ["edit", "special", "clear", "pause", "unpause"])
 async def test_handle_mention_availability_redirects_mutation_subcommands(
     action: AvailabilityMentionAction,
 ) -> None:
@@ -224,6 +224,32 @@ async def test_handle_mention_availability_view_renders_public_utc_card_and_hand
     assert empty_ctx.reply.await_args.args == ("<@333> hasn't set their availability yet.",)
     assert "view" not in empty_kwargs
     assert is_mention_command_succeeded(context=empty_ctx) is True
+
+    # Target with paused availability sends a plain non-pinging paused message without rendering a card.
+    paused_ctx = _make_context(actor_id=222)
+    paused_view = EffectiveAvailabilityView(
+        target_user_id=333,
+        is_self=False,
+        target_has_timezone=True,
+        target_has_availability=True,
+        updated_at=now,
+        display_timezone=get_timezone_info(iana="UTC", now=now),
+        viewer_has_timezone=False,
+        effective_days=(),
+        forced_utc=True,
+        target_is_paused=True,
+    )
+    with (
+        patch("handlers.availability.mention.parse_availability_mention_args", new=AsyncMock(return_value=parsed)),
+        patch("handlers.availability.mention.load_availability_view", new=AsyncMock(return_value=paused_view)),
+        patch("handlers.availability.mention.get_embed_color") as mock_color,
+    ):
+        await handle_mention_availability(bot=bot, context=paused_ctx, args=f"view <@{target.id}>")
+    mock_color.assert_not_awaited()
+    paused_kwargs = _assert_non_pinging_reply(paused_ctx.reply)
+    assert paused_ctx.reply.await_args.args == ("<@333> has paused their availabilities.",)
+    assert "view" not in paused_kwargs
+    assert is_mention_command_succeeded(context=paused_ctx) is True
 
     # Send failure stops the view and marks ERROR.
     send_fail_ctx = _make_context(actor_id=222)

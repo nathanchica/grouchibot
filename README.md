@@ -14,7 +14,7 @@ Commands are available as slash commands (`/`) and `@grouchibot` mention command
 - **[Parties](docs/Party.md)** (`/party`, `@grouchibot party`):
   - Create and manage parties, membership rosters, and leaders, and check which party members are available now or at a queried time.
 - **[Availability](docs/Availability.md)** (`/availability`, `@grouchibot availability`):
-  - Manage your recurring weekly schedule and date-specific special hours/days off, and view schedules in your personal timezone or UTC.
+  - Manage your recurring weekly schedule and date-specific special hours/days off, pause or resume availability, and view schedules in your personal timezone or UTC.
 - **[Characters](docs/UserCharacters.md)** (`/characters`, `@grouchibot characters`):
   - Register and manage up to 10 game characters on your account, look up Windia character profiles on ClassicRank, and (for server admins) add or remove characters on a member's list.
 - **[Personal Settings](docs/UserSettings.md)** (`/settings`, `@grouchibot settings`):

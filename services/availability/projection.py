@@ -447,6 +447,7 @@ async def resolve_users_availability_in_utc(
             updated_at_by_user={},
             missing_timezone_user_ids=frozenset(),
             no_availability_user_ids=frozenset(),
+            paused_user_ids=frozenset(),
         )
 
     batch_entries = await get_users_availability(
@@ -459,6 +460,7 @@ async def resolve_users_availability_in_utc(
     updated_at_by_user: dict[int, datetime] = {}
     missing_timezone_user_ids: set[int] = set()
     no_availability_user_ids: set[int] = set()
+    paused_user_ids: set[int] = set()
 
     for entry in batch_entries:
         uid = entry.user_id
@@ -468,6 +470,11 @@ async def resolve_users_availability_in_utc(
 
         if entry.timezone is None:
             missing_timezone_user_ids.add(uid)
+            intervals_by_user[uid] = ()
+            continue
+
+        if snap.is_paused:
+            paused_user_ids.add(uid)
             intervals_by_user[uid] = ()
             continue
 
@@ -491,6 +498,7 @@ async def resolve_users_availability_in_utc(
         updated_at_by_user=updated_at_by_user,
         missing_timezone_user_ids=frozenset(missing_timezone_user_ids),
         no_availability_user_ids=frozenset(no_availability_user_ids),
+        paused_user_ids=frozenset(paused_user_ids),
     )
 
 
@@ -521,7 +529,7 @@ async def resolve_available_users_at_utc(
 
     available: list[AvailableUserWindow] = []
     for entry in batch_entries:
-        if entry.timezone is None or entry.availability.is_empty:
+        if entry.timezone is None or entry.availability.is_paused or entry.availability.is_empty:
             continue
         try:
             intervals = project_user_availability_in_utc(

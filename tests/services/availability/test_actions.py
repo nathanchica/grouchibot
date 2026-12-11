@@ -1,9 +1,11 @@
 import asyncio
 import dataclasses
+import logging
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
+import discord
 import pytest
 
 from data.availability.constants import AvailabilityClearScope, AvailabilityOverrideMode
@@ -14,6 +16,7 @@ from data.availability.types import (
     OverrideAvailabilityWindow,
     ReplaceAvailabilityOverridesResult,
     ReplaceWeeklyAvailabilityResult,
+    SetUserAvailabilityPausedResult,
     UserAvailabilitySnapshot,
     WeeklyAvailabilityWindow,
 )
@@ -22,6 +25,7 @@ from data.common.errors import (
     UserAvailabilityOverrideSpanError,
     UserTimezoneRequiredError,
 )
+from data.config.models import ServerConfig
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from data.metrics.types import FlushUsageMetricsResult
 from data.user_settings.models import UserSettings
@@ -32,6 +36,7 @@ from services.availability.errors import (
     AvailabilityParseIssueCode,
 )
 from services.availability.types import (
+    AvailabilityPauseOutcome,
     LocalAvailabilityWindow,
     PreparedSpecialAvailability,
     PreparedWeeklyAvailability,
@@ -41,7 +46,7 @@ from services.availability.types import (
     UtcAvailabilityInterval,
 )
 from services.context import GuildContext
-from services.errors import EMPTY_ERROR_CONTEXT, CommonErrorCode
+from services.errors import EMPTY_ERROR_CONTEXT, AdminPermissionError, CommonErrorCode
 from utils.lock import KeyedAsyncLock
 from utils.metrics import MetricsCollector, set_metrics_collector
 from utils.timezone import get_timezone_info
@@ -133,6 +138,7 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
     assert state.has_active_overrides is True
     assert state.active_overrides == (future_ov,)
     assert state.total_weekly_minutes == 300
+    assert state.is_paused is False
 
     # Boolean and bot targets rejected
     with pytest.raises(TypeError, match="not bool"):
@@ -179,6 +185,36 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
     assert forced_utc.forced_utc is True
     assert forced_utc.display_timezone.iana == "UTC"
     assert forced_utc.viewer_has_timezone is False
+    assert forced_utc.target_is_paused is False
+
+    # Paused active profile short-circuits projection and marks target_is_paused=True
+    get_avail_mock.return_value = UserAvailabilitySnapshot(
+        user_id=222,
+        updated_at=now,
+        weekly_windows=weekly,
+        is_paused=True,
+    )
+    proj_spy = MagicMock(wraps=actions.project_effective_display_days)
+    monkeypatch.setattr(actions, "project_effective_display_days", proj_spy)
+    paused_view = await actions.load_availability_view(target_user=222, viewer_user=222, now=now)
+    assert paused_view.target_has_availability is True
+    assert paused_view.target_is_paused is True
+    assert paused_view.effective_days == ()
+    assert paused_view.further_special_days == ()
+    proj_spy.assert_not_called()
+
+    # Paused profile with only expired overrides is treated as not set
+    # (target_has_availability=False, target_is_paused=False)
+    get_avail_mock.return_value = UserAvailabilitySnapshot(
+        user_id=222,
+        updated_at=now,
+        weekly_windows=(),
+        overrides=(expired_ov,),
+        is_paused=True,
+    )
+    expired_only_view = await actions.load_availability_view(target_user=222, viewer_user=333, now=now)
+    assert expired_only_view.target_has_availability is False
+    assert expired_only_view.target_is_paused is False
 
 
 async def test_prepare_and_save_prepared_weekly_and_special_actions(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -411,5 +447,204 @@ async def test_per_user_lock_serializes_concurrent_availability_mutations(
     await asyncio.gather(
         actions.save_prepared_weekly_availability(user=222, prepared=prepared_mon, now=t0, locks=locks),
         actions.save_prepared_weekly_availability(user=222, prepared=prepared_tue, now=t0, locks=locks),
+    )
+    assert max_concurrent == 1
+
+
+def _make_guild_member(*, user_id: int, guild_id: int = 111, is_admin: bool = False, bot: bool = False) -> MagicMock:
+    member = MagicMock(spec=discord.Member)
+    member.id = user_id
+    member.guild = MagicMock(spec=discord.Guild)
+    member.guild.id = guild_id
+    member.bot = bot
+    member.system = False
+    member.roles = []
+    perms = discord.Permissions(administrator=is_admin)
+    member.guild_permissions = perms
+    return member
+
+
+async def test_pause_and_unpause_user_availability_self_admin_and_locks(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    t0 = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    get_settings_mock = AsyncMock(return_value=UserSettings(user_id=222, timezone=None))
+    get_avail_mock = AsyncMock(return_value=UserAvailabilitySnapshot(user_id=222))
+    set_paused_mock = AsyncMock()
+    clear_mock = AsyncMock()
+    monkeypatch.setattr(actions, "get_user_settings", get_settings_mock)
+    monkeypatch.setattr(actions, "get_user_availability", get_avail_mock)
+    monkeypatch.setattr(actions.data_mutations, "set_user_availability_paused", set_paused_mock)
+    monkeypatch.setattr(actions.data_mutations, "clear_user_availability", clear_mock)
+
+    # Self without timezone or availability -> NO_AVAILABILITY without touching DB pause mutation
+    no_tz_res = await actions.pause_user_availability(user=222, now=t0)
+    assert no_tz_res.outcome is AvailabilityPauseOutcome.NO_AVAILABILITY
+    assert no_tz_res.changed is False
+    assert no_tz_res.is_paused is False
+    set_paused_mock.assert_not_awaited()
+    clear_mock.assert_not_awaited()
+
+    # Expired-only overrides -> prunes stale rows and returns NO_AVAILABILITY
+    get_settings_mock.return_value = UserSettings(user_id=222, timezone="UTC")
+    get_avail_mock.return_value = UserAvailabilitySnapshot(
+        user_id=222,
+        updated_at=t0,
+        overrides=(AvailabilityOverride(date(2026, 12, 9), AvailabilityOverrideMode.REPLACE, ()),),
+        is_paused=True,
+    )
+    expired_res = await actions.pause_user_availability(user=222, now=t0)
+    assert expired_res.outcome is AvailabilityPauseOutcome.NO_AVAILABILITY
+    clear_mock.assert_awaited_once_with(user_id=222, curr_time=t0, scope=AvailabilityClearScope.ALL)
+    set_paused_mock.assert_not_awaited()
+
+    # Active schedule: pause -> PAUSED, pause again -> ALREADY_PAUSED, unpause -> UNPAUSED, unpause again -> NOT_PAUSED
+    weekly = (WeeklyAvailabilityWindow(day_of_week=0, start_minute=1080, end_minute=1380),)
+    unpaused_snap = UserAvailabilitySnapshot(user_id=222, updated_at=t0, weekly_windows=weekly, is_paused=False)
+    paused_snap = UserAvailabilitySnapshot(user_id=222, updated_at=t0, weekly_windows=weekly, is_paused=True)
+    get_avail_mock.return_value = unpaused_snap
+
+    set_paused_mock.return_value = SetUserAvailabilityPausedResult(
+        availability=paused_snap,
+        changed=True,
+        has_profile=True,
+    )
+    ctx = GuildContext(guild_id=111, now=t0)
+    self_member = _make_guild_member(user_id=222, is_admin=False)
+    # Passing user=actor skips admin check cleanly
+    auth_spy = AsyncMock()
+    monkeypatch.setattr(actions, "authorize_server_admin", auth_spy)
+
+    paused_res = await actions.pause_user_availability(user=self_member, actor=self_member, ctx=ctx)
+    assert paused_res.outcome is AvailabilityPauseOutcome.PAUSED
+    assert paused_res.changed is True
+    assert paused_res.is_paused is True
+    auth_spy.assert_not_awaited()
+
+    get_avail_mock.return_value = paused_snap
+    set_paused_mock.return_value = SetUserAvailabilityPausedResult(
+        availability=paused_snap,
+        changed=False,
+        has_profile=True,
+    )
+    already_paused_res = await actions.pause_user_availability(user=self_member, actor=self_member, ctx=ctx)
+    assert already_paused_res.outcome is AvailabilityPauseOutcome.ALREADY_PAUSED
+    assert already_paused_res.changed is False
+    assert already_paused_res.is_paused is True
+
+    set_paused_mock.return_value = SetUserAvailabilityPausedResult(
+        availability=unpaused_snap,
+        changed=True,
+        has_profile=True,
+    )
+    unpaused_res = await actions.unpause_user_availability(user=self_member, actor=self_member, ctx=ctx)
+    assert unpaused_res.outcome is AvailabilityPauseOutcome.UNPAUSED
+    assert unpaused_res.changed is True
+    assert unpaused_res.is_paused is False
+
+    get_avail_mock.return_value = unpaused_snap
+    set_paused_mock.return_value = SetUserAvailabilityPausedResult(
+        availability=unpaused_snap,
+        changed=False,
+        has_profile=True,
+    )
+    not_paused_res = await actions.unpause_user_availability(user=self_member, actor=self_member, ctx=ctx)
+    assert not_paused_res.outcome is AvailabilityPauseOutcome.NOT_PAUSED
+    assert not_paused_res.changed is False
+
+    # Defensive has_profile=False
+    set_paused_mock.return_value = SetUserAvailabilityPausedResult(
+        availability=UserAvailabilitySnapshot(user_id=222),
+        changed=False,
+        has_profile=False,
+    )
+    defensive_res = await actions.pause_user_availability(user=222, now=t0)
+    assert defensive_res.outcome is AvailabilityPauseOutcome.NO_AVAILABILITY
+
+    # Admin moderation checks: missing ctx -> GUILD_ONLY, non-admin -> AdminPermissionError,
+    # non-member/wrong-guild -> MEMBER_NOT_FOUND, bot -> BOT_TARGET, authorized admin -> success + audit log
+    target_member = _make_guild_member(user_id=333, guild_id=111)
+    admin_member = _make_guild_member(user_id=999, guild_id=111, is_admin=True)
+    non_admin_member = _make_guild_member(user_id=888, guild_id=111, is_admin=False)
+
+    with pytest.raises(AvailabilityError) as guild_exc:
+        await actions.pause_user_availability(user=target_member, actor=admin_member, ctx=None, now=t0)
+    assert guild_exc.value.code is CommonErrorCode.GUILD_ONLY
+
+    # Use real authorize_server_admin backed by get_server_config
+    from services import common as services_common
+
+    monkeypatch.setattr(actions, "authorize_server_admin", services_common.authorize_server_admin)
+    monkeypatch.setattr(services_common, "get_server_config", AsyncMock(return_value=ServerConfig(server_id=111)))
+
+    with pytest.raises(AdminPermissionError):
+        await actions.pause_user_availability(user=target_member, actor=non_admin_member, ctx=ctx)
+
+    with pytest.raises(AvailabilityError) as missing_member_exc:
+        await actions.pause_user_availability(user=333, actor=admin_member, ctx=ctx)
+    assert missing_member_exc.value.code is AvailabilityErrorCode.MEMBER_NOT_FOUND
+
+    wrong_guild_member = _make_guild_member(user_id=333, guild_id=999)
+    with pytest.raises(AvailabilityError) as wrong_guild_exc:
+        await actions.pause_user_availability(user=wrong_guild_member, actor=admin_member, ctx=ctx)
+    assert wrong_guild_exc.value.code is AvailabilityErrorCode.MEMBER_NOT_FOUND
+
+    bot_member = _make_guild_member(user_id=444, guild_id=111, bot=True)
+    with pytest.raises(AvailabilityError) as bot_exc:
+        await actions.pause_user_availability(user=bot_member, actor=admin_member, ctx=ctx)
+    assert bot_exc.value.code is AvailabilityErrorCode.BOT_TARGET
+
+    get_settings_mock.return_value = UserSettings(user_id=333, timezone="UTC")
+    target_unpaused = UserAvailabilitySnapshot(user_id=333, updated_at=t0, weekly_windows=weekly, is_paused=False)
+    target_paused = UserAvailabilitySnapshot(user_id=333, updated_at=t0, weekly_windows=weekly, is_paused=True)
+    get_avail_mock.return_value = target_unpaused
+    set_paused_mock.return_value = SetUserAvailabilityPausedResult(
+        availability=target_paused,
+        changed=True,
+        has_profile=True,
+    )
+    with caplog.at_level(logging.INFO, logger="services.availability.actions"):
+        admin_res = await actions.pause_user_availability(user=target_member, actor=admin_member, ctx=ctx)
+    assert admin_res.outcome is AvailabilityPauseOutcome.PAUSED
+    assert any("Admin 999 paused availability for user 333 in server 111" in rec.message for rec in caplog.records)
+
+    await collector.flush_once()
+    counters, _, _ = flush_mock.await_args.args
+    counter_map = {(c.server_id, c.metric_key, c.user_type): c.delta for c in counters}
+    assert counter_map == {
+        (111, MetricName.USER_AVAILABILITY_PAUSED, MetricUserType.REGULAR): 1,
+        (111, MetricName.USER_AVAILABILITY_PAUSED, MetricUserType.ADMIN): 1,
+        (111, MetricName.USER_AVAILABILITY_UNPAUSED, MetricUserType.REGULAR): 1,
+    }
+
+    # Per-user lock serialization for concurrent pause/unpause calls
+    active = 0
+    max_concurrent = 0
+
+    async def _slow_set_paused(
+        *, user_id: int, is_paused: bool, curr_time: datetime
+    ) -> SetUserAvailabilityPausedResult:
+        nonlocal active, max_concurrent
+        del curr_time
+        active += 1
+        max_concurrent = max(max_concurrent, active)
+        await asyncio.sleep(0.02)
+        active -= 1
+        return SetUserAvailabilityPausedResult(
+            availability=UserAvailabilitySnapshot(user_id=user_id, weekly_windows=weekly, is_paused=is_paused),
+            changed=True,
+            has_profile=True,
+        )
+
+    monkeypatch.setattr(actions.data_mutations, "set_user_availability_paused", _slow_set_paused)
+    locks: KeyedAsyncLock[int] = KeyedAsyncLock()
+    await asyncio.gather(
+        actions.pause_user_availability(user=222, now=t0, locks=locks),
+        actions.unpause_user_availability(user=222, now=t0, locks=locks),
     )
     assert max_concurrent == 1

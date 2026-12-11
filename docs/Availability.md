@@ -12,11 +12,13 @@ Each Discord user can maintain a personal recurring weekly availability schedule
 | `/availability edit` | Ephemeral modal | Opens a pre-filled multi-line editor for your recurring weekly schedule (leave blank to clear weekly hours). |
 | `/availability special` | Ephemeral modal | Opens a pre-filled multi-line editor for all of your active special hours and days off (leave blank to clear all special hours). |
 | `/availability clear [scope]` | Ephemeral confirmation | Prompts before clearing `all` saved availability, `weekly` hours only, or `special` hours only. |
+| `/availability pause [user]` | Ephemeral status | Pauses your availability so you are hidden from `/party availability` searches (`user` is admin only). |
+| `/availability unpause [user]` | Ephemeral status | Resumes your paused availability so you appear in `/party availability` searches again (`user` is admin only). |
 | `@grouchibot availability [@user]` *(alias: `avail`)* | Public message | Posts the target user's (or your own) availability card in **UTC** with a **View in My Timezone** button, without pinging anyone. |
 | `@grouchibot availability help` *(or `avail help`)* | Public message | Displays the mention command usage summary. |
 | `/party availability <alias> [when]` / `@grouchibot party <alias> availability [when]` *(alias: `avail`)* | Public paginated card | Finds active members of `<alias>` available at `<when>` (`now` by default; accepts e.g. `in 2hrs`, `6pm`, `tomorrow 6pm`, `fri 6pm`, `dec 12 3pm`; date-only inputs without a time are rejected). Requires your personal timezone to be set. See the [Party Guide](Party.md) for details. |
 
-> **Slash-only edits & expired sweeps:** `@grouchibot avail edit`, `special`, and `clear` redirect to their `/availability` slash commands so personal schedule edits stay ephemeral. Expired special-date overrides older than 2 UTC days are automatically pruned in the background once per UTC day (and on bot startup) alongside the daily metrics snapshot.
+> **Slash-only edits & expired sweeps:** `@grouchibot avail edit`, `special`, `clear`, `pause`, and `unpause` redirect to their `/availability` slash commands so personal schedule edits stay ephemeral. Expired special-date overrides older than 2 UTC days are automatically pruned in the background once per UTC day (and on bot startup) alongside the daily metrics snapshot.
 
 ---
 
@@ -31,6 +33,15 @@ Each Discord user can maintain a personal recurring weekly availability schedule
   - Changing your timezone keeps your saved local wall-clock hours and dates and interprets them in the new timezone.
   - Clearing your timezone requires confirmation if you have saved availability and deletes your saved schedule (weekly and special) together with your timezone so hours are never left without a zone.
   - Exact IANA timezone identifiers are never exposed publicly in channel messages.
+
+---
+
+## Pausing & Resuming Availability
+
+- **Hiding from searches & views:** Running `/availability pause` keeps your saved weekly and special hours intact while hiding you from `/party availability` (`@grouchibot party <alias> avail`) searches. Anyone viewing your availability via `/availability view`, `@grouchibot avail`, or **View in My Timezone** sees a notice that your availabilities are currently paused instead of your schedule.
+- **Re-pausing reminder:** Running `/availability pause` when already paused returns a notice that your availabilities are currently paused and reminds you to use `/availability unpause` to unpause.
+- **Preserved across edits:** Updating weekly or special hours (or clearing only one scope while other hours remain) preserves your paused status; clearing `all` saved availability, clearing your timezone, or having expired-only special hours pruned resets paused status.
+- **Admin moderation (`user`):** Passing `user` to `/availability pause` or `/availability unpause` requires server admin access (configured Admin Roles, or Discord `Moderate Members` / `Administrator` when unset), targets a non-bot member of the server, applies globally across servers, and writes an audit log entry. Targeting yourself behaves identically to omitting `user` with no admin check.
 
 ---
 

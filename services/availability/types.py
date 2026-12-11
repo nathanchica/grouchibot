@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from enum import IntEnum
+from enum import IntEnum, StrEnum
 from typing import Final, assert_never
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -319,6 +319,7 @@ class ProjectedUsersAvailability:
     updated_at_by_user: dict[int, datetime]
     missing_timezone_user_ids: frozenset[int]
     no_availability_user_ids: frozenset[int]
+    paused_user_ids: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,6 +394,11 @@ class UserAvailabilityState:
         """Returns True when the user has either weekly windows or active overrides."""
         return bool(self.weekly_windows or self.active_overrides)
 
+    @property
+    def is_paused(self) -> bool:
+        """Returns True when the user's availability schedule is currently paused."""
+        return self.snapshot.is_paused
+
     def has_active_for_scope(self, *, scope: AvailabilityClearScope) -> bool:
         """Returns True when the user has active availability data within `scope`."""
         match scope:
@@ -432,6 +438,36 @@ class EffectiveAvailabilityView:
     effective_days: tuple[ProjectedDisplayDay, ...]
     further_special_days: tuple[ProjectedDisplayDay, ...] = ()
     forced_utc: bool = False
+    target_is_paused: bool = False
+
+
+class AvailabilityPauseOutcome(StrEnum):
+    """Outcomes when toggling a user's availability pause state."""
+
+    PAUSED = "paused"
+    ALREADY_PAUSED = "already_paused"
+    UNPAUSED = "unpaused"
+    NOT_PAUSED = "not_paused"
+    NO_AVAILABILITY = "no_availability"
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateAvailabilityPauseResult:
+    """Outcome of pausing or unpausing a user's availability schedule."""
+
+    user_id: int
+    availability: UserAvailabilitySnapshot
+    outcome: AvailabilityPauseOutcome
+
+    @property
+    def changed(self) -> bool:
+        """Returns True when the persisted pause state changed."""
+        return self.outcome in {AvailabilityPauseOutcome.PAUSED, AvailabilityPauseOutcome.UNPAUSED}
+
+    @property
+    def is_paused(self) -> bool:
+        """Returns True when the resulting availability snapshot is paused."""
+        return self.availability.is_paused
 
 
 @dataclass(frozen=True, slots=True)

@@ -414,21 +414,32 @@ async def test_resolve_users_availability_in_utc(monkeypatch: pytest.MonkeyPatch
                 weekly_windows=(WeeklyAvailabilityWindow(day_of_week=0, start_minute=600, end_minute=720),),
             ),
         ),
+        UserAvailabilityBatchEntry(
+            user_id=40,
+            timezone="UTC",
+            availability=UserAvailabilitySnapshot(
+                user_id=40,
+                updated_at=t_upd,
+                weekly_windows=(WeeklyAvailabilityWindow(day_of_week=0, start_minute=600, end_minute=720),),
+                is_paused=True,
+            ),
+        ),
     ]
 
     res = await projection.resolve_users_availability_in_utc(
-        user_ids=[10, 20, 30],
+        user_ids=[10, 20, 30, 40],
         window_start_utc=t_start,
         window_end_utc=t_end,
     )
     get_batch_mock.assert_awaited_once_with(
-        user_ids=[10, 20, 30],
+        user_ids=[10, 20, 30, 40],
         override_start_date=date(2026, 12, 12),
         override_end_date=date(2026, 12, 17),
     )
     assert res.missing_timezone_user_ids == frozenset({10})
     assert res.no_availability_user_ids == frozenset({20})
-    assert res.updated_at_by_user == {30: t_upd}
+    assert res.paused_user_ids == frozenset({40})
+    assert res.updated_at_by_user == {30: t_upd, 40: t_upd}
     assert res.intervals_by_user == {
         10: (),
         20: (),
@@ -438,6 +449,7 @@ async def test_resolve_users_availability_in_utc(monkeypatch: pytest.MonkeyPatch
                 end_utc=datetime(2026, 12, 14, 12, 0, tzinfo=UTC),
             ),
         ),
+        40: (),
     }
     assert ZoneInfo("UTC") is not None
 
@@ -690,16 +702,26 @@ async def test_resolve_available_users_at_utc_handles_timezones_overrides_bounda
         timezone="UTC",
         availability=UserAvailabilitySnapshot(user_id=10),
     )
+    # User 11: UTC 24/7 but paused -> excluded even if snapshot carries windows
+    u11 = UserAvailabilityBatchEntry(
+        user_id=11,
+        timezone="UTC",
+        availability=UserAvailabilitySnapshot(
+            user_id=11,
+            weekly_windows=(WeeklyAvailabilityWindow(day_of_week=4, start_minute=0, end_minute=1440),),
+            is_paused=True,
+        ),
+    )
 
     get_users_mock.reset_mock()
-    get_users_mock.return_value = [u1, u2, u3, u4, u5, u6, u7, u8, u9, u10]
+    get_users_mock.return_value = [u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11]
     res = await projection.resolve_available_users_at_utc(
-        user_ids=[1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 1],
+        user_ids=[1, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1],
         target_utc=target_utc,
         lookahead_days=7,
     )
     assert get_users_mock.await_args.kwargs == {
-        "user_ids": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        "user_ids": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
         "override_start_date": date(2026, 12, 9),
         "override_end_date": date(2026, 12, 20),
     }

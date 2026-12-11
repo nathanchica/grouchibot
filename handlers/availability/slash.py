@@ -13,12 +13,15 @@ from services.availability.actions import (
     load_availability_view,
     load_user_availability,
     parse_clear_scope,
+    pause_user_availability,
+    unpause_user_availability,
 )
 from services.availability.errors import AvailabilityError
 from services.availability.types import AvailabilityClearScope
 from services.common import get_embed_color
 from services.context import GuildContext
-from utils.constants import GENERIC_ERROR
+from services.errors import AdminPermissionError
+from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import (
     edit_ephemeral_deferred_error,
     edit_original_view,
@@ -32,6 +35,8 @@ from views.availability.formatting import (
     format_availability_error_message,
     format_availability_not_set_message,
     format_availability_nothing_to_clear_message,
+    format_availability_pause_result_message,
+    format_availability_paused_message,
 )
 from views.availability.modals import AvailabilityModalKind, build_availability_modal
 from views.common import ViewContext
@@ -75,7 +80,9 @@ async def handle_slash_availability_view(
             force_utc=public,
             use_cache=False,
         )
-        should_render_card = effective_view.target_has_availability or (is_self and is_ephemeral)
+        should_render_card = not effective_view.target_is_paused and (
+            effective_view.target_has_availability or (is_self and is_ephemeral)
+        )
         if should_render_card:
             embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except AvailabilityError as err:
@@ -101,7 +108,14 @@ async def handle_slash_availability_view(
         return
 
     if not should_render_card:
-        message = format_availability_not_set_message(target_user_id=effective_view.target_user_id)
+        if effective_view.target_is_paused:
+            message = format_availability_paused_message(
+                target_user_id=effective_view.target_user_id,
+                is_self=effective_view.is_self,
+                is_ephemeral=is_ephemeral,
+            )
+        else:
+            message = format_availability_not_set_message(target_user_id=effective_view.target_user_id)
         if is_ephemeral:
             await interaction.edit_original_response(
                 content=message,
@@ -254,3 +268,73 @@ async def handle_slash_availability_clear(
         interaction=interaction,
     )
     await edit_original_view(interaction=interaction, view=view)
+
+
+async def _handle_slash_availability_pause_toggle(
+    *,
+    interaction: discord.Interaction,
+    user: discord.Member | None,
+    is_paused: bool,
+) -> None:
+    if not await validate_interaction_guild(interaction=interaction):
+        return
+
+    target = user if user is not None and user.id != interaction.user.id else None
+    target_user_id = target.id if target is not None else None
+    ctx = GuildContext.from_interaction(interaction=interaction)
+    await interaction.response.defer(ephemeral=True)
+    action_fn = pause_user_availability if is_paused else unpause_user_availability
+    action_name = "pause" if is_paused else "unpause"
+    try:
+        result = await action_fn(
+            user=target if target is not None else interaction.user,
+            actor=interaction.user,
+            ctx=ctx,
+        )
+    except AdminPermissionError:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+        await edit_ephemeral_deferred_error(interaction=interaction, message=ADMIN_PERMISSION_ERROR)
+        return
+    except AvailabilityError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+        await edit_ephemeral_deferred_error(
+            interaction=interaction,
+            message=format_availability_error_message(error=err),
+        )
+        return
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
+        logger.exception(
+            "Failed to %s availability for user %s in server %s",
+            action_name,
+            target_user_id if target_user_id is not None else interaction.user.id,
+            ctx.guild_id,
+        )
+        await edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
+        return
+
+    await interaction.edit_original_response(
+        content=format_availability_pause_result_message(
+            result=result,
+            target_user_id=target_user_id,
+        ),
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+async def handle_slash_availability_pause(
+    *,
+    interaction: discord.Interaction,
+    user: discord.Member | None = None,
+) -> None:
+    """Pauses the caller's (or, for admins, a member's) availability schedule via `/availability pause`."""
+    await _handle_slash_availability_pause_toggle(interaction=interaction, user=user, is_paused=True)
+
+
+async def handle_slash_availability_unpause(
+    *,
+    interaction: discord.Interaction,
+    user: discord.Member | None = None,
+) -> None:
+    """Resumes the caller's (or, for admins, a member's) paused availability via `/availability unpause`."""
+    await _handle_slash_availability_pause_toggle(interaction=interaction, user=user, is_paused=False)
