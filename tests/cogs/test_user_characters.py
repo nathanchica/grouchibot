@@ -29,12 +29,14 @@ async def test_setup_registers_user_characters_cog_slash_group_autocomplete_and_
     assert isinstance(add_cmd, app_commands.Command)
     assert [(p.name, p.required, p.type) for p in add_cmd.parameters] == [
         ("character_name", True, discord.AppCommandOptionType.string),
+        ("user", False, discord.AppCommandOptionType.user),
     ]
 
     remove_cmd = slash_group.get_command("remove")
     assert isinstance(remove_cmd, app_commands.Command)
     assert [(p.name, p.required, p.type) for p in remove_cmd.parameters] == [
         ("character_name", True, discord.AppCommandOptionType.string),
+        ("user", False, discord.AppCommandOptionType.user),
     ]
     assert remove_cmd._params["character_name"].autocomplete is cog._autocomplete_remove_character.__func__
 
@@ -67,11 +69,17 @@ async def test_user_characters_cog_delegates_to_handlers():
 
     with patch("cogs.user_characters.handle_slash_characters_add", new=AsyncMock()) as mock_add:
         await cog.add_character_slash.callback(cog, interaction, character_name="Hero")
-    mock_add.assert_awaited_once_with(interaction=interaction, character_name="Hero")
+    mock_add.assert_awaited_once_with(interaction=interaction, character_name="Hero", user=None)
+    with patch("cogs.user_characters.handle_slash_characters_add", new=AsyncMock()) as mock_add_admin:
+        await cog.add_character_slash.callback(cog, interaction, character_name="Hero", user=member)
+    mock_add_admin.assert_awaited_once_with(interaction=interaction, character_name="Hero", user=member)
 
     with patch("cogs.user_characters.handle_slash_characters_remove", new=AsyncMock()) as mock_remove:
         await cog.remove_character_slash.callback(cog, interaction, character_name="Hero")
-    mock_remove.assert_awaited_once_with(interaction=interaction, character_name="Hero")
+    mock_remove.assert_awaited_once_with(interaction=interaction, character_name="Hero", user=None)
+    with patch("cogs.user_characters.handle_slash_characters_remove", new=AsyncMock()) as mock_remove_admin:
+        await cog.remove_character_slash.callback(cog, interaction, character_name="Hero", user=member)
+    mock_remove_admin.assert_awaited_once_with(interaction=interaction, character_name="Hero", user=member)
 
     with patch(
         "cogs.user_characters.handle_slash_characters_remove_autocomplete",

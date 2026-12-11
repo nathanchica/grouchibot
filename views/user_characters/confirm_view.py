@@ -3,10 +3,12 @@ import logging
 import discord
 
 from data.user_characters.models import UserCharacter
+from services.common import authorize_server_admin
+from services.errors import AdminPermissionError
 from services.user_characters.actions import add_user_character
 from services.user_characters.errors import UserCharactersError, UserCharactersErrorCode
 from services.user_characters.types import PrepareAddUserCharacterResult
-from utils.constants import GENERIC_ERROR
+from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import send_ephemeral_notice
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
@@ -29,6 +31,16 @@ from views.user_characters.formatting import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+async def _fetch_current_member(*, guild: discord.Guild | None, user_id: int) -> discord.Member | None:
+    """Fetches a member over REST (never the cache) so confirm-time membership checks are current."""
+    if guild is None:
+        return None
+    try:
+        return await guild.fetch_member(user_id)
+    except discord.NotFound:
+        return None
 
 
 class _ConfirmRegisterButton(discord.ui.Button["CharacterRegisterConfirmView"]):
@@ -58,16 +70,30 @@ class _ConfirmRegisterButton(discord.ui.Button["CharacterRegisterConfirmView"]):
         try:
             ctx = view.sync_guild_context(interaction=interaction)
             try:
+                owner: discord.abc.User = interaction.user
+                if view.target_user is not None:
+                    await authorize_server_admin(
+                        guild_id=ctx.guild_id if ctx.guild_id is not None else interaction.guild_id,
+                        user=interaction.user,
+                    )
+                    fresh = await _fetch_current_member(guild=interaction.guild, user_id=view.target_user.id)
+                    if fresh is None:
+                        raise UserCharactersError.member_not_found(user_id=view.target_user.id, action="admin_add")
+                    owner = fresh
                 result = await add_user_character(
-                    user=view.target_user if view.target_user is not None else interaction.user,
+                    user=owner,  # type: ignore[arg-type]
                     raw_name=view.character_name,
                     ctx=ctx,
                 )
+            except AdminPermissionError:
+                await send_ephemeral_notice(interaction=interaction, message=ADMIN_PERMISSION_ERROR)
+                return
             except UserCharactersError as err:
                 if err.code in (
                     UserCharactersErrorCode.ALREADY_EXISTS,
                     UserCharactersErrorCode.ALREADY_REGISTERED_BY_OTHER,
                     UserCharactersErrorCode.TARGET_BOT,
+                    UserCharactersErrorCode.MEMBER_NOT_FOUND,
                 ):
                     view._resolved = True
                     view._timeout_pending = False

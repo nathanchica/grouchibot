@@ -28,6 +28,11 @@ CHARACTERS_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
             summary="View a character's photo, job, level, and in-game fame from ClassicRank.",
         ),
         CommandDoc(
+            name="@user",
+            args="add|remove <character_name>",
+            summary="(Admin only) Add or remove a character on a server member's list.",
+        ),
+        CommandDoc(
             name="help",
             summary="Show this characters command usage guide.",
         ),

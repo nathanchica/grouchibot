@@ -27,12 +27,33 @@ Each Discord user can register and display their game characters using **grouchi
 
 ---
 
+## Admin Moderation
+
+Server admins can add or remove characters on another member's list, for example to fix a typo or free up a name that someone registered by mistake.
+
+- **Syntax:**
+  - Mention: `@grouchibot chars @user add <character_name>` and `@grouchibot chars @user remove <character_name>`.
+  - Slash: the optional `user` option on `/characters add` and `/characters remove`.
+- **Who can use it:** Members who count as server admins (see [Server Configuration](ServerConfig.md): the configured Admin Roles, or Discord's `Moderate Members` / `Administrator` permission when none are set). Everyone else gets the standard admin-permission error and nothing changes.
+- **Target rules:**
+  - The target must currently be a member of the server where the command is run. Bots and system accounts are rejected.
+  - Targeting yourself behaves exactly like the normal command, with no admin check.
+- **Same rules as normal use:** The 10-character limit, 1–25 character names, and global case-insensitive uniqueness all still apply to the target.
+- **Admin `add`:** Shows the usual ClassicRank confirmation card, worded for the target. Only the admin who ran the command can press **Confirm** or **Cancel**. When **Confirm** is pressed, the bot re-checks that the admin still has admin access and that the target is still a server member.
+- **Replies:** Replies name the target (`<@user>`) without pinging them.
+- **Name already taken:** If a name is already registered by someone else, the error names the current owner. To move a name to its rightful owner, remove it from the current owner (`@grouchibot chars @squatter remove Hero`), then add it to the right user (`@grouchibot chars @owner add Hero`).
+- **Global lists:** Character lists are global across servers, so an admin's change is visible everywhere **grouchibot** runs.
+- **Autocomplete:** For admins, `/characters remove` autocomplete suggests the selected `user`'s characters. Non-admins get no suggestions for other members.
+- **Audit log:** Admin removals are written to the bot's log with the admin, target, and character.
+
+---
+
 ## Slash Commands
 
 | Command | What it does |
 | :--- | :--- |
-| `/characters add <character_name>` | Looks up a character on ClassicRank and prompts you to confirm before registering it to your account. |
-| `/characters remove <character_name>` | Removes one of your registered characters by name (with live autocomplete). |
+| `/characters add <character_name> [user]` | Looks up a character on ClassicRank and prompts you to confirm before registering it to your account. `user` is admin only (see [Admin Moderation](#admin-moderation)). |
+| `/characters remove <character_name> [user]` | Removes one of your registered characters by name (with live autocomplete). `user` is admin only (see [Admin Moderation](#admin-moderation)). |
 | `/characters list [@user]` | Lists your registered characters (or another server member's) in insert order with ClassicRank job, level, and profile links when available. |
 | `/characters view <character_name>` | Views a Windia character's photo, job, level, and in-game fame from ClassicRank (with autocomplete from your registered characters). |
 
@@ -49,4 +70,5 @@ The mention command group supports both `@grouchibot characters` and the short a
 | `@grouchibot characters remove <character_name>` | Removes one of your registered characters by name. |
 | `@grouchibot characters list [@user]` | Lists your registered characters (or another server member's) in insert order with ClassicRank job, level, and profile links when available. |
 | `@grouchibot characters view <character_name>` | Views a Windia character's photo, job, level, and in-game fame from ClassicRank. |
+| `@grouchibot characters @user add\|remove <character_name>` | **Admin only.** Adds or removes a character on a server member's list (see [Admin Moderation](#admin-moderation)). |
 | `@grouchibot characters help` | Shows the characters command usage embed. |
