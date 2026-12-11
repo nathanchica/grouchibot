@@ -1,11 +1,7 @@
-import logging
-from typing import Final
-
 import discord
 from discord import app_commands
-from discord.ext import commands, tasks
+from discord.ext import commands
 
-from data.client import is_client_initialized
 from handlers.availability.mention import handle_mention_availability
 from handlers.availability.slash import (
     handle_slash_availability_clear,
@@ -13,12 +9,7 @@ from handlers.availability.slash import (
     handle_slash_availability_special,
     handle_slash_availability_view,
 )
-from services.availability.actions import sweep_expired_special_availability
 from services.availability.types import AvailabilityClearScope
-
-logger = logging.getLogger(__name__)
-
-AVAILABILITY_EXPIRATION_SWEEP_INTERVAL_HOURS: Final[int] = 6
 
 
 @app_commands.guild_only()
@@ -27,35 +18,10 @@ class AvailabilityCog(
     group_name="availability",
     group_description="View and manage your personal availability schedule",
 ):
-    """Slash and mention commands for global personal availability schedules plus expired-override sweeps."""
+    """Slash and mention commands for global personal availability schedules."""
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-
-    async def cog_load(self) -> None:
-        """Starts the periodic expired-override sweep when DB connections are enabled."""
-        if getattr(self.bot, "connect_db", False) and not self.sweep_expired_overrides.is_running():
-            self.sweep_expired_overrides.start()
-
-    async def cog_unload(self) -> None:
-        """Stops the periodic expired-override sweep when the cog unloads."""
-        if self.sweep_expired_overrides.is_running():
-            self.sweep_expired_overrides.cancel()
-
-    @tasks.loop(hours=AVAILABILITY_EXPIRATION_SWEEP_INTERVAL_HOURS)
-    async def sweep_expired_overrides(self) -> None:
-        """Silently sweeps expired special-date overrides past the global grace window."""
-        if not is_client_initialized():
-            return
-        try:
-            await sweep_expired_special_availability()
-        except Exception:
-            logger.exception("Background availability override expiration sweep failed")
-
-    @sweep_expired_overrides.before_loop
-    async def before_sweep_expired_overrides(self) -> None:
-        """Waits until the bot is ready before running background availability sweeps."""
-        await self.bot.wait_until_ready()
 
     @app_commands.command(name="view", description="View your availability (or another member's)")
     @app_commands.describe(

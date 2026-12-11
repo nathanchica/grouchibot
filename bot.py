@@ -3,7 +3,7 @@ import logging
 import os
 import sys
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import discord
 from cachetools import LRUCache
@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 from data.client import (
     close_client,
     init_client,
+    is_client_initialized,
     is_configured_database_url,
     ping_database,
 )
@@ -33,6 +34,7 @@ from handlers.common import (
     get_mention_metric_command,
     is_mention_command_succeeded,
 )
+from services.availability.actions import sweep_expired_special_availability
 from services.classicrank.client import close_classicrank_client
 from services.common import UserRestriction, check_user_restriction
 from services.errors import DatabaseUnavailableError, RestrictionVerificationError, is_database_error
@@ -81,8 +83,23 @@ MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH = 64
 COMMAND_EDIT_MAX_AGE = timedelta(minutes=15)
 RESTRICTED_REPLY_DELETE_AFTER_SECONDS = 10.0
 MAX_TRACKED_COMMAND_TIMINGS = 1024
+DAILY_MAINTENANCE_RETRY_SECONDS = 3600.0
 _MENTION_STARTED_AT_ATTR = "_grouchibot_mention_started_at"
 _AUTOCOMPLETE_METRIC_RECORDED_KEY = "_grouchibot_autocomplete_metric_recorded"
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+async def _sleep(delay: float) -> None:
+    await asyncio.sleep(delay)
+
+
+def _next_utc_day_delay_seconds(*, started_at: datetime, finished_at: datetime) -> float:
+    """Returns seconds to sleep until 00:00:01 UTC of the UTC day following `started_at`."""
+    next_utc_day = datetime(started_at.year, started_at.month, started_at.day, tzinfo=UTC) + timedelta(days=1)
+    return max(1.0, (next_utc_day - finished_at).total_seconds() + 1.0)
 
 
 def _interaction_timing_key(interaction: discord.Interaction) -> int:
@@ -439,6 +456,7 @@ class GrouchiBot(commands.Bot):
         self.error_alert_handler: DiscordErrorAlertHandler | None = None
         self.metrics_collector: MetricsCollector | None = None
         self._background_tasks: set[asyncio.Task[object]] = set()
+        self._daily_availability_maintenance_task: asyncio.Task[object] | None = None
         self.mention_idempotency: IdempotencyGuard[tuple[str, str]] = IdempotencyGuard()
         self.add_check(self._check_user_not_restricted)
 
@@ -466,6 +484,51 @@ class GrouchiBot(commands.Bot):
         if restriction is not None:
             raise UserRestrictedCommandError(restriction=restriction)
         return True
+
+    async def _run_availability_expiration_sweep(self, *, curr_time: datetime) -> bool:
+        """Sweeps expired special-date overrides when DB is enabled and initialized."""
+        if not (self.connect_db and is_client_initialized()):
+            return False
+        try:
+            await sweep_expired_special_availability(now=curr_time)
+        except Exception:
+            logger.exception("Background availability override expiration sweep failed")
+            return False
+        return True
+
+    async def _daily_availability_maintenance_loop(self) -> None:
+        """Fallback startup + daily UTC availability sweep when `connect_db=True` and `enable_metrics=False`."""
+        while not self.is_closed():
+            started_at = _utc_now()
+            swept = await self._run_availability_expiration_sweep(curr_time=started_at)
+            if self.is_closed():
+                break
+            delay_to_next_utc_day = _next_utc_day_delay_seconds(
+                started_at=started_at,
+                finished_at=_utc_now(),
+            )
+            delay = delay_to_next_utc_day if swept else min(delay_to_next_utc_day, DAILY_MAINTENANCE_RETRY_SECONDS)
+            await _sleep(delay)
+
+    async def _run_daily_snapshot_and_maintenance(
+        self,
+        *,
+        day: date,
+        curr_time: datetime,
+    ) -> int | None:
+        """Captures daily UTC guild snapshots and piggybacks expired availability cleanup on the same DB wake."""
+        snapshot_count = await capture_bot_guild_snapshots(
+            bot=self,
+            day=day,
+            curr_time=curr_time,
+        )
+        if snapshot_count is None:
+            return None
+        # Consolidate expired special-date override cleanup onto the daily UTC snapshot wake
+        # so idle days stay at a single housekeeping DB wake. Expired overrides are already
+        # ignored on read, so a transient sweep error safely retries on the next UTC day (or restart).
+        await self._run_availability_expiration_sweep(curr_time=curr_time)
+        return snapshot_count
 
     async def setup_hook(self):
         alert_webhook_url: str | None = None
@@ -513,8 +576,10 @@ class GrouchiBot(commands.Bot):
                     actors=actors,
                     curr_time=curr_time,
                 ),
-                snapshot_fn=lambda day, curr_time: capture_bot_guild_snapshots(
-                    bot=self,
+                # When metrics are enabled, expired availability cleanup rides on this same daily
+                # UTC snapshot wake; when `connect_db=True` and `enable_metrics=False`, `on_ready`
+                # starts `_daily_availability_maintenance_loop` instead.
+                snapshot_fn=lambda day, curr_time: self._run_daily_snapshot_and_maintenance(
                     day=day,
                     curr_time=curr_time,
                 ),
@@ -529,6 +594,7 @@ class GrouchiBot(commands.Bot):
             await super().close()
         finally:
             try:
+                self._daily_availability_maintenance_task = None
                 if self._background_tasks:
                     tasks = list(self._background_tasks)
                     self._background_tasks.clear()
@@ -778,6 +844,18 @@ class GrouchiBot(commands.Bot):
                 self.metrics_collector.capture_snapshot_if_due(),
                 name="grouchibot-metrics-startup-snapshot",
             )
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
+        elif (
+            self.connect_db
+            and not self.enable_metrics
+            and (self._daily_availability_maintenance_task is None or self._daily_availability_maintenance_task.done())
+        ):
+            task = asyncio.create_task(
+                self._daily_availability_maintenance_loop(),
+                name="grouchibot-daily-availability-maintenance",
+            )
+            self._daily_availability_maintenance_task = task
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
 

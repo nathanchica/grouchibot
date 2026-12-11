@@ -1,33 +1,26 @@
-import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
-import pytest
 from discord import app_commands
 from discord.ext import commands
 
-from cogs.availability import AVAILABILITY_EXPIRATION_SWEEP_INTERVAL_HOURS, AvailabilityCog, setup
+from cogs.availability import AvailabilityCog, setup
 from services.availability.types import AvailabilityClearScope
 
 
-def _make_bot(*, connect_db: bool = False) -> MagicMock:
-    bot = MagicMock(spec=commands.Bot)
-    bot.connect_db = connect_db
-    bot.wait_until_ready = AsyncMock()
-    return bot
+def _make_bot() -> MagicMock:
+    return MagicMock(spec=commands.Bot)
 
 
 async def test_setup_registers_availability_cog_slash_group_and_mention_group() -> None:
     bot = commands.Bot(command_prefix=commands.when_mentioned, intents=discord.Intents.none(), help_command=None)
-    bot.connect_db = False
 
     await setup(bot)
 
     cog = bot.get_cog("AvailabilityCog")
     assert isinstance(cog, AvailabilityCog)
     assert cog.bot is bot
-    assert cog.sweep_expired_overrides.hours == AVAILABILITY_EXPIRATION_SWEEP_INTERVAL_HOURS
-    assert cog.sweep_expired_overrides.is_running() is False
+    assert not hasattr(cog, "sweep_expired_overrides")
 
     slash_group = bot.tree.get_command("availability")
     assert isinstance(slash_group, app_commands.Group)
@@ -100,56 +93,3 @@ async def test_availability_cog_delegates_to_handlers() -> None:
     with patch("cogs.availability.handle_mention_availability", new=AsyncMock()) as mock_mention:
         await cog.availability_group.callback(cog, context, args="view")
     mock_mention.assert_awaited_once_with(bot=bot, context=context, args="view")
-
-
-async def test_background_sweep_lifecycle_and_error_handling(caplog: pytest.LogCaptureFixture) -> None:
-    bot_no_db = _make_bot(connect_db=False)
-    cog_no_db = AvailabilityCog(bot_no_db)
-    await cog_no_db.cog_load()
-    assert cog_no_db.sweep_expired_overrides.is_running() is False
-
-    bot_no_attr = MagicMock(spec=commands.Bot)
-    cog_no_attr = AvailabilityCog(bot_no_attr)
-    await cog_no_attr.cog_load()
-    assert cog_no_attr.sweep_expired_overrides.is_running() is False
-
-    bot_with_db = _make_bot(connect_db=True)
-    cog = AvailabilityCog(bot_with_db)
-    with patch.object(cog.sweep_expired_overrides, "start") as mock_start:
-        await cog.cog_load()
-    mock_start.assert_called_once_with()
-
-    with (
-        patch.object(cog.sweep_expired_overrides, "is_running", return_value=True),
-        patch.object(cog.sweep_expired_overrides, "cancel") as mock_cancel,
-    ):
-        await cog.cog_unload()
-    mock_cancel.assert_called_once_with()
-
-    await cog.before_sweep_expired_overrides()
-    bot_with_db.wait_until_ready.assert_awaited_once()
-
-    with (
-        patch("cogs.availability.is_client_initialized", return_value=False),
-        patch("cogs.availability.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
-    ):
-        await cog.sweep_expired_overrides.coro(cog)
-    mock_sweep.assert_not_awaited()
-
-    with (
-        patch("cogs.availability.is_client_initialized", return_value=True),
-        patch("cogs.availability.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
-    ):
-        await cog.sweep_expired_overrides.coro(cog)
-    mock_sweep.assert_awaited_once_with()
-
-    with (
-        caplog.at_level(logging.ERROR, logger="cogs.availability"),
-        patch("cogs.availability.is_client_initialized", return_value=True),
-        patch(
-            "cogs.availability.sweep_expired_special_availability",
-            new=AsyncMock(side_effect=RuntimeError("db hiccup")),
-        ),
-    ):
-        await cog.sweep_expired_overrides.coro(cog)
-    assert any("Background availability override expiration sweep failed" in rec.message for rec in caplog.records)
