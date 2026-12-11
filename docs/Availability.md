@@ -16,7 +16,7 @@ Each Discord user can maintain a personal recurring weekly availability schedule
 | `@grouchibot availability help` *(or `avail help`)* | Public message | Displays the mention command usage summary. |
 | `/party availability <alias> [when]` / `@grouchibot party <alias> availability [when]` *(alias: `avail`)* | Public paginated card | Finds active members of `<alias>` available at `<when>` (`now` by default; accepts e.g. `in 2hrs`, `6pm`, `tomorrow 6pm`, `fri 6pm`, `dec 12 3pm`; date-only inputs without a time are rejected). Requires your personal timezone to be set. See the [Party Guide](Party.md) for details. |
 
-> **Slash-only edits & expired sweeps:** `@grouchibot avail edit`, `special`, and `clear` redirect to their `/availability` slash commands so personal schedule edits stay ephemeral. Expired special-date overrides older than 2 UTC days are automatically pruned in the background every 6 hours.
+> **Slash-only edits & expired sweeps:** `@grouchibot avail edit`, `special`, and `clear` redirect to their `/availability` slash commands so personal schedule edits stay ephemeral. Expired special-date overrides older than 2 UTC days are automatically pruned in the background once per UTC day (and on bot startup) alongside the daily metrics snapshot.
 
 ---
 
