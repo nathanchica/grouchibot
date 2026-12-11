@@ -69,6 +69,22 @@ def mark_command_error_outcome(
     set_command_metric_outcome(target=target, outcome=outcome)
 
 
+def extract_namespace_user_id(*, interaction: discord.Interaction, param_name: str = "user") -> int | None:
+    """Extracts a Discord user ID from an autocomplete interaction namespace parameter, or None."""
+    raw = getattr(getattr(interaction, "namespace", None), param_name, None)
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped.isdigit():
+            return int(stripped)
+        return None
+    raw_id = getattr(raw, "id", None)
+    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+        return raw_id
+    return None
+
+
 async def validate_interaction_guild(*, interaction: discord.Interaction) -> bool:
     """Validates that a slash interaction occurred within a server."""
     if interaction.guild is None:

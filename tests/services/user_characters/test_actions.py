@@ -1,8 +1,9 @@
 import dataclasses
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
+import discord
 import pytest
 
 from data.common.errors import DuplicateRecordError, UserCharacterAlreadyRegisteredError, UserCharacterCapacityError
@@ -18,7 +19,7 @@ from services.classicrank.types import (
     ClassicRankLookupSource,
 )
 from services.context import GuildContext
-from services.errors import EMPTY_ERROR_CONTEXT, CommonErrorCode
+from services.errors import EMPTY_ERROR_CONTEXT, AdminPermissionError, CommonErrorCode
 from services.user_characters import actions
 from services.user_characters.errors import (
     UserCharactersError,
@@ -603,24 +604,225 @@ async def test_search_user_character_candidates_ranks_prefix_before_substring(
 
 
 @pytest.mark.parametrize("flags", [{"bot": True, "system": False}, {"bot": False, "system": True}])
-async def test_add_and_prepare_reject_bot_or_system_targets(
+async def test_add_prepare_and_remove_reject_bot_or_system_targets(
     monkeypatch: pytest.MonkeyPatch,
     flags: dict[str, bool],
 ) -> None:
     create_mock = AsyncMock()
+    delete_mock = AsyncMock()
     by_name_mock = AsyncMock()
     lookup_mock = AsyncMock()
     monkeypatch.setattr(actions, "create_user_character", create_mock)
+    monkeypatch.setattr(actions, "delete_user_character", delete_mock)
     monkeypatch.setattr(actions, "get_user_character_by_name", by_name_mock)
     monkeypatch.setattr(actions, "lookup_classicrank_character", lookup_mock)
     bot_user = SimpleNamespace(id=777, **flags)
 
-    for call in (actions.add_user_character, actions.prepare_add_user_character):
+    for call in (actions.add_user_character, actions.prepare_add_user_character, actions.remove_user_character):
         with pytest.raises(UserCharactersError) as exc:
             await call(user=bot_user, raw_name="Hero")  # type: ignore[arg-type]
-        assert exc.value.code is UserCharactersErrorCode.TARGET_BOT
+        assert exc.value.code is UserCharactersErrorCode.BOT_TARGET
         assert exc.value.context.user_id == "777"
 
     create_mock.assert_not_awaited()
+    delete_mock.assert_not_awaited()
     by_name_mock.assert_not_awaited()
     lookup_mock.assert_not_awaited()
+
+
+def _make_member(
+    *,
+    user_id: int,
+    guild_id: int = 111,
+    bot: bool = False,
+    system: bool = False,
+    is_admin: bool = False,
+) -> MagicMock:
+    member = MagicMock(spec=discord.Member)
+    member.id = user_id
+    member.bot = bot
+    member.system = system
+    member.guild = MagicMock(spec=discord.Guild)
+    member.guild.id = guild_id
+    member.roles = []
+    member.guild_permissions = discord.Permissions(administrator=is_admin)
+    return member
+
+
+async def test_admin_actor_authorization_membership_metrics_and_audit_logs(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 111
+    ctx = GuildContext(guild_id=111, guild=guild, now=t0)
+    admin_actor = _make_member(user_id=222, guild_id=111, is_admin=True)
+    target = _make_member(user_id=555, guild_id=111)
+
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
+    set_metrics_collector(collector)
+
+    # Self path skips authorize_server_admin
+    auth_mock = AsyncMock()
+    monkeypatch.setattr(actions, "authorize_server_admin", auth_mock)
+    monkeypatch.setattr(actions, "get_user_character_by_name", AsyncMock(return_value=None))
+    monkeypatch.setattr(actions, "get_user_characters", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        actions,
+        "lookup_classicrank_character",
+        AsyncMock(side_effect=ClassicRankError.not_found(name="Hero", world="windia")),
+    )
+    await actions.prepare_add_user_character(user=admin_actor, actor=admin_actor, raw_name="Hero", ctx=ctx)
+    auth_mock.assert_not_awaited()
+
+    # Non-admin raises AdminPermissionError before non-member, bot, or name checks and without DB/REST calls
+    monkeypatch.setattr(actions, "authorize_server_admin", AsyncMock(side_effect=AdminPermissionError()))
+    create_mock = AsyncMock()
+    delete_mock = AsyncMock()
+    by_name_mock = AsyncMock()
+    monkeypatch.setattr(actions, "create_user_character", create_mock)
+    monkeypatch.setattr(actions, "delete_user_character", delete_mock)
+    monkeypatch.setattr(actions, "get_user_character_by_name", by_name_mock)
+    guild.fetch_member = AsyncMock()
+
+    plain_user = MagicMock(spec=discord.User)
+    plain_user.id = 777
+    bot_target = _make_member(user_id=556, guild_id=111, bot=True)
+
+    for bad_target in (plain_user, bot_target, target):
+        with pytest.raises(AdminPermissionError):
+            await actions.prepare_add_user_character(user=bad_target, actor=admin_actor, raw_name="   ", ctx=ctx)
+        with pytest.raises(AdminPermissionError):
+            await actions.add_user_character(
+                user=bad_target,
+                actor=admin_actor,
+                raw_name="   ",
+                ctx=ctx,
+                verify_target_member=True,
+            )
+        with pytest.raises(AdminPermissionError):
+            await actions.remove_user_character(user=bad_target, actor=admin_actor, raw_name="   ", ctx=ctx)
+    create_mock.assert_not_awaited()
+    delete_mock.assert_not_awaited()
+    by_name_mock.assert_not_awaited()
+    guild.fetch_member.assert_not_awaited()
+
+    # Admin delegation without ctx raises GUILD_ONLY
+    monkeypatch.setattr(actions, "authorize_server_admin", AsyncMock())
+    with pytest.raises(UserCharactersError) as guild_exc:
+        await actions.prepare_add_user_character(user=target, actor=admin_actor, raw_name="Hero", ctx=None)
+    assert guild_exc.value.code is CommonErrorCode.GUILD_ONLY
+
+    # Admin delegation rejects non-Member and wrong-guild Member with MEMBER_NOT_FOUND
+    wrong_guild_target = _make_member(user_id=778, guild_id=999)
+    for non_member, expected_id in ((plain_user, "777"), (wrong_guild_target, "778")):
+        with pytest.raises(UserCharactersError) as mem_exc:
+            await actions.prepare_add_user_character(user=non_member, actor=admin_actor, raw_name="Hero", ctx=ctx)
+        assert mem_exc.value.code is UserCharactersErrorCode.MEMBER_NOT_FOUND
+        assert mem_exc.value.context.user_id == expected_id
+        with pytest.raises(UserCharactersError) as rem_mem_exc:
+            await actions.remove_user_character(user=non_member, actor=admin_actor, raw_name="Hero", ctx=ctx)
+        assert rem_mem_exc.value.code is UserCharactersErrorCode.MEMBER_NOT_FOUND
+        assert rem_mem_exc.value.context.user_id == expected_id
+
+    # verify_target_member=True checks REST guild.fetch_member, handles NotFound / None guild, and rejects fetched bots
+    resp = SimpleNamespace(status=404, reason="Not Found")
+    guild.fetch_member = AsyncMock(side_effect=discord.NotFound(response=resp, message="gone"))  # type: ignore[arg-type]
+    with pytest.raises(UserCharactersError) as not_found_exc:
+        await actions.add_user_character(
+            user=target,
+            actor=admin_actor,
+            raw_name="Hero",
+            ctx=ctx,
+            verify_target_member=True,
+        )
+    assert not_found_exc.value.code is UserCharactersErrorCode.MEMBER_NOT_FOUND
+    assert not_found_exc.value.context.user_id == "555"
+
+    with pytest.raises(UserCharactersError) as no_guild_exc:
+        await actions.add_user_character(
+            user=target,
+            actor=admin_actor,
+            raw_name="Hero",
+            ctx=GuildContext(guild_id=111, guild=None, now=t0),
+            verify_target_member=True,
+        )
+    assert no_guild_exc.value.code is UserCharactersErrorCode.MEMBER_NOT_FOUND
+
+    guild.fetch_member = AsyncMock(return_value=_make_member(user_id=555, guild_id=111, bot=True))
+    with pytest.raises(UserCharactersError) as rest_bot_exc:
+        await actions.add_user_character(
+            user=target,
+            actor=admin_actor,
+            raw_name="Hero",
+            ctx=ctx,
+            verify_target_member=True,
+        )
+    assert rest_bot_exc.value.code is UserCharactersErrorCode.BOT_TARGET
+    assert rest_bot_exc.value.context.action == "admin_add"
+
+    # Successful admin add & remove emit audit INFO logs and attribute metrics to the admin actor
+    fresh_target = _make_member(user_id=555, guild_id=111, is_admin=False)
+    guild.fetch_member = AsyncMock(return_value=fresh_target)
+    saved_char = UserCharacter(id=1, user_id=555, name="Hero", normalized_name="hero", created_at=t0)
+    monkeypatch.setattr(actions, "create_user_character", AsyncMock(return_value=saved_char))
+    monkeypatch.setattr(actions, "delete_user_character", AsyncMock(return_value=saved_char))
+
+    with caplog.at_level("INFO", logger="services.user_characters.actions"):
+        await actions.add_user_character(
+            user=target,
+            actor=admin_actor,
+            raw_name="Hero",
+            ctx=ctx,
+            verify_target_member=True,
+        )
+        await actions.remove_user_character(
+            user=target,
+            actor=admin_actor,
+            raw_name="Hero",
+            ctx=ctx,
+        )
+    guild.fetch_member.assert_awaited_once_with(555)
+    assert "Admin 222 added character 'Hero' to user 555 in server 111" in caplog.text
+    assert "Admin 222 removed character 'Hero' from user 555 in server 111" in caplog.text
+
+    await collector.flush_once()
+    counters, _, _ = flush_mock.await_args.args
+    counter_map = {(c.server_id, c.metric_key): (c.delta, c.user_type) for c in counters}
+    assert counter_map[(111, MetricName.USER_CHARACTER_ADDED)] == (1, MetricUserType.ADMIN)
+    assert counter_map[(111, MetricName.USER_CHARACTER_REMOVED)] == (1, MetricUserType.ADMIN)
+
+
+async def test_search_user_character_candidates_authorizes_admin_for_other_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    chars = [UserCharacter(id=1, user_id=555, name="Hero", normalized_name="hero", created_at=t0)]
+    get_mock = AsyncMock(return_value=chars)
+    monkeypatch.setattr(actions, "get_user_characters", get_mock)
+    ctx = GuildContext(guild_id=111)
+    actor = _make_member(user_id=222)
+
+    # Self lookup skips authorize_server_admin
+    auth_mock = AsyncMock()
+    monkeypatch.setattr(actions, "authorize_server_admin", auth_mock)
+    assert await actions.search_user_character_candidates(user=actor, actor=actor, ctx=ctx) == chars
+    auth_mock.assert_not_awaited()
+
+    # Other user without ctx raises GUILD_ONLY
+    with pytest.raises(UserCharactersError) as guild_exc:
+        await actions.search_user_character_candidates(user=555, actor=actor, ctx=None)
+    assert guild_exc.value.code is CommonErrorCode.GUILD_ONLY
+
+    # Other user checks authorize_server_admin
+    res = await actions.search_user_character_candidates(user=555, actor=actor, ctx=ctx, query="he")
+    assert res == chars
+    auth_mock.assert_awaited_once_with(guild_id=111, user=actor)
+
+    monkeypatch.setattr(actions, "authorize_server_admin", AsyncMock(side_effect=AdminPermissionError()))
+    get_mock.reset_mock()
+    with pytest.raises(AdminPermissionError):
+        await actions.search_user_character_candidates(user=555, actor=actor, ctx=ctx, query="he")
+    get_mock.assert_not_awaited()

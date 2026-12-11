@@ -487,6 +487,8 @@ async def test_confirm_view_resolves_inflight_timeout_race(
 
 
 async def test_confirm_view_admin_target_registers_for_target_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    from views.common import CALLER_ONLY_CONTROL_ERROR
+
     prepared = PrepareAddUserCharacterResult(
         character_name="Asianeu",
         lookup_status=CharacterAddLookupStatus.FOUND,
@@ -494,7 +496,10 @@ async def test_confirm_view_admin_target_registers_for_target_user(monkeypatch: 
     )
     target = MagicMock(spec=discord.Member)
     target.id = 777
-    monkeypatch.setattr(confirm_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    admin_auth_mock = AsyncMock(return_value=True)
+    caller_auth_mock = AsyncMock(return_value=True)
+    monkeypatch.setattr(confirm_module, "authorize_admin_interaction", admin_auth_mock)
+    monkeypatch.setattr(confirm_module, "authorize_caller_interaction", caller_auth_mock)
     saved = UserCharacter(
         id=1,
         user_id=777,
@@ -509,18 +514,32 @@ async def test_confirm_view_admin_target_registers_for_target_user(monkeypatch: 
     assert view.target_user_id == 777
     assert "<@777>'s character" in _collect_text(view.container)
 
-    fresh_target = MagicMock(spec=discord.Member)
-    fresh_target.id = 777
-    auth_mock = AsyncMock()
-    monkeypatch.setattr(confirm_module, "authorize_server_admin", auth_mock)
     ix = _make_interaction(guild_id=111, user_id=222, message=SimpleNamespace(id=501))
-    ix.guild.fetch_member = AsyncMock(return_value=fresh_target)
     await view.confirm_button.callback(ix)  # type: ignore[arg-type]
 
-    auth_mock.assert_awaited_once_with(guild_id=111, user=ix.user)
-    ix.guild.fetch_member.assert_awaited_once_with(777)
-    assert add_mock.await_args.kwargs["user"] is fresh_target
+    admin_auth_mock.assert_awaited_once_with(interaction=ix, author_id=222)
+    caller_auth_mock.assert_not_awaited()
+    assert add_mock.await_args.kwargs["user"] is target
+    assert add_mock.await_args.kwargs["actor"] is ix.user
+    assert add_mock.await_args.kwargs["verify_target_member"] is True
     assert "Character successfully registered to <@777>" in _collect_text(view.container)
+
+    # Admin cancel uses CALLER_ONLY_CONTROL_ERROR without running admin check
+    admin_auth_mock.reset_mock()
+    cancel_view = CharacterRegisterConfirmView(
+        view_ctx=ViewContext(author_id=222),
+        prepared=prepared,
+        target_user=target,
+    )
+    cancel_ix = _make_interaction(guild_id=111, user_id=222, message=SimpleNamespace(id=502))
+    await cancel_view.cancel_button.callback(cancel_ix)  # type: ignore[arg-type]
+    admin_auth_mock.assert_not_awaited()
+    caller_auth_mock.assert_awaited_once_with(
+        interaction=cancel_ix,
+        author_id=222,
+        caller_error=CALLER_ONLY_CONTROL_ERROR,
+    )
+    assert cancel_view.is_finished() is True
 
 
 def test_confirm_view_target_same_as_author_is_ignored() -> None:
@@ -543,8 +562,12 @@ def test_confirm_view_target_same_as_author_is_ignored() -> None:
             "already registered by <@999>",
         ),
         (
-            UserCharactersError.target_bot(user_id=777, action="add"),
+            UserCharactersError.bot_target(user_id=777, action="admin_add"),
             "Bots cannot have registered characters.",
+        ),
+        (
+            UserCharactersError.member_not_found(user_id=777, action="admin_add"),
+            "Could not find server member <@777>.",
         ),
     ],
 )
@@ -559,13 +582,11 @@ async def test_confirm_view_admin_target_terminal_errors_resolve_card(
     )
     target = MagicMock(spec=discord.Member)
     target.id = 777
-    monkeypatch.setattr(confirm_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(confirm_module, "authorize_admin_interaction", AsyncMock(return_value=True))
     monkeypatch.setattr(confirm_module, "add_user_character", AsyncMock(side_effect=error))
-    monkeypatch.setattr(confirm_module, "authorize_server_admin", AsyncMock())
 
     view = CharacterRegisterConfirmView(view_ctx=ViewContext(author_id=222), prepared=prepared, target_user=target)
     ix = _make_interaction(guild_id=111, user_id=222, message=SimpleNamespace(id=501))
-    ix.guild.fetch_member = AsyncMock(return_value=target)
     await view.confirm_button.callback(ix)  # type: ignore[arg-type]
 
     assert expected_text in _collect_text(view.container)
@@ -574,7 +595,7 @@ async def test_confirm_view_admin_target_terminal_errors_resolve_card(
     assert view.is_finished() is True
 
 
-async def test_confirm_view_admin_target_reauthorizes_and_revalidates_at_confirm(
+async def test_confirm_view_admin_target_reauthorizes_at_confirm(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from services.errors import AdminPermissionError
@@ -586,37 +607,31 @@ async def test_confirm_view_admin_target_reauthorizes_and_revalidates_at_confirm
     )
     target = MagicMock(spec=discord.Member)
     target.id = 777
-    monkeypatch.setattr(confirm_module, "authorize_caller_interaction", AsyncMock(return_value=True))
     add_mock = AsyncMock()
     monkeypatch.setattr(confirm_module, "add_user_character", add_mock)
 
-    # Caller lost admin after opening the card: ephemeral denial, nothing registered, card stays live
-    monkeypatch.setattr(confirm_module, "authorize_server_admin", AsyncMock(side_effect=AdminPermissionError()))
-    notice_mock = AsyncMock()
-    monkeypatch.setattr(confirm_module, "send_ephemeral_notice", notice_mock)
+    # authorize_admin_interaction returns False when admin lost access: nothing called, card stays live
+    monkeypatch.setattr(confirm_module, "authorize_admin_interaction", AsyncMock(return_value=False))
     view = CharacterRegisterConfirmView(view_ctx=ViewContext(author_id=222), prepared=prepared, target_user=target)
     ix = _make_interaction(guild_id=111, user_id=222, message=SimpleNamespace(id=501))
-    ix.guild.fetch_member = AsyncMock(return_value=target)
     await view.confirm_button.callback(ix)  # type: ignore[arg-type]
-    notice_mock.assert_awaited_once_with(interaction=ix, message=ADMIN_PERMISSION_ERROR)
     add_mock.assert_not_awaited()
     assert view.confirm_button.disabled is False
     assert view.is_finished() is False
     view.stop()
 
-    # Target left the server: card resolves with member-not-found, nothing registered
-    monkeypatch.setattr(confirm_module, "authorize_server_admin", AsyncMock())
-    view = CharacterRegisterConfirmView(view_ctx=ViewContext(author_id=222), prepared=prepared, target_user=target)
-    ix = _make_interaction(guild_id=111, user_id=222, message=SimpleNamespace(id=501))
-    ix.guild.fetch_member = AsyncMock(
-        side_effect=discord.NotFound(response=SimpleNamespace(status=404, reason="Not Found"), message="gone")  # type: ignore[arg-type]
-    )
-    await view.confirm_button.callback(ix)  # type: ignore[arg-type]
-    add_mock.assert_not_awaited()
-    assert "Could not find server member <@777>." in _collect_text(view.container)
-    assert view.confirm_button.disabled is True
-    assert view.cancel_button.disabled is True
-    assert view.is_finished() is True
+    # Defense-in-depth: AdminPermissionError raised by add_user_character sends ephemeral notice, card stays live
+    monkeypatch.setattr(confirm_module, "authorize_admin_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(confirm_module, "add_user_character", AsyncMock(side_effect=AdminPermissionError()))
+    notice_mock = AsyncMock()
+    monkeypatch.setattr(confirm_module, "send_ephemeral_notice", notice_mock)
+    view2 = CharacterRegisterConfirmView(view_ctx=ViewContext(author_id=222), prepared=prepared, target_user=target)
+    ix2 = _make_interaction(guild_id=111, user_id=222, message=SimpleNamespace(id=502))
+    await view2.confirm_button.callback(ix2)  # type: ignore[arg-type]
+    notice_mock.assert_awaited_once_with(interaction=ix2, message=ADMIN_PERMISSION_ERROR)
+    assert view2.confirm_button.disabled is False
+    assert view2.is_finished() is False
+    view2.stop()
 
 
 async def test_confirm_view_self_registration_skips_admin_checks(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -625,8 +640,8 @@ async def test_confirm_view_self_registration_skips_admin_checks(monkeypatch: py
         lookup_status=CharacterAddLookupStatus.NOT_FOUND,
     )
     monkeypatch.setattr(confirm_module, "authorize_caller_interaction", AsyncMock(return_value=True))
-    auth_mock = AsyncMock()
-    monkeypatch.setattr(confirm_module, "authorize_server_admin", auth_mock)
+    admin_auth_mock = AsyncMock()
+    monkeypatch.setattr(confirm_module, "authorize_admin_interaction", admin_auth_mock)
     saved = UserCharacter(
         id=1,
         user_id=222,
@@ -639,5 +654,7 @@ async def test_confirm_view_self_registration_skips_admin_checks(monkeypatch: py
     view = CharacterRegisterConfirmView(view_ctx=ViewContext(author_id=222), prepared=prepared)
     ix = _make_interaction(guild_id=111, user_id=222, message=SimpleNamespace(id=501))
     await view.confirm_button.callback(ix)  # type: ignore[arg-type]
-    auth_mock.assert_not_awaited()
+    admin_auth_mock.assert_not_awaited()
     assert add_mock.await_args.kwargs["user"] is ix.user
+    assert add_mock.await_args.kwargs["actor"] is None
+    assert add_mock.await_args.kwargs["verify_target_member"] is False

@@ -1,4 +1,5 @@
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
@@ -11,6 +12,7 @@ from data.config.constants import EmbedColor
 from data.config.models import ServerConfig
 from handlers.common import (
     authorize_guild_admin_config,
+    extract_namespace_user_id,
     is_authorized_admin,
     is_mention_command_succeeded,
     mark_mention_command_succeeded,
@@ -302,3 +304,22 @@ async def test_mention_command_succeeded_flag_and_reply_mention_usage_return_val
             command_path="config",
         )
     assert failed is None
+
+
+def test_extract_namespace_user_id():
+    member = SimpleNamespace(id=555)
+    for raw_value, expected in (
+        (member, 555),
+        (555, 555),
+        (" 555 ", 555),
+        (True, None),
+        ("abc", None),
+        ("   ", None),
+        (None, None),
+    ):
+        ix = SimpleNamespace(namespace=SimpleNamespace(user=raw_value))
+        assert extract_namespace_user_id(interaction=ix) == expected  # type: ignore[arg-type]
+
+    assert extract_namespace_user_id(interaction=SimpleNamespace()) is None  # type: ignore[arg-type]
+    custom_ix = SimpleNamespace(namespace=SimpleNamespace(target=777))
+    assert extract_namespace_user_id(interaction=custom_ix, param_name="target") == 777  # type: ignore[arg-type]

@@ -13,6 +13,7 @@ from utils.user import (
     UserMentionParseError,
     clear_display_name_cache,
     clear_user_bot_cache,
+    extract_leading_user_mention_id,
     extract_user_id,
     extract_user_mentions,
     is_bot_or_system_user,
@@ -62,6 +63,26 @@ def _make_not_found() -> discord.NotFound:
 )
 def test_extract_user_id(token: str, expected: int | None) -> None:
     assert extract_user_id(token=token) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("<@12345678901234567> add Hero", 12345678901234567),
+        ("<@!98765432109876543> remove Hero", 98765432109876543),
+        ("   <@12345678901234567>", 12345678901234567),
+        ("<@12345678901234567>, add Hero", 12345678901234567),
+        ("<@&12345678901234567> add Hero", None),
+        ("<@foo add Hero", None),
+        ("<@123 add Hero", None),
+        ("add Hero", None),
+        ("", None),
+        ("   ", None),
+        (None, None),
+    ],
+)
+def test_extract_leading_user_mention_id(text: str | None, expected: int | None) -> None:
+    assert extract_leading_user_mention_id(text=text) == expected
 
 
 def test_extract_user_mentions_strict_and_trailing_modes() -> None:

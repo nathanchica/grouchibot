@@ -1,11 +1,9 @@
-import logging
-
 from discord.ext import commands
 
 from command_docs.user_characters import CHARACTERS_COMMAND_DOCS
 from data.metrics.constants import MetricOutcome
 from handlers.common import (
-    authorize_guild_admin_config,
+    is_authorized_admin,
     mark_mention_command_succeeded,
     reply_mention_usage,
     set_command_metric_outcome,
@@ -17,6 +15,7 @@ from services.classicrank.actions import lookup_classicrank_character
 from services.classicrank.errors import ClassicRankError
 from services.common import get_embed_color
 from services.context import GuildContext
+from services.errors import AdminPermissionError
 from services.user_characters.actions import (
     load_user_characters,
     prepare_add_user_character,
@@ -25,8 +24,12 @@ from services.user_characters.actions import (
 from services.user_characters.errors import UserCharactersError
 from services.user_characters.parser import (
     ParsedUserCharactersMentionCommand,
-    parse_user_characters_mention_args,
+    is_admin_parse_error,
+    parse_user_characters_command_syntax,
+    resolve_mention_error_action,
+    resolve_user_characters_mention_command,
 )
+from utils.constants import ADMIN_PERMISSION_ERROR
 from utils.interactions import send_non_pinging_reply
 from views.common import ViewContext
 from views.user_characters.character_view import CharacterView
@@ -37,9 +40,6 @@ from views.user_characters.formatting import (
     format_classicrank_error_message,
     format_user_characters_error_message,
 )
-
-logger = logging.getLogger(__name__)
-_ADMIN_MENTION_ACTIONS = ("admin_add", "admin_remove")
 
 
 async def _dispatch_mention_characters_action(
@@ -91,11 +91,15 @@ async def _dispatch_mention_characters_action(
         mark_mention_command_succeeded(context=context)
         return
 
-    if action == "add":
-        if command.character_name is None:
-            raise ValueError("character_name is required for mention action 'add'")
+    if action in {"add", "admin_add"}:
+        is_admin = action == "admin_add"
+        target = command.target_member if is_admin else None
+        if command.character_name is None or (is_admin and target is None):
+            raise ValueError(f"character_name and target_member are required for mention action {action!r}")
+
         prepared = await prepare_add_user_character(
-            user=context.author,
+            user=target if target is not None else context.author,
+            actor=context.author,
             raw_name=command.character_name,
             ctx=ctx,
         )
@@ -108,6 +112,7 @@ async def _dispatch_mention_characters_action(
         view = CharacterRegisterConfirmView(
             view_ctx=view_ctx,
             prepared=prepared,
+            target_user=target,
         )
         sent = await send_non_pinging_reply(context=context, view=view)
         if sent is None:
@@ -118,68 +123,25 @@ async def _dispatch_mention_characters_action(
         mark_mention_command_succeeded(context=context)
         return
 
-    if action == "remove":
-        if command.character_name is None:
-            raise ValueError("character_name is required for mention action 'remove'")
+    if action in {"remove", "admin_remove"}:
+        is_admin = action == "admin_remove"
+        target = command.target_member if is_admin else None
+        if command.character_name is None or (is_admin and target is None):
+            raise ValueError(f"character_name and target_member are required for mention action {action!r}")
+
         result = await remove_user_character(
-            user=context.author,
+            user=target if target is not None else context.author,
+            actor=context.author,
             raw_name=command.character_name,
             ctx=ctx,
         )
         mark_mention_command_succeeded(context=context)
         await send_non_pinging_reply(
             context=context,
-            message=format_character_removed_message(result=result),
-        )
-        return
-
-    if action in ("admin_add", "admin_remove"):
-        target = command.target_member
-        if target is None or command.character_name is None:
-            raise ValueError(f"target_member and character_name are required for mention action {action!r}")
-
-        if action == "admin_add":
-            prepared = await prepare_add_user_character(
-                user=target,
-                raw_name=command.character_name,
-                ctx=ctx,
-            )
-            embed_color = await get_embed_color(guild_id=ctx.guild_id)
-            view_ctx = ViewContext.from_command(
-                context=context,
-                bot=bot,
-                embed_color=embed_color,
-            )
-            view = CharacterRegisterConfirmView(
-                view_ctx=view_ctx,
-                prepared=prepared,
-                target_user=target,
-            )
-            sent = await send_non_pinging_reply(context=context, view=view)
-            if sent is None:
-                view.stop()
-                set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
-                return
-            view.message = sent
-            mark_mention_command_succeeded(context=context)
-            return
-
-        result = await remove_user_character(
-            user=target,
-            raw_name=command.character_name,
-            ctx=ctx,
-        )
-        logger.info(
-            "Admin %s removed character %r from user %s in server %s",
-            context.author.id,
-            result.character.name,
-            target.id,
-            ctx.guild_id,
-        )
-        mark_mention_command_succeeded(context=context)
-        await send_non_pinging_reply(
-            context=context,
-            message=format_character_removed_message(result=result, target_user_id=target.id),
+            message=format_character_removed_message(
+                result=result,
+                target_user_id=target.id if target is not None else None,
+            ),
         )
         return
 
@@ -209,42 +171,53 @@ async def handle_mention_characters(
     if not await validate_mention_guild(context=context):
         return
 
-    parsed = await parse_user_characters_mention_args(context=context, args=args)
-    if parsed.resolved_action is not None:
-        set_mention_metric_command(context=context, command_key=f"characters.{parsed.resolved_action}")
-    if parsed.is_admin and await authorize_guild_admin_config(context=context) is None:
-        return
-    if not parsed.success or parsed.command is None:
+    try:
+        syntax = parse_user_characters_command_syntax(args=args, author_id=context.author.id)
+    except UserCharactersError as err:
+        resolved_action = resolve_mention_error_action(error=err)
+        if resolved_action is not None:
+            set_mention_metric_command(context=context, command_key=f"characters.{resolved_action}")
+        if is_admin_parse_error(error=err) and not await is_authorized_admin(context=context):
+            return
         set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
-        if parsed.error is not None:
-            await send_non_pinging_reply(
-                context=context,
-                message=format_user_characters_error_message(error=parsed.error),
-            )
+        await send_non_pinging_reply(
+            context=context,
+            message=format_user_characters_error_message(error=err),
+        )
         return
 
+    set_mention_metric_command(context=context, command_key=f"characters.{syntax.action}")
+    if syntax.is_admin_action and not await is_authorized_admin(context=context):
+        return
+
+    target_user_id: int | None = None
     try:
+        command = await resolve_user_characters_mention_command(context=context, syntax=syntax)
+        if command.is_admin_action and command.target_member is not None:
+            target_user_id = command.target_member.id
         await _dispatch_mention_characters_action(
             bot=bot,
             context=context,
-            command=parsed.command,
+            command=command,
             raw_args=args,
         )
+    except AdminPermissionError:
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
+        await send_non_pinging_reply(context=context, message=ADMIN_PERMISSION_ERROR)
     except UserCharactersError as err:
         set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
-        admin_target = parsed.command.target_member if parsed.command.action in _ADMIN_MENTION_ACTIONS else None
         await send_non_pinging_reply(
             context=context,
             message=format_user_characters_error_message(
                 error=err,
-                target_user_id=admin_target.id if admin_target is not None else None,
+                target_user_id=target_user_id,
             ),
         )
     except ClassicRankError as err:
         record_classicrank_error_outcome(
             target=context,
             error=err,
-            character_name=parsed.command.character_name,
+            character_name=syntax.character_name,
             guild_id=context.guild.id if context.guild is not None else None,
         )
         await send_non_pinging_reply(
