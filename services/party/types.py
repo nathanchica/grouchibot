@@ -1,12 +1,15 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Final, Literal, Self
 from uuid import UUID
 
+from data.classicrank.types import ClassicRankCharacter
 from data.common.types import UNSET, UnsetType
+from data.common.validators import ensure_utc_datetime
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party, PartyMember
 from data.party.types import PartyListPage, PartyMembersPage, PartySummary
+from services.availability.types import AVAILABILITY_FIND_LOOKAHEAD_DAYS, require_positive_int
 from services.context import GuildContext
 from utils.lock import KeyedAsyncLock
 
@@ -48,6 +51,7 @@ PartyRoleWarningCode = Literal[
 ]
 
 DEFAULT_PARTY_LOCKS: Final[KeyedAsyncLock[tuple[int, str]]] = KeyedAsyncLock()
+PARTY_AVAILABILITY_PAGE_SIZE: Final[int] = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -306,3 +310,52 @@ class PartyMembersViewData:
     page: PartyMembersPage
     display_names: dict[str, str]
     role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class AvailablePartyMemberEntry:
+    """Enriched party member entry returned by `/party availability`."""
+
+    user_id: int
+    display_name: str
+    available_until_utc: datetime
+    remaining: timedelta
+    extends_beyond_lookahead: bool = False
+    character_name: str | None = None
+    classicrank_character: ClassicRankCharacter | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "available_until_utc", ensure_utc_datetime(self.available_until_utc))
+        if not isinstance(self.remaining, timedelta) or self.remaining <= timedelta(0):
+            raise ValueError("remaining must be a positive timedelta")
+
+    @property
+    def character_level(self) -> int | None:
+        """Returns the ClassicRank level of the member's first character, if resolved."""
+        return self.classicrank_character.level if self.classicrank_character is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class PartyAvailabilityResult:
+    """Sorted availability query results for active members of a party at `target_utc`."""
+
+    summary: PartySummary
+    target_utc: datetime
+    is_now: bool
+    lookahead_days: int = AVAILABILITY_FIND_LOOKAHEAD_DAYS
+    entries: tuple[AvailablePartyMemberEntry, ...] = ()
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "target_utc", ensure_utc_datetime(self.target_utc))
+        require_positive_int(value=self.lookahead_days, name="lookahead_days")
+
+    @property
+    def total_count(self) -> int:
+        """Returns the total number of matching available party members."""
+        return len(self.entries)
+
+    @property
+    def is_empty(self) -> bool:
+        """Returns True when no eligible party members are available at `target_utc`."""
+        return not self.entries

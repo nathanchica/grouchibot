@@ -1,7 +1,6 @@
-import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from typing import Final, Literal, NoReturn
+from typing import Final, Literal
 
 import discord
 
@@ -16,23 +15,21 @@ from data.party.queries import get_parties, get_party_members, get_party_summary
 from data.party.types import ExpiredPartyMembers, PartyListEntry, PartySummary
 from services.common import resolve_now
 from services.context import GuildContext
-from services.party.common import is_actor_server_admin, to_party_ctx
-from services.party.errors import PartyError
+from services.party.common import (
+    is_actor_server_admin,
+    normalize_party_lookup_args,
+    raise_party_read_not_found,
+    to_party_ctx,
+)
 from services.party.role_sync import unassign_expired_entries_reconciled
 from services.party.types import (
-    PartyActionContext,
     PartyCommandScope,
-    PartyId,
     PartyInfoCardData,
     PartyListViewData,
     PartyMembersViewData,
     PartyRef,
-    PartyRoleWarningCode,
 )
-from services.party.validation import validate_party_alias
 from utils.user import resolve_display_names
-
-logger = logging.getLogger(__name__)
 
 MAX_PARTY_AUTOCOMPLETE_RESULTS: Final[int] = 25
 PartyAutocompleteScope = Literal["all", "member", "leader"]
@@ -80,31 +77,6 @@ async def load_server_parties_page(
     return PartyListViewData(page=list_page)
 
 
-def _normalize_party_lookup_args(*, party: PartyRef) -> tuple[PartyId | None, str | None]:
-    if party.party_id is not None:
-        return party.party_id, None
-    assert party.alias is not None
-    return None, validate_party_alias(alias=party.alias)
-
-
-def _raise_party_read_not_found(
-    *,
-    ctx: PartyActionContext,
-    party_oid: PartyId | None,
-    alias: str | None,
-    role_warnings: Sequence[PartyRoleWarningCode],
-) -> NoReturn:
-    if role_warnings:
-        logger.warning(
-            "Failed to unassign expired party role for missing/renamed party %r in server %s: %s",
-            alias or str(party_oid),
-            ctx.guild_id,
-            ", ".join(role_warnings),
-        )
-    resolved_party_id = None if alias is not None else str(party_oid)
-    raise PartyError.not_found(alias=alias, party_id=resolved_party_id)
-
-
 async def load_party_info_card(
     *,
     ctx: GuildContext,
@@ -113,7 +85,7 @@ async def load_party_info_card(
 ) -> PartyInfoCardData:
     """Loads party metadata, leader list, and member count for `PartyInfoView`."""
     party_ctx = to_party_ctx(ctx=ctx)
-    normalized_oid, validated_alias = _normalize_party_lookup_args(party=party)
+    normalized_oid, validated_alias = normalize_party_lookup_args(party=party)
 
     expired_out: list[ExpiredPartyMembers] = []
     curr_time = resolve_now(now=party_ctx.now)
@@ -138,7 +110,7 @@ async def load_party_info_card(
         expired_entries=expired_out,
     )
     if summary is None:
-        _raise_party_read_not_found(
+        raise_party_read_not_found(
             ctx=party_ctx,
             party_oid=normalized_oid,
             alias=validated_alias,
@@ -171,7 +143,7 @@ async def load_party_members_page(
         raise ValueError("page_size must be positive")
 
     party_ctx = to_party_ctx(ctx=ctx)
-    normalized_oid, validated_alias = _normalize_party_lookup_args(party=party)
+    normalized_oid, validated_alias = normalize_party_lookup_args(party=party)
     expired_out: list[ExpiredPartyMembers] = []
     curr_time = resolve_now(now=party_ctx.now)
     summary = await get_party_summary(
@@ -204,7 +176,7 @@ async def load_party_members_page(
         expired_entries=expired_out,
     )
     if summary is None or members_page is None:
-        _raise_party_read_not_found(
+        raise_party_read_not_found(
             ctx=party_ctx,
             party_oid=normalized_oid,
             alias=validated_alias,

@@ -7,7 +7,6 @@ from data.availability import executors
 from data.availability.cache import get_cached_user_availability
 from data.availability.types import UserAvailabilityBatchEntry, UserAvailabilitySnapshot
 from data.availability.validators import (
-    GetAllUsersAvailabilityInput,
     GetUserAvailabilityInput,
     GetUsersAvailabilityInput,
 )
@@ -52,27 +51,6 @@ async def handle_get_users_availability(
         return await executors.select_users_availability(
             session=session,
             user_ids=params.user_ids,
-            override_start_date=params.override_start_date,
-            override_end_date=params.override_end_date,
-        )
-
-    return await run_read(_read)
-
-
-async def handle_get_all_users_availability(
-    *,
-    override_start_date: date | None = None,
-    override_end_date: date | None = None,
-) -> list[UserAvailabilityBatchEntry]:
-    """Validates inputs and batch-loads availability snapshots and timezones for all users."""
-    params = GetAllUsersAvailabilityInput(
-        override_start_date=override_start_date,
-        override_end_date=override_end_date,
-    )
-
-    async def _read(session: AsyncSession) -> list[UserAvailabilityBatchEntry]:
-        return await executors.select_all_users_availability(
-            session=session,
             override_start_date=params.override_start_date,
             override_end_date=params.override_end_date,
         )

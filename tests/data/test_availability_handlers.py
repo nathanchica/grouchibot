@@ -30,7 +30,6 @@ from data.availability.mutations import (
     replace_weekly_availability,
 )
 from data.availability.queries import (
-    get_all_users_availability,
     get_user_availability,
     get_users_availability,
 )
@@ -206,44 +205,6 @@ async def test_get_users_availability_validation_and_batch_execution(monkeypatch
             user_ids=[222],
             override_start_date=datetime(2026, 12, 10, tzinfo=UTC),  # type: ignore[arg-type]
         )
-
-
-async def test_get_all_users_availability_validation_and_execution(monkeypatch: pytest.MonkeyPatch):
-    expected = [
-        UserAvailabilityBatchEntry(
-            user_id=222,
-            timezone="UTC",
-            availability=UserAvailabilitySnapshot(user_id=222),
-        )
-    ]
-    all_mock = AsyncMock(return_value=expected)
-    monkeypatch.setattr(executors, "select_all_users_availability", all_mock)
-
-    unbounded = await get_all_users_availability()
-    assert unbounded == expected
-    assert all_mock.await_args.kwargs["override_start_date"] is None
-    assert all_mock.await_args.kwargs["override_end_date"] is None
-
-    d1 = date(2026, 12, 10)
-    d2 = date(2026, 12, 17)
-    bounded = await get_all_users_availability(override_start_date=d1, override_end_date=d2)
-    assert bounded == expected
-    assert all_mock.await_args.kwargs["override_start_date"] == d1
-    assert all_mock.await_args.kwargs["override_end_date"] == d2
-
-    same_day = await get_all_users_availability(override_start_date=d1, override_end_date=d1)
-    assert same_day == expected
-    assert all_mock.await_args.kwargs["override_start_date"] == d1
-    assert all_mock.await_args.kwargs["override_end_date"] == d1
-    assert all_mock.await_count == 3
-
-    with pytest.raises(ValidationError):
-        await get_all_users_availability(override_start_date=d2, override_end_date=d1)
-    with pytest.raises(ValidationError):
-        await get_all_users_availability(
-            override_start_date=datetime(2026, 12, 10, tzinfo=UTC),  # type: ignore[arg-type]
-        )
-    assert all_mock.await_count == 3
 
 
 async def test_replace_weekly_availability_lifecycle_coalescing_and_errors(monkeypatch: pytest.MonkeyPatch):

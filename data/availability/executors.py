@@ -177,64 +177,6 @@ async def select_users_availability(
     return entries
 
 
-async def select_all_users_availability(
-    *,
-    session: AsyncSession,
-    override_start_date: date | None = None,
-    override_end_date: date | None = None,
-) -> list[UserAvailabilityBatchEntry]:
-    """Batch-selects timezones, weekly windows, and bounded overrides for all users with saved availability.
-
-    Args:
-        session: Active SQLAlchemy async session.
-        override_start_date: Optional inclusive lower bound for override dates.
-        override_end_date: Optional inclusive upper bound for override dates.
-
-    Returns:
-        List of `UserAvailabilityBatchEntry` items ordered by `user_id` ascending.
-    """
-    meta_statement = (
-        select(
-            UserAvailabilityProfile.user_id,
-            UserSettings.timezone,
-            UserAvailabilityProfile.created_at,
-            UserAvailabilityProfile.updated_at,
-        )
-        .join(
-            UserSettings,
-            UserSettings.user_id == UserAvailabilityProfile.user_id,
-        )
-        .where(UserSettings.timezone.is_not(None))
-        .order_by(UserAvailabilityProfile.user_id.asc())
-    )
-    meta_rows = (await session.execute(meta_statement)).all()
-    if not meta_rows:
-        return []
-
-    profile_user_ids = [row.user_id for row in meta_rows]
-    windows_by_user, overrides_by_user = await _select_profile_windows_and_overrides(
-        session=session,
-        profile_user_ids=profile_user_ids,
-        override_start_date=override_start_date,
-        override_end_date=override_end_date,
-    )
-
-    return [
-        UserAvailabilityBatchEntry(
-            user_id=row.user_id,
-            timezone=row.timezone,
-            availability=UserAvailabilitySnapshot(
-                user_id=row.user_id,
-                created_at=row.created_at,
-                updated_at=row.updated_at,
-                weekly_windows=tuple(windows_by_user.get(row.user_id, ())),
-                overrides=tuple(overrides_by_user.get(row.user_id, ())),
-            ),
-        )
-        for row in meta_rows
-    ]
-
-
 async def upsert_user_availability_profile_row(
     *,
     session: AsyncSession,

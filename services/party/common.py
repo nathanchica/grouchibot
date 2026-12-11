@@ -2,6 +2,7 @@ import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
+from typing import NoReturn
 
 import discord
 
@@ -19,6 +20,33 @@ from services.party.validation import validate_party_alias
 from utils.user import is_bot_or_system_user
 
 logger = logging.getLogger(__name__)
+
+
+def normalize_party_lookup_args(*, party: PartyRef) -> tuple[PartyId | None, str | None]:
+    """Extracts and validates `(party_id, normalized_alias)` from a `PartyRef`."""
+    if party.party_id is not None:
+        return party.party_id, None
+    assert party.alias is not None
+    return None, validate_party_alias(alias=party.alias)
+
+
+def raise_party_read_not_found(
+    *,
+    ctx: PartyActionContext,
+    party_oid: PartyId | None,
+    alias: str | None,
+    role_warnings: Sequence[PartyRoleWarningCode],
+) -> NoReturn:
+    """Logs any expired-role warnings from a read probe and raises `PartyError.not_found`."""
+    if role_warnings:
+        logger.warning(
+            "Failed to unassign expired party role for missing/renamed party %r in server %s: %s",
+            alias or str(party_oid),
+            ctx.guild_id,
+            ", ".join(role_warnings),
+        )
+    resolved_party_id = None if alias is not None else str(party_oid)
+    raise PartyError.not_found(alias=alias, party_id=resolved_party_id)
 
 
 def to_party_ctx(*, ctx: GuildContext) -> PartyActionContext:

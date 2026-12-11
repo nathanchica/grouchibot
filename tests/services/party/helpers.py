@@ -879,6 +879,9 @@ def patch_party_data_store(
     monkeypatch.setattr("services.party.move.get_party", store.get_party)
     monkeypatch.setattr("services.party.move.move_party_member", store.move_party_member)
 
+    monkeypatch.setattr("services.party.availability.get_party", store.get_party)
+    monkeypatch.setattr("services.party.availability.delete_expired_party_members", store.delete_expired_party_members)
+
     monkeypatch.setattr("services.party.queries.get_parties", store.get_parties)
     monkeypatch.setattr("services.party.queries.get_party_summary", store.get_party_summary)
     monkeypatch.setattr("services.party.queries.get_party_members", store.get_party_members)
