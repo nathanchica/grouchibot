@@ -17,7 +17,6 @@ from views.availability.clear_view import AvailabilityClearConfirmView
 from views.availability.formatting import (
     AVAILABILITY_VIEW_TIMEOUT_SECONDS,
     format_availability_cleared_message,
-    format_availability_days_heading,
     format_availability_error_message,
     format_availability_not_set_message,
     format_availability_nothing_to_clear_message,
@@ -46,14 +45,6 @@ def _extract_user_display_name(*, user: object | None) -> str | None:
     raw_name = getattr(user, "display_name", None) if user is not None else None
     if isinstance(raw_name, str) and raw_name.strip():
         return raw_name.strip()
-    return None
-
-
-def _extract_user_avatar_url(*, user: object | None) -> str | None:
-    asset = getattr(user, "display_avatar", None) if user is not None else None
-    raw_url = getattr(asset, "url", None) if asset is not None else None
-    if isinstance(raw_url, str) and raw_url.strip():
-        return raw_url.strip()
     return None
 
 
@@ -158,7 +149,6 @@ class _ViewInMyTimezoneButton(discord.ui.Button["AvailabilityView"]):
             view_ctx=ViewContext.from_interaction(interaction=interaction, embed_color=view.embed_color),
             effective_view=localized,
             target_display_name=view.target_display_name,
-            target_avatar_url=view.target_avatar_url,
             days=view.days,
             is_ephemeral=True,
             show_edit_controls=False,
@@ -254,7 +244,6 @@ class AvailabilityView(ViewContextMixin, discord.ui.LayoutView):
         effective_view: EffectiveAvailabilityView,
         target_user: discord.abc.User | None = None,
         target_display_name: str | None = None,
-        target_avatar_url: str | None = None,
         days: int = DEFAULT_EFFECTIVE_VIEW_DAYS,
         is_ephemeral: bool = False,
         show_edit_controls: bool = False,
@@ -288,16 +277,11 @@ class AvailabilityView(ViewContextMixin, discord.ui.LayoutView):
         self.target_display_name = (
             target_display_name if target_display_name is not None else _extract_user_display_name(user=target_user)
         )
-        self.target_avatar_url = (
-            target_avatar_url if target_avatar_url is not None else _extract_user_avatar_url(user=target_user)
-        )
 
         self.timezone_button = _ViewInMyTimezoneButton()
         self.edit_weekly_button = _EditWeeklyButton()
         self.edit_special_button = _EditSpecialButton()
         self.clear_button = _ClearAvailabilityButton()
-        self.thumbnail: discord.ui.Thumbnail | None = None
-        self.header_section: discord.ui.Section | None = None
         self.container: discord.ui.Container
 
         self._sync_buttons()
@@ -334,9 +318,11 @@ class AvailabilityView(ViewContextMixin, discord.ui.LayoutView):
             view=self.effective_view,
             is_ephemeral=self.is_ephemeral,
             target_display_name=self.target_display_name,
+            days=self.days if self.effective_view.target_has_availability else None,
             note=note,
         )
         header_item = discord.ui.TextDisplay(header_text)
+        reference_date = self.effective_view.display_timezone.local_time.date()
         if not self.effective_view.target_has_availability:
             primary_body_item = discord.ui.TextDisplay(
                 format_availability_view_empty_body(
@@ -345,36 +331,38 @@ class AvailabilityView(ViewContextMixin, discord.ui.LayoutView):
                 )
             )
         else:
-            days_heading = format_availability_days_heading(view=self.effective_view, days=self.days)
-            days_body = format_effective_availability_days(days=self.effective_view.effective_days)
-            primary_body_item = discord.ui.TextDisplay(f"**{days_heading}**\n{days_body}")
-
-        container_items: list[discord.ui.Item] = []
-        if self.target_avatar_url is not None:
-            self.thumbnail = discord.ui.Thumbnail(self.target_avatar_url)
-            self.header_section = discord.ui.Section(
-                header_item,
-                primary_body_item,
-                accessory=self.thumbnail,
+            days_body = format_effective_availability_days(
+                days=self.effective_view.effective_days,
+                reference_date=reference_date,
             )
-            container_items.append(self.header_section)
-        else:
-            self.thumbnail = None
-            self.header_section = None
-            container_items.extend([header_item, primary_body_item])
+            primary_body_item = discord.ui.TextDisplay(days_body)
+
+        container_items: list[discord.ui.Item] = [
+            header_item,
+            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+            primary_body_item,
+        ]
 
         if self.effective_view.target_has_availability:
             if self.effective_view.further_special_days:
-                special_body = format_further_special_days(days=self.effective_view.further_special_days)
+                special_body = format_further_special_days(
+                    days=self.effective_view.further_special_days,
+                    reference_date=reference_date,
+                )
                 container_items.extend(
                     [
                         discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-                        discord.ui.TextDisplay(f"**Upcoming Special Hours**\n{special_body}"),
+                        discord.ui.TextDisplay(f"### Upcoming Special Hours\n{special_body}"),
                     ]
                 )
             footer_text = format_availability_view_footer(view=self.effective_view)
             if footer_text is not None:
-                container_items.append(discord.ui.TextDisplay(footer_text))
+                container_items.extend(
+                    [
+                        discord.ui.Separator(visible=False, spacing=discord.SeparatorSpacing.small),
+                        discord.ui.TextDisplay(footer_text),
+                    ]
+                )
 
         action_row = self._build_action_row()
         if action_row is not None:

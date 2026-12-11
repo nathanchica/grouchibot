@@ -142,6 +142,8 @@ def test_confirm_view_initial_renders_weekly_and_special() -> None:
     ]
     weekly_text = _collect_text(weekly_view.container)
     assert "## Confirm Weekly Availability" in weekly_text
+    assert "Times in `America/Los_Angeles` (`UTC-08:00`)" in weekly_text
+    assert "/week" not in weekly_text
     assert "- **Mon-Tue:** 6:00 PM - 11:00 PM" in weekly_text
     assert format_availability_edit_confirm_prompt(prepared=weekly_prep) in weekly_text
     assert "previous" not in weekly_text.lower()

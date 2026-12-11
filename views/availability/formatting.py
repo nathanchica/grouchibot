@@ -77,69 +77,82 @@ def format_weekly_hours_total(*, total_minutes: int) -> str:
     return f"{hours}h {rem}m"
 
 
-def format_display_window_12h(*, window: ProjectedDisplayWindow) -> str:
+def format_compact_minute_12h(*, minute: int) -> str:
+    """Formats a minute-of-day (`0..1440`) compactly in 12-hour notation (`2am`, `11:30am`)."""
+    return format_minute_12h(minute=minute).replace(":00", "").replace(" ", "").lower()
+
+
+def format_display_window_12h(*, window: ProjectedDisplayWindow, compact: bool = False) -> str:
     """Formats a projected display window (`[start_minute, end_minute)`) in 12-hour notation."""
+    if compact:
+        start_label = format_compact_minute_12h(minute=window.start_minute)
+        end_label = format_compact_minute_12h(minute=window.end_minute)
+        return f"{start_label}-{end_label}"
     return f"{format_minute_12h(minute=window.start_minute)} - {format_minute_12h(minute=window.end_minute)}"
 
 
-def format_projected_day_line(*, day: ProjectedDisplayDay) -> str:
-    """Formats a single projected calendar date row for `AvailabilityView`."""
+def format_projected_day_entry(
+    *,
+    day: ProjectedDisplayDay,
+    reference_date: date | None = None,
+) -> str:
+    """Formats a two-line projected calendar date entry for `AvailabilityView`."""
     weekday = WEEKDAY_ABBREVS[day.display_date.weekday()]
     month = MONTH_ABBREVS[day.display_date.month - 1]
     label = f"{weekday}, {month} {day.display_date.day}"
+
+    header_parts = [f"**{label}**"]
+    if reference_date is not None and day.display_date == reference_date:
+        header_parts.append("· Today")
     if day.is_special:
-        if day.is_empty:
-            return f"**{label}:** Day off *(special)*"
-        if day.is_all_day:
-            return f"**{label}:** All day *(special)*"
-        windows_text = ", ".join(format_display_window_12h(window=w) for w in day.windows)
-        return f"**{label}:** {windows_text} *(special)*"
+        header_parts.append("*(special)*")
+    header_line = " ".join(header_parts)
 
     if day.is_empty:
-        return f"**{label}:** Unavailable"
-    if day.is_all_day:
-        return f"**{label}:** All day"
-    windows_text = ", ".join(format_display_window_12h(window=w) for w in day.windows)
-    return f"**{label}:** {windows_text}"
+        body_line = "Day off" if day.is_special else "Unavailable"
+    elif day.is_all_day:
+        body_line = "`All day`"
+    else:
+        body_line = "  ".join(f"**`{format_display_window_12h(window=w, compact=True)}`**" for w in day.windows)
+
+    return f"{header_line}\n{body_line}"
 
 
-def format_effective_availability_days(*, days: Sequence[ProjectedDisplayDay]) -> str:
-    """Formats projected effective availability days line by line."""
-    return "\n".join(format_projected_day_line(day=day) for day in days)
+def format_effective_availability_days(
+    *,
+    days: Sequence[ProjectedDisplayDay],
+    reference_date: date | None = None,
+) -> str:
+    """Formats projected effective availability days as spaced two-line entries."""
+    return "\n\n".join(format_projected_day_entry(day=day, reference_date=reference_date) for day in days)
 
 
 def format_further_special_days(
     *,
     days: Sequence[ProjectedDisplayDay],
     max_lines: int = AVAILABILITY_MAX_FURTHER_SPECIAL_LINES,
+    reference_date: date | None = None,
 ) -> str:
-    """Formats upcoming special-date entries beyond the primary horizon, capping displayed lines."""
+    """Formats upcoming special-date entries beyond the primary horizon, capping displayed entries."""
     cap = require_positive_int(value=max_lines, name="max_lines")
-    shown = [format_projected_day_line(day=day) for day in days[:cap]]
+    shown = [format_projected_day_entry(day=day, reference_date=reference_date) for day in days[:cap]]
     remaining = len(days) - len(shown)
     if remaining > 0:
         noun = "date" if remaining == 1 else "dates"
         shown.append(f"-# ...and {remaining} more upcoming special {noun}.")
-    return "\n".join(shown)
+    return "\n\n".join(shown)
 
 
 def format_availability_timezone_label(*, view: EffectiveAvailabilityView) -> str:
-    """Formats the compact timezone label (`UTC` or `PST, UTC-08:00`) without leaking target IANA zones."""
+    """Formats the compact timezone label (`UTC` or `PST (UTC-08:00)`) without leaking target IANA zones."""
     if view.forced_utc or not view.viewer_has_timezone:
         return "UTC"
     tz = view.display_timezone
     if tz.iana == "UTC" or tz.abbreviation == "UTC":
         return "UTC"
     if tz.abbreviation and not tz.abbreviation.startswith(("+", "-")):
-        return f"{tz.abbreviation}, {tz.utc_offset}"
+        return f"{tz.abbreviation} ({tz.utc_offset})"
     return tz.utc_offset
-
-
-def format_availability_days_heading(*, view: EffectiveAvailabilityView, days: int) -> str:
-    """Formats the primary horizon heading with its display timezone suffix."""
-    days_count = require_positive_int(value=days, name="days")
-    tz_label = format_availability_timezone_label(view=view)
-    return f"Next {days_count} Days ({tz_label})"
 
 
 def format_availability_view_header(
@@ -147,17 +160,25 @@ def format_availability_view_header(
     view: EffectiveAvailabilityView,
     is_ephemeral: bool,
     target_display_name: str | None = None,
+    days: int | None = None,
     note: str | None = None,
 ) -> str:
-    """Formats the card header for an `AvailabilityView` with an optional transient status note."""
+    """Formats the card header for an `AvailabilityView` with optional horizon and transient status note."""
+    horizon_suffix = ""
+    if days is not None:
+        days_count = require_positive_int(value=days, name="days")
+        day_noun = "day" if days_count == 1 else "days"
+        horizon_suffix = f" for the next {days_count} {day_noun}"
+    avail_noun = "availability" if horizon_suffix else "Availability"
+
     if view.is_self and is_ephemeral:
-        heading = "## Your Availability"
+        heading = f"## Your {avail_noun}{horizon_suffix}"
     else:
         cleaned = normalize_single_line(text=target_display_name) if isinstance(target_display_name, str) else None
         if cleaned is not None:
-            heading = f"## {escape_discord_text(text=cleaned, escape_brackets=True)}'s Availability"
+            heading = f"## {escape_discord_text(text=cleaned, escape_brackets=True)}'s {avail_noun}{horizon_suffix}"
         else:
-            heading = f"## User {view.target_user_id}'s Availability"
+            heading = f"## User {view.target_user_id}'s {avail_noun}{horizon_suffix}"
     if note:
         return f"{heading}\n{note}"
     return heading
@@ -195,10 +216,13 @@ def format_availability_view_empty_body(
 
 
 def format_availability_view_footer(*, view: EffectiveAvailabilityView) -> str | None:
-    """Formats the muted footer line with the last-updated timestamp."""
-    if view.updated_at is None:
+    """Formats the muted footer line with display timezone and optional last-updated timestamp."""
+    if not view.target_has_availability:
         return None
-    return f"-# Updated {format_discord_timestamp(timestamp=view.updated_at, style='R')}"
+    parts = [f"Times shown in {format_availability_timezone_label(view=view)}"]
+    if view.updated_at is not None:
+        parts.append(f"Updated {format_discord_timestamp(timestamp=view.updated_at, style='R')}")
+    return f"-# {' · '.join(parts)}"
 
 
 def format_weekly_saved_message(*, result: SaveAvailabilityResult) -> str:
@@ -268,8 +292,7 @@ def format_availability_edit_preview_body(
                 f"Times in `{tz.iana}` (`{tz.utc_offset}`)\n"
                 "*(No recurring weekly hours — this will clear your weekly availability.)*"
             )
-        total_label = format_weekly_hours_total(total_minutes=prepared.total_weekly_minutes)
-        lines = [f"Times in `{tz.iana}` (`{tz.utc_offset}`) · **{total_label}**/week"]
+        lines = [f"Times in `{tz.iana}` (`{tz.utc_offset}`)"]
         for group in group_identical_schedule_days(windows=prepared.weekly_windows):
             day_label = format_day_group_label(days=group.days)
             if group.ranges == ((0, MINUTES_PER_DAY),):

@@ -190,15 +190,25 @@ async def test_public_availability_view_privacy_localized_button_and_timeout(
     assert public_view.container.accent_color == 0x123456
     assert public_view.content_length() < 4000
     rendered_text = _collect_text(public_view.container)
-    assert "## Bob's Availability" in rendered_text
-    assert "**Next 7 Days (UTC)**" in rendered_text
-    assert "Times shown in" not in rendered_text
+    assert "## Bob's availability for the next 7 days" in rendered_text
+    assert "Next 7 Days" not in rendered_text
+    assert "**Thu, Dec 10** · Today\n**`6pm-11pm`**" in rendered_text
+    assert "**Fri, Dec 11**\nUnavailable" in rendered_text
+    assert "-# Times shown in UTC · Updated <t:" in rendered_text
     assert "Click View in My Timezone" not in rendered_text
-    assert "**Upcoming Special Hours**" in rendered_text
+    assert "### Upcoming Special Hours" in rendered_text
     assert "America/" not in rendered_text
-    assert isinstance(public_view.container.children[0], discord.ui.Section)
-    assert len(public_view.container.children[0].children) == 2
+    assert isinstance(public_view.container.children[0], discord.ui.TextDisplay)
     assert isinstance(public_view.container.children[1], discord.ui.Separator)
+    assert isinstance(public_view.container.children[2], discord.ui.TextDisplay)
+    assert isinstance(public_view.container.children[3], discord.ui.Separator)
+    assert isinstance(public_view.container.children[4], discord.ui.TextDisplay)
+    footer_spacer = public_view.container.children[5]
+    assert isinstance(footer_spacer, discord.ui.Separator)
+    assert footer_spacer.visible is False
+    assert footer_spacer.spacing is discord.SeparatorSpacing.small
+    assert isinstance(public_view.container.children[6], discord.ui.TextDisplay)
+    assert not any(isinstance(child, discord.ui.Section) for child in public_view.container.children)
     assert len(_collect_buttons(public_view.container)) == 1
     assert public_view.timezone_button.label == "View in My Timezone"
 
@@ -231,7 +241,8 @@ async def test_public_availability_view_privacy_localized_button_and_timeout(
     assert localized_card.timeout is None
     assert _collect_buttons(localized_card.container) == []
     localized_text = _collect_text(localized_card.container)
-    assert "**Next 7 Days (EST, UTC-05:00)**" in localized_text
+    assert "## Bob's availability for the next 7 days" in localized_text
+    assert "-# Times shown in EST (UTC-05:00) · Updated <t:" in localized_text
     assert "America/New_York" not in localized_text
 
     # If target cleared availability before the viewer clicked View in My Timezone, show plain non-pinging text.
