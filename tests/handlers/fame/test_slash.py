@@ -1,3 +1,4 @@
+import io
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
@@ -5,6 +6,7 @@ import pytest
 
 from data.config.constants import EmbedColor
 from data.fame.constants import FameSource
+from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
 from handlers.fame.slash import (
     handle_slash_adjust_fame,
     handle_slash_check_fame,
@@ -18,10 +20,18 @@ from services.fame.common import (
     SLASH_DROP_FAME,
     SLASH_RAISE_FAME,
     FameActionSpec,
+    FameBoardLoadResult,
     FameProfileSummary,
 )
 from services.fame.errors import FameError
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
+from utils.user import ResolvedUserProfile
+from views.fame.board_image import FameBoardPayload
+from views.fame.board_view import FameBoardView
+from views.fame.formatting import (
+    FAME_BOARD_PAGE_SIZE,
+    build_fame_board_table_embed,
+)
 
 
 def _make_member(
@@ -330,16 +340,122 @@ async def test_handle_slash_check_fame_rejects_outside_guild_and_defaults_or_use
     assert target_embed.color is not None and target_embed.color.value == EmbedColor.PURPLE.hex_value
 
 
-@pytest.mark.parametrize(("guild_id", "expected_color"), [(111, EmbedColor.RED.hex_value), (None, 0x00FFFF)])
-async def test_handle_slash_fame_board_with_and_without_guild(guild_id: int | None, expected_color: int):
-    interaction = _make_interaction(guild_id=guild_id)
+async def test_handle_slash_fame_board_rejects_outside_guild_and_handles_load_errors():
+    dm_interaction = _make_interaction(guild_id=None)
+    with patch("handlers.fame.slash.load_server_fame_board", new=AsyncMock()) as mock_load:
+        await handle_slash_fame_board(interaction=dm_interaction)
+    dm_interaction.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
+    dm_interaction.response.defer.assert_not_awaited()
+    mock_load.assert_not_awaited()
 
-    with patch("handlers.fame.slash.get_embed_color", new=AsyncMock(return_value=expected_color)) as mock_color:
+    err_interaction = _make_interaction(guild_id=111)
+    with patch("handlers.fame.slash.load_server_fame_board", new=AsyncMock(side_effect=RuntimeError("db down"))):
+        await handle_slash_fame_board(interaction=err_interaction)
+    err_interaction.response.defer.assert_awaited_once_with()
+    err_interaction.delete_original_response.assert_awaited_once_with()
+    err_interaction.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+
+
+async def test_handle_slash_fame_board_single_page_empty_and_fallback_omit_none_file():
+    interaction = _make_interaction(guild_id=111)
+    interaction.guild.name = "Test Guild"
+    interaction.guild.icon = None
+    page = UserFameTotalsPage(
+        entries=(UserFameTotalEntry(user_id=333, total_fame=15, delta=3),),
+        page=0,
+        page_size=FAME_BOARD_PAGE_SIZE,
+        total_count=1,
+        total_pages=1,
+    )
+    profiles = {"333": ResolvedUserProfile(display_name="Bob")}
+    loaded = FameBoardLoadResult(page=page, profiles=profiles, embed_color=EmbedColor.RED.hex_value)
+    board_file = discord.File(io.BytesIO(b"png"), filename="fame_board_p1.png")
+    payload = FameBoardPayload(embed=None, file=board_file)
+
+    with (
+        patch("handlers.fame.slash.load_server_fame_board", new=AsyncMock(return_value=loaded)) as mock_load,
+        patch("handlers.fame.slash.build_fame_board_payload", new=AsyncMock(return_value=payload)) as mock_payload,
+    ):
         await handle_slash_fame_board(interaction=interaction)
 
-    mock_color.assert_awaited_once_with(guild_id=guild_id)
-    interaction.response.send_message.assert_awaited_once()
-    embed = interaction.response.send_message.await_args.kwargs["embed"]
-    assert isinstance(embed, discord.Embed)
-    assert "Aqua Fame Report" in embed.title
-    assert embed.color is not None and embed.color.value == expected_color
+    interaction.response.defer.assert_awaited_once_with()
+    mock_load.assert_awaited_once_with(
+        ctx=GuildContext.from_interaction(interaction=interaction),
+        page=0,
+        page_size=FAME_BOARD_PAGE_SIZE,
+    )
+    mock_payload.assert_awaited_once_with(
+        board_page=page,
+        profiles=profiles,
+        embed_color=EmbedColor.RED.hex_value,
+        guild=interaction.guild,
+    )
+    interaction.followup.send.assert_awaited_once_with(file=board_file)
+    assert "embed" not in interaction.followup.send.await_args.kwargs
+
+    # Empty/fallback payload (file=None) omits 'file' kwarg so Webhook.send never receives file=None
+    empty_interaction = _make_interaction(guild_id=111)
+    empty_page = UserFameTotalsPage(entries=(), page=0, page_size=FAME_BOARD_PAGE_SIZE, total_count=0, total_pages=1)
+    empty_loaded = FameBoardLoadResult(page=empty_page, profiles={}, embed_color=EmbedColor.AQUA.hex_value)
+    empty_embed = build_fame_board_table_embed(entries=(), embed_color=EmbedColor.AQUA.hex_value)
+    with (
+        patch("handlers.fame.slash.load_server_fame_board", new=AsyncMock(return_value=empty_loaded)),
+        patch(
+            "handlers.fame.slash.build_fame_board_payload",
+            new=AsyncMock(return_value=FameBoardPayload(embed=empty_embed, file=None)),
+        ),
+    ):
+        await handle_slash_fame_board(interaction=empty_interaction)
+    empty_interaction.followup.send.assert_awaited_once_with(embed=empty_embed)
+    assert "file" not in empty_interaction.followup.send.await_args.kwargs
+
+
+async def test_handle_slash_fame_board_multipage_binds_view_and_stops_on_send_failure():
+    sent_message = MagicMock(spec=discord.Message, id=777)
+    interaction = _make_interaction(guild_id=111, followup_message=sent_message)
+    entries = tuple(
+        UserFameTotalEntry(user_id=1000 + idx, total_fame=50 - idx, delta=idx) for idx in range(FAME_BOARD_PAGE_SIZE)
+    )
+    page = UserFameTotalsPage(
+        entries=entries,
+        page=0,
+        page_size=FAME_BOARD_PAGE_SIZE,
+        total_count=FAME_BOARD_PAGE_SIZE + 5,
+        total_pages=2,
+    )
+    profiles = {str(e.user_id): ResolvedUserProfile(display_name=f"Member{e.user_id}") for e in entries}
+    loaded = FameBoardLoadResult(page=page, profiles=profiles, embed_color=EmbedColor.GREEN.hex_value)
+    board_file = discord.File(io.BytesIO(b"png"), filename="fame_board_p1.png")
+    payload = FameBoardPayload(embed=None, file=board_file)
+
+    with (
+        patch("handlers.fame.slash.load_server_fame_board", new=AsyncMock(return_value=loaded)),
+        patch("handlers.fame.slash.build_fame_board_payload", new=AsyncMock(return_value=payload)),
+    ):
+        await handle_slash_fame_board(interaction=interaction)
+
+    interaction.followup.send.assert_awaited_once()
+    send_kwargs = interaction.followup.send.await_args.kwargs
+    assert "embed" not in send_kwargs
+    assert send_kwargs["file"] is board_file
+    assert send_kwargs["wait"] is True
+    view = send_kwargs["view"]
+    assert isinstance(view, FameBoardView)
+    assert view.author_id == interaction.user.id
+    assert view.board_page == page
+    assert view.profiles == profiles
+    assert view.embed_color == EmbedColor.GREEN.hex_value
+    assert view.message is sent_message
+
+    failing_interaction = _make_interaction(guild_id=111)
+    failing_interaction.followup.send = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=500, reason="Error"), "send failed")
+    )
+    with (
+        patch("handlers.fame.slash.load_server_fame_board", new=AsyncMock(return_value=loaded)),
+        patch("handlers.fame.slash.build_fame_board_payload", new=AsyncMock(return_value=payload)),
+        patch.object(FameBoardView, "stop", autospec=True) as mock_stop,
+        pytest.raises(discord.HTTPException),
+    ):
+        await handle_slash_fame_board(interaction=failing_interaction)
+    mock_stop.assert_called_once()

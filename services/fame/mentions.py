@@ -1,4 +1,3 @@
-import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Literal
@@ -7,11 +6,12 @@ import discord
 from discord.ext import commands
 
 from data.common.errors import DuplicateRecordError
+from data.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
 from data.fame.mutations import decrement_users_fame, increment_users_fame
 from data.fame.queries import has_fame_transaction
 from data.fame.types import UserFameTotalsPage
 from data.fame.validators import build_mention_idempotency_key
-from services.common import get_embed_color, resolve_now
+from services.common import resolve_now
 from services.context import GuildContext
 from services.errors import is_database_error
 from services.fame.common import (
@@ -19,7 +19,7 @@ from services.fame.common import (
     FameProfileSummary,
     ResolvedFameReactionEmoji,
     get_user_fame_summary,
-    load_server_fame_board_page,
+    load_server_fame_board,
     resolve_fame_join_emoji,
 )
 from services.fame.errors import FameError, FameErrorCode
@@ -29,7 +29,7 @@ from services.fame.parser import (
     parse_fame_mention_args,
 )
 from utils.lock import KeyedAsyncLock
-from utils.user import resolve_display_names
+from utils.user import ResolvedUserProfile
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +61,7 @@ class MentionFameBoardResult:
     status: Literal["rejected", "error", "success"]
     error: FameError | None = None
     page: UserFameTotalsPage | None = None
-    display_names: dict[str, str] | None = None
+    profiles: dict[str, ResolvedUserProfile] | None = None
     embed_color: int | None = None
 
 
@@ -171,9 +171,9 @@ async def execute_mention_fame_board(
     *,
     context: commands.Context,
     extra: str | None = None,
-    page_size: int = 25,
+    page_size: int = DEFAULT_FAME_BOARD_PAGE_SIZE,
 ) -> MentionFameBoardResult:
-    """Validates arguments, loads server fame board entries, and resolves page 1 display names."""
+    """Validates arguments, loads server fame board entries, and resolves page 1 user profiles."""
     if page_size <= 0:
         raise ValueError("page_size must be positive")
 
@@ -188,14 +188,10 @@ async def execute_mention_fame_board(
 
     ctx = GuildContext.from_command(context=context)
     try:
-        board_page, embed_color = await asyncio.gather(
-            load_server_fame_board_page(
-                server_id=ctx.guild_id,
-                page=0,
-                page_size=page_size,
-                curr_time=ctx.now,
-            ),
-            get_embed_color(guild_id=ctx.guild_id),
+        loaded = await load_server_fame_board(
+            ctx=ctx,
+            page=0,
+            page_size=page_size,
         )
     except Exception as err:
         if is_database_error(exc=err):
@@ -203,15 +199,9 @@ async def execute_mention_fame_board(
         logger.exception("Failed to load fame board in server %s", ctx.guild_id)
         return MentionFameBoardResult(status="error")
 
-    first_page_ids = [entry.user_id for entry in board_page.entries]
-    display_names = await resolve_display_names(
-        guild=ctx.guild,
-        bot=ctx.bot,
-        user_ids=first_page_ids,
-    )
     return MentionFameBoardResult(
         status="success",
-        page=board_page,
-        display_names=display_names,
-        embed_color=embed_color,
+        page=loaded.page,
+        profiles=loaded.profiles,
+        embed_color=loaded.embed_color,
     )

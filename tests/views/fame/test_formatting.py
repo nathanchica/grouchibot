@@ -10,7 +10,6 @@ from utils.constants import GUILD_ONLY_ERROR
 from views.fame.formatting import (
     MAX_EMBED_FIELD_VALUE_LENGTH,
     build_fame_action_embed,
-    build_fame_board_embed,
     build_fame_board_table_embed,
     build_fame_check_embed,
     format_action_headline,
@@ -176,10 +175,6 @@ def test_build_fame_embeds_and_profile_link_formatting() -> None:
     assert check_embed.url == "https://discord.com/users/2"
     assert check_embed.fields[0].value == "`12`"
     assert check_embed.thumbnail.url == "https://cdn.example/alice.png"
-
-    board_embed = build_fame_board_embed(embed_color=0x445566)
-    assert board_embed.title is not None
-    assert board_embed.image.url is not None
 
     assert format_fame_delta(delta=5) == "+5"
     assert format_fame_delta(delta=0) == "0"

@@ -9,6 +9,8 @@ import discord
 from async_lru import alru_cache
 from discord.ext import commands
 
+from utils.avatars import resolve_avatar_urls
+
 logger = logging.getLogger(__name__)
 
 USER_BOT_CACHE_MAXSIZE: Final[int] = 4096
@@ -256,6 +258,14 @@ def clear_user_bot_cache() -> None:
     _fetch_is_bot_or_not_found.cache_clear()
 
 
+@dataclass(frozen=True, slots=True)
+class ResolvedUserProfile:
+    """Resolved Discord display name and ordered candidate avatar URLs for a user."""
+
+    display_name: str
+    avatar_urls: tuple[str, ...] = ()
+
+
 def _extract_nonempty_display_name(user: object) -> str | None:
     """Returns a stripped non-empty display name from a Discord member/user object, or None."""
     raw = getattr(user, "display_name", None)
@@ -266,48 +276,59 @@ def _extract_nonempty_display_name(user: object) -> str | None:
     return None
 
 
-def _lookup_local_display_name(
+def _extract_user_profile(user: object) -> ResolvedUserProfile | None:
+    """Returns a `ResolvedUserProfile` when `user` has a non-empty display name, or None."""
+    display_name = _extract_nonempty_display_name(user)
+    if display_name is None:
+        return None
+    return ResolvedUserProfile(
+        display_name=display_name,
+        avatar_urls=resolve_avatar_urls(member=user),
+    )
+
+
+def _lookup_local_user_profile(
     *,
     guild: discord.Guild | None,
     bot: discord.Client | None,
     user_id: int,
-) -> str | None:
-    """Checks guild member cache and bot user cache for a display name without REST calls."""
+) -> ResolvedUserProfile | None:
+    """Checks guild member cache and bot user cache for a user profile without REST calls."""
     if guild is not None:
-        member_name = _extract_nonempty_display_name(guild.get_member(user_id))
-        if member_name is not None:
-            return member_name
+        member_profile = _extract_user_profile(guild.get_member(user_id))
+        if member_profile is not None:
+            return member_profile
     if bot is not None:
-        user_name = _extract_nonempty_display_name(bot.get_user(user_id))
-        if user_name is not None:
-            return user_name
+        user_profile = _extract_user_profile(bot.get_user(user_id))
+        if user_profile is not None:
+            return user_profile
     return None
 
 
 @alru_cache(maxsize=DISPLAY_NAME_CACHE_MAXSIZE, ttl=DISPLAY_NAME_CACHE_TTL_SECONDS)
-async def _fetch_cached_display_name(
+async def _fetch_cached_user_profile(
     *,
     guild: discord.Guild | None,
     bot: discord.Client | None,
     user_id: int,
-) -> str | None:
-    """Fetches and caches a user's display name via guild.fetch_member then bot.fetch_user.
+) -> ResolvedUserProfile | None:
+    """Fetches and caches a user's display name and avatar URLs via guild.fetch_member then bot.fetch_user.
 
     Transient HTTPException errors are left uncached so subsequent requests can retry.
     """
     if guild is not None:
         try:
             member = await guild.fetch_member(user_id)
-            member_name = _extract_nonempty_display_name(member)
-            if member_name is not None:
-                return member_name
+            member_profile = _extract_user_profile(member)
+            if member_profile is not None:
+                return member_profile
         except discord.NotFound:
             pass
 
     if bot is not None:
         try:
             user = await bot.fetch_user(user_id)
-            return _extract_nonempty_display_name(user)
+            return _extract_user_profile(user)
         except discord.NotFound:
             return None
 
@@ -315,19 +336,19 @@ async def _fetch_cached_display_name(
 
 
 def clear_display_name_cache() -> None:
-    """Clears all cached Discord display name fetch entries."""
-    _fetch_cached_display_name.cache_clear()
+    """Clears all cached Discord display name and user profile fetch entries."""
+    _fetch_cached_user_profile.cache_clear()
 
 
-def resolve_cached_display_names(
+def resolve_cached_user_profiles(
     *,
     guild: discord.Guild | None,
     bot: discord.Client | None,
     user_ids: Sequence[int | str],
-    existing: Mapping[str, str] | None = None,
-) -> tuple[dict[str, str], list[str]]:
-    """Resolves display names available locally and returns `(resolved_map, uncached_user_ids)`."""
-    resolved: dict[str, str] = {}
+    existing: Mapping[str, ResolvedUserProfile] | None = None,
+) -> tuple[dict[str, ResolvedUserProfile], list[str]]:
+    """Resolves user profiles available locally and returns `(resolved_map, uncached_user_ids)`."""
+    resolved: dict[str, ResolvedUserProfile] = {}
     uncached: list[str] = []
     seen: set[str] = set()
 
@@ -342,16 +363,107 @@ def resolve_cached_display_names(
             continue
 
         if not user_id_str.isdigit():
-            resolved[user_id_str] = f"User {user_id_str}"
+            resolved[user_id_str] = ResolvedUserProfile(display_name=f"User {user_id_str}")
             continue
 
-        local_name = _lookup_local_display_name(guild=guild, bot=bot, user_id=int(user_id_str))
-        if local_name is not None:
-            resolved[user_id_str] = local_name
+        local_profile = _lookup_local_user_profile(guild=guild, bot=bot, user_id=int(user_id_str))
+        if local_profile is not None:
+            resolved[user_id_str] = local_profile
         else:
             uncached.append(user_id_str)
 
     return resolved, uncached
+
+
+async def _fetch_uncached_user_profiles(
+    *,
+    guild: discord.Guild | None,
+    bot: discord.Client | None,
+    uncached: Sequence[str],
+) -> dict[str, ResolvedUserProfile]:
+    """Fetches uncached user profiles concurrently with rate-limit short-circuiting."""
+    if not uncached:
+        return {}
+
+    if guild is None and bot is None:
+        return {uid: ResolvedUserProfile(display_name=f"User {uid}") for uid in uncached}
+
+    semaphore = asyncio.Semaphore(DISPLAY_NAME_FETCH_CONCURRENCY)
+    rate_limited = False
+
+    async def _resolve_one(user_id_str: str) -> tuple[str, ResolvedUserProfile]:
+        nonlocal rate_limited
+        fallback = ResolvedUserProfile(display_name=f"User {user_id_str}")
+        if rate_limited:
+            return user_id_str, fallback
+        try:
+            async with semaphore:
+                if rate_limited:
+                    return user_id_str, fallback
+                profile = await _fetch_cached_user_profile(
+                    guild=guild,
+                    bot=bot,
+                    user_id=int(user_id_str),
+                )
+        except discord.HTTPException as err:
+            if err.status == 429:
+                rate_limited = True
+            logger.warning(
+                "Failed to fetch profile for user %s in server %s (status=%s)",
+                user_id_str,
+                getattr(guild, "id", None),
+                err.status,
+            )
+            return user_id_str, fallback
+
+        return user_id_str, profile if profile is not None else fallback
+
+    fetched = await asyncio.gather(*(_resolve_one(user_id_str) for user_id_str in uncached))
+    return dict(fetched)
+
+
+async def resolve_user_profiles(
+    *,
+    guild: discord.Guild | None,
+    bot: discord.Client | None,
+    user_ids: Sequence[int | str],
+    existing: Mapping[str, ResolvedUserProfile] | None = None,
+) -> dict[str, ResolvedUserProfile]:
+    """Resolves display names and avatar URLs for `user_ids` from caches first, fetching uncached IDs concurrently."""
+    resolved, uncached = resolve_cached_user_profiles(
+        guild=guild,
+        bot=bot,
+        user_ids=user_ids,
+        existing=existing,
+    )
+    if not uncached:
+        return resolved
+
+    fetched = await _fetch_uncached_user_profiles(guild=guild, bot=bot, uncached=uncached)
+    resolved.update(fetched)
+    return resolved
+
+
+def resolve_cached_display_names(
+    *,
+    guild: discord.Guild | None,
+    bot: discord.Client | None,
+    user_ids: Sequence[int | str],
+    existing: Mapping[str, str] | None = None,
+) -> tuple[dict[str, str], list[str]]:
+    """Resolves display names available locally and returns `(resolved_map, uncached_user_ids)`."""
+    existing_profiles = (
+        {uid: ResolvedUserProfile(display_name=name) for uid, name in existing.items()}
+        if existing is not None
+        else None
+    )
+    resolved_profiles, uncached = resolve_cached_user_profiles(
+        guild=guild,
+        bot=bot,
+        user_ids=user_ids,
+        existing=existing_profiles,
+    )
+    return {uid: profile.display_name for uid, profile in resolved_profiles.items()}, uncached
 
 
 async def resolve_display_names(
@@ -371,43 +483,9 @@ async def resolve_display_names(
     if not uncached:
         return resolved
 
-    if guild is None and bot is None:
-        for user_id_str in uncached:
-            resolved[user_id_str] = f"User {user_id_str}"
-        return resolved
-
-    semaphore = asyncio.Semaphore(DISPLAY_NAME_FETCH_CONCURRENCY)
-    rate_limited = False
-
-    async def _resolve_one(user_id_str: str) -> tuple[str, str]:
-        nonlocal rate_limited
-        if rate_limited:
-            return user_id_str, f"User {user_id_str}"
-        try:
-            async with semaphore:
-                if rate_limited:
-                    return user_id_str, f"User {user_id_str}"
-                name = await _fetch_cached_display_name(
-                    guild=guild,
-                    bot=bot,
-                    user_id=int(user_id_str),
-                )
-        except discord.HTTPException as err:
-            if err.status == 429:
-                rate_limited = True
-            logger.warning(
-                "Failed to fetch display name for user %s in server %s (status=%s)",
-                user_id_str,
-                getattr(guild, "id", None),
-                err.status,
-            )
-            return user_id_str, f"User {user_id_str}"
-
-        return user_id_str, name if name is not None else f"User {user_id_str}"
-
-    fetched = await asyncio.gather(*(_resolve_one(user_id_str) for user_id_str in uncached))
-    for user_id_str, display_name in fetched:
-        resolved[user_id_str] = display_name
+    fetched = await _fetch_uncached_user_profiles(guild=guild, bot=bot, uncached=uncached)
+    for user_id_str, profile in fetched.items():
+        resolved[user_id_str] = profile.display_name
     return resolved
 
 

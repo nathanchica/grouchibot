@@ -87,9 +87,9 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             user=user,
         )
 
-    @app_commands.command(name="board", description="Fame report")
+    @app_commands.command(name="board", description="View the server's fame board and 7-day changes")
     async def board(self, interaction: discord.Interaction) -> None:
-        """Placeholder for the fame board command."""
+        """Displays the server's fame board ordered by fame descending with 7-day deltas."""
         await handle_slash_fame_board(interaction=interaction)
 
     @commands.group(name="fame", invoke_without_command=True, case_insensitive=True)

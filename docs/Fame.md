@@ -17,7 +17,7 @@ Mention the bot followed by `fame` or `defame`. Commands are case-insensitive.
 | `@grouchibot fame` | Shows the usage embed for `@grouchibot fame`. |
 | `@grouchibot fame @user...` | Raises fame by `+1` for 1–50 mentioned users, seeds the fame emoji reaction on your message, and replies with a plain non-pinging live-counter message. Any trailing text after the leading `@user` mentions is ignored. |
 | `@grouchibot fame check @user` | Displays `@user`'s current fame profile embed (requires one explicit `@user` mention; bots/system accounts can also be checked, matching `/fame check`). |
-| `@grouchibot fame board` | Displays the server's fame board in descending order with each user's clickable profile name, current fame level, and past 7-day delta (takes no arguments). |
+| `@grouchibot fame board` | Displays the server's fame board graphic in descending order with each user's circular avatar, display name, current fame level, and past 7-day delta (takes no arguments). |
 | `@grouchibot defame` | Shows the usage embed for `@grouchibot defame`. |
 | `@grouchibot defame @user...` | Drops fame by `-1` for 1–50 mentioned users and replies with a plain non-pinging message. Any trailing text after the leading `@user` mentions is ignored. |
 
@@ -55,16 +55,16 @@ You cannot fame yourself **alone**, **but** you can include yourself alongside o
 - **Failed command edited to valid syntax:** Editing within **15 minutes** re-runs the command, updates fame, and posts the reply.
 - **Already-succeeded command edited:** Editing within **15 minutes** (for example, changing targets or switching between `fame` and `defame`) is safely ignored so targets are never famed or defamed twice from the same message.
 
-### Fame Board (`@grouchibot fame board`)
+### Fame Board (`@grouchibot fame board` & `/fame board`)
 
-Displays an embed table of every user with tracked fame in the server, ordered from highest fame level to lowest:
+Replies directly with a standalone PNG graphic table of every user with tracked fame in the server, ordered from highest fame level to lowest:
 
-- **Header & Columns:** Shows `Fame Board for <Server Name>` with the server's icon at the top, followed by 3 inline columns — **Name** (clickable name linking to each user's Discord profile), **Fame** (current fame level), and **Past 7 Days** (net fame delta over the past 7 days, formatted as `+N`, `-N`, or `0`).
-- **No arguments:** Extra arguments are rejected (`Usage: fame board`).
+- **Header & Columns:** Includes a server-colored top accent bar, the server's icon and `Fame Board for <Server Name>` title inside the graphic (plus a `Page X of Y` indicator when multiple pages exist), and columns for rank (`#`), circular user **Avatar** + **Name**, **Fame** (current fame level), and **Past 7d** (color-coded net fame delta indicator: `+N`, `-N`, or `0`). If image rendering fails, it falls back cleanly to a 3-column text embed table.
+- **No arguments:** Extra arguments on `@grouchibot fame board` are rejected (`Usage: fame board`).
 - **Empty state:** If no fame has been recorded in the server yet, displays `No fame has been recorded in this server yet.`
-- **Pagination (25 per page):**
-  - **25 or fewer** users display cleanly without pagination buttons.
-  - **More than 25** users include **◀ Previous** and **Next ▶** buttons (showing `Page X of Y • N users` in the footer). Only the member who ran `@grouchibot fame board` can use those pagination controls, and the buttons disable automatically after **5 minutes** of inactivity.
+- **Pagination (10 per page):**
+  - **10 or fewer** users display cleanly without pagination buttons.
+  - **More than 10** users include **◀ Previous** and **Next ▶** buttons directly underneath the image. Only the member who ran the command can use those pagination controls, and the buttons disable automatically after **5 minutes** of inactivity.
 
 ---
 
@@ -95,7 +95,7 @@ Every `@grouchibot fame @user...` command seeds the fame emoji on the author's m
 | `/fame drop @user` | Any member | Drops `@user`'s fame by `-1` with a plain non-pinging reply. |
 | `/fame check [@user]` | Any member | Displays a member's current fame level (defaults to yourself if `@user` is omitted). |
 | `/fame set @user <value>` | Server Admins | Sets `@user`'s fame level to an exact integer value (admins may set their own fame; bots cannot be targeted). |
-| `/fame board` | Any member | Placeholder fame report embed. |
+| `/fame board` | Any member | Displays the server's fame board graphic ordered by fame descending with 7-day deltas (matching `@grouchibot fame board`). |
 
 ---
 

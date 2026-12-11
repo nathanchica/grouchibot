@@ -5,6 +5,7 @@ from typing import Final, assert_never
 import discord
 
 from data.config.constants import DEFAULT_EMBED_COLOR
+from data.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
 from data.fame.types import UserFameTotalEntry
 from services.errors import CommonErrorCode, EmptyErrorContext
 from services.fame.errors import FameError, FameErrorCode, FameErrorContext
@@ -16,41 +17,13 @@ from utils.text import (
 )
 
 FAME_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
-FAME_BOARD_PAGE_SIZE: Final[int] = 25
+FAME_BOARD_PAGE_SIZE: Final[int] = DEFAULT_FAME_BOARD_PAGE_SIZE
 MAX_FAME_BOARD_NAME_LENGTH: Final[int] = 16
 MAX_EMBED_FIELD_VALUE_LENGTH: Final[int] = 1024
 # Trailing em-spaces terminated by ZWSP keep Discord from shrinking inline columns to fit short text.
 _BOARD_NAME_HEADER: Final[str] = f"Name{'\u2003' * 8}\u200b"
 _BOARD_FAME_HEADER: Final[str] = f"Fame{'\u2003' * 8}\u200b"
 _BOARD_DELTA_HEADER: Final[str] = f"Past 7 Days{'\u2003' * 5}\u200b"
-
-_PLACEHOLDER_BOARD_DESCRIPTION: Final[str] = """
-### 📈 Top henehoes
-> **1.** <@123456789012345678> ` +42 `
-> **2.** <@234567890123456789> ` +29 `
-> **3.** <@345678901234567890> ` +12 `
-> **4.** <@123456789012345678> ` +8 `
-> **5.** <@234567890123456789> ` +6 `
-
-### 📉 Top scammers
-> **1.** <@456789012345678901> ` -29 `
-> **2.** <@567890123456789012> ` -12 `
-> **3.** <@678901234567890123> ` -4 `
-> **4.** <@456789012345678901> ` -4 `
-> **5.** <@567890123456789012> ` -3 `
-
-### 🤝 Top fame sellers
-> **1.** <@789012345678901234> gave out **55** fame
-> **2.** <@890123456789012345> gave out **40** fame
-> **3.** <@901234567890123456> gave out **32** fame
-> **4.** <@456789012345678901> gave out **10** fame
-> **5.** <@567890123456789012> gave out **5** fame
-"""
-_PLACEHOLDER_BOARD_IMAGE_URL: Final[str] = (
-    "https://media.discordapp.net/attachments/1560956010074480730/1567828856189223053/image.png"
-    "?ex=6af0e5a8&is=6aef9428&hm=3acfce7af3b1c8d84c2d590632d2058b65a4d674114e55fef7c94cdea5082502"
-    "&=&format=webp&quality=lossless&width=512&height=289"
-)
 
 
 def format_target_mentions(*, targets: Sequence[discord.Member | discord.User]) -> str:
@@ -184,17 +157,6 @@ def build_fame_check_embed(
     return embed
 
 
-def build_fame_board_embed(*, embed_color: int = FAME_EMBED_COLOR) -> discord.Embed:
-    """Constructs the placeholder fame report embed."""
-    embed = discord.Embed(
-        title="Aqua Fame Report for Oct 31 - Nov 07",
-        description=_PLACEHOLDER_BOARD_DESCRIPTION,
-        color=embed_color,
-    )
-    embed.set_image(url=_PLACEHOLDER_BOARD_IMAGE_URL)
-    return embed
-
-
 def format_fame_delta(*, delta: int) -> str:
     """Formats a 7-day fame delta with an explicit `+` sign when positive."""
     if delta > 0:
@@ -231,6 +193,21 @@ def _apply_board_guild_author(*, embed: discord.Embed, guild: discord.Guild | No
     raw_icon_url = getattr(icon, "url", None) if icon is not None else None
     icon_url = raw_icon_url.strip() if isinstance(raw_icon_url, str) and raw_icon_url.strip() else None
     embed.set_author(name=f"Fame Board for {guild_name}", icon_url=icon_url)
+
+
+def _apply_board_footer(
+    *,
+    embed: discord.Embed,
+    page: int,
+    total_pages: int,
+    total_count: int,
+) -> None:
+    """Sets the fame board footer with pagination info when multiple pages exist."""
+    noun = "user" if total_count == 1 else "users"
+    if total_pages > 1:
+        embed.set_footer(text=f"Page {page + 1} of {total_pages} • {total_count} {noun}")
+    else:
+        embed.set_footer(text=f"{total_count} {noun}")
 
 
 def build_fame_board_table_embed(
@@ -317,9 +294,10 @@ def build_fame_board_table_embed(
         embed.add_field(name=headers[1], value="\n".join(chunk_fames), inline=True)
         embed.add_field(name=headers[2], value="\n".join(chunk_deltas), inline=True)
 
-    noun = "user" if resolved_total_count == 1 else "users"
-    if total_pages > 1:
-        embed.set_footer(text=f"Page {clamped_page + 1} of {total_pages} • {resolved_total_count} {noun}")
-    else:
-        embed.set_footer(text=f"{resolved_total_count} {noun}")
+    _apply_board_footer(
+        embed=embed,
+        page=clamped_page,
+        total_pages=total_pages,
+        total_count=resolved_total_count,
+    )
     return embed

@@ -26,10 +26,10 @@ from utils.documentation import CommandDoc
 from utils.interactions import send_non_pinging_reply
 from utils.lock import KeyedAsyncLock
 from views.common import ViewContext
+from views.fame.board_image import build_fame_board_payload
 from views.fame.board_view import FameBoardView
 from views.fame.formatting import (
     FAME_BOARD_PAGE_SIZE,
-    build_fame_board_table_embed,
     build_fame_check_embed,
     format_fame_error_message,
     format_fame_reply_message,
@@ -236,7 +236,7 @@ async def handle_mention_fame_board(
     context: commands.Context,
     extra: str | None = None,
 ) -> None:
-    """Handles `@bot fame board` mention commands with paginated or single-page embed output."""
+    """Handles `@bot fame board` mention commands with paginated or single-page graphic output."""
     if not await validate_mention_guild(context=context):
         return
 
@@ -249,17 +249,18 @@ async def handle_mention_fame_board(
         await _send_fame_mention_failure(context=context, status=outcome.status, error=outcome.error)
         return
 
+    payload = await build_fame_board_payload(
+        board_page=outcome.page,
+        profiles=outcome.profiles,
+        embed_color=outcome.embed_color,
+        guild=context.guild,
+    )
     if outcome.page.total_pages <= 1:
-        embed = build_fame_board_table_embed(
-            entries=outcome.page.entries,
-            display_names=outcome.display_names,
-            embed_color=outcome.embed_color,
-            guild=context.guild,
-            page=outcome.page.page,
-            page_size=outcome.page.page_size,
-            total_count=outcome.page.total_count,
+        sent = await send_non_pinging_reply(
+            context=context,
+            embed=payload.embed,
+            file=payload.file,
         )
-        sent = await send_non_pinging_reply(context=context, embed=embed)
         if sent is not None:
             mark_mention_command_succeeded(context=context)
         return
@@ -271,12 +272,16 @@ async def handle_mention_fame_board(
             embed_color=outcome.embed_color,
         ),
         board_page=outcome.page,
-        display_names=outcome.display_names,
+        profiles=outcome.profiles,
     )
-    view.message = await send_non_pinging_reply(
+    sent = await send_non_pinging_reply(
         context=context,
-        embed=view.build_current_embed(),
+        embed=payload.embed,
+        file=payload.file,
         view=view,
     )
-    if view.message is not None:
-        mark_mention_command_succeeded(context=context)
+    if sent is None:
+        view.stop()
+        return
+    view.message = sent
+    mark_mention_command_succeeded(context=context)

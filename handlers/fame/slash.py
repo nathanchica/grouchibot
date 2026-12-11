@@ -1,4 +1,5 @@
 import logging
+from typing import Any
 
 import discord
 
@@ -8,21 +9,24 @@ from handlers.common import (
     set_command_metric_outcome,
     validate_interaction_guild,
 )
-from services.common import get_embed_color
 from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.fame.actions import adjust_user_fame, set_user_fame_as_admin
 from services.fame.common import (
     FameActionSpec,
     get_user_fame_summary,
+    load_server_fame_board,
     validate_fame_target,
 )
 from services.fame.errors import FameError
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import send_ephemeral_followup_error
+from views.common import ViewContext
+from views.fame.board_image import build_fame_board_payload
+from views.fame.board_view import FameBoardView
 from views.fame.formatting import (
+    FAME_BOARD_PAGE_SIZE,
     build_fame_action_embed,
-    build_fame_board_embed,
     build_fame_check_embed,
     format_fame_error_message,
     format_fame_reply_message,
@@ -174,8 +178,50 @@ async def handle_slash_fame_board(
     *,
     interaction: discord.Interaction,
 ) -> None:
-    """Handles the `/fame board` placeholder command."""
-    guild_id = interaction.guild.id if interaction.guild is not None else None
-    embed_color = await get_embed_color(guild_id=guild_id)
-    embed = build_fame_board_embed(embed_color=embed_color)
-    await interaction.response.send_message(embed=embed)
+    """Handles `/fame board` commands displaying the server's fame board and 7-day deltas."""
+    if not await validate_interaction_guild(interaction=interaction):
+        return
+
+    await interaction.response.defer()
+    ctx = GuildContext.from_interaction(interaction=interaction)
+    try:
+        loaded = await load_server_fame_board(
+            ctx=ctx,
+            page=0,
+            page_size=FAME_BOARD_PAGE_SIZE,
+        )
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
+        logger.exception("Failed to load fame board in server %s", ctx.guild_id)
+        await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
+        return
+
+    payload = await build_fame_board_payload(
+        board_page=loaded.page,
+        profiles=loaded.profiles,
+        embed_color=loaded.embed_color,
+        guild=ctx.guild,
+    )
+    send_kwargs: dict[str, Any] = {}
+    if payload.embed is not None:
+        send_kwargs["embed"] = payload.embed
+    if payload.file is not None:
+        send_kwargs["file"] = payload.file
+
+    if loaded.page.total_pages <= 1:
+        await interaction.followup.send(**send_kwargs)
+        return
+
+    view = FameBoardView(
+        view_ctx=ViewContext.from_interaction(
+            interaction=interaction,
+            embed_color=loaded.embed_color,
+        ),
+        board_page=loaded.page,
+        profiles=loaded.profiles,
+    )
+    try:
+        view.message = await interaction.followup.send(**send_kwargs, view=view, wait=True)
+    except Exception:
+        view.stop()
+        raise

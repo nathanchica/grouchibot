@@ -31,7 +31,7 @@ Commands are available as slash commands (`/`) and `@grouchibot` mention command
 
 - **Modular Cog & View Architecture**: Slash and mention commands are organized in `cogs/`, interactive Discord Views in `views/`, and database persistence in `data/` (PostgreSQL + SQLAlchemy + Alembic).
 - **Atomic PostgreSQL Persistence & Debounced Edits**: Uses SQLAlchemy async transactions (`data/`), Alembic migrations (`data/migrations/`), persistent `fame_messages` tracking, partial unique indexing on `fame_transactions` (`(server_id, source, source_id, giver_id, receiver_id)` and `idempotency_key`) to enforce one-time per-user fame actions, and per-message async debouncing for live reaction-count message edits.
-- **Pillow Group Avatar Compositing**: Concurrently downloads, caches, and composites circular RGBA avatar grids in worker threads (`utils/avatars.py`).
+- **Pillow Fame Board & Group Avatar Graphics**: Concurrently downloads, caches, and renders circular RGBA avatars (`utils/avatars.py`) and paginated fame board table graphics (`views/fame/board_image.py`) in worker threads.
 - **In-Memory Caching**: Uses `async-lru` TTL caching in `data/` for server configurations, user timeouts, personal user settings, user availability, and user characters (minimizing PostgreSQL reads) and in `utils/` for Discord user/webhook bot checks and display names (alongside `bot.cached_messages` lookups to minimize REST calls).
 - **On-Demand Slash Command Sync**: Fast bot startup with rate-limit protection using `sync.py`.
 - **Hot Reloading**: Fast local development via `dev.py`.

@@ -2,7 +2,8 @@ import asyncio
 import io
 import logging
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from functools import lru_cache
 from typing import Final
 
 import aiohttp
@@ -44,11 +45,19 @@ def _build_circle_mask(*, size: int) -> Image.Image:
     return mask.resize((size, size), Image.Resampling.LANCZOS)
 
 
-_CIRCLE_MASK: Final[Image.Image] = _build_circle_mask(size=AVATAR_CIRCLE_SIZE)
+@lru_cache(maxsize=8)
+def _get_circle_mask(*, size: int) -> Image.Image:
+    """Returns a cached anti-aliased circular alpha mask for `size`."""
+    if size <= 0:
+        raise ValueError("size must be positive")
+    return _build_circle_mask(size=size)
 
 
-def _extract_asset_url(asset: object) -> str | None:
-    """Extracts a normalized PNG avatar URL at target resolution from a Discord Asset or mock."""
+_CIRCLE_MASK: Final[Image.Image] = _get_circle_mask(size=AVATAR_CIRCLE_SIZE)
+
+
+def extract_asset_url(*, asset: object) -> str | None:
+    """Extracts a normalized PNG avatar/icon URL at target resolution from a Discord Asset or mock."""
     if asset is None:
         return None
     if isinstance(asset, discord.Asset):
@@ -62,15 +71,23 @@ def _extract_asset_url(asset: object) -> str | None:
     return raw_url.strip() if isinstance(raw_url, str) and raw_url.strip() else None
 
 
-def _resolve_avatar_urls(member: object) -> tuple[str, ...]:
+def _extract_asset_url(asset: object) -> str | None:
+    return extract_asset_url(asset=asset)
+
+
+def resolve_avatar_urls(*, member: object) -> tuple[str, ...]:
     """Returns ordered candidate avatar URLs (`display_avatar`, then `default_avatar` if distinct)."""
-    primary_url = _extract_asset_url(getattr(member, "display_avatar", None))
-    default_url = _extract_asset_url(getattr(member, "default_avatar", None))
+    primary_url = extract_asset_url(asset=getattr(member, "display_avatar", None))
+    default_url = extract_asset_url(asset=getattr(member, "default_avatar", None))
     urls: list[str] = []
     for url in (primary_url, default_url):
         if url is not None and url not in urls:
             urls.append(url)
     return tuple(urls)
+
+
+def _resolve_avatar_urls(member: object) -> tuple[str, ...]:
+    return resolve_avatar_urls(member=member)
 
 
 async def _download_avatar_url(*, url: str, timeout_seconds: float) -> bytes:
@@ -124,6 +141,23 @@ def clear_avatar_cache() -> None:
     _avatar_cache.clear()
 
 
+async def _fetch_candidate_urls(
+    *,
+    urls: Sequence[str],
+    semaphore: asyncio.Semaphore,
+) -> tuple[bytes | None, str | None]:
+    """Downloads the first reachable avatar URL, returning `(payload_bytes, unused_fallback_url)`."""
+    for index, url in enumerate(urls):
+        try:
+            async with semaphore:
+                data = await _fetch_cached_avatar_bytes(url=url)
+            unused_fallback = urls[index + 1] if index + 1 < len(urls) else None
+            return data, unused_fallback
+        except Exception as err:
+            logger.warning("Failed to fetch avatar URL %s: %s", url, err)
+    return None, None
+
+
 async def _fetch_member_avatar(
     *,
     member: object,
@@ -133,20 +167,38 @@ async def _fetch_member_avatar(
 
     Returns `(payload_bytes, unused_default_url)` so corrupt primary images can also fall back.
     """
-    urls = _resolve_avatar_urls(member)
-    for index, url in enumerate(urls):
+    return await _fetch_candidate_urls(urls=resolve_avatar_urls(member=member), semaphore=semaphore)
+
+
+async def _fetch_fallback_payloads(
+    *,
+    retry_indices: Sequence[int],
+    fallback_urls: list[str | None],
+    payloads: list[bytes | None],
+    semaphore: asyncio.Semaphore,
+) -> None:
+    """Concurrently fetches fallback avatar URLs for slots whose primary payload failed decoding."""
+
+    async def _fetch_fallback(index: int, url: str) -> tuple[int, bytes | None]:
         try:
             async with semaphore:
-                data = await _fetch_cached_avatar_bytes(url=url)
-            unused_fallback = urls[1] if index == 0 and len(urls) > 1 else None
-            return data, unused_fallback
+                return index, await _fetch_cached_avatar_bytes(url=url)
         except Exception as err:
-            logger.warning("Failed to fetch avatar URL %s: %s", url, err)
-    return None, None
+            logger.warning("Failed to fetch fallback default avatar URL %s: %s", url, err)
+            return index, None
+
+    fallback_results = await asyncio.gather(
+        *(_fetch_fallback(index, fallback_urls[index]) for index in retry_indices if fallback_urls[index] is not None)
+    )
+    for index, fallback_bytes in fallback_results:
+        payloads[index] = fallback_bytes
+        fallback_urls[index] = None
 
 
-def _decode_circular_avatar(*, raw_bytes: bytes) -> Image.Image | None:
-    """Decodes raw image bytes into a circular RGBA thumbnail, or None if invalid/oversized."""
+def _decode_circular_avatar(*, raw_bytes: bytes, size: int = AVATAR_CIRCLE_SIZE) -> Image.Image | None:
+    """Decodes raw image bytes into a circular RGBA thumbnail of `(size, size)`, or None if invalid/oversized."""
+    if size <= 0:
+        raise ValueError("size must be positive")
     try:
         with Image.open(io.BytesIO(raw_bytes)) as opened:
             width, height = opened.size
@@ -160,10 +212,10 @@ def _decode_circular_avatar(*, raw_bytes: bytes) -> Image.Image | None:
 
     fitted = ImageOps.fit(
         rgba,
-        (AVATAR_CIRCLE_SIZE, AVATAR_CIRCLE_SIZE),
+        (size, size),
         method=Image.Resampling.LANCZOS,
     )
-    alpha = ImageChops.darker(fitted.getchannel("A"), _CIRCLE_MASK)
+    alpha = ImageChops.darker(fitted.getchannel("A"), _get_circle_mask(size=size))
     fitted.putalpha(alpha)
     return fitted
 
@@ -239,25 +291,12 @@ async def build_group_avatar_file(
         return None
 
     if retry_indices:
-
-        async def _fetch_fallback(index: int, url: str) -> tuple[int, bytes | None]:
-            try:
-                async with semaphore:
-                    return index, await _fetch_cached_avatar_bytes(url=url)
-            except Exception as err:
-                logger.warning("Failed to fetch fallback default avatar URL %s: %s", url, err)
-                return index, None
-
-        fallback_results = await asyncio.gather(
-            *(
-                _fetch_fallback(index, fallback_urls[index])
-                for index in retry_indices
-                if fallback_urls[index] is not None
-            )
+        await _fetch_fallback_payloads(
+            retry_indices=retry_indices,
+            fallback_urls=fallback_urls,
+            payloads=payloads,
+            semaphore=semaphore,
         )
-        for index, fallback_bytes in fallback_results:
-            payloads[index] = fallback_bytes
-            fallback_urls[index] = None
 
         try:
             png_bytes, _ = await asyncio.to_thread(
@@ -273,3 +312,88 @@ async def build_group_avatar_file(
         return None
 
     return discord.File(io.BytesIO(png_bytes), filename=filename)
+
+
+def _decode_circular_avatar_batch(
+    *,
+    payloads: Sequence[bytes | None],
+    fallback_urls: Sequence[str | None],
+    size: int,
+) -> tuple[dict[int, Image.Image], list[int]]:
+    """Decodes fetched payloads into circular RGBA images, reporting retryable decode failures."""
+    decoded: dict[int, Image.Image] = {}
+    retry_indices: list[int] = []
+
+    for index, raw_bytes in enumerate(payloads):
+        if raw_bytes is None:
+            continue
+        circle = _decode_circular_avatar(raw_bytes=raw_bytes, size=size)
+        if circle is None:
+            if fallback_urls[index] is not None:
+                retry_indices.append(index)
+            continue
+        decoded[index] = circle
+
+    return decoded, retry_indices
+
+
+async def fetch_circular_avatars(
+    *,
+    avatar_urls_by_key: Mapping[str, Sequence[str]],
+    size: int = AVATAR_CIRCLE_SIZE,
+) -> dict[str, Image.Image]:
+    """Concurrently fetches and decodes circular RGBA avatars keyed by `avatar_urls_by_key` keys."""
+    if size <= 0:
+        raise ValueError("size must be positive")
+
+    keys: list[str] = []
+    candidate_urls: list[tuple[str, ...]] = []
+    for key, raw_urls in avatar_urls_by_key.items():
+        deduped = tuple(dict.fromkeys(url.strip() for url in raw_urls if isinstance(url, str) and url.strip()))
+        if deduped:
+            keys.append(key)
+            candidate_urls.append(deduped)
+
+    if not keys:
+        return {}
+
+    semaphore = asyncio.Semaphore(AVATAR_FETCH_CONCURRENCY)
+    fetch_results = await asyncio.gather(
+        *(_fetch_candidate_urls(urls=urls, semaphore=semaphore) for urls in candidate_urls)
+    )
+    payloads = [payload for payload, _ in fetch_results]
+    fallback_urls = [fallback_url for _, fallback_url in fetch_results]
+
+    try:
+        decoded_by_index, retry_indices = await asyncio.to_thread(
+            _decode_circular_avatar_batch,
+            payloads=payloads,
+            fallback_urls=fallback_urls,
+            size=size,
+        )
+    except Exception:
+        logger.warning("Failed to decode circular avatars", exc_info=True)
+        return {}
+
+    if retry_indices:
+        await _fetch_fallback_payloads(
+            retry_indices=retry_indices,
+            fallback_urls=fallback_urls,
+            payloads=payloads,
+            semaphore=semaphore,
+        )
+        retry_payloads: list[bytes | None] = [
+            payloads[index] if index in retry_indices else None for index in range(len(payloads))
+        ]
+        try:
+            retry_decoded, _ = await asyncio.to_thread(
+                _decode_circular_avatar_batch,
+                payloads=retry_payloads,
+                fallback_urls=[None] * len(payloads),
+                size=size,
+            )
+            decoded_by_index.update(retry_decoded)
+        except Exception:
+            logger.warning("Failed to decode fallback circular avatars", exc_info=True)
+
+    return {keys[index]: image for index, image in decoded_by_index.items()}
