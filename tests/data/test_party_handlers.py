@@ -33,6 +33,7 @@ from data.party.mutations import (
     update_party_member,
 )
 from data.party.queries import (
+    get_next_party_member_expiration,
     get_parties,
     get_party,
     get_party_members,
@@ -772,3 +773,17 @@ async def test_party_queries_validation_curr_time_and_edge_cases(monkeypatch: py
     assert partial_demote is not None
     assert partial_demote.deleted_user_ids == (222,)
     assert partial_demote.skipped_user_ids == (333, 999)
+
+
+async def test_get_next_party_member_expiration_delegates_to_executor(monkeypatch: pytest.MonkeyPatch):
+    expected = datetime(2026, 12, 7, 15, 30, 0, tzinfo=UTC)
+    next_mock = AsyncMock(return_value=expected)
+    monkeypatch.setattr(executors, "select_next_party_member_expiration", next_mock)
+
+    assert await get_next_party_member_expiration() == expected
+    next_mock.assert_awaited_once()
+
+    next_mock.reset_mock()
+    next_mock.return_value = None
+    assert await get_next_party_member_expiration() is None
+    next_mock.assert_awaited_once()

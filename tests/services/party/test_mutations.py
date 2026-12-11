@@ -7,7 +7,7 @@ import pytest
 from data.common.types import UNSET
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from services.party.errors import PartyError, PartyErrorCode
-from services.party.members import add_members_to_party
+from services.party.members import add_members_to_party, join_server_party
 from services.party.mutations import (
     create_server_party,
     delete_server_party,
@@ -16,7 +16,8 @@ from services.party.mutations import (
     prepare_party_edit,
 )
 from services.party.queries import load_party_info_card, load_party_members_page
-from services.party.types import CreatePartyInput, EditPartyInput, PartyRef
+from services.party.scheduler import PartyExpirationScheduler, set_party_expiration_scheduler
+from services.party.types import AddPartyMembersInput, CreatePartyInput, EditPartyInput, JoinPartyInput, PartyRef
 from tests.services.party.helpers import (
     ADMIN_ID,
     ADMIN_ROLE_ID,
@@ -237,3 +238,54 @@ async def test_create_raises_party_not_found_on_concurrent_delete_and_delete_fet
     assert del_res.role_warnings == ()
     guild.fetch_role.assert_awaited_with(created_role.id)
     created_role.delete.assert_awaited_once_with(reason="Deleted party 'qdel'")
+
+
+async def test_delete_party_invalidates_scheduler_with_earliest_temp_expiry(monkeypatch: pytest.MonkeyPatch):
+    patch_party_data_store(monkeypatch)
+    now = datetime(2026, 12, 4, 15, 0, 0, tzinfo=UTC)
+    leader = make_member(user_id=LEADER_ID)
+    u2 = make_member(user_id=USER_2_ID)
+    u3 = make_member(user_id=USER_3_ID)
+
+    await create_server_party(
+        ctx=make_party_ctx(now=now),
+        creator=leader,
+        data=CreatePartyInput(name="Perm Only", alias="permdel", category="boss"),
+    )
+    await create_server_party(
+        ctx=make_party_ctx(now=now),
+        creator=leader,
+        data=CreatePartyInput(name="With Temps", alias="tempdel", category="boss"),
+    )
+    await join_server_party(
+        ctx=make_party_ctx(now=now),
+        actor=u2,
+        party=PartyRef.by_alias("tempdel"),
+        data=JoinPartyInput(membership_type="temporary", raw_duration="30m"),
+    )
+    await add_members_to_party(
+        ctx=make_party_ctx(now=now),
+        actor=leader,
+        party=PartyRef.by_alias("tempdel"),
+        targets=[u3],
+        data=AddPartyMembersInput(membership_type="temporary", raw_duration="10m"),
+    )
+
+    mock_scheduler = MagicMock(spec=PartyExpirationScheduler)
+    set_party_expiration_scheduler(mock_scheduler)
+
+    # Deleting a party with only permanent members does not invalidate
+    await delete_server_party(
+        ctx=make_party_ctx(now=now + timedelta(minutes=1)),
+        actor=leader,
+        party=PartyRef.by_alias("permdel"),
+    )
+    mock_scheduler.invalidate_expiry.assert_not_called()
+
+    # Deleting a party with temporary members invalidates with their earliest expires_at
+    await delete_server_party(
+        ctx=make_party_ctx(now=now + timedelta(minutes=1)),
+        actor=leader,
+        party=PartyRef.by_alias("tempdel"),
+    )
+    mock_scheduler.invalidate_expiry.assert_called_once_with(cleared_expires_at=now + timedelta(minutes=10))

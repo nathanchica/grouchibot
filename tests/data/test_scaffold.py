@@ -111,6 +111,7 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "get_party_members",
         "get_party_role_snapshot",
         "get_party_role_ids",
+        "get_next_party_member_expiration",
     },
     "data.party.mutations": {
         "create_party",
@@ -214,6 +215,7 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "select_party_members_page",
         "select_party_role_snapshot",
         "select_party_role_ids",
+        "select_next_party_member_expiration",
         "lock_party_for_update",
         "lock_parties_for_update",
         "insert_party",

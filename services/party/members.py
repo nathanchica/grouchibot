@@ -49,6 +49,7 @@ from services.party.role_sync import (
     sync_party_role_for_users,
     unassign_expired_entries_reconciled,
 )
+from services.party.scheduler import invalidate_party_member_expiration, notify_party_member_expiration
 from services.party.types import (
     DEFAULT_ADD_PARTY_MEMBERS_INPUT,
     DEFAULT_JOIN_PARTY_INPUT,
@@ -182,6 +183,9 @@ async def join_server_party(
         if updated is None:
             raise PartyError.not_found(alias=expected_alias, party_id=str(party_oid))
 
+    if expires_at is not None:
+        notify_party_member_expiration(expires_at=expires_at)
+
     tx_expired_warnings = (
         await unassign_expired_entries_reconciled(ctx=party_ctx, expired_entries=tx_expired_entries)
         if tx_expired_entries
@@ -287,6 +291,9 @@ async def update_party_self_info(
             raise PartyError.not_member(alias=updated_party.alias, user_id=actor_id, action="self")
         tx_expired_entries = res.expired_entries
 
+    if upgrade_to_permanent and existing_member.expires_at is not None:
+        invalidate_party_member_expiration(cleared_expires_at=existing_member.expires_at)
+
     tx_expired_warnings = (
         await unassign_expired_entries_reconciled(ctx=party_ctx, expired_entries=tx_expired_entries)
         if tx_expired_entries
@@ -328,7 +335,8 @@ async def leave_server_party(
         party=party,
         expired_warnings_out=expired_warnings,
     ) as (party_oid, expected_alias, loaded, locked_now):
-        if _find_member(party=loaded, user_id=actor_id) is None:
+        existing_member = _find_member(party=loaded, user_id=actor_id)
+        if existing_member is None:
             raise PartyError.not_member(alias=loaded.alias, user_id=actor_id, action="leave")
 
         res = await delete_party_member(
@@ -343,6 +351,9 @@ async def leave_server_party(
         if not res.deleted:
             raise PartyError.not_member(alias=updated_party.alias, user_id=actor_id, action="leave")
         tx_expired_entries = res.expired_entries
+
+    if existing_member.expires_at is not None:
+        invalidate_party_member_expiration(cleared_expires_at=existing_member.expires_at)
 
     tx_expired_warnings = (
         await unassign_expired_entries_reconciled(ctx=party_ctx, expired_entries=tx_expired_entries)
@@ -455,6 +466,9 @@ async def add_members_to_party(
                 requested_count=err.requested_count,
             ) from err
 
+    if expires_at is not None and added_user_ids:
+        notify_party_member_expiration(expires_at=expires_at)
+
     tx_expired_warnings = (
         await unassign_expired_entries_reconciled(ctx=party_ctx, expired_entries=tx_expired_entries)
         if tx_expired_entries
@@ -513,7 +527,8 @@ async def remove_member_from_party(
         expired_warnings_out=expired_warnings,
     ) as (party_oid, expected_alias, loaded, locked_now):
         await ensure_leader_or_admin(ctx=party_ctx, party=loaded, actor=actor, action="remove")
-        if _find_member(party=loaded, user_id=resolved_target_id) is None:
+        existing_member = _find_member(party=loaded, user_id=resolved_target_id)
+        if existing_member is None:
             raise PartyError.target_not_member(
                 alias=loaded.alias,
                 action="remove",
@@ -536,6 +551,9 @@ async def remove_member_from_party(
                 user_ids=(resolved_target_id,),
             )
         tx_expired_entries = res.expired_entries
+
+    if existing_member.expires_at is not None:
+        invalidate_party_member_expiration(cleared_expires_at=existing_member.expires_at)
 
     tx_expired_warnings = (
         await unassign_expired_entries_reconciled(ctx=party_ctx, expired_entries=tx_expired_entries)

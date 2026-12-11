@@ -1,4 +1,4 @@
-import logging
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
@@ -6,7 +6,8 @@ import pytest
 from discord import app_commands
 from discord.ext import commands
 
-from cogs.party import PARTY_EXPIRATION_SWEEP_INTERVAL_SECONDS, PartyCog, setup
+from cogs.party import PartyCog, setup
+from services.party.scheduler import PartyExpirationScheduler, get_party_expiration_scheduler
 
 
 def _make_bot(*, connect_db: bool = False) -> MagicMock:
@@ -25,8 +26,8 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
     cog = bot.get_cog("PartyCog")
     assert isinstance(cog, PartyCog)
     assert cog.bot is bot
-    assert cog.sweep_expired_members.seconds == PARTY_EXPIRATION_SWEEP_INTERVAL_SECONDS
-    assert cog.sweep_expired_members.is_running() is False
+    assert isinstance(cog.expiration_scheduler, PartyExpirationScheduler)
+    assert cog.expiration_scheduler.is_running is False
 
     # Slash group & all 14 subcommands
     slash_group = bot.tree.get_command("party")
@@ -271,57 +272,48 @@ async def test_slash_and_mention_callbacks_delegate_to_handlers():
     mock_m.assert_awaited_once_with(bot=bot, context=context, args="list")
 
 
-async def test_background_sweep_lifecycle_and_error_handling(caplog: pytest.LogCaptureFixture):
-    # Does not start when connect_db=False or attribute missing
+async def test_background_scheduler_lifecycle_and_callbacks():
+    # Does not start or register when connect_db=False or attribute missing
     bot_no_db = _make_bot(connect_db=False)
     cog_no_db = PartyCog(bot_no_db)
     await cog_no_db.cog_load()
-    assert cog_no_db.sweep_expired_members.is_running() is False
+    assert cog_no_db.expiration_scheduler.is_running is False
+    assert get_party_expiration_scheduler() is None
 
     bot_no_attr = MagicMock(spec=commands.Bot)
     cog_no_attr = PartyCog(bot_no_attr)
     await cog_no_attr.cog_load()
-    assert cog_no_attr.sweep_expired_members.is_running() is False
+    assert cog_no_attr.expiration_scheduler.is_running is False
+    assert get_party_expiration_scheduler() is None
 
-    # Starts when connect_db=True and cancels on cog_unload
+    # Starts and registers global scheduler when connect_db=True, and unregisters/closes on cog_unload
     bot_with_db = _make_bot(connect_db=True)
     cog = PartyCog(bot_with_db)
-    with patch.object(cog.sweep_expired_members, "start") as mock_start:
+    with patch.object(cog.expiration_scheduler, "start") as mock_start:
         await cog.cog_load()
     mock_start.assert_called_once_with()
+    assert get_party_expiration_scheduler() is cog.expiration_scheduler
 
-    with (
-        patch.object(cog.sweep_expired_members, "is_running", return_value=True),
-        patch.object(cog.sweep_expired_members, "cancel") as mock_cancel,
-    ):
+    with patch.object(cog.expiration_scheduler, "aclose", new=AsyncMock()) as mock_aclose:
         await cog.cog_unload()
-    mock_cancel.assert_called_once_with()
+    mock_aclose.assert_awaited_once_with()
+    assert get_party_expiration_scheduler() is None
 
-    # before_loop waits for bot readiness
-    await cog.before_sweep_expired_members()
+    # Wired callbacks delegate cleanly to bot readiness, client check, query, and sweep
+    await cog._wait_until_ready()
     bot_with_db.wait_until_ready.assert_awaited_once()
 
-    # Skips sweep when client is uninitialized
-    with (
-        patch("cogs.party.is_client_initialized", return_value=False),
-        patch("cogs.party.sweep_expired_party_members", new=AsyncMock()) as mock_sweep,
-    ):
-        await cog.sweep_expired_members.coro(cog)
-    mock_sweep.assert_not_awaited()
+    with patch("cogs.party.is_client_initialized", return_value=False):
+        assert cog._is_db_initialized() is False
+    with patch("cogs.party.is_client_initialized", return_value=True):
+        assert cog._is_db_initialized() is True
 
-    # Calls sweep_expired_party_members with bot when client is initialized
-    with (
-        patch("cogs.party.is_client_initialized", return_value=True),
-        patch("cogs.party.sweep_expired_party_members", new=AsyncMock()) as mock_sweep,
-    ):
-        await cog.sweep_expired_members.coro(cog)
-    mock_sweep.assert_awaited_once_with(bot=bot_with_db)
+    next_ts = datetime(2026, 12, 10, 12, 5, 0, tzinfo=UTC)
+    with patch("cogs.party.get_next_party_member_expiration", new=AsyncMock(return_value=next_ts)) as mock_next:
+        assert await cog._get_next_expiration() == next_ts
+    mock_next.assert_awaited_once_with()
 
-    # Logs and suppresses exceptions so the background loop never dies
-    with (
-        caplog.at_level(logging.ERROR, logger="cogs.party"),
-        patch("cogs.party.is_client_initialized", return_value=True),
-        patch("cogs.party.sweep_expired_party_members", new=AsyncMock(side_effect=RuntimeError("db hiccup"))),
-    ):
-        await cog.sweep_expired_members.coro(cog)
-    assert any("Background party expiration sweep failed" in rec.message for rec in caplog.records)
+    sweep_ts = datetime(2026, 12, 10, 12, 6, 0, tzinfo=UTC)
+    with patch("cogs.party.sweep_expired_party_members", new=AsyncMock()) as mock_sweep:
+        await cog._sweep_expired_members(sweep_ts)
+    mock_sweep.assert_awaited_once_with(bot=bot_with_db, now=sweep_ts)
