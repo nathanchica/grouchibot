@@ -32,6 +32,7 @@ from services.user_characters.types import (
     UserCharactersSnapshot,
 )
 from utils.metrics import increment_metric
+from utils.user import is_bot_or_system_user
 
 logger = logging.getLogger(__name__)
 MAX_CHARACTER_AUTOCOMPLETE_RESULTS: Final[int] = 25
@@ -55,6 +56,12 @@ def _record_user_character_metric(
         metric_key=metric_key,
         user_type=MetricUserType.REGULAR,
     )
+
+
+def _reject_bot_target(*, user: UserTarget, action: str) -> None:
+    """Rejects bot/system accounts as character owners."""
+    if not isinstance(user, int) and is_bot_or_system_user(user):
+        raise UserCharactersError.target_bot(user_id=resolve_user_target_id(target=user), action=action)
 
 
 def validate_character_name(*, raw_name: object, action: str | None = None) -> str:
@@ -146,13 +153,14 @@ async def prepare_add_user_character(
 ) -> PrepareAddUserCharacterResult:
     """Validates registration eligibility and fetches optional ClassicRank profile info prior to confirmation."""
     user_id = resolve_user_target_id(target=user)
+    _reject_bot_target(user=user, action="add")
     name = validate_character_name(raw_name=raw_name, action="add")
 
     existing_by_name = await get_user_character_by_name(name=name)
     if existing_by_name is not None:
         if existing_by_name.user_id == user_id:
             raise UserCharactersError.already_exists(name=name)
-        raise UserCharactersError.already_registered_by_other(name=name)
+        raise UserCharactersError.already_registered_by_other(name=name, owner_user_id=existing_by_name.user_id)
 
     existing_user_characters = await get_user_characters(user_id=user_id, use_cache=False)
     normalized_key = normalize_character_name_key(name=name)
@@ -207,6 +215,7 @@ async def add_user_character(
 ) -> AddUserCharacterResult:
     """Validates and registers a new character for a user."""
     user_id = resolve_user_target_id(target=user)
+    _reject_bot_target(user=user, action="add")
     curr_time = resolve_now(now=now if now is not None else (ctx.now if ctx is not None else None))
     name = validate_character_name(raw_name=raw_name, action="add")
 
@@ -217,7 +226,7 @@ async def add_user_character(
             curr_time=curr_time,
         )
     except UserCharacterAlreadyRegisteredError as err:
-        raise UserCharactersError.already_registered_by_other(name=name) from err
+        raise UserCharactersError.already_registered_by_other(name=name, owner_user_id=err.owner_user_id) from err
     except DuplicateRecordError as err:
         raise UserCharactersError.already_exists(name=name) from err
     except UserCharacterCapacityError as err:

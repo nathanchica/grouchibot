@@ -320,6 +320,18 @@ async def test_add_user_character_persists_translates_errors_and_records_metrics
         await actions.add_user_character(user=222, raw_name="Dark Knight", ctx=ctx)
     assert other_exc.value.code is UserCharactersErrorCode.ALREADY_REGISTERED_BY_OTHER
     assert other_exc.value.context.name == "Dark Knight"
+    assert other_exc.value.context.user_id == "333"
+
+    # Constraint-race path without a known owner leaves user_id unset
+    monkeypatch.setattr(
+        actions,
+        "create_user_character",
+        AsyncMock(side_effect=UserCharacterAlreadyRegisteredError(name="Dark Knight", owner_user_id=None)),
+    )
+    with pytest.raises(UserCharactersError) as unknown_owner_exc:
+        await actions.add_user_character(user=222, raw_name="Dark Knight", ctx=ctx)
+    assert unknown_owner_exc.value.code is UserCharactersErrorCode.ALREADY_REGISTERED_BY_OTHER
+    assert unknown_owner_exc.value.context.user_id is None
 
     # DuplicateRecordError -> ALREADY_EXISTS (no metric recorded)
     monkeypatch.setattr(actions, "create_user_character", AsyncMock(side_effect=DuplicateRecordError("dup")))
@@ -402,6 +414,7 @@ async def test_prepare_add_user_character_checks_eligibility_and_classicrank_out
         await actions.prepare_add_user_character(user=222, raw_name="TakenHero", ctx=ctx)
     assert other_dup_exc.value.code is UserCharactersErrorCode.ALREADY_REGISTERED_BY_OTHER
     assert other_dup_exc.value.context.name == "TakenHero"
+    assert other_dup_exc.value.context.user_id == "333"
     get_chars_mock.assert_not_awaited()
     lookup_mock.assert_not_awaited()
 
@@ -587,3 +600,27 @@ async def test_search_user_character_candidates_ranks_prefix_before_substring(
     # Unicode NFD query matches NFC normalized_name
     matched_unicode = await actions.search_user_character_candidates(user=222, query="CAFE\u0301")
     assert [c.name for c in matched_unicode] == ["Caf\u00e9 Mage"]
+
+
+@pytest.mark.parametrize("flags", [{"bot": True, "system": False}, {"bot": False, "system": True}])
+async def test_add_and_prepare_reject_bot_or_system_targets(
+    monkeypatch: pytest.MonkeyPatch,
+    flags: dict[str, bool],
+) -> None:
+    create_mock = AsyncMock()
+    by_name_mock = AsyncMock()
+    lookup_mock = AsyncMock()
+    monkeypatch.setattr(actions, "create_user_character", create_mock)
+    monkeypatch.setattr(actions, "get_user_character_by_name", by_name_mock)
+    monkeypatch.setattr(actions, "lookup_classicrank_character", lookup_mock)
+    bot_user = SimpleNamespace(id=777, **flags)
+
+    for call in (actions.add_user_character, actions.prepare_add_user_character):
+        with pytest.raises(UserCharactersError) as exc:
+            await call(user=bot_user, raw_name="Hero")  # type: ignore[arg-type]
+        assert exc.value.code is UserCharactersErrorCode.TARGET_BOT
+        assert exc.value.context.user_id == "777"
+
+    create_mock.assert_not_awaited()
+    by_name_mock.assert_not_awaited()
+    lookup_mock.assert_not_awaited()

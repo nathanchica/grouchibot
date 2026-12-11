@@ -20,10 +20,14 @@ class UserCharactersErrorCode(StrEnum):
     PARSE_ROLE_TARGET = "user_character_parse_role_target"
     PARSE_MASS_MENTION_TARGET = "user_character_parse_mass_mention_target"
     PARSE_INVALID_TARGET_USAGE = "user_character_parse_invalid_target_usage"
+    PARSE_ADMIN_USAGE = "user_character_parse_admin_usage"
 
     # Not found
     CHARACTER_NOT_FOUND = "user_character_not_found"
     MEMBER_NOT_FOUND = "user_character_member_not_found"
+
+    # Target restrictions
+    TARGET_BOT = "user_character_target_bot"
 
     # Conflict
     ALREADY_EXISTS = "user_character_already_exists"
@@ -39,6 +43,7 @@ _USER_CHARACTERS_PARSE_ERROR_CODES: Final[frozenset[UserCharactersErrorCode]] = 
         UserCharactersErrorCode.PARSE_ROLE_TARGET,
         UserCharactersErrorCode.PARSE_MASS_MENTION_TARGET,
         UserCharactersErrorCode.PARSE_INVALID_TARGET_USAGE,
+        UserCharactersErrorCode.PARSE_ADMIN_USAGE,
     }
 )
 
@@ -99,10 +104,20 @@ class UserCharactersError(ServiceError[UserCharactersCode, UserCharactersContext
         )
 
     @classmethod
-    def already_registered_by_other(cls, *, name: str) -> Self:
+    def already_registered_by_other(cls, *, name: str, owner_user_id: int | str | None = None) -> Self:
         return cls(
             code=UserCharactersErrorCode.ALREADY_REGISTERED_BY_OTHER,
-            context=UserCharactersErrorContext(name=name),
+            context=UserCharactersErrorContext(
+                name=name,
+                user_id=str(owner_user_id) if owner_user_id is not None else None,
+            ),
+        )
+
+    @classmethod
+    def target_bot(cls, *, user_id: int | str, action: str = "add") -> Self:
+        return cls(
+            code=UserCharactersErrorCode.TARGET_BOT,
+            context=UserCharactersErrorContext(user_id=str(user_id), action=action),
         )
 
     @classmethod
