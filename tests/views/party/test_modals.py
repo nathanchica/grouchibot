@@ -29,7 +29,7 @@ from tests.factories import make_party, make_party_member
 from utils.constants import BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
 from utils.duration import DurationErrorCode
 from views import common as common_views
-from views.common import format_timeout_notice
+from views.common import CALLER_ONLY_USER_CONTROL_ERROR, format_timeout_notice
 from views.party import modals as modals_module
 from views.party.modals import (
     AddPartyMembersModal,
@@ -40,22 +40,44 @@ from views.party.modals import (
 )
 
 
-def _make_interaction(*, guild_id: int | None = 1, user_id: int = 100) -> SimpleNamespace:
+def _make_interaction(
+    *,
+    guild_id: int | None = 1,
+    user_id: int = 100,
+    message: object | None = None,
+    response_done: bool = False,
+) -> SimpleNamespace:
     guild = SimpleNamespace(id=guild_id) if guild_id is not None else None
     user = SimpleNamespace(id=user_id, display_name="Alice")
+    is_done_mock = MagicMock(return_value=response_done)
+
+    def _mark_done(**_kwargs: object) -> None:
+        is_done_mock.configure_mock(return_value=True)
+
     response = SimpleNamespace(
-        is_done=MagicMock(return_value=False),
-        send_message=AsyncMock(),
-        edit_message=AsyncMock(),
+        is_done=is_done_mock,
+        defer=AsyncMock(side_effect=lambda **_k: _mark_done()),
+        send_message=AsyncMock(side_effect=lambda *_a, **_k: _mark_done()),
+        edit_message=AsyncMock(side_effect=lambda *_a, **_k: _mark_done()),
     )
     followup = SimpleNamespace(send=AsyncMock())
     return SimpleNamespace(
         guild=guild,
+        guild_id=guild_id,
         user=user,
+        message=message,
         response=response,
         followup=followup,
         edit_original_response=AsyncMock(),
+        delete_original_response=AsyncMock(),
     )
+
+
+def _assert_edited_ephemeral_notice(mock_edit: AsyncMock, expected_content: str) -> None:
+    mock_edit.assert_awaited_once()
+    kwargs = mock_edit.await_args.kwargs
+    assert kwargs["content"] == expected_content
+    assert kwargs["allowed_mentions"].to_dict() == {"parse": []}
 
 
 def _make_party(*, alias: str = "zak", access: PartyAccess = PartyAccess.PRIVATE) -> Party:
@@ -120,24 +142,39 @@ async def test_modal_timeout_and_guild_checks_block_timed_out_users_and_deduplic
     create_mock = AsyncMock()
     monkeypatch.setattr(modals_module, "create_server_party", create_mock)
 
-    # 1. Active timeout and blocked role block both interaction_check and direct on_submit.
-    timeout_lookup = AsyncMock(return_value=UserRestriction.timeout(expires_at=expires_at))
+    # 1. Active timeout and blocked role defer before restriction lookup and block both paths.
+    events: list[str] = []
+
+    async def _timeout_after_defer(**_kwargs: object) -> UserRestriction:
+        events.append("restrict")
+        return UserRestriction.timeout(expires_at=expires_at)
+
+    timeout_lookup = AsyncMock(side_effect=_timeout_after_defer)
     monkeypatch.setattr(common_views, "check_user_restriction", timeout_lookup)
 
     modal = CreatePartyModal()
     timed_out_ix = _make_interaction(guild_id=1, user_id=100)
-    assert await modal.interaction_check(timed_out_ix) is False  # type: ignore[arg-type]
-    timed_out_ix.response.send_message.assert_awaited_once_with(
-        format_timeout_notice(expires_at=expires_at),
-        ephemeral=True,
+    timed_out_ix.response.defer = AsyncMock(
+        side_effect=lambda **_k: (
+            events.append("defer"),
+            timed_out_ix.response.is_done.configure_mock(return_value=True),
+        )
     )
+    assert await modal.interaction_check(timed_out_ix) is False  # type: ignore[arg-type]
+    assert events == ["defer", "restrict"]
+    timed_out_ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    timed_out_ix.response.send_message.assert_not_awaited()
+    timed_out_ix.followup.send.assert_not_awaited()
+    _assert_edited_ephemeral_notice(timed_out_ix.edit_original_response, format_timeout_notice(expires_at=expires_at))
 
     direct_submit_ix = _make_interaction(guild_id=1, user_id=100)
     await modal.on_submit(direct_submit_ix)  # type: ignore[arg-type]
     create_mock.assert_not_awaited()
-    direct_submit_ix.response.send_message.assert_awaited_once_with(
+    direct_submit_ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    direct_submit_ix.followup.send.assert_not_awaited()
+    _assert_edited_ephemeral_notice(
+        direct_submit_ix.edit_original_response,
         format_timeout_notice(expires_at=expires_at),
-        ephemeral=True,
     )
 
     monkeypatch.setattr(
@@ -147,23 +184,34 @@ async def test_modal_timeout_and_guild_checks_block_timed_out_users_and_deduplic
     )
     blocked_ix = _make_interaction(guild_id=1, user_id=100)
     assert await modal.interaction_check(blocked_ix) is False  # type: ignore[arg-type]
-    blocked_ix.response.send_message.assert_awaited_once_with(
-        BOT_ACCESS_DENIED_ERROR,
-        ephemeral=True,
-    )
+    blocked_ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    blocked_ix.followup.send.assert_not_awaited()
+    _assert_edited_ephemeral_notice(blocked_ix.edit_original_response, BOT_ACCESS_DENIED_ERROR)
 
-    # 2. Guild-only check on DM modal submission.
+    # 2. Guild-only check on DM modal submission fails synchronously before defer.
     dm_ix = _make_interaction(guild_id=None, user_id=100)
     await modal.on_submit(dm_ix)  # type: ignore[arg-type]
+    dm_ix.response.defer.assert_not_awaited()
     dm_ix.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
 
-    # 3. Caller-only modal blocks mismatched author_id, and deduplicates restriction lookup on valid submit.
-    clear_lookup = AsyncMock(return_value=None)
+    # 3. Caller-only modal blocks mismatched author_id before defer, and deduplicates defer + lookup on valid submit.
+    clear_events: list[str] = []
+
+    async def _clear_after_defer(**_kwargs: object) -> None:
+        clear_events.append("restrict")
+        return None
+
+    clear_lookup = AsyncMock(side_effect=_clear_after_defer)
     monkeypatch.setattr(common_views, "check_user_restriction", clear_lookup)
 
     caller_modal = CreatePartyModal(author_id=100)
     wrong_caller_ix = _make_interaction(guild_id=1, user_id=999)
     assert await caller_modal.interaction_check(wrong_caller_ix) is False  # type: ignore[arg-type]
+    wrong_caller_ix.response.defer.assert_not_awaited()
+    wrong_caller_ix.response.send_message.assert_awaited_once_with(
+        CALLER_ONLY_USER_CONTROL_ERROR,
+        ephemeral=True,
+    )
 
     party = _make_party()
     monkeypatch.setattr(
@@ -176,9 +224,17 @@ async def test_modal_timeout_and_guild_checks_block_timed_out_users_and_deduplic
     caller_modal.category_select._values = ["quest"]
 
     valid_ix = _make_interaction(guild_id=1, user_id=100)
+    valid_ix.response.defer = AsyncMock(
+        side_effect=lambda **_k: (
+            clear_events.append("defer"),
+            valid_ix.response.is_done.configure_mock(return_value=True),
+        )
+    )
     assert await caller_modal.interaction_check(valid_ix) is True  # type: ignore[arg-type]
     await caller_modal.on_submit(valid_ix)  # type: ignore[arg-type]
-    # Timeout lookup ran once across interaction_check + on_submit for the same interaction.
+    # Defer and timeout lookup ran once (defer before lookup) across interaction_check + on_submit.
+    assert clear_events == ["defer", "restrict"]
+    assert valid_ix.response.defer.await_count == 1
     assert clear_lookup.await_count == 1
 
 
@@ -204,7 +260,9 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
     missing_cat_ix = _make_interaction()
     await create_modal.on_submit(missing_cat_ix)  # type: ignore[arg-type]
-    missing_cat_ix.response.send_message.assert_awaited_once_with(
+    missing_cat_ix.response.defer.assert_awaited_once_with(ephemeral=False, thinking=True)
+    missing_cat_ix.delete_original_response.assert_awaited_once_with()
+    missing_cat_ix.followup.send.assert_awaited_once_with(
         "Please select a party category.",
         ephemeral=True,
     )
@@ -215,7 +273,7 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     create_modal.access_radio._value = "private"
     create_modal.description_input._value = "Bring potions"
 
-    # Domain error sends ephemeral notice without crashing.
+    # Domain error deletes public thinking placeholder and sends ephemeral notice without crashing.
     monkeypatch.setattr(
         modals_module,
         "create_server_party",
@@ -223,7 +281,9 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     )
     dup_ix = _make_interaction()
     await create_modal.on_submit(dup_ix)  # type: ignore[arg-type]
-    assert "already exists" in dup_ix.response.send_message.call_args.args[0]
+    dup_ix.delete_original_response.assert_awaited_once_with()
+    assert "already exists" in dup_ix.followup.send.call_args.args[0]
+    assert dup_ix.followup.send.call_args.kwargs["ephemeral"] is True
     on_created.assert_not_awaited()
 
     # Leaked non-PartyError falls through `except PartyError` to generic ephemeral error.
@@ -234,15 +294,29 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     )
     foreign_ix = _make_interaction()
     await create_modal.on_submit(foreign_ix)  # type: ignore[arg-type]
-    foreign_ix.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+    foreign_ix.delete_original_response.assert_awaited_once_with()
+    foreign_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
     on_created.assert_not_awaited()
 
-    # Successful create calls on_success.
-    created_result = CreatePartyResult(party=party)
-    create_service_mock = AsyncMock(return_value=created_result)
+    # Successful create defers before service call and invokes on_success with deferred interaction.
+    events: list[str] = []
+
+    async def _create_after_defer(**kwargs: object) -> CreatePartyResult:
+        events.append("create")
+        return CreatePartyResult(party=party)
+
+    create_service_mock = AsyncMock(side_effect=_create_after_defer)
     monkeypatch.setattr(modals_module, "create_server_party", create_service_mock)
     ok_ix = _make_interaction()
+    ok_ix.response.defer = AsyncMock(
+        side_effect=lambda **_k: (
+            events.append("defer"),
+            ok_ix.response.is_done.configure_mock(return_value=True),
+        )
+    )
     await create_modal.on_submit(ok_ix)  # type: ignore[arg-type]
+    assert events == ["defer", "create"]
+    ok_ix.response.defer.assert_awaited_once_with(ephemeral=False, thinking=True)
     create_service_mock.assert_awaited_once_with(
         ctx=GuildContext(guild_id=1, guild=ok_ix.guild),
         creator=ok_ix.user,
@@ -254,7 +328,8 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
             description="Bring potions",
         ),
     )
-    on_created.assert_awaited_once_with(ok_ix, created_result)
+    on_created.assert_awaited_once_with(ok_ix, CreatePartyResult(party=party))
+    ok_ix.delete_original_response.assert_not_awaited()
 
     # EditPartyModal pre-populates all 5 fields and handles external party deletion.
     with pytest.raises(ValueError, match=r"party\.id is required"):
@@ -296,14 +371,22 @@ async def test_create_and_edit_modals_serialize_5_labels_and_handle_submissions(
     )
     on_edited.assert_awaited_once_with(edit_ix, edit_result)
 
-    # External deletion (PartyError PARTY_NOT_FOUND without alias) triggers on_party_deleted.
+    # External deletion (PartyError PARTY_NOT_FOUND without alias) triggers on_party_deleted on card (message=None).
+    card_edit_modal = EditPartyModal(
+        party=party,
+        on_success=on_edited,
+        on_party_deleted=on_deleted,
+        response_mode="update_message",
+    )
     monkeypatch.setattr(
         modals_module,
         "edit_server_party",
         AsyncMock(side_effect=PartyError.not_found(party_id=str(party.id))),
     )
     gone_ix = _make_interaction()
-    await edit_modal.on_submit(gone_ix)  # type: ignore[arg-type]
+    await card_edit_modal.on_submit(gone_ix)  # type: ignore[arg-type]
+    gone_ix.response.defer.assert_awaited_once_with()
+    gone_ix.delete_original_response.assert_not_awaited()
     on_deleted.assert_awaited_once_with(gone_ix)
 
 
@@ -334,7 +417,8 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     )
     bad_join_ix = _make_interaction()
     await join_modal.on_submit(bad_join_ix)  # type: ignore[arg-type]
-    assert "Could not understand duration `bad`" in bad_join_ix.response.send_message.call_args.args[0]
+    bad_join_ix.delete_original_response.assert_awaited_once_with()
+    assert "Could not understand duration `bad`" in bad_join_ix.followup.send.call_args.args[0]
 
     now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
     expires = datetime(2026, 5, 1, 13, 0, tzinfo=UTC)
@@ -403,6 +487,9 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     monkeypatch.setattr(modals_module, "update_party_self_info", update_self_mock)
     self_ix = _make_interaction(user_id=200)
     await temp_self_modal.on_submit(self_ix)  # type: ignore[arg-type]
+    self_ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    self_ix.delete_original_response.assert_not_awaited()
+    self_ix.followup.send.assert_not_awaited()
     update_self_mock.assert_awaited_once_with(
         ctx=GuildContext(guild_id=1, guild=self_ix.guild),
         actor=self_ix.user,
@@ -410,9 +497,9 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
         bio="Shadower",
         upgrade_to_permanent=True,
     )
-    assert "Upgraded your membership" in self_ix.response.send_message.call_args.args[0]
+    assert "Upgraded your membership" in self_ix.edit_original_response.call_args.kwargs["content"]
 
-    # Database error sanitizes to GENERIC_ERROR.
+    # Database error sanitizes to GENERIC_ERROR and replaces the ephemeral thinking response.
     monkeypatch.setattr(
         modals_module,
         "update_party_self_info",
@@ -420,7 +507,10 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     )
     db_err_ix = _make_interaction(user_id=200)
     await temp_self_modal.on_submit(db_err_ix)  # type: ignore[arg-type]
-    db_err_ix.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+    db_err_ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    db_err_ix.delete_original_response.assert_not_awaited()
+    db_err_ix.followup.send.assert_not_awaited()
+    _assert_edited_ephemeral_notice(db_err_ix.edit_original_response, GENERIC_ERROR)
 
 
 async def test_modal_post_commit_on_success_failure_reports_saved_change_instead_of_retry_error(
@@ -445,22 +535,24 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
     create_modal.category_select._values = ["quest"]
     create_ix = _make_interaction()
     await create_modal.on_submit(create_ix)  # type: ignore[arg-type]
-    create_ix.response.send_message.assert_awaited_once_with(
+    create_ix.response.defer.assert_awaited_once_with(ephemeral=False, thinking=True)
+    create_ix.delete_original_response.assert_awaited_once_with()
+    create_ix.followup.send.assert_awaited_once_with(
         "Created party **Zakum Run** (`zak`).\nThe change succeeded, but the display could not be updated.",
         ephemeral=True,
     )
 
-    # CreatePartyModal without on_success uses escaped fallback confirmation.
+    # CreatePartyModal without on_success defers ephemerally and replaces @original with escaped fallback confirmation.
     fallback_create_modal = CreatePartyModal(on_success=None)
     fallback_create_modal.name_input._value = "Zakum Run"
     fallback_create_modal.alias_input._value = "zak"
     fallback_create_modal.category_select._values = ["quest"]
     fallback_ix = _make_interaction()
     await fallback_create_modal.on_submit(fallback_ix)  # type: ignore[arg-type]
-    fallback_ix.response.send_message.assert_awaited_once_with(
-        "Created party **Zakum Run** (`zak`).",
-        ephemeral=True,
-    )
+    fallback_ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    fallback_ix.delete_original_response.assert_not_awaited()
+    fallback_ix.followup.send.assert_not_awaited()
+    _assert_edited_ephemeral_notice(fallback_ix.edit_original_response, "Created party **Zakum Run** (`zak`).")
 
     # 2. EditPartyModal: post-commit PARTY_NOT_FOUND does NOT invoke on_party_deleted or report missing party.
     on_deleted = AsyncMock()
@@ -473,11 +565,14 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
         party=party,
         on_success=AsyncMock(side_effect=PartyError.not_found(party_id=str(party.id))),
         on_party_deleted=on_deleted,
+        response_mode="update_message",
     )
     edit_ix = _make_interaction()
     await edit_modal.on_submit(edit_ix)  # type: ignore[arg-type]
+    edit_ix.response.defer.assert_awaited_once_with()
+    edit_ix.delete_original_response.assert_not_awaited()
     on_deleted.assert_not_awaited()
-    edit_msg = edit_ix.response.send_message.call_args.args[0]
+    edit_msg = edit_ix.followup.send.call_args.args[0]
     assert "Updated party **Zakum Run** (`zak`)" in edit_msg
     assert "The change succeeded, but the display could not be updated." in edit_msg
 
@@ -491,17 +586,20 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
     )
 
     async def _fail_after_defer(interaction: discord.Interaction, _result: JoinPartyResult) -> None:
-        interaction.response.is_done = MagicMock(return_value=True)
+        assert interaction.response.is_done() is True
         raise http_err
 
     join_modal = JoinPartyModal(
         party_id=party.id,
         party_alias="zak",
         on_success=_fail_after_defer,
+        response_mode="update_message",
     )
     join_ix = _make_interaction(user_id=200)
     await join_modal.on_submit(join_ix)  # type: ignore[arg-type]
+    join_ix.response.defer.assert_awaited_once_with()
     join_ix.response.send_message.assert_not_awaited()
+    join_ix.delete_original_response.assert_not_awaited()
     join_ix.followup.send.assert_awaited_once()
     join_msg = join_ix.followup.send.call_args.args[0]
     assert join_ix.followup.send.call_args.kwargs["ephemeral"] is True
@@ -527,10 +625,13 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
         party_alias="zak",
         member=member,
         on_success=AsyncMock(side_effect=http_err),
+        response_mode="update_message",
     )
     unchanged_ix = _make_interaction(user_id=200)
     await unchanged_self_modal.on_submit(unchanged_ix)  # type: ignore[arg-type]
-    unchanged_ix.response.send_message.assert_awaited_once_with(
+    unchanged_ix.response.defer.assert_awaited_once_with()
+    unchanged_ix.delete_original_response.assert_not_awaited()
+    unchanged_ix.followup.send.assert_awaited_once_with(
         "No changes were made.\nThe display could not be updated.",
         ephemeral=True,
     )
@@ -568,7 +669,8 @@ async def test_add_party_members_modal_layout_resolution_and_submission_paths(
     monkeypatch.setattr(modals_module, "add_members_to_party", add_mock)
     empty_ix = _make_interaction(guild_id=1, user_id=100)
     await modal.on_submit(empty_ix)  # type: ignore[arg-type]
-    empty_ix.response.send_message.assert_awaited_once_with(
+    empty_ix.delete_original_response.assert_awaited_once_with()
+    empty_ix.followup.send.assert_awaited_once_with(
         "Please select at least one server member to add.",
         ephemeral=True,
     )
@@ -681,24 +783,36 @@ async def test_add_party_members_modal_layout_resolution_and_submission_paths(
     bot_ix.guild = guild_with_lookup
     fallback_modal.members_select._values = [bot_user]
     await fallback_modal.on_submit(bot_ix)  # type: ignore[arg-type]
-    assert "cannot add a bot" in bot_ix.response.send_message.call_args.args[0]
+    bot_ix.delete_original_response.assert_awaited_once_with()
+    assert "cannot add a bot" in bot_ix.followup.send.call_args.args[0]
 
     # Missing user raises PartyError.member_not_found -> ephemeral notice.
     missing_user_ix = _make_interaction(guild_id=1, user_id=100)
     missing_user_ix.guild = guild_with_lookup
     fallback_modal.members_select._values = [missing_user]
     await fallback_modal.on_submit(missing_user_ix)  # type: ignore[arg-type]
-    assert "<@304>" in missing_user_ix.response.send_message.call_args.args[0]
+    missing_user_ix.delete_original_response.assert_awaited_once_with()
+    assert "<@304>" in missing_user_ix.followup.send.call_args.args[0]
 
-    # External deletion (PartyError PARTY_NOT_FOUND without alias) triggers on_party_deleted.
+    # External deletion (PartyError PARTY_NOT_FOUND without alias) triggers on_party_deleted on card modal.
+    card_add_modal = AddPartyMembersModal(
+        party_id=party.id,
+        party_alias="zak",
+        author_id=100,
+        on_success=on_added,
+        on_party_deleted=on_deleted,
+        response_mode="update_message",
+    )
     monkeypatch.setattr(
         modals_module,
         "add_members_to_party",
         AsyncMock(side_effect=PartyError.not_found(party_id=str(party.id))),
     )
     gone_ix = _make_interaction(guild_id=1, user_id=100)
-    fallback_modal.members_select._values = [m1]
-    await fallback_modal.on_submit(gone_ix)  # type: ignore[arg-type]
+    card_add_modal.members_select._values = [m1]
+    await card_add_modal.on_submit(gone_ix)  # type: ignore[arg-type]
+    gone_ix.response.defer.assert_awaited_once_with()
+    gone_ix.delete_original_response.assert_not_awaited()
     on_deleted.assert_awaited_once_with(gone_ix)
 
     # Post-commit failure distinguishes changed=True vs changed=False (all skipped).
@@ -716,6 +830,142 @@ async def test_add_party_members_modal_layout_resolution_and_submission_paths(
     )
     skipped_ix = _make_interaction(guild_id=1, user_id=100)
     await skipped_modal.on_submit(skipped_ix)  # type: ignore[arg-type]
-    assert skipped_ix.response.send_message.call_args.args[0] == (
+    skipped_ix.delete_original_response.assert_awaited_once_with()
+    assert skipped_ix.followup.send.call_args.args[0] == (
         "<@201> is already in **Zakum Run** (`zak`).\nThe display could not be updated."
     )
+
+
+async def test_modal_defer_edge_cases_abort_mutation_on_defer_failure_and_skip_double_defer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    party = _make_party()
+    create_mock = AsyncMock(return_value=CreatePartyResult(party=party))
+    monkeypatch.setattr(modals_module, "create_server_party", create_mock)
+
+    # 1. If defer fails (e.g. 10062 Unknown interaction), restriction lookup and mutation do NOT run.
+    restriction_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(common_views, "check_user_restriction", restriction_mock)
+    on_created = AsyncMock()
+    modal = CreatePartyModal(on_success=on_created)
+    modal.name_input._value = "Zakum Run"
+    modal.alias_input._value = "zak"
+    modal.category_select._values = ["quest"]
+
+    expired_ix = _make_interaction()
+    expired_ix.response.defer = AsyncMock(
+        side_effect=discord.NotFound(MagicMock(status=404, reason="Not Found"), {"code": 10062, "message": "Unknown"})
+    )
+    await modal.on_submit(expired_ix)  # type: ignore[arg-type]
+    restriction_mock.assert_not_awaited()
+    create_mock.assert_not_awaited()
+    on_created.assert_not_awaited()
+
+    # 2. Public thinking modal routes restriction failure and DB lookup failure through delete + ephemeral followup.
+    expires_at = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    monkeypatch.setattr(
+        common_views,
+        "check_user_restriction",
+        AsyncMock(return_value=UserRestriction.timeout(expires_at=expires_at)),
+    )
+    restricted_slash_ix = _make_interaction()
+    assert await modal.interaction_check(restricted_slash_ix) is False  # type: ignore[arg-type]
+    restricted_slash_ix.response.defer.assert_awaited_once_with(ephemeral=False, thinking=True)
+    restricted_slash_ix.delete_original_response.assert_awaited_once_with()
+    restricted_slash_ix.followup.send.assert_awaited_once_with(
+        format_timeout_notice(expires_at=expires_at),
+        ephemeral=True,
+    )
+
+    monkeypatch.setattr(
+        common_views,
+        "check_user_restriction",
+        AsyncMock(side_effect=DatabaseUnavailableError("db down")),
+    )
+    db_restricted_ix = _make_interaction()
+    await modal.on_submit(db_restricted_ix)  # type: ignore[arg-type]
+    db_restricted_ix.response.defer.assert_awaited_once_with(ephemeral=False, thinking=True)
+    db_restricted_ix.delete_original_response.assert_awaited_once_with()
+    db_restricted_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+
+    # Component-opened modal (response_mode='update_message') defers as message update even when message=None.
+    card_modal = CreatePartyModal(on_success=AsyncMock(), response_mode="update_message")
+    card_modal.name_input._value = "Zakum Run"
+    card_modal.alias_input._value = "zak"
+    card_modal.category_select._values = ["quest"]
+    card_restricted_ix = _make_interaction(message=None)
+    assert await card_modal.interaction_check(card_restricted_ix) is False  # type: ignore[arg-type]
+    card_restricted_ix.response.defer.assert_awaited_once_with()
+    card_restricted_ix.delete_original_response.assert_not_awaited()
+    card_restricted_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+
+    # Standalone modal (on_success=None -> ephemeral_notice) edits @original on validation & domain errors.
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    standalone_modal = CreatePartyModal(on_success=None)
+    missing_cat_standalone_ix = _make_interaction()
+    await standalone_modal.on_submit(missing_cat_standalone_ix)  # type: ignore[arg-type]
+    missing_cat_standalone_ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    missing_cat_standalone_ix.followup.send.assert_not_awaited()
+    _assert_edited_ephemeral_notice(
+        missing_cat_standalone_ix.edit_original_response,
+        "Please select a party category.",
+    )
+
+    standalone_modal.name_input._value = "Zakum Run"
+    standalone_modal.alias_input._value = "zak"
+    standalone_modal.category_select._values = ["quest"]
+    monkeypatch.setattr(
+        modals_module,
+        "create_server_party",
+        AsyncMock(side_effect=PartyError.already_exists(alias="zak")),
+    )
+    err_standalone_ix = _make_interaction()
+    await standalone_modal.on_submit(err_standalone_ix)  # type: ignore[arg-type]
+    err_standalone_ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    err_standalone_ix.followup.send.assert_not_awaited()
+    assert "already exists" in err_standalone_ix.edit_original_response.call_args.kwargs["content"]
+
+    # Invalid response_mode configurations fail fast at construction.
+    with pytest.raises(ValueError, match="requires an on_success callback"):
+        CreatePartyModal(on_success=None, response_mode="public_message")
+    with pytest.raises(ValueError, match="Unsupported modal response_mode"):
+        CreatePartyModal(on_success=None, response_mode="bogus")  # type: ignore[arg-type]
+
+    # 3. interaction_check + on_submit carries public-thinking flag into on_submit error cleanup.
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        modals_module,
+        "create_server_party",
+        AsyncMock(side_effect=PartyError.already_exists(alias="zak")),
+    )
+    check_then_err_ix = _make_interaction()
+    assert await modal.interaction_check(check_then_err_ix) is True  # type: ignore[arg-type]
+    await modal.on_submit(check_then_err_ix)  # type: ignore[arg-type]
+    check_then_err_ix.response.defer.assert_awaited_once_with(ephemeral=False, thinking=True)
+    check_then_err_ix.delete_original_response.assert_awaited_once_with()
+    assert "already exists" in check_then_err_ix.followup.send.call_args.args[0]
+
+    # 4. If interaction is already done before on_submit, defer is skipped without InteractionResponded.
+    monkeypatch.setattr(
+        modals_module,
+        "create_server_party",
+        create_mock,
+    )
+    pre_done_ix = _make_interaction(response_done=True)
+    await modal.on_submit(pre_done_ix)  # type: ignore[arg-type]
+    pre_done_ix.response.defer.assert_not_awaited()
+    create_mock.assert_awaited_once()
+    on_created.assert_awaited_once()
+
+    # 5. Failing followup inside send_ephemeral_followup_notice is swallowed gracefully after post-commit error.
+    http_err = discord.HTTPException(MagicMock(status=500, reason="Error"), "followup failed")
+    failing_followup_modal = CreatePartyModal(on_success=AsyncMock(side_effect=http_err))
+    failing_followup_modal.name_input._value = "Zakum Run"
+    failing_followup_modal.alias_input._value = "zak"
+    failing_followup_modal.category_select._values = ["quest"]
+    broken_ix = _make_interaction()
+    broken_ix.followup.send = AsyncMock(side_effect=http_err)
+    await failing_followup_modal.on_submit(broken_ix)  # type: ignore[arg-type]
+    broken_ix.delete_original_response.assert_awaited_once_with()
+    broken_ix.followup.send.assert_awaited_once()

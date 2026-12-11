@@ -1,10 +1,20 @@
 import logging
 from collections.abc import Sequence
+from enum import StrEnum
 
 import discord
 from discord.ext import commands
 
 logger = logging.getLogger(__name__)
+
+
+class DeferredNoticeMode(StrEnum):
+    """How an interaction was deferred, determining how private notices and errors must respond."""
+
+    NONE = "none"
+    MESSAGE_UPDATE = "message_update"
+    PUBLIC_THINKING = "public_thinking"
+    EPHEMERAL_THINKING = "ephemeral_thinking"
 
 
 async def send_non_pinging_reply(
@@ -49,6 +59,11 @@ async def send_non_pinging_reply(
         return None
 
 
+def _resolve_interaction_guild_id(*, interaction: discord.Interaction) -> int | None:
+    guild = getattr(interaction, "guild", None)
+    return getattr(guild, "id", None) or getattr(interaction, "guild_id", None)
+
+
 async def send_ephemeral_notice(*, interaction: discord.Interaction, message: str) -> None:
     """Sends an ephemeral interaction notice via initial response or followup, ignoring Discord HTTP errors."""
     try:
@@ -57,11 +72,9 @@ async def send_ephemeral_notice(*, interaction: discord.Interaction, message: st
         else:
             await interaction.response.send_message(message, ephemeral=True)
     except discord.HTTPException:
-        guild = getattr(interaction, "guild", None)
-        guild_id = getattr(guild, "id", None) or getattr(interaction, "guild_id", None)
         logger.warning(
             "Failed to send ephemeral notice in server %s",
-            guild_id,
+            _resolve_interaction_guild_id(interaction=interaction),
             exc_info=True,
         )
 
@@ -81,6 +94,18 @@ async def send_ephemeral_followup_error(*, interaction: discord.Interaction, mes
     await interaction.followup.send(message, ephemeral=True)
 
 
+async def send_ephemeral_followup_notice(*, interaction: discord.Interaction, message: str) -> None:
+    """Deletes a deferred public thinking placeholder and sends an ephemeral followup, ignoring HTTP errors."""
+    try:
+        await send_ephemeral_followup_error(interaction=interaction, message=message)
+    except discord.HTTPException:
+        logger.warning(
+            "Failed to send ephemeral followup notice in server %s",
+            _resolve_interaction_guild_id(interaction=interaction),
+            exc_info=True,
+        )
+
+
 async def edit_ephemeral_deferred_error(*, interaction: discord.Interaction, message: str) -> None:
     """Replaces an ephemeral deferred loading response with a non-pinging error message."""
     try:
@@ -89,11 +114,9 @@ async def edit_ephemeral_deferred_error(*, interaction: discord.Interaction, mes
             allowed_mentions=discord.AllowedMentions.none(),
         )
     except discord.HTTPException:
-        guild = getattr(interaction, "guild", None)
-        guild_id = getattr(guild, "id", None) or getattr(interaction, "guild_id", None)
         logger.warning(
             "Failed to edit deferred ephemeral response with error in server %s",
-            guild_id,
+            _resolve_interaction_guild_id(interaction=interaction),
             exc_info=True,
         )
 

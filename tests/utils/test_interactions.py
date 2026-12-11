@@ -9,6 +9,7 @@ from utils.interactions import (
     edit_ephemeral_deferred_error,
     edit_original_view,
     send_ephemeral_followup_error,
+    send_ephemeral_followup_notice,
     send_ephemeral_notice,
     send_followup_view,
     send_non_pinging_reply,
@@ -154,6 +155,25 @@ async def test_send_ephemeral_followup_error_handles_delete_success_not_found_an
         await send_ephemeral_followup_error(interaction=failed_delete, message="kept private")
     failed_delete.followup.send.assert_not_awaited()
     assert "Failed to delete deferred response (status=500)" in caplog.text
+
+
+async def test_send_ephemeral_followup_notice_deletes_and_ignores_followup_http_error(
+    caplog: pytest.LogCaptureFixture,
+):
+    ok = _make_interaction()
+    await send_ephemeral_followup_notice(interaction=ok, message="private notice")
+    ok.delete_original_response.assert_awaited_once_with()
+    ok.followup.send.assert_awaited_once_with("private notice", ephemeral=True)
+
+    failing = _make_interaction(guild_id=None)
+    failing.guild_id = 888
+    failing.followup.send = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=500, reason="Error"), {"code": 0, "message": "Err"})
+    )
+    with caplog.at_level(logging.WARNING):
+        await send_ephemeral_followup_notice(interaction=failing, message="ignored")
+    failing.delete_original_response.assert_awaited_once_with()
+    assert "Failed to send ephemeral followup notice in server 888" in caplog.text
 
 
 async def test_edit_ephemeral_deferred_error_handles_success_and_http_exception(caplog: pytest.LogCaptureFixture):

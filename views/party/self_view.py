@@ -102,6 +102,7 @@ class _EditSelfButton(discord.ui.Button["PartySelfView"]):
             author_id=view.author_id,
             on_success=view.handle_modal_submitted,
             on_party_deleted=view.handle_party_missing,
+            response_mode="update_message",
         )
         await interaction.response.send_modal(modal)
 

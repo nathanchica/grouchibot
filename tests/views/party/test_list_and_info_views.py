@@ -526,6 +526,7 @@ async def test_party_list_view_create_button_opens_modal_and_transforms_to_info_
     assert isinstance(modal2, CreatePartyModal)
     assert modal1 is not modal2
     assert modal1.author_id == 100
+    assert modal1.response_mode == "update_message"
 
     # Successful submission transforms the list card in-place into PartyInfoView and stops PartyListView.
     submit_ix = _make_interaction(user_id=100, message=list_msg)
@@ -574,6 +575,7 @@ async def test_party_list_view_create_button_opens_modal_and_transforms_to_info_
     fail_modal = CreatePartyModal(
         author_id=100,
         on_success=fail_list_view.handle_create_submitted,
+        response_mode="update_message",
     )
     fail_modal.name_input._value = party.name
     fail_modal.alias_input._value = party.alias
@@ -581,16 +583,22 @@ async def test_party_list_view_create_button_opens_modal_and_transforms_to_info_
     fail_modal.access_radio._value = PartyAccess.PUBLIC.value
     fail_modal.description_input._value = ""
 
-    fail_ix = _make_interaction(user_id=100, message=list_msg)
-    fail_ix.response.edit_message = AsyncMock(
+    # Use a real modal_submit-shaped interaction (message=None) to prove update_message edits the list card.
+    fail_ix = _make_interaction(user_id=100, message=None)
+    fail_ix.response.defer = AsyncMock(
+        side_effect=lambda **_k: fail_ix.response.is_done.configure_mock(return_value=True)
+    )
+    fail_ix.edit_original_response = AsyncMock(
         side_effect=discord.NotFound(response=SimpleNamespace(status=404, reason="Not Found"), message="gone")  # type: ignore[arg-type]
     )
     await fail_modal.on_submit(fail_ix)  # type: ignore[arg-type]
+    fail_ix.response.defer.assert_awaited_once_with()
     assert len(created_info_views) == 1
     assert created_info_views[0].is_finished() is True
     assert fail_list_view.is_finished() is False
-    fail_ix.response.send_message.assert_awaited_once()
-    fallback_msg = fail_ix.response.send_message.call_args.args[0]
+    fail_ix.followup.send.assert_awaited_once()
+    fallback_msg = fail_ix.followup.send.call_args.args[0]
+    assert fail_ix.followup.send.call_args.kwargs["ephemeral"] is True
     assert "Created party **Zakum Run** (`zak`)." in fallback_msg
     assert "The change succeeded, but the display could not be updated." in fallback_msg
     fail_list_view.stop()
@@ -1065,11 +1073,19 @@ async def test_party_info_view_modal_refresh_failure_reports_post_commit_display
         party_alias="zak",
         on_success=view.handle_modal_mutation_refresh,
         on_party_deleted=view.handle_party_missing,
+        response_mode="update_message",
     )
-    db_fail_ix = _make_interaction(user_id=200)
+    card_msg = SimpleNamespace(id=900, edit=AsyncMock())
+    view.message = card_msg  # type: ignore[assignment]
+    db_fail_ix = _make_interaction(user_id=200, message=None)
+    db_fail_ix.response.defer = AsyncMock(
+        side_effect=lambda **_k: db_fail_ix.response.is_done.configure_mock(return_value=True)
+    )
     await join_modal.on_submit(db_fail_ix)  # type: ignore[arg-type]
-    db_fail_ix.response.send_message.assert_awaited_once()
-    db_fail_msg = db_fail_ix.response.send_message.call_args.args[0]
+    db_fail_ix.response.defer.assert_awaited_once_with()
+    db_fail_ix.followup.send.assert_awaited_once()
+    db_fail_msg = db_fail_ix.followup.send.call_args.args[0]
+    assert db_fail_ix.followup.send.call_args.kwargs["ephemeral"] is True
     assert db_fail_msg != GENERIC_ERROR
     assert "Joined **Zakum Run** (`zak`)" in db_fail_msg
     assert "The change succeeded, but the display could not be updated." in db_fail_msg
@@ -1084,13 +1100,18 @@ async def test_party_info_view_modal_refresh_failure_reports_post_commit_display
             )
         ),
     )
-    not_found_ix = _make_interaction(user_id=200)
-    not_found_ix.response.edit_message = AsyncMock(
+    not_found_ix = _make_interaction(user_id=200, message=None)
+    not_found_ix.response.defer = AsyncMock(
+        side_effect=lambda **_k: not_found_ix.response.is_done.configure_mock(return_value=True)
+    )
+    not_found_ix.edit_original_response = AsyncMock(
         side_effect=discord.NotFound(response=SimpleNamespace(status=404, reason="Not Found"), message="gone")  # type: ignore[arg-type]
     )
     await join_modal.on_submit(not_found_ix)  # type: ignore[arg-type]
-    not_found_ix.response.send_message.assert_awaited_once()
-    not_found_msg = not_found_ix.response.send_message.call_args.args[0]
+    not_found_ix.response.defer.assert_awaited_once_with()
+    not_found_ix.followup.send.assert_awaited_once()
+    not_found_msg = not_found_ix.followup.send.call_args.args[0]
+    assert not_found_ix.followup.send.call_args.kwargs["ephemeral"] is True
     assert "The change succeeded, but the display could not be updated." in not_found_msg
 
 

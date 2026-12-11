@@ -47,7 +47,12 @@ from services.party.types import (
     PartyRef,
 )
 from utils.constants import GENERIC_ERROR
-from utils.interactions import edit_ephemeral_deferred_error, send_ephemeral_followup_error, send_ephemeral_notice
+from utils.interactions import (
+    edit_ephemeral_deferred_error,
+    send_ephemeral_followup_error,
+    send_ephemeral_notice,
+    send_followup_view,
+)
 from views.availability.formatting import format_availability_error_message
 from views.common import ViewContext
 from views.party.availability_view import PartyAvailabilityView
@@ -181,16 +186,19 @@ async def handle_slash_party_create(
             fallback_user=submit_interaction.user,
         )
         if submit_interaction.response.is_done() is True:
-            info_view.message = await submit_interaction.followup.send(
+            info_view.message = await send_followup_view(
+                interaction=submit_interaction,
                 view=info_view,
-                allowed_mentions=discord.AllowedMentions.none(),
-                wait=True,
             )
         else:
-            await submit_interaction.response.send_message(
-                view=info_view,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
+            try:
+                await submit_interaction.response.send_message(
+                    view=info_view,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except Exception:
+                info_view.stop()
+                raise
             try:
                 info_view.message = await submit_interaction.original_response()
             except discord.HTTPException:
@@ -203,6 +211,7 @@ async def handle_slash_party_create(
     modal = CreatePartyModal(
         author_id=interaction.user.id,
         on_success=_on_created,
+        response_mode="public_message",
     )
     await interaction.response.send_modal(modal)
 
@@ -252,6 +261,7 @@ async def handle_slash_party_join(
         party_alias=join_ctx.party.alias,
         author_id=interaction.user.id,
         on_success=_on_joined,
+        response_mode="public_message",
     )
     await interaction.response.send_modal(modal)
 
@@ -297,6 +307,7 @@ async def handle_slash_party_edit(
         party=edit_ctx.party,
         author_id=interaction.user.id,
         on_success=_on_edited,
+        response_mode="public_message",
     )
     await interaction.response.send_modal(modal)
 
@@ -533,6 +544,7 @@ async def handle_slash_party_add(
             party_alias=add_ctx.party.alias,
             author_id=interaction.user.id,
             on_success=_on_added,
+            response_mode="public_message",
         )
         await interaction.response.send_modal(modal)
         return

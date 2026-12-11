@@ -88,6 +88,7 @@ class _PartyJoinButton(discord.ui.Button["PartyInfoView"]):
             party_alias=join_ctx.party.alias,
             on_success=view.handle_modal_mutation_refresh,
             on_party_deleted=view.handle_party_missing,
+            response_mode="update_message",
         )
         await interaction.response.send_modal(modal)
 
@@ -187,6 +188,7 @@ class _PartyMyInfoButton(discord.ui.Button["PartyInfoView"]):
             member=self_info.member,
             on_success=view.handle_modal_mutation_refresh,
             on_party_deleted=view.handle_party_missing,
+            response_mode="update_message",
         )
         await interaction.response.send_modal(modal)
 
