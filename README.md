@@ -4,46 +4,28 @@ A simple Python Discord bot with various features
 
 ## Features
 
-- **Slash Commands**:
-  - `/time`: Returns the current time in UTC time, and local timestamp.
-  - `/fame board`: Leaderboard report with custom embed and banner.
-  - `/fame raise @user`: Increments target user's fame level by 1 with a plain non-pinging reply.
-  - `/fame drop @user`: Decrements target user's fame level by 1 with a plain non-pinging reply.
-  - `/fame set @user <value>`: Overwrites a user's fame level to a specified value.
-  - `/fame check [@user]`: Checks a user's fame level (defaults to yourself).
-  - `/settings view`: Opens your private read-only personal settings card (cross-server). See the [Personal User Settings Guide](docs/UserSettings.md) for details.
-  - `/settings timezone <timezone>`: Sets or clears your personal timezone ephemerally with live autocomplete. See the [Personal User Settings Guide](docs/UserSettings.md) for details.
-  - `/characters add <character_name>`: Looks up a character on ClassicRank and prompts for confirmation before registering it globally for your account (up to 10 characters, max 25 characters each). See the [User Characters Guide](docs/UserCharacters.md) for details.
-  - `/characters remove <character_name>`: Removes one of your registered characters by name with live autocomplete. See the [User Characters Guide](docs/UserCharacters.md) for details.
-  - `/characters list [@user]`: Lists your registered characters (or another server member's) in oldest-first insert order with ClassicRank job, level, and profile links when available. See the [User Characters Guide](docs/UserCharacters.md) for details.
-  - `/characters view <character_name>`: Looks up a Windia character on ClassicRank and displays their photo, job, level, and in-game fame. See the [User Characters Guide](docs/UserCharacters.md) for details.
-  - `/availability view [user] [public]`: Displays your effective 7-day availability (or another member's) privately in your timezone or publicly in UTC with a **View in My Timezone** button. See the [Availability Guide](docs/Availability.md) for details.
-  - `/availability edit`: Opens a pre-filled modal to edit or clear your recurring weekly schedule. See the [Availability Guide](docs/Availability.md) for details.
-  - `/availability special`: Opens a pre-filled modal to edit or clear your date-specific special hours and days off. See the [Availability Guide](docs/Availability.md) for details.
-  - `/availability clear [scope]`: Prompts for confirmation before clearing `all`, `weekly`, or `special` availability. See the [Availability Guide](docs/Availability.md) for details.
-  - `/party availability <alias> [when]`: Lists active members of a party available now or at a queried time, sorted by character level. See the [Party Guide](docs/Party.md) for details.
-- **Mention Commands**:
-  - `@grouchibot help`: Displays a usage overview of all available top-level mention commands.
-  - `@grouchibot fame @user...`: Increments 1–50 mentioned users' fame levels by 1 (ignoring any trailing text), supports party self-inclusion, seeds the fame emoji reaction on the author's message, and replies with a plain non-pinging live-counter message (`@actor and x other members have raised...`). See the [Fame Guide](docs/Fame.md) for details.
-  - `@grouchibot fame check @user`: Checks a mentioned user's fame level (returns the same fame profile embed as `/fame check @user`).
-  - `@grouchibot fame board`: Displays the server's fame board sorted by fame level descending, showing each user's clickable profile name, current fame level, and past 7-day delta (25 per page with caller-only pagination controls). See the [Fame Guide](docs/Fame.md) for details.
-  - `@grouchibot defame @user...`: Decrements 1–50 mentioned users' fame levels by 1 (ignoring any trailing text) with a plain non-pinging reply. See the [Fame Guide](docs/Fame.md) for details.
-  - `@grouchibot config [show | edit | reset]` *(Admin only)*: View the current server configuration (`show` / `view`), open the interactive vertical editor (`edit` / `ui`), or reset all settings with confirmation (`reset`). See the [Server Configuration Guide](docs/ServerConfig.md) for details.
-  - `@grouchibot settings`: Directs you to `/settings` to view or edit your personal settings. See the [Personal User Settings Guide](docs/UserSettings.md) for details.
-  - `@grouchibot characters [chars] <add | remove | list | view>`: Registers, removes, lists (with ClassicRank job, level, and profile links when available), or views game characters (ClassicRank API lookups for `list` and `view`). See the [User Characters Guide](docs/UserCharacters.md) for details.
-  - `@grouchibot availability [avail] [view @user | help]`: Posts an availability schedule card in UTC with a **View in My Timezone** button (edits redirect to `/availability` slash commands). See the [Availability Guide](docs/Availability.md) for details.
-  - `@grouchibot party <alias> availability [avail] [when]`: Lists active members of a party available now or at a queried time, sorted by character level. See the [Party Guide](docs/Party.md) for details.
-  - `@grouchibot profile set avatar` *(Admin only; attach a PNG, JPEG, GIF, or WEBP image, up to 10 MB)*: Sets the bot's per-server profile picture.
-  - `@grouchibot profile set banner` *(Admin only; attach a PNG, JPEG, GIF, or WEBP image, up to 10 MB)*: Sets the bot's per-server profile banner.
-  - `@grouchibot profile set nick <nickname>` *(Admin only; requires `Change Nickname` permission)*: Sets the bot's per-server nickname (up to 32 characters).
-  - `@grouchibot profile set bio <text>` *(Admin only; alias: `description`)*: Sets the bot's per-server bio (up to 190 characters).
-  - `@grouchibot profile reset <avatar | banner | nick | bio | all>` *(Admin only; `description` alias supported for `bio`; `nick` / `all` require `Change Nickname` permission)*: Resets the specified per-server profile field (or all profile fields) to its global default.
-  - `@grouchibot timeout @user <time>` *(Admin only)*: Times out a user from using all bot commands, buttons, and reaction fame for the given duration (e.g. `15mins`, `3 days`; min 1 minute, max 5 years).
-  - `@grouchibot timeout cancel @user` *(Admin only)*: Ends a user's active bot timeout early (admins cannot cancel their own timeout).
-  - `@grouchibot timeout list` *(Admin only)*: Lists all currently timed-out users and when their timeouts expire. See the [Timeout Guide](docs/Timeout.md) for details.
-- **Reaction-Based Fame**:
-  - Reacting to a `@grouchibot fame` message with its prompted emoji (`👍` by default, or the server's configured fame emoji) raises the targets' fame once per eligible reactor and updates the bot's reply count (`@actor and x other members...`) with debounced edits.
-  - Reacting to any user message sent within the last 24 hours using a server's configured fame or defame emoji (standard Unicode emoji like `⭐` or custom server emoji) silently raises (+1) or drops (-1) the author's fame once per user per message, ignoring self-reactions, bots, system accounts, restricted users, and webhooks.
+Commands are available as slash commands (`/`) and `@grouchibot` mention commands (which also support editing typos within 15 minutes).
+
+### Commands by Domain
+
+- **[Fame & Reactions](docs/Fame.md)** (`/fame`, `@grouchibot fame` / `defame`):
+  - Raise, drop, set, and check user fame levels, or view the server's paginated fame leaderboard with 7-day deltas.
+  - **Reaction-Based Fame**: Reacting to a `@grouchibot fame` prompt updates the live counter, and reacting to any message within 24 hours using the server's configured fame/defame emoji silently adjusts the author's fame (+1 / -1).
+- **[Parties](docs/Party.md)** (`/party`, `@grouchibot party`):
+  - Create and manage parties, membership rosters, and leaders, and check which party members are available now or at a queried time.
+- **[Availability](docs/Availability.md)** (`/availability`, `@grouchibot availability`):
+  - Manage your recurring weekly schedule and date-specific special hours/days off, and view schedules in your personal timezone or UTC.
+- **[Characters](docs/UserCharacters.md)** (`/characters`, `@grouchibot characters`):
+  - Register and manage up to 10 game characters on your account and look up Windia character profiles on ClassicRank.
+- **[Personal Settings](docs/UserSettings.md)** (`/settings`, `@grouchibot settings`):
+  - View your cross-server personal settings and configure your timezone with live autocomplete.
+- **Server Administration & Moderation** *(Admin only)*:
+  - **[Server Config](docs/ServerConfig.md)** (`@grouchibot config`): View, interactively edit, or reset server settings (embed color, admin roles, and fame/defame reaction emojis).
+  - **[Timeouts](docs/Timeout.md)** (`@grouchibot timeout`): Temporarily restrict users from all bot commands, buttons, and reaction fame, cancel timeouts early, or list active timeouts.
+  - **Bot Profile** (`@grouchibot profile set|reset`): Customize or reset the bot's per-server `avatar`, `banner`, `nick`, and `bio`.
+- **Utilities**:
+  - `/time`: Returns the current UTC time and local Discord timestamp.
+  - `@grouchibot help`: Displays an overview of top-level mention commands.
 
 ### Technical Features
 
