@@ -63,6 +63,7 @@ class UserAvailabilitySnapshot:
     updated_at: datetime | None = None
     weekly_windows: tuple[WeeklyAvailabilityWindow, ...] = ()
     overrides: tuple[AvailabilityOverride, ...] = ()
+    is_paused: bool = False
 
     @property
     def has_weekly_windows(self) -> bool:
@@ -135,3 +136,12 @@ class DeleteExpiredAvailabilityOverridesResult:
     overrides_deleted: int
     profiles_deleted: int
     affected_user_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class SetUserAvailabilityPausedResult:
+    """Outcome of pausing or unpausing a user's saved availability profile."""
+
+    availability: UserAvailabilitySnapshot
+    changed: bool
+    has_profile: bool

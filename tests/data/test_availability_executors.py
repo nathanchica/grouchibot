@@ -16,6 +16,7 @@ from data.availability.executors import (
     select_expired_availability_override_user_ids,
     select_user_availability_profile,
     select_users_availability,
+    update_user_availability_profile_row,
     upsert_user_availability_override_rows,
     upsert_user_availability_profile_row,
 )
@@ -81,8 +82,8 @@ async def test_select_users_availability_short_circuits_empty_and_fetches_bounde
     # User 444: missing from user_settings
     meta_result = MagicMock()
     meta_result.all.return_value = [
-        SimpleNamespace(user_id=222, timezone="America/Los_Angeles", created_at=now, updated_at=now),
-        SimpleNamespace(user_id=333, timezone="UTC", created_at=None, updated_at=None),
+        SimpleNamespace(user_id=222, timezone="America/Los_Angeles", created_at=now, updated_at=now, is_paused=False),
+        SimpleNamespace(user_id=333, timezone="UTC", created_at=None, updated_at=None, is_paused=None),
     ]
     win_result = MagicMock()
     win_result.all.return_value = [
@@ -160,7 +161,7 @@ async def test_select_users_availability_skips_child_queries_when_no_profiles():
     session = _mock_session()
     meta_result = MagicMock()
     meta_result.all.return_value = [
-        SimpleNamespace(user_id=333, timezone="UTC", created_at=None, updated_at=None),
+        SimpleNamespace(user_id=333, timezone="UTC", created_at=None, updated_at=None, is_paused=None),
     ]
     session.execute.return_value = meta_result
 
@@ -168,6 +169,91 @@ async def test_select_users_availability_skips_child_queries_when_no_profiles():
     assert len(entries) == 1
     assert entries[0].timezone == "UTC"
     assert entries[0].availability.is_empty is True
+    assert entries[0].availability.is_paused is False
+    assert session.execute.await_count == 1
+    session.scalars.assert_not_awaited()
+
+
+async def test_select_users_availability_respects_include_paused_flag():
+    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    session = _mock_session()
+
+    # Mixed active + paused: include_paused=False excludes paused user 555 from child queries
+    meta_result = MagicMock()
+    meta_result.all.return_value = [
+        SimpleNamespace(user_id=222, timezone="America/Los_Angeles", created_at=now, updated_at=now, is_paused=False),
+        SimpleNamespace(user_id=555, timezone="UTC", created_at=now, updated_at=now, is_paused=True),
+    ]
+    win_result = MagicMock()
+    win_result.all.return_value = [
+        SimpleNamespace(user_id=222, day_of_week=0, start_minute=1080, end_minute=1380),
+    ]
+    overrides_scalars = MagicMock()
+    overrides_scalars.all.return_value = []
+    session.execute.side_effect = [meta_result, win_result]
+    session.scalars.return_value = overrides_scalars
+
+    default_entries = await select_users_availability(session=session, user_ids=[222, 555])
+    assert [e.user_id for e in default_entries] == [222, 555]
+    assert default_entries[0].availability.is_paused is False
+    assert len(default_entries[0].availability.weekly_windows) == 1
+    assert default_entries[1].availability.is_paused is True
+    assert default_entries[1].availability.weekly_windows == ()
+    assert default_entries[1].availability.overrides == ()
+    assert default_entries[1].availability.created_at == now
+    assert default_entries[1].availability.updated_at == now
+    _, win_params = _compile_pg(session.execute.await_args_list[1].args[0])
+    assert list(win_params.values()) == [[222]]
+
+    # include_paused=True loads child windows and overrides for paused users too
+    session.execute.reset_mock()
+    session.scalars.reset_mock()
+    win_result_all = MagicMock()
+    win_result_all.all.return_value = [
+        SimpleNamespace(user_id=222, day_of_week=0, start_minute=1080, end_minute=1380),
+        SimpleNamespace(user_id=555, day_of_week=1, start_minute=600, end_minute=720),
+    ]
+    override_row = UserAvailabilityOverride(
+        id=11,
+        user_id=555,
+        override_date=date(2026, 12, 18),
+        override_mode=AvailabilityOverrideMode.REPLACE,
+        windows=[],
+    )
+    overrides_scalars_all = MagicMock()
+    overrides_scalars_all.all.return_value = [override_row]
+    session.execute.side_effect = [meta_result, win_result_all]
+    session.scalars.return_value = overrides_scalars_all
+
+    included_entries = await select_users_availability(session=session, user_ids=[222, 555], include_paused=True)
+    assert included_entries[1].availability.is_paused is True
+    assert included_entries[1].availability.weekly_windows == (
+        WeeklyAvailabilityWindow(day_of_week=1, start_minute=600, end_minute=720),
+    )
+    assert included_entries[1].availability.overrides == (
+        AvailabilityOverride(
+            override_date=date(2026, 12, 18),
+            override_mode=AvailabilityOverrideMode.REPLACE,
+            windows=(),
+        ),
+    )
+    _, win_all_params = _compile_pg(session.execute.await_args_list[1].args[0])
+    assert list(win_all_params.values()) == [[222, 555]]
+
+    # All profiles paused with include_paused=False skips child queries entirely
+    session.execute.reset_mock()
+    session.scalars.reset_mock()
+    paused_only_meta = MagicMock()
+    paused_only_meta.all.return_value = [
+        SimpleNamespace(user_id=555, timezone="UTC", created_at=now, updated_at=now, is_paused=True),
+    ]
+    session.execute.side_effect = None
+    session.execute.return_value = paused_only_meta
+
+    paused_only_entries = await select_users_availability(session=session, user_ids=[555])
+    assert len(paused_only_entries) == 1
+    assert paused_only_entries[0].availability.is_paused is True
+    assert paused_only_entries[0].availability.is_empty is True
     assert session.execute.await_count == 1
     session.scalars.assert_not_awaited()
 
@@ -185,10 +271,11 @@ async def test_upsert_and_delete_user_availability_profile_row():
 
     upsert_stmt = session.execute.await_args.args[0]
     sql, params = _compile_pg(upsert_stmt)
-    assert "INSERT INTO user_availability_profiles (user_id, updated_at, created_at)" in sql
+    assert "INSERT INTO user_availability_profiles (user_id, is_paused, updated_at, created_at)" in sql
     assert "ON CONFLICT (user_id) DO UPDATE SET updated_at = excluded.updated_at" in sql
     assert "created_at = excluded.created_at" not in sql
-    assert params == {"user_id": 222, "created_at": now, "updated_at": now}
+    assert "is_paused = excluded.is_paused" not in sql
+    assert params == {"user_id": 222, "is_paused": False, "created_at": now, "updated_at": now}
     assert upsert_stmt._execution_options.get("populate_existing") is True
 
     absent = MagicMock()
@@ -207,6 +294,41 @@ async def test_upsert_and_delete_user_availability_profile_row():
     assert "RETURNING" not in del_sql
     assert del_stmt._execution_options.get("synchronize_session") is False
     assert list(del_params.values()) == [222]
+
+
+async def test_update_user_availability_profile_row():
+    now = datetime(2026, 12, 11, 12, 0, 0, tzinfo=UTC)
+    session = _mock_session()
+    updated = UserAvailabilityProfile(user_id=222, is_paused=True, created_at=now, updated_at=now)
+    session.scalar.return_value = updated
+
+    result = await update_user_availability_profile_row(
+        session=session,
+        user_id=222,
+        is_paused=True,
+        curr_time=now,
+    )
+    assert result is updated
+
+    stmt = session.scalar.await_args.args[0]
+    sql, params = _compile_pg(stmt)
+    assert "UPDATE user_availability_profiles SET is_paused=" in sql
+    assert "updated_at=" in sql
+    assert "WHERE user_availability_profiles.user_id =" in sql
+    assert "RETURNING user_availability_profiles.user_id" in sql
+    assert stmt._execution_options.get("populate_existing") is True
+    assert list(params.values()) == [True, now, 222]
+
+    session.scalar.return_value = None
+    assert (
+        await update_user_availability_profile_row(
+            session=session,
+            user_id=999,
+            is_paused=False,
+            curr_time=now,
+        )
+        is None
+    )
 
 
 async def test_delete_and_insert_weekly_window_rows():

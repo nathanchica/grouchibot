@@ -96,6 +96,8 @@ class MetricName(StrEnum):
     USER_AVAILABILITY_WEEKLY_UPDATED = "user_availability.weekly.updated"
     USER_AVAILABILITY_SPECIAL_UPDATED = "user_availability.special.updated"
     USER_AVAILABILITY_CLEARED = "user_availability.cleared"
+    USER_AVAILABILITY_PAUSED = "user_availability.paused"
+    USER_AVAILABILITY_UNPAUSED = "user_availability.unpaused"
     USER_AVAILABILITY_OVERRIDES_EXPIRED_SWEPT = "user_availability.overrides_expired_swept"
     USER_CHARACTER_ADDED = "user_character.added"
     USER_CHARACTER_REMOVED = "user_character.removed"

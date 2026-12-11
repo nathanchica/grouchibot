@@ -16,6 +16,7 @@ from data.availability.types import (
     OverrideAvailabilityWindow,
     ReplaceAvailabilityOverridesResult,
     ReplaceWeeklyAvailabilityResult,
+    SetUserAvailabilityPausedResult,
     UserAvailabilityBatchEntry,
     UserAvailabilitySnapshot,
     WeeklyAvailabilityWindow,
@@ -73,6 +74,7 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "replace_availability_overrides",
         "clear_user_availability",
         "delete_expired_availability_overrides",
+        "set_user_availability_paused",
     },
     "data.classicrank.queries": {
         "get_classicrank_character",
@@ -169,6 +171,7 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "select_user_availability_profile",
         "select_users_availability",
         "upsert_user_availability_profile_row",
+        "update_user_availability_profile_row",
         "delete_user_availability_profile_row",
         "delete_user_availability_window_rows",
         "insert_user_availability_window_rows",
@@ -610,6 +613,7 @@ def test_availability_dataclasses_are_frozen():
     assert empty_snapshot.has_overrides is False
     assert empty_snapshot.has_availability is False
     assert empty_snapshot.is_empty is True
+    assert empty_snapshot.is_paused is False
 
     populated_snapshot = UserAvailabilitySnapshot(
         user_id=222,
@@ -617,11 +621,13 @@ def test_availability_dataclasses_are_frozen():
         updated_at=now,
         weekly_windows=(weekly_win,),
         overrides=(add_override, off_override),
+        is_paused=True,
     )
     assert populated_snapshot.has_weekly_windows is True
     assert populated_snapshot.has_overrides is True
     assert populated_snapshot.has_availability is True
     assert populated_snapshot.is_empty is False
+    assert populated_snapshot.is_paused is True
 
     batch_entry = UserAvailabilityBatchEntry(
         user_id=222,
@@ -651,6 +657,11 @@ def test_availability_dataclasses_are_frozen():
         profiles_deleted=1,
         affected_user_ids=(222,),
     )
+    pause_res = SetUserAvailabilityPausedResult(
+        availability=populated_snapshot,
+        changed=True,
+        has_profile=True,
+    )
 
     for obj, field_name, new_value in (
         (weekly_win, "end_minute", 1440),
@@ -662,6 +673,7 @@ def test_availability_dataclasses_are_frozen():
         (replace_overrides_res, "profile_deleted", True),
         (clear_res, "profile_deleted", False),
         (sweep_res, "overrides_deleted", 0),
+        (pause_res, "changed", False),
     ):
         assert dataclasses.is_dataclass(obj)
         with pytest.raises(dataclasses.FrozenInstanceError):

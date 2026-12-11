@@ -2,6 +2,7 @@ from datetime import date
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Date,
     ForeignKey,
@@ -9,6 +10,7 @@ from sqlalchemy import (
     Index,
     SmallInteger,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -39,6 +41,12 @@ class UserAvailabilityProfile(TimestampMixin, Base):
         primary_key=True,
         autoincrement=False,
     )
+    is_paused: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
 
     windows: Mapped[list["UserAvailabilityWindow"]] = relationship(
         back_populates="profile",
@@ -65,6 +73,7 @@ class UserAvailabilityProfile(TimestampMixin, Base):
             updated_at=self.updated_at,
             weekly_windows=tuple(window.to_window() for window in self.windows),
             overrides=tuple(override.to_override() for override in self.overrides),
+            is_paused=bool(self.is_paused),
         )
 
 

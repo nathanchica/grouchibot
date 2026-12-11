@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from datetime import date, datetime
 
-from sqlalchemy import delete, exists, insert, select
+from sqlalchemy import delete, exists, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -114,6 +114,7 @@ async def select_users_availability(
     user_ids: Sequence[int],
     override_start_date: date | None = None,
     override_end_date: date | None = None,
+    include_paused: bool = False,
 ) -> list[UserAvailabilityBatchEntry]:
     """Batch-selects timezones, weekly windows, and bounded overrides for multiple users.
 
@@ -122,6 +123,7 @@ async def select_users_availability(
         user_ids: Sequence of normalized user Discord snowflake IDs.
         override_start_date: Optional inclusive lower bound for override dates.
         override_end_date: Optional inclusive upper bound for override dates.
+        include_paused: Whether to load weekly windows and overrides for paused profiles.
 
     Returns:
         List of `UserAvailabilityBatchEntry` items in deduplicated `user_ids` order.
@@ -136,6 +138,7 @@ async def select_users_availability(
             UserSettings.timezone,
             UserAvailabilityProfile.created_at,
             UserAvailabilityProfile.updated_at,
+            UserAvailabilityProfile.is_paused,
         )
         .outerjoin(
             UserAvailabilityProfile,
@@ -145,7 +148,9 @@ async def select_users_availability(
     )
     meta_rows = (await session.execute(meta_statement)).all()
     meta_by_user = {row.user_id: row for row in meta_rows}
-    profile_user_ids = [row.user_id for row in meta_rows if row.updated_at is not None]
+    profile_user_ids = [
+        row.user_id for row in meta_rows if row.updated_at is not None and (include_paused or not row.is_paused)
+    ]
 
     windows_by_user, overrides_by_user = await _select_profile_windows_and_overrides(
         session=session,
@@ -160,12 +165,15 @@ async def select_users_availability(
         if meta is None or meta.updated_at is None:
             snapshot = UserAvailabilitySnapshot(user_id=user_id)
         else:
+            is_paused = bool(meta.is_paused)
+            load_schedule = include_paused or not is_paused
             snapshot = UserAvailabilitySnapshot(
                 user_id=user_id,
                 created_at=meta.created_at,
                 updated_at=meta.updated_at,
-                weekly_windows=tuple(windows_by_user.get(user_id, ())),
-                overrides=tuple(overrides_by_user.get(user_id, ())),
+                weekly_windows=tuple(windows_by_user.get(user_id, ())) if load_schedule else (),
+                overrides=tuple(overrides_by_user.get(user_id, ())) if load_schedule else (),
+                is_paused=is_paused,
             )
         entries.append(
             UserAvailabilityBatchEntry(
@@ -195,6 +203,7 @@ async def upsert_user_availability_profile_row(
     """
     insert_statement = pg_insert(UserAvailabilityProfile).values(
         user_id=user_id,
+        is_paused=False,
         created_at=curr_time,
         updated_at=curr_time,
     )
@@ -207,6 +216,36 @@ async def upsert_user_availability_profile_row(
     )
     result = await session.execute(statement)
     return result.scalar_one()
+
+
+async def update_user_availability_profile_row(
+    *,
+    session: AsyncSession,
+    user_id: int,
+    is_paused: bool,
+    curr_time: datetime,
+) -> UserAvailabilityProfile | None:
+    """Updates `is_paused` and `updated_at` on an existing `user_availability_profiles` row.
+
+    Args:
+        session: Active SQLAlchemy async session inside a transaction.
+        user_id: Normalized user Discord snowflake ID.
+        is_paused: Target paused state written to `is_paused`.
+        curr_time: Current UTC timestamp written to `updated_at`.
+
+    Returns:
+        The updated `UserAvailabilityProfile`, or `None` if no profile row exists for `user_id`.
+    """
+    update_statement = (
+        update(UserAvailabilityProfile)
+        .where(UserAvailabilityProfile.user_id == user_id)
+        .values(is_paused=is_paused, updated_at=curr_time)
+        .returning(UserAvailabilityProfile)
+    )
+    statement = (
+        select(UserAvailabilityProfile).from_statement(update_statement).execution_options(populate_existing=True)
+    )
+    return await session.scalar(statement)
 
 
 async def delete_user_availability_profile_row(

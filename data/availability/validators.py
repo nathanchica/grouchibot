@@ -219,6 +219,7 @@ class GetUsersAvailabilityInput(DataInputModel):
     user_ids: UniqueSnowflakes
     override_start_date: PlainDate | None = None
     override_end_date: PlainDate | None = None
+    include_paused: bool = False
 
     @model_validator(mode="after")
     def _validate_date_range(self) -> "GetUsersAvailabilityInput":
@@ -259,3 +260,11 @@ class DeleteExpiredAvailabilityOverridesInput(DataInputModel):
     """Validated input parameters for sweeping expired availability overrides."""
 
     cutoff_date: PlainDate
+
+
+class SetUserAvailabilityPausedInput(DataInputModel):
+    """Validated input parameters for pausing or unpausing a user's availability."""
+
+    user_id: SnowflakeId
+    is_paused: bool
+    curr_time: UtcDatetime

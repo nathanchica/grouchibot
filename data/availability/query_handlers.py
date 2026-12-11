@@ -37,12 +37,14 @@ async def handle_get_users_availability(
     user_ids: Sequence[SnowflakeInput],
     override_start_date: date | None = None,
     override_end_date: date | None = None,
+    include_paused: bool = False,
 ) -> list[UserAvailabilityBatchEntry]:
     """Validates inputs and batch-loads availability snapshots and timezones for `user_ids`."""
     params = GetUsersAvailabilityInput(
         user_ids=user_ids,  # type: ignore[arg-type]
         override_start_date=override_start_date,
         override_end_date=override_end_date,
+        include_paused=include_paused,
     )
     if not params.user_ids:
         return []
@@ -53,6 +55,7 @@ async def handle_get_users_availability(
             user_ids=params.user_ids,
             override_start_date=params.override_start_date,
             override_end_date=params.override_end_date,
+            include_paused=params.include_paused,
         )
 
     return await run_read(_read)

@@ -7,6 +7,7 @@ from data.availability.mutation_handlers import (
     handle_delete_expired_availability_overrides,
     handle_replace_availability_overrides,
     handle_replace_weekly_availability,
+    handle_set_user_availability_paused,
 )
 from data.availability.types import (
     AvailabilityOverride,
@@ -14,6 +15,7 @@ from data.availability.types import (
     DeleteExpiredAvailabilityOverridesResult,
     ReplaceAvailabilityOverridesResult,
     ReplaceWeeklyAvailabilityResult,
+    SetUserAvailabilityPausedResult,
     WeeklyAvailabilityWindow,
 )
 from data.common.types import SnowflakeInput
@@ -101,3 +103,26 @@ async def delete_expired_availability_overrides(
         `DeleteExpiredAvailabilityOverridesResult` with deleted row counts and affected user IDs.
     """
     return await handle_delete_expired_availability_overrides(cutoff_date=cutoff_date)
+
+
+async def set_user_availability_paused(
+    *,
+    user_id: SnowflakeInput,
+    is_paused: bool,
+    curr_time: datetime,
+) -> SetUserAvailabilityPausedResult:
+    """Pauses or unpauses an existing saved availability profile for a user.
+
+    Args:
+        user_id: User Discord snowflake ID.
+        is_paused: Target paused state (`True` to pause, `False` to unpause).
+        curr_time: Current UTC timestamp written to `updated_at` when state changes.
+
+    Returns:
+        `SetUserAvailabilityPausedResult` with the resulting snapshot and change status.
+    """
+    return await handle_set_user_availability_paused(
+        user_id=user_id,
+        is_paused=is_paused,
+        curr_time=curr_time,
+    )
