@@ -10,6 +10,7 @@ from handlers.party.mention import handle_mention_party
 from handlers.party.slash import (
     handle_slash_party_add,
     handle_slash_party_alias_autocomplete,
+    handle_slash_party_availability,
     handle_slash_party_create,
     handle_slash_party_delete,
     handle_slash_party_demote,
@@ -137,6 +138,27 @@ class PartyCog(
     async def view_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
         """Displays the public party card with quick-action buttons."""
         await handle_slash_party_view(bot=self.bot, interaction=interaction, alias=alias)
+
+    @app_commands.command(name="availability", description="Find party members available now or at a specific time")
+    @app_commands.describe(
+        alias="The party alias to check",
+        when="Optional time to check (e.g. now, in 2hrs, tomorrow 6pm, dec 12 3pm; defaults to now)",
+    )
+    @app_commands.autocomplete(alias=_autocomplete_all_parties)
+    async def party_availability_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        alias: str,
+        when: str | None = None,
+    ) -> None:
+        """Displays active party members available at `when` (defaulting to now)."""
+        await handle_slash_party_availability(
+            bot=self.bot,
+            interaction=interaction,
+            alias=alias,
+            when=when,
+        )
 
     @app_commands.command(name="join", description="Join a party")
     @app_commands.describe(alias="The party alias to join")

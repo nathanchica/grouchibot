@@ -9,8 +9,10 @@ from handlers.common import (
     set_mention_metric_command,
     validate_mention_guild,
 )
+from services.availability.errors import AvailabilityError
 from services.common import get_embed_color
 from services.context import GuildContext
+from services.party.availability import load_party_availability
 from services.party.errors import PartyError
 from services.party.members import (
     add_members_to_party,
@@ -28,7 +30,9 @@ from services.party.parser import ParsedPartyMentionCommand, parse_party_mention
 from services.party.queries import load_party_info_card, load_server_parties_page
 from services.party.types import PartyRef
 from utils.interactions import send_non_pinging_reply
+from views.availability.formatting import format_availability_error_message
 from views.common import ViewContext
+from views.party.availability_view import PartyAvailabilityView
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.formatting import (
     PARTY_PAGE_SIZE,
@@ -51,7 +55,14 @@ from views.party.self_view import PartySelfView
 async def _send_party_view_reply(
     *,
     context: commands.Context,
-    view: PartyLauncherView | PartyListView | PartyInfoView | PartySelfView | PartyDeleteConfirmView,
+    view: (
+        PartyLauncherView
+        | PartyListView
+        | PartyInfoView
+        | PartyAvailabilityView
+        | PartySelfView
+        | PartyDeleteConfirmView
+    ),
 ) -> None:
     """Sends a party LayoutView reply and marks the mention command succeeded if delivered."""
     view.message = await send_non_pinging_reply(context=context, view=view)
@@ -171,6 +182,26 @@ async def _dispatch_mention_party_view_or_action(
             is_ephemeral=False,
         )
         await _send_party_view_reply(context=context, view=view)
+        return
+
+    if action == "availability":
+        result = await load_party_availability(
+            ctx=ctx,
+            requester=context.author,
+            party=_require_command_alias(command=command),
+            raw_when=command.raw_when,
+        )
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
+        view_ctx = ViewContext.from_command(context=context, bot=bot, embed_color=embed_color)
+        view = PartyAvailabilityView(
+            view_ctx=view_ctx,
+            result=result,
+        )
+        await _send_party_view_reply(context=context, view=view)
+        warning_text = format_party_role_warnings(warnings=result.role_warnings)
+        if warning_text is not None:
+            warning_embed = build_party_notice_embed(description=warning_text, embed_color=embed_color)
+            await send_non_pinging_reply(context=context, embed=warning_embed)
         return
 
     if action == "add":
@@ -354,4 +385,10 @@ async def handle_mention_party(
         await send_non_pinging_reply(
             context=context,
             message=format_party_error_message(error=err),
+        )
+    except AvailabilityError as err:
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
+        await send_non_pinging_reply(
+            context=context,
+            message=format_availability_error_message(error=err),
         )

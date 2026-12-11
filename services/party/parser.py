@@ -24,6 +24,7 @@ PartyMentionAction = Literal[
     "join",
     "leave",
     "self",
+    "availability",
     "add",
     "remove",
     "move",
@@ -41,6 +42,7 @@ _CANONICAL_PARTY_MENTION_ACTIONS: Final[dict[str, PartyMentionAction]] = {
     "join": "join",
     "leave": "leave",
     "self": "self",
+    "availability": "availability",
     "add": "add",
     "remove": "remove",
     "move": "move",
@@ -63,7 +65,7 @@ _PARTY_USER_MENTION_ERROR_CODES: Final[dict[UserMentionErrorReason, PartyErrorCo
 
 _ALIAS_REQUIRED_PREFIX_ACTIONS: Final[frozenset[str]] = frozenset({"view", "join", "leave"})
 _ALIAS_FIRST_ACTIONS: Final[frozenset[str]] = frozenset(
-    {"self", "add", "remove", "kick", "edit", "promote", "demote", "delete"}
+    {"self", "availability", "avail", "add", "remove", "kick", "edit", "promote", "demote", "delete"}
 )
 _NO_EXTRA_ALIAS_SUBACTIONS: Final[frozenset[str]] = frozenset({"view", "join", "leave", "self", "edit", "delete"})
 
@@ -77,6 +79,7 @@ class ParsedPartySyntax:
     from_alias: str | None = None
     to_alias: str | None = None
     target_user_ids: tuple[int, ...] = ()
+    raw_when: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +93,7 @@ class ParsedPartyMentionCommand:
     targets: tuple[discord.Member, ...] = ()
     target_user_id: int | None = None
     target_user_ids: tuple[int, ...] = ()
+    raw_when: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,7 +259,12 @@ def parse_party_command_syntax(*, args: str | None) -> ParsedPartySyntax:
         return _parse_move_syntax(rest=rest0)
 
     if cmd0 in _ALIAS_FIRST_ACTIONS:
-        normalized_verb = "remove" if cmd0 == "kick" else cmd0
+        if cmd0 == "kick":
+            normalized_verb = "remove"
+        elif cmd0 == "avail":
+            normalized_verb = "availability"
+        else:
+            normalized_verb = cmd0
         raise PartyError.parse(
             code=PartyErrorCode.PARSE_ALIAS_FIRST_USAGE,
             action=normalized_verb,
@@ -268,6 +277,14 @@ def parse_party_command_syntax(*, args: str | None) -> ParsedPartySyntax:
 
     second_token, rest1 = _split_head(text=rest0)
     cmd1 = second_token.lower()
+
+    if cmd1 in {"availability", "avail"}:
+        cleaned_when = rest1.strip()
+        return ParsedPartySyntax(
+            action="availability",
+            alias=alias,
+            raw_when=cleaned_when or None,
+        )
 
     if cmd1 in _NO_EXTRA_ALIAS_SUBACTIONS:
         if rest1.strip():
@@ -438,6 +455,7 @@ async def parse_party_mention_args(
         command=ParsedPartyMentionCommand(
             action=syntax.action,
             alias=syntax.alias,
+            raw_when=syntax.raw_when,
         ),
         action=syntax.action,
     )

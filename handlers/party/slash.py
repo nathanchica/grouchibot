@@ -14,8 +14,10 @@ from handlers.party.common import (
     build_party_autocomplete_choices,
     send_modal_public_embed,
 )
+from services.availability.errors import AvailabilityError
 from services.common import get_embed_color
 from services.context import GuildContext
+from services.party.availability import load_party_availability
 from services.party.errors import PartyError
 from services.party.members import (
     add_members_to_party,
@@ -45,7 +47,9 @@ from services.party.types import (
 )
 from utils.constants import GENERIC_ERROR
 from utils.interactions import edit_ephemeral_deferred_error, send_ephemeral_followup_error, send_ephemeral_notice
+from views.availability.formatting import format_availability_error_message
 from views.common import ViewContext
+from views.party.availability_view import PartyAvailabilityView
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.formatting import (
     PARTY_PAGE_SIZE,
@@ -397,6 +401,63 @@ async def handle_slash_party_view(
         wait=True,
     )
     warning_text = format_party_role_warnings(warnings=data.role_warnings)
+    if warning_text is not None:
+        await send_ephemeral_notice(interaction=interaction, message=warning_text)
+
+
+async def handle_slash_party_availability(
+    *,
+    bot: commands.Bot,
+    interaction: discord.Interaction,
+    alias: str,
+    when: str | None = None,
+) -> None:
+    """Displays active members of `<alias>` available at `when` (defaulting to now)."""
+    if not await validate_interaction_guild(interaction=interaction):
+        return
+
+    ctx = GuildContext.from_interaction(interaction=interaction, bot=bot)
+    await interaction.response.defer()
+    try:
+        result = await load_party_availability(
+            ctx=ctx,
+            requester=interaction.user,
+            party=PartyRef.by_alias(alias),
+            raw_when=when,
+        )
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
+    except PartyError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+        await send_ephemeral_followup_error(interaction=interaction, message=format_party_error_message(error=err))
+        return
+    except AvailabilityError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+        await send_ephemeral_followup_error(
+            interaction=interaction,
+            message=format_availability_error_message(error=err),
+        )
+        return
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
+        logger.exception("Failed to load /party availability for %r in server %s", alias, ctx.guild_id)
+        await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
+        return
+
+    view_ctx = ViewContext.from_interaction(
+        interaction=interaction,
+        embed_color=embed_color,
+        bot=bot,
+    )
+    view = PartyAvailabilityView(
+        view_ctx=view_ctx,
+        result=result,
+    )
+    view.message = await interaction.followup.send(
+        view=view,
+        allowed_mentions=discord.AllowedMentions.none(),
+        wait=True,
+    )
+    warning_text = format_party_role_warnings(warnings=result.role_warnings)
     if warning_text is not None:
         await send_ephemeral_notice(interaction=interaction, message=warning_text)
 

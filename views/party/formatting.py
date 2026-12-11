@@ -843,6 +843,9 @@ def format_party_error_message(*, error: PartyError) -> str:
                 )
             return f"Please provide a party alias (Usage: `party {ctx.action} <alias>`)."
         case PartyErrorCode.PARSE_ALIAS_FIRST_USAGE:
+            if ctx.action == "availability":
+                verb = ctx.token or "availability"
+                return f"Usage: `party <alias> {verb} [when]`"
             if ctx.action == "add":
                 return "Usage: `party <alias> add [@user...]`"
             if ctx.action in {"promote", "demote"}:

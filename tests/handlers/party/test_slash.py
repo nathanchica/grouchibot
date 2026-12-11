@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -7,12 +7,15 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from data.metrics.constants import MetricOutcome
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party
 from data.party.types import PartyListEntry, PartyListPage, PartySummary
+from handlers.common import get_command_metric_outcome
 from handlers.party.slash import (
     handle_slash_party_add,
     handle_slash_party_alias_autocomplete,
+    handle_slash_party_availability,
     handle_slash_party_create,
     handle_slash_party_delete,
     handle_slash_party_demote,
@@ -28,11 +31,13 @@ from handlers.party.slash import (
     handle_slash_party_self,
     handle_slash_party_view,
 )
+from services.availability.errors import AvailabilityError, AvailabilityFindTimeReason
 from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.party.errors import PartyError
 from services.party.types import (
     AddPartyMembersOutcome,
+    AvailablePartyMemberEntry,
     CreatePartyResult,
     DeletePartyResult,
     DemotePartyLeadersOutcome,
@@ -41,6 +46,7 @@ from services.party.types import (
     LeavePartyResult,
     MovePartyMemberOutcome,
     PartyAddContext,
+    PartyAvailabilityResult,
     PartyDeleteContext,
     PartyEditContext,
     PartyInfoCardData,
@@ -53,6 +59,7 @@ from services.party.types import (
 )
 from tests.factories import make_party, make_party_member
 from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
+from views.party.availability_view import PartyAvailabilityView
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.info_view import PartyInfoView
 from views.party.list_view import PartyListView
@@ -342,6 +349,7 @@ async def test_slash_handlers_reject_outside_guild():
         handle_slash_party_create(bot=bot, interaction=_make_interaction(guild_id=None)),
         handle_slash_party_list(interaction=_make_interaction(guild_id=None)),
         handle_slash_party_view(bot=bot, interaction=_make_interaction(guild_id=None), alias="zak"),
+        handle_slash_party_availability(bot=bot, interaction=_make_interaction(guild_id=None), alias="zak"),
         handle_slash_party_join(interaction=_make_interaction(guild_id=None), alias="zak"),
         handle_slash_party_leave(interaction=_make_interaction(guild_id=None), alias="zak"),
         handle_slash_party_self(interaction=_make_interaction(guild_id=None), alias="zak"),
@@ -863,3 +871,124 @@ async def test_slash_ephemeral_self_and_delete_handlers():
     err_del_allowed = err_del_ix.edit_original_response.await_args.kwargs["allowed_mentions"]
     assert not err_del_allowed.users and not err_del_allowed.roles and not err_del_allowed.everyone
     err_del_ix.followup.send.assert_not_awaited()
+
+
+async def test_handle_slash_party_availability_success_warnings_and_errors():
+    bot = _make_bot()
+    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    summary = PartySummary(
+        party_id=uuid4(),
+        server_id=111,
+        name="Zakum Run",
+        alias="zak",
+        category=PartyCategory.BOSS,
+        access=PartyAccess.PUBLIC,
+        description=None,
+        leader_ids=(222,),
+        member_count=1,
+    )
+    entry = AvailablePartyMemberEntry(
+        user_id=222,
+        display_name="Alice",
+        available_until_utc=now + timedelta(hours=3),
+        remaining=timedelta(hours=3),
+    )
+    avail_res = PartyAvailabilityResult(
+        summary=summary,
+        target_utc=now + timedelta(hours=2),
+        is_now=False,
+        entries=(entry,),
+        role_warnings=("expired_role_unassign_failed",),
+    )
+
+    # Happy path with when="in 2hrs" and role warnings
+    ok_ix = _make_interaction()
+    ok_ix.response.defer = AsyncMock(side_effect=lambda **_k: ok_ix.response.is_done.configure_mock(return_value=True))
+    with (
+        patch("handlers.party.slash.load_party_availability", new=AsyncMock(return_value=avail_res)) as mock_load,
+        patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x112233)),
+    ):
+        await handle_slash_party_availability(bot=bot, interaction=ok_ix, alias="zak", when="in 2hrs")
+
+    mock_load.assert_awaited_once_with(
+        ctx=GuildContext(guild_id=111, guild=ok_ix.guild, bot=bot),
+        requester=ok_ix.user,
+        party=PartyRef.by_alias("zak"),
+        raw_when="in 2hrs",
+    )
+    ok_ix.response.defer.assert_awaited_once_with()
+    assert ok_ix.followup.send.await_count == 2
+    sent_view = ok_ix.followup.send.await_args_list[0].kwargs["view"]
+    assert isinstance(sent_view, PartyAvailabilityView)
+    assert sent_view.message is ok_ix.followup.send.return_value
+    assert sent_view.embed_color == 0x112233
+    warn_call = ok_ix.followup.send.await_args_list[1]
+    assert "expired temporary member(s)" in warn_call.args[0]
+    assert warn_call.kwargs["ephemeral"] is True
+    sent_view.stop()
+
+    # Happy path with when=None and no role warnings
+    now_res = PartyAvailabilityResult(summary=summary, target_utc=now, is_now=True, entries=())
+    now_ix = _make_interaction()
+    with (
+        patch("handlers.party.slash.load_party_availability", new=AsyncMock(return_value=now_res)) as mock_now,
+        patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x112233)),
+    ):
+        await handle_slash_party_availability(bot=bot, interaction=now_ix, alias="zak")
+    mock_now.assert_awaited_once_with(
+        ctx=GuildContext(guild_id=111, guild=now_ix.guild, bot=bot),
+        requester=now_ix.user,
+        party=PartyRef.by_alias("zak"),
+        raw_when=None,
+    )
+    assert now_ix.followup.send.await_count == 1
+    now_ix.followup.send.await_args.kwargs["view"].stop()
+
+    # PartyError deletes deferred placeholder and replies ephemerally
+    party_err_ix = _make_interaction()
+    with patch(
+        "handlers.party.slash.load_party_availability",
+        new=AsyncMock(side_effect=PartyError.not_found(alias="nope")),
+    ):
+        await handle_slash_party_availability(bot=bot, interaction=party_err_ix, alias="nope")
+    party_err_ix.delete_original_response.assert_awaited_once()
+    assert party_err_ix.followup.send.await_args.kwargs["ephemeral"] is True
+    assert "Could not find a party with alias `nope`." in party_err_ix.followup.send.await_args.args[0]
+    assert get_command_metric_outcome(target=party_err_ix) is MetricOutcome.REJECTED
+
+    # AvailabilityError (missing timezone & invalid <when>)
+    tz_err_ix = _make_interaction()
+    with patch(
+        "handlers.party.slash.load_party_availability",
+        new=AsyncMock(side_effect=AvailabilityError.timezone_required(user_id=222, action="find")),
+    ):
+        await handle_slash_party_availability(bot=bot, interaction=tz_err_ix, alias="zak")
+    tz_err_ix.delete_original_response.assert_awaited_once()
+    assert tz_err_ix.followup.send.await_args.kwargs["ephemeral"] is True
+    assert "set your timezone first" in tz_err_ix.followup.send.await_args.args[0]
+    assert get_command_metric_outcome(target=tz_err_ix) is MetricOutcome.REJECTED
+
+    when_err_ix = _make_interaction()
+    with patch(
+        "handlers.party.slash.load_party_availability",
+        new=AsyncMock(
+            side_effect=AvailabilityError.invalid_find_time(
+                reason=AvailabilityFindTimeReason.MISSING_TIME,
+                token="tomorrow",
+            )
+        ),
+    ):
+        await handle_slash_party_availability(bot=bot, interaction=when_err_ix, alias="zak", when="tomorrow")
+    when_err_ix.delete_original_response.assert_awaited_once()
+    assert when_err_ix.followup.send.await_args.kwargs["ephemeral"] is True
+    assert "Please include a time" in when_err_ix.followup.send.await_args.args[0]
+    assert get_command_metric_outcome(target=when_err_ix) is MetricOutcome.REJECTED
+
+    # Unexpected error records error outcome and sends GENERIC_ERROR
+    boom_ix = _make_interaction()
+    with patch("handlers.party.slash.load_party_availability", new=AsyncMock(side_effect=RuntimeError("db down"))):
+        await handle_slash_party_availability(bot=bot, interaction=boom_ix, alias="zak")
+    boom_ix.delete_original_response.assert_awaited_once()
+    assert boom_ix.followup.send.await_args.kwargs["ephemeral"] is True
+    assert boom_ix.followup.send.await_args.args[0] == GENERIC_ERROR
+    assert get_command_metric_outcome(target=boom_ix) is MetricOutcome.ERROR

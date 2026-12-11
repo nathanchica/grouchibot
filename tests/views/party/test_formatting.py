@@ -880,6 +880,14 @@ _PARTY_ERROR_FORMAT_CASES: list[tuple[Any, str]] = [
         "Usage: `party <alias> demote @user...`",
     ),
     (
+        PartyError.parse(code=PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, action="availability", token="avail"),
+        "Usage: `party <alias> avail [when]`",
+    ),
+    (
+        PartyError.parse(code=PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, action="availability", token="availability"),
+        "Usage: `party <alias> availability [when]`",
+    ),
+    (
         PartyError.parse(code=PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, action="edit"),
         "Usage: `party <alias> edit`",
     ),

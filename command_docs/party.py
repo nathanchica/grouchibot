@@ -20,6 +20,14 @@ PARTY_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
             summary="View a party's leaders, details, members button, and quick-action buttons.",
         ),
         CommandDoc(
+            name="<alias> availability",
+            args="[when]",
+            aliases=("avail",),
+            summary=(
+                "Find party members available now or at a specific time (e.g. `in 2hrs`, `tomorrow 6pm`, `dec 12 3pm`)."
+            ),
+        ),
+        CommandDoc(
             name="join",
             args="<alias>",
             summary="Join a public party (or private party as leader/admin); also works as `party <alias> join`.",

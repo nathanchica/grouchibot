@@ -132,6 +132,14 @@ def test_parse_result_success_property():
         ("leave Lucid", ParsedPartySyntax(action="leave", alias="lucid")),
         ("Lucid leave", ParsedPartySyntax(action="leave", alias="lucid")),
         ("lucid self", ParsedPartySyntax(action="self", alias="lucid")),
+        ("lucid availability", ParsedPartySyntax(action="availability", alias="lucid", raw_when=None)),
+        ("lucid avail", ParsedPartySyntax(action="availability", alias="lucid", raw_when=None)),
+        ("LUCID AVAIL   ", ParsedPartySyntax(action="availability", alias="lucid", raw_when=None)),
+        ("lucid avail in 2hrs", ParsedPartySyntax(action="availability", alias="lucid", raw_when="in 2hrs")),
+        (
+            "lucid availability tomorrow 6pm",
+            ParsedPartySyntax(action="availability", alias="lucid", raw_when="tomorrow 6pm"),
+        ),
         ("lucid EDIT", ParsedPartySyntax(action="edit", alias="lucid")),
         ("lucid delete", ParsedPartySyntax(action="delete", alias="lucid")),
         ("lucid add", ParsedPartySyntax(action="add", alias="lucid")),
@@ -181,6 +189,8 @@ def test_parse_party_command_syntax_valid_routing(args: str | None, expected: Pa
         ("lucid edit extra", PartyErrorCode.PARSE_UNEXPECTED_ARGS, "edit"),
         ("lucid delete extra", PartyErrorCode.PARSE_UNEXPECTED_ARGS, "delete"),
         ("self", PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, "self"),
+        ("avail lucid", PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, "availability"),
+        ("availability lucid in 2hrs", PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, "availability"),
         ("add @user", PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, "add"),
         ("remove @user", PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, "remove"),
         ("kick @user", PartyErrorCode.PARSE_ALIAS_FIRST_USAGE, "remove"),
@@ -523,3 +533,32 @@ async def test_parse_party_mention_args_resolves_and_validates_move_targets():
     assert isinstance(sys_move.error, PartyError)
     assert sys_move.error.code is PartyErrorCode.BOT_TARGET
     assert sys_move.error.context.is_system is True
+
+
+async def test_parse_party_mention_args_handles_availability_and_alias_first_rejection():
+    ctx = _make_context()
+
+    now_avail = await parse_party_mention_args(context=ctx, args="Lucid avail")
+    assert now_avail.success is True
+    assert now_avail.resolved_action == "availability"
+    assert now_avail.command == ParsedPartyMentionCommand(
+        action="availability",
+        alias="lucid",
+        raw_when=None,
+    )
+
+    when_avail = await parse_party_mention_args(context=ctx, args="Lucid availability tomorrow 6pm")
+    assert when_avail.success is True
+    assert when_avail.resolved_action == "availability"
+    assert when_avail.command == ParsedPartyMentionCommand(
+        action="availability",
+        alias="lucid",
+        raw_when="tomorrow 6pm",
+    )
+
+    bad_order = await parse_party_mention_args(context=ctx, args="avail lucid")
+    assert bad_order.success is False
+    assert bad_order.resolved_action == "availability"
+    assert bad_order.error is not None
+    assert bad_order.error.code is PartyErrorCode.PARSE_ALIAS_FIRST_USAGE
+    assert bad_order.error.context.token == "avail"
