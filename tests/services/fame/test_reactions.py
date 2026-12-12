@@ -9,7 +9,7 @@ import pytest
 from data.common.errors import DuplicateRecordError
 from data.fame.constants import FameSource
 from data.fame.types import FameMessageReactionResult
-from services.common import UserRestriction
+from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, UserRestriction
 from services.errors import RestrictionVerificationError, TimeoutLookupError
 from services.fame.errors import FameError
 from services.fame.reactions import (
@@ -192,6 +192,7 @@ async def test_resolve_fame_join_reaction_checks_message_emoji_actor_targets_and
         user=reactor,
         config=cfg,
         guild=guild,
+        timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
     )
 
 

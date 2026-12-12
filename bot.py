@@ -39,7 +39,7 @@ from handlers.common import (
 from services.availability.actions import sweep_expired_special_availability
 from services.classicrank.client import close_classicrank_client
 from services.common import (
-    UNDEFERRED_RESTRICTION_LOOKUP_SECONDS,
+    COLD_START_RESTRICTION_LOOKUP_SECONDS,
     UserRestriction,
     check_user_restriction,
     peek_user_restriction,
@@ -285,7 +285,7 @@ class GrouchiCommandTree(app_commands.CommandTree):
         )
 
     @staticmethod
-    def _resolve_defer_policy(*, interaction: discord.Interaction) -> tuple[SlashDeferPolicy, bool]:
+    def _resolve_defer_policy(*, interaction: discord.Interaction) -> SlashDeferPolicy:
         command = getattr(interaction, "command", None)
         extras = getattr(command, "extras", None)
         if isinstance(extras, dict):
@@ -293,12 +293,12 @@ class GrouchiCommandTree(app_commands.CommandTree):
             if isinstance(raw, SlashDeferPolicy):
                 if raw is SlashDeferPolicy.AVAILABILITY_VIEW:
                     is_public = _extract_interaction_option_value(interaction=interaction, option_name="public") is True
-                    return (SlashDeferPolicy.PUBLIC if is_public else SlashDeferPolicy.EPHEMERAL, True)
+                    return SlashDeferPolicy.PUBLIC if is_public else SlashDeferPolicy.EPHEMERAL
                 if raw is SlashDeferPolicy.PARTY_ADD:
                     user_opt = _extract_interaction_option_value(interaction=interaction, option_name="user")
-                    return (SlashDeferPolicy.PUBLIC if user_opt is not None else SlashDeferPolicy.NONE, True)
-                return (raw, True)
-        return (SlashDeferPolicy.NONE, False)
+                    return SlashDeferPolicy.PUBLIC if user_opt is not None else SlashDeferPolicy.NONE
+                return raw
+        return SlashDeferPolicy.NONE
 
     @staticmethod
     async def _defer_before_restriction_check(
@@ -358,7 +358,6 @@ class GrouchiCommandTree(app_commands.CommandTree):
                         guild_id=guild_id,
                         user=interaction.user,
                         guild=getattr(interaction, "guild", None),
-                        timeout=UNDEFERRED_RESTRICTION_LOOKUP_SECONDS,
                         log_timeout_as_warning=True,
                     )
                 except DatabaseUnavailableError:
@@ -393,7 +392,7 @@ class GrouchiCommandTree(app_commands.CommandTree):
             await self._run_app_command_restriction_check(interaction=interaction, guild_id=None)
             return True
 
-        policy, explicit = self._resolve_defer_policy(interaction=interaction)
+        policy = self._resolve_defer_policy(interaction=interaction)
         if policy is SlashDeferPolicy.OPTIMISTIC_MODAL:
             found, restriction = peek_user_restriction(guild_id=guild_id, user=interaction.user)
             if found:
@@ -413,21 +412,27 @@ class GrouchiCommandTree(app_commands.CommandTree):
                 return True
             if not await self._defer_before_restriction_check(interaction=interaction, ephemeral=None):
                 return False
-            await self._run_app_command_restriction_check(interaction=interaction, guild_id=guild_id)
+            await self._run_app_command_restriction_check(
+                interaction=interaction,
+                guild_id=guild_id,
+                timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
+            )
             return True
 
         if policy in (SlashDeferPolicy.PUBLIC, SlashDeferPolicy.EPHEMERAL):
             ephemeral = True if policy is SlashDeferPolicy.EPHEMERAL else None
             if not await self._defer_before_restriction_check(interaction=interaction, ephemeral=ephemeral):
                 return False
-            await self._run_app_command_restriction_check(interaction=interaction, guild_id=guild_id)
+            await self._run_app_command_restriction_check(
+                interaction=interaction,
+                guild_id=guild_id,
+                timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
+            )
             return True
 
-        timeout = UNDEFERRED_RESTRICTION_LOOKUP_SECONDS if explicit else None
         await self._run_app_command_restriction_check(
             interaction=interaction,
             guild_id=guild_id,
-            timeout=timeout,
         )
         return True
 
@@ -621,6 +626,7 @@ class GrouchiBot(commands.Bot):
                 user=author,
                 guild=guild,
                 refresh_member=self._is_edited_message(context),
+                timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
             )
         except DatabaseUnavailableError as err:
             raise DatabaseUnavailableCommandError("Failed to verify user restriction status.") from err
@@ -641,17 +647,17 @@ class GrouchiBot(commands.Bot):
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
 
-    async def _run_restriction_cache_preload(self, *, curr_time: datetime) -> bool:
+    async def _run_restriction_cache_preload(self, *, curr_time: datetime) -> None:
         """Preloads server configs and active timeouts for joined guilds during an existing DB wake."""
         if not (self.connect_db and is_client_initialized()):
-            return False
+            return
         guild_ids = [
             guild.id
             for guild in getattr(self, "guilds", ())
             if isinstance(getattr(guild, "id", None), int) and not isinstance(guild.id, bool) and guild.id > 0
         ]
         if not guild_ids:
-            return True
+            return
         try:
             await asyncio.gather(
                 preload_server_configs_cache(server_ids=guild_ids),
@@ -659,8 +665,6 @@ class GrouchiBot(commands.Bot):
             )
         except Exception:
             logger.warning("Background restriction cache preload failed", exc_info=True)
-            return False
-        return True
 
     async def _run_availability_expiration_sweep(self, *, curr_time: datetime) -> bool:
         """Sweeps expired special-date overrides when DB is enabled and initialized."""
@@ -681,6 +685,8 @@ class GrouchiBot(commands.Bot):
             if self.is_closed():
                 break
             if swept:
+                # Best-effort preload rides on the same daily wake; preload failures do not trigger
+                # hourly retries so an idle Neon instance is not woken repeatedly (matching snapshots).
                 await self._run_restriction_cache_preload(curr_time=started_at)
                 if self.is_closed():
                     break
@@ -967,6 +973,7 @@ class GrouchiBot(commands.Bot):
                         user=author,
                         guild=guild,
                         refresh_member=self._is_edited_message(context),
+                        timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
                     )
                 except (DatabaseUnavailableError, RestrictionVerificationError) as err:
                     user_type = resolve_metric_user_type(guild_id=guild_id, user=author)

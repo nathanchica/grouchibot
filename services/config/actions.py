@@ -11,7 +11,13 @@ from data.config.models import ServerConfig
 from data.config.mutations import update_server_config
 from data.config.queries import get_server_config
 from data.party.queries import get_party_role_ids
-from services.common import UserRestriction, authorize_server_admin, check_user_restriction, resolve_now
+from services.common import (
+    COLD_START_RESTRICTION_LOOKUP_SECONDS,
+    UserRestriction,
+    authorize_server_admin,
+    check_user_restriction,
+    resolve_now,
+)
 from services.config.common import (
     build_updated_fame_emojis,
     ensure_not_blocking_self,
@@ -250,6 +256,7 @@ async def process_emoji_picker_reaction(
             guild_id=ctx.guild_id,
             user=actor if actor is not None else user_id,
             guild=ctx.guild,
+            timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
         )
     except (DatabaseUnavailableError, RestrictionVerificationError):
         return EmojiPickerReactionOutcome(status="load_error", is_db_error=True)

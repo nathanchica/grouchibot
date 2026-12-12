@@ -28,7 +28,7 @@ from cogs.config import ConfigCog
 from cogs.help import HelpCog
 from data.timeout.models import UserTimeout
 from handlers.common import mark_mention_command_succeeded
-from services.common import UserRestriction
+from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, UserRestriction
 from services.errors import (
     DatabaseUnavailableError,
     RestrictionVerificationError,
@@ -302,6 +302,7 @@ async def test_check_user_not_restricted_paths():
         user=ctx.author,
         guild=guild,
         refresh_member=False,
+        timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
     )
 
     edited_ctx = _make_context(guild=guild, author_id=222)
@@ -313,6 +314,7 @@ async def test_check_user_not_restricted_paths():
         user=edited_ctx.author,
         guild=guild,
         refresh_member=True,
+        timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
     )
 
     timeout = _make_timeout()
@@ -700,6 +702,33 @@ async def test_daily_availability_maintenance_fallback_loop_schedule_and_retry(
 
     assert near_midnight_delays == [901.0]
 
+    # Best-effort preload failures after a successful sweep still sleep until next UTC day (no hourly Neon wakes).
+    preload_fail_timestamps = iter(
+        [
+            datetime(2026, 12, 11, 10, 0, 0, tzinfo=UTC),
+            datetime(2026, 12, 11, 10, 0, 0, tzinfo=UTC),
+        ]
+    )
+    preload_fail_delays: list[float] = []
+
+    async def _stop_after_preload_fail_sleep(delay: float) -> None:
+        preload_fail_delays.append(delay)
+        raise asyncio.CancelledError
+
+    with (
+        patch("bot._utc_now", side_effect=lambda: next(preload_fail_timestamps)),
+        patch("bot.is_client_initialized", return_value=True),
+        patch.object(GrouchiBot, "guilds", new_callable=PropertyMock, return_value=[_make_guild(guild_id=111)]),
+        patch("bot.sweep_expired_special_availability", new=AsyncMock()),
+        patch("bot.preload_server_configs_cache", new=AsyncMock(side_effect=RuntimeError("preload down"))),
+        patch("bot.preload_server_timeouts_cache", new=AsyncMock(return_value=1)),
+        patch("bot._sleep", new=AsyncMock(side_effect=_stop_after_preload_fail_sleep)),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await bot._daily_availability_maintenance_loop()
+
+    assert preload_fail_delays == [50401.0]
+
 
 async def test_on_ready_schedules_fallback_availability_maintenance_only_when_metrics_disabled():
     fake_user = MagicMock(id=999)
@@ -875,8 +904,9 @@ async def test_on_command_error_handles_timeouts_db_errors_command_not_found_and
 
     # CommandNotFound for timed-out or role-blocked user -> restriction reply instead of unknown command
     timed_out_nf_ctx = _make_context(guild=guild, invoked_with="unknowncmd")
-    with patch("bot.check_user_restriction", new=AsyncMock(return_value=timeout_restriction)):
+    with patch("bot.check_user_restriction", new=AsyncMock(return_value=timeout_restriction)) as mock_nf_check:
         await bot.on_command_error(timed_out_nf_ctx, commands.CommandNotFound("unknowncmd"))
+    assert mock_nf_check.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
     assert timed_out_nf_ctx.reply.await_args.args == (format_timeout_notice(expires_at=expires_at),)
     assert timed_out_nf_ctx.reply.await_args.kwargs["delete_after"] == RESTRICTED_REPLY_DELETE_AFTER_SECONDS
 
@@ -1713,7 +1743,6 @@ def _make_policy_interaction(
 async def test_command_tree_interaction_check_early_defer_policies_and_deferred_on_error(
     caplog: pytest.LogCaptureFixture,
 ):
-    from services.common import UNDEFERRED_RESTRICTION_LOOKUP_SECONDS
     from utils.interactions import DeferredNoticeMode, SlashDeferPolicy, get_interaction_deferred_mode
 
     bot = GrouchiBot(connect_db=False)
@@ -1791,7 +1820,7 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
     with patch("bot.check_user_restriction", new=AsyncMock(return_value=None)) as mock_chk:
         assert await bot.tree.interaction_check(add_modal_ix) is True
     add_modal_ix.response.defer.assert_not_awaited()
-    assert mock_chk.await_args.kwargs["timeout"] == UNDEFERRED_RESTRICTION_LOOKUP_SECONDS
+    assert "timeout" not in mock_chk.await_args.kwargs
 
     add_direct_ix = _make_policy_interaction(
         bot=bot,
@@ -1806,7 +1835,7 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
     with patch("bot.check_user_restriction", new=AsyncMock(return_value=None)) as mock_chk:
         assert await bot.tree.interaction_check(add_direct_ix) is True
     add_direct_ix.response.defer.assert_awaited_once_with()
-    assert "timeout" not in mock_chk.await_args.kwargs
+    assert mock_chk.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
 
     # 5. PUBLIC_IF_COLD: skips defer+DB on warm hit; defers then checks DB on cold miss
     time_warm_ix = _make_policy_interaction(bot=bot, policy=SlashDeferPolicy.PUBLIC_IF_COLD, guild=guild)
@@ -1825,7 +1854,7 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
     ):
         assert await bot.tree.interaction_check(time_cold_ix) is True
     time_cold_ix.response.defer.assert_awaited_once_with()
-    mock_chk.assert_awaited_once()
+    assert mock_chk.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
 
     # 6. OPTIMISTIC_MODAL: warm allowed, warm restricted, cold miss schedules warmup without defer/DB
     opt_warm_ok = _make_policy_interaction(bot=bot, policy=SlashDeferPolicy.OPTIMISTIC_MODAL, guild=guild)
@@ -1885,7 +1914,6 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
         guild_id=111,
         user=ac_cold.user,
         guild=guild,
-        timeout=UNDEFERRED_RESTRICTION_LOOKUP_SECONDS,
         log_timeout_as_warning=True,
     )
 

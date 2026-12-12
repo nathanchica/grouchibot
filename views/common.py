@@ -9,7 +9,13 @@ from discord.ext import commands
 from data.config.constants import DEFAULT_EMBED_COLOR
 from data.config.models import ServerConfig
 from data.metrics.constants import MetricName
-from services.common import UserRestriction, UserRestrictionKind, authorize_server_admin, check_user_restriction
+from services.common import (
+    COLD_START_RESTRICTION_LOOKUP_SECONDS,
+    UserRestriction,
+    UserRestrictionKind,
+    authorize_server_admin,
+    check_user_restriction,
+)
 from services.context import GuildContext
 from services.errors import (
     AdminPermissionError,
@@ -276,11 +282,19 @@ async def _authorize_not_restricted(
     deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
 ) -> bool:
     try:
-        restriction = await check_user_restriction(
-            guild_id=guild_id,
-            user=interaction.user,
-            guild=interaction.guild,
-        )
+        if deferred_mode is DeferredNoticeMode.NONE:
+            restriction = await check_user_restriction(
+                guild_id=guild_id,
+                user=interaction.user,
+                guild=interaction.guild,
+            )
+        else:
+            restriction = await check_user_restriction(
+                guild_id=guild_id,
+                user=interaction.user,
+                guild=interaction.guild,
+                timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
+            )
     except (DatabaseUnavailableError, RestrictionVerificationError):
         await send_deferred_ephemeral_notice(
             interaction=interaction,

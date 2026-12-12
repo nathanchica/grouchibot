@@ -7,7 +7,7 @@ from sqlalchemy.exc import OperationalError
 
 from data.common.errors import RoleOverlapError
 from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor
-from services.common import UserRestriction
+from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, UserRestriction
 from services.config.actions import (
     clear_fame_emoji,
     process_emoji_picker_reaction,
@@ -395,10 +395,14 @@ async def test_process_emoji_picker_reaction_restriction_auth_and_load_errors():
         assert out.status == "load_error"
         assert out.is_db_error is True
 
-    with patch("services.config.actions.check_user_restriction", new=AsyncMock(return_value=timeout_restriction)):
+    with patch(
+        "services.config.actions.check_user_restriction",
+        new=AsyncMock(return_value=timeout_restriction),
+    ) as mock_check:
         out = await process_emoji_picker_reaction(ctx=ctx, user_id=222, actor=admin, field="fame", raw_emoji="⭐")
     assert out.status == "restricted"
     assert out.restriction == timeout_restriction
+    assert mock_check.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
 
     with patch("services.config.actions.check_user_restriction", new=AsyncMock(return_value=blocked_restriction)):
         out = await process_emoji_picker_reaction(ctx=ctx, user_id=222, actor=admin, field="fame", raw_emoji="⭐")

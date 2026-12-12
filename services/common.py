@@ -26,9 +26,11 @@ from utils.perms import has_member_role_data, is_role_blocked, is_server_admin
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS: Final[float] = 10.0
-DEFAULT_TIMEOUT_LOOKUP_SECONDS: Final[float] = 10.0
-UNDEFERRED_RESTRICTION_LOOKUP_SECONDS: Final[float] = 2.0
+# Keep default lookups at 2s so undeferred Discord interactions fail fast inside the 3s response window;
+# deferred interactions, background warmups, and non-interaction Gateway events pass the 10s cold-start timeout.
+DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS: Final[float] = 2.0
+DEFAULT_TIMEOUT_LOOKUP_SECONDS: Final[float] = 2.0
+COLD_START_RESTRICTION_LOOKUP_SECONDS: Final[float] = 10.0
 
 
 def resolve_now(*, now: datetime | None = None) -> datetime:
@@ -227,7 +229,7 @@ async def warm_user_restriction_cache(
     *,
     guild_id: int,
     curr_time: datetime | None = None,
-    timeout: float = DEFAULT_TIMEOUT_LOOKUP_SECONDS,
+    timeout: float = COLD_START_RESTRICTION_LOOKUP_SECONDS,
 ) -> None:
     """Best-effort concurrent warmup of `ServerConfig` and `UserTimeout` caches for `guild_id`."""
     resolved_now = resolve_now(now=curr_time)

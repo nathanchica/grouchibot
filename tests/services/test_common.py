@@ -10,9 +10,9 @@ from data.config.cache import clear_server_config_cache, put_cached_server_confi
 from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from data.timeout.cache import clear_timeouts_cache, get_cached_user_timeout
 from services.common import (
+    COLD_START_RESTRICTION_LOOKUP_SECONDS,
     DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS,
     DEFAULT_TIMEOUT_LOOKUP_SECONDS,
-    UNDEFERRED_RESTRICTION_LOOKUP_SECONDS,
     UserRestriction,
     UserRestrictionKind,
     authorize_server_admin,
@@ -287,9 +287,9 @@ async def test_check_user_restriction_resolves_and_refreshes_member_roles_only_w
 
 
 async def test_restriction_timeout_defaults_warning_logging_peek_and_warm(caplog: pytest.LogCaptureFixture):
-    assert DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS == 10.0
-    assert DEFAULT_TIMEOUT_LOOKUP_SECONDS == 10.0
-    assert UNDEFERRED_RESTRICTION_LOOKUP_SECONDS == 2.0
+    assert DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS == 2.0
+    assert DEFAULT_TIMEOUT_LOOKUP_SECONDS == 2.0
+    assert COLD_START_RESTRICTION_LOOKUP_SECONDS == 10.0
 
     member = _make_member(roles=[555], permissions=discord.Permissions.none())
     member.id = 222

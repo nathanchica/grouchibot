@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from data.config.constants import DEFAULT_EMBED_COLOR
-from services.common import UserRestriction
+from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, UserRestriction
 from services.errors import (
     AdminPermissionError,
     DatabaseUnavailableError,
@@ -246,7 +246,8 @@ async def test_precheck_and_deferred_mode_auth_routing(monkeypatch: pytest.Monke
     )
     followup_notice.assert_awaited_once_with(interaction=valid_ix, message=BOT_ACCESS_DENIED_ERROR)
 
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(side_effect=TimeoutLookupError("db down")))
+    mock_deferred_check = AsyncMock(side_effect=TimeoutLookupError("db down"))
+    monkeypatch.setattr(common_views, "check_user_restriction", mock_deferred_check)
     assert (
         await authorize_guild_user_interaction(
             interaction=valid_ix,  # type: ignore[arg-type]
@@ -256,7 +257,10 @@ async def test_precheck_and_deferred_mode_auth_routing(monkeypatch: pytest.Monke
     )
     assert followup_notice.await_count == 2
     assert followup_notice.await_args_list[1].kwargs == {"interaction": valid_ix, "message": GENERIC_ERROR}
+    assert mock_deferred_check.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
 
+    mock_ephemeral_check = AsyncMock(side_effect=TimeoutLookupError("db down"))
+    monkeypatch.setattr(common_views, "check_user_restriction", mock_ephemeral_check)
     assert (
         await authorize_caller_interaction(
             interaction=valid_ix,  # type: ignore[arg-type]
@@ -266,6 +270,19 @@ async def test_precheck_and_deferred_mode_auth_routing(monkeypatch: pytest.Monke
         is False
     )
     ephemeral_edit.assert_awaited_once_with(interaction=valid_ix, message=GENERIC_ERROR)
+    assert mock_ephemeral_check.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
+
+    mock_undeferred_check = AsyncMock(return_value=None)
+    monkeypatch.setattr(common_views, "check_user_restriction", mock_undeferred_check)
+    assert (
+        await authorize_caller_interaction(
+            interaction=valid_ix,  # type: ignore[arg-type]
+            author_id=10,
+            deferred_mode=DeferredNoticeMode.NONE,
+        )
+        is True
+    )
+    assert "timeout" not in mock_undeferred_check.await_args.kwargs
 
 
 async def test_authorize_admin_config_and_interaction_handle_caller_perms_db_and_success(
