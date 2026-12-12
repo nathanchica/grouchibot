@@ -19,6 +19,7 @@ class GetUserTimeoutsInput(DataInputModel):
     server_id: SnowflakeId
     curr_time: UtcDatetime
     include_expired: bool = False
+    use_cache: bool = True
 
 
 class UpdateUserTimeoutInput(DataInputModel):

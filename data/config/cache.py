@@ -1,31 +1,20 @@
-from typing import Final
+from collections.abc import Awaitable, Callable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data import client
+from data.client import ClientCacheScope
+from data.common.cache import AuthoritativeCache
 from data.common.retry import run_read
 from data.config import executors
 from data.config.constants import DEFAULT_EMBED_COLOR
 from data.config.models import ServerConfig, ServerConfigRole
 from data.metrics.constants import MetricName, MetricUserType
-from utils.cache import AsyncTTLCache
 from utils.metrics import increment_metric
 
-SERVER_CONFIG_CACHE_MAXSIZE: Final[int] = 1024
-# Hit on every reaction event (`on_raw_reaction_add`) and command restriction check; single-process
-# deployment invalidates on every write and clears on deploy restart (out-of-band SQL edits wait for TTL/restart).
-SERVER_CONFIG_CACHE_TTL_SECONDS: Final[int] = 86_400
 
-_CacheKey = tuple[bool, int, int]
-_config_cache: AsyncTTLCache[_CacheKey, ServerConfig] = AsyncTTLCache(
-    maxsize=SERVER_CONFIG_CACHE_MAXSIZE,
-    ttl=SERVER_CONFIG_CACHE_TTL_SECONDS,
-)
-
-
-def _make_cache_key(*, server_id: int) -> _CacheKey:
-    initialized, generation = client.get_client_cache_scope()
-    return (initialized, generation, server_id)
+def default_server_config(*, server_id: int) -> ServerConfig:
+    """Returns an unsaved default `ServerConfig` for `server_id`."""
+    return ServerConfig(server_id=server_id, embed_color=DEFAULT_EMBED_COLOR, roles=[])
 
 
 def clone_server_config(*, config: ServerConfig) -> ServerConfig:
@@ -52,20 +41,54 @@ def clone_server_config(*, config: ServerConfig) -> ServerConfig:
     )
 
 
-async def get_cached_server_config(*, server_id: int) -> ServerConfig:
-    """Returns a cloned TTL-cached `ServerConfig` for `server_id`, loading from DB on cache miss."""
+_server_config_cache: AuthoritativeCache[int, ServerConfig] = AuthoritativeCache(
+    default_factory=lambda server_id: default_server_config(server_id=server_id),
+)
 
-    async def _load() -> ServerConfig:
+
+def is_server_config_cache_loaded() -> bool:
+    """Returns True when the authoritative startup config cache is populated for the active client scope."""
+    return _server_config_cache.is_loaded()
+
+
+async def load_server_config_cache() -> int:
+    """Loads all persisted `ServerConfig` rows into the authoritative in-memory cache."""
+    loaded_by_server: dict[int, ServerConfig] = {}
+
+    async def _load() -> dict[int, ServerConfig]:
+        async def _read(session: AsyncSession) -> list[ServerConfig]:
+            return await executors.select_all_server_configs(session=session)
+
+        rows = await run_read(_read)
+        loaded_by_server.clear()
+        for row in rows:
+            loaded_by_server[row.server_id] = clone_server_config(config=row)
+        return loaded_by_server
+
+    committed = await _server_config_cache.load_all(loader=_load)
+    return len(loaded_by_server) if committed else 0
+
+
+def peek_cached_server_config(*, server_id: int) -> ServerConfig | None:
+    """Synchronously returns a cloned `ServerConfig` from memory (or `None` if uncached/dirty)."""
+    found, cached = _server_config_cache.peek(server_id)
+    if not found or cached is None:
+        return None
+    return clone_server_config(config=cached)
+
+
+async def get_cached_server_config(*, server_id: int) -> ServerConfig:
+    """Returns a cloned cached `ServerConfig` for `server_id`, loading from DB only when unpreloaded or dirty."""
+
+    async def _load() -> ServerConfig | None:
         async def _read(session: AsyncSession) -> ServerConfig | None:
             return await executors.select_server_config(session=session, server_id=server_id)
 
         loaded = await run_read(_read)
-        if loaded is None:
-            return ServerConfig(server_id=server_id, embed_color=DEFAULT_EMBED_COLOR, roles=[])
-        return loaded
+        return clone_server_config(config=loaded) if loaded is not None else None
 
-    cached = await _config_cache.get_or_load(
-        _make_cache_key(server_id=server_id),
+    resolved = await _server_config_cache.get_or_load(
+        server_id,
         loader=_load,
         on_hit=lambda: increment_metric(
             server_id=server_id,
@@ -78,22 +101,56 @@ async def get_cached_server_config(*, server_id: int) -> ServerConfig:
             user_type=MetricUserType.SYSTEM,
         ),
     )
-    return clone_server_config(config=cached)
+    return clone_server_config(config=resolved)
 
 
-def peek_cached_server_config(*, server_id: int) -> ServerConfig | None:
-    """Synchronously returns a cloned `ServerConfig` from the cache if present and unexpired."""
-    found, cached = _config_cache.peek(_make_cache_key(server_id=server_id))
-    if not found or cached is None:
-        return None
-    return clone_server_config(config=cached)
+def put_cached_server_config(
+    *,
+    config: ServerConfig,
+    scope: ClientCacheScope | None = None,
+) -> bool:
+    """Stores a detached clone of `config` in the active cache when `scope` still matches."""
+    return _server_config_cache.set(
+        config.server_id,
+        value=clone_server_config(config=config),
+        scope=scope,
+    )
 
 
-def invalidate_server_config_cache(*, server_id: int) -> bool:
-    """Invalidates the cached `ServerConfig` entry for `server_id` in the active client scope."""
-    return _config_cache.invalidate(_make_cache_key(server_id=server_id))
+def delete_cached_server_config(
+    *,
+    server_id: int,
+    scope: ClientCacheScope | None = None,
+) -> bool:
+    """Removes `server_id`'s persisted config (reverting to default) when `scope` still matches."""
+    return _server_config_cache.delete(server_id, scope=scope)
 
 
-def clear_server_config_cache() -> None:
-    """Clears all cached server configuration entries across all scopes."""
-    _config_cache.clear()
+def invalidate_server_config_cache(
+    *,
+    server_id: int,
+    scope: ClientCacheScope | None = None,
+) -> bool:
+    """Marks `server_id` dirty (or drops fallback entry) so the next read refreshes from Postgres."""
+    return _server_config_cache.invalidate(server_id, scope=scope)
+
+
+def clear_server_config_cache(*, scope: ClientCacheScope | None = None) -> None:
+    """Clears all authoritative and fallback config cache state."""
+    _server_config_cache.clear(scope=scope)
+
+
+async def run_server_config_mutation[R](
+    *,
+    server_id: int,
+    operation: Callable[[AsyncSession], Awaitable[R]],
+    on_commit: Callable[[R, ClientCacheScope], None],
+    idempotent: bool = False,
+) -> R:
+    """Serializes a `server_id` config transaction and writes through or invalidates on commit ambiguity."""
+    return await _server_config_cache.run_mutation(
+        server_id,
+        operation=operation,
+        on_commit=on_commit,
+        idempotent=idempotent,
+    )

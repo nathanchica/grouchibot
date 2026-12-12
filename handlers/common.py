@@ -10,7 +10,11 @@ from services.common import authorize_server_admin, get_embed_color
 from services.errors import AdminPermissionError, is_database_error
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GUILD_ONLY_ERROR
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
-from utils.interactions import send_non_pinging_reply
+from utils.interactions import (
+    get_interaction_deferred_mode,
+    send_deferred_ephemeral_notice,
+    send_non_pinging_reply,
+)
 from utils.metrics import get_target_metric_metadata, set_target_metric_metadata
 
 logger = logging.getLogger(__name__)
@@ -89,7 +93,15 @@ async def validate_interaction_guild(*, interaction: discord.Interaction) -> boo
     """Validates that a slash interaction occurred within a server."""
     if interaction.guild is None:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await interaction.response.send_message(GUILD_ONLY_ERROR, ephemeral=True)
+        is_done = getattr(interaction.response, "is_done", None)
+        if callable(is_done) and is_done() is True:
+            await send_deferred_ephemeral_notice(
+                interaction=interaction,
+                message=GUILD_ONLY_ERROR,
+                deferred_mode=get_interaction_deferred_mode(interaction=interaction),
+            )
+        else:
+            await interaction.response.send_message(GUILD_ONLY_ERROR, ephemeral=True)
         return False
     return True
 

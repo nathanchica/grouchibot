@@ -2,11 +2,17 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.common.retry import run_transaction
+from data.client import ClientCacheScope
 from data.common.types import SnowflakeInput
 from data.common.validators import CurrTimeInput
 from data.timeout import executors
-from data.timeout.cache import clear_timeouts_cache, invalidate_server_timeouts_cache
+from data.timeout.cache import (
+    delete_cached_user_timeout,
+    prune_cached_expired_user_timeouts,
+    put_cached_user_timeout,
+    run_user_timeout_global_mutation,
+    run_user_timeout_mutation,
+)
 from data.timeout.models import UserTimeout
 from data.timeout.validators import DeleteUserTimeoutInput, UpdateUserTimeoutInput
 
@@ -19,7 +25,7 @@ async def handle_update_user_timeout(
     expires_at: datetime,
     curr_time: datetime,
 ) -> UserTimeout:
-    """Validates timeout inputs, upserts the timeout transactionally, and invalidates server cache."""
+    """Validates timeout inputs, upserts the timeout transactionally, and writes through to cache."""
     params = UpdateUserTimeoutInput(
         server_id=server_id,
         user_id=user_id,
@@ -38,10 +44,12 @@ async def handle_update_user_timeout(
             curr_time=params.curr_time,
         )
 
-    try:
-        return await run_transaction(_write, idempotent=True)
-    finally:
-        invalidate_server_timeouts_cache(server_id=params.server_id)
+    return await run_user_timeout_mutation(
+        server_id=params.server_id,
+        operation=_write,
+        on_commit=lambda saved, scope: put_cached_user_timeout(timeout=saved, scope=scope),
+        idempotent=True,
+    )
 
 
 async def handle_delete_user_timeout(
@@ -51,7 +59,7 @@ async def handle_delete_user_timeout(
     curr_time: datetime,
     include_expired: bool = False,
 ) -> UserTimeout | None:
-    """Validates inputs, deletes the timeout row transactionally, and invalidates server cache."""
+    """Validates inputs, deletes the timeout row transactionally, and writes through to cache."""
     params = DeleteUserTimeoutInput(
         server_id=server_id,
         user_id=user_id,
@@ -68,14 +76,19 @@ async def handle_delete_user_timeout(
             include_expired=params.include_expired,
         )
 
-    try:
-        return await run_transaction(_write)
-    finally:
-        invalidate_server_timeouts_cache(server_id=params.server_id)
+    return await run_user_timeout_mutation(
+        server_id=params.server_id,
+        operation=_write,
+        on_commit=lambda _deleted, scope: delete_cached_user_timeout(
+            server_id=params.server_id,
+            user_id=params.user_id,
+            scope=scope,
+        ),
+    )
 
 
 async def handle_delete_expired_user_timeouts(*, curr_time: datetime) -> int:
-    """Deletes expired timeouts across all servers and clears timeout caches when rows are removed."""
+    """Deletes expired timeouts across all servers and prunes cached entries when rows are removed."""
     params = CurrTimeInput(curr_time=curr_time)
 
     async def _write(session: AsyncSession) -> int:
@@ -84,10 +97,13 @@ async def handle_delete_expired_user_timeouts(*, curr_time: datetime) -> int:
             curr_time=params.curr_time,
         )
 
-    deleted_count: int | None = None
-    try:
-        deleted_count = await run_transaction(_write)
-        return deleted_count
-    finally:
-        if deleted_count is None or deleted_count > 0:
-            clear_timeouts_cache()
+    def _on_commit(deleted_count: int, scope: ClientCacheScope) -> bool:
+        if deleted_count <= 0:
+            return False
+        prune_cached_expired_user_timeouts(curr_time=params.curr_time, scope=scope)
+        return True
+
+    return await run_user_timeout_global_mutation(
+        operation=_write,
+        on_commit=_on_commit,
+    )

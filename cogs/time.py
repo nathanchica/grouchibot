@@ -4,12 +4,18 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils.interactions import SlashDeferPolicy, slash_defer_extras
+
 
 class TimeCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @app_commands.command(name="time", description="Displays the current UTC and local time.")
+    @app_commands.command(
+        name="time",
+        description="Displays the current UTC and local time.",
+        extras=slash_defer_extras(SlashDeferPolicy.NONE),
+    )
     async def time_command(self, interaction: discord.Interaction):
         """Slash command to get the current UTC and local time."""
         now_utc = datetime.now(UTC)

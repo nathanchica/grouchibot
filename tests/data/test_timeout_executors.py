@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data.timeout.executors import (
     delete_expired_user_timeout_rows,
     delete_user_timeout_row,
+    select_all_active_user_timeouts,
     select_server_timeouts,
     select_user_timeout,
     upsert_user_timeout_row,
@@ -98,6 +99,30 @@ async def test_select_user_timeout_and_select_server_timeouts():
     )
     list_all_sql, _ = _compile_pg(session.scalars.await_args.args[0])
     assert "user_timeouts.expires_at >" not in list_all_sql
+
+
+async def test_select_all_active_user_timeouts_compiles_pg_sql_and_options():
+    now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    session = _mock_session()
+    timeout = UserTimeout(
+        server_id=111,
+        user_id=222,
+        moderator_id=333,
+        created_at=now,
+        expires_at=now + timedelta(minutes=10),
+    )
+    scalars_result = MagicMock()
+    scalars_result.all.return_value = [timeout]
+    session.scalars.return_value = scalars_result
+
+    rows = await select_all_active_user_timeouts(session=session, curr_time=now)
+    assert rows == [timeout]
+    statement = session.scalars.await_args.args[0]
+    sql, params = _compile_pg(statement)
+    assert "FROM user_timeouts WHERE user_timeouts.expires_at >" in sql
+    assert "ORDER BY user_timeouts.server_id ASC, user_timeouts.expires_at ASC, user_timeouts.user_id ASC" in sql
+    assert statement._execution_options.get("populate_existing") is True
+    assert list(params.values()) == [now]
 
 
 async def test_upsert_user_timeout_row_updates_created_at_and_fields():

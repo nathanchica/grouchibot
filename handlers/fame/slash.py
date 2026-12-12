@@ -20,7 +20,12 @@ from services.fame.common import (
 )
 from services.fame.errors import FameError
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
-from utils.interactions import send_ephemeral_followup_error
+from utils.interactions import (
+    ensure_interaction_deferred,
+    get_interaction_deferred_mode,
+    send_deferred_ephemeral_notice,
+    send_ephemeral_followup_error,
+)
 from views.common import ViewContext
 from views.fame.board_image import build_fame_board_payload
 from views.fame.board_view import FameBoardView
@@ -57,10 +62,16 @@ async def _validate_slash_target(
         )
     except FameError as err:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await interaction.response.send_message(
-            format_fame_error_message(error=err),
-            ephemeral=True,
-        )
+        message = format_fame_error_message(error=err)
+        is_done = getattr(interaction.response, "is_done", None)
+        if callable(is_done) and is_done() is True:
+            await send_deferred_ephemeral_notice(
+                interaction=interaction,
+                message=message,
+                deferred_mode=get_interaction_deferred_mode(interaction=interaction),
+            )
+        else:
+            await interaction.response.send_message(message, ephemeral=True)
         return False
 
     return True
@@ -76,7 +87,7 @@ async def handle_slash_adjust_fame(
     if not await _validate_slash_target(interaction=interaction, user=user, allow_self=False, action=spec.action):
         return
 
-    await interaction.response.defer()
+    await ensure_interaction_deferred(interaction=interaction)
     ctx = GuildContext.from_interaction(interaction=interaction)
     try:
         await adjust_user_fame(
@@ -118,7 +129,7 @@ async def handle_slash_set_fame(
     if not await _validate_slash_target(interaction=interaction, user=user, allow_self=True, action="set"):
         return
 
-    await interaction.response.defer()
+    await ensure_interaction_deferred(interaction=interaction)
     ctx = GuildContext.from_interaction(interaction=interaction)
     try:
         result = await set_user_fame_as_admin(
@@ -160,18 +171,26 @@ async def handle_slash_check_fame(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
+    await ensure_interaction_deferred(interaction=interaction)
     target = user or interaction.user
     ctx = GuildContext.from_interaction(interaction=interaction)
-    summary = await get_user_fame_summary(
-        ctx=ctx,
-        user=target,
-    )
+    try:
+        summary = await get_user_fame_summary(
+            ctx=ctx,
+            user=target,
+        )
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
+        logger.exception("Failed to check fame for user %s in server %s", target.id, ctx.guild_id)
+        await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
+        return
+
     embed = build_fame_check_embed(
         target=target,
         total_fame=summary.total_fame,
         embed_color=summary.embed_color,
     )
-    await interaction.response.send_message(embed=embed)
+    await interaction.followup.send(embed=embed)
 
 
 async def handle_slash_fame_board(
@@ -182,7 +201,7 @@ async def handle_slash_fame_board(
     if not await validate_interaction_guild(interaction=interaction):
         return
 
-    await interaction.response.defer()
+    await ensure_interaction_deferred(interaction=interaction)
     ctx = GuildContext.from_interaction(interaction=interaction)
     try:
         loaded = await load_server_fame_board(

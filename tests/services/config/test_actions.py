@@ -7,7 +7,7 @@ from sqlalchemy.exc import OperationalError
 
 from data.common.errors import RoleOverlapError
 from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor
-from services.common import UserRestriction
+from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, UserRestriction
 from services.config.actions import (
     clear_fame_emoji,
     process_emoji_picker_reaction,
@@ -100,7 +100,7 @@ async def test_update_admin_roles_enforces_lockout_disjointness_saves_and_propag
         pytest.raises(ConfigError) as overlap_exc,
     ):
         await update_admin_roles(ctx=ctx, actor=non_mod_admin, proposed_role_ids=["999", "777"])
-    mock_get.assert_awaited_once_with(server_id=111, use_cache=False)
+    mock_get.assert_awaited_once_with(server_id=111)
     assert overlap_exc.value.code is ConfigErrorCode.ADMIN_BLOCKED_ROLE_OVERLAP
     assert overlap_exc.value.context.role_ids == ("777",)
     assert overlap_exc.value.context.overlap_target == "admin"
@@ -133,7 +133,7 @@ async def test_update_admin_roles_enforces_lockout_disjointness_saves_and_propag
         pytest.raises(ValueError, match="invalid something"),
     ):
         await update_admin_roles(ctx=ctx, actor=non_mod_admin, proposed_role_ids=[999])
-    mock_get.assert_awaited_once_with(server_id=111, use_cache=False)
+    mock_get.assert_awaited_once_with(server_id=111)
 
     with (
         patch("services.config.actions.get_server_config", new=AsyncMock(return_value=clear_cfg)),
@@ -188,7 +188,7 @@ async def test_update_blocked_roles_validates_everyone_self_overlap_party_roles_
         pytest.raises(ConfigError) as overlap_exc,
     ):
         await update_blocked_roles(ctx=ctx, actor=actor, proposed_role_ids=[777, 555])
-    mock_get.assert_awaited_once_with(server_id=111, use_cache=False)
+    mock_get.assert_awaited_once_with(server_id=111)
     assert overlap_exc.value.code is ConfigErrorCode.ADMIN_BLOCKED_ROLE_OVERLAP
     assert overlap_exc.value.context.role_ids == ("555",)
     assert overlap_exc.value.context.overlap_target == "blocked"
@@ -231,7 +231,7 @@ async def test_update_blocked_roles_validates_everyone_self_overlap_party_roles_
         pytest.raises(ValueError, match="bad role"),
     ):
         await update_blocked_roles(ctx=ctx, actor=actor, proposed_role_ids=[777])
-    mock_get.assert_awaited_once_with(server_id=111, use_cache=False)
+    mock_get.assert_awaited_once_with(server_id=111)
 
     saved = make_server_config(server_id=111, admin_role_ids=[999, 555], blocked_role_ids=[777, 888])
     with (
@@ -395,10 +395,14 @@ async def test_process_emoji_picker_reaction_restriction_auth_and_load_errors():
         assert out.status == "load_error"
         assert out.is_db_error is True
 
-    with patch("services.config.actions.check_user_restriction", new=AsyncMock(return_value=timeout_restriction)):
+    with patch(
+        "services.config.actions.check_user_restriction",
+        new=AsyncMock(return_value=timeout_restriction),
+    ) as mock_check:
         out = await process_emoji_picker_reaction(ctx=ctx, user_id=222, actor=admin, field="fame", raw_emoji="⭐")
     assert out.status == "restricted"
     assert out.restriction == timeout_restriction
+    assert mock_check.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
 
     with patch("services.config.actions.check_user_restriction", new=AsyncMock(return_value=blocked_restriction)):
         out = await process_emoji_picker_reaction(ctx=ctx, user_id=222, actor=admin, field="fame", raw_emoji="⭐")

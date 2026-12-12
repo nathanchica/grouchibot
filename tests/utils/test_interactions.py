@@ -6,13 +6,21 @@ import pytest
 from discord.ext import commands
 
 from utils.interactions import (
+    SLASH_DEFER_POLICY_EXTRA_KEY,
+    DeferredNoticeMode,
+    SlashDeferPolicy,
     edit_ephemeral_deferred_error,
     edit_original_view,
+    ensure_interaction_deferred,
+    get_interaction_deferred_mode,
+    send_deferred_ephemeral_notice,
     send_ephemeral_followup_error,
     send_ephemeral_followup_notice,
     send_ephemeral_notice,
     send_followup_view,
     send_non_pinging_reply,
+    set_interaction_deferred_mode,
+    slash_defer_extras,
 )
 
 
@@ -232,3 +240,61 @@ async def test_edit_original_view_and_send_followup_view_stop_view_on_error():
     with pytest.raises(discord.HTTPException):
         await send_followup_view(interaction=pub_fail_ix, view=pub_fail_view)
     pub_fail_view.stop.assert_called_once_with()
+
+
+async def test_slash_defer_extras_deferred_mode_tracking_and_ensure_interaction_deferred():
+    assert slash_defer_extras(SlashDeferPolicy.PUBLIC) == {
+        SLASH_DEFER_POLICY_EXTRA_KEY: SlashDeferPolicy.PUBLIC,
+    }
+
+    # MagicMock without stored mode defaults safely to NONE
+    mock_ix = _make_interaction(done=False)
+    assert get_interaction_deferred_mode(interaction=mock_ix) is DeferredNoticeMode.NONE
+
+    # Stores in extras dict when present, or attribute otherwise
+    mock_ix.extras = {}
+    set_interaction_deferred_mode(interaction=mock_ix, mode=DeferredNoticeMode.EPHEMERAL_THINKING)
+    assert get_interaction_deferred_mode(interaction=mock_ix) is DeferredNoticeMode.EPHEMERAL_THINKING
+
+    # ensure_interaction_deferred defers once with no kwargs for ephemeral=None -> PUBLIC_THINKING
+    pub_ix = _make_interaction(done=False)
+    pub_ix.extras = {}
+    pub_ix.response.defer = AsyncMock(
+        side_effect=lambda **_k: pub_ix.response.is_done.configure_mock(return_value=True)
+    )
+    assert await ensure_interaction_deferred(interaction=pub_ix) is DeferredNoticeMode.PUBLIC_THINKING
+    pub_ix.response.defer.assert_awaited_once_with()
+    # Second call when already done is a no-op and returns stored mode
+    assert await ensure_interaction_deferred(interaction=pub_ix) is DeferredNoticeMode.PUBLIC_THINKING
+    pub_ix.response.defer.assert_awaited_once_with()
+
+    # ephemeral=True -> EPHEMERAL_THINKING
+    eph_ix = _make_interaction(done=False)
+    eph_ix.extras = {}
+    eph_ix.response.defer = AsyncMock()
+    eph_mode = await ensure_interaction_deferred(interaction=eph_ix, ephemeral=True)
+    assert eph_mode is DeferredNoticeMode.EPHEMERAL_THINKING
+    eph_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+
+    # send_deferred_ephemeral_notice routes by DeferredNoticeMode
+    none_ix = _make_interaction(done=False)
+    await send_deferred_ephemeral_notice(interaction=none_ix, message="m1", deferred_mode=DeferredNoticeMode.NONE)
+    none_ix.response.send_message.assert_awaited_once_with("m1", ephemeral=True)
+
+    pub_notice_ix = _make_interaction(done=True)
+    await send_deferred_ephemeral_notice(
+        interaction=pub_notice_ix,
+        message="m2",
+        deferred_mode=DeferredNoticeMode.PUBLIC_THINKING,
+    )
+    pub_notice_ix.delete_original_response.assert_awaited_once_with()
+    pub_notice_ix.followup.send.assert_awaited_once_with("m2", ephemeral=True)
+
+    eph_notice_ix = _make_interaction(done=True)
+    await send_deferred_ephemeral_notice(
+        interaction=eph_notice_ix,
+        message="m3",
+        deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+    )
+    eph_notice_ix.edit_original_response.assert_awaited_once()
+    assert eph_notice_ix.edit_original_response.await_args.kwargs["content"] == "m3"

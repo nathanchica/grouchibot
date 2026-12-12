@@ -16,7 +16,7 @@ from data.fame.mutations import (
 )
 from data.fame.queries import get_fame_message
 from data.metrics.constants import MetricName, MetricUserType
-from services.common import check_user_restriction
+from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, check_user_restriction
 from services.errors import DatabaseUnavailableError, RestrictionVerificationError
 from services.fame.common import DEFAULT_FAME_JOIN_EMOJI, get_available_guild_emoji
 from services.fame.errors import FameError
@@ -110,6 +110,7 @@ async def _is_reactor_allowed(
             user=reactor if reactor is not None else user_id,
             config=config,
             guild=guild,
+            timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
         )
     except (DatabaseUnavailableError, RestrictionVerificationError):
         return False

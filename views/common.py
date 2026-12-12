@@ -9,7 +9,13 @@ from discord.ext import commands
 from data.config.constants import DEFAULT_EMBED_COLOR
 from data.config.models import ServerConfig
 from data.metrics.constants import MetricName
-from services.common import UserRestriction, UserRestrictionKind, authorize_server_admin, check_user_restriction
+from services.common import (
+    COLD_START_RESTRICTION_LOOKUP_SECONDS,
+    UserRestriction,
+    UserRestrictionKind,
+    authorize_server_admin,
+    check_user_restriction,
+)
 from services.context import GuildContext
 from services.errors import (
     AdminPermissionError,
@@ -33,9 +39,10 @@ from utils.duration import (
 )
 from utils.interactions import (
     DeferredNoticeMode,
-    edit_ephemeral_deferred_error,
-    send_ephemeral_followup_notice,
     send_ephemeral_notice,
+)
+from utils.interactions import (
+    send_deferred_ephemeral_notice as send_deferred_ephemeral_notice,
 )
 from utils.metrics import (
     get_target_metric_metadata,
@@ -236,22 +243,6 @@ def sanitize_db_error_message(*, err: BaseException, fallback: str) -> str:
     return GENERIC_ERROR if is_database_error(exc=err) else fallback
 
 
-async def send_deferred_ephemeral_notice(
-    *,
-    interaction: discord.Interaction,
-    message: str,
-    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
-) -> None:
-    """Sends a private notice respecting how `interaction` was deferred (deleting/editing thinking states)."""
-    if deferred_mode is DeferredNoticeMode.PUBLIC_THINKING:
-        await send_ephemeral_followup_notice(interaction=interaction, message=message)
-        return
-    if deferred_mode is DeferredNoticeMode.EPHEMERAL_THINKING:
-        await edit_ephemeral_deferred_error(interaction=interaction, message=message)
-        return
-    await send_ephemeral_notice(interaction=interaction, message=message)
-
-
 async def precheck_interaction_guild_caller(
     *,
     interaction: discord.Interaction,
@@ -291,11 +282,19 @@ async def _authorize_not_restricted(
     deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
 ) -> bool:
     try:
-        restriction = await check_user_restriction(
-            guild_id=guild_id,
-            user=interaction.user,
-            guild=interaction.guild,
-        )
+        if deferred_mode is DeferredNoticeMode.NONE:
+            restriction = await check_user_restriction(
+                guild_id=guild_id,
+                user=interaction.user,
+                guild=interaction.guild,
+            )
+        else:
+            restriction = await check_user_restriction(
+                guild_id=guild_id,
+                user=interaction.user,
+                guild=interaction.guild,
+                timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
+            )
     except (DatabaseUnavailableError, RestrictionVerificationError):
         await send_deferred_ephemeral_notice(
             interaction=interaction,

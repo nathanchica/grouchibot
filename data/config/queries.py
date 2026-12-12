@@ -12,7 +12,7 @@ async def get_server_config(
 
     Args:
         server_id: Server Discord snowflake ID.
-        use_cache: Whether to read from the in-memory TTL cache when available.
+        use_cache: Whether to read from the startup-preloaded in-memory cache when available.
 
     Returns:
         The persisted `ServerConfig` (with loaded `roles`), or an unsaved default `ServerConfig`

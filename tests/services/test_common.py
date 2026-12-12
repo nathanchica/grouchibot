@@ -7,6 +7,9 @@ import pytest
 
 from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from services.common import (
+    COLD_START_RESTRICTION_LOOKUP_SECONDS,
+    DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS,
+    DEFAULT_TIMEOUT_LOOKUP_SECONDS,
     UserRestriction,
     UserRestrictionKind,
     authorize_server_admin,
@@ -276,3 +279,30 @@ async def test_check_user_restriction_resolves_and_refreshes_member_roles_only_w
             is None
         )
     idle_guild.fetch_member.assert_not_awaited()
+
+
+async def test_restriction_timeout_defaults_and_warning_logging(caplog: pytest.LogCaptureFixture):
+    assert DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS == 2.0
+    assert DEFAULT_TIMEOUT_LOOKUP_SECONDS == 2.0
+    assert COLD_START_RESTRICTION_LOOKUP_SECONDS == 10.0
+
+    member = _make_member(roles=[555], permissions=discord.Permissions.none())
+    member.id = 222
+
+    # log_timeout_as_warning=True logs TimeoutError at WARNING (not ERROR) and raises ServerConfigLookupError
+    with (
+        caplog.at_level(logging.WARNING, logger="services.common"),
+        patch("services.common.get_server_config", new=AsyncMock(side_effect=TimeoutError("cold"))),
+        patch("services.common.get_user_timeout", new=AsyncMock(return_value=None)),
+        pytest.raises(ServerConfigLookupError),
+    ):
+        await check_user_restriction(
+            guild_id=111,
+            user=member,
+            timeout=0.05,
+            log_timeout_as_warning=True,
+        )
+    assert any(
+        rec.levelno == logging.WARNING and "Timed out loading server config" in rec.message for rec in caplog.records
+    )
+    assert not any(rec.levelno >= logging.ERROR for rec in caplog.records)

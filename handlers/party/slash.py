@@ -49,6 +49,7 @@ from services.party.types import (
 from utils.constants import GENERIC_ERROR
 from utils.interactions import (
     edit_ephemeral_deferred_error,
+    ensure_interaction_deferred,
     send_ephemeral_followup_error,
     send_ephemeral_notice,
     send_followup_view,
@@ -321,7 +322,7 @@ async def handle_slash_party_list(
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer()
+    await ensure_interaction_deferred(interaction=interaction)
     try:
         data = await load_server_parties_page(
             ctx=ctx,
@@ -365,7 +366,7 @@ async def handle_slash_party_view(
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction, bot=bot)
-    await interaction.response.defer()
+    await ensure_interaction_deferred(interaction=interaction)
     try:
         data = await load_party_info_card(
             ctx=ctx,
@@ -414,7 +415,7 @@ async def handle_slash_party_availability(
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction, bot=bot)
-    await interaction.response.defer()
+    await ensure_interaction_deferred(interaction=interaction)
     try:
         result = await load_party_availability(
             ctx=ctx,
@@ -469,7 +470,7 @@ async def handle_slash_party_leave(
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer()
+    await ensure_interaction_deferred(interaction=interaction)
     try:
         result = await leave_server_party(
             ctx=ctx,
@@ -549,7 +550,7 @@ async def handle_slash_party_add(
         await interaction.response.send_modal(modal)
         return
 
-    await interaction.response.defer()
+    await ensure_interaction_deferred(interaction=interaction)
     try:
         outcome = await add_members_to_party(
             ctx=ctx,
@@ -589,7 +590,7 @@ async def handle_slash_party_remove(
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer()
+    await ensure_interaction_deferred(interaction=interaction)
     try:
         result = await remove_member_from_party(
             ctx=ctx,
@@ -630,7 +631,7 @@ async def handle_slash_party_move(
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer()
+    await ensure_interaction_deferred(interaction=interaction)
     try:
         outcome = await move_member_between_parties(
             ctx=ctx,
@@ -676,7 +677,7 @@ async def handle_slash_party_promote(
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer()
+    await ensure_interaction_deferred(interaction=interaction)
     try:
         outcome = await promote_members_to_leaders(
             ctx=ctx,
@@ -716,7 +717,7 @@ async def handle_slash_party_demote(
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer()
+    await ensure_interaction_deferred(interaction=interaction)
     try:
         outcome = await demote_leaders_from_party(
             ctx=ctx,
@@ -755,7 +756,7 @@ async def handle_slash_party_self(
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer(ephemeral=True)
+    await ensure_interaction_deferred(interaction=interaction, ephemeral=True)
     try:
         self_info = await get_party_self_info(
             ctx=ctx,
@@ -800,7 +801,7 @@ async def handle_slash_party_delete(
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer(ephemeral=True)
+    await ensure_interaction_deferred(interaction=interaction, ephemeral=True)
     try:
         delete_ctx = await prepare_party_delete(
             ctx=ctx,

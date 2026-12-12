@@ -63,6 +63,34 @@ async def select_server_timeouts(
     return list(result.all())
 
 
+async def select_all_active_user_timeouts(
+    *,
+    session: AsyncSession,
+    curr_time: datetime,
+) -> list[UserTimeout]:
+    """Selects all active `UserTimeout` rows across all servers for startup preloading.
+
+    Args:
+        session: Active SQLAlchemy async session.
+        curr_time: Current UTC timestamp used to filter active rows (`expires_at > curr_time`).
+
+    Returns:
+        List of active `UserTimeout` rows ordered by `server_id`, `expires_at`, and `user_id` ascending.
+    """
+    statement = (
+        select(UserTimeout)
+        .where(UserTimeout.expires_at > curr_time)
+        .order_by(
+            UserTimeout.server_id.asc(),
+            UserTimeout.expires_at.asc(),
+            UserTimeout.user_id.asc(),
+        )
+        .execution_options(populate_existing=True)
+    )
+    result = await session.scalars(statement)
+    return list(result.all())
+
+
 async def upsert_user_timeout_row(
     *,
     session: AsyncSession,

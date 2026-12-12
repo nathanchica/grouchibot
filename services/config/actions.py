@@ -11,7 +11,13 @@ from data.config.models import ServerConfig
 from data.config.mutations import update_server_config
 from data.config.queries import get_server_config
 from data.party.queries import get_party_role_ids
-from services.common import UserRestriction, authorize_server_admin, check_user_restriction, resolve_now
+from services.common import (
+    COLD_START_RESTRICTION_LOOKUP_SECONDS,
+    UserRestriction,
+    authorize_server_admin,
+    check_user_restriction,
+    resolve_now,
+)
 from services.config.common import (
     build_updated_fame_emojis,
     ensure_not_blocking_self,
@@ -53,10 +59,6 @@ class EmojiPickerReactionOutcome:
     is_db_error: bool = False
 
 
-async def _load_uncached_server_config(*, ctx: GuildContext) -> ServerConfig:
-    return await get_server_config(server_id=ctx.guild_id, use_cache=False)
-
-
 async def _raise_overlap_from_latest_config(
     *,
     ctx: GuildContext,
@@ -64,7 +66,7 @@ async def _raise_overlap_from_latest_config(
     overlap_target: Literal["admin", "blocked"],
     err: RoleOverlapError,
 ) -> NoReturn:
-    latest = await _load_uncached_server_config(ctx=ctx)
+    latest = await get_server_config(server_id=ctx.guild_id)
     existing_ids = set(latest.blocked_role_ids if overlap_target == "admin" else latest.admin_role_ids)
     overlap = [rid for rid in proposed_role_ids if rid in existing_ids]
     if not overlap and not proposed_role_ids:
@@ -98,7 +100,7 @@ async def update_admin_roles(
     role_ids = normalize_role_ids(role_ids=proposed_role_ids)
     ensure_not_self_lockout(user=actor, proposed_role_ids=role_ids)
     if role_ids:
-        current_config = await _load_uncached_server_config(ctx=ctx)
+        current_config = await get_server_config(server_id=ctx.guild_id)
         blocked_set = set(current_config.blocked_role_ids)
         overlap = [rid for rid in role_ids if rid in blocked_set]
         if overlap:
@@ -132,7 +134,7 @@ async def update_blocked_roles(
 
     ensure_not_blocking_self(user=actor, proposed_role_ids=role_ids)
     if role_ids:
-        current_config = await _load_uncached_server_config(ctx=ctx)
+        current_config = await get_server_config(server_id=ctx.guild_id)
         admin_set = set(current_config.admin_role_ids)
         overlap = [rid for rid in role_ids if rid in admin_set]
         if overlap:
@@ -250,6 +252,7 @@ async def process_emoji_picker_reaction(
             guild_id=ctx.guild_id,
             user=actor if actor is not None else user_id,
             guild=ctx.guild,
+            timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
         )
     except (DatabaseUnavailableError, RestrictionVerificationError):
         return EmojiPickerReactionOutcome(status="load_error", is_db_error=True)

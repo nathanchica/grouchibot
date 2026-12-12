@@ -5,10 +5,13 @@ from sqlalchemy.exc import IntegrityError, NoResultFound
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.errors import RoleOverlapError, is_check_violation, is_unique_violation
-from data.common.retry import run_transaction
 from data.common.types import UNSET, SnowflakeInput, UnsetType
 from data.config import executors
-from data.config.cache import invalidate_server_config_cache
+from data.config.cache import (
+    delete_cached_server_config,
+    put_cached_server_config,
+    run_server_config_mutation,
+)
 from data.config.constants import EmbedColor
 from data.config.models import ServerConfig
 from data.config.validators import (
@@ -29,7 +32,7 @@ async def handle_update_server_config(
     fame_emoji_id: SnowflakeInput | UnsetType | None = UNSET,
     defame_emoji_id: SnowflakeInput | UnsetType | None = UNSET,
 ) -> ServerConfig:
-    """Validates config inputs, upserts server config and roles atomically, and invalidates cache."""
+    """Validates config inputs, upserts server config and roles atomically, and writes through to cache."""
     params = UpdateServerConfigInput(
         server_id=server_id,
         curr_time=curr_time,
@@ -85,20 +88,23 @@ async def handle_update_server_config(
 
         return saved
 
-    try:
-        return await run_transaction(_write, idempotent=True)
-    finally:
-        invalidate_server_config_cache(server_id=params.server_id)
+    return await run_server_config_mutation(
+        server_id=params.server_id,
+        operation=_write,
+        on_commit=lambda saved, scope: put_cached_server_config(config=saved, scope=scope),
+        idempotent=True,
+    )
 
 
 async def handle_delete_server_config(*, server_id: SnowflakeInput) -> ServerConfig | None:
-    """Validates `server_id`, deletes the server configuration, and invalidates cache."""
+    """Validates `server_id`, deletes the server configuration, and writes default config through to cache."""
     params = DeleteServerConfigInput(server_id=server_id)
 
     async def _write(session: AsyncSession) -> ServerConfig | None:
         return await executors.delete_server_config_row(session=session, server_id=params.server_id)
 
-    try:
-        return await run_transaction(_write)
-    finally:
-        invalidate_server_config_cache(server_id=params.server_id)
+    return await run_server_config_mutation(
+        server_id=params.server_id,
+        operation=_write,
+        on_commit=lambda _deleted, scope: delete_cached_server_config(server_id=params.server_id, scope=scope),
+    )

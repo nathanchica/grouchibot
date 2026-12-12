@@ -8,6 +8,7 @@ from handlers.user_settings.slash import (
     handle_slash_settings_timezone_autocomplete,
     handle_slash_settings_view,
 )
+from utils.interactions import SlashDeferPolicy, slash_defer_extras
 
 
 @app_commands.guild_only()
@@ -31,12 +32,20 @@ class UserSettingsCog(
             current=current,
         )
 
-    @app_commands.command(name="view", description="View your personal settings")
+    @app_commands.command(
+        name="view",
+        description="View your personal settings",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
     async def view_settings_slash(self, interaction: discord.Interaction) -> None:
         """Displays your personal settings card ephemerally."""
         await handle_slash_settings_view(interaction=interaction)
 
-    @app_commands.command(name="timezone", description="Set or clear your personal timezone")
+    @app_commands.command(
+        name="timezone",
+        description="Set or clear your personal timezone",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
     @app_commands.describe(
         timezone="Timezone (e.g. America/Los_Angeles, PST, Tokyo, or 'clear' to unset)",
     )

@@ -30,7 +30,7 @@ from data.party.mutation_handlers import (
     handle_update_party,
 )
 from data.timeout import executors as timeout_executors
-from data.timeout.cache import clear_timeouts_cache
+from data.timeout.cache import clear_user_timeout_cache
 from data.timeout.models import UserTimeout
 from data.timeout.mutation_handlers import (
     handle_delete_expired_user_timeouts,
@@ -55,10 +55,10 @@ def _zero_retry_backoff(monkeypatch):
 @pytest.fixture(autouse=True)
 def _reset_caches():
     clear_server_config_cache()
-    clear_timeouts_cache()
+    clear_user_timeout_cache()
     yield
     clear_server_config_cache()
-    clear_timeouts_cache()
+    clear_user_timeout_cache()
 
 
 async def test_run_read_retries_transient_errors_and_succeeds(monkeypatch):

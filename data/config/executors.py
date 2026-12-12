@@ -37,6 +37,20 @@ async def select_server_config(
     return await session.scalar(statement)
 
 
+async def select_all_server_configs(*, session: AsyncSession) -> list[ServerConfig]:
+    """Selects all persisted `ServerConfig` rows (with `roles` loaded) for startup preloading.
+
+    Args:
+        session: Active SQLAlchemy async session.
+
+    Returns:
+        List of all persisted `ServerConfig` rows with `roles` loaded.
+    """
+    statement = select(ServerConfig).options(selectinload(ServerConfig.roles)).execution_options(populate_existing=True)
+    result = await session.scalars(statement)
+    return list(result.all())
+
+
 async def upsert_server_config_row(
     *,
     session: AsyncSession,

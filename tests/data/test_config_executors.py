@@ -8,6 +8,7 @@ from data.common.types import UNSET
 from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
 from data.config.executors import (
     delete_server_config_row,
+    select_all_server_configs,
     select_server_config,
     sync_server_config_roles,
     upsert_server_config_row,
@@ -47,6 +48,23 @@ async def test_select_server_config_compiles_pg_sql_and_options():
 
     session.scalar.return_value = None
     assert await select_server_config(session=session, server_id=999) is None
+
+
+async def test_select_all_server_configs_compiles_pg_sql_and_options():
+    session = _mock_session()
+    cfg = ServerConfig(server_id=111, embed_color=EmbedColor.BLURPLE, roles=[])
+    scalars_result = MagicMock()
+    scalars_result.all.return_value = [cfg]
+    session.scalars.return_value = scalars_result
+
+    loaded = await select_all_server_configs(session=session)
+    assert loaded == [cfg]
+    statement = session.scalars.await_args.args[0]
+    sql, params = _compile_pg(statement)
+    assert sql.endswith("FROM server_configs")
+    assert params == {}
+    assert statement._execution_options.get("populate_existing") is True
+    assert len(statement._with_options) == 1
 
 
 async def test_upsert_server_config_row_handles_unset_and_explicit_none_fields():

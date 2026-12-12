@@ -18,6 +18,7 @@ from data.client import (
     is_configured_database_url,
     ping_database,
 )
+from data.config.cache import clear_server_config_cache, load_server_config_cache
 from data.metrics.constants import (
     LATENCY_MENTION_PREFIX,
     LATENCY_SLASH_PREFIX,
@@ -29,6 +30,11 @@ from data.metrics.constants import (
     slash_command_metric_key,
 )
 from data.metrics.mutations import flush_usage_metrics
+from data.timeout.cache import (
+    clear_user_timeout_cache,
+    load_user_timeout_cache,
+    prune_cached_expired_user_timeouts,
+)
 from handlers.common import (
     get_command_metric_outcome,
     get_mention_metric_command,
@@ -36,7 +42,11 @@ from handlers.common import (
 )
 from services.availability.actions import sweep_expired_special_availability
 from services.classicrank.client import close_classicrank_client
-from services.common import UserRestriction, check_user_restriction
+from services.common import (
+    COLD_START_RESTRICTION_LOOKUP_SECONDS,
+    UserRestriction,
+    check_user_restriction,
+)
 from services.errors import DatabaseUnavailableError, RestrictionVerificationError, is_database_error
 from services.metrics import (
     capture_bot_guild_snapshots,
@@ -50,7 +60,14 @@ from utils.alerting import (
 )
 from utils.constants import GENERIC_ERROR
 from utils.idempotency import IdempotencyGuard, extract_message_idempotency_key
-from utils.interactions import send_ephemeral_notice, send_non_pinging_reply
+from utils.interactions import (
+    SLASH_DEFER_POLICY_EXTRA_KEY,
+    SlashDeferPolicy,
+    ensure_interaction_deferred,
+    get_interaction_deferred_mode,
+    send_deferred_ephemeral_notice,
+    send_non_pinging_reply,
+)
 from utils.metrics import (
     MetricsCollector,
     get_metrics_collector,
@@ -131,6 +148,24 @@ def _resolve_interaction_command_name(interaction: discord.Interaction) -> str:
         if parts:
             return normalize_metric_segment(raw=".".join(parts))
     return "unknown"
+
+
+def _extract_interaction_option_value(*, interaction: discord.Interaction, option_name: str) -> object | None:
+    """Returns the leaf option value named `option_name` from `interaction.data`, or `None`."""
+    data = getattr(interaction, "data", None)
+    if not isinstance(data, dict):
+        return None
+    options = data.get("options")
+    while isinstance(options, list) and options:
+        first = options[0]
+        if isinstance(first, dict) and first.get("type") in (1, 2):
+            options = first.get("options")
+            continue
+        for option in options:
+            if isinstance(option, dict) and option.get("name") == option_name:
+                return option.get("value")
+        break
+    return None
 
 
 def _resolve_mention_command_name(context: commands.Context) -> str:
@@ -251,20 +286,81 @@ class GrouchiCommandTree(app_commands.CommandTree):
             user_type=resolved_user_type,
         )
 
+    @staticmethod
+    def _resolve_defer_policy(*, interaction: discord.Interaction) -> SlashDeferPolicy:
+        command = getattr(interaction, "command", None)
+        extras = getattr(command, "extras", None)
+        if isinstance(extras, dict):
+            raw = extras.get(SLASH_DEFER_POLICY_EXTRA_KEY)
+            if isinstance(raw, SlashDeferPolicy):
+                if raw is SlashDeferPolicy.AVAILABILITY_VIEW:
+                    is_public = _extract_interaction_option_value(interaction=interaction, option_name="public") is True
+                    return SlashDeferPolicy.PUBLIC if is_public else SlashDeferPolicy.EPHEMERAL
+                if raw is SlashDeferPolicy.PARTY_ADD:
+                    user_opt = _extract_interaction_option_value(interaction=interaction, option_name="user")
+                    return SlashDeferPolicy.PUBLIC if user_opt is not None else SlashDeferPolicy.NONE
+                return raw
+        return SlashDeferPolicy.NONE
+
+    @staticmethod
+    async def _defer_before_restriction_check(
+        *,
+        interaction: discord.Interaction,
+        ephemeral: bool | None,
+    ) -> bool:
+        try:
+            await ensure_interaction_deferred(interaction=interaction, ephemeral=ephemeral)
+            return True
+        except discord.HTTPException:
+            logger.warning(
+                "Failed to defer app command %r in server %s",
+                _resolve_interaction_command_name(interaction),
+                GrouchiCommandTree._resolve_guild_id(interaction),
+                exc_info=True,
+            )
+            return False
+
+    @staticmethod
+    async def _run_app_command_restriction_check(
+        *,
+        interaction: discord.Interaction,
+        guild_id: int | None,
+        timeout: float | None = None,
+    ) -> None:
+        try:
+            if timeout is None:
+                restriction = await check_user_restriction(
+                    guild_id=guild_id,
+                    user=interaction.user,
+                    guild=getattr(interaction, "guild", None),
+                )
+            else:
+                restriction = await check_user_restriction(
+                    guild_id=guild_id,
+                    user=interaction.user,
+                    guild=getattr(interaction, "guild", None),
+                    timeout=timeout,
+                )
+        except DatabaseUnavailableError as err:
+            raise DatabaseUnavailableAppError("Failed to verify user restriction status.") from err
+        except RestrictionVerificationError as err:
+            raise RestrictionVerificationAppError("Failed to verify user restriction status.") from err
+
+        if restriction is not None:
+            raise UserRestrictedAppError(restriction=restriction)
+
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
         is_autocomplete = interaction.type is discord.InteractionType.autocomplete
         guild_id = self._resolve_guild_id(interaction)
-        if not is_autocomplete:
-            self._record_command_start(interaction=interaction)
-
-        try:
-            restriction = await check_user_restriction(
-                guild_id=guild_id,
-                user=interaction.user,
-                guild=getattr(interaction, "guild", None),
-            )
-        except DatabaseUnavailableError as err:
-            if is_autocomplete:
+        if is_autocomplete:
+            try:
+                restriction = await check_user_restriction(
+                    guild_id=guild_id,
+                    user=interaction.user,
+                    guild=getattr(interaction, "guild", None),
+                    log_timeout_as_warning=True,
+                )
+            except DatabaseUnavailableError:
                 self._record_autocomplete_metric(
                     interaction=interaction,
                     outcome=MetricOutcome.DB_ERROR,
@@ -272,9 +368,7 @@ class GrouchiCommandTree(app_commands.CommandTree):
                 )
                 await self._send_empty_autocomplete(interaction=interaction)
                 return False
-            raise DatabaseUnavailableAppError("Failed to verify user restriction status.") from err
-        except RestrictionVerificationError as err:
-            if is_autocomplete:
+            except RestrictionVerificationError:
                 self._record_autocomplete_metric(
                     interaction=interaction,
                     outcome=MetricOutcome.ERROR,
@@ -282,10 +376,8 @@ class GrouchiCommandTree(app_commands.CommandTree):
                 )
                 await self._send_empty_autocomplete(interaction=interaction)
                 return False
-            raise RestrictionVerificationAppError("Failed to verify user restriction status.") from err
 
-        if restriction is not None:
-            if is_autocomplete:
+            if restriction is not None:
                 self._record_autocomplete_metric(
                     interaction=interaction,
                     outcome=MetricOutcome.RESTRICTED,
@@ -293,8 +385,29 @@ class GrouchiCommandTree(app_commands.CommandTree):
                 )
                 await self._send_empty_autocomplete(interaction=interaction)
                 return False
-            raise UserRestrictedAppError(restriction=restriction)
+            return True
 
+        self._record_command_start(interaction=interaction)
+        if guild_id is None:
+            await self._run_app_command_restriction_check(interaction=interaction, guild_id=None)
+            return True
+
+        policy = self._resolve_defer_policy(interaction=interaction)
+        if policy in (SlashDeferPolicy.PUBLIC, SlashDeferPolicy.EPHEMERAL):
+            ephemeral = True if policy is SlashDeferPolicy.EPHEMERAL else None
+            if not await self._defer_before_restriction_check(interaction=interaction, ephemeral=ephemeral):
+                return False
+            await self._run_app_command_restriction_check(
+                interaction=interaction,
+                guild_id=guild_id,
+                timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
+            )
+            return True
+
+        await self._run_app_command_restriction_check(
+            interaction=interaction,
+            guild_id=guild_id,
+        )
         return True
 
     async def _call(self, interaction: discord.Interaction, /) -> None:
@@ -379,15 +492,18 @@ class GrouchiCommandTree(app_commands.CommandTree):
             await super().on_error(interaction, error)
             return
 
+        deferred_mode = get_interaction_deferred_mode(interaction=interaction)
+
         if isinstance(error, UserRestrictedAppError):
             increment_metric(
                 server_id=guild_id,
                 metric_key=slash_command_metric_key(command=cmd_name, outcome=MetricOutcome.RESTRICTED),
                 user_type=user_type,
             )
-            await send_ephemeral_notice(
+            await send_deferred_ephemeral_notice(
                 interaction=interaction,
                 message=format_user_restriction_notice(restriction=error.restriction),
+                deferred_mode=deferred_mode,
             )
             return
 
@@ -397,7 +513,11 @@ class GrouchiCommandTree(app_commands.CommandTree):
                 metric_key=slash_command_metric_key(command=cmd_name, outcome=MetricOutcome.ERROR),
                 user_type=user_type,
             )
-            await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
+            await send_deferred_ephemeral_notice(
+                interaction=interaction,
+                message=GENERIC_ERROR,
+                deferred_mode=deferred_mode,
+            )
             return
         if isinstance(error, DatabaseUnavailableAppError) or is_database_error(exc=original):
             increment_metric(
@@ -412,7 +532,11 @@ class GrouchiCommandTree(app_commands.CommandTree):
                     guild_id,
                     exc_info=original,
                 )
-            await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
+            await send_deferred_ephemeral_notice(
+                interaction=interaction,
+                message=GENERIC_ERROR,
+                deferred_mode=deferred_mode,
+            )
             return
 
         is_rejected = isinstance(error, app_commands.CheckFailure | app_commands.TransformerError)
@@ -476,6 +600,7 @@ class GrouchiBot(commands.Bot):
                 user=author,
                 guild=guild,
                 refresh_member=self._is_edited_message(context),
+                timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
             )
         except DatabaseUnavailableError as err:
             raise DatabaseUnavailableCommandError("Failed to verify user restriction status.") from err
@@ -503,6 +628,7 @@ class GrouchiBot(commands.Bot):
             swept = await self._run_availability_expiration_sweep(curr_time=started_at)
             if self.is_closed():
                 break
+            prune_cached_expired_user_timeouts(curr_time=started_at)
             delay_to_next_utc_day = _next_utc_day_delay_seconds(
                 started_at=started_at,
                 finished_at=_utc_now(),
@@ -524,10 +650,10 @@ class GrouchiBot(commands.Bot):
         )
         if snapshot_count is None:
             return None
-        # Consolidate expired special-date override cleanup onto the daily UTC snapshot wake
-        # so idle days stay at a single housekeeping DB wake. Expired overrides are already
-        # ignored on read, so a transient sweep error safely retries on the next UTC day (or restart).
+        # Consolidate expired special-date override cleanup onto the daily UTC snapshot wake so
+        # idle days stay at a single housekeeping DB wake, and prune expired in-memory timeouts.
         await self._run_availability_expiration_sweep(curr_time=curr_time)
+        prune_cached_expired_user_timeouts(curr_time=curr_time)
         return snapshot_count
 
     async def setup_hook(self):
@@ -546,6 +672,15 @@ class GrouchiBot(commands.Bot):
                 init_client()
                 await ping_database()
                 logger.info("PostgreSQL connected and initialized.")
+                config_count, timeout_count = await asyncio.gather(
+                    load_server_config_cache(),
+                    load_user_timeout_cache(curr_time=_utc_now()),
+                )
+                logger.info(
+                    "Preloaded authoritative caches (%d server configs, %d active user timeouts).",
+                    config_count,
+                    timeout_count,
+                )
             except Exception as e:
                 logger.error("Failed to connect/initialize PostgreSQL: %s", e, exc_info=True)
                 raise
@@ -620,7 +755,11 @@ class GrouchiBot(commands.Bot):
                         await close_classicrank_client()
                     finally:
                         if self.connect_db:
-                            await close_client()
+                            try:
+                                await close_client()
+                            finally:
+                                clear_server_config_cache()
+                                clear_user_timeout_cache()
 
     async def invoke(self, context: commands.Context, /) -> None:
         """Deduplicates edited mention commands once a command invocation succeeds on that message."""
@@ -785,6 +924,7 @@ class GrouchiBot(commands.Bot):
                         user=author,
                         guild=guild,
                         refresh_member=self._is_edited_message(context),
+                        timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
                     )
                 except (DatabaseUnavailableError, RestrictionVerificationError) as err:
                     user_type = resolve_metric_user_type(guild_id=guild_id, user=author)
