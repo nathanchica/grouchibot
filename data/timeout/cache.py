@@ -239,3 +239,18 @@ async def run_user_timeout_mutation[R](
         on_commit=on_commit,
         idempotent=idempotent,
     )
+
+
+async def run_user_timeout_global_mutation[R](
+    *,
+    operation: Callable[[AsyncSession], Awaitable[R]],
+    on_commit: Callable[[R, ClientCacheScope], bool],
+    idempotent: bool = False,
+) -> R:
+    """Runs a cross-server timeout transaction, invalidating servers touched by concurrent mutations on prune."""
+    return await _user_timeout_cache.run_global_mutation(
+        operation=operation,
+        on_commit=on_commit,
+        on_ambiguous_error=lambda scope: clear_user_timeout_cache(scope=scope),
+        idempotent=idempotent,
+    )

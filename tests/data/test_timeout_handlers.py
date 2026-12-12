@@ -741,3 +741,113 @@ async def test_timeout_mutations_serialize_per_server_and_guard_scope_changes(
         loaded_444 = await get_user_timeout(server_id=111, user_id=444, curr_time=t0)
         assert loaded_444 is not None and loaded_444.user_id == 444
         select_server_mock.assert_not_awaited()
+
+
+async def test_delete_expired_user_timeouts_invalidates_concurrently_mutated_servers(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    current_scope = (True, 1)
+    monkeypatch.setattr(client, "get_client_cache_scope", lambda: current_scope)
+
+    active_222 = UserTimeout(
+        server_id=222,
+        user_id=999,
+        moderator_id=333,
+        created_at=t0,
+        expires_at=t0 + timedelta(minutes=30),
+    )
+    monkeypatch.setattr(executors, "select_all_active_user_timeouts", AsyncMock(return_value=[active_222]))
+    await load_user_timeout_cache(curr_time=t0)
+
+    # Case 1: update_user_timeout commits while delete_expired_user_timeouts is in flight -> server 111 invalidated
+    sweep_started = asyncio.Event()
+    sweep_release = asyncio.Event()
+
+    async def _slow_prune(*, session, curr_time):
+        del session, curr_time
+        sweep_started.set()
+        await sweep_release.wait()
+        return 1
+
+    updated_111 = UserTimeout(
+        server_id=111,
+        user_id=555,
+        moderator_id=333,
+        created_at=t0,
+        expires_at=t0 + timedelta(minutes=20),
+    )
+    select_server_mock = AsyncMock(return_value=[])
+    monkeypatch.setattr(executors, "delete_expired_user_timeout_rows", _slow_prune)
+    monkeypatch.setattr(executors, "upsert_user_timeout_row", AsyncMock(return_value=updated_111))
+    monkeypatch.setattr(executors, "select_server_timeouts", select_server_mock)
+
+    sweep_task = asyncio.create_task(delete_expired_user_timeouts(curr_time=t0 + timedelta(minutes=5)))
+    await sweep_started.wait()
+
+    await update_user_timeout(
+        server_id=111,
+        user_id=555,
+        moderator_id=333,
+        expires_at=t0 + timedelta(minutes=20),
+        curr_time=t0,
+    )
+
+    sweep_release.set()
+    assert await sweep_task == 1
+
+    # Untouched server 222 stays cached with zero DB reads, while server 111 reloads from DB
+    loaded_222 = await get_user_timeout(server_id=222, user_id=999, curr_time=t0 + timedelta(minutes=5))
+    assert loaded_222 is not None and loaded_222.user_id == 999
+    select_server_mock.assert_not_awaited()
+
+    assert await get_user_timeout(server_id=111, user_id=555, curr_time=t0 + timedelta(minutes=5)) is None
+    select_server_mock.assert_awaited_once()
+
+    # Case 2: update_user_timeout starts before sweep finishes and commits after sweep commits -> server 333 invalidated
+    sweep_started.clear()
+    sweep_release.clear()
+    update_started = asyncio.Event()
+    update_release = asyncio.Event()
+
+    updated_333 = UserTimeout(
+        server_id=333,
+        user_id=777,
+        moderator_id=333,
+        created_at=t0,
+        expires_at=t0 + timedelta(minutes=25),
+    )
+
+    async def _slow_upsert(*, session, server_id, user_id, moderator_id, expires_at, curr_time):
+        del session, server_id, user_id, moderator_id, expires_at, curr_time
+        update_started.set()
+        await update_release.wait()
+        return updated_333
+
+    monkeypatch.setattr(executors, "upsert_user_timeout_row", _slow_upsert)
+    select_server_mock.reset_mock()
+    select_server_mock.return_value = [updated_333]
+
+    sweep_task_2 = asyncio.create_task(delete_expired_user_timeouts(curr_time=t0 + timedelta(minutes=6)))
+    await sweep_started.wait()
+
+    update_task = asyncio.create_task(
+        update_user_timeout(
+            server_id=333,
+            user_id=777,
+            moderator_id=333,
+            expires_at=t0 + timedelta(minutes=25),
+            curr_time=t0,
+        )
+    )
+    await update_started.wait()
+
+    sweep_release.set()
+    assert await sweep_task_2 == 1
+
+    # Server 333 is dirty immediately after the sweep commits; even after update commits, next read reloads cleanly
+    update_release.set()
+    await update_task
+    loaded_333 = await get_user_timeout(server_id=333, user_id=777, curr_time=t0 + timedelta(minutes=6))
+    assert loaded_333 is not None and loaded_333.user_id == 777
+    select_server_mock.assert_awaited_once()

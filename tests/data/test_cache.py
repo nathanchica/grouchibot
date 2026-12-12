@@ -304,3 +304,231 @@ async def test_authoritative_cache_scope_refresh_on_waiter_and_mutations(
     with pytest.raises(ConnectionResetError):
         await old_tx
     assert cache.peek(2) == (True, _Entry(version=7, items=(7,)))
+
+
+async def test_authoritative_cache_load_all_coordinates_with_concurrent_same_scope_mutations(
+    scoped_client: list[tuple[bool, int]],
+):
+    del scoped_client
+    cache: AuthoritativeCache[int, _Entry] = AuthoritativeCache(
+        default_factory=lambda _key: _Entry(version=0),
+    )
+
+    # 1. Same-scope run_mutation commits while load_all is in flight -> key marked dirty, untouched keys clean
+    load_started = asyncio.Event()
+    load_release = asyncio.Event()
+
+    async def _slow_load_all() -> dict[int, _Entry]:
+        load_started.set()
+        await load_release.wait()
+        return {1: _Entry(version=1, items=(1,)), 2: _Entry(version=1, items=(2,))}
+
+    load_task = asyncio.create_task(cache.load_all(loader=_slow_load_all))
+    await load_started.wait()
+
+    await cache.run_mutation(
+        1,
+        operation=AsyncMock(return_value=_Entry(version=2, items=(99,))),
+        on_commit=lambda res, scope: cache.set(1, value=res, scope=scope),
+    )
+    assert cache.peek(1) == (True, _Entry(version=2, items=(99,)))
+
+    load_release.set()
+    assert await load_task is True
+    assert cache.peek(1) == (False, None)
+    assert cache.peek(2) == (True, _Entry(version=1, items=(2,)))
+
+    # 2. Direct set() and invalidate() during load_all mark those keys dirty rather than overwriting
+    cache.clear()
+    load_started.clear()
+    load_release.clear()
+    load_task_direct = asyncio.create_task(cache.load_all(loader=_slow_load_all))
+    await load_started.wait()
+    assert cache.set(1, value=_Entry(version=3, items=(3,))) is True
+    assert cache.invalidate(2) is False
+    load_release.set()
+    assert await load_task_direct is True
+    assert cache.peek(1) == (False, None)
+    assert cache.peek(2) == (False, None)
+
+    # 3. run_mutation started before load_all and committing after load_all:
+    #    full-entry set writes through cleanly, while partial update_if_cached leaves key dirty for reload.
+    cache.clear()
+    load_started.clear()
+    load_release.clear()
+    set_started = asyncio.Event()
+    set_release = asyncio.Event()
+    partial_started = asyncio.Event()
+    partial_release = asyncio.Event()
+
+    async def _slow_set_op(_session) -> _Entry:
+        set_started.set()
+        await set_release.wait()
+        return _Entry(version=5, items=(5,))
+
+    async def _slow_partial_op(_session) -> _Entry:
+        partial_started.set()
+        await partial_release.wait()
+        return _Entry(version=6, items=(6,))
+
+    set_task = asyncio.create_task(
+        cache.run_mutation(
+            1,
+            operation=_slow_set_op,
+            on_commit=lambda res, scope: cache.set(1, value=res, scope=scope),
+        )
+    )
+    partial_task = asyncio.create_task(
+        cache.run_mutation(
+            2,
+            operation=_slow_partial_op,
+            on_commit=lambda res, scope: cache.update_if_cached(2, updater=lambda _cur: res, scope=scope),
+        )
+    )
+    await set_started.wait()
+    await partial_started.wait()
+
+    load_task_overlap = asyncio.create_task(cache.load_all(loader=_slow_load_all))
+    await load_started.wait()
+    load_release.set()
+    assert await load_task_overlap is True
+    assert cache.peek(1) == (False, None)
+    assert cache.peek(2) == (False, None)
+
+    set_release.set()
+    partial_release.set()
+    await asyncio.gather(set_task, partial_task)
+    assert cache.peek(1) == (True, _Entry(version=5, items=(5,)))
+    assert cache.peek(2) == (False, None)
+
+
+async def test_authoritative_cache_run_global_mutation_coordinates_concurrent_mutations(
+    scoped_client: list[tuple[bool, int]],
+):
+    cache: AuthoritativeCache[int, _Entry] = AuthoritativeCache(
+        default_factory=lambda _key: _Entry(version=0),
+    )
+    assert (
+        await cache.load_all(
+            loader=AsyncMock(
+                return_value={
+                    1: _Entry(version=1, items=(1,)),
+                    2: _Entry(version=1, items=(2,)),
+                    3: _Entry(version=1, items=(3,)),
+                }
+            )
+        )
+        is True
+    )
+
+    # 1. Overlapping mutations (committing during global tx AND started before global tx finishes)
+    #    are invalidated when on_commit returns True, while untouched key 3 remains cached.
+    global_started = asyncio.Event()
+    global_release = asyncio.Event()
+    pending_started = asyncio.Event()
+    pending_release = asyncio.Event()
+
+    async def _global_tx(_session) -> int:
+        global_started.set()
+        await global_release.wait()
+        return 1
+
+    async def _pending_tx(_session) -> _Entry:
+        pending_started.set()
+        await pending_release.wait()
+        return _Entry(version=2, items=(20,))
+
+    global_task = asyncio.create_task(
+        cache.run_global_mutation(
+            operation=_global_tx,
+            on_commit=lambda count, _scope: count > 0,
+        )
+    )
+    await global_started.wait()
+
+    # Mutation on key 1 commits during global tx
+    await cache.run_mutation(
+        1,
+        operation=AsyncMock(return_value=_Entry(version=2, items=(10,))),
+        on_commit=lambda res, scope: cache.set(1, value=res, scope=scope),
+    )
+    # Mutation on key 2 is still in flight when global tx commits
+    pending_task = asyncio.create_task(
+        cache.run_mutation(
+            2,
+            operation=_pending_tx,
+            on_commit=lambda res, scope: cache.set(2, value=res, scope=scope),
+        )
+    )
+    await pending_started.wait()
+
+    global_release.set()
+    assert await global_task == 1
+    assert cache.peek(1) == (False, None)
+    assert cache.peek(2) == (False, None)
+    assert cache.peek(3) == (True, _Entry(version=1, items=(3,)))
+
+    pending_release.set()
+    await pending_task
+
+    # 2. When on_commit returns False, concurrent mutations are not invalidated
+    assert cache.set(1, value=_Entry(version=3, items=(10,))) is True
+    assert cache.set(2, value=_Entry(version=3, items=(20,))) is True
+    global_started.clear()
+    global_release.clear()
+
+    noop_global_task = asyncio.create_task(
+        cache.run_global_mutation(
+            operation=_global_tx,
+            on_commit=lambda _count, _scope: False,
+        )
+    )
+    await global_started.wait()
+    await cache.run_mutation(
+        1,
+        operation=AsyncMock(return_value=_Entry(version=4, items=(11,))),
+        on_commit=lambda res, scope: cache.set(1, value=res, scope=scope),
+    )
+    global_release.set()
+    await noop_global_task
+    assert cache.peek(1) == (True, _Entry(version=4, items=(11,)))
+    assert cache.peek(2) == (True, _Entry(version=3, items=(20,)))
+
+    # 3. Ambiguous failure invokes on_ambiguous_error only if scope still matches
+    ambiguous_calls: list[tuple[bool, int]] = []
+    err_started = asyncio.Event()
+    err_release = asyncio.Event()
+
+    async def _failing_global_tx(_session) -> int:
+        err_started.set()
+        await err_release.wait()
+        raise mark_commit_ambiguous(ConnectionResetError("ack lost"))
+
+    failing_old_scope = asyncio.create_task(
+        cache.run_global_mutation(
+            operation=_failing_global_tx,
+            on_commit=lambda _count, _scope: True,
+            on_ambiguous_error=lambda scope: ambiguous_calls.append(scope),
+        )
+    )
+    await err_started.wait()
+    scoped_client[0] = (True, 2)
+    err_release.set()
+    with pytest.raises(ConnectionResetError):
+        await failing_old_scope
+    assert ambiguous_calls == [(True, 1)]
+    assert cache.clear(scope=(True, 1)) is False
+
+    err_started.clear()
+    err_release.clear()
+    failing_active_scope = asyncio.create_task(
+        cache.run_global_mutation(
+            operation=_failing_global_tx,
+            on_commit=lambda _count, _scope: True,
+        )
+    )
+    await err_started.wait()
+    err_release.set()
+    with pytest.raises(ConnectionResetError):
+        await failing_active_scope
+    assert cache.is_loaded() is False

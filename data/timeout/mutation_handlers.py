@@ -2,17 +2,15 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data import client
-from data.common.cache import should_invalidate_cache_on_error
-from data.common.retry import run_transaction
+from data.client import ClientCacheScope
 from data.common.types import SnowflakeInput
 from data.common.validators import CurrTimeInput
 from data.timeout import executors
 from data.timeout.cache import (
-    clear_user_timeout_cache,
     delete_cached_user_timeout,
     prune_cached_expired_user_timeouts,
     put_cached_user_timeout,
+    run_user_timeout_global_mutation,
     run_user_timeout_mutation,
 )
 from data.timeout.models import UserTimeout
@@ -99,13 +97,13 @@ async def handle_delete_expired_user_timeouts(*, curr_time: datetime) -> int:
             curr_time=params.curr_time,
         )
 
-    scope = client.get_client_cache_scope()
-    try:
-        deleted_count = await run_transaction(_write)
-    except BaseException as err:
-        if should_invalidate_cache_on_error(exc=err):
-            clear_user_timeout_cache(scope=scope)
-        raise
-    if deleted_count > 0:
+    def _on_commit(deleted_count: int, scope: ClientCacheScope) -> bool:
+        if deleted_count <= 0:
+            return False
         prune_cached_expired_user_timeouts(curr_time=params.curr_time, scope=scope)
-    return deleted_count
+        return True
+
+    return await run_user_timeout_global_mutation(
+        operation=_write,
+        on_commit=_on_commit,
+    )

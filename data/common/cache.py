@@ -34,6 +34,16 @@ class AuthoritativeCache[K: Hashable, V]:
         self._dirty: set[K] = set()
         self._fallback: dict[tuple[ClientCacheScope, K], V] = {}
         self._inflight: dict[K, object] = {}
+        self._active_mutations: dict[K, ClientCacheScope] = {}
+        self._global_op_watchers: list[tuple[ClientCacheScope, set[K]]] = []
+
+    def _record_mutation(self, *, key: K, scope: ClientCacheScope) -> None:
+        for watcher_scope, touched in self._global_op_watchers:
+            if watcher_scope == scope:
+                touched.add(key)
+
+    def _active_mutations_in_scope(self, *, scope: ClientCacheScope) -> set[K]:
+        return {key for key, mut_scope in self._active_mutations.items() if mut_scope == scope}
 
     def is_loaded(self) -> bool:
         """Returns True when the authoritative snapshot is loaded for the active client scope."""
@@ -93,16 +103,26 @@ class AuthoritativeCache[K: Hashable, V]:
     async def load_all(self, *, loader: Callable[[], Awaitable[Mapping[K, V]]]) -> bool:
         """Loads the authoritative snapshot for the active client scope, returning False if scope changed."""
         scope = client.get_client_cache_scope()
-        loaded = await loader()
-        if client.get_client_cache_scope() != scope:
-            return False
+        touched = self._active_mutations_in_scope(scope=scope)
+        watcher = (scope, touched)
+        self._global_op_watchers.append(watcher)
+        try:
+            loaded = await loader()
+            if client.get_client_cache_scope() != scope:
+                return False
 
-        self._entries = dict(loaded)
-        self._loaded_scope = scope
-        self._dirty.clear()
-        self._fallback.clear()
-        self._inflight.clear()
-        return True
+            tainted = touched | self._active_mutations_in_scope(scope=scope)
+            self._entries = dict(loaded)
+            self._loaded_scope = scope
+            self._dirty.clear()
+            self._fallback.clear()
+            self._inflight.clear()
+            for key in tainted:
+                self._entries.pop(key, None)
+                self._dirty.add(key)
+            return True
+        finally:
+            self._global_op_watchers.remove(watcher)
 
     async def get_or_load(
         self,
@@ -173,6 +193,7 @@ class AuthoritativeCache[K: Hashable, V]:
         if active_scope is None:
             return False
 
+        self._record_mutation(key=key, scope=active_scope)
         self._inflight.pop(key, None)
         if self._loaded_scope == active_scope:
             self._store_authoritative(key=key, value=value)
@@ -191,6 +212,7 @@ class AuthoritativeCache[K: Hashable, V]:
         if active_scope is None:
             return False
 
+        self._record_mutation(key=key, scope=active_scope)
         self._inflight.pop(key, None)
         if self._loaded_scope == active_scope:
             self._entries.pop(key, None)
@@ -210,6 +232,8 @@ class AuthoritativeCache[K: Hashable, V]:
         active_scope = self._matches_active_scope(scope=scope)
         if active_scope is None:
             return False
+
+        self._record_mutation(key=key, scope=active_scope)
 
         if self._loaded_scope == active_scope:
             if key in self._dirty:
@@ -275,6 +299,7 @@ class AuthoritativeCache[K: Hashable, V]:
         if active_scope is None:
             return False
 
+        self._record_mutation(key=key, scope=active_scope)
         self._inflight.pop(key, None)
         if self._loaded_scope == active_scope:
             had_entry = self._entries.pop(key, _MISSING) is not _MISSING
@@ -306,13 +331,48 @@ class AuthoritativeCache[K: Hashable, V]:
         """Serializes a transactional mutation under `key`'s lock and writes through or invalidates safely."""
         async with self._locks.acquire(key):
             scope = client.get_client_cache_scope()
+            self._active_mutations[key] = scope
+            self._record_mutation(key=key, scope=scope)
+            try:
+                try:
+                    result = await run_transaction(operation, idempotent=idempotent)
+                except BaseException as err:
+                    # Clean rollbacks leave Postgres unchanged, so keep the cached state intact;
+                    # ambiguous commits and cancellations mark only this key dirty for next-read reload.
+                    if should_invalidate_cache_on_error(exc=err):
+                        self.invalidate(key, scope=scope)
+                    raise
+                on_commit(result, scope)
+                return result
+            finally:
+                self._active_mutations.pop(key, None)
+
+    async def run_global_mutation[R](
+        self,
+        *,
+        operation: Callable[[AsyncSession], Awaitable[R]],
+        on_commit: Callable[[R, ClientCacheScope], bool],
+        on_ambiguous_error: Callable[[ClientCacheScope], None] | None = None,
+        idempotent: bool = False,
+    ) -> R:
+        """Runs a cross-key transaction, invalidating keys with concurrent mutations when `on_commit` mutates cache."""
+        scope = client.get_client_cache_scope()
+        touched = self._active_mutations_in_scope(scope=scope)
+        watcher = (scope, touched)
+        self._global_op_watchers.append(watcher)
+        try:
             try:
                 result = await run_transaction(operation, idempotent=idempotent)
             except BaseException as err:
-                # Clean rollbacks leave Postgres unchanged, so keep the cached state intact;
-                # ambiguous commits and cancellations mark only this key dirty for next-read reload.
                 if should_invalidate_cache_on_error(exc=err):
-                    self.invalidate(key, scope=scope)
+                    if on_ambiguous_error is not None:
+                        on_ambiguous_error(scope)
+                    else:
+                        self.clear(scope=scope)
                 raise
-            on_commit(result, scope)
+            if on_commit(result, scope):
+                for key in touched | self._active_mutations_in_scope(scope=scope):
+                    self.invalidate(key, scope=scope)
             return result
+        finally:
+            self._global_op_watchers.remove(watcher)

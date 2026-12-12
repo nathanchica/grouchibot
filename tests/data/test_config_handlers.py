@@ -437,3 +437,44 @@ async def test_config_mutations_serialize_per_server_and_guard_scope_changes(
 
         assert config_cache.peek_cached_server_config(server_id=111) is not None
         assert config_cache.peek_cached_server_config(server_id=111).embed_color == EmbedColor.TEAL  # type: ignore[union-attr]
+
+
+async def test_load_server_config_cache_marks_concurrent_same_scope_mutation_dirty(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    current_scope = (True, 1)
+    monkeypatch.setattr(client, "get_client_cache_scope", lambda: current_scope)
+
+    load_started = asyncio.Event()
+    load_release = asyncio.Event()
+    stale_111 = ServerConfig(server_id=111, embed_color=EmbedColor.AQUA, roles=[])
+    clean_222 = ServerConfig(server_id=222, embed_color=EmbedColor.GOLD, roles=[])
+    fresh_111 = ServerConfig(server_id=111, embed_color=EmbedColor.PURPLE, roles=[])
+
+    async def _slow_select_all(*, session):
+        del session
+        load_started.set()
+        await load_release.wait()
+        return [stale_111, clean_222]
+
+    select_one_mock = AsyncMock(return_value=fresh_111)
+    monkeypatch.setattr(executors, "select_all_server_configs", _slow_select_all)
+    monkeypatch.setattr(executors, "select_server_config", select_one_mock)
+    monkeypatch.setattr(executors, "upsert_server_config_row", AsyncMock(return_value=fresh_111))
+
+    load_task = asyncio.create_task(load_server_config_cache())
+    await load_started.wait()
+
+    await update_server_config(server_id=111, curr_time=curr_time, embed_color=EmbedColor.PURPLE)
+
+    load_release.set()
+    assert await load_task == 2
+
+    # Server 222 stays cached, while server 111 is marked dirty and reloads fresh state on next read
+    assert (await get_server_config(server_id=222)).embed_color == EmbedColor.GOLD
+    select_one_mock.assert_not_awaited()
+
+    assert config_cache.peek_cached_server_config(server_id=111) is None
+    assert (await get_server_config(server_id=111)).embed_color == EmbedColor.PURPLE
+    select_one_mock.assert_awaited_once()
