@@ -12,7 +12,12 @@ from services.availability.types import (
     SaveAvailabilityResult,
 )
 from utils.constants import GENERIC_ERROR
-from utils.interactions import edit_ephemeral_deferred_error, edit_original_view, send_ephemeral_notice
+from utils.interactions import (
+    DeferredNoticeMode,
+    edit_ephemeral_deferred_error,
+    edit_original_view,
+    send_ephemeral_notice,
+)
 from views.availability.clear_view import AvailabilityClearConfirmView
 from views.availability.formatting import (
     AVAILABILITY_VIEW_TIMEOUT_SECONDS,
@@ -33,8 +38,8 @@ from views.common import (
     ViewContext,
     ViewContextMixin,
     authorize_caller_interaction,
-    authorize_guild_user_interaction,
-    edit_view_from_interaction,
+    defer_and_authorize_caller_interaction,
+    defer_and_authorize_guild_user_interaction,
     safe_edit_layout_view,
     sanitize_db_error_message,
 )
@@ -109,10 +114,11 @@ class _ViewInMyTimezoneButton(discord.ui.Button["AvailabilityView"]):
             return
         view._capture_message(interaction=interaction)
 
-        if not await authorize_guild_user_interaction(interaction=interaction):
+        if not await defer_and_authorize_guild_user_interaction(
+            interaction=interaction,
+            deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+        ):
             return
-
-        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             localized = await load_availability_view(
                 target_user=view.target_user_id,
@@ -200,32 +206,40 @@ class _ClearAvailabilityButton(discord.ui.Button["AvailabilityView"]):
         if view is None:
             return
 
-        if not await authorize_caller_interaction(
+        view._capture_message(interaction=interaction)
+        if not await defer_and_authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
+            deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
         ):
             return
 
         try:
             state = await load_user_availability(user=interaction.user, use_cache=False)
         except AvailabilityError as err:
-            await send_ephemeral_notice(
+            await edit_ephemeral_deferred_error(
                 interaction=interaction,
                 message=format_availability_error_message(error=err),
             )
             return
         except Exception as err:
             logger.exception("Failed to load user availability for clear in server %s", getattr(view.guild, "id", None))
-            await send_ephemeral_notice(
+            await edit_ephemeral_deferred_error(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
             )
             return
 
         if not state.has_availability:
-            await view.reload_and_edit_from_interaction(interaction=interaction)
-            await send_ephemeral_notice(
+            try:
+                await view._reload_and_edit_parent(viewer_user=interaction.user)
+            except Exception:
+                logger.exception(
+                    "Failed to reload availability card after empty clear check in server %s",
+                    getattr(view.guild, "id", None),
+                )
+            await edit_ephemeral_deferred_error(
                 interaction=interaction,
                 message=format_availability_nothing_to_clear_message(scope=AvailabilityClearScope.ALL),
             )
@@ -238,11 +252,7 @@ class _ClearAvailabilityButton(discord.ui.Button["AvailabilityView"]):
             is_ephemeral=True,
             on_confirmed=view.handle_availability_cleared,
         )
-        await interaction.response.send_message(
-            view=confirm_view,
-            ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+        await edit_original_view(interaction=interaction, view=confirm_view)
         confirm_view.interaction = interaction
 
 
@@ -398,28 +408,11 @@ class AvailabilityView(ViewContextMixin, discord.ui.LayoutView):
         self.clear_items()
         self.add_item(self.container)
 
-    async def reload_and_edit_from_interaction(
-        self,
-        *,
-        interaction: discord.Interaction,
-        note: str | None = None,
-    ) -> None:
-        fresh = await load_availability_view(
-            target_user=self.target_user_id,
-            viewer_user=interaction.user,
-            force_utc=self.effective_view.forced_utc,
-            days=self.days,
-            use_cache=False,
-        )
-        self.effective_view = fresh
-        self.render_layout(note=note)
-        await edit_view_from_interaction(interaction=interaction, view=self)
-
     async def _reload_and_edit_parent(
         self,
         *,
         viewer_user: discord.abc.User,
-        note: str,
+        note: str | None = None,
     ) -> None:
         fresh = await load_availability_view(
             target_user=self.target_user_id,

@@ -33,6 +33,10 @@ from views.common import (
     authorize_admin_interaction,
     authorize_caller_interaction,
     authorize_guild_user_interaction,
+    defer_and_authorize_admin_config,
+    defer_and_authorize_admin_interaction,
+    defer_and_authorize_caller_interaction,
+    defer_and_authorize_guild_user_interaction,
     format_duration_error,
     format_timeout_notice,
     format_user_restriction_notice,
@@ -44,12 +48,24 @@ from views.common import (
 def _make_interaction(*, guild_id: int | None = 1, user_id: int = 10) -> SimpleNamespace:
     guild = SimpleNamespace(id=guild_id) if guild_id is not None else None
     user = SimpleNamespace(id=user_id)
+    is_done = MagicMock(return_value=False)
+
+    async def _defer(*_args: object, **_kwargs: object) -> None:
+        is_done.return_value = True
+
     response = SimpleNamespace(
-        is_done=MagicMock(return_value=False),
+        is_done=is_done,
+        defer=AsyncMock(side_effect=_defer),
         send_message=AsyncMock(),
     )
     followup = SimpleNamespace(send=AsyncMock())
-    return SimpleNamespace(guild=guild, user=user, response=response, followup=followup)
+    return SimpleNamespace(
+        guild=guild,
+        user=user,
+        response=response,
+        followup=followup,
+        edit_original_response=AsyncMock(),
+    )
 
 
 def test_format_timeout_notice_and_sanitize_db_error_message() -> None:
@@ -295,7 +311,6 @@ async def test_authorize_admin_config_and_interaction_handle_caller_perms_db_and
         notices.append(message)
 
     monkeypatch.setattr(utils_interactions, "send_ephemeral_notice", fake_send_notice)
-    monkeypatch.setattr(common_views, "send_ephemeral_notice", fake_send_notice)
     monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
 
     wrong_user_config = await authorize_admin_config(
@@ -324,6 +339,89 @@ async def test_authorize_admin_config_and_interaction_handle_caller_perms_db_and
     monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(return_value=expected_config))
     assert await authorize_admin_config(interaction=interaction, author_id=10) is expected_config  # type: ignore[arg-type]
     assert await authorize_admin_interaction(interaction=interaction, author_id=10) is True  # type: ignore[arg-type]
+
+
+async def test_defer_and_authorize_helpers_defer_after_precheck_and_route_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dm_ix = _make_interaction(guild_id=None, user_id=10)
+    assert await defer_and_authorize_guild_user_interaction(interaction=dm_ix) is False  # type: ignore[arg-type]
+    dm_ix.response.defer.assert_not_awaited()
+    dm_ix.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
+
+    wrong_caller_ix = _make_interaction(guild_id=1, user_id=99)
+    assert (
+        await defer_and_authorize_caller_interaction(
+            interaction=wrong_caller_ix,  # type: ignore[arg-type]
+            author_id=10,
+            deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+        )
+        is False
+    )
+    wrong_caller_ix.response.defer.assert_not_awaited()
+    wrong_caller_ix.response.send_message.assert_awaited_once_with(CALLER_ONLY_CONTROL_ERROR, ephemeral=True)
+
+    events: list[str] = []
+
+    async def fake_check_restriction(**kwargs: object) -> UserRestriction | None:
+        events.append("check")
+        assert kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
+        return None
+
+    ok_ix = _make_interaction(guild_id=1, user_id=10)
+    orig_defer = ok_ix.response.defer
+
+    async def recording_defer(*args: object, **kwargs: object) -> None:
+        events.append("defer")
+        await orig_defer(*args, **kwargs)
+
+    ok_ix.response.defer = AsyncMock(side_effect=recording_defer)
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(side_effect=fake_check_restriction))
+
+    assert await defer_and_authorize_guild_user_interaction(interaction=ok_ix) is True  # type: ignore[arg-type]
+    assert events == ["defer", "check"]
+    orig_defer.assert_awaited_once_with()
+
+    # Already-deferred interaction skips duplicate defer and still routes precheck errors via deferred_mode.
+    done_wrong_ix = _make_interaction(guild_id=1, user_id=99)
+    done_wrong_ix.response.is_done.return_value = True
+    assert (
+        await defer_and_authorize_admin_interaction(
+            interaction=done_wrong_ix,  # type: ignore[arg-type]
+            author_id=10,
+            deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+        )
+        is False
+    )
+    done_wrong_ix.response.defer.assert_not_awaited()
+    assert done_wrong_ix.edit_original_response.await_args.kwargs["content"] == CALLER_ONLY_CONTROL_ERROR
+
+    # Admin helper defers ephemerally and routes AdminPermissionError via edit_original_response.
+    admin_err_ix = _make_interaction(guild_id=123, user_id=10)
+    monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(side_effect=AdminPermissionError()))
+    assert (
+        await defer_and_authorize_admin_config(
+            interaction=admin_err_ix,  # type: ignore[arg-type]
+            author_id=10,
+            deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+        )
+        is None
+    )
+    admin_err_ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    assert admin_err_ix.edit_original_response.await_args.kwargs["content"] == ADMIN_PERMISSION_ERROR
+
+    expected_config = make_server_config(server_id=123)
+    admin_ok_ix = _make_interaction(guild_id=123, user_id=10)
+    monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(return_value=expected_config))
+    assert (
+        await defer_and_authorize_admin_config(
+            interaction=admin_ok_ix,  # type: ignore[arg-type]
+            author_id=10,
+            deferred_mode=DeferredNoticeMode.PUBLIC_THINKING,
+        )
+        is expected_config
+    )
+    admin_ok_ix.response.defer.assert_awaited_once_with(thinking=True)
 
 
 _DURATION_ERROR_FORMAT_CASES: list[tuple[DurationErrorCode, DurationErrorContext | None, str]] = [
@@ -496,7 +594,7 @@ async def test_ui_interaction_metrics_and_dau_recorded_post_authorization_and_de
     collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: t0)
     set_metrics_collector(collector)
 
-    monkeypatch.setattr(common_views, "send_ephemeral_notice", AsyncMock())
+    monkeypatch.setattr(common_views, "send_deferred_ephemeral_notice", AsyncMock())
 
     # 1. Restricted user is NOT counted in ui.component.invoked or DAU
     restricted_ix = SimpleNamespace(

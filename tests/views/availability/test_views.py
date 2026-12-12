@@ -23,6 +23,7 @@ from services.availability.types import (
 )
 from services.errors import DatabaseUnavailableError
 from utils.constants import GENERIC_ERROR
+from utils.interactions import DeferredNoticeMode
 from utils.timezone import get_timezone_info
 from views.availability import availability_view as avail_view_module
 from views.availability import clear_view as clear_view_module
@@ -61,9 +62,14 @@ def _make_interaction(
         display_name=f"User{user_id}",
         display_avatar=SimpleNamespace(url=f"https://cdn.example/{user_id}.png"),
     )
+    is_done = MagicMock(return_value=False)
+
+    async def _defer(*_args: object, **_kwargs: object) -> None:
+        is_done.return_value = True
+
     response = SimpleNamespace(
-        is_done=MagicMock(return_value=False),
-        defer=AsyncMock(),
+        is_done=is_done,
+        defer=AsyncMock(side_effect=_defer),
         send_message=AsyncMock(),
         edit_message=AsyncMock(),
         send_modal=AsyncMock(),
@@ -79,6 +85,21 @@ def _make_interaction(
         followup=followup,
         edit_original_response=AsyncMock(),
     )
+
+
+async def _defer_auth_ok(
+    *,
+    interaction: object,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.MESSAGE_UPDATE,
+    **_kwargs: object,
+) -> bool:
+    if deferred_mode is DeferredNoticeMode.EPHEMERAL_THINKING:
+        await interaction.response.defer(ephemeral=True, thinking=True)  # type: ignore[attr-defined]
+    elif deferred_mode is DeferredNoticeMode.PUBLIC_THINKING:
+        await interaction.response.defer(thinking=True)  # type: ignore[attr-defined]
+    elif deferred_mode is DeferredNoticeMode.MESSAGE_UPDATE:
+        await interaction.response.defer()  # type: ignore[attr-defined]
+    return True
 
 
 def _assert_non_pinging_view_edit(mock_edit: AsyncMock, expected_view: object) -> None:
@@ -209,7 +230,11 @@ async def test_public_availability_view_privacy_localized_button_and_timeout(
     assert public_view.timezone_button.label == "View in My Timezone"
 
     # Any non-restricted guild member (user_id=999 != author_id=100) can click View in My Timezone.
-    monkeypatch.setattr(avail_view_module, "authorize_guild_user_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        avail_view_module,
+        "defer_and_authorize_guild_user_interaction",
+        AsyncMock(side_effect=_defer_auth_ok),
+    )
     localized_eff = _make_effective_view(
         forced_utc=False,
         display_iana="America/New_York",
@@ -415,12 +440,27 @@ async def test_self_availability_view_modals_clear_and_permissions(
     parent_ix.edit_original_response.reset_mock()
 
     # Clear button opens AvailabilityClearConfirmView and handle_availability_cleared updates parent.
+    monkeypatch.setattr(
+        avail_view_module,
+        "defer_and_authorize_caller_interaction",
+        AsyncMock(side_effect=_defer_auth_ok),
+    )
     load_state_mock.return_value = _make_user_state(with_data=True, with_tz=True)
     clear_click_ix = _make_interaction(guild_id=1, user_id=100)
     await self_view.clear_button.callback(clear_click_ix)  # type: ignore[arg-type]
-    confirm_card = clear_click_ix.response.send_message.await_args.kwargs["view"]
+    clear_click_ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    confirm_card = clear_click_ix.edit_original_response.await_args.kwargs["view"]
     assert isinstance(confirm_card, AvailabilityClearConfirmView)
     assert confirm_card.interaction is clear_click_ix
+
+    # If user cleared elsewhere before clicking Clear, parent card still refreshes and deferred ephemeral shows notice.
+    load_state_mock.return_value = _make_user_state(with_data=False, with_tz=True)
+    load_eff_mock.side_effect = DatabaseUnavailableError("parent refresh failed")
+    empty_clear_ix = _make_interaction(guild_id=1, user_id=100)
+    await self_view.clear_button.callback(empty_clear_ix)  # type: ignore[arg-type]
+    empty_clear_ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    assert "any saved availability to clear" in empty_clear_ix.edit_original_response.await_args.kwargs["content"]
+    load_eff_mock.side_effect = None
 
     load_eff_mock.return_value = _make_effective_view(
         target_user_id=100,
@@ -459,18 +499,20 @@ async def test_availability_clear_confirm_view_lifecycle(monkeypatch: pytest.Mon
     assert "active special date will be kept" in _collect_text(view.container)
 
     # Non-caller blocked.
-    monkeypatch.setattr(clear_view_module, "authorize_caller_interaction", AsyncMock(return_value=False))
+    monkeypatch.setattr(clear_view_module, "defer_and_authorize_caller_interaction", AsyncMock(return_value=False))
     denied_ix = _make_interaction(guild_id=1, user_id=999)
     await view.confirm_button.callback(denied_ix)  # type: ignore[arg-type]
     assert view.confirm_button.disabled is False
 
     # DB error keeps controls active.
-    monkeypatch.setattr(clear_view_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        clear_view_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok)
+    )
     clear_mock = AsyncMock(side_effect=DatabaseUnavailableError("db down"))
     monkeypatch.setattr(clear_view_module, "clear_user_availability", clear_mock)
     db_ix = _make_interaction(guild_id=1, user_id=100)
     await view.confirm_button.callback(db_ix)  # type: ignore[arg-type]
-    db_ix.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+    db_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
     assert view.confirm_button.disabled is False
 
     # Confirm succeeds, disables buttons, stops view, and triggers on_confirmed.
@@ -489,10 +531,11 @@ async def test_availability_clear_confirm_view_lifecycle(monkeypatch: pytest.Mon
     assert view.cancel_button.disabled is True
     assert view.is_finished() is True
     assert "Availability Cleared" in _collect_text(view.container)
-    _assert_non_pinging_view_edit(ok_ix.response.edit_message, view)
+    _assert_non_pinging_view_edit(ok_ix.edit_original_response, view)
     on_confirmed.assert_awaited_once_with(ok_ix, result)
 
     # Cancel button stops view without calling service.
+    monkeypatch.setattr(clear_view_module, "authorize_caller_interaction", AsyncMock(return_value=True))
     cancel_view = AvailabilityClearConfirmView(
         view_ctx=ViewContext(author_id=100),
         scope=AvailabilityClearScope.SPECIAL,

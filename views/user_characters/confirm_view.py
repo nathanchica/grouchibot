@@ -14,8 +14,9 @@ from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
     ViewContext,
     ViewContextMixin,
-    authorize_admin_interaction,
     authorize_caller_interaction,
+    defer_and_authorize_admin_interaction,
+    defer_and_authorize_caller_interaction,
     edit_view_from_interaction,
     safe_edit_layout_view,
     sanitize_db_error_message,
@@ -46,12 +47,12 @@ class _ConfirmRegisterButton(discord.ui.Button["CharacterRegisterConfirmView"]):
             view.message = interaction.message
 
         if view.target_user is not None:
-            authorized = await authorize_admin_interaction(
+            authorized = await defer_and_authorize_admin_interaction(
                 interaction=interaction,
                 author_id=view.author_id,
             )
         else:
-            authorized = await authorize_caller_interaction(
+            authorized = await defer_and_authorize_caller_interaction(
                 interaction=interaction,
                 author_id=view.author_id,
                 caller_error=CALLER_ONLY_USER_CONTROL_ERROR,

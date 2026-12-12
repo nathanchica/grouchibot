@@ -24,8 +24,10 @@ from services.config.errors import ConfigError
 from utils.interactions import send_ephemeral_notice
 from views.common import (
     authorize_admin_config,
-    authorize_admin_interaction,
     authorize_caller_interaction,
+    defer_and_authorize_admin_config,
+    defer_and_authorize_admin_interaction,
+    edit_view_from_interaction,
     sanitize_db_error_message,
 )
 from views.config.formatting import (
@@ -91,7 +93,7 @@ class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
         view: ConfigEditView | None = self.view
         if view is None:
             return
-        if not await authorize_admin_interaction(
+        if not await defer_and_authorize_admin_interaction(
             interaction=interaction,
             author_id=view.author_id,
         ):
@@ -117,7 +119,7 @@ class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
             guild=ctx.guild,
             note=f"Updated embed color to `{updated_config.embed_color.value}`.",
         )
-        await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
+        await edit_view_from_interaction(interaction=interaction, view=view)
 
 
 class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
@@ -138,7 +140,7 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
         view: ConfigEditView | None = self.view
         if view is None:
             return
-        if not await authorize_admin_interaction(
+        if not await defer_and_authorize_admin_interaction(
             interaction=interaction,
             author_id=view.author_id,
         ):
@@ -174,7 +176,7 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
             guild=ctx.guild,
             note="Updated admin roles.",
         )
-        await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
+        await edit_view_from_interaction(interaction=interaction, view=view)
 
 
 class BlockedRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
@@ -195,7 +197,7 @@ class BlockedRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
         view: ConfigEditView | None = self.view
         if view is None:
             return
-        if not await authorize_admin_interaction(
+        if not await defer_and_authorize_admin_interaction(
             interaction=interaction,
             author_id=view.author_id,
         ):
@@ -232,7 +234,7 @@ class BlockedRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
             guild=ctx.guild,
             note=note,
         )
-        await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
+        await edit_view_from_interaction(interaction=interaction, view=view)
 
 
 class PartyDividerRoleSelect(discord.ui.RoleSelect["ConfigEditView"]):
@@ -253,7 +255,7 @@ class PartyDividerRoleSelect(discord.ui.RoleSelect["ConfigEditView"]):
         view: ConfigEditView | None = self.view
         if view is None:
             return
-        if not await authorize_admin_interaction(
+        if not await defer_and_authorize_admin_interaction(
             interaction=interaction,
             author_id=view.author_id,
         ):
@@ -290,7 +292,7 @@ class PartyDividerRoleSelect(discord.ui.RoleSelect["ConfigEditView"]):
             guild=ctx.guild,
             note=note,
         )
-        await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
+        await edit_view_from_interaction(interaction=interaction, view=view)
 
 
 class PickEmojiButton(discord.ui.Button["ConfigEditView"]):
@@ -330,7 +332,7 @@ class ClearPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
         field = view.pending_emoji_field
         if field is None:
             return
-        latest_config = await authorize_admin_config(
+        latest_config = await defer_and_authorize_admin_config(
             interaction=interaction,
             author_id=view.author_id,
         )
@@ -364,7 +366,7 @@ class ClearPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
             guild=ctx.guild,
             note=f"Cleared the **{field}** reaction emoji.",
         )
-        await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
+        await edit_view_from_interaction(interaction=interaction, view=view)
 
 
 class CancelPendingEmojiButton(discord.ui.Button["ConfigEditView"]):

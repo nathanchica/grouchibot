@@ -34,13 +34,19 @@ def _make_board_page(*, page: int = 0, page_size: int = 2, total_count: int = 4)
 
 def _make_interaction(*, guild_id: int = 1) -> SimpleNamespace:
     guild = SimpleNamespace(id=guild_id, name="Test Guild", icon=None)
+    response = SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock())
     return SimpleNamespace(
         guild=guild,
         client=SimpleNamespace(),
-        response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
+        response=response,
         followup=SimpleNamespace(send=AsyncMock()),
         edit_original_response=AsyncMock(),
     )
+
+
+async def _defer_auth_ok(*, interaction: object, **_kwargs: object) -> bool:
+    await interaction.response.defer()  # type: ignore[attr-defined]
+    return True
 
 
 async def test_fame_board_view_validates_page_size_and_builds_current_payload(
@@ -93,7 +99,7 @@ async def test_fame_board_pagination_requires_caller_and_loads_next_page_with_ca
         profiles={"100": alice, "101": bob},
     )
 
-    monkeypatch.setattr(board_view_module, "authorize_caller_interaction", AsyncMock(return_value=False))
+    monkeypatch.setattr(board_view_module, "defer_and_authorize_caller_interaction", AsyncMock(return_value=False))
     load_page_mock = AsyncMock(return_value=page1)
     monkeypatch.setattr(board_view_module, "load_server_fame_board_page", load_page_mock)
 
@@ -102,7 +108,9 @@ async def test_fame_board_pagination_requires_caller_and_loads_next_page_with_ca
     denied.response.defer.assert_not_awaited()
     load_page_mock.assert_not_awaited()
 
-    monkeypatch.setattr(board_view_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        board_view_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok)
+    )
     resolve_profiles_mock = AsyncMock(return_value={"102": carol, "103": dave})
     monkeypatch.setattr(board_view_module, "resolve_user_profiles", resolve_profiles_mock)
 
@@ -168,7 +176,9 @@ async def test_fame_board_pagination_handles_db_error_and_timeout(
         board_page=page0,
     )
 
-    monkeypatch.setattr(board_view_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        board_view_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok)
+    )
     monkeypatch.setattr(
         board_view_module,
         "load_server_fame_board_page",
@@ -227,7 +237,9 @@ async def test_fame_board_on_timeout_serializes_with_inflight_pagination_edit(
     message = SimpleNamespace(id=555, edit=AsyncMock(side_effect=record_timeout_edit))
     view.message = message  # type: ignore[assignment]
 
-    monkeypatch.setattr(board_view_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        board_view_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok)
+    )
     monkeypatch.setattr(board_view_module, "load_server_fame_board_page", AsyncMock(return_value=page1))
     monkeypatch.setattr(
         board_view_module,

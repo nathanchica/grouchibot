@@ -29,19 +29,39 @@ def _make_guild(*, guild_id: int = 1, valid_role_ids: set[int] | None = None) ->
 def _make_interaction(
     *, guild: object | None = None, user_id: int = 10, message: object | None = None
 ) -> SimpleNamespace:
+    is_done = MagicMock(return_value=False)
+
+    async def _defer(*_args: object, **_kwargs: object) -> None:
+        is_done.return_value = True
+
     return SimpleNamespace(
         guild=guild or _make_guild(),
         user=SimpleNamespace(id=user_id),
         message=message,
         client=None,
         response=SimpleNamespace(
-            is_done=MagicMock(return_value=False),
+            is_done=is_done,
+            defer=AsyncMock(side_effect=_defer),
             edit_message=AsyncMock(),
             send_message=AsyncMock(),
         ),
         followup=SimpleNamespace(send=AsyncMock()),
+        edit_original_response=AsyncMock(),
         original_response=AsyncMock(return_value=SimpleNamespace(id=777)),
     )
+
+
+async def _defer_auth_ok(*, interaction: object, **_kwargs: object) -> bool:
+    await interaction.response.defer()  # type: ignore[attr-defined]
+    return True
+
+
+def _make_defer_config_ok(config: object) -> AsyncMock:
+    async def _authorize(*, interaction: object, **_kwargs: object) -> object:
+        await interaction.response.defer()  # type: ignore[attr-defined]
+        return config
+
+    return AsyncMock(side_effect=_authorize)
 
 
 def _collect_text(item: object) -> list[str]:
@@ -77,14 +97,14 @@ async def test_embed_color_select_updates_config_or_surfaces_errors(
 
     assert [opt.value for opt in view.color_select.options if opt.default] == ["blue"]
 
-    monkeypatch.setattr(controls_module, "authorize_admin_interaction", AsyncMock(return_value=False))
+    monkeypatch.setattr(controls_module, "defer_and_authorize_admin_interaction", AsyncMock(return_value=False))
     update_color_mock = AsyncMock()
     monkeypatch.setattr(controls_module, "update_embed_color", update_color_mock)
     view.color_select._values = ["red"]
     await view.color_select.callback(_make_interaction())  # type: ignore[arg-type]
     update_color_mock.assert_not_awaited()
 
-    monkeypatch.setattr(controls_module, "authorize_admin_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(controls_module, "defer_and_authorize_admin_interaction", AsyncMock(side_effect=_defer_auth_ok))
     notice_mock = AsyncMock()
     monkeypatch.setattr(controls_module, "send_ephemeral_notice", notice_mock)
     monkeypatch.setattr(
@@ -116,9 +136,9 @@ async def test_embed_color_select_updates_config_or_surfaces_errors(
     assert view.config is updated
     assert [opt.value for opt in view.color_select.options if opt.default] == ["red"]
     assert any("Updated embed color to `red`." in text for text in _collect_text(view.container))
-    interaction.response.edit_message.assert_awaited_once()
-    assert interaction.response.edit_message.call_args.kwargs["view"] is view
-    assert interaction.response.edit_message.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
+    interaction.edit_original_response.assert_awaited_once()
+    assert interaction.edit_original_response.call_args.kwargs["view"] is view
+    assert interaction.edit_original_response.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
 
 
 async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockout(
@@ -131,7 +151,7 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
         config=config,
     )
 
-    monkeypatch.setattr(controls_module, "authorize_admin_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(controls_module, "defer_and_authorize_admin_interaction", AsyncMock(side_effect=_defer_auth_ok))
     notice_mock = AsyncMock()
     monkeypatch.setattr(controls_module, "send_ephemeral_notice", notice_mock)
     monkeypatch.setattr(controls_module, "update_admin_roles", AsyncMock(side_effect=ConfigError.self_lockout()))
@@ -180,9 +200,9 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
     )
     assert [dv.id for dv in view.roles_select.default_values] == [222]
     assert any("Updated admin roles." in text for text in _collect_text(view.container))
-    interaction.response.edit_message.assert_awaited_once()
-    assert interaction.response.edit_message.call_args.kwargs["view"] is view
-    assert interaction.response.edit_message.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
+    interaction.edit_original_response.assert_awaited_once()
+    assert interaction.edit_original_response.call_args.kwargs["view"] is view
+    assert interaction.edit_original_response.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
 
 
 async def test_blocked_roles_select_validates_updates_clears_and_surfaces_errors(
@@ -196,13 +216,13 @@ async def test_blocked_roles_select_validates_updates_clears_and_surfaces_errors
     )
     assert [dv.id for dv in view.blocked_roles_select.default_values] == [333]
 
-    monkeypatch.setattr(controls_module, "authorize_admin_interaction", AsyncMock(return_value=False))
+    monkeypatch.setattr(controls_module, "defer_and_authorize_admin_interaction", AsyncMock(return_value=False))
     update_blocked_mock = AsyncMock()
     monkeypatch.setattr(controls_module, "update_blocked_roles", update_blocked_mock)
     await view.blocked_roles_select.callback(_make_interaction(guild=guild))  # type: ignore[arg-type]
     update_blocked_mock.assert_not_awaited()
 
-    monkeypatch.setattr(controls_module, "authorize_admin_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(controls_module, "defer_and_authorize_admin_interaction", AsyncMock(side_effect=_defer_auth_ok))
     notice_mock = AsyncMock()
     monkeypatch.setattr(controls_module, "send_ephemeral_notice", notice_mock)
 
@@ -262,8 +282,8 @@ async def test_blocked_roles_select_validates_updates_clears_and_surfaces_errors
     )
     assert [dv.id for dv in view.blocked_roles_select.default_values] == [444]
     assert any("Updated blocked roles." in text for text in _collect_text(view.container))
-    assert set_ix.response.edit_message.call_args.kwargs["view"] is view
-    assert set_ix.response.edit_message.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
+    assert set_ix.edit_original_response.call_args.kwargs["view"] is view
+    assert set_ix.edit_original_response.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
 
     cleared = make_server_config(server_id=1, blocked_role_ids=[])
     clear_blocked_mock = AsyncMock(return_value=cleared)
@@ -291,7 +311,7 @@ async def test_party_divider_role_select_updates_clears_and_surfaces_errors(
     )
     assert [dv.id for dv in view.party_divider_role_select.default_values] == [555]
 
-    monkeypatch.setattr(controls_module, "authorize_admin_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(controls_module, "defer_and_authorize_admin_interaction", AsyncMock(side_effect=_defer_auth_ok))
     notice_mock = AsyncMock()
     monkeypatch.setattr(controls_module, "send_ephemeral_notice", notice_mock)
     monkeypatch.setattr(
@@ -337,8 +357,8 @@ async def test_party_divider_role_select_updates_clears_and_surfaces_errors(
         role=role_555,
     )
     assert any("Updated party divider role." in text for text in _collect_text(view.container))
-    assert set_ix.response.edit_message.call_args.kwargs["view"] is view
-    assert set_ix.response.edit_message.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
+    assert set_ix.edit_original_response.call_args.kwargs["view"] is view
+    assert set_ix.edit_original_response.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
 
     cleared = make_server_config(server_id=1, party_divider_role_id=None)
     clear_divider_mock = AsyncMock(return_value=cleared)
@@ -374,6 +394,7 @@ async def test_pick_clear_and_cancel_emoji_buttons_drive_picker_lifecycle(
     enter_mock.assert_awaited_once_with(field="fame", interaction=pick_interaction)
 
     # ClearPendingEmojiButton no-ops if no pending field (when mounted in picker layout).
+    monkeypatch.setattr(controls_module, "defer_and_authorize_admin_config", _make_defer_config_ok(latest))
     clear_mock = AsyncMock()
     monkeypatch.setattr(controls_module, "clear_fame_emoji", clear_mock)
     view.render_picker_layout(field="fame", guild=None)
@@ -415,8 +436,8 @@ async def test_pick_clear_and_cancel_emoji_buttons_drive_picker_lifecycle(
     assert view.pending_emoji_field is None
     assert view.config.fame_emoji_id is None
     assert any("Cleared the **fame** reaction emoji." in text for text in _collect_text(view.container))
-    assert clear_interaction.response.edit_message.call_args.kwargs["view"] is view
-    assert clear_interaction.response.edit_message.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
+    assert clear_interaction.edit_original_response.call_args.kwargs["view"] is view
+    assert clear_interaction.edit_original_response.call_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
 
     view.pending_emoji_field = "defame"
     view.render_picker_layout(field="defame", guild=None)

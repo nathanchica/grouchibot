@@ -10,8 +10,8 @@ from utils.interactions import send_ephemeral_notice
 from views.common import (
     ViewContext,
     ViewContextMixin,
-    authorize_admin_interaction,
     authorize_caller_interaction,
+    defer_and_authorize_admin_interaction,
     sanitize_db_error_message,
 )
 from views.config.formatting import (
@@ -32,7 +32,7 @@ class _ConfirmResetButton(discord.ui.Button["ConfigResetConfirmView"]):
         view = self.view
         if view is None:
             return
-        if not await authorize_admin_interaction(
+        if not await defer_and_authorize_admin_interaction(
             interaction=interaction,
             author_id=view.author_id,
         ):
@@ -66,7 +66,10 @@ class _ConfirmResetButton(discord.ui.Button["ConfigResetConfirmView"]):
             title="Server Configuration Reset",
             description="All server settings have been reset to defaults.",
         )
-        await interaction.response.edit_message(embed=confirmed_embed, view=view)
+        if interaction.response.is_done() is True:
+            await interaction.edit_original_response(embed=confirmed_embed, view=view)
+        else:
+            await interaction.response.edit_message(embed=confirmed_embed, view=view)
         if view.on_confirmed is not None:
             await view.on_confirmed(updated_config)
 

@@ -69,9 +69,14 @@ def _make_interaction(
 ) -> SimpleNamespace:
     guild = SimpleNamespace(id=guild_id, get_member=MagicMock(return_value=None))
     user = SimpleNamespace(id=user_id, display_name="Alice")
+    is_done = MagicMock(return_value=False)
+
+    async def _defer(*_args: object, **_kwargs: object) -> None:
+        is_done.return_value = True
+
     response = SimpleNamespace(
-        is_done=MagicMock(return_value=False),
-        defer=AsyncMock(),
+        is_done=is_done,
+        defer=AsyncMock(side_effect=_defer),
         send_message=AsyncMock(),
         edit_message=AsyncMock(),
         send_modal=AsyncMock(),
@@ -86,6 +91,11 @@ def _make_interaction(
         followup=followup,
         edit_original_response=AsyncMock(),
     )
+
+
+async def _defer_auth_ok(*, interaction: object, **_kwargs: object) -> bool:
+    await interaction.response.defer()  # type: ignore[attr-defined]
+    return True
 
 
 def _make_party(*, alias: str = "zak", access: PartyAccess = PartyAccess.PUBLIC) -> Party:
@@ -283,13 +293,13 @@ async def test_party_list_view_enforces_caller_only_pagination_and_clamps_shrink
     assert two_page_view.create_button.disabled is False
     assert two_page_view.next_button.disabled is False
 
-    monkeypatch.setattr(list_module, "authorize_caller_interaction", AsyncMock(return_value=False))
+    monkeypatch.setattr(list_module, "defer_and_authorize_caller_interaction", AsyncMock(return_value=False))
     load_mock = AsyncMock()
     monkeypatch.setattr(list_module, "load_server_parties_page", load_mock)
     await two_page_view.next_button.callback(_make_interaction(user_id=999))  # type: ignore[arg-type]
     load_mock.assert_not_awaited()
 
-    monkeypatch.setattr(list_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(list_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok))
     shrunk_page = PartyListPage(entries=(single_entry,), page=0, page_size=1, total_count=1, total_pages=1)
     monkeypatch.setattr(
         list_module,
@@ -356,7 +366,7 @@ async def test_party_list_view_filtering_pagination_and_timeout(
     view.message = list_msg  # type: ignore[assignment]
 
     # Non-caller blocked from filter select.
-    monkeypatch.setattr(list_module, "authorize_caller_interaction", AsyncMock(return_value=False))
+    monkeypatch.setattr(list_module, "defer_and_authorize_caller_interaction", AsyncMock(return_value=False))
     blocked_load = AsyncMock()
     monkeypatch.setattr(list_module, "load_server_parties_page", blocked_load)
     view.filter_select._values = [PARTY_LIST_MEMBER_FILTER_VALUE]
@@ -365,7 +375,7 @@ async def test_party_list_view_filtering_pagination_and_timeout(
     assert view.filter_member is False
 
     # Caller selects Member + Leading + multiple categories -> resets to page 0, passes filters, syncs defaults.
-    monkeypatch.setattr(list_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(list_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok))
     filtered_p0 = PartyListPage(entries=(entry_boss,), page=0, page_size=1, total_count=2, total_pages=2)
     filtered_p1 = PartyListPage(entries=(entry_movie,), page=1, page_size=1, total_count=2, total_pages=2)
     filter_load = AsyncMock(return_value=PartyListViewData(page=filtered_p0))
@@ -811,13 +821,9 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
         AsyncMock(return_value=PartyInfoCardData(summary=empty_summary, display_names={})),
     )
     leave_ix = _make_interaction(user_id=200, message=card_msg)
-
-    async def _mark_done_on_edit(**_kwargs: object) -> None:
-        leave_ix.response.is_done = MagicMock(return_value=True)
-
-    leave_ix.response.edit_message = AsyncMock(side_effect=_mark_done_on_edit)
     await view.leave_button.callback(leave_ix)  # type: ignore[arg-type]
-    _assert_non_pinging_view_edit(leave_ix.response.edit_message, view)
+    leave_ix.response.defer.assert_awaited_once_with()
+    _assert_non_pinging_view_edit(leave_ix.edit_original_response, view)
     leave_ix.followup.send.assert_awaited_once_with(PRIVATE_EMPTY_PARTY_NOTICE, ephemeral=True)
 
     # Timeout disables all Info buttons and re-renders.
@@ -874,14 +880,14 @@ async def test_party_info_view_members_mode_switching_caller_only_pagination_and
     view.message = card_msg  # type: ignore[assignment]
 
     # Non-caller blocked from View members.
-    monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=False))
+    monkeypatch.setattr(info_module, "defer_and_authorize_caller_interaction", AsyncMock(return_value=False))
     load_members_mock = AsyncMock()
     monkeypatch.setattr(info_module, "load_party_members_page", load_members_mock)
     await view.view_members_button.callback(_make_interaction(user_id=200))  # type: ignore[arg-type]
     load_members_mock.assert_not_awaited()
 
     # Caller clicks View members with 1 page -> shows only [Party info] button (no prev/next).
-    monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(info_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok))
     monkeypatch.setattr(
         info_module,
         "load_party_members_page",
@@ -907,13 +913,13 @@ async def test_party_info_view_members_mode_switching_caller_only_pagination_and
     _assert_non_pinging_view_edit(vm_ix.edit_original_response, view)
 
     # Switch back to Party info via caller-only Party info button (non-caller blocked).
-    monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=False))
+    monkeypatch.setattr(info_module, "defer_and_authorize_caller_interaction", AsyncMock(return_value=False))
     load_info_mock = AsyncMock()
     monkeypatch.setattr(info_module, "load_party_info_card", load_info_mock)
     await view.party_info_button.callback(_make_interaction(user_id=200))  # type: ignore[arg-type]
     load_info_mock.assert_not_awaited()
 
-    monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(info_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok))
     monkeypatch.setattr(
         info_module,
         "load_party_info_card",
@@ -941,11 +947,11 @@ async def test_party_info_view_members_mode_switching_caller_only_pagination_and
     assert view.prev_button.disabled is True
     assert view.next_button.disabled is False
 
-    monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=False))
+    monkeypatch.setattr(info_module, "defer_and_authorize_caller_interaction", AsyncMock(return_value=False))
     await view.next_button.callback(_make_interaction(user_id=200))  # type: ignore[arg-type]
     assert view.page == 0
 
-    monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(info_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok))
     monkeypatch.setattr(
         info_module,
         "load_party_members_page",
@@ -965,7 +971,7 @@ async def test_party_info_view_members_mode_switching_caller_only_pagination_and
     _assert_non_pinging_view_edit(next_ix.edit_original_response, view)
 
     # External party deletion in Members mode disables active mode controls and sends PARTY_NO_LONGER_EXISTS_ERROR.
-    monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(info_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok))
     monkeypatch.setattr(
         info_module,
         "load_party_members_page",
@@ -1141,7 +1147,7 @@ async def test_party_info_view_surfaces_expired_role_warnings_on_navigation_and_
         display_names={"100": "Alice"},
     )
 
-    monkeypatch.setattr(info_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(info_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok))
     monkeypatch.setattr(
         info_module,
         "load_party_members_page",
