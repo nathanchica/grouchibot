@@ -207,7 +207,7 @@ async def test_authorize_guild_user_interaction_allows_any_unrestricted_guild_us
 
 async def test_authorize_caller_interaction_allows_valid_caller(monkeypatch: pytest.MonkeyPatch) -> None:
     send_notice = AsyncMock()
-    monkeypatch.setattr(common_views, "send_ephemeral_notice", send_notice)
+    monkeypatch.setattr(utils_interactions, "send_ephemeral_notice", send_notice)
     monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
 
     allowed = await authorize_caller_interaction(

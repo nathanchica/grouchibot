@@ -541,3 +541,75 @@ async def test_peek_and_preload_server_timeouts_cache(monkeypatch: pytest.Monkey
     assert await preload_task == 1
     assert peek_cached_user_timeout(server_id=111, user_id=222, curr_time=t0) == (False, None)
     assert peek_cached_user_timeout(server_id=444, user_id=222, curr_time=t0) == (True, None)
+
+
+async def test_prune_cached_expired_user_timeouts_blocks_stale_preload_and_inflight_load(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    expired_soon = UserTimeout(
+        server_id=111,
+        user_id=222,
+        moderator_id=333,
+        created_at=t0,
+        expires_at=t0 + timedelta(minutes=5),
+    )
+    still_active = UserTimeout(
+        server_id=111,
+        user_id=444,
+        moderator_id=333,
+        created_at=t0,
+        expires_at=t0 + timedelta(minutes=20),
+    )
+
+    # 1. Preload race: pruning during an in-flight preload advances `_mutation_versions` and skips stale overwrite
+    monkeypatch.setattr(executors, "select_server_timeouts", AsyncMock(return_value=[expired_soon, still_active]))
+    await timeout_cache.get_cached_server_timeouts(server_id=111, curr_time=t0)
+
+    preload_started = asyncio.Event()
+    preload_release = asyncio.Event()
+
+    async def _slow_preload_select(*, session, server_ids, curr_time, include_expired):
+        del session, server_ids, curr_time, include_expired
+        preload_started.set()
+        await preload_release.wait()
+        return [expired_soon]
+
+    monkeypatch.setattr(executors, "select_servers_timeouts", _slow_preload_select)
+    preload_task = asyncio.create_task(preload_server_timeouts_cache(server_ids=[111, 444], curr_time=t0))
+    await preload_started.wait()
+
+    assert timeout_cache.prune_cached_expired_user_timeouts(curr_time=t0 + timedelta(minutes=5)) == 1
+    preload_release.set()
+
+    assert await preload_task == 1
+    assert peek_cached_user_timeout(server_id=111, user_id=222, curr_time=t0) == (True, None)
+    found_active, peeked_active = peek_cached_user_timeout(server_id=111, user_id=444, curr_time=t0)
+    assert found_active is True and peeked_active is not None and peeked_active.user_id == 444
+    assert peek_cached_user_timeout(server_id=444, user_id=222, curr_time=t0) == (True, None)
+
+    # 2. In-flight read race: pruning detaches `_inflight[key]` so an older read finishing later cannot repopulate
+    clear_timeouts_cache()
+    t1 = t0 + timedelta(minutes=1)
+    read_started = asyncio.Event()
+    read_release = asyncio.Event()
+
+    async def _slow_earlier_select(*, session, server_id, curr_time, include_expired):
+        del session, server_id, include_expired
+        if curr_time == t1:
+            return [expired_soon]
+        read_started.set()
+        await read_release.wait()
+        return [expired_soon]
+
+    monkeypatch.setattr(executors, "select_server_timeouts", _slow_earlier_select)
+    await timeout_cache.get_cached_user_timeout(server_id=111, user_id=222, curr_time=t1)
+
+    inflight_read = asyncio.create_task(timeout_cache.get_cached_user_timeout(server_id=111, user_id=222, curr_time=t0))
+    await read_started.wait()
+
+    assert timeout_cache.prune_cached_expired_user_timeouts(curr_time=t1 + timedelta(minutes=4)) == 1
+    read_release.set()
+
+    await inflight_read
+    assert peek_cached_user_timeout(server_id=111, user_id=222, curr_time=t1) == (True, None)

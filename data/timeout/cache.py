@@ -195,6 +195,9 @@ def prune_cached_expired_user_timeouts(*, curr_time: datetime) -> int:
         remaining = {uid: item for uid, item in cached_map.items() if item.expires_at > resolved_curr_time}
         removed = len(cached_map) - len(remaining)
         if removed > 0:
+            server_id = key[2]
+            _mutation_versions[server_id] = _mutation_versions.get(server_id, 0) + 1
+            _inflight.pop(key, None)
             _cache[key] = (fetched_curr_time, remaining)
             pruned += removed
     return pruned
