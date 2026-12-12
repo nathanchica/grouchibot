@@ -37,11 +37,22 @@ from data.timeout.cache import (
 )
 from handlers.common import (
     get_command_metric_outcome,
-    get_mention_metric_command,
     is_mention_command_succeeded,
 )
 from services.availability.actions import sweep_expired_special_availability
 from services.classicrank.client import close_classicrank_client
+from services.command_errors import (
+    DatabaseUnavailableCheckFailure,
+    RestrictionVerificationCheckFailure,
+    UserRestrictedCheckFailure,
+)
+from services.command_resolution import (
+    extract_interaction_option_value,
+    interaction_timing_key,
+    record_actor_if_guild_human,
+    resolve_interaction_command_name,
+    resolve_mention_command_name,
+)
 from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     UserRestriction,
@@ -51,7 +62,6 @@ from services.errors import DatabaseUnavailableError, RestrictionVerificationErr
 from services.metrics import (
     capture_bot_guild_snapshots,
     resolve_metric_user_type,
-    to_metric_actor_type,
 )
 from utils.alerting import (
     DiscordErrorAlertHandler,
@@ -75,7 +85,6 @@ from utils.metrics import (
     increment_metric,
     normalize_metric_segment,
     observe_latency_ms,
-    record_actor_activity,
     set_metrics_collector,
     set_target_metric_metadata,
 )
@@ -119,109 +128,6 @@ def _next_utc_day_delay_seconds(*, started_at: datetime, finished_at: datetime) 
     return max(1.0, (next_utc_day - finished_at).total_seconds() + 1.0)
 
 
-def _interaction_timing_key(interaction: discord.Interaction) -> int:
-    raw_id = getattr(interaction, "id", None)
-    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
-        return raw_id
-    return id(interaction)
-
-
-def _resolve_interaction_command_name(interaction: discord.Interaction) -> str:
-    qualified = getattr(getattr(interaction, "command", None), "qualified_name", None)
-    if isinstance(qualified, str) and qualified.strip():
-        return normalize_metric_segment(raw=qualified)
-    data = getattr(interaction, "data", None)
-    if isinstance(data, dict):
-        parts: list[str] = []
-        top_name = data.get("name")
-        if isinstance(top_name, str) and top_name.strip():
-            parts.append(top_name.strip())
-            options = data.get("options")
-            while isinstance(options, list) and options:
-                first = options[0]
-                if not isinstance(first, dict) or first.get("type") not in (1, 2):
-                    break
-                sub_name = first.get("name")
-                if isinstance(sub_name, str) and sub_name.strip():
-                    parts.append(sub_name.strip())
-                options = first.get("options")
-        if parts:
-            return normalize_metric_segment(raw=".".join(parts))
-    return "unknown"
-
-
-def _extract_interaction_option_value(*, interaction: discord.Interaction, option_name: str) -> object | None:
-    """Returns the leaf option value named `option_name` from `interaction.data`, or `None`."""
-    data = getattr(interaction, "data", None)
-    if not isinstance(data, dict):
-        return None
-    options = data.get("options")
-    while isinstance(options, list) and options:
-        first = options[0]
-        if isinstance(first, dict) and first.get("type") in (1, 2):
-            options = first.get("options")
-            continue
-        for option in options:
-            if isinstance(option, dict) and option.get("name") == option_name:
-                return option.get("value")
-        break
-    return None
-
-
-def _resolve_mention_command_name(context: commands.Context) -> str:
-    custom = get_mention_metric_command(context=context)
-    if custom is not None:
-        return normalize_metric_segment(raw=custom)
-    qualified = getattr(getattr(context, "command", None), "qualified_name", None)
-    if isinstance(qualified, str) and qualified.strip():
-        return normalize_metric_segment(raw=qualified)
-    return "unknown"
-
-
-def _record_actor_if_guild_human(*, guild_id: int | None, user: object, user_type: MetricUserType) -> None:
-    if guild_id is None or user is None or getattr(user, "bot", False) is True:
-        return
-    user_id = getattr(user, "id", None)
-    if isinstance(user_id, int) and not isinstance(user_id, bool) and user_id > 0:
-        record_actor_activity(
-            server_id=guild_id,
-            user_id=user_id,
-            user_type=to_metric_actor_type(user_type=user_type),
-        )
-
-
-class UserRestrictedCommandError(commands.CheckFailure):
-    """Raised when a restricted user (blocked role or active timeout) attempts to invoke a mention command."""
-
-    def __init__(self, *, restriction: UserRestriction):
-        self.restriction = restriction
-        super().__init__(f"User is restricted from bot commands ({restriction.kind.value})")
-
-
-class UserRestrictedAppError(app_commands.CheckFailure):
-    """Raised when a restricted user (blocked role or active timeout) attempts to invoke an application command."""
-
-    def __init__(self, *, restriction: UserRestriction):
-        self.restriction = restriction
-        super().__init__(f"User is restricted from bot commands ({restriction.kind.value})")
-
-
-class DatabaseUnavailableCommandError(commands.CheckFailure):
-    """Raised when a mention command cannot run because the database is unavailable or unreachable."""
-
-
-class DatabaseUnavailableAppError(app_commands.CheckFailure):
-    """Raised when an application command cannot run because the database is unavailable or unreachable."""
-
-
-class RestrictionVerificationCommandError(commands.CheckFailure):
-    """Raised when a mention command cannot verify member roles against a configured role blocklist."""
-
-
-class RestrictionVerificationAppError(app_commands.CheckFailure):
-    """Raised when an application command cannot verify member roles against a configured role blocklist."""
-
-
 class GrouchiCommandTree(app_commands.CommandTree):
     """Application command tree enforcing per-server user restrictions and global DB error handling."""
 
@@ -230,12 +136,12 @@ class GrouchiCommandTree(app_commands.CommandTree):
         self._command_started_at: LRUCache[int, float] = LRUCache(maxsize=MAX_TRACKED_COMMAND_TIMINGS)
 
     def _record_command_start(self, *, interaction: discord.Interaction) -> None:
-        key = _interaction_timing_key(interaction)
+        key = interaction_timing_key(interaction)
         self._command_started_at[key] = time.perf_counter()
 
     def pop_command_duration_ms(self, *, interaction: discord.Interaction) -> float | None:
         """Removes and returns elapsed milliseconds for `interaction` if tracked."""
-        started = self._command_started_at.pop(_interaction_timing_key(interaction), None)
+        started = self._command_started_at.pop(interaction_timing_key(interaction), None)
         if started is None:
             return None
         return max(0.0, (time.perf_counter() - started) * 1000.0)
@@ -274,7 +180,7 @@ class GrouchiCommandTree(app_commands.CommandTree):
             return
         set_target_metric_metadata(target=interaction, key=_AUTOCOMPLETE_METRIC_RECORDED_KEY, value=True)
         resolved_guild_id = self._resolve_guild_id(interaction) if guild_id is None else guild_id
-        resolved_cmd_name = _resolve_interaction_command_name(interaction) if cmd_name is None else cmd_name
+        resolved_cmd_name = resolve_interaction_command_name(interaction) if cmd_name is None else cmd_name
         resolved_user_type = (
             resolve_metric_user_type(guild_id=resolved_guild_id, user=getattr(interaction, "user", None))
             if user_type is None
@@ -294,10 +200,10 @@ class GrouchiCommandTree(app_commands.CommandTree):
             raw = extras.get(SLASH_DEFER_POLICY_EXTRA_KEY)
             if isinstance(raw, SlashDeferPolicy):
                 if raw is SlashDeferPolicy.AVAILABILITY_VIEW:
-                    is_public = _extract_interaction_option_value(interaction=interaction, option_name="public") is True
+                    is_public = extract_interaction_option_value(interaction=interaction, option_name="public") is True
                     return SlashDeferPolicy.PUBLIC if is_public else SlashDeferPolicy.EPHEMERAL
                 if raw is SlashDeferPolicy.PARTY_ADD:
-                    user_opt = _extract_interaction_option_value(interaction=interaction, option_name="user")
+                    user_opt = extract_interaction_option_value(interaction=interaction, option_name="user")
                     return SlashDeferPolicy.PUBLIC if user_opt is not None else SlashDeferPolicy.NONE
                 return raw
         return SlashDeferPolicy.NONE
@@ -314,7 +220,7 @@ class GrouchiCommandTree(app_commands.CommandTree):
         except discord.HTTPException:
             logger.warning(
                 "Failed to defer app command %r in server %s",
-                _resolve_interaction_command_name(interaction),
+                resolve_interaction_command_name(interaction),
                 GrouchiCommandTree._resolve_guild_id(interaction),
                 exc_info=True,
             )
@@ -342,12 +248,12 @@ class GrouchiCommandTree(app_commands.CommandTree):
                     timeout=timeout,
                 )
         except DatabaseUnavailableError as err:
-            raise DatabaseUnavailableAppError("Failed to verify user restriction status.") from err
+            raise DatabaseUnavailableCheckFailure("Failed to verify user restriction status.") from err
         except RestrictionVerificationError as err:
-            raise RestrictionVerificationAppError("Failed to verify user restriction status.") from err
+            raise RestrictionVerificationCheckFailure("Failed to verify user restriction status.") from err
 
         if restriction is not None:
-            raise UserRestrictedAppError(restriction=restriction)
+            raise UserRestrictedCheckFailure(restriction=restriction)
 
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
         is_autocomplete = interaction.type is discord.InteractionType.autocomplete
@@ -438,13 +344,13 @@ class GrouchiCommandTree(app_commands.CommandTree):
         /,
     ) -> None:
         guild_id = self._resolve_guild_id(interaction)
-        cmd_name = _resolve_interaction_command_name(interaction)
+        cmd_name = resolve_interaction_command_name(interaction)
         user_type = resolve_metric_user_type(guild_id=guild_id, user=getattr(interaction, "user", None))
         self.pop_command_duration_ms(interaction=interaction)
         original = getattr(error, "original", error)
 
         if interaction.type is discord.InteractionType.autocomplete:
-            if isinstance(error, UserRestrictedAppError):
+            if isinstance(error, UserRestrictedCheckFailure):
                 self._record_autocomplete_metric(
                     interaction=interaction,
                     outcome=MetricOutcome.RESTRICTED,
@@ -454,7 +360,7 @@ class GrouchiCommandTree(app_commands.CommandTree):
                 )
                 await self._send_empty_autocomplete(interaction=interaction)
                 return
-            if isinstance(error, RestrictionVerificationAppError):
+            if isinstance(error, RestrictionVerificationCheckFailure):
                 self._record_autocomplete_metric(
                     interaction=interaction,
                     outcome=MetricOutcome.ERROR,
@@ -464,7 +370,7 @@ class GrouchiCommandTree(app_commands.CommandTree):
                 )
                 await self._send_empty_autocomplete(interaction=interaction)
                 return
-            if isinstance(error, DatabaseUnavailableAppError) or is_database_error(exc=original):
+            if isinstance(error, DatabaseUnavailableCheckFailure) or is_database_error(exc=original):
                 self._record_autocomplete_metric(
                     interaction=interaction,
                     outcome=MetricOutcome.DB_ERROR,
@@ -472,7 +378,7 @@ class GrouchiCommandTree(app_commands.CommandTree):
                     cmd_name=cmd_name,
                     user_type=user_type,
                 )
-                if not isinstance(error, DatabaseUnavailableAppError):
+                if not isinstance(error, DatabaseUnavailableCheckFailure):
                     logger.exception(
                         "Database error during autocomplete %r in server %s",
                         getattr(getattr(interaction, "command", None), "qualified_name", None),
@@ -494,7 +400,7 @@ class GrouchiCommandTree(app_commands.CommandTree):
 
         deferred_mode = get_interaction_deferred_mode(interaction=interaction)
 
-        if isinstance(error, UserRestrictedAppError):
+        if isinstance(error, UserRestrictedCheckFailure):
             increment_metric(
                 server_id=guild_id,
                 metric_key=slash_command_metric_key(command=cmd_name, outcome=MetricOutcome.RESTRICTED),
@@ -507,7 +413,7 @@ class GrouchiCommandTree(app_commands.CommandTree):
             )
             return
 
-        if isinstance(error, RestrictionVerificationAppError):
+        if isinstance(error, RestrictionVerificationCheckFailure):
             increment_metric(
                 server_id=guild_id,
                 metric_key=slash_command_metric_key(command=cmd_name, outcome=MetricOutcome.ERROR),
@@ -519,13 +425,13 @@ class GrouchiCommandTree(app_commands.CommandTree):
                 deferred_mode=deferred_mode,
             )
             return
-        if isinstance(error, DatabaseUnavailableAppError) or is_database_error(exc=original):
+        if isinstance(error, DatabaseUnavailableCheckFailure) or is_database_error(exc=original):
             increment_metric(
                 server_id=guild_id,
                 metric_key=slash_command_metric_key(command=cmd_name, outcome=MetricOutcome.DB_ERROR),
                 user_type=user_type,
             )
-            if not isinstance(error, DatabaseUnavailableAppError):
+            if not isinstance(error, DatabaseUnavailableCheckFailure):
                 logger.exception(
                     "Database error during app command %r in server %s",
                     getattr(getattr(interaction, "command", None), "qualified_name", None),
@@ -549,7 +455,7 @@ class GrouchiCommandTree(app_commands.CommandTree):
             user_type=user_type,
         )
         if is_rejected:
-            _record_actor_if_guild_human(
+            record_actor_if_guild_human(
                 guild_id=guild_id,
                 user=getattr(interaction, "user", None),
                 user_type=user_type,
@@ -603,11 +509,11 @@ class GrouchiBot(commands.Bot):
                 timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
             )
         except DatabaseUnavailableError as err:
-            raise DatabaseUnavailableCommandError("Failed to verify user restriction status.") from err
+            raise DatabaseUnavailableCheckFailure("Failed to verify user restriction status.") from err
         except RestrictionVerificationError as err:
-            raise RestrictionVerificationCommandError("Failed to verify user restriction status.") from err
+            raise RestrictionVerificationCheckFailure("Failed to verify user restriction status.") from err
         if restriction is not None:
-            raise UserRestrictedCommandError(restriction=restriction)
+            raise UserRestrictedCheckFailure(restriction=restriction)
         return True
 
     async def _run_availability_expiration_sweep(self, *, curr_time: datetime) -> bool:
@@ -792,7 +698,7 @@ class GrouchiBot(commands.Bot):
         guild_id = getattr(guild, "id", None)
         author = getattr(context, "author", None)
         user_type = resolve_metric_user_type(guild_id=guild_id, user=author)
-        cmd_name = _resolve_mention_command_name(context)
+        cmd_name = resolve_mention_command_name(context)
         outcome = get_command_metric_outcome(target=context) or MetricOutcome.OK
         increment_metric(
             server_id=guild_id,
@@ -809,7 +715,7 @@ class GrouchiBot(commands.Bot):
                     user_type=user_type,
                 )
         if outcome in (MetricOutcome.OK, MetricOutcome.REJECTED):
-            _record_actor_if_guild_human(guild_id=guild_id, user=author, user_type=user_type)
+            record_actor_if_guild_human(guild_id=guild_id, user=author, user_type=user_type)
 
     async def on_app_command_completion(
         self,
@@ -824,7 +730,7 @@ class GrouchiBot(commands.Bot):
         cmd_name = (
             normalize_metric_segment(raw=qualified)
             if isinstance(qualified, str) and qualified.strip()
-            else _resolve_interaction_command_name(interaction)
+            else resolve_interaction_command_name(interaction)
         )
         outcome = get_command_metric_outcome(target=interaction) or MetricOutcome.OK
         increment_metric(
@@ -845,7 +751,7 @@ class GrouchiBot(commands.Bot):
                 user_type=user_type,
             )
         if outcome in (MetricOutcome.OK, MetricOutcome.REJECTED):
-            _record_actor_if_guild_human(guild_id=guild_id, user=user, user_type=user_type)
+            record_actor_if_guild_human(guild_id=guild_id, user=user, user_type=user_type)
 
     async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
         """Re-processes commands when a user edits a recent message's content or attachments."""
@@ -876,9 +782,9 @@ class GrouchiBot(commands.Bot):
         guild_id = getattr(guild, "id", None)
         author = getattr(context, "author", None)
         user_type = resolve_metric_user_type(guild_id=guild_id, user=author)
-        cmd_name = _resolve_mention_command_name(context)
+        cmd_name = resolve_mention_command_name(context)
 
-        if isinstance(exception, UserRestrictedCommandError):
+        if isinstance(exception, UserRestrictedCheckFailure):
             increment_metric(
                 server_id=guild_id,
                 metric_key=mention_command_metric_key(command=cmd_name, outcome=MetricOutcome.RESTRICTED),
@@ -888,7 +794,7 @@ class GrouchiBot(commands.Bot):
             return
 
         original = getattr(exception, "original", exception)
-        if isinstance(exception, RestrictionVerificationCommandError):
+        if isinstance(exception, RestrictionVerificationCheckFailure):
             increment_metric(
                 server_id=guild_id,
                 metric_key=mention_command_metric_key(command=cmd_name, outcome=MetricOutcome.ERROR),
@@ -896,13 +802,13 @@ class GrouchiBot(commands.Bot):
             )
             await send_non_pinging_reply(context=context, message=GENERIC_ERROR)
             return
-        if isinstance(exception, DatabaseUnavailableCommandError) or is_database_error(exc=original):
+        if isinstance(exception, DatabaseUnavailableCheckFailure) or is_database_error(exc=original):
             increment_metric(
                 server_id=guild_id,
                 metric_key=mention_command_metric_key(command=cmd_name, outcome=MetricOutcome.DB_ERROR),
                 user_type=user_type,
             )
-            if not isinstance(exception, DatabaseUnavailableCommandError):
+            if not isinstance(exception, DatabaseUnavailableCheckFailure):
                 logger.exception(
                     "Database error during command %s in server %s",
                     getattr(getattr(context, "command", None), "qualified_name", None),
@@ -973,7 +879,7 @@ class GrouchiBot(commands.Bot):
             user_type=user_type,
         )
         if is_rejected:
-            _record_actor_if_guild_human(guild_id=guild_id, user=author, user_type=user_type)
+            record_actor_if_guild_human(guild_id=guild_id, user=author, user_type=user_type)
         await super().on_command_error(context, exception)
 
     async def on_ready(self):

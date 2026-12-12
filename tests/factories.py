@@ -1,5 +1,10 @@
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
+
+import discord
+from discord import app_commands
+from discord.ext import commands
 
 from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
 from data.config.models import ServerConfig, ServerConfigRole
@@ -147,3 +152,61 @@ def make_party(
         created_at=created_at,
         updated_at=updated_at,
     )
+
+
+def make_mock_guild(*, guild_id: int = 111) -> MagicMock:
+    """Returns a `discord.Guild` mock with an `id` and a `me` member."""
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = guild_id
+    guild.me = MagicMock(spec=discord.Member)
+    guild.me.display_name = "grouchibot"
+    return guild
+
+
+def make_mock_interaction(
+    *,
+    bot: commands.Bot,
+    guild: MagicMock | None = None,
+    guild_id: int | None = None,
+    user_id: int = 222,
+    interaction_type: discord.InteractionType = discord.InteractionType.application_command,
+    command: app_commands.Command | None = None,
+    response_done: bool = False,
+) -> MagicMock:
+    """Returns a `discord.Interaction` mock wired with async `response`/`followup` senders."""
+    interaction = MagicMock(spec=discord.Interaction)
+    interaction.client = bot
+    interaction.guild = guild
+    interaction.guild_id = guild_id
+    interaction.user = MagicMock(spec=discord.Member)
+    interaction.user.id = user_id
+    interaction.type = interaction_type
+    interaction.command = command
+    interaction.response = MagicMock()
+    interaction.response.is_done = MagicMock(return_value=response_done)
+    interaction.response.send_message = AsyncMock()
+    interaction.response.autocomplete = AsyncMock()
+    interaction.followup = MagicMock()
+    interaction.followup.send = AsyncMock()
+    return interaction
+
+
+def make_mock_context(
+    *,
+    guild: MagicMock | None = None,
+    author_id: int | None = 222,
+    invoked_with: object = "unknowncmd",
+) -> MagicMock:
+    """Returns a mention-command `commands.Context` mock with an async `reply`."""
+    ctx = MagicMock(spec=commands.Context)
+    ctx.guild = guild
+    if author_id is None:
+        ctx.author = None
+    else:
+        ctx.author = MagicMock(spec=discord.Member)
+        ctx.author.id = author_id
+    ctx.channel = MagicMock(id=555)
+    ctx.command = None
+    ctx.invoked_with = invoked_with
+    ctx.reply = AsyncMock()
+    return ctx
