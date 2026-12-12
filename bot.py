@@ -18,7 +18,7 @@ from data.client import (
     is_configured_database_url,
     ping_database,
 )
-from data.config.cache import clear_server_config_cache, load_server_configs_cache
+from data.config.cache import clear_server_config_cache, load_server_config_cache
 from data.metrics.constants import (
     LATENCY_MENTION_PREFIX,
     LATENCY_SLASH_PREFIX,
@@ -31,8 +31,8 @@ from data.metrics.constants import (
 )
 from data.metrics.mutations import flush_usage_metrics
 from data.timeout.cache import (
-    clear_timeouts_cache,
-    load_user_timeouts_cache,
+    clear_user_timeout_cache,
+    load_user_timeout_cache,
     prune_cached_expired_user_timeouts,
 )
 from handlers.common import (
@@ -628,8 +628,7 @@ class GrouchiBot(commands.Bot):
             swept = await self._run_availability_expiration_sweep(curr_time=started_at)
             if self.is_closed():
                 break
-            if swept:
-                prune_cached_expired_user_timeouts(curr_time=started_at)
+            prune_cached_expired_user_timeouts(curr_time=started_at)
             delay_to_next_utc_day = _next_utc_day_delay_seconds(
                 started_at=started_at,
                 finished_at=_utc_now(),
@@ -674,8 +673,8 @@ class GrouchiBot(commands.Bot):
                 await ping_database()
                 logger.info("PostgreSQL connected and initialized.")
                 config_count, timeout_count = await asyncio.gather(
-                    load_server_configs_cache(),
-                    load_user_timeouts_cache(curr_time=_utc_now()),
+                    load_server_config_cache(),
+                    load_user_timeout_cache(curr_time=_utc_now()),
                 )
                 logger.info(
                     "Preloaded authoritative caches (%d server configs, %d active user timeouts).",
@@ -756,9 +755,11 @@ class GrouchiBot(commands.Bot):
                         await close_classicrank_client()
                     finally:
                         if self.connect_db:
-                            await close_client()
-                            clear_server_config_cache()
-                            clear_timeouts_cache()
+                            try:
+                                await close_client()
+                            finally:
+                                clear_server_config_cache()
+                                clear_user_timeout_cache()
 
     async def invoke(self, context: commands.Context, /) -> None:
         """Deduplicates edited mention commands once a command invocation succeeds on that message."""

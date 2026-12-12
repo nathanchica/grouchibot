@@ -25,7 +25,7 @@ from utils.perms import has_member_role_data, is_role_blocked, is_server_admin
 logger = logging.getLogger(__name__)
 
 # Keep default lookups at 2s so undeferred Discord interactions fail fast inside the 3s response window;
-# deferred interactions, background warmups, and non-interaction Gateway events pass the 10s cold-start timeout.
+# deferred interactions and non-interaction Gateway events pass the 10s cold-start timeout.
 DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS: Final[float] = 2.0
 DEFAULT_TIMEOUT_LOOKUP_SECONDS: Final[float] = 2.0
 COLD_START_RESTRICTION_LOOKUP_SECONDS: Final[float] = 10.0

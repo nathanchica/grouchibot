@@ -414,8 +414,8 @@ async def test_setup_hook_connect_db_true_validates_database_and_propagates_cog_
         patch("bot.is_configured_database_url", return_value=True),
         patch("bot.init_client"),
         patch("bot.ping_database", new=AsyncMock()),
-        patch("bot.load_server_configs_cache", new=AsyncMock(return_value=1)),
-        patch("bot.load_user_timeouts_cache", new=AsyncMock(return_value=0)),
+        patch("bot.load_server_config_cache", new=AsyncMock(return_value=1)),
+        patch("bot.load_user_timeout_cache", new=AsyncMock(return_value=0)),
         patch("bot.os.listdir", return_value=["config.py"]),
         patch.object(bot, "load_extension", new=AsyncMock(side_effect=RuntimeError("bad cog"))),
         pytest.raises(RuntimeError, match="bad cog"),
@@ -429,8 +429,8 @@ async def test_setup_hook_connect_db_true_validates_database_and_propagates_cog_
         patch("bot.is_configured_database_url", return_value=True),
         patch("bot.init_client"),
         patch("bot.ping_database", new=AsyncMock()),
-        patch("bot.load_server_configs_cache", new=AsyncMock(side_effect=RuntimeError("cache load failed"))),
-        patch("bot.load_user_timeouts_cache", new=AsyncMock(return_value=0)),
+        patch("bot.load_server_config_cache", new=AsyncMock(side_effect=RuntimeError("cache load failed"))),
+        patch("bot.load_user_timeout_cache", new=AsyncMock(return_value=0)),
         patch.object(bot, "load_extension", new=AsyncMock()) as mock_load_ext,
         pytest.raises(RuntimeError, match="cache load failed"),
     ):
@@ -454,8 +454,8 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
         patch("bot.init_client") as mock_init_client,
         patch("bot.ping_database", new=AsyncMock()) as mock_ping,
         patch("bot._utc_now", return_value=startup_time),
-        patch("bot.load_server_configs_cache", new=AsyncMock(return_value=2)) as mock_load_configs,
-        patch("bot.load_user_timeouts_cache", new=AsyncMock(return_value=1)) as mock_load_timeouts,
+        patch("bot.load_server_config_cache", new=AsyncMock(return_value=2)) as mock_load_configs,
+        patch("bot.load_user_timeout_cache", new=AsyncMock(return_value=1)) as mock_load_timeouts,
         patch("bot.os.listdir", return_value=["time.py"]),
         patch.object(bot_with_db, "load_extension", new=AsyncMock()) as mock_load_ext,
     ):
@@ -474,7 +474,7 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
         patch("bot.close_client", new=AsyncMock()) as mock_close_client,
         patch("bot.close_classicrank_client", new=AsyncMock()) as mock_close_classicrank,
         patch("bot.clear_server_config_cache") as mock_clear_configs,
-        patch("bot.clear_timeouts_cache") as mock_clear_timeouts,
+        patch("bot.clear_user_timeout_cache") as mock_clear_timeouts,
     ):
         await bot_with_db.close()
     mock_handler.aclose.assert_awaited_once_with()
@@ -489,13 +489,26 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
         patch("bot.close_client", new=AsyncMock()) as mock_close_client,
         patch("bot.close_classicrank_client", new=AsyncMock()) as mock_close_classicrank,
         patch("bot.clear_server_config_cache") as mock_clear_configs,
-        patch("bot.clear_timeouts_cache") as mock_clear_timeouts,
+        patch("bot.clear_user_timeout_cache") as mock_clear_timeouts,
     ):
         await bot_no_db.close()
     mock_close_classicrank.assert_awaited_once_with()
     mock_close_client.assert_not_awaited()
     mock_clear_configs.assert_not_called()
     mock_clear_timeouts.assert_not_called()
+
+    # close() still clears caches if close_client() raises
+    bot_close_err = GrouchiBot(connect_db=True)
+    with (
+        patch("bot.close_client", new=AsyncMock(side_effect=RuntimeError("dispose failed"))),
+        patch("bot.close_classicrank_client", new=AsyncMock()),
+        patch("bot.clear_server_config_cache") as mock_err_clear_configs,
+        patch("bot.clear_user_timeout_cache") as mock_err_clear_timeouts,
+        pytest.raises(RuntimeError, match="dispose failed"),
+    ):
+        await bot_close_err.close()
+    mock_err_clear_configs.assert_called_once_with()
+    mock_err_clear_timeouts.assert_called_once_with()
 
 
 async def test_close_still_closes_client_and_clears_state_when_alert_handler_aclose_raises():
@@ -621,8 +634,8 @@ async def test_setup_hook_daily_snapshot_flushes_swept_and_passive_metrics_in_si
         patch("bot.is_configured_database_url", return_value=True),
         patch("bot.init_client"),
         patch("bot.ping_database", new=AsyncMock()),
-        patch("bot.load_server_configs_cache", new=AsyncMock(return_value=0)),
-        patch("bot.load_user_timeouts_cache", new=AsyncMock(return_value=0)),
+        patch("bot.load_server_config_cache", new=AsyncMock(return_value=0)),
+        patch("bot.load_user_timeout_cache", new=AsyncMock(return_value=0)),
         patch("bot.os.listdir", return_value=[]),
         patch("bot.close_client", new=AsyncMock()),
         patch("bot.close_classicrank_client", new=AsyncMock()),
@@ -1897,6 +1910,19 @@ async def test_daily_maintenance_prunes_in_memory_timeouts_with_zero_db_preload(
     ):
         await bot._daily_availability_maintenance_loop()
     mock_loop_prune.assert_called_once_with(curr_time=curr_time)
+
+    # Maintenance loop still prunes expired in-memory timeouts when the DB availability sweep fails
+    fail_timestamps = iter([curr_time, curr_time])
+    with (
+        patch("bot._utc_now", side_effect=lambda: next(fail_timestamps)),
+        patch("bot.is_client_initialized", return_value=True),
+        patch("bot.sweep_expired_special_availability", new=AsyncMock(side_effect=RuntimeError("db down"))),
+        patch("bot.prune_cached_expired_user_timeouts", return_value=1) as mock_fail_prune,
+        patch("bot._sleep", new=AsyncMock(side_effect=asyncio.CancelledError)),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await bot._daily_availability_maintenance_loop()
+    mock_fail_prune.assert_called_once_with(curr_time=curr_time)
 
 
 async def test_all_registered_slash_commands_define_explicit_defer_policy():

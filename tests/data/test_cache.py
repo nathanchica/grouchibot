@@ -1,0 +1,306 @@
+import asyncio
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from data import client
+from data.common.cache import AuthoritativeCache, should_invalidate_cache_on_error
+from data.common.errors import mark_commit_ambiguous
+
+
+@dataclass(frozen=True, slots=True)
+class _Entry:
+    version: int
+    items: tuple[int, ...] = ()
+
+
+@pytest.fixture
+def scoped_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[tuple[bool, int]]]:
+    current_scope = [(True, 1)]
+    monkeypatch.setattr(client, "get_client_cache_scope", lambda: current_scope[0])
+
+    @asynccontextmanager
+    async def _fake_tx_ctx():
+        yield MagicMock()
+
+    monkeypatch.setattr(client, "get_transaction", _fake_tx_ctx)
+    yield current_scope
+
+
+def test_should_invalidate_cache_on_error():
+    assert should_invalidate_cache_on_error(exc=RuntimeError("clean rollback")) is False
+    assert should_invalidate_cache_on_error(exc=mark_commit_ambiguous(RuntimeError("ack lost"))) is True
+    assert should_invalidate_cache_on_error(exc=asyncio.CancelledError()) is True
+
+
+async def test_authoritative_cache_fallback_isolation_and_per_key_inflight_invalidation(
+    scoped_client: list[tuple[bool, int]],
+):
+    cache: AuthoritativeCache[int, _Entry] = AuthoritativeCache(
+        default_factory=lambda key: _Entry(version=0, items=(key,)),
+    )
+
+    assert cache.is_loaded() is False
+    assert cache.peek(1) == (False, None)
+
+    started_a = asyncio.Event()
+    release_a = asyncio.Event()
+    started_b = asyncio.Event()
+    release_b = asyncio.Event()
+    calls_a = 0
+    calls_b = 0
+
+    async def _load_a() -> _Entry:
+        nonlocal calls_a
+        calls_a += 1
+        if calls_a == 1:
+            started_a.set()
+            await release_a.wait()
+            return _Entry(version=1, items=(10,))
+        return _Entry(version=2, items=(20,))
+
+    async def _load_b() -> _Entry:
+        nonlocal calls_b
+        calls_b += 1
+        started_b.set()
+        await release_b.wait()
+        return _Entry(version=1, items=(99,))
+
+    events: list[str] = []
+    task_a = asyncio.create_task(
+        cache.get_or_load(
+            1,
+            loader=_load_a,
+            on_hit=lambda: events.append("hit"),
+            on_miss=lambda: events.append("miss"),
+        )
+    )
+    task_b = asyncio.create_task(cache.get_or_load(2, loader=_load_b))
+    await started_a.wait()
+    await started_b.wait()
+
+    # Invalidating key 2 does NOT drop key 1's concurrent fallback load
+    assert cache.invalidate(2) is False
+    release_a.set()
+    release_b.set()
+
+    assert (await task_a).version == 1
+    assert (await task_b).version == 1
+    assert cache.peek(1) == (True, _Entry(version=1, items=(10,)))
+    assert cache.peek(2) == (False, None)
+
+    # Scope isolation: advancing scope hides previous fallback entry
+    scoped_client[0] = (True, 2)
+    assert cache.peek(1) == (False, None)
+    assert (await cache.get_or_load(1, loader=_load_a)).version == 2
+    assert calls_a == 2
+    assert events == ["miss"]
+
+
+async def test_authoritative_cache_load_all_defaults_dirty_reload_and_bypass(
+    scoped_client: list[tuple[bool, int]],
+):
+    cache: AuthoritativeCache[int, _Entry] = AuthoritativeCache(
+        default_factory=lambda key: _Entry(version=0),
+        is_default=lambda entry: entry.version == 0 and not entry.items,
+    )
+
+    # load_all discards result if client scope changed mid-load
+    async def _stale_load_all() -> dict[int, _Entry]:
+        scoped_client[0] = (True, 2)
+        return {1: _Entry(version=1, items=(1,))}
+
+    assert await cache.load_all(loader=_stale_load_all) is False
+    assert cache.is_loaded() is False
+
+    # Normal load_all commits snapshot, synthesizes absent keys as defaults, and detaches fallback inflight
+    fallback_started = asyncio.Event()
+    fallback_release = asyncio.Event()
+
+    async def _slow_fallback() -> _Entry:
+        fallback_started.set()
+        await fallback_release.wait()
+        return _Entry(version=99, items=(99,))
+
+    inflight_fallback = asyncio.create_task(cache.get_or_load(1, loader=_slow_fallback))
+    await fallback_started.wait()
+
+    async def _good_load_all() -> dict[int, _Entry]:
+        return {1: _Entry(version=1, items=(1,))}
+
+    assert await cache.load_all(loader=_good_load_all) is True
+    assert cache.is_loaded() is True
+    fallback_release.set()
+    await inflight_fallback
+
+    # Snapshot was not overwritten by the pre-load_all fallback loader
+    assert cache.peek(1) == (True, _Entry(version=1, items=(1,)))
+    # Unpersisted key synthesizes default with zero DB reads
+    assert cache.peek(2) == (True, _Entry(version=0))
+    hits = 0
+    misses = 0
+
+    def _hit() -> None:
+        nonlocal hits
+        hits += 1
+
+    def _miss() -> None:
+        nonlocal misses
+        misses += 1
+
+    loaded_default = await cache.get_or_load(
+        2,
+        loader=AsyncMock(return_value=_Entry(version=99)),
+        on_hit=_hit,
+        on_miss=_miss,
+    )
+    assert loaded_default == _Entry(version=0)
+    assert hits == 1
+    assert misses == 0
+
+    # Invalidating a dirty key while its authoritative reload is in flight keeps it dirty
+    assert cache.invalidate(1) is True
+    assert cache.peek(1) == (False, None)
+
+    reload_started = asyncio.Event()
+    reload_release = asyncio.Event()
+    reload_calls = 0
+
+    async def _dirty_reload() -> _Entry:
+        nonlocal reload_calls
+        reload_calls += 1
+        if reload_calls == 1:
+            reload_started.set()
+            await reload_release.wait()
+            return _Entry(version=1, items=(10,))
+        return _Entry(version=2, items=(20,))
+
+    reload_task = asyncio.create_task(cache.get_or_load(1, loader=_dirty_reload))
+    await reload_started.wait()
+    assert cache.invalidate(1) is False
+    reload_release.set()
+    assert (await reload_task).version == 1
+    assert cache.peek(1) == (False, None)
+    assert (await cache.get_or_load(1, loader=_dirty_reload)).version == 2
+    assert cache.peek(1) == (True, _Entry(version=2, items=(20,)))
+
+    # is_valid returning False on a clean authoritative entry bypasses without mutating RAM or acquiring key lock
+    async def _bypass_loader() -> _Entry:
+        assert cache._locks.is_locked(1) is False
+        return _Entry(version=0, items=(77,))
+
+    bypassed = await cache.get_or_load(
+        1,
+        loader=_bypass_loader,
+        is_valid=lambda entry: entry.version >= 10,
+        on_hit=_hit,
+        on_miss=_miss,
+    )
+    assert bypassed == _Entry(version=0, items=(77,))
+    assert misses == 1
+    assert cache.peek(1) == (True, _Entry(version=2, items=(20,)))
+
+
+async def test_authoritative_cache_scope_refresh_on_waiter_and_mutations(
+    scoped_client: list[tuple[bool, int]],
+):
+    cache: AuthoritativeCache[int, _Entry] = AuthoritativeCache(
+        default_factory=lambda key: _Entry(version=0),
+        is_default=lambda entry: entry.version == 0 and not entry.items,
+    )
+
+    # Waiter blocked on key lock refreshes scope when it acquires the lock
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = 0
+
+    async def _scope_changing_loader() -> _Entry:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await release.wait()
+            scoped_client[0] = (True, 2)
+            return _Entry(version=1, items=(1,))
+        return _Entry(version=2, items=(2,))
+
+    first = asyncio.create_task(cache.get_or_load(1, loader=_scope_changing_loader))
+    await started.wait()
+    waiter = asyncio.create_task(cache.get_or_load(1, loader=_scope_changing_loader))
+    await asyncio.sleep(0)
+    release.set()
+    assert (await first).version == 1
+    assert (await waiter).version == 2
+    assert cache.peek(1) == (True, _Entry(version=2, items=(2,)))
+
+    # update_if_cached in fallback skips uncached keys and updates cached ones
+    assert cache.update_if_cached(99, updater=lambda e: _Entry(version=e.version + 1)) is False
+    assert cache.update_if_cached(1, updater=lambda e: _Entry(version=e.version + 1, items=e.items)) is True
+    assert cache.peek(1) == (True, _Entry(version=3, items=(2,)))
+
+    # transform_active_entries updates fallback entries in active scope only
+    assert (
+        cache.transform_active_entries(
+            updater=lambda e: _Entry(version=e.version + 10, items=e.items) if e.version < 10 else None
+        )
+        == 1
+    )
+    assert cache.peek(1) == (True, _Entry(version=13, items=(2,)))
+
+    # Switch to authoritative mode and test sparse default removal, delete, set, and run_mutation
+    assert await cache.load_all(loader=AsyncMock(return_value={1: _Entry(version=1, items=(1,))})) is True
+    assert cache.update_if_cached(1, updater=lambda _e: _Entry(version=0)) is True
+    assert 1 not in cache._entries  # sparse default pruned from backing dict
+    assert cache.peek(1) == (True, _Entry(version=0))
+
+    assert cache.set(1, value=_Entry(version=4, items=(4,))) is True
+    assert cache.peek(1) == (True, _Entry(version=4, items=(4,)))
+    assert cache.delete(1) is True
+    assert cache.peek(1) == (True, _Entry(version=0))
+
+    # run_mutation: clean rollback preserves cache; cancellation and ambiguous commit invalidate only that key
+    assert cache.set(2, value=_Entry(version=5, items=(5,))) is True
+    with pytest.raises(RuntimeError, match="clean rollback"):
+        await cache.run_mutation(
+            2,
+            operation=AsyncMock(side_effect=RuntimeError("clean rollback")),
+            on_commit=lambda _res, _scope: None,
+        )
+    assert cache.peek(2) == (True, _Entry(version=5, items=(5,)))
+
+    with pytest.raises(asyncio.CancelledError):
+        await cache.run_mutation(
+            2,
+            operation=AsyncMock(side_effect=asyncio.CancelledError()),
+            on_commit=lambda _res, _scope: None,
+        )
+    assert cache.peek(2) == (False, None)
+    assert cache.peek(1) == (True, _Entry(version=0))
+
+    # Stale-scope mutation failure does not invalidate newer scope
+    assert cache.set(2, value=_Entry(version=6, items=(6,))) is True
+    tx_started = asyncio.Event()
+    tx_release = asyncio.Event()
+
+    async def _ambiguous_old_scope(_session) -> None:
+        tx_started.set()
+        await tx_release.wait()
+        raise mark_commit_ambiguous(ConnectionResetError("ack lost"))
+
+    old_tx = asyncio.create_task(
+        cache.run_mutation(
+            2,
+            operation=_ambiguous_old_scope,
+            on_commit=lambda _res, _scope: None,
+        )
+    )
+    await tx_started.wait()
+    scoped_client[0] = (True, 3)
+    assert await cache.load_all(loader=AsyncMock(return_value={2: _Entry(version=7, items=(7,))})) is True
+    tx_release.set()
+    with pytest.raises(ConnectionResetError):
+        await old_tx
+    assert cache.peek(2) == (True, _Entry(version=7, items=(7,)))

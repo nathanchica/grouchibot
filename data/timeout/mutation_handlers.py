@@ -3,18 +3,17 @@ from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data import client
-from data.common.errors import is_commit_ambiguous_error
+from data.common.cache import should_invalidate_cache_on_error
 from data.common.retry import run_transaction
 from data.common.types import SnowflakeInput
 from data.common.validators import CurrTimeInput
 from data.timeout import executors
 from data.timeout.cache import (
-    apply_cached_user_timeout_delete,
-    apply_cached_user_timeout_upsert,
-    clear_timeouts_cache,
-    invalidate_server_timeouts_cache,
+    clear_user_timeout_cache,
+    delete_cached_user_timeout,
     prune_cached_expired_user_timeouts,
-    user_timeout_lock,
+    put_cached_user_timeout,
+    run_user_timeout_mutation,
 )
 from data.timeout.models import UserTimeout
 from data.timeout.validators import DeleteUserTimeoutInput, UpdateUserTimeoutInput
@@ -28,7 +27,7 @@ async def handle_update_user_timeout(
     expires_at: datetime,
     curr_time: datetime,
 ) -> UserTimeout:
-    """Validates timeout inputs, upserts the timeout transactionally, and invalidates server cache."""
+    """Validates timeout inputs, upserts the timeout transactionally, and writes through to cache."""
     params = UpdateUserTimeoutInput(
         server_id=server_id,
         user_id=user_id,
@@ -47,18 +46,12 @@ async def handle_update_user_timeout(
             curr_time=params.curr_time,
         )
 
-    async with user_timeout_lock(server_id=params.server_id):
-        scope = client.get_client_cache_scope()
-        try:
-            saved = await run_transaction(_write, idempotent=True)
-        except BaseException as err:
-            # Clean rollbacks leave Postgres unchanged, so keep the cached map intact;
-            # ambiguous commits and cancellations mark this server dirty for next-read reload.
-            if not isinstance(err, Exception) or is_commit_ambiguous_error(exc=err):
-                invalidate_server_timeouts_cache(server_id=params.server_id, scope=scope)
-            raise
-        apply_cached_user_timeout_upsert(timeout=saved, scope=scope)
-        return saved
+    return await run_user_timeout_mutation(
+        server_id=params.server_id,
+        operation=_write,
+        on_commit=lambda saved, scope: put_cached_user_timeout(timeout=saved, scope=scope),
+        idempotent=True,
+    )
 
 
 async def handle_delete_user_timeout(
@@ -68,7 +61,7 @@ async def handle_delete_user_timeout(
     curr_time: datetime,
     include_expired: bool = False,
 ) -> UserTimeout | None:
-    """Validates inputs, deletes the timeout row transactionally, and updates server cache."""
+    """Validates inputs, deletes the timeout row transactionally, and writes through to cache."""
     params = DeleteUserTimeoutInput(
         server_id=server_id,
         user_id=user_id,
@@ -85,20 +78,15 @@ async def handle_delete_user_timeout(
             include_expired=params.include_expired,
         )
 
-    async with user_timeout_lock(server_id=params.server_id):
-        scope = client.get_client_cache_scope()
-        try:
-            deleted = await run_transaction(_write)
-        except BaseException as err:
-            if not isinstance(err, Exception) or is_commit_ambiguous_error(exc=err):
-                invalidate_server_timeouts_cache(server_id=params.server_id, scope=scope)
-            raise
-        apply_cached_user_timeout_delete(
+    return await run_user_timeout_mutation(
+        server_id=params.server_id,
+        operation=_write,
+        on_commit=lambda _deleted, scope: delete_cached_user_timeout(
             server_id=params.server_id,
             user_id=params.user_id,
             scope=scope,
-        )
-        return deleted
+        ),
+    )
 
 
 async def handle_delete_expired_user_timeouts(*, curr_time: datetime) -> int:
@@ -115,8 +103,8 @@ async def handle_delete_expired_user_timeouts(*, curr_time: datetime) -> int:
     try:
         deleted_count = await run_transaction(_write)
     except BaseException as err:
-        if not isinstance(err, Exception) or is_commit_ambiguous_error(exc=err):
-            clear_timeouts_cache(scope=scope)
+        if should_invalidate_cache_on_error(exc=err):
+            clear_user_timeout_cache(scope=scope)
         raise
     if deleted_count > 0:
         prune_cached_expired_user_timeouts(curr_time=params.curr_time, scope=scope)

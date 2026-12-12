@@ -1,30 +1,30 @@
-from contextlib import AbstractAsyncContextManager
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
+from types import MappingProxyType
+from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data import client
 from data.client import ClientCacheScope
+from data.common.cache import AuthoritativeCache
 from data.common.retry import run_read
 from data.common.validators import ensure_utc_datetime
 from data.metrics.constants import MetricName, MetricUserType
 from data.timeout import executors
 from data.timeout.models import UserTimeout
-from utils.lock import KeyedAsyncLock
 from utils.metrics import increment_metric
 
-# Authoritative once `load_user_timeouts_cache()` runs at startup: reads evaluate `expires_at > curr_time`
-# in memory, mutations serialize per `server_id` via `_server_locks` and write through on commit,
-# and ambiguous commits/cancellations mark that single `server_id` dirty for next-read reload.
-# `_fallback_cache` serves unpreloaded calls (e.g., isolated unit tests).
-_server_locks: KeyedAsyncLock[int] = KeyedAsyncLock()
-_loaded_scope: ClientCacheScope | None = None
+_EMPTY_TIMEOUTS: Final[Mapping[int, UserTimeout]] = MappingProxyType({})
+
+
+@dataclass(frozen=True, slots=True)
+class _ServerTimeoutsEntry:
+    loaded_at: datetime
+    timeouts: Mapping[int, UserTimeout]
+
+
 _loaded_at: datetime | None = None
-_authoritative_timeouts: dict[int, dict[int, UserTimeout]] = {}
-_server_loaded_at: dict[int, datetime] = {}
-_dirty_servers: set[int] = set()
-_fallback_cache: dict[tuple[ClientCacheScope, int], tuple[datetime, dict[int, UserTimeout]]] = {}
-_fallback_generation: int = 0
 
 
 def clone_user_timeout(*, timeout: UserTimeout) -> UserTimeout:
@@ -38,116 +38,64 @@ def clone_user_timeout(*, timeout: UserTimeout) -> UserTimeout:
     )
 
 
-def user_timeout_lock(*, server_id: int) -> AbstractAsyncContextManager[None]:
-    """Returns the per-server async lock serializing `server_id` timeout mutations and dirty reloads."""
-    return _server_locks.acquire(server_id)
+def _default_timeouts_entry(server_id: int) -> _ServerTimeoutsEntry:
+    del server_id
+    if _loaded_at is None:
+        raise RuntimeError("Authoritative timeout cache is not loaded")
+    return _ServerTimeoutsEntry(loaded_at=_loaded_at, timeouts=_EMPTY_TIMEOUTS)
+
+
+def _is_default_timeouts_entry(entry: _ServerTimeoutsEntry) -> bool:
+    return not entry.timeouts and _loaded_at is not None and entry.loaded_at <= _loaded_at
+
+
+_user_timeout_cache: AuthoritativeCache[int, _ServerTimeoutsEntry] = AuthoritativeCache(
+    default_factory=_default_timeouts_entry,
+    is_default=_is_default_timeouts_entry,
+)
 
 
 def is_user_timeout_cache_loaded() -> bool:
     """Returns True when the authoritative startup timeout cache is populated for the active client scope."""
-    return _loaded_scope == client.get_client_cache_scope()
+    return _user_timeout_cache.is_loaded()
 
 
-async def load_user_timeouts_cache(*, curr_time: datetime) -> int:
+async def load_user_timeout_cache(*, curr_time: datetime) -> int:
     """Loads all active `UserTimeout` rows across all servers into the authoritative in-memory cache."""
-    global _loaded_scope, _loaded_at, _authoritative_timeouts
+    global _loaded_at
     resolved_curr_time = ensure_utc_datetime(curr_time)
-    scope = client.get_client_cache_scope()
-
-    async def _read(session: AsyncSession) -> list[UserTimeout]:
-        return await executors.select_all_active_user_timeouts(
-            session=session,
-            curr_time=resolved_curr_time,
-        )
-
-    rows = await run_read(_read)
-    if client.get_client_cache_scope() != scope:
-        return 0
-
-    grouped: dict[int, dict[int, UserTimeout]] = {}
     total = 0
-    for row in rows:
-        if row.expires_at > resolved_curr_time:
-            grouped.setdefault(row.server_id, {})[row.user_id] = clone_user_timeout(timeout=row)
-            total += 1
 
-    _authoritative_timeouts = grouped
-    _loaded_scope = scope
+    async def _load() -> dict[int, _ServerTimeoutsEntry]:
+        nonlocal total
+
+        async def _read(session: AsyncSession) -> list[UserTimeout]:
+            return await executors.select_all_active_user_timeouts(
+                session=session,
+                curr_time=resolved_curr_time,
+            )
+
+        rows = await run_read(_read)
+        grouped: dict[int, dict[int, UserTimeout]] = {}
+        total = 0
+        for row in rows:
+            if row.expires_at > resolved_curr_time:
+                grouped.setdefault(row.server_id, {})[row.user_id] = clone_user_timeout(timeout=row)
+                total += 1
+        return {
+            server_id: _ServerTimeoutsEntry(loaded_at=resolved_curr_time, timeouts=user_map)
+            for server_id, user_map in grouped.items()
+        }
+
+    committed = await _user_timeout_cache.load_all(loader=_load)
+    if not committed:
+        return 0
     _loaded_at = resolved_curr_time
-    _server_loaded_at.clear()
-    _dirty_servers.clear()
-    _fallback_cache.clear()
     return total
 
 
-async def _get_cached_server_timeouts(*, server_id: int, curr_time: datetime) -> dict[int, UserTimeout]:
-    resolved_curr_time = ensure_utc_datetime(curr_time)
-    scope = client.get_client_cache_scope()
-    if _loaded_scope == scope and _loaded_at is not None and server_id not in _dirty_servers:
-        floor = _server_loaded_at.get(server_id, _loaded_at)
-        if resolved_curr_time >= floor:
-            increment_metric(
-                server_id=server_id,
-                metric_key=MetricName.CACHE_USER_TIMEOUT_HIT,
-                user_type=MetricUserType.SYSTEM,
-            )
-            return _authoritative_timeouts.get(server_id, {})
-
-        increment_metric(
-            server_id=server_id,
-            metric_key=MetricName.CACHE_USER_TIMEOUT_MISS,
-            user_type=MetricUserType.SYSTEM,
-        )
-
-        async def _historical_read(session: AsyncSession) -> list[UserTimeout]:
-            return await executors.select_server_timeouts(
-                session=session,
-                server_id=server_id,
-                curr_time=resolved_curr_time,
-                include_expired=False,
-            )
-
-        historical_rows = await run_read(_historical_read)
-        return {item.user_id: item for item in historical_rows if item.expires_at > resolved_curr_time}
-
-    if _loaded_scope != scope:
-        fallback_entry = _fallback_cache.get((scope, server_id))
-        if fallback_entry is not None and resolved_curr_time >= fallback_entry[0]:
-            increment_metric(
-                server_id=server_id,
-                metric_key=MetricName.CACHE_USER_TIMEOUT_HIT,
-                user_type=MetricUserType.SYSTEM,
-            )
-            return fallback_entry[1]
-
-    async with _server_locks.acquire(server_id):
-        if _loaded_scope == scope and _loaded_at is not None and server_id not in _dirty_servers:
-            floor = _server_loaded_at.get(server_id, _loaded_at)
-            if resolved_curr_time >= floor:
-                increment_metric(
-                    server_id=server_id,
-                    metric_key=MetricName.CACHE_USER_TIMEOUT_HIT,
-                    user_type=MetricUserType.SYSTEM,
-                )
-                return _authoritative_timeouts.get(server_id, {})
-
-        if _loaded_scope != scope:
-            fallback_entry = _fallback_cache.get((scope, server_id))
-            if fallback_entry is not None and resolved_curr_time >= fallback_entry[0]:
-                increment_metric(
-                    server_id=server_id,
-                    metric_key=MetricName.CACHE_USER_TIMEOUT_HIT,
-                    user_type=MetricUserType.SYSTEM,
-                )
-                return fallback_entry[1]
-
-        increment_metric(
-            server_id=server_id,
-            metric_key=MetricName.CACHE_USER_TIMEOUT_MISS,
-            user_type=MetricUserType.SYSTEM,
-        )
-        gen_before = _fallback_generation
-
+async def _get_server_timeouts_entry(*, server_id: int, resolved_curr_time: datetime) -> _ServerTimeoutsEntry:
+    async def _load() -> _ServerTimeoutsEntry:
         async def _read(session: AsyncSession) -> list[UserTimeout]:
             return await executors.select_server_timeouts(
                 session=session,
@@ -158,24 +106,33 @@ async def _get_cached_server_timeouts(*, server_id: int, curr_time: datetime) ->
 
         active = await run_read(_read)
         active_map = {item.user_id: item for item in active if item.expires_at > resolved_curr_time}
-        if client.get_client_cache_scope() == scope:
-            if _loaded_scope == scope:
-                if active_map:
-                    _authoritative_timeouts[server_id] = active_map
-                else:
-                    _authoritative_timeouts.pop(server_id, None)
-                _server_loaded_at[server_id] = resolved_curr_time
-                _dirty_servers.discard(server_id)
-            elif _fallback_generation == gen_before:
-                _fallback_cache[(scope, server_id)] = (resolved_curr_time, active_map)
-        return active_map
+        return _ServerTimeoutsEntry(
+            loaded_at=resolved_curr_time,
+            timeouts=active_map or _EMPTY_TIMEOUTS,
+        )
+
+    return await _user_timeout_cache.get_or_load(
+        server_id,
+        loader=_load,
+        is_valid=lambda entry: resolved_curr_time >= entry.loaded_at,
+        on_hit=lambda: increment_metric(
+            server_id=server_id,
+            metric_key=MetricName.CACHE_USER_TIMEOUT_HIT,
+            user_type=MetricUserType.SYSTEM,
+        ),
+        on_miss=lambda: increment_metric(
+            server_id=server_id,
+            metric_key=MetricName.CACHE_USER_TIMEOUT_MISS,
+            user_type=MetricUserType.SYSTEM,
+        ),
+    )
 
 
 async def get_cached_user_timeout(*, server_id: int, user_id: int, curr_time: datetime) -> UserTimeout | None:
     """Returns a cloned cached active `UserTimeout` for `(server_id, user_id)`, or `None`."""
     resolved_curr_time = ensure_utc_datetime(curr_time)
-    cached = await _get_cached_server_timeouts(server_id=server_id, curr_time=resolved_curr_time)
-    item = cached.get(user_id)
+    entry = await _get_server_timeouts_entry(server_id=server_id, resolved_curr_time=resolved_curr_time)
+    item = entry.timeouts.get(user_id)
     if item is None or item.expires_at <= resolved_curr_time:
         return None
     return clone_user_timeout(timeout=item)
@@ -184,67 +141,47 @@ async def get_cached_user_timeout(*, server_id: int, user_id: int, curr_time: da
 async def get_cached_server_timeouts(*, server_id: int, curr_time: datetime) -> dict[int, UserTimeout]:
     """Returns a cloned cached `{user_id: UserTimeout}` map of active timeouts for `server_id`."""
     resolved_curr_time = ensure_utc_datetime(curr_time)
-    cached = await _get_cached_server_timeouts(server_id=server_id, curr_time=resolved_curr_time)
+    entry = await _get_server_timeouts_entry(server_id=server_id, resolved_curr_time=resolved_curr_time)
     return {
-        uid: clone_user_timeout(timeout=item) for uid, item in cached.items() if item.expires_at > resolved_curr_time
+        uid: clone_user_timeout(timeout=item)
+        for uid, item in entry.timeouts.items()
+        if item.expires_at > resolved_curr_time
     }
 
 
-def apply_cached_user_timeout_upsert(
+def put_cached_user_timeout(
     *,
     timeout: UserTimeout,
     scope: ClientCacheScope | None = None,
 ) -> bool:
     """Updates an authoritative or already-cached fallback server timeout map with `timeout`."""
-    active_scope = client.get_client_cache_scope()
-    if scope is not None and active_scope != scope:
-        return False
 
-    if _loaded_scope == active_scope:
-        if timeout.server_id in _dirty_servers:
-            return False
-        _authoritative_timeouts.setdefault(timeout.server_id, {})[timeout.user_id] = clone_user_timeout(timeout=timeout)
-        return True
+    def _apply(current: _ServerTimeoutsEntry) -> _ServerTimeoutsEntry:
+        updated = dict(current.timeouts)
+        updated[timeout.user_id] = clone_user_timeout(timeout=timeout)
+        return _ServerTimeoutsEntry(loaded_at=current.loaded_at, timeouts=updated)
 
-    fallback_entry = _fallback_cache.get((active_scope, timeout.server_id))
-    if fallback_entry is None:
-        return False
-    fetched_curr_time, cached_map = fallback_entry
-    updated = dict(cached_map)
-    updated[timeout.user_id] = clone_user_timeout(timeout=timeout)
-    _fallback_cache[(active_scope, timeout.server_id)] = (fetched_curr_time, updated)
-    return True
+    return _user_timeout_cache.update_if_cached(timeout.server_id, updater=_apply, scope=scope)
 
 
-def apply_cached_user_timeout_delete(
+def delete_cached_user_timeout(
     *,
     server_id: int,
     user_id: int,
     scope: ClientCacheScope | None = None,
 ) -> bool:
     """Removes `user_id` from an authoritative or already-cached fallback server timeout map."""
-    active_scope = client.get_client_cache_scope()
-    if scope is not None and active_scope != scope:
-        return False
 
-    if _loaded_scope == active_scope:
-        if server_id in _dirty_servers:
-            return False
-        server_map = _authoritative_timeouts.get(server_id)
-        if server_map is None or user_id not in server_map:
-            return False
-        del server_map[user_id]
-        if not server_map:
-            _authoritative_timeouts.pop(server_id, None)
-        return True
+    def _apply(current: _ServerTimeoutsEntry) -> _ServerTimeoutsEntry | None:
+        if user_id not in current.timeouts:
+            return None
+        remaining = {uid: item for uid, item in current.timeouts.items() if uid != user_id}
+        return _ServerTimeoutsEntry(
+            loaded_at=current.loaded_at,
+            timeouts=remaining or _EMPTY_TIMEOUTS,
+        )
 
-    fallback_entry = _fallback_cache.get((active_scope, server_id))
-    if fallback_entry is None:
-        return False
-    fetched_curr_time, cached_map = fallback_entry
-    updated = {uid: item for uid, item in cached_map.items() if uid != user_id}
-    _fallback_cache[(active_scope, server_id)] = (fetched_curr_time, updated)
-    return True
+    return _user_timeout_cache.update_if_cached(server_id, updater=_apply, scope=scope)
 
 
 def prune_cached_expired_user_timeouts(
@@ -253,68 +190,52 @@ def prune_cached_expired_user_timeouts(
     scope: ClientCacheScope | None = None,
 ) -> int:
     """Removes expired timeout entries across active-scope cached server maps."""
-    global _fallback_generation
-    active_scope = client.get_client_cache_scope()
-    if scope is not None and active_scope != scope:
-        return 0
-
     resolved_curr_time = ensure_utc_datetime(curr_time)
     pruned = 0
-    if _loaded_scope == active_scope:
-        for server_id, server_map in list(_authoritative_timeouts.items()):
-            remaining = {uid: item for uid, item in server_map.items() if item.expires_at > resolved_curr_time}
-            removed = len(server_map) - len(remaining)
-            if removed > 0:
-                if remaining:
-                    _authoritative_timeouts[server_id] = remaining
-                else:
-                    _authoritative_timeouts.pop(server_id, None)
-                pruned += removed
-        return pruned
 
-    _fallback_generation += 1
-    for key, entry in list(_fallback_cache.items()):
-        if key[0] != active_scope:
-            continue
-        fetched_curr_time, cached_map = entry
-        remaining = {uid: item for uid, item in cached_map.items() if item.expires_at > resolved_curr_time}
-        removed = len(cached_map) - len(remaining)
-        if removed > 0:
-            _fallback_cache[key] = (fetched_curr_time, remaining)
-            pruned += removed
+    def _prune_entry(entry: _ServerTimeoutsEntry) -> _ServerTimeoutsEntry | None:
+        nonlocal pruned
+        remaining = {uid: item for uid, item in entry.timeouts.items() if item.expires_at > resolved_curr_time}
+        removed = len(entry.timeouts) - len(remaining)
+        if removed == 0:
+            return None
+        pruned += removed
+        return _ServerTimeoutsEntry(
+            loaded_at=max(entry.loaded_at, resolved_curr_time),
+            timeouts=remaining or _EMPTY_TIMEOUTS,
+        )
+
+    _user_timeout_cache.transform_active_entries(updater=_prune_entry, scope=scope)
     return pruned
 
 
-def invalidate_server_timeouts_cache(
+def invalidate_user_timeout_cache(
     *,
     server_id: int,
     scope: ClientCacheScope | None = None,
 ) -> bool:
     """Marks `server_id` dirty (or drops fallback entry) so the next read refreshes from Postgres."""
-    global _fallback_generation
-    active_scope = client.get_client_cache_scope()
-    if scope is not None and active_scope != scope:
-        return False
-
-    _fallback_generation += 1
-    if _loaded_scope == active_scope:
-        had_entry = _authoritative_timeouts.pop(server_id, None) is not None
-        _server_loaded_at.pop(server_id, None)
-        was_clean = server_id not in _dirty_servers
-        _dirty_servers.add(server_id)
-        return had_entry or was_clean
-    return _fallback_cache.pop((active_scope, server_id), None) is not None
+    return _user_timeout_cache.invalidate(server_id, scope=scope)
 
 
-def clear_timeouts_cache(*, scope: ClientCacheScope | None = None) -> None:
+def clear_user_timeout_cache(*, scope: ClientCacheScope | None = None) -> None:
     """Clears all authoritative and fallback server timeout cache entries."""
-    global _fallback_generation, _loaded_scope, _loaded_at
-    if scope is not None and client.get_client_cache_scope() != scope:
-        return
-    _fallback_generation += 1
-    _loaded_scope = None
-    _loaded_at = None
-    _authoritative_timeouts.clear()
-    _server_loaded_at.clear()
-    _dirty_servers.clear()
-    _fallback_cache.clear()
+    global _loaded_at
+    if _user_timeout_cache.clear(scope=scope):
+        _loaded_at = None
+
+
+async def run_user_timeout_mutation[R](
+    *,
+    server_id: int,
+    operation: Callable[[AsyncSession], Awaitable[R]],
+    on_commit: Callable[[R, ClientCacheScope], None],
+    idempotent: bool = False,
+) -> R:
+    """Serializes a `server_id` timeout transaction and writes through or invalidates on commit ambiguity."""
+    return await _user_timeout_cache.run_mutation(
+        server_id,
+        operation=operation,
+        on_commit=on_commit,
+        idempotent=idempotent,
+    )

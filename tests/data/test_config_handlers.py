@@ -13,7 +13,7 @@ from data import client
 from data.common.errors import RoleOverlapError, mark_commit_ambiguous
 from data.config import cache as config_cache
 from data.config import executors
-from data.config.cache import clear_server_config_cache, load_server_configs_cache
+from data.config.cache import clear_server_config_cache, load_server_config_cache
 from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
 from data.config.models import ServerConfig, ServerConfigRole
 from data.config.mutations import delete_server_config, update_server_config
@@ -283,7 +283,7 @@ async def test_get_server_config_records_unified_hit_and_miss_metrics(monkeypatc
     assert counter_map[MetricName.CACHE_SERVER_CONFIG_HIT] == (1, MetricUserType.SYSTEM)
 
 
-async def test_load_server_configs_cache_authoritative_reads_and_dirty_recovery(
+async def test_load_server_config_cache_authoritative_reads_and_dirty_recovery(
     monkeypatch: pytest.MonkeyPatch,
 ):
     curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
@@ -298,7 +298,7 @@ async def test_load_server_configs_cache_authoritative_reads_and_dirty_recovery(
     monkeypatch.setattr(executors, "select_server_config", select_one_mock)
 
     assert config_cache.is_server_config_cache_loaded() is False
-    assert await load_server_configs_cache() == 1
+    assert await load_server_config_cache() == 1
     assert config_cache.is_server_config_cache_loaded() is True
     select_all_mock.assert_awaited_once()
 
@@ -333,6 +333,32 @@ async def test_load_server_configs_cache_authoritative_reads_and_dirty_recovery(
     assert (await get_server_config(server_id=111)).embed_color == EmbedColor.BLUE
     select_one_mock.assert_awaited_once()
 
+    # Invalidating a dirty server while its reload is in flight discards the stale reload result
+    assert config_cache.invalidate_server_config_cache(server_id=111) is True
+    reload_started = asyncio.Event()
+    reload_release = asyncio.Event()
+    reload_calls = 0
+
+    async def _slow_reload(*, session, server_id):
+        del session
+        nonlocal reload_calls
+        reload_calls += 1
+        if reload_calls == 1:
+            reload_started.set()
+            await reload_release.wait()
+            return ServerConfig(server_id=server_id, embed_color=EmbedColor.RED, roles=[])
+        return ServerConfig(server_id=server_id, embed_color=EmbedColor.GREEN, roles=[])
+
+    monkeypatch.setattr(executors, "select_server_config", _slow_reload)
+    reload_task = asyncio.create_task(get_server_config(server_id=111))
+    await reload_started.wait()
+    assert config_cache.invalidate_server_config_cache(server_id=111) is False
+    reload_release.set()
+    assert (await reload_task).embed_color == EmbedColor.RED
+    assert config_cache.peek_cached_server_config(server_id=111) is None
+    assert (await get_server_config(server_id=111)).embed_color == EmbedColor.GREEN
+    assert reload_calls == 2
+
 
 async def test_config_mutations_serialize_per_server_and_guard_scope_changes(
     monkeypatch: pytest.MonkeyPatch,
@@ -341,7 +367,7 @@ async def test_config_mutations_serialize_per_server_and_guard_scope_changes(
     current_scope = (True, 1)
     monkeypatch.setattr(client, "get_client_cache_scope", lambda: current_scope)
     monkeypatch.setattr(executors, "select_all_server_configs", AsyncMock(return_value=[]))
-    await load_server_configs_cache()
+    await load_server_config_cache()
 
     # Concurrent updates for the same server_id execute serially via KeyedAsyncLock (commit A -> B stays B in RAM)
     first_in_tx = asyncio.Event()

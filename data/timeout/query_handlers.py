@@ -28,14 +28,11 @@ async def handle_get_user_timeout(
     )
 
     if params.use_cache and not params.include_expired:
-        timeout = await get_cached_user_timeout(
+        return await get_cached_user_timeout(
             server_id=params.server_id,
             user_id=params.user_id,
             curr_time=params.curr_time,
         )
-        if timeout is None or timeout.expires_at <= params.curr_time:
-            return None
-        return timeout
 
     async def _read(session: AsyncSession) -> UserTimeout | None:
         return await executors.select_user_timeout(
