@@ -10,10 +10,10 @@ from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from data import client
-from data.common.errors import RoleOverlapError
+from data.common.errors import RoleOverlapError, mark_commit_ambiguous
 from data.config import cache as config_cache
 from data.config import executors
-from data.config.cache import clear_server_config_cache, preload_server_configs_cache
+from data.config.cache import clear_server_config_cache, load_server_configs_cache
 from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
 from data.config.models import ServerConfig, ServerConfigRole
 from data.config.mutations import delete_server_config, update_server_config
@@ -219,9 +219,20 @@ async def test_delete_server_config_writes_default_through_and_invalidates_on_er
     assert after.embed_color == DEFAULT_EMBED_COLOR
     assert select_mock.await_count == 1
 
-    # Failed delete invalidates cache so next read queries DB
+    # Clean rollback preserves cache (does not cause extra DB read)
     monkeypatch.setattr(executors, "delete_server_config_row", AsyncMock(side_effect=RuntimeError("tx failed")))
     with pytest.raises(RuntimeError, match="tx failed"):
+        await delete_server_config(server_id=111)
+    await get_server_config(server_id=111)
+    assert select_mock.await_count == 1
+
+    # Ambiguous commit error invalidates only that server's cache so next read reloads from DB
+    monkeypatch.setattr(
+        executors,
+        "delete_server_config_row",
+        AsyncMock(side_effect=mark_commit_ambiguous(ConnectionResetError("commit ack dropped"))),
+    )
+    with pytest.raises(ConnectionResetError, match="commit ack dropped"):
         await delete_server_config(server_id=111)
     await get_server_config(server_id=111)
     assert select_mock.await_count == 2
@@ -272,70 +283,98 @@ async def test_get_server_config_records_unified_hit_and_miss_metrics(monkeypatc
     assert counter_map[MetricName.CACHE_SERVER_CONFIG_HIT] == (1, MetricUserType.SYSTEM)
 
 
-def test_server_config_cache_ttl_configuration():
-    assert config_cache.SERVER_CONFIG_CACHE_TTL_SECONDS == 90_000
-    assert config_cache._config_cache._cache.ttl == config_cache.SERVER_CONFIG_CACHE_TTL_SECONDS
-
-
-async def test_preload_server_configs_cache_populates_defaults_and_skips_concurrent_mutations(
+async def test_load_server_configs_cache_authoritative_reads_and_dirty_recovery(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    select_many_mock = AsyncMock()
-    monkeypatch.setattr(executors, "select_server_configs", select_many_mock)
-    assert await preload_server_configs_cache(server_ids=[]) == 0
-    select_many_mock.assert_not_awaited()
-
+    curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     cfg_111 = ServerConfig(
         server_id=111,
         embed_color=EmbedColor.GOLD,
         roles=[ServerConfigRole(server_id=111, role_id=10, role_type=ServerConfigRoleType.ADMIN)],
     )
-    select_many_mock.return_value = [cfg_111]
-    select_one_mock = AsyncMock()
+    select_all_mock = AsyncMock(return_value=[cfg_111])
+    select_one_mock = AsyncMock(return_value=ServerConfig(server_id=111, embed_color=EmbedColor.BLUE, roles=[]))
+    monkeypatch.setattr(executors, "select_all_server_configs", select_all_mock)
     monkeypatch.setattr(executors, "select_server_config", select_one_mock)
 
-    populated = await preload_server_configs_cache(server_ids=[111, 222, 111])
-    assert populated == 2
-    select_many_mock.assert_awaited_once()
+    assert config_cache.is_server_config_cache_loaded() is False
+    assert await load_server_configs_cache() == 1
+    assert config_cache.is_server_config_cache_loaded() is True
+    select_all_mock.assert_awaited_once()
 
-    # Both configured and unconfigured guilds are now cached without hitting DB
+    # Configured and unconfigured guilds both serve from RAM with zero DB queries
     loaded_111 = await get_server_config(server_id=111)
     loaded_222 = await get_server_config(server_id=222)
     assert loaded_111.embed_color == EmbedColor.GOLD
     assert loaded_111.admin_role_ids == [10]
     assert loaded_222.embed_color == DEFAULT_EMBED_COLOR
+    assert config_cache.peek_cached_server_config(server_id=111) is not None
+    assert config_cache.peek_cached_server_config(server_id=222) is not None
     select_one_mock.assert_not_awaited()
 
-    # Concurrent mutation while preload read is in-flight prevents stale overwrite
-    clear_server_config_cache()
-    started = asyncio.Event()
-    release = asyncio.Event()
+    # Ambiguous commit error marks only server 111 dirty; server 222 stays cached
+    monkeypatch.setattr(
+        executors,
+        "upsert_server_config_row",
+        AsyncMock(side_effect=mark_commit_ambiguous(ConnectionResetError("commit dropped"))),
+    )
+    with pytest.raises(ConnectionResetError):
+        await update_server_config(server_id=111, curr_time=curr_time, embed_color=EmbedColor.BLUE)
 
-    async def _slow_select_many(*, session, server_ids):
-        del session, server_ids
-        started.set()
-        await release.wait()
-        return [ServerConfig(server_id=111, embed_color=EmbedColor.RED, roles=[])]
+    assert config_cache.peek_cached_server_config(server_id=111) is None
+    assert config_cache.peek_cached_server_config(server_id=222) is not None
 
-    monkeypatch.setattr(executors, "select_server_configs", _slow_select_many)
-    preload_task = asyncio.create_task(preload_server_configs_cache(server_ids=[111, 222]))
-    await started.wait()
+    reloaded_111 = await get_server_config(server_id=111)
+    assert reloaded_111.embed_color == EmbedColor.BLUE
+    select_one_mock.assert_awaited_once()
+    assert config_cache.peek_cached_server_config(server_id=111) is not None
 
-    fresh_111 = ServerConfig(server_id=111, embed_color=EmbedColor.GREEN, roles=[])
-    config_cache.put_cached_server_config(config=fresh_111)
-    release.set()
-
-    assert await preload_task == 1
-    assert (await get_server_config(server_id=111)).embed_color == EmbedColor.GREEN
+    # Repeat read uses refreshed authoritative cache with no extra DB query
+    assert (await get_server_config(server_id=111)).embed_color == EmbedColor.BLUE
+    select_one_mock.assert_awaited_once()
 
 
-async def test_config_mutations_guard_cache_invalidation_across_scope_and_generation_changes(
+async def test_config_mutations_serialize_per_server_and_guard_scope_changes(
     monkeypatch: pytest.MonkeyPatch,
 ):
     curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     current_scope = (True, 1)
     monkeypatch.setattr(client, "get_client_cache_scope", lambda: current_scope)
+    monkeypatch.setattr(executors, "select_all_server_configs", AsyncMock(return_value=[]))
+    await load_server_configs_cache()
 
+    # Concurrent updates for the same server_id execute serially via KeyedAsyncLock (commit A -> B stays B in RAM)
+    first_in_tx = asyncio.Event()
+    release_first = asyncio.Event()
+    order: list[str] = []
+
+    async def _ordered_upsert(*, session, server_id, curr_time, embed_color, **_kwargs):
+        del session, server_id, curr_time
+        label = "first" if embed_color == EmbedColor.RED else "second"
+        order.append(f"start:{label}")
+        if label == "first":
+            first_in_tx.set()
+            await release_first.wait()
+        order.append(f"end:{label}")
+        return ServerConfig(server_id=111, embed_color=embed_color, roles=[])
+
+    monkeypatch.setattr(executors, "upsert_server_config_row", _ordered_upsert)
+    first_task = asyncio.create_task(
+        update_server_config(server_id=111, curr_time=curr_time, embed_color=EmbedColor.RED)
+    )
+    await first_in_tx.wait()
+    second_task = asyncio.create_task(
+        update_server_config(server_id=111, curr_time=curr_time, embed_color=EmbedColor.GREEN)
+    )
+    await asyncio.sleep(0)
+    assert order == ["start:first"]
+
+    release_first.set()
+    await asyncio.gather(first_task, second_task)
+    assert order == ["start:first", "end:first", "start:second", "end:second"]
+    assert (await get_server_config(server_id=111)).embed_color == EmbedColor.GREEN
+
+    # Mutations started in an old client scope must not invalidate/overwrite a newer scope's cache
     new_cfg = ServerConfig(server_id=111, embed_color=EmbedColor.TEAL, roles=[])
     for step in ("update", "delete"):
         started = asyncio.Event()
@@ -350,7 +389,7 @@ async def test_config_mutations_guard_cache_invalidation_across_scope_and_genera
         ):
             _started.set()
             await _release.wait()
-            raise RuntimeError(f"{_step} failed")
+            raise mark_commit_ambiguous(RuntimeError(f"{_step} failed"))
 
         current_scope = (True, 1)
         if step == "update":
@@ -372,16 +411,3 @@ async def test_config_mutations_guard_cache_invalidation_across_scope_and_genera
 
         assert config_cache.peek_cached_server_config(server_id=111) is not None
         assert config_cache.peek_cached_server_config(server_id=111).embed_color == EmbedColor.TEAL  # type: ignore[union-attr]
-
-    scope_token, gen_before = config_cache.get_server_config_cache_token()
-    clear_server_config_cache()
-    config_cache.put_cached_server_config(config=new_cfg)
-    assert (
-        config_cache.invalidate_server_config_cache(
-            server_id=111,
-            scope=scope_token,
-            cache_generation=gen_before,
-        )
-        is False
-    )
-    assert config_cache.peek_cached_server_config(server_id=111) is not None

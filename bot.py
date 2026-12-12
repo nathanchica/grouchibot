@@ -18,7 +18,7 @@ from data.client import (
     is_configured_database_url,
     ping_database,
 )
-from data.config.cache import preload_server_configs_cache
+from data.config.cache import clear_server_config_cache, load_server_configs_cache
 from data.metrics.constants import (
     LATENCY_MENTION_PREFIX,
     LATENCY_SLASH_PREFIX,
@@ -30,7 +30,11 @@ from data.metrics.constants import (
     slash_command_metric_key,
 )
 from data.metrics.mutations import flush_usage_metrics
-from data.timeout.cache import preload_server_timeouts_cache
+from data.timeout.cache import (
+    clear_timeouts_cache,
+    load_user_timeouts_cache,
+    prune_cached_expired_user_timeouts,
+)
 from handlers.common import (
     get_command_metric_outcome,
     get_mention_metric_command,
@@ -42,8 +46,6 @@ from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     UserRestriction,
     check_user_restriction,
-    peek_user_restriction,
-    warm_user_restriction_cache,
 )
 from services.errors import DatabaseUnavailableError, RestrictionVerificationError, is_database_error
 from services.metrics import (
@@ -351,31 +353,29 @@ class GrouchiCommandTree(app_commands.CommandTree):
         is_autocomplete = interaction.type is discord.InteractionType.autocomplete
         guild_id = self._resolve_guild_id(interaction)
         if is_autocomplete:
-            found, restriction = peek_user_restriction(guild_id=guild_id, user=interaction.user)
-            if not found:
-                try:
-                    restriction = await check_user_restriction(
-                        guild_id=guild_id,
-                        user=interaction.user,
-                        guild=getattr(interaction, "guild", None),
-                        log_timeout_as_warning=True,
-                    )
-                except DatabaseUnavailableError:
-                    self._record_autocomplete_metric(
-                        interaction=interaction,
-                        outcome=MetricOutcome.DB_ERROR,
-                        guild_id=guild_id,
-                    )
-                    await self._send_empty_autocomplete(interaction=interaction)
-                    return False
-                except RestrictionVerificationError:
-                    self._record_autocomplete_metric(
-                        interaction=interaction,
-                        outcome=MetricOutcome.ERROR,
-                        guild_id=guild_id,
-                    )
-                    await self._send_empty_autocomplete(interaction=interaction)
-                    return False
+            try:
+                restriction = await check_user_restriction(
+                    guild_id=guild_id,
+                    user=interaction.user,
+                    guild=getattr(interaction, "guild", None),
+                    log_timeout_as_warning=True,
+                )
+            except DatabaseUnavailableError:
+                self._record_autocomplete_metric(
+                    interaction=interaction,
+                    outcome=MetricOutcome.DB_ERROR,
+                    guild_id=guild_id,
+                )
+                await self._send_empty_autocomplete(interaction=interaction)
+                return False
+            except RestrictionVerificationError:
+                self._record_autocomplete_metric(
+                    interaction=interaction,
+                    outcome=MetricOutcome.ERROR,
+                    guild_id=guild_id,
+                )
+                await self._send_empty_autocomplete(interaction=interaction)
+                return False
 
             if restriction is not None:
                 self._record_autocomplete_metric(
@@ -393,32 +393,6 @@ class GrouchiCommandTree(app_commands.CommandTree):
             return True
 
         policy = self._resolve_defer_policy(interaction=interaction)
-        if policy is SlashDeferPolicy.OPTIMISTIC_MODAL:
-            found, restriction = peek_user_restriction(guild_id=guild_id, user=interaction.user)
-            if found:
-                if restriction is not None:
-                    raise UserRestrictedAppError(restriction=restriction)
-                return True
-            schedule_fn = getattr(self.client, "schedule_restriction_cache_warm", None)
-            if callable(schedule_fn):
-                schedule_fn(guild_id=guild_id)
-            return True
-
-        if policy is SlashDeferPolicy.PUBLIC_IF_COLD:
-            found, restriction = peek_user_restriction(guild_id=guild_id, user=interaction.user)
-            if found:
-                if restriction is not None:
-                    raise UserRestrictedAppError(restriction=restriction)
-                return True
-            if not await self._defer_before_restriction_check(interaction=interaction, ephemeral=None):
-                return False
-            await self._run_app_command_restriction_check(
-                interaction=interaction,
-                guild_id=guild_id,
-                timeout=COLD_START_RESTRICTION_LOOKUP_SECONDS,
-            )
-            return True
-
         if policy in (SlashDeferPolicy.PUBLIC, SlashDeferPolicy.EPHEMERAL):
             ephemeral = True if policy is SlashDeferPolicy.EPHEMERAL else None
             if not await self._defer_before_restriction_check(interaction=interaction, ephemeral=ephemeral):
@@ -636,36 +610,6 @@ class GrouchiBot(commands.Bot):
             raise UserRestrictedCommandError(restriction=restriction)
         return True
 
-    def schedule_restriction_cache_warm(self, *, guild_id: int) -> None:
-        """Schedules a one-shot background warmup of restriction caches after a cold optimistic modal open."""
-        if not (self.connect_db and is_client_initialized()):
-            return
-        task = asyncio.create_task(
-            warm_user_restriction_cache(guild_id=guild_id),
-            name=f"grouchibot-warm-restriction-cache-{guild_id}",
-        )
-        self._background_tasks.add(task)
-        task.add_done_callback(self._background_tasks.discard)
-
-    async def _run_restriction_cache_preload(self, *, curr_time: datetime) -> None:
-        """Preloads server configs and active timeouts for joined guilds during an existing DB wake."""
-        if not (self.connect_db and is_client_initialized()):
-            return
-        guild_ids = [
-            guild.id
-            for guild in getattr(self, "guilds", ())
-            if isinstance(getattr(guild, "id", None), int) and not isinstance(guild.id, bool) and guild.id > 0
-        ]
-        if not guild_ids:
-            return
-        try:
-            await asyncio.gather(
-                preload_server_configs_cache(server_ids=guild_ids),
-                preload_server_timeouts_cache(server_ids=guild_ids, curr_time=curr_time),
-            )
-        except Exception:
-            logger.warning("Background restriction cache preload failed", exc_info=True)
-
     async def _run_availability_expiration_sweep(self, *, curr_time: datetime) -> bool:
         """Sweeps expired special-date overrides when DB is enabled and initialized."""
         if not (self.connect_db and is_client_initialized()):
@@ -685,11 +629,7 @@ class GrouchiBot(commands.Bot):
             if self.is_closed():
                 break
             if swept:
-                # Best-effort preload rides on the same daily wake; preload failures do not trigger
-                # hourly retries so an idle Neon instance is not woken repeatedly (matching snapshots).
-                await self._run_restriction_cache_preload(curr_time=started_at)
-                if self.is_closed():
-                    break
+                prune_cached_expired_user_timeouts(curr_time=started_at)
             delay_to_next_utc_day = _next_utc_day_delay_seconds(
                 started_at=started_at,
                 finished_at=_utc_now(),
@@ -711,11 +651,10 @@ class GrouchiBot(commands.Bot):
         )
         if snapshot_count is None:
             return None
-        # Consolidate expired special-date override cleanup and restriction cache preloading onto the
-        # daily UTC snapshot wake so idle days stay at a single housekeeping DB wake. Expired overrides
-        # are already ignored on read, so a transient sweep error safely retries on the next UTC day.
+        # Consolidate expired special-date override cleanup onto the daily UTC snapshot wake so
+        # idle days stay at a single housekeeping DB wake, and prune expired in-memory timeouts.
         await self._run_availability_expiration_sweep(curr_time=curr_time)
-        await self._run_restriction_cache_preload(curr_time=curr_time)
+        prune_cached_expired_user_timeouts(curr_time=curr_time)
         return snapshot_count
 
     async def setup_hook(self):
@@ -734,6 +673,15 @@ class GrouchiBot(commands.Bot):
                 init_client()
                 await ping_database()
                 logger.info("PostgreSQL connected and initialized.")
+                config_count, timeout_count = await asyncio.gather(
+                    load_server_configs_cache(),
+                    load_user_timeouts_cache(curr_time=_utc_now()),
+                )
+                logger.info(
+                    "Preloaded authoritative caches (%d server configs, %d active user timeouts).",
+                    config_count,
+                    timeout_count,
+                )
             except Exception as e:
                 logger.error("Failed to connect/initialize PostgreSQL: %s", e, exc_info=True)
                 raise
@@ -809,6 +757,8 @@ class GrouchiBot(commands.Bot):
                     finally:
                         if self.connect_db:
                             await close_client()
+                            clear_server_config_cache()
+                            clear_timeouts_cache()
 
     async def invoke(self, context: commands.Context, /) -> None:
         """Deduplicates edited mention commands once a command invocation succeeds on that message."""

@@ -414,11 +414,28 @@ async def test_setup_hook_connect_db_true_validates_database_and_propagates_cog_
         patch("bot.is_configured_database_url", return_value=True),
         patch("bot.init_client"),
         patch("bot.ping_database", new=AsyncMock()),
+        patch("bot.load_server_configs_cache", new=AsyncMock(return_value=1)),
+        patch("bot.load_user_timeouts_cache", new=AsyncMock(return_value=0)),
         patch("bot.os.listdir", return_value=["config.py"]),
         patch.object(bot, "load_extension", new=AsyncMock(side_effect=RuntimeError("bad cog"))),
         pytest.raises(RuntimeError, match="bad cog"),
     ):
         await bot.setup_hook()
+    assert bot.error_alert_handler is None
+
+    # Startup cache preload failure aborts cog loading without starting error alerter
+    with (
+        patch("bot.require_alert_webhook_url", return_value=webhook_url),
+        patch("bot.is_configured_database_url", return_value=True),
+        patch("bot.init_client"),
+        patch("bot.ping_database", new=AsyncMock()),
+        patch("bot.load_server_configs_cache", new=AsyncMock(side_effect=RuntimeError("cache load failed"))),
+        patch("bot.load_user_timeouts_cache", new=AsyncMock(return_value=0)),
+        patch.object(bot, "load_extension", new=AsyncMock()) as mock_load_ext,
+        pytest.raises(RuntimeError, match="cache load failed"),
+    ):
+        await bot.setup_hook()
+    mock_load_ext.assert_not_awaited()
     assert bot.error_alert_handler is None
 
 
@@ -427,6 +444,7 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
     mock_handler = MagicMock()
     mock_handler.start = MagicMock()
     mock_handler.aclose = AsyncMock()
+    startup_time = datetime(2026, 12, 11, 12, 0, 0, tzinfo=UTC)
 
     bot_with_db = GrouchiBot(connect_db=True)
     with (
@@ -435,6 +453,9 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
         patch("bot.is_configured_database_url", return_value=True),
         patch("bot.init_client") as mock_init_client,
         patch("bot.ping_database", new=AsyncMock()) as mock_ping,
+        patch("bot._utc_now", return_value=startup_time),
+        patch("bot.load_server_configs_cache", new=AsyncMock(return_value=2)) as mock_load_configs,
+        patch("bot.load_user_timeouts_cache", new=AsyncMock(return_value=1)) as mock_load_timeouts,
         patch("bot.os.listdir", return_value=["time.py"]),
         patch.object(bot_with_db, "load_extension", new=AsyncMock()) as mock_load_ext,
     ):
@@ -444,27 +465,37 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
     mock_handler.start.assert_called_once_with()
     mock_init_client.assert_called_once_with()
     mock_ping.assert_awaited_once_with()
+    mock_load_configs.assert_awaited_once_with()
+    mock_load_timeouts.assert_awaited_once_with(curr_time=startup_time)
     mock_load_ext.assert_awaited_once_with("cogs.time")
     assert bot_with_db.error_alert_handler is mock_handler
 
     with (
         patch("bot.close_client", new=AsyncMock()) as mock_close_client,
         patch("bot.close_classicrank_client", new=AsyncMock()) as mock_close_classicrank,
+        patch("bot.clear_server_config_cache") as mock_clear_configs,
+        patch("bot.clear_timeouts_cache") as mock_clear_timeouts,
     ):
         await bot_with_db.close()
     mock_handler.aclose.assert_awaited_once_with()
     mock_close_classicrank.assert_awaited_once_with()
     mock_close_client.assert_awaited_once_with()
+    mock_clear_configs.assert_called_once_with()
+    mock_clear_timeouts.assert_called_once_with()
     assert bot_with_db.error_alert_handler is None
 
     bot_no_db = GrouchiBot(connect_db=False)
     with (
         patch("bot.close_client", new=AsyncMock()) as mock_close_client,
         patch("bot.close_classicrank_client", new=AsyncMock()) as mock_close_classicrank,
+        patch("bot.clear_server_config_cache") as mock_clear_configs,
+        patch("bot.clear_timeouts_cache") as mock_clear_timeouts,
     ):
         await bot_no_db.close()
     mock_close_classicrank.assert_awaited_once_with()
     mock_close_client.assert_not_awaited()
+    mock_clear_configs.assert_not_called()
+    mock_clear_timeouts.assert_not_called()
 
 
 async def test_close_still_closes_client_and_clears_state_when_alert_handler_aclose_raises():
@@ -590,6 +621,8 @@ async def test_setup_hook_daily_snapshot_flushes_swept_and_passive_metrics_in_si
         patch("bot.is_configured_database_url", return_value=True),
         patch("bot.init_client"),
         patch("bot.ping_database", new=AsyncMock()),
+        patch("bot.load_server_configs_cache", new=AsyncMock(return_value=0)),
+        patch("bot.load_user_timeouts_cache", new=AsyncMock(return_value=0)),
         patch("bot.os.listdir", return_value=[]),
         patch("bot.close_client", new=AsyncMock()),
         patch("bot.close_classicrank_client", new=AsyncMock()),
@@ -701,33 +734,6 @@ async def test_daily_availability_maintenance_fallback_loop_schedule_and_retry(
         await bot._daily_availability_maintenance_loop()
 
     assert near_midnight_delays == [901.0]
-
-    # Best-effort preload failures after a successful sweep still sleep until next UTC day (no hourly Neon wakes).
-    preload_fail_timestamps = iter(
-        [
-            datetime(2026, 12, 11, 10, 0, 0, tzinfo=UTC),
-            datetime(2026, 12, 11, 10, 0, 0, tzinfo=UTC),
-        ]
-    )
-    preload_fail_delays: list[float] = []
-
-    async def _stop_after_preload_fail_sleep(delay: float) -> None:
-        preload_fail_delays.append(delay)
-        raise asyncio.CancelledError
-
-    with (
-        patch("bot._utc_now", side_effect=lambda: next(preload_fail_timestamps)),
-        patch("bot.is_client_initialized", return_value=True),
-        patch.object(GrouchiBot, "guilds", new_callable=PropertyMock, return_value=[_make_guild(guild_id=111)]),
-        patch("bot.sweep_expired_special_availability", new=AsyncMock()),
-        patch("bot.preload_server_configs_cache", new=AsyncMock(side_effect=RuntimeError("preload down"))),
-        patch("bot.preload_server_timeouts_cache", new=AsyncMock(return_value=1)),
-        patch("bot._sleep", new=AsyncMock(side_effect=_stop_after_preload_fail_sleep)),
-        pytest.raises(asyncio.CancelledError),
-    ):
-        await bot._daily_availability_maintenance_loop()
-
-    assert preload_fail_delays == [50401.0]
 
 
 async def test_on_ready_schedules_fallback_availability_maintenance_only_when_metrics_disabled():
@@ -1837,87 +1843,23 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
     add_direct_ix.response.defer.assert_awaited_once_with()
     assert mock_chk.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
 
-    # 5. PUBLIC_IF_COLD: skips defer+DB on warm hit; defers then checks DB on cold miss
-    time_warm_ix = _make_policy_interaction(bot=bot, policy=SlashDeferPolicy.PUBLIC_IF_COLD, guild=guild)
-    with (
-        patch("bot.peek_user_restriction", return_value=(True, None)),
-        patch("bot.check_user_restriction", new=AsyncMock()) as mock_chk,
-    ):
-        assert await bot.tree.interaction_check(time_warm_ix) is True
-    time_warm_ix.response.defer.assert_not_awaited()
-    mock_chk.assert_not_awaited()
-
-    time_cold_ix = _make_policy_interaction(bot=bot, policy=SlashDeferPolicy.PUBLIC_IF_COLD, guild=guild)
-    with (
-        patch("bot.peek_user_restriction", return_value=(False, None)),
-        patch("bot.check_user_restriction", new=AsyncMock(return_value=None)) as mock_chk,
-    ):
-        assert await bot.tree.interaction_check(time_cold_ix) is True
-    time_cold_ix.response.defer.assert_awaited_once_with()
-    assert mock_chk.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
-
-    # 6. OPTIMISTIC_MODAL: warm allowed, warm restricted, cold miss schedules warmup without defer/DB
-    opt_warm_ok = _make_policy_interaction(bot=bot, policy=SlashDeferPolicy.OPTIMISTIC_MODAL, guild=guild)
-    with (
-        patch("bot.peek_user_restriction", return_value=(True, None)),
-        patch.object(bot, "schedule_restriction_cache_warm") as mock_warm,
-    ):
-        assert await bot.tree.interaction_check(opt_warm_ok) is True
-    opt_warm_ok.response.defer.assert_not_awaited()
-    mock_warm.assert_not_called()
-
-    opt_warm_blocked = _make_policy_interaction(bot=bot, policy=SlashDeferPolicy.OPTIMISTIC_MODAL, guild=guild)
-    with (
-        patch("bot.peek_user_restriction", return_value=(True, UserRestriction.blocked_role())),
-        pytest.raises(UserRestrictedAppError),
-    ):
-        await bot.tree.interaction_check(opt_warm_blocked)
-    opt_warm_blocked.response.defer.assert_not_awaited()
-
-    opt_cold = _make_policy_interaction(bot=bot, policy=SlashDeferPolicy.OPTIMISTIC_MODAL, guild=guild)
-    with (
-        patch("bot.peek_user_restriction", return_value=(False, None)),
-        patch("bot.check_user_restriction", new=AsyncMock()) as mock_chk,
-        patch.object(bot, "schedule_restriction_cache_warm") as mock_warm,
-    ):
-        assert await bot.tree.interaction_check(opt_cold) is True
-    opt_cold.response.defer.assert_not_awaited()
-    mock_chk.assert_not_awaited()
-    mock_warm.assert_called_once_with(guild_id=111)
-
-    # 7. Autocomplete uses peek when warm, and short timeout + warning log when cold
-    ac_warm = _make_policy_interaction(
+    # 5. Autocomplete runs restriction check with warning logging on cold timeout
+    ac_ix = _make_policy_interaction(
         bot=bot,
         policy=SlashDeferPolicy.PUBLIC,
         guild=guild,
         interaction_type=discord.InteractionType.autocomplete,
     )
-    with (
-        patch("bot.peek_user_restriction", return_value=(True, None)),
-        patch("bot.check_user_restriction", new=AsyncMock()) as mock_chk,
-    ):
-        assert await bot.tree.interaction_check(ac_warm) is True
-    mock_chk.assert_not_awaited()
-
-    ac_cold = _make_policy_interaction(
-        bot=bot,
-        policy=SlashDeferPolicy.PUBLIC,
-        guild=guild,
-        interaction_type=discord.InteractionType.autocomplete,
-    )
-    with (
-        patch("bot.peek_user_restriction", return_value=(False, None)),
-        patch("bot.check_user_restriction", new=AsyncMock(return_value=None)) as mock_chk,
-    ):
-        assert await bot.tree.interaction_check(ac_cold) is True
+    with patch("bot.check_user_restriction", new=AsyncMock(return_value=None)) as mock_chk:
+        assert await bot.tree.interaction_check(ac_ix) is True
     mock_chk.assert_awaited_once_with(
         guild_id=111,
-        user=ac_cold.user,
+        user=ac_ix.user,
         guild=guild,
         log_timeout_as_warning=True,
     )
 
-    # 8. Failed defer logs warning and returns False cleanly without invoking DB check
+    # 6. Failed defer logs warning and returns False cleanly without invoking DB check
     fail_defer_ix = _make_policy_interaction(bot=bot, policy=SlashDeferPolicy.PUBLIC, guild=guild)
     fail_defer_ix.response.defer = AsyncMock(
         side_effect=discord.HTTPException(MagicMock(status=404, reason="Unknown Interaction"), "expired")
@@ -1931,53 +1873,30 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
     assert any("Failed to defer app command" in rec.message for rec in caplog.records)
 
 
-async def test_schedule_restriction_cache_warm_and_preload_on_maintenance_wakes(
-    caplog: pytest.LogCaptureFixture,
-):
-    bot_no_db = GrouchiBot(connect_db=False)
-    bot_no_db.schedule_restriction_cache_warm(guild_id=111)
-    assert len(bot_no_db._background_tasks) == 0
-
+async def test_daily_maintenance_prunes_in_memory_timeouts_with_zero_db_preload():
     bot = GrouchiBot(connect_db=True, enable_error_alerts=False, enable_metrics=False)
-    with (
-        patch("bot.is_client_initialized", return_value=True),
-        patch("bot.warm_user_restriction_cache", new=AsyncMock()) as mock_warm,
-    ):
-        bot.schedule_restriction_cache_warm(guild_id=111)
-        assert len(bot._background_tasks) == 1
-        await asyncio.gather(*list(bot._background_tasks))
-    mock_warm.assert_awaited_once_with(guild_id=111)
-    assert len(bot._background_tasks) == 0
-
-    # _run_restriction_cache_preload preloads joined guilds and isolates preload errors
     curr_time = datetime(2026, 12, 11, 0, 5, 0, tzinfo=UTC)
     day = date(2026, 12, 11)
-    guild_1 = _make_guild(guild_id=111)
-    guild_2 = _make_guild(guild_id=222)
     with (
-        patch.object(GrouchiBot, "guilds", new_callable=PropertyMock, return_value=[guild_1, guild_2]),
         patch("bot.is_client_initialized", return_value=True),
         patch("bot.capture_bot_guild_snapshots", new=AsyncMock(return_value=2)),
         patch("bot.sweep_expired_special_availability", new=AsyncMock()),
-        patch("bot.preload_server_configs_cache", new=AsyncMock(return_value=2)) as mock_cfg_preload,
-        patch("bot.preload_server_timeouts_cache", new=AsyncMock(return_value=2)) as mock_to_preload,
+        patch("bot.prune_cached_expired_user_timeouts", return_value=1) as mock_prune,
     ):
         assert await bot._run_daily_snapshot_and_maintenance(day=day, curr_time=curr_time) == 2
-    mock_cfg_preload.assert_awaited_once_with(server_ids=[111, 222])
-    mock_to_preload.assert_awaited_once_with(server_ids=[111, 222], curr_time=curr_time)
+    mock_prune.assert_called_once_with(curr_time=curr_time)
 
-    # Preload failure logs warning and does not fail the snapshot wake
+    timestamps = iter([curr_time, curr_time])
     with (
-        caplog.at_level(logging.WARNING, logger="grouchibot"),
-        patch.object(GrouchiBot, "guilds", new_callable=PropertyMock, return_value=[guild_1]),
+        patch("bot._utc_now", side_effect=lambda: next(timestamps)),
         patch("bot.is_client_initialized", return_value=True),
-        patch("bot.capture_bot_guild_snapshots", new=AsyncMock(return_value=1)),
         patch("bot.sweep_expired_special_availability", new=AsyncMock()),
-        patch("bot.preload_server_configs_cache", new=AsyncMock(side_effect=RuntimeError("preload err"))),
-        patch("bot.preload_server_timeouts_cache", new=AsyncMock(return_value=1)),
+        patch("bot.prune_cached_expired_user_timeouts", return_value=1) as mock_loop_prune,
+        patch("bot._sleep", new=AsyncMock(side_effect=asyncio.CancelledError)),
+        pytest.raises(asyncio.CancelledError),
     ):
-        assert await bot._run_daily_snapshot_and_maintenance(day=day, curr_time=curr_time) == 1
-    assert any("Background restriction cache preload failed" in rec.message for rec in caplog.records)
+        await bot._daily_availability_maintenance_loop()
+    mock_loop_prune.assert_called_once_with(curr_time=curr_time)
 
 
 async def test_all_registered_slash_commands_define_explicit_defer_policy():

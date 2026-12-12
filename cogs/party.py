@@ -134,7 +134,7 @@ class PartyCog(
     @app_commands.command(
         name="create",
         description="Create a new party in this server",
-        extras=slash_defer_extras(SlashDeferPolicy.OPTIMISTIC_MODAL),
+        extras=slash_defer_extras(SlashDeferPolicy.NONE),
     )
     async def create_party_slash(self, interaction: discord.Interaction) -> None:
         """Opens the Create Party modal and posts a public party card on submit."""

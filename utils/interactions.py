@@ -17,8 +17,6 @@ class SlashDeferPolicy(StrEnum):
 
     PUBLIC = "public"
     EPHEMERAL = "ephemeral"
-    PUBLIC_IF_COLD = "public_if_cold"
-    OPTIMISTIC_MODAL = "optimistic_modal"
     NONE = "none"
     AVAILABILITY_VIEW = "availability_view"
     PARTY_ADD = "party_add"

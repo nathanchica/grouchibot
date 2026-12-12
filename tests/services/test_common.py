@@ -1,4 +1,3 @@
-import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -6,9 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
-from data.config.cache import clear_server_config_cache, put_cached_server_config
 from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor
-from data.timeout.cache import clear_timeouts_cache, get_cached_user_timeout
 from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS,
@@ -19,8 +16,6 @@ from services.common import (
     check_user_restriction,
     get_embed_color,
     is_role_at_or_above,
-    peek_user_restriction,
-    warm_user_restriction_cache,
 )
 from services.errors import (
     AdminPermissionError,
@@ -286,7 +281,7 @@ async def test_check_user_restriction_resolves_and_refreshes_member_roles_only_w
     idle_guild.fetch_member.assert_not_awaited()
 
 
-async def test_restriction_timeout_defaults_warning_logging_peek_and_warm(caplog: pytest.LogCaptureFixture):
+async def test_restriction_timeout_defaults_and_warning_logging(caplog: pytest.LogCaptureFixture):
     assert DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS == 2.0
     assert DEFAULT_TIMEOUT_LOOKUP_SECONDS == 2.0
     assert COLD_START_RESTRICTION_LOOKUP_SECONDS == 10.0
@@ -311,67 +306,3 @@ async def test_restriction_timeout_defaults_warning_logging_peek_and_warm(caplog
         rec.levelno == logging.WARNING and "Timed out loading server config" in rec.message for rec in caplog.records
     )
     assert not any(rec.levelno >= logging.ERROR for rec in caplog.records)
-
-    # peek_user_restriction returns (True, None) outside guilds and (False, None) on cold cache
-    assert peek_user_restriction(guild_id=None, user=member) == (True, None)
-    assert peek_user_restriction(guild_id=111, user=member) == (False, None)
-
-    clear_server_config_cache()
-    clear_timeouts_cache()
-    now = datetime.now(UTC)
-    expires_at = now + timedelta(minutes=15)
-    timeout = make_user_timeout(server_id=111, user_id=222, moderator_id=333, expires_at=expires_at)
-
-    # Warm config only -> still a miss until timeout cache is warm
-    put_cached_server_config(config=make_server_config(server_id=111, blocked_role_ids=[777]))
-    assert peek_user_restriction(guild_id=111, user=member, curr_time=now) == (False, None)
-
-    # Blocked role short-circuits even if timeout cache is cold
-    blocked_member = _make_member(roles=[777])
-    blocked_member.id = 222
-    assert peek_user_restriction(guild_id=111, user=blocked_member, curr_time=now) == (
-        True,
-        UserRestriction.blocked_role(),
-    )
-
-    # Missing role data on non-user object cannot verify blocklist synchronously
-    assert peek_user_restriction(guild_id=111, user=222, curr_time=now) == (False, None)
-
-    # Warm timeout cache via get_cached_user_timeout
-    with patch(
-        "data.timeout.cache.run_read",
-        new=AsyncMock(return_value={222: timeout}),
-    ):
-        await get_cached_user_timeout(server_id=111, user_id=222, curr_time=now)
-    assert peek_user_restriction(guild_id=111, user=member, curr_time=now) == (
-        True,
-        UserRestriction.timeout(expires_at=expires_at),
-    )
-    allowed_member = _make_member(roles=[555])
-    allowed_member.id = 444
-    assert peek_user_restriction(guild_id=111, user=allowed_member, curr_time=now) == (True, None)
-
-    # warm_user_restriction_cache warms both concurrently, swallows failures, and re-raises CancelledError
-    with (
-        patch("services.common.get_server_config", new=AsyncMock()) as mock_cfg,
-        patch("services.common.get_cached_server_timeouts", new=AsyncMock()) as mock_to,
-    ):
-        await warm_user_restriction_cache(guild_id=111, curr_time=now)
-    mock_cfg.assert_awaited_once_with(server_id=111)
-    mock_to.assert_awaited_once_with(server_id=111, curr_time=now)
-
-    caplog.clear()
-    with (
-        caplog.at_level(logging.WARNING, logger="services.common"),
-        patch("services.common.get_server_config", new=AsyncMock(side_effect=RuntimeError("db cold"))),
-        patch("services.common.get_cached_server_timeouts", new=AsyncMock(return_value={})),
-    ):
-        await warm_user_restriction_cache(guild_id=111, curr_time=now)
-    assert "Best-effort restriction cache warmup failed for server 111" in caplog.text
-
-    with (
-        patch("services.common.get_server_config", new=AsyncMock(side_effect=asyncio.CancelledError())),
-        patch("services.common.get_cached_server_timeouts", new=AsyncMock(return_value={})),
-        pytest.raises(asyncio.CancelledError),
-    ):
-        await warm_user_restriction_cache(guild_id=111, curr_time=now)

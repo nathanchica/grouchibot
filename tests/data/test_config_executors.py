@@ -8,8 +8,8 @@ from data.common.types import UNSET
 from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
 from data.config.executors import (
     delete_server_config_row,
+    select_all_server_configs,
     select_server_config,
-    select_server_configs,
     sync_server_config_roles,
     upsert_server_config_row,
 )
@@ -50,22 +50,19 @@ async def test_select_server_config_compiles_pg_sql_and_options():
     assert await select_server_config(session=session, server_id=999) is None
 
 
-async def test_select_server_configs_short_circuits_empty_and_deduplicates():
+async def test_select_all_server_configs_compiles_pg_sql_and_options():
     session = _mock_session()
-    assert await select_server_configs(session=session, server_ids=[]) == []
-    session.scalars.assert_not_awaited()
-
     cfg = ServerConfig(server_id=111, embed_color=EmbedColor.BLURPLE, roles=[])
     scalars_result = MagicMock()
     scalars_result.all.return_value = [cfg]
     session.scalars.return_value = scalars_result
 
-    loaded = await select_server_configs(session=session, server_ids=[111, 222, 111])
+    loaded = await select_all_server_configs(session=session)
     assert loaded == [cfg]
     statement = session.scalars.await_args.args[0]
     sql, params = _compile_pg(statement)
-    assert "FROM server_configs WHERE server_configs.server_id IN" in sql
-    assert list(params.values()) == [[111, 222]]
+    assert sql.endswith("FROM server_configs")
+    assert params == {}
     assert statement._execution_options.get("populate_existing") is True
     assert len(statement._with_options) == 1
 

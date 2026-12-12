@@ -8,11 +8,9 @@ from typing import Final, Self
 import discord
 
 from data.common.validators import ensure_utc_datetime
-from data.config.cache import peek_cached_server_config
 from data.config.constants import DEFAULT_EMBED_COLOR
 from data.config.models import ServerConfig
 from data.config.queries import get_server_config
-from data.timeout.cache import get_cached_server_timeouts, peek_cached_user_timeout
 from data.timeout.models import UserTimeout
 from data.timeout.queries import get_user_timeout
 from services.context import GuildContext
@@ -177,79 +175,6 @@ def _extract_restriction_user_id(*, user: object) -> int | str:
     if user_id is None or isinstance(user, bool) or isinstance(user_id, bool):
         raise ValueError("user must provide an id")
     return user_id
-
-
-def _resolve_numeric_snowflake(*, value: object) -> int | None:
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    if isinstance(value, str) and value.isdigit():
-        return int(value)
-    return None
-
-
-def peek_user_restriction(
-    *,
-    guild_id: int | str | None,
-    user: object,
-    curr_time: datetime | None = None,
-) -> tuple[bool, UserRestriction | None]:
-    """Synchronously checks cached restriction state, returning `(cache_hit, restriction_or_none)`."""
-    if guild_id is None:
-        return True, None
-
-    user_id = _extract_restriction_user_id(user=user)
-    server_id = _resolve_numeric_snowflake(value=guild_id)
-    numeric_user_id = _resolve_numeric_snowflake(value=user_id)
-    if server_id is None or numeric_user_id is None:
-        return False, None
-
-    config = peek_cached_server_config(server_id=server_id)
-    if config is None:
-        return False, None
-
-    if config.blocked_role_ids:
-        if not has_member_role_data(user=user):
-            return False, None
-        if is_role_blocked(user=user, blocked_role_ids=config.blocked_role_ids):
-            return True, UserRestriction.blocked_role()
-
-    found_timeout, active_timeout = peek_cached_user_timeout(
-        server_id=server_id,
-        user_id=numeric_user_id,
-        curr_time=resolve_now(now=curr_time),
-    )
-    if not found_timeout:
-        return False, None
-    if active_timeout is not None:
-        return True, UserRestriction.timeout(expires_at=active_timeout.expires_at)
-    return True, None
-
-
-async def warm_user_restriction_cache(
-    *,
-    guild_id: int,
-    curr_time: datetime | None = None,
-    timeout: float = COLD_START_RESTRICTION_LOOKUP_SECONDS,
-) -> None:
-    """Best-effort concurrent warmup of `ServerConfig` and `UserTimeout` caches for `guild_id`."""
-    resolved_now = resolve_now(now=curr_time)
-    results = await asyncio.gather(
-        asyncio.wait_for(get_server_config(server_id=guild_id), timeout=timeout),
-        asyncio.wait_for(
-            get_cached_server_timeouts(server_id=guild_id, curr_time=resolved_now),
-            timeout=timeout,
-        ),
-        return_exceptions=True,
-    )
-    for item in results:
-        if isinstance(item, asyncio.CancelledError):
-            raise item
-        if isinstance(item, BaseException):
-            logger.warning(
-                "Best-effort restriction cache warmup failed for server %s",
-                guild_id,
-                exc_info=item,
-            )
 
 
 async def check_user_restriction(
