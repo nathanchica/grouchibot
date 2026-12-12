@@ -20,13 +20,13 @@ from bot import (
 )
 from cogs.config import ConfigCog
 from cogs.help import HelpCog
-from data.timeout.models import UserTimeout
-from handlers.common import mark_mention_command_succeeded
-from services.command_errors import (
+from core.command_errors import (
     DatabaseUnavailableCheckFailure,
     RestrictionVerificationCheckFailure,
     UserRestrictedCheckFailure,
 )
+from data.timeout.models import UserTimeout
+from handlers.common import mark_mention_command_succeeded
 from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, UserRestriction
 from services.errors import (
     DatabaseUnavailableError,
@@ -555,10 +555,10 @@ async def test_setup_hook_daily_snapshot_flushes_swept_and_passive_metrics_in_si
         patch("bot.os.listdir", return_value=[]),
         patch("bot.close_client", new=AsyncMock()),
         patch("bot.close_classicrank_client", new=AsyncMock()),
-        patch("services.maintenance.is_client_initialized", return_value=True),
+        patch("core.maintenance.is_client_initialized", return_value=True),
         patch("bot.capture_bot_guild_snapshots", new=mock_snapshot),
         patch("bot.flush_usage_metrics", new=mock_flush),
-        patch("services.maintenance.sweep_expired_special_availability", new=mock_sweep),
+        patch("core.maintenance.sweep_expired_special_availability", new=mock_sweep),
     ):
         try:
             await bot.setup_hook()

@@ -3,15 +3,15 @@ from unittest.mock import patch
 
 import pytest
 
-from data.metrics.constants import MetricUserType
-from handlers.common import set_mention_metric_command
-from services.command_resolution import (
+from core.command_resolution import (
     extract_interaction_option_value,
     interaction_timing_key,
     record_actor_if_guild_human,
     resolve_interaction_command_name,
     resolve_mention_command_name,
 )
+from data.metrics.constants import MetricUserType
+from handlers.common import set_mention_metric_command
 
 
 def _interaction(*, id: object = 1, command_name: object = None, data: object = None) -> SimpleNamespace:
@@ -90,13 +90,13 @@ def test_resolve_mention_command_name_prefers_custom_then_qualified_then_unknown
     ],
 )
 def test_record_actor_if_guild_human_skips_invalid_actors(guild_id: int | None, user: object):
-    with patch("services.command_resolution.record_actor_activity") as mock_record:
+    with patch("core.command_resolution.record_actor_activity") as mock_record:
         record_actor_if_guild_human(guild_id=guild_id, user=user, user_type=MetricUserType.REGULAR)
     mock_record.assert_not_called()
 
 
 def test_record_actor_if_guild_human_records_human_guild_users():
-    with patch("services.command_resolution.record_actor_activity") as mock_record:
+    with patch("core.command_resolution.record_actor_activity") as mock_record:
         record_actor_if_guild_human(
             guild_id=1,
             user=SimpleNamespace(id=5, bot=False),

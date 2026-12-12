@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from services.maintenance import (
+from core.maintenance import (
     DAILY_MAINTENANCE_RETRY_SECONDS,
     get_next_utc_day_delay_seconds,
     run_availability_expiration_sweep,
@@ -44,15 +44,15 @@ def test_next_utc_day_delay_seconds_targets_one_second_past_next_utc_midnight():
 
 async def test_run_availability_expiration_sweep_skips_without_db_or_initialized_client():
     with (
-        patch("services.maintenance.is_client_initialized", return_value=True),
-        patch("services.maintenance.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
+        patch("core.maintenance.is_client_initialized", return_value=True),
+        patch("core.maintenance.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
     ):
         assert await run_availability_expiration_sweep(curr_time=CURR_TIME, connect_db=False) is False
     mock_sweep.assert_not_awaited()
 
     with (
-        patch("services.maintenance.is_client_initialized", return_value=False),
-        patch("services.maintenance.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
+        patch("core.maintenance.is_client_initialized", return_value=False),
+        patch("core.maintenance.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
     ):
         assert await run_availability_expiration_sweep(curr_time=CURR_TIME, connect_db=True) is False
     mock_sweep.assert_not_awaited()
@@ -60,16 +60,16 @@ async def test_run_availability_expiration_sweep_skips_without_db_or_initialized
 
 async def test_run_availability_expiration_sweep_runs_and_suppresses_failures(caplog: pytest.LogCaptureFixture):
     with (
-        patch("services.maintenance.is_client_initialized", return_value=True),
-        patch("services.maintenance.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
+        patch("core.maintenance.is_client_initialized", return_value=True),
+        patch("core.maintenance.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
     ):
         assert await run_availability_expiration_sweep(curr_time=CURR_TIME, connect_db=True) is True
     mock_sweep.assert_awaited_once_with(curr_time=CURR_TIME)
 
     with (
-        caplog.at_level(logging.ERROR, logger="services.maintenance"),
-        patch("services.maintenance.is_client_initialized", return_value=True),
-        patch("services.maintenance.sweep_expired_special_availability", new=AsyncMock(side_effect=RuntimeError("x"))),
+        caplog.at_level(logging.ERROR, logger="core.maintenance"),
+        patch("core.maintenance.is_client_initialized", return_value=True),
+        patch("core.maintenance.sweep_expired_special_availability", new=AsyncMock(side_effect=RuntimeError("x"))),
     ):
         assert await run_availability_expiration_sweep(curr_time=CURR_TIME, connect_db=True) is False
     assert any("Background availability override expiration sweep failed" in rec.message for rec in caplog.records)
@@ -87,11 +87,9 @@ async def test_run_daily_maintenance_sweeps_then_prunes_and_still_prunes_when_sw
         return 1
 
     with (
-        patch("services.maintenance.is_client_initialized", return_value=True),
-        patch(
-            "services.maintenance.sweep_expired_special_availability", new=AsyncMock(side_effect=_sweep)
-        ) as mock_sweep,
-        patch("services.maintenance.prune_cached_expired_user_timeouts", side_effect=_prune) as mock_prune,
+        patch("core.maintenance.is_client_initialized", return_value=True),
+        patch("core.maintenance.sweep_expired_special_availability", new=AsyncMock(side_effect=_sweep)) as mock_sweep,
+        patch("core.maintenance.prune_cached_expired_user_timeouts", side_effect=_prune) as mock_prune,
     ):
         assert await run_daily_maintenance(curr_time=CURR_TIME, connect_db=True) is True
     assert call_order == ["sweep", "prune"]
@@ -100,17 +98,17 @@ async def test_run_daily_maintenance_sweeps_then_prunes_and_still_prunes_when_sw
 
     # Sweep failure is suppressed and the in-memory prune still runs.
     with (
-        patch("services.maintenance.is_client_initialized", return_value=True),
-        patch("services.maintenance.sweep_expired_special_availability", new=AsyncMock(side_effect=RuntimeError("x"))),
-        patch("services.maintenance.prune_cached_expired_user_timeouts") as mock_prune,
+        patch("core.maintenance.is_client_initialized", return_value=True),
+        patch("core.maintenance.sweep_expired_special_availability", new=AsyncMock(side_effect=RuntimeError("x"))),
+        patch("core.maintenance.prune_cached_expired_user_timeouts") as mock_prune,
     ):
         assert await run_daily_maintenance(curr_time=CURR_TIME, connect_db=True) is False
     mock_prune.assert_called_once_with(curr_time=CURR_TIME)
 
     # No DB: sweep is skipped, but the in-memory prune still runs.
     with (
-        patch("services.maintenance.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
-        patch("services.maintenance.prune_cached_expired_user_timeouts") as mock_prune,
+        patch("core.maintenance.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
+        patch("core.maintenance.prune_cached_expired_user_timeouts") as mock_prune,
     ):
         assert await run_daily_maintenance(curr_time=CURR_TIME, connect_db=False) is False
     mock_sweep.assert_not_awaited()
@@ -145,12 +143,12 @@ async def test_run_daily_maintenance_loop_schedule_and_retry(caplog: pytest.LogC
         return outcome
 
     with (
-        caplog.at_level(logging.ERROR, logger="services.maintenance"),
-        patch("services.maintenance._utc_now", side_effect=lambda: next(timestamps)),
-        patch("services.maintenance.is_client_initialized", return_value=True),
-        patch("services.maintenance.sweep_expired_special_availability", new=AsyncMock(side_effect=_sweep_side_effect)),
-        patch("services.maintenance.prune_cached_expired_user_timeouts"),
-        patch("services.maintenance._sleep", new=AsyncMock(side_effect=_sleep_side_effect)),
+        caplog.at_level(logging.ERROR, logger="core.maintenance"),
+        patch("core.maintenance._utc_now", side_effect=lambda: next(timestamps)),
+        patch("core.maintenance.is_client_initialized", return_value=True),
+        patch("core.maintenance.sweep_expired_special_availability", new=AsyncMock(side_effect=_sweep_side_effect)),
+        patch("core.maintenance.prune_cached_expired_user_timeouts"),
+        patch("core.maintenance._sleep", new=AsyncMock(side_effect=_sleep_side_effect)),
         pytest.raises(asyncio.CancelledError),
     ):
         await run_daily_maintenance_loop(is_closed=_never_closed, connect_db=True)
@@ -172,14 +170,14 @@ async def test_run_daily_maintenance_loop_schedule_and_retry(caplog: pytest.LogC
         raise asyncio.CancelledError
 
     with (
-        patch("services.maintenance._utc_now", side_effect=lambda: next(near_midnight_timestamps)),
-        patch("services.maintenance.is_client_initialized", return_value=True),
+        patch("core.maintenance._utc_now", side_effect=lambda: next(near_midnight_timestamps)),
+        patch("core.maintenance.is_client_initialized", return_value=True),
         patch(
-            "services.maintenance.sweep_expired_special_availability",
+            "core.maintenance.sweep_expired_special_availability",
             new=AsyncMock(side_effect=RuntimeError("db still down")),
         ),
-        patch("services.maintenance.prune_cached_expired_user_timeouts"),
-        patch("services.maintenance._sleep", new=AsyncMock(side_effect=_stop_after_sleep)),
+        patch("core.maintenance.prune_cached_expired_user_timeouts"),
+        patch("core.maintenance._sleep", new=AsyncMock(side_effect=_stop_after_sleep)),
         pytest.raises(asyncio.CancelledError),
     ):
         await run_daily_maintenance_loop(is_closed=_never_closed, connect_db=True)
@@ -191,11 +189,11 @@ async def test_run_daily_maintenance_loop_prunes_timeouts_even_when_sweep_fails(
     for sweep in (AsyncMock(), AsyncMock(side_effect=RuntimeError("db down"))):
         timestamps = iter([CURR_TIME, CURR_TIME])
         with (
-            patch("services.maintenance._utc_now", side_effect=lambda ts=timestamps: next(ts)),
-            patch("services.maintenance.is_client_initialized", return_value=True),
-            patch("services.maintenance.sweep_expired_special_availability", new=sweep),
-            patch("services.maintenance.prune_cached_expired_user_timeouts", return_value=1) as mock_prune,
-            patch("services.maintenance._sleep", new=AsyncMock(side_effect=asyncio.CancelledError)),
+            patch("core.maintenance._utc_now", side_effect=lambda ts=timestamps: next(ts)),
+            patch("core.maintenance.is_client_initialized", return_value=True),
+            patch("core.maintenance.sweep_expired_special_availability", new=sweep),
+            patch("core.maintenance.prune_cached_expired_user_timeouts", return_value=1) as mock_prune,
+            patch("core.maintenance._sleep", new=AsyncMock(side_effect=asyncio.CancelledError)),
             pytest.raises(asyncio.CancelledError),
         ):
             await run_daily_maintenance_loop(is_closed=_never_closed, connect_db=True)
@@ -205,9 +203,9 @@ async def test_run_daily_maintenance_loop_prunes_timeouts_even_when_sweep_fails(
 async def test_run_daily_maintenance_loop_stops_when_closed_before_start_or_after_a_pass():
     # Already closed -> loop body never runs.
     with (
-        patch("services.maintenance.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
-        patch("services.maintenance.prune_cached_expired_user_timeouts") as mock_prune,
-        patch("services.maintenance._sleep", new=AsyncMock()) as mock_sleep,
+        patch("core.maintenance.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
+        patch("core.maintenance.prune_cached_expired_user_timeouts") as mock_prune,
+        patch("core.maintenance._sleep", new=AsyncMock()) as mock_sleep,
     ):
         await run_daily_maintenance_loop(is_closed=lambda: True, connect_db=True)
     mock_sweep.assert_not_awaited()
@@ -217,10 +215,10 @@ async def test_run_daily_maintenance_loop_stops_when_closed_before_start_or_afte
     # Closed during a pass -> that pass completes (sweep + prune), then the loop exits on its next check.
     closed_states = iter([False, True])
     with (
-        patch("services.maintenance.is_client_initialized", return_value=True),
-        patch("services.maintenance.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
-        patch("services.maintenance.prune_cached_expired_user_timeouts") as mock_prune,
-        patch("services.maintenance._sleep", new=AsyncMock()) as mock_sleep,
+        patch("core.maintenance.is_client_initialized", return_value=True),
+        patch("core.maintenance.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
+        patch("core.maintenance.prune_cached_expired_user_timeouts") as mock_prune,
+        patch("core.maintenance._sleep", new=AsyncMock()) as mock_sleep,
     ):
         await run_daily_maintenance_loop(is_closed=lambda: next(closed_states), connect_db=True)
     mock_sweep.assert_awaited_once()
