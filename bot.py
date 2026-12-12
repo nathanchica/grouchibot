@@ -11,6 +11,19 @@ from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
+from core.command_errors import (
+    DatabaseUnavailableCheckFailure,
+    RestrictionVerificationCheckFailure,
+    UserRestrictedCheckFailure,
+)
+from core.command_resolution import (
+    extract_interaction_option_value,
+    interaction_timing_key,
+    record_actor_if_guild_human,
+    resolve_interaction_command_name,
+    resolve_mention_command_name,
+)
+from core.maintenance import run_daily_maintenance, run_daily_maintenance_loop
 from data.client import (
     close_client,
     init_client,
@@ -38,25 +51,12 @@ from handlers.common import (
     is_mention_command_succeeded,
 )
 from services.classicrank.client import close_classicrank_client
-from services.command_errors import (
-    DatabaseUnavailableCheckFailure,
-    RestrictionVerificationCheckFailure,
-    UserRestrictedCheckFailure,
-)
-from services.command_resolution import (
-    extract_interaction_option_value,
-    interaction_timing_key,
-    record_actor_if_guild_human,
-    resolve_interaction_command_name,
-    resolve_mention_command_name,
-)
 from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     UserRestriction,
     check_user_restriction,
 )
 from services.errors import DatabaseUnavailableError, RestrictionVerificationError, is_database_error
-from services.maintenance import run_daily_maintenance, run_daily_maintenance_loop
 from services.metrics import (
     capture_bot_guild_snapshots,
     resolve_metric_user_type,
