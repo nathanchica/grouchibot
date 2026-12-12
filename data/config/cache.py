@@ -107,6 +107,8 @@ def put_cached_server_config(
     """Stores a detached clone of `config` in the cache when the client scope and generation still match."""
     if scope is not None and client.get_client_cache_scope() != scope:
         return False
+    if cache_generation is not None and _config_cache.generation != cache_generation:
+        return False
     _mutation_versions[config.server_id] = _mutation_versions.get(config.server_id, 0) + 1
     return _config_cache.set(
         _make_cache_key(server_id=config.server_id, scope=scope),
@@ -150,10 +152,19 @@ async def preload_server_configs_cache(*, server_ids: Sequence[int]) -> int:
     return populated
 
 
-def invalidate_server_config_cache(*, server_id: int) -> bool:
+def invalidate_server_config_cache(
+    *,
+    server_id: int,
+    scope: ClientCacheScope | None = None,
+    cache_generation: int | None = None,
+) -> bool:
     """Invalidates the cached `ServerConfig` entry for `server_id` in the active client scope."""
+    if scope is not None and client.get_client_cache_scope() != scope:
+        return False
+    if cache_generation is not None and _config_cache.generation != cache_generation:
+        return False
     _mutation_versions[server_id] = _mutation_versions.get(server_id, 0) + 1
-    return _config_cache.invalidate(_make_cache_key(server_id=server_id))
+    return _config_cache.invalidate(_make_cache_key(server_id=server_id, scope=scope))
 
 
 def clear_server_config_cache() -> None:

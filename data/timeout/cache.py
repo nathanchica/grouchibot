@@ -40,6 +40,17 @@ def _make_cache_key(*, server_id: int, scope: ClientCacheScope | None = None) ->
     return (initialized, generation, server_id)
 
 
+def get_timeout_cache_token() -> tuple[ClientCacheScope, int]:
+    """Returns `(client_scope, cache_generation)` so mutations can ignore stale scope writes."""
+    return (client.get_client_cache_scope(), _cache_generation)
+
+
+def _matches_cache_token(*, scope: ClientCacheScope | None, cache_generation: int | None) -> bool:
+    if scope is not None and client.get_client_cache_scope() != scope:
+        return False
+    return not (cache_generation is not None and _cache_generation != cache_generation)
+
+
 def clone_user_timeout(*, timeout: UserTimeout) -> UserTimeout:
     """Returns a detached copy of `UserTimeout` so callers cannot mutate cached ORM instances."""
     return UserTimeout(
@@ -154,10 +165,17 @@ def peek_cached_user_timeout(
     return True, clone_user_timeout(timeout=item)
 
 
-def apply_cached_user_timeout_upsert(*, timeout: UserTimeout) -> bool:
+def apply_cached_user_timeout_upsert(
+    *,
+    timeout: UserTimeout,
+    scope: ClientCacheScope | None = None,
+    cache_generation: int | None = None,
+) -> bool:
     """Updates an already-cached server timeout map with an upserted `UserTimeout`."""
+    if not _matches_cache_token(scope=scope, cache_generation=cache_generation):
+        return False
     _mutation_versions[timeout.server_id] = _mutation_versions.get(timeout.server_id, 0) + 1
-    key = _make_cache_key(server_id=timeout.server_id)
+    key = _make_cache_key(server_id=timeout.server_id, scope=scope)
     _inflight.pop(key, None)
     entry = _cache.get(key)
     if entry is None:
@@ -169,10 +187,18 @@ def apply_cached_user_timeout_upsert(*, timeout: UserTimeout) -> bool:
     return True
 
 
-def apply_cached_user_timeout_delete(*, server_id: int, user_id: int) -> bool:
+def apply_cached_user_timeout_delete(
+    *,
+    server_id: int,
+    user_id: int,
+    scope: ClientCacheScope | None = None,
+    cache_generation: int | None = None,
+) -> bool:
     """Removes `user_id` from an already-cached server timeout map."""
+    if not _matches_cache_token(scope=scope, cache_generation=cache_generation):
+        return False
     _mutation_versions[server_id] = _mutation_versions.get(server_id, 0) + 1
-    key = _make_cache_key(server_id=server_id)
+    key = _make_cache_key(server_id=server_id, scope=scope)
     _inflight.pop(key, None)
     entry = _cache.get(key)
     if entry is None:
@@ -183,10 +209,17 @@ def apply_cached_user_timeout_delete(*, server_id: int, user_id: int) -> bool:
     return True
 
 
-def prune_cached_expired_user_timeouts(*, curr_time: datetime) -> int:
+def prune_cached_expired_user_timeouts(
+    *,
+    curr_time: datetime,
+    scope: ClientCacheScope | None = None,
+    cache_generation: int | None = None,
+) -> int:
     """Removes expired timeout entries across active-scope cached server maps."""
+    if not _matches_cache_token(scope=scope, cache_generation=cache_generation):
+        return 0
     resolved_curr_time = ensure_utc_datetime(curr_time)
-    initialized, generation = client.get_client_cache_scope()
+    initialized, generation = scope if scope is not None else client.get_client_cache_scope()
     pruned = 0
     for key, entry in list(_cache.items()):
         if key[0] != initialized or key[1] != generation:
@@ -212,8 +245,7 @@ async def preload_server_timeouts_cache(*, server_ids: Sequence[int], curr_time:
         return 0
 
     resolved_curr_time = ensure_utc_datetime(curr_time)
-    scope = client.get_client_cache_scope()
-    cache_gen = _cache_generation
+    scope, cache_gen = get_timeout_cache_token()
     versions_before = {sid: _mutation_versions.get(sid, 0) for sid in target_ids}
 
     async def _read(session: AsyncSession) -> list[UserTimeout]:
@@ -244,17 +276,30 @@ async def preload_server_timeouts_cache(*, server_ids: Sequence[int], curr_time:
     return populated
 
 
-def invalidate_server_timeouts_cache(*, server_id: int) -> bool:
+def invalidate_server_timeouts_cache(
+    *,
+    server_id: int,
+    scope: ClientCacheScope | None = None,
+    cache_generation: int | None = None,
+) -> bool:
     """Invalidates the cached timeout map for `server_id` in the active client scope."""
+    if not _matches_cache_token(scope=scope, cache_generation=cache_generation):
+        return False
     _mutation_versions[server_id] = _mutation_versions.get(server_id, 0) + 1
-    key = _make_cache_key(server_id=server_id)
+    key = _make_cache_key(server_id=server_id, scope=scope)
     removed_cache = _cache.pop(key, None) is not None
     removed_inflight = _inflight.pop(key, None) is not None
     return removed_cache or removed_inflight
 
 
-def clear_timeouts_cache() -> None:
-    """Clears all cached server timeout entries across all scopes."""
+def clear_timeouts_cache(
+    *,
+    scope: ClientCacheScope | None = None,
+    cache_generation: int | None = None,
+) -> None:
+    """Clears cached server timeout entries when the optional scope and generation token still match."""
+    if not _matches_cache_token(scope=scope, cache_generation=cache_generation):
+        return
     global _cache_generation
     _cache_generation += 1
     _mutation_versions.clear()

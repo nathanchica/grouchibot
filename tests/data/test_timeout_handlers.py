@@ -613,3 +613,157 @@ async def test_prune_cached_expired_user_timeouts_blocks_stale_preload_and_infli
 
     await inflight_read
     assert peek_cached_user_timeout(server_id=111, user_id=222, curr_time=t1) == (True, None)
+
+
+async def test_timeout_mutations_guard_cache_updates_and_invalidation_across_scope_changes(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    current_scope = (True, 1)
+    monkeypatch.setattr(client, "get_client_cache_scope", lambda: current_scope)
+
+    old_timeout = UserTimeout(
+        server_id=111,
+        user_id=222,
+        moderator_id=333,
+        created_at=t0,
+        expires_at=t0 + timedelta(minutes=10),
+    )
+    new_scope_timeout = UserTimeout(
+        server_id=111,
+        user_id=444,
+        moderator_id=333,
+        created_at=t0,
+        expires_at=t0 + timedelta(minutes=20),
+    )
+
+    # 1. Succeeding update/delete/prune started in old scope must not mutate new scope's cache
+    upsert_started = asyncio.Event()
+    upsert_release = asyncio.Event()
+
+    async def _slow_upsert(*, session, server_id, user_id, moderator_id, expires_at, curr_time):
+        del session, server_id, user_id, moderator_id, expires_at, curr_time
+        upsert_started.set()
+        await upsert_release.wait()
+        return old_timeout
+
+    monkeypatch.setattr(executors, "upsert_user_timeout_row", _slow_upsert)
+    upsert_task = asyncio.create_task(
+        update_user_timeout(
+            server_id=111,
+            user_id=222,
+            moderator_id=333,
+            expires_at=t0 + timedelta(minutes=10),
+            curr_time=t0,
+        )
+    )
+    await upsert_started.wait()
+
+    current_scope = (True, 2)
+    monkeypatch.setattr(executors, "select_server_timeouts", AsyncMock(return_value=[new_scope_timeout]))
+    assert await timeout_cache.get_cached_user_timeout(server_id=111, user_id=444, curr_time=t0) is not None
+
+    upsert_release.set()
+    await upsert_task
+    assert peek_cached_user_timeout(server_id=111, user_id=222, curr_time=t0) == (True, None)
+    found_new, peeked_new = peek_cached_user_timeout(server_id=111, user_id=444, curr_time=t0)
+    assert found_new is True and peeked_new is not None and peeked_new.user_id == 444
+
+    # Delete and prune started in old scope must also leave new scope's cache untouched
+    current_scope = (True, 1)
+    delete_started = asyncio.Event()
+    delete_release = asyncio.Event()
+
+    async def _slow_delete(*, session, server_id, user_id, curr_time, include_expired):
+        del session, server_id, user_id, curr_time, include_expired
+        delete_started.set()
+        await delete_release.wait()
+        return old_timeout
+
+    monkeypatch.setattr(executors, "delete_user_timeout_row", _slow_delete)
+    delete_task = asyncio.create_task(delete_user_timeout(server_id=111, user_id=444, curr_time=t0))
+    await delete_started.wait()
+
+    current_scope = (True, 2)
+    delete_release.set()
+    await delete_task
+    found_new, peeked_new = peek_cached_user_timeout(server_id=111, user_id=444, curr_time=t0)
+    assert found_new is True and peeked_new is not None and peeked_new.user_id == 444
+
+    current_scope = (True, 1)
+    prune_started = asyncio.Event()
+    prune_release = asyncio.Event()
+
+    async def _slow_prune(*, session, curr_time):
+        del session, curr_time
+        prune_started.set()
+        await prune_release.wait()
+        return 1
+
+    monkeypatch.setattr(executors, "delete_expired_user_timeout_rows", _slow_prune)
+    prune_task = asyncio.create_task(delete_expired_user_timeouts(curr_time=t0 + timedelta(minutes=25)))
+    await prune_started.wait()
+
+    current_scope = (True, 2)
+    prune_release.set()
+    assert await prune_task == 1
+    found_new, peeked_new = peek_cached_user_timeout(server_id=111, user_id=444, curr_time=t0)
+    assert found_new is True and peeked_new is not None and peeked_new.user_id == 444
+
+    # 2. Failing upsert/delete/prune started in old scope must not invalidate or clear new scope's cache
+    for step in ("upsert", "delete", "prune"):
+        current_scope = (True, 1)
+        err_started = asyncio.Event()
+        err_release = asyncio.Event()
+
+        async def _failing_op(
+            *_args,
+            _started: asyncio.Event = err_started,
+            _release: asyncio.Event = err_release,
+            _step: str = step,
+            **_kwargs,
+        ):
+            _started.set()
+            await _release.wait()
+            raise RuntimeError(f"{_step} failed")
+
+        if step == "upsert":
+            monkeypatch.setattr(executors, "upsert_user_timeout_row", _failing_op)
+            op_task = asyncio.create_task(
+                update_user_timeout(
+                    server_id=111,
+                    user_id=222,
+                    moderator_id=333,
+                    expires_at=t0 + timedelta(minutes=10),
+                    curr_time=t0,
+                )
+            )
+        elif step == "delete":
+            monkeypatch.setattr(executors, "delete_user_timeout_row", _failing_op)
+            op_task = asyncio.create_task(delete_user_timeout(server_id=111, user_id=444, curr_time=t0))
+        else:
+            monkeypatch.setattr(executors, "delete_expired_user_timeout_rows", _failing_op)
+            op_task = asyncio.create_task(delete_expired_user_timeouts(curr_time=t0))
+
+        await err_started.wait()
+        current_scope = (True, 2)
+        err_release.set()
+        with pytest.raises(RuntimeError, match=f"{step} failed"):
+            await op_task
+
+        found_new, peeked_new = peek_cached_user_timeout(server_id=111, user_id=444, curr_time=t0)
+        assert found_new is True and peeked_new is not None and peeked_new.user_id == 444
+
+    # 3. Same-scope cache clear (`clear_timeouts_cache`) bumps generation and blocks stale upsert write-through
+    scope_token, gen_before = timeout_cache.get_timeout_cache_token()
+    clear_timeouts_cache()
+    assert await timeout_cache.get_cached_user_timeout(server_id=111, user_id=444, curr_time=t0) is not None
+    assert (
+        timeout_cache.apply_cached_user_timeout_upsert(
+            timeout=old_timeout,
+            scope=scope_token,
+            cache_generation=gen_before,
+        )
+        is False
+    )
+    assert peek_cached_user_timeout(server_id=111, user_id=222, curr_time=t0) == (True, None)

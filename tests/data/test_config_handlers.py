@@ -327,3 +327,61 @@ async def test_preload_server_configs_cache_populates_defaults_and_skips_concurr
 
     assert await preload_task == 1
     assert (await get_server_config(server_id=111)).embed_color == EmbedColor.GREEN
+
+
+async def test_config_mutations_guard_cache_invalidation_across_scope_and_generation_changes(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    current_scope = (True, 1)
+    monkeypatch.setattr(client, "get_client_cache_scope", lambda: current_scope)
+
+    new_cfg = ServerConfig(server_id=111, embed_color=EmbedColor.TEAL, roles=[])
+    for step in ("update", "delete"):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _failing_op(
+            *_args,
+            _started: asyncio.Event = started,
+            _release: asyncio.Event = release,
+            _step: str = step,
+            **_kwargs,
+        ):
+            _started.set()
+            await _release.wait()
+            raise RuntimeError(f"{_step} failed")
+
+        current_scope = (True, 1)
+        if step == "update":
+            monkeypatch.setattr(executors, "upsert_server_config_row", _failing_op)
+            op_task = asyncio.create_task(
+                update_server_config(server_id=111, curr_time=curr_time, embed_color=EmbedColor.RED)
+            )
+        else:
+            monkeypatch.setattr(executors, "delete_server_config_row", _failing_op)
+            op_task = asyncio.create_task(delete_server_config(server_id=111))
+
+        await started.wait()
+        current_scope = (True, 2)
+        config_cache.put_cached_server_config(config=new_cfg)
+        release.set()
+
+        with pytest.raises(RuntimeError, match=f"{step} failed"):
+            await op_task
+
+        assert config_cache.peek_cached_server_config(server_id=111) is not None
+        assert config_cache.peek_cached_server_config(server_id=111).embed_color == EmbedColor.TEAL  # type: ignore[union-attr]
+
+    scope_token, gen_before = config_cache.get_server_config_cache_token()
+    clear_server_config_cache()
+    config_cache.put_cached_server_config(config=new_cfg)
+    assert (
+        config_cache.invalidate_server_config_cache(
+            server_id=111,
+            scope=scope_token,
+            cache_generation=gen_before,
+        )
+        is False
+    )
+    assert config_cache.peek_cached_server_config(server_id=111) is not None

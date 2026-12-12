@@ -10,6 +10,7 @@ from data.timeout.cache import (
     apply_cached_user_timeout_delete,
     apply_cached_user_timeout_upsert,
     clear_timeouts_cache,
+    get_timeout_cache_token,
     invalidate_server_timeouts_cache,
     prune_cached_expired_user_timeouts,
 )
@@ -44,12 +45,21 @@ async def handle_update_user_timeout(
             curr_time=params.curr_time,
         )
 
+    scope, cache_generation = get_timeout_cache_token()
     try:
         saved = await run_transaction(_write, idempotent=True)
     except BaseException:
-        invalidate_server_timeouts_cache(server_id=params.server_id)
+        invalidate_server_timeouts_cache(
+            server_id=params.server_id,
+            scope=scope,
+            cache_generation=cache_generation,
+        )
         raise
-    apply_cached_user_timeout_upsert(timeout=saved)
+    apply_cached_user_timeout_upsert(
+        timeout=saved,
+        scope=scope,
+        cache_generation=cache_generation,
+    )
     return saved
 
 
@@ -77,12 +87,22 @@ async def handle_delete_user_timeout(
             include_expired=params.include_expired,
         )
 
+    scope, cache_generation = get_timeout_cache_token()
     try:
         deleted = await run_transaction(_write)
     except BaseException:
-        invalidate_server_timeouts_cache(server_id=params.server_id)
+        invalidate_server_timeouts_cache(
+            server_id=params.server_id,
+            scope=scope,
+            cache_generation=cache_generation,
+        )
         raise
-    apply_cached_user_timeout_delete(server_id=params.server_id, user_id=params.user_id)
+    apply_cached_user_timeout_delete(
+        server_id=params.server_id,
+        user_id=params.user_id,
+        scope=scope,
+        cache_generation=cache_generation,
+    )
     return deleted
 
 
@@ -96,11 +116,16 @@ async def handle_delete_expired_user_timeouts(*, curr_time: datetime) -> int:
             curr_time=params.curr_time,
         )
 
+    scope, cache_generation = get_timeout_cache_token()
     try:
         deleted_count = await run_transaction(_write)
     except BaseException:
-        clear_timeouts_cache()
+        clear_timeouts_cache(scope=scope, cache_generation=cache_generation)
         raise
     if deleted_count > 0:
-        prune_cached_expired_user_timeouts(curr_time=params.curr_time)
+        prune_cached_expired_user_timeouts(
+            curr_time=params.curr_time,
+            scope=scope,
+            cache_generation=cache_generation,
+        )
     return deleted_count

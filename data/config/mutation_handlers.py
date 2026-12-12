@@ -93,7 +93,11 @@ async def handle_update_server_config(
     try:
         saved = await run_transaction(_write, idempotent=True)
     except BaseException:
-        invalidate_server_config_cache(server_id=params.server_id)
+        invalidate_server_config_cache(
+            server_id=params.server_id,
+            scope=scope,
+            cache_generation=cache_generation,
+        )
         raise
     put_cached_server_config(config=saved, scope=scope, cache_generation=cache_generation)
     return saved
@@ -110,7 +114,11 @@ async def handle_delete_server_config(*, server_id: SnowflakeInput) -> ServerCon
     try:
         deleted = await run_transaction(_write)
     except BaseException:
-        invalidate_server_config_cache(server_id=params.server_id)
+        invalidate_server_config_cache(
+            server_id=params.server_id,
+            scope=scope,
+            cache_generation=cache_generation,
+        )
         raise
     put_cached_server_config(
         config=ServerConfig(server_id=params.server_id, embed_color=DEFAULT_EMBED_COLOR, roles=[]),
