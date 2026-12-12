@@ -78,6 +78,16 @@ def make_user_timeout(
     )
 
 
+def make_timeout(*, expires_at: datetime | None = None) -> UserTimeout:
+    """Builds a `UserTimeout` for server 111 / user 222 expiring at `expires_at` (default 2026-12-01 15:30 UTC)."""
+    return make_user_timeout(
+        server_id=111,
+        user_id=222,
+        moderator_id=333,
+        expires_at=expires_at or datetime(2026, 12, 1, 15, 30, 0, tzinfo=UTC),
+    )
+
+
 def make_party_member(
     *,
     party_id: UUID | None = None,
