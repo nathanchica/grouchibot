@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
@@ -12,7 +13,6 @@ from sqlalchemy.exc import OperationalError
 import bot as bot_module
 from bot import (
     COMMAND_EDIT_MAX_AGE,
-    DAILY_MAINTENANCE_RETRY_SECONDS,
     MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH,
     RESTRICTED_REPLY_DELETE_AFTER_SECONDS,
     GrouchiBot,
@@ -480,84 +480,50 @@ async def test_close_still_closes_client_and_clears_state_when_alert_handler_acl
     assert bot.error_alert_handler is None
 
 
-async def test_daily_snapshot_and_maintenance_consolidates_availability_sweep_and_handles_guards(
-    caplog: pytest.LogCaptureFixture,
-):
+async def test_daily_snapshot_and_maintenance_runs_maintenance_after_snapshot_and_handles_guards():
     day = date(2026, 12, 11)
     curr_time = datetime(2026, 12, 11, 0, 5, 0, tzinfo=UTC)
 
-    # 1. Bot not ready -> capture_bot_guild_snapshots returns None -> skips availability sweep
+    # 1. Bot not ready -> capture_bot_guild_snapshots returns None -> skips maintenance
     bot = GrouchiBot(connect_db=True)
     with (
         patch("bot.capture_bot_guild_snapshots", new=AsyncMock(return_value=None)) as mock_snapshot,
-        patch("bot.is_client_initialized", return_value=True),
-        patch("bot.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
+        patch("bot.run_daily_maintenance", new=AsyncMock()) as mock_maintenance,
     ):
-        result = await bot._run_daily_snapshot_and_maintenance(day=day, curr_time=curr_time)
-    assert result is None
+        assert await bot._run_daily_snapshot_and_maintenance(day=day, curr_time=curr_time) is None
     mock_snapshot.assert_awaited_once_with(bot=bot, day=day, curr_time=curr_time)
-    mock_sweep.assert_not_awaited()
+    mock_maintenance.assert_not_awaited()
 
-    # 2. connect_db=False or uninitialized DB client -> captures snapshot count, skips availability sweep
-    bot_no_db = GrouchiBot(connect_db=False)
-    with (
-        patch("bot.capture_bot_guild_snapshots", new=AsyncMock(return_value=3)) as mock_snapshot,
-        patch("bot.is_client_initialized", return_value=True),
-        patch("bot.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
-    ):
-        assert await bot_no_db._run_daily_snapshot_and_maintenance(day=day, curr_time=curr_time) == 3
-    mock_snapshot.assert_awaited_once_with(bot=bot_no_db, day=day, curr_time=curr_time)
-    mock_sweep.assert_not_awaited()
-
-    with (
-        patch("bot.capture_bot_guild_snapshots", new=AsyncMock(return_value=3)) as mock_snapshot,
-        patch("bot.is_client_initialized", return_value=False),
-        patch("bot.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
-    ):
-        assert await bot._run_daily_snapshot_and_maintenance(day=day, curr_time=curr_time) == 3
-    mock_snapshot.assert_awaited_once_with(bot=bot, day=day, curr_time=curr_time)
-    mock_sweep.assert_not_awaited()
-
-    # 3. Ready and DB initialized -> runs snapshot then availability sweep in order
+    # 2. Snapshot captured -> runs snapshot then maintenance in order, forwarding `connect_db`
     call_order: list[str] = []
 
     async def _snapshot_side_effect(**_kwargs) -> int:
         call_order.append("snapshot")
         return 4
 
-    async def _sweep_side_effect(**_kwargs) -> MagicMock:
-        call_order.append("sweep")
-        return MagicMock()
+    async def _maintenance_side_effect(**_kwargs) -> bool:
+        call_order.append("maintenance")
+        return True
 
-    with (
-        patch("bot.capture_bot_guild_snapshots", new=AsyncMock(side_effect=_snapshot_side_effect)) as mock_snapshot,
-        patch("bot.is_client_initialized", return_value=True),
-        patch("bot.sweep_expired_special_availability", new=AsyncMock(side_effect=_sweep_side_effect)) as mock_sweep,
-    ):
-        assert await bot._run_daily_snapshot_and_maintenance(day=day, curr_time=curr_time) == 4
-    assert call_order == ["snapshot", "sweep"]
-    mock_snapshot.assert_awaited_once_with(bot=bot, day=day, curr_time=curr_time)
-    mock_sweep.assert_awaited_once_with(curr_time=curr_time)
+    for connect_db in (True, False):
+        call_order.clear()
+        bot_cfg = GrouchiBot(connect_db=connect_db)
+        with (
+            patch("bot.capture_bot_guild_snapshots", new=AsyncMock(side_effect=_snapshot_side_effect)),
+            patch("bot.run_daily_maintenance", new=AsyncMock(side_effect=_maintenance_side_effect)) as mock_maintenance,
+        ):
+            assert await bot_cfg._run_daily_snapshot_and_maintenance(day=day, curr_time=curr_time) == 4
+        assert call_order == ["snapshot", "maintenance"]
+        mock_maintenance.assert_awaited_once_with(curr_time=curr_time, connect_db=connect_db)
 
-    # 4. Sweep failure is logged and suppressed so daily snapshot still completes
-    with (
-        caplog.at_level(logging.ERROR, logger="grouchibot"),
-        patch("bot.capture_bot_guild_snapshots", new=AsyncMock(return_value=2)),
-        patch("bot.is_client_initialized", return_value=True),
-        patch("bot.sweep_expired_special_availability", new=AsyncMock(side_effect=RuntimeError("sweep failed"))),
-    ):
-        assert await bot._run_daily_snapshot_and_maintenance(day=day, curr_time=curr_time) == 2
-    assert any("Background availability override expiration sweep failed" in rec.message for rec in caplog.records)
-
-    # 5. Snapshot failure propagates without running sweep (MetricsCollector retries both together)
+    # 3. Snapshot failure propagates without running maintenance (MetricsCollector retries both together)
     with (
         patch("bot.capture_bot_guild_snapshots", new=AsyncMock(side_effect=RuntimeError("db down"))),
-        patch("bot.is_client_initialized", return_value=True),
-        patch("bot.sweep_expired_special_availability", new=AsyncMock()) as mock_sweep,
+        patch("bot.run_daily_maintenance", new=AsyncMock()) as mock_maintenance,
         pytest.raises(RuntimeError, match="db down"),
     ):
         await bot._run_daily_snapshot_and_maintenance(day=day, curr_time=curr_time)
-    mock_sweep.assert_not_awaited()
+    mock_maintenance.assert_not_awaited()
 
 
 async def test_setup_hook_daily_snapshot_flushes_swept_and_passive_metrics_in_single_wake():
@@ -589,10 +555,10 @@ async def test_setup_hook_daily_snapshot_flushes_swept_and_passive_metrics_in_si
         patch("bot.os.listdir", return_value=[]),
         patch("bot.close_client", new=AsyncMock()),
         patch("bot.close_classicrank_client", new=AsyncMock()),
-        patch("bot.is_client_initialized", return_value=True),
+        patch("services.maintenance.is_client_initialized", return_value=True),
         patch("bot.capture_bot_guild_snapshots", new=mock_snapshot),
         patch("bot.flush_usage_metrics", new=mock_flush),
-        patch("bot.sweep_expired_special_availability", new=mock_sweep),
+        patch("services.maintenance.sweep_expired_special_availability", new=mock_sweep),
     ):
         try:
             await bot.setup_hook()
@@ -630,116 +596,43 @@ async def test_setup_hook_daily_snapshot_flushes_swept_and_passive_metrics_in_si
     assert mock_flush.await_count == 1
 
 
-async def test_daily_availability_maintenance_fallback_loop_schedule_and_retry(
-    caplog: pytest.LogCaptureFixture,
-):
-    bot = GrouchiBot(connect_db=True, enable_error_alerts=False, enable_metrics=False)
-
-    timestamps = iter(
-        [
-            datetime(2026, 12, 11, 10, 0, 0, tzinfo=UTC),
-            datetime(2026, 12, 11, 10, 0, 0, tzinfo=UTC),
-            datetime(2026, 12, 12, 0, 0, 1, tzinfo=UTC),
-            datetime(2026, 12, 12, 0, 0, 1, tzinfo=UTC),
-            datetime(2026, 12, 12, 1, 0, 1, tzinfo=UTC),
-            datetime(2026, 12, 12, 1, 0, 1, tzinfo=UTC),
-        ]
-    )
-    sleep_delays: list[float] = []
-
-    async def _sleep_side_effect(delay: float) -> None:
-        sleep_delays.append(delay)
-        if len(sleep_delays) == 3:
-            raise asyncio.CancelledError
-
-    sweep_outcomes = iter([MagicMock(), RuntimeError("db down"), MagicMock()])
-
-    async def _sweep_side_effect(*, curr_time: datetime) -> MagicMock:
-        assert curr_time.tzinfo is UTC
-        outcome = next(sweep_outcomes)
-        if isinstance(outcome, Exception):
-            raise outcome
-        return outcome
-
-    with (
-        caplog.at_level(logging.ERROR, logger="grouchibot"),
-        patch("bot._utc_now", side_effect=lambda: next(timestamps)),
-        patch("bot.is_client_initialized", return_value=True),
-        patch("bot.sweep_expired_special_availability", new=AsyncMock(side_effect=_sweep_side_effect)),
-        patch("bot._sleep", new=AsyncMock(side_effect=_sleep_side_effect)),
-        pytest.raises(asyncio.CancelledError),
-    ):
-        await bot._daily_availability_maintenance_loop()
-
-    assert sleep_delays == [50401.0, DAILY_MAINTENANCE_RETRY_SECONDS, 82800.0]
-    assert any("Background availability override expiration sweep failed" in rec.message for rec in caplog.records)
-
-    # Failure near midnight caps retry delay at time until 00:00:01 UTC rather than sleeping full retry interval.
-    near_midnight_timestamps = iter(
-        [
-            datetime(2026, 12, 12, 23, 45, 0, tzinfo=UTC),
-            datetime(2026, 12, 12, 23, 45, 0, tzinfo=UTC),
-        ]
-    )
-    near_midnight_delays: list[float] = []
-
-    async def _stop_after_sleep(delay: float) -> None:
-        near_midnight_delays.append(delay)
-        raise asyncio.CancelledError
-
-    with (
-        patch("bot._utc_now", side_effect=lambda: next(near_midnight_timestamps)),
-        patch("bot.is_client_initialized", return_value=True),
-        patch("bot.sweep_expired_special_availability", new=AsyncMock(side_effect=RuntimeError("db still down"))),
-        patch("bot._sleep", new=AsyncMock(side_effect=_stop_after_sleep)),
-        pytest.raises(asyncio.CancelledError),
-    ):
-        await bot._daily_availability_maintenance_loop()
-
-    assert near_midnight_delays == [901.0]
-
-
 async def test_on_ready_schedules_fallback_availability_maintenance_only_when_metrics_disabled():
     fake_user = MagicMock(id=999)
     fake_user.__str__ = MagicMock(return_value="GrouchiBot#0001")
 
     # 1. connect_db=True, enable_metrics=False -> starts single fallback loop and cancels it on close()
     bot = GrouchiBot(connect_db=True, enable_error_alerts=False, enable_metrics=False)
-    sweep_ran = asyncio.Event()
-    sleep_blocker = asyncio.Event()
+    loop_started = asyncio.Event()
+    loop_blocker = asyncio.Event()
 
-    async def _sweep_once(*, curr_time: datetime) -> MagicMock:
-        assert curr_time.tzinfo is UTC
-        sweep_ran.set()
-        return MagicMock()
+    async def _fake_loop(*, is_closed: Callable[[], bool], connect_db: bool) -> None:
+        assert is_closed == bot.is_closed
+        assert connect_db is True
+        loop_started.set()
+        await loop_blocker.wait()
 
-    async def _block_sleep(_delay: float) -> None:
-        await sleep_blocker.wait()
-
-    mock_sweep = AsyncMock(side_effect=_sweep_once)
+    mock_loop = MagicMock(side_effect=_fake_loop)
 
     with (
         patch.object(GrouchiBot, "user", new_callable=PropertyMock, return_value=fake_user),
-        patch("bot.is_client_initialized", return_value=True),
-        patch("bot.sweep_expired_special_availability", new=mock_sweep),
-        patch("bot._sleep", new=AsyncMock(side_effect=_block_sleep)),
+        patch("bot.run_daily_maintenance_loop", new=mock_loop),
         patch("bot.close_client", new=AsyncMock()),
         patch("bot.close_classicrank_client", new=AsyncMock()),
     ):
         try:
             await bot.on_ready()
-            await asyncio.wait_for(sweep_ran.wait(), timeout=2.0)
+            await asyncio.wait_for(loop_started.wait(), timeout=2.0)
 
             task = bot._daily_availability_maintenance_task
             assert task is not None
             assert task in bot._background_tasks
             assert not task.done()
-            assert mock_sweep.await_count == 1
+            assert mock_loop.call_count == 1
 
             # Subsequent reconnect on_ready does not spawn a duplicate maintenance task
             await bot.on_ready()
             assert bot._daily_availability_maintenance_task is task
-            assert mock_sweep.await_count == 1
+            assert mock_loop.call_count == 1
         finally:
             await bot.close()
 
@@ -751,23 +644,27 @@ async def test_on_ready_schedules_fallback_availability_maintenance_only_when_me
     bot_no_db = GrouchiBot(connect_db=False, enable_error_alerts=False, enable_metrics=False)
     with (
         patch.object(GrouchiBot, "user", new_callable=PropertyMock, return_value=fake_user),
-        patch("bot.sweep_expired_special_availability", new=AsyncMock()) as mock_no_db_sweep,
+        patch("bot.run_daily_maintenance_loop", new=MagicMock()) as mock_no_db_loop,
     ):
         await bot_no_db.on_ready()
     assert bot_no_db._daily_availability_maintenance_task is None
     assert len(bot_no_db._background_tasks) == 0
-    mock_no_db_sweep.assert_not_awaited()
+    mock_no_db_loop.assert_not_called()
 
     # 3. enable_metrics=True with MetricsCollector -> delegates to snapshot_fn instead of fallback loop
     bot_metrics = GrouchiBot(connect_db=True, enable_error_alerts=False, enable_metrics=True)
     collector = MagicMock()
     collector.capture_snapshot_if_due = AsyncMock(return_value=True)
     bot_metrics.metrics_collector = collector
-    with patch.object(GrouchiBot, "user", new_callable=PropertyMock, return_value=fake_user):
+    with (
+        patch.object(GrouchiBot, "user", new_callable=PropertyMock, return_value=fake_user),
+        patch("bot.run_daily_maintenance_loop", new=MagicMock()) as mock_metrics_loop,
+    ):
         await bot_metrics.on_ready()
         await asyncio.gather(*list(bot_metrics._background_tasks))
     collector.capture_snapshot_if_due.assert_awaited_once_with()
     assert bot_metrics._daily_availability_maintenance_task is None
+    mock_metrics_loop.assert_not_called()
 
 
 async def test_on_message_edit_filters_bots_unchanged_stale_and_processes_recent_edits():
@@ -1834,45 +1731,6 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
         assert await bot.tree.interaction_check(fail_defer_ix) is False
     mock_chk.assert_not_awaited()
     assert any("Failed to defer app command" in rec.message for rec in caplog.records)
-
-
-async def test_daily_maintenance_prunes_in_memory_timeouts_with_zero_db_preload():
-    bot = GrouchiBot(connect_db=True, enable_error_alerts=False, enable_metrics=False)
-    curr_time = datetime(2026, 12, 11, 0, 5, 0, tzinfo=UTC)
-    day = date(2026, 12, 11)
-    with (
-        patch("bot.is_client_initialized", return_value=True),
-        patch("bot.capture_bot_guild_snapshots", new=AsyncMock(return_value=2)),
-        patch("bot.sweep_expired_special_availability", new=AsyncMock()),
-        patch("bot.prune_cached_expired_user_timeouts", return_value=1) as mock_prune,
-    ):
-        assert await bot._run_daily_snapshot_and_maintenance(day=day, curr_time=curr_time) == 2
-    mock_prune.assert_called_once_with(curr_time=curr_time)
-
-    timestamps = iter([curr_time, curr_time])
-    with (
-        patch("bot._utc_now", side_effect=lambda: next(timestamps)),
-        patch("bot.is_client_initialized", return_value=True),
-        patch("bot.sweep_expired_special_availability", new=AsyncMock()),
-        patch("bot.prune_cached_expired_user_timeouts", return_value=1) as mock_loop_prune,
-        patch("bot._sleep", new=AsyncMock(side_effect=asyncio.CancelledError)),
-        pytest.raises(asyncio.CancelledError),
-    ):
-        await bot._daily_availability_maintenance_loop()
-    mock_loop_prune.assert_called_once_with(curr_time=curr_time)
-
-    # Maintenance loop still prunes expired in-memory timeouts when the DB availability sweep fails
-    fail_timestamps = iter([curr_time, curr_time])
-    with (
-        patch("bot._utc_now", side_effect=lambda: next(fail_timestamps)),
-        patch("bot.is_client_initialized", return_value=True),
-        patch("bot.sweep_expired_special_availability", new=AsyncMock(side_effect=RuntimeError("db down"))),
-        patch("bot.prune_cached_expired_user_timeouts", return_value=1) as mock_fail_prune,
-        patch("bot._sleep", new=AsyncMock(side_effect=asyncio.CancelledError)),
-        pytest.raises(asyncio.CancelledError),
-    ):
-        await bot._daily_availability_maintenance_loop()
-    mock_fail_prune.assert_called_once_with(curr_time=curr_time)
 
 
 async def test_all_registered_slash_commands_define_explicit_defer_policy():
