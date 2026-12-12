@@ -81,8 +81,8 @@ def _assert_edited_ephemeral_notice(mock_edit: AsyncMock, expected_content: str)
 
 
 def _make_party(*, alias: str = "zak", access: PartyAccess = PartyAccess.PRIVATE) -> Party:
-    now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
-    member = make_party_member(user_id=100, joined_at=now, bio="Bishop")
+    curr_time = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+    member = make_party_member(user_id=100, joined_at=curr_time, bio="Bishop")
     return make_party(
         id=uuid4(),
         server_id=1,
@@ -94,8 +94,8 @@ def _make_party(*, alias: str = "zak", access: PartyAccess = PartyAccess.PRIVATE
         leader_ids=(100,),
         members=(member,),
         created_by=100,
-        created_at=now,
-        updated_at=now,
+        created_at=curr_time,
+        updated_at=curr_time,
     )
 
 
@@ -420,12 +420,12 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     bad_join_ix.delete_original_response.assert_awaited_once_with()
     assert "Could not understand duration `bad`" in bad_join_ix.followup.send.call_args.args[0]
 
-    now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
     expires = datetime(2026, 5, 1, 13, 0, tzinfo=UTC)
     temp_member = make_party_member(
         user_id=200,
         membership_type=PartyMembershipType.TEMPORARY,
-        joined_at=now,
+        joined_at=curr_time,
         expires_at=expires,
         bio="NL",
     )
@@ -450,7 +450,7 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     on_joined.assert_awaited_once_with(ok_join_ix, join_result)
 
     # PartySelfModal: 1 item (Bio only) for permanent member; 2 items (Checkbox + Bio) for temporary member.
-    perm_member = make_party_member(user_id=100, joined_at=now, bio="Bishop")
+    perm_member = make_party_member(user_id=100, joined_at=curr_time, bio="Bishop")
     perm_modal = PartySelfModal(
         party_id=party.id,
         party_alias="zak",
@@ -478,7 +478,7 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
 
     self_result = UpdatePartySelfResult(
         party=party,
-        member=make_party_member(user_id=200, joined_at=now, bio="Shadower"),
+        member=make_party_member(user_id=200, joined_at=curr_time, bio="Shadower"),
         upgraded=True,
         bio_changed=True,
         changed=True,
@@ -577,8 +577,8 @@ async def test_modal_post_commit_on_success_failure_reports_saved_change_instead
     assert "The change succeeded, but the display could not be updated." in edit_msg
 
     # 3. JoinPartyModal: post-commit failure after interaction response was already done uses followup.send.
-    now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
-    member = make_party_member(user_id=200, joined_at=now)
+    curr_time = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+    member = make_party_member(user_id=200, joined_at=curr_time)
     monkeypatch.setattr(
         modals_module,
         "join_server_party",

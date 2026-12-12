@@ -149,7 +149,9 @@ async def join_server_party(
         ):
             raise PartyError.private_join(alias=loaded.alias)
 
-        expires_at = compute_temp_member_expires_at(duration=duration, now=locked_now) if duration is not None else None
+        expires_at = (
+            compute_temp_member_expires_at(duration=duration, curr_time=locked_now) if duration is not None else None
+        )
         try:
             res = await create_party_members(
                 party_id=party_oid,
@@ -438,7 +440,9 @@ async def add_members_to_party(
         expired_warnings_out=expired_warnings,
     ) as (party_oid, expected_alias, loaded, locked_now):
         await ensure_leader_or_admin(ctx=party_ctx, party=loaded, actor=actor, action="add")
-        expires_at = compute_temp_member_expires_at(duration=duration, now=locked_now) if duration is not None else None
+        expires_at = (
+            compute_temp_member_expires_at(duration=duration, curr_time=locked_now) if duration is not None else None
+        )
         try:
             res = await create_party_members(
                 party_id=party_oid,
@@ -711,11 +715,11 @@ async def sweep_expired_party_members(
     *,
     bot: discord.Client | None = None,
     party_locks: KeyedAsyncLock[tuple[int, str]] | None = None,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
 ) -> DeleteExpiredPartyMembersResult:
     """Silently prunes expired temporary party members across all servers and unassigns their roles."""
     locks = DEFAULT_PARTY_LOCKS if party_locks is None else party_locks
-    result = await delete_expired_party_members(curr_time=resolve_now(now=now))
+    result = await delete_expired_party_members(curr_time=resolve_now(curr_time=curr_time))
     if result.expired_by_party:
         for entry in result.expired_by_party:
             if entry.user_ids:
@@ -738,7 +742,7 @@ async def sweep_expired_party_members(
                     guild_id=entry.server_id,
                     guild=guild,
                     bot=bot,
-                    now=now,
+                    curr_time=curr_time,
                     locks=locks,
                 )
                 entry_warnings = await unassign_expired_entries_reconciled(

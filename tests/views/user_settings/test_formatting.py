@@ -31,17 +31,17 @@ def test_format_timezone_setting_display_unset_named_utc_and_numeric_abbr() -> N
     assert format_timezone_setting_display(timezone_info=None) == "Not set"
 
     winter = datetime(2026, 1, 15, 18, 0, tzinfo=UTC)
-    la_info = get_timezone_info(iana="America/Los_Angeles", now=winter)
+    la_info = get_timezone_info(iana="America/Los_Angeles", curr_time=winter)
     la_display = format_timezone_setting_display(timezone_info=la_info)
     assert "`America/Los_Angeles` — Pacific Standard Time (`UTC-08:00`)" in la_display
     assert "Current local time: **Thu, Jan 15, 10:00 AM PST**" in la_display
 
-    utc_info = get_timezone_info(iana="UTC", now=winter)
+    utc_info = get_timezone_info(iana="UTC", curr_time=winter)
     utc_display = format_timezone_setting_display(timezone_info=utc_info)
     assert "`UTC` — Coordinated Universal Time (`UTC+00:00`)" in utc_display
     assert "Current local time: **Thu, Jan 15, 6:00 PM UTC**" in utc_display
 
-    sg_info = get_timezone_info(iana="Asia/Singapore", now=winter)
+    sg_info = get_timezone_info(iana="Asia/Singapore", curr_time=winter)
     assert sg_info.abbreviation.startswith("+")
     sg_display = format_timezone_setting_display(timezone_info=sg_info)
     assert "`Asia/Singapore` — Singapore Standard Time (`UTC+08:00`)" in sg_display
@@ -51,7 +51,7 @@ def test_format_timezone_setting_display_unset_named_utc_and_numeric_abbr() -> N
 
 def test_format_timezone_updated_message_all_four_outcomes() -> None:
     winter = datetime(2026, 1, 15, 18, 0, tzinfo=UTC)
-    la_info = get_timezone_info(iana="America/Los_Angeles", now=winter)
+    la_info = get_timezone_info(iana="America/Los_Angeles", curr_time=winter)
 
     cleared_changed = UpdateTimezoneResult(
         settings=UserSettings(user_id=222, timezone=None),
@@ -117,7 +117,7 @@ def test_format_timezone_updated_message_all_four_outcomes() -> None:
 
 
 def test_format_timezone_clear_confirm_prompt_variants() -> None:
-    la_info = get_timezone_info(iana="America/Los_Angeles", now=datetime(2026, 1, 15, 18, 0, tzinfo=UTC))
+    la_info = get_timezone_info(iana="America/Los_Angeles", curr_time=datetime(2026, 1, 15, 18, 0, tzinfo=UTC))
 
     weekly_only = TimezoneClearImpact(
         user_id=222,
@@ -155,7 +155,7 @@ def test_format_timezone_clear_confirm_prompt_variants() -> None:
 
 def test_format_timezone_autocomplete_label_normal_and_truncated() -> None:
     winter = datetime(2026, 1, 15, 18, 0, tzinfo=UTC)
-    la_info = get_timezone_info(iana="America/Los_Angeles", now=winter)
+    la_info = get_timezone_info(iana="America/Los_Angeles", curr_time=winter)
     assert format_timezone_autocomplete_label(info=la_info) == "America/Los_Angeles — Pacific Time (UTC-08:00)"
 
     long_info = TimezoneInfo(

@@ -305,9 +305,9 @@ async def test_fetch_character_maps_http_and_network_errors_without_leaking_key(
 
 
 def test_parse_retry_after_seconds_supports_http_date():
-    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
-    assert _parse_retry_after_seconds(value="Wed, 09 Dec 2026 12:00:45 GMT", now=now) == 45.0
-    assert _parse_retry_after_seconds(value="Wed, 09 Dec 2026 11:59:00 GMT", now=now) == 0.0
+    curr_time = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    assert _parse_retry_after_seconds(value="Wed, 09 Dec 2026 12:00:45 GMT", curr_time=curr_time) == 45.0
+    assert _parse_retry_after_seconds(value="Wed, 09 Dec 2026 11:59:00 GMT", curr_time=curr_time) == 0.0
     assert _parse_retry_after_seconds(value="-5") == 0.0
     assert _parse_retry_after_seconds(value="nan") is None
 

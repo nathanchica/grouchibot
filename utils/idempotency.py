@@ -12,10 +12,10 @@ DEFAULT_IDEMPOTENCY_MAXSIZE: Final[int] = 4096
 _UNSET: Final[object] = object()
 
 
-def _resolve_utc_now(*, now: datetime | None = None) -> datetime:
-    if now is None:
+def _resolve_utc_now(*, curr_time: datetime | None = None) -> datetime:
+    if curr_time is None:
         return datetime.now(UTC)
-    return now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
+    return curr_time.replace(tzinfo=UTC) if curr_time.tzinfo is None else curr_time.astimezone(UTC)
 
 
 def build_message_idempotency_key(*, guild_id: int | str | None, message_id: int | str) -> tuple[str, str]:
@@ -84,18 +84,18 @@ class IdempotencyCache[K: Hashable]:
         for key in expired_keys:
             del self._entries[key]
 
-    def contains(self, key: K, *, now: datetime | None = None) -> bool:
+    def contains(self, key: K, *, curr_time: datetime | None = None) -> bool:
         """Returns True when `key` was recorded within the active TTL window, refreshing its LRU position."""
-        current_now = _resolve_utc_now(now=now)
+        current_now = _resolve_utc_now(curr_time=curr_time)
         self._prune_expired(current_now=current_now)
         if key not in self._entries:
             return False
         self._entries.move_to_end(key)
         return True
 
-    def mark(self, key: K, *, now: datetime | None = None) -> None:
-        """Records `key` as executed until `now + ttl`, evicting the oldest entry if full."""
-        current_now = _resolve_utc_now(now=now)
+    def mark(self, key: K, *, curr_time: datetime | None = None) -> None:
+        """Records `key` as executed until `curr_time + ttl`, evicting the oldest entry if full."""
+        current_now = _resolve_utc_now(curr_time=curr_time)
         self._prune_expired(current_now=current_now)
         if key in self._entries:
             self._entries.move_to_end(key)
@@ -127,13 +127,13 @@ class IdempotencyGuard[K: Hashable]:
     def __len__(self) -> int:
         return len(self.cache)
 
-    def contains(self, key: K, *, now: datetime | None = None) -> bool:
+    def contains(self, key: K, *, curr_time: datetime | None = None) -> bool:
         """Returns True when `key` is currently cached as executed."""
-        return self.cache.contains(key, now=now)
+        return self.cache.contains(key, curr_time=curr_time)
 
-    def mark(self, key: K, *, now: datetime | None = None) -> None:
+    def mark(self, key: K, *, curr_time: datetime | None = None) -> None:
         """Records `key` in the TTL idempotency cache."""
-        self.cache.mark(key, now=now)
+        self.cache.mark(key, curr_time=curr_time)
 
     def unmark(self, key: K) -> bool:
         """Removes `key` from the cache if present."""

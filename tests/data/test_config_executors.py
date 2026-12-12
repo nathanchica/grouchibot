@@ -68,14 +68,14 @@ async def test_select_all_server_configs_compiles_pg_sql_and_options():
 
 
 async def test_upsert_server_config_row_handles_unset_and_explicit_none_fields():
-    now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
     saved_default = ServerConfig(server_id=111, embed_color=DEFAULT_EMBED_COLOR, roles=[])
     default_result = MagicMock()
     default_result.scalar_one.return_value = saved_default
     session.execute.return_value = default_result
 
-    result = await upsert_server_config_row(session=session, server_id=111, curr_time=now)
+    result = await upsert_server_config_row(session=session, server_id=111, curr_time=curr_time)
     assert result is saved_default
 
     statement = session.execute.await_args.args[0]
@@ -87,8 +87,8 @@ async def test_upsert_server_config_row_handles_unset_and_explicit_none_fields()
     assert "fame_emoji_id" not in sql.split("RETURNING")[0]
     assert "defame_emoji_id" not in sql.split("RETURNING")[0]
     assert params["embed_color"] == DEFAULT_EMBED_COLOR
-    assert params["created_at"] == now
-    assert params["updated_at"] == now
+    assert params["created_at"] == curr_time
+    assert params["updated_at"] == curr_time
     assert statement._execution_options.get("populate_existing") is True
     assert len(statement._with_options) == 1
 
@@ -108,7 +108,7 @@ async def test_upsert_server_config_row_handles_unset_and_explicit_none_fields()
     result_partial = await upsert_server_config_row(
         session=session,
         server_id=111,
-        curr_time=now,
+        curr_time=curr_time,
         embed_color=EmbedColor.GOLD,
         party_divider_role_id=None,
         fame_emoji_id="12345",
@@ -128,17 +128,17 @@ async def test_upsert_server_config_row_handles_unset_and_explicit_none_fields()
 
 
 async def test_sync_server_config_roles_replaces_in_order_and_short_circuits_when_unset():
-    now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
 
-    await sync_server_config_roles(session=session, server_id=111, curr_time=now)
+    await sync_server_config_roles(session=session, server_id=111, curr_time=curr_time)
     session.execute.assert_not_awaited()
 
     # Only admin_role_ids provided
     await sync_server_config_roles(
         session=session,
         server_id=111,
-        curr_time=now,
+        curr_time=curr_time,
         admin_role_ids=[30, 10],
         blocked_role_ids=UNSET,
     )
@@ -160,7 +160,7 @@ async def test_sync_server_config_roles_replaces_in_order_and_short_circuits_whe
     await sync_server_config_roles(
         session=session,
         server_id=111,
-        curr_time=now,
+        curr_time=curr_time,
         admin_role_ids=UNSET,
         blocked_role_ids=[],
     )
@@ -174,7 +174,7 @@ async def test_sync_server_config_roles_replaces_in_order_and_short_circuits_whe
     await sync_server_config_roles(
         session=session,
         server_id=111,
-        curr_time=now,
+        curr_time=curr_time,
         admin_role_ids=[20],
         blocked_role_ids=[10],
     )

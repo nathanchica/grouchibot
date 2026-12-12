@@ -548,11 +548,11 @@ def test_view_context_factories_backfill_and_to_guild_context() -> None:
     assert backfilled_bot.bot is other_bot
 
     t0 = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
-    guild_ctx = unset_ctx.to_guild_context(interaction=ix, now=t0)  # type: ignore[arg-type]
+    guild_ctx = unset_ctx.to_guild_context(interaction=ix, curr_time=t0)  # type: ignore[arg-type]
     assert guild_ctx.guild_id == 111
     assert guild_ctx.guild is guild
     assert guild_ctx.bot is bot
-    assert guild_ctx.now == t0
+    assert guild_ctx.curr_time == t0
 
     class _DummyView(ViewContextMixin):
         def __init__(self, *, view_ctx: ViewContext) -> None:
@@ -565,13 +565,13 @@ def test_view_context_factories_backfill_and_to_guild_context() -> None:
     assert dummy.bot is bot
 
     sync_dummy = _DummyView(view_ctx=ViewContext(author_id=222, embed_color=0xABCDEF))
-    synced_ctx = sync_dummy.sync_guild_context(interaction=ix, now=t0)  # type: ignore[arg-type]
+    synced_ctx = sync_dummy.sync_guild_context(interaction=ix, curr_time=t0)  # type: ignore[arg-type]
     assert sync_dummy.guild is guild
     assert sync_dummy.bot is bot
     assert synced_ctx.guild_id == 111
     assert synced_ctx.guild is guild
     assert synced_ctx.bot is bot
-    assert synced_ctx.now == t0
+    assert synced_ctx.curr_time == t0
 
     resynced_ctx = sync_dummy.sync_guild_context(interaction=populated_ix)  # type: ignore[arg-type]
     assert sync_dummy.guild is new_guild

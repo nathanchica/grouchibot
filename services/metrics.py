@@ -141,7 +141,7 @@ async def capture_bot_guild_snapshots(
     return await record_daily_guild_snapshots(
         day=day,
         guilds=guilds,
-        curr_time=resolve_now(now=curr_time),
+        curr_time=resolve_now(curr_time=curr_time),
     )
 
 
@@ -594,7 +594,7 @@ async def build_usage_report(
     if start_day > end_day:
         raise ValueError("start_day must be on or before end_day")
 
-    resolved_now = resolve_now(now=curr_time)
+    resolved_now = resolve_now(curr_time=curr_time)
     start_time = datetime.combine(start_day, time.min, tzinfo=UTC)
     end_time = datetime.combine(end_day + timedelta(days=1), time.min, tzinfo=UTC)
     actor_lookback_start = min(start_day - timedelta(days=7), end_day - timedelta(days=29))
@@ -812,7 +812,7 @@ def build_usage_report_embed(
         title=title,
         description=f"Scope: **{scope_label}** | User Type: `{report.user_type_filter.value}`",
         color=WEBHOOK_REPORT_COLOR,
-        timestamp=resolve_now(now=curr_time),
+        timestamp=resolve_now(curr_time=curr_time),
     )
     embed.add_field(
         name="Active Users & Retention",

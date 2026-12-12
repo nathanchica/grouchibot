@@ -484,7 +484,7 @@ def format_utc_offset(*, offset: timedelta | None) -> str:
     return f"UTC{sign}{hours:02d}:{minutes:02d}"
 
 
-def get_timezone_info(*, iana: str, now: datetime | None = None) -> TimezoneInfo:
+def get_timezone_info(*, iana: str, curr_time: datetime | None = None) -> TimezoneInfo:
     """Returns localized display metadata and current local time for a canonical IANA timezone."""
     if not isinstance(iana, str) or not iana.strip() or iana in EXCLUDED_IANA_TIMEZONES:
         raise InvalidTimezoneError(code=TimezoneErrorCode.NOT_FOUND, raw_value=str(iana) if iana is not None else None)
@@ -501,7 +501,7 @@ def get_timezone_info(*, iana: str, now: datetime | None = None) -> TimezoneInfo
     except ZoneInfoNotFoundError as err:
         raise InvalidTimezoneError(code=TimezoneErrorCode.NOT_FOUND, raw_value=iana) from err
 
-    ref_utc = datetime.now(UTC) if now is None else ensure_utc_datetime(now)
+    ref_utc = datetime.now(UTC) if curr_time is None else ensure_utc_datetime(curr_time)
     local_dt = ref_utc.astimezone(tz)
     offset = local_dt.utcoffset() or timedelta(0)
     offset_minutes = round(offset.total_seconds() / 60)
@@ -581,7 +581,7 @@ def _fuzzy_suggest(*, norm_query: str, limit: int, score_cutoff: float) -> tuple
     return tuple(suggestions)
 
 
-def resolve_timezone(*, raw_timezone: str | None, now: datetime | None = None) -> str:
+def resolve_timezone(*, raw_timezone: str | None, curr_time: datetime | None = None) -> str:
     """Resolves user timezone text (IANA, abbreviation, city, or region) into a canonical IANA key."""
     if raw_timezone is None or not isinstance(raw_timezone, str) or not raw_timezone.strip():
         raise InvalidTimezoneError(code=TimezoneErrorCode.MISSING)
@@ -594,7 +594,7 @@ def resolve_timezone(*, raw_timezone: str | None, now: datetime | None = None) -
             max_length=MAX_TIMEZONE_INPUT_LENGTH,
         )
 
-    ref_utc = datetime.now(UTC) if now is None else ensure_utc_datetime(now)
+    ref_utc = datetime.now(UTC) if curr_time is None else ensure_utc_datetime(curr_time)
     norm_key = _normalize_lookup_key(text=cleaned)
     catalog = _get_catalog()
 
@@ -667,15 +667,15 @@ def search_timezones(
     *,
     query: str = "",
     limit: int = MAX_TIMEZONE_AUTOCOMPLETE_RESULTS,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
 ) -> list[TimezoneInfo]:
     """Searches canonical IANA timezones for slash command autocomplete."""
     resolved_limit = max(1, min(limit, MAX_TIMEZONE_AUTOCOMPLETE_RESULTS))
-    ref_utc = datetime.now(UTC) if now is None else ensure_utc_datetime(now)
+    ref_utc = datetime.now(UTC) if curr_time is None else ensure_utc_datetime(curr_time)
 
     cleaned = " ".join(query.strip().split()) if isinstance(query, str) else ""
     if not cleaned:
-        return [get_timezone_info(iana=tz, now=ref_utc) for tz in POPULAR_TIMEZONES[:resolved_limit]]
+        return [get_timezone_info(iana=tz, curr_time=ref_utc) for tz in POPULAR_TIMEZONES[:resolved_limit]]
 
     catalog = _get_catalog()
     norm_query = _normalize_lookup_key(text=cleaned)
@@ -693,27 +693,27 @@ def search_timezones(
     # Tier 1: Exact matches on ambiguous abbreviations, aliases, legacy links, exact IANA, exact city
     for candidate in _AMBIGUOUS_ABBREVIATIONS.get(norm_query, ()):
         if _add(candidate):
-            return [get_timezone_info(iana=tz, now=ref_utc) for tz in matched]
+            return [get_timezone_info(iana=tz, curr_time=ref_utc) for tz in matched]
 
     if (alias_match := catalog.aliases.get(norm_query)) is not None and _add(alias_match):
-        return [get_timezone_info(iana=tz, now=ref_utc) for tz in matched]
+        return [get_timezone_info(iana=tz, curr_time=ref_utc) for tz in matched]
 
     if (legacy := catalog.legacy_aliases.get(iana_query)) is not None and _add(legacy):
-        return [get_timezone_info(iana=tz, now=ref_utc) for tz in matched]
+        return [get_timezone_info(iana=tz, curr_time=ref_utc) for tz in matched]
 
     if (exact := catalog.by_iana_lower.get(iana_query)) is not None and _add(exact):
-        return [get_timezone_info(iana=tz, now=ref_utc) for tz in matched]
+        return [get_timezone_info(iana=tz, curr_time=ref_utc) for tz in matched]
 
     for candidate in catalog.city_index.get(norm_query, ()):
         if _add(candidate):
-            return [get_timezone_info(iana=tz, now=ref_utc) for tz in matched]
+            return [get_timezone_info(iana=tz, curr_time=ref_utc) for tz in matched]
 
     # Tier 2: UTC offset match
     offset_minutes = _parse_utc_offset_minutes(raw=cleaned)
     if offset_minutes is not None:
         for candidate in _zones_for_offset(offset_minutes=offset_minutes, ref_utc=ref_utc, limit=resolved_limit):
             if _add(candidate):
-                return [get_timezone_info(iana=tz, now=ref_utc) for tz in matched]
+                return [get_timezone_info(iana=tz, curr_time=ref_utc) for tz in matched]
 
     # Tier 3: Substring / prefix matches across aliases, IANA, city, generic name
     if norm_query:
@@ -741,7 +741,7 @@ def search_timezones(
             bucket.sort(key=lambda tz: _popularity_sort_key(iana=tz))
             for candidate in bucket:
                 if _add(candidate):
-                    return [get_timezone_info(iana=tz, now=ref_utc) for tz in matched]
+                    return [get_timezone_info(iana=tz, curr_time=ref_utc) for tz in matched]
 
         # Tier 4: RapidFuzz WRatio backfill
         for candidate in _fuzzy_suggest(
@@ -752,4 +752,4 @@ def search_timezones(
             if _add(candidate):
                 break
 
-    return [get_timezone_info(iana=tz, now=ref_utc) for tz in matched[:resolved_limit]]
+    return [get_timezone_info(iana=tz, curr_time=ref_utc) for tz in matched[:resolved_limit]]

@@ -68,7 +68,7 @@ def _clean_availability_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]
 def _make_profile(
     *,
     user_id: int = 222,
-    now: datetime,
+    curr_time: datetime,
     windows: tuple[WeeklyAvailabilityWindow, ...] = (),
     overrides: tuple[AvailabilityOverride, ...] = (),
     is_paused: bool = False,
@@ -104,8 +104,8 @@ def _make_profile(
     return UserAvailabilityProfile(
         user_id=user_id,
         is_paused=is_paused,
-        created_at=now,
-        updated_at=now,
+        created_at=curr_time,
+        updated_at=curr_time,
         windows=orm_windows,
         overrides=orm_overrides,
     )
@@ -114,7 +114,7 @@ def _make_profile(
 async def test_get_user_availability_caching_bypass_and_generation_scope(monkeypatch: pytest.MonkeyPatch):
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     profile = _make_profile(
-        now=t0,
+        curr_time=t0,
         windows=(WeeklyAvailabilityWindow(day_of_week=0, start_minute=1080, end_minute=1380),),
     )
     select_mock = AsyncMock(side_effect=[None, profile, profile])
@@ -152,7 +152,7 @@ async def test_get_user_availability_caching_bypass_and_generation_scope(monkeyp
     # Paused state is cached and returned for single-user lookups
     clear_user_availability_cache()
     paused_profile = _make_profile(
-        now=t0,
+        curr_time=t0,
         windows=(WeeklyAvailabilityWindow(day_of_week=0, start_minute=1080, end_minute=1380),),
         is_paused=True,
     )
@@ -302,7 +302,7 @@ async def test_replace_weekly_availability_lifecycle_coalescing_and_errors(monke
     monkeypatch.setattr(
         executors,
         "select_user_availability_profile",
-        AsyncMock(return_value=_make_profile(now=t0, windows=expected_windows)),
+        AsyncMock(return_value=_make_profile(curr_time=t0, windows=expected_windows)),
     )
     noop = await replace_weekly_availability(user_id=222, windows=expected_windows, curr_time=t0)
     assert noop.changed is False
@@ -331,7 +331,7 @@ async def test_replace_weekly_availability_lifecycle_coalescing_and_errors(monke
     monkeypatch.setattr(
         executors,
         "select_user_availability_profile",
-        AsyncMock(return_value=_make_profile(now=t0, windows=expected_windows, overrides=existing_override)),
+        AsyncMock(return_value=_make_profile(curr_time=t0, windows=expected_windows, overrides=existing_override)),
     )
     cleared_only_weekly = await replace_weekly_availability(user_id=222, windows=[], curr_time=t0)
     assert cleared_only_weekly.changed is True
@@ -346,7 +346,7 @@ async def test_replace_weekly_availability_lifecycle_coalescing_and_errors(monke
     monkeypatch.setattr(
         executors,
         "select_user_availability_profile",
-        AsyncMock(return_value=_make_profile(now=t0, windows=(), overrides=existing_override, is_paused=True)),
+        AsyncMock(return_value=_make_profile(curr_time=t0, windows=(), overrides=existing_override, is_paused=True)),
     )
     monkeypatch.setattr(
         executors,
@@ -360,7 +360,7 @@ async def test_replace_weekly_availability_lifecycle_coalescing_and_errors(monke
     monkeypatch.setattr(
         executors,
         "select_user_availability_profile",
-        AsyncMock(return_value=_make_profile(now=t0, windows=expected_windows, overrides=(), is_paused=True)),
+        AsyncMock(return_value=_make_profile(curr_time=t0, windows=expected_windows, overrides=(), is_paused=True)),
     )
     paused_weekly_deleted = await replace_weekly_availability(user_id=222, windows=[], curr_time=t0)
     assert paused_weekly_deleted.profile_deleted is True
@@ -429,7 +429,7 @@ async def test_replace_availability_overrides_and_capacity(monkeypatch: pytest.M
     monkeypatch.setattr(
         executors,
         "select_user_availability_profile",
-        AsyncMock(return_value=_make_profile(now=t0, overrides=saved.availability.overrides)),
+        AsyncMock(return_value=_make_profile(curr_time=t0, overrides=saved.availability.overrides)),
     )
     noop = await replace_availability_overrides(user_id=222, overrides=saved.availability.overrides, curr_time=t0)
     assert noop.changed is False
@@ -476,7 +476,7 @@ async def test_replace_availability_overrides_and_capacity(monkeypatch: pytest.M
     monkeypatch.setattr(
         executors,
         "select_user_availability_profile",
-        AsyncMock(return_value=_make_profile(now=t0, windows=weekly, overrides=saved.availability.overrides)),
+        AsyncMock(return_value=_make_profile(curr_time=t0, windows=weekly, overrides=saved.availability.overrides)),
     )
     cleared_only_ovr = await replace_availability_overrides(user_id=222, overrides=[], curr_time=t0)
     assert cleared_only_ovr.changed is True
@@ -491,7 +491,7 @@ async def test_replace_availability_overrides_and_capacity(monkeypatch: pytest.M
     monkeypatch.setattr(
         executors,
         "select_user_availability_profile",
-        AsyncMock(return_value=_make_profile(now=t0, windows=weekly, overrides=(), is_paused=True)),
+        AsyncMock(return_value=_make_profile(curr_time=t0, windows=weekly, overrides=(), is_paused=True)),
     )
     monkeypatch.setattr(
         executors,
@@ -505,7 +505,7 @@ async def test_replace_availability_overrides_and_capacity(monkeypatch: pytest.M
     monkeypatch.setattr(
         executors,
         "select_user_availability_profile",
-        AsyncMock(return_value=_make_profile(now=t0, windows=(), overrides=[new_d3], is_paused=True)),
+        AsyncMock(return_value=_make_profile(curr_time=t0, windows=(), overrides=[new_d3], is_paused=True)),
     )
     paused_ovr_deleted = await replace_availability_overrides(user_id=222, overrides=[], curr_time=t0)
     assert paused_ovr_deleted.profile_deleted is True
@@ -543,7 +543,7 @@ async def test_clear_user_availability_all_scopes(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(
         executors,
         "select_user_availability_profile",
-        AsyncMock(return_value=_make_profile(now=t0, windows=weekly, overrides=overrides)),
+        AsyncMock(return_value=_make_profile(curr_time=t0, windows=weekly, overrides=overrides)),
     )
     del_prof_mock = AsyncMock(return_value=True)
     del_win_mock = AsyncMock(return_value=1)
@@ -586,7 +586,7 @@ async def test_clear_user_availability_all_scopes(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(
         executors,
         "select_user_availability_profile",
-        AsyncMock(return_value=_make_profile(now=t0, windows=weekly, overrides=())),
+        AsyncMock(return_value=_make_profile(curr_time=t0, windows=weekly, overrides=())),
     )
     res_weekly_empty_ovr = await clear_user_availability(user_id=222, curr_time=t0, scope=AvailabilityClearScope.WEEKLY)
     assert res_weekly_empty_ovr.cleared_anything is True
@@ -600,7 +600,7 @@ async def test_clear_user_availability_all_scopes(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(
         executors,
         "select_user_availability_profile",
-        AsyncMock(return_value=_make_profile(now=t0, windows=(), overrides=overrides)),
+        AsyncMock(return_value=_make_profile(curr_time=t0, windows=(), overrides=overrides)),
     )
     res_special_empty_weekly = await clear_user_availability(
         user_id=222, curr_time=t0, scope=AvailabilityClearScope.SPECIAL
@@ -628,7 +628,7 @@ async def test_clear_user_availability_all_scopes(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(
         executors,
         "select_user_availability_profile",
-        AsyncMock(return_value=_make_profile(now=t0, windows=weekly, overrides=overrides, is_paused=True)),
+        AsyncMock(return_value=_make_profile(curr_time=t0, windows=weekly, overrides=overrides, is_paused=True)),
     )
     monkeypatch.setattr(
         executors,
@@ -833,7 +833,7 @@ async def test_set_user_availability_paused_lifecycle_validation_and_cache(monke
     monkeypatch.setattr(
         executors,
         "select_user_availability_profile",
-        AsyncMock(return_value=_make_profile(now=t0, windows=weekly, overrides=overrides, is_paused=False)),
+        AsyncMock(return_value=_make_profile(curr_time=t0, windows=weekly, overrides=overrides, is_paused=False)),
     )
     update_mock = AsyncMock(
         return_value=UserAvailabilityProfile(user_id=222, is_paused=True, created_at=t0, updated_at=t1),
@@ -855,7 +855,7 @@ async def test_set_user_availability_paused_lifecycle_validation_and_cache(monke
 
     # Already paused -> pause is a no-op and still invalidates cache
     update_mock.reset_mock()
-    paused_profile = _make_profile(now=t1, windows=weekly, overrides=overrides, is_paused=True)
+    paused_profile = _make_profile(curr_time=t1, windows=weekly, overrides=overrides, is_paused=True)
     monkeypatch.setattr(executors, "select_user_availability_profile", AsyncMock(return_value=paused_profile))
     await get_user_availability(user_id=222)
     assert peek_cached_user_availability(user_id=222) is not None
@@ -881,7 +881,7 @@ async def test_set_user_availability_paused_lifecycle_validation_and_cache(monke
     monkeypatch.setattr(
         executors,
         "select_user_availability_profile",
-        AsyncMock(return_value=_make_profile(now=t1, windows=weekly, overrides=overrides, is_paused=False)),
+        AsyncMock(return_value=_make_profile(curr_time=t1, windows=weekly, overrides=overrides, is_paused=False)),
     )
     already_unpaused = await set_user_availability_paused(user_id=222, is_paused=False, curr_time=t1)
     assert already_unpaused.changed is False

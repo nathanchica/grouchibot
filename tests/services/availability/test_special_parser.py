@@ -184,8 +184,8 @@ def test_parse_special_mode_resolution_matrix(
 def test_parse_special_spontaneous_and_duration_shortcuts():
     # Boundary flooring: 14:00 -> 840, 14:17 -> 840, 14:30 -> 870, 23:45 -> 1410
     for minute in (0, 17, 29):
-        now = datetime(2026, 12, 10, 14, minute)
-        assert parse_special_availability_schedule(raw_text="now for 2h", local_now=now) == (
+        curr_time = datetime(2026, 12, 10, 14, minute)
+        assert parse_special_availability_schedule(raw_text="now for 2h", local_now=curr_time) == (
             AvailabilityOverride(
                 override_date=date(2026, 12, 10),
                 override_mode=AvailabilityOverrideMode.ADD,

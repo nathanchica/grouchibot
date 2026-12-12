@@ -46,29 +46,29 @@ async def load_user_settings(
     *,
     user: UserTarget,
     use_cache: bool = True,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
 ) -> UserSettingsSnapshot:
     """Loads a user's settings and resolves display metadata for configured values."""
     user_id = resolve_user_target_id(target=user)
-    curr_time = resolve_now(now=now)
+    curr_time = resolve_now(curr_time=curr_time)
     settings = await get_user_settings(user_id=user_id, use_cache=use_cache)
-    tz_info = get_timezone_info(iana=settings.timezone, now=curr_time) if settings.timezone is not None else None
+    tz_info = get_timezone_info(iana=settings.timezone, curr_time=curr_time) if settings.timezone is not None else None
     return UserSettingsSnapshot(settings=settings, timezone_info=tz_info)
 
 
 async def inspect_timezone_clear_impact(
     *,
     user: UserTarget,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
 ) -> TimezoneClearImpact:
     """Inspects whether clearing `user`'s timezone would delete active or saved availability."""
     user_id = resolve_user_target_id(target=user)
-    curr_time = resolve_now(now=now)
+    curr_time = resolve_now(curr_time=curr_time)
     settings, availability = await asyncio.gather(
         get_user_settings(user_id=user_id, use_cache=False),
         get_user_availability(user_id=user_id, use_cache=False),
     )
-    tz_info = get_timezone_info(iana=settings.timezone, now=curr_time) if settings.timezone is not None else None
+    tz_info = get_timezone_info(iana=settings.timezone, curr_time=curr_time) if settings.timezone is not None else None
     has_weekly, has_active_ov = _summarize_active_availability(
         snapshot=availability,
         timezone_info=tz_info,
@@ -88,15 +88,15 @@ async def set_user_timezone(
     user: UserTarget,
     raw_timezone: str | None,
     ctx: GuildContext | None = None,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
     locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
 ) -> UpdateTimezoneResult:
     """Validates and persists a user's timezone from friendly input."""
     user_id = resolve_user_target_id(target=user)
-    curr_time = resolve_action_now(now=now, ctx=ctx)
+    curr_time = resolve_action_now(curr_time=curr_time, ctx=ctx)
 
     try:
-        canonical_tz = resolve_timezone(raw_timezone=raw_timezone, now=curr_time)
+        canonical_tz = resolve_timezone(raw_timezone=raw_timezone, curr_time=curr_time)
     except InvalidTimezoneError as err:
         raise UserSettingsError.from_timezone_error(error=err) from err
 
@@ -112,7 +112,7 @@ async def set_user_timezone(
             timezone=canonical_tz,
         )
 
-    tz_info = get_timezone_info(iana=canonical_tz, now=curr_time)
+    tz_info = get_timezone_info(iana=canonical_tz, curr_time=curr_time)
     has_weekly, has_active_ov = _summarize_active_availability(
         snapshot=availability,
         timezone_info=tz_info,
@@ -137,12 +137,12 @@ async def clear_user_timezone(
     *,
     user: UserTarget,
     ctx: GuildContext | None = None,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
     locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
 ) -> UpdateTimezoneResult:
     """Clears a user's configured timezone (and cascades any saved availability) if currently set."""
     user_id = resolve_user_target_id(target=user)
-    curr_time = resolve_action_now(now=now, ctx=ctx)
+    curr_time = resolve_action_now(curr_time=curr_time, ctx=ctx)
 
     async with locks.acquire(user_id):
         current = await get_user_settings(user_id=user_id, use_cache=False)
@@ -158,7 +158,7 @@ async def clear_user_timezone(
             )
 
         existing_avail = await get_user_availability(user_id=user_id, use_cache=False)
-        prev_tz_info = get_timezone_info(iana=current.timezone, now=curr_time)
+        prev_tz_info = get_timezone_info(iana=current.timezone, curr_time=curr_time)
         has_weekly, has_active_ov = _summarize_active_availability(
             snapshot=existing_avail,
             timezone_info=prev_tz_info,
@@ -198,7 +198,7 @@ def search_timezone_candidates(
     *,
     query: str = "",
     limit: int = MAX_TIMEZONE_AUTOCOMPLETE_RESULTS,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
 ) -> list[TimezoneInfo]:
     """Searches canonical IANA timezones for slash command autocomplete."""
-    return search_timezones(query=query, limit=limit, now=resolve_now(now=now))
+    return search_timezones(query=query, limit=limit, curr_time=resolve_now(curr_time=curr_time))

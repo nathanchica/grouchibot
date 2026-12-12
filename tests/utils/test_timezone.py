@@ -35,7 +35,7 @@ def test_get_timezone_info_reflects_dst_and_standard_time() -> None:
     winter = datetime(2026, 1, 15, 18, 0, tzinfo=UTC)
     summer = datetime(2026, 7, 15, 18, 0, tzinfo=UTC)
 
-    la_winter = get_timezone_info(iana="America/Los_Angeles", now=winter)
+    la_winter = get_timezone_info(iana="America/Los_Angeles", curr_time=winter)
     assert la_winter.iana == "America/Los_Angeles"
     assert la_winter.display_name == "Pacific Standard Time"
     assert la_winter.generic_name == "Pacific Time"
@@ -44,29 +44,29 @@ def test_get_timezone_info_reflects_dst_and_standard_time() -> None:
     assert la_winter.offset_minutes == -480
     assert la_winter.local_time == datetime(2026, 1, 15, 10, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
 
-    la_summer = get_timezone_info(iana="America/Los_Angeles", now=summer)
+    la_summer = get_timezone_info(iana="America/Los_Angeles", curr_time=summer)
     assert la_summer.display_name == "Pacific Daylight Time"
     assert la_summer.generic_name == "Pacific Time"
     assert la_summer.abbreviation == "PDT"
     assert la_summer.utc_offset == "UTC-07:00"
     assert la_summer.offset_minutes == -420
 
-    london_winter = get_timezone_info(iana="Europe/London", now=winter)
+    london_winter = get_timezone_info(iana="Europe/London", curr_time=winter)
     assert london_winter.display_name == "Greenwich Mean Time"
     assert london_winter.utc_offset == "UTC+00:00"
     assert london_winter.offset_minutes == 0
 
-    london_summer = get_timezone_info(iana="Europe/London", now=summer)
+    london_summer = get_timezone_info(iana="Europe/London", curr_time=summer)
     assert london_summer.display_name == "British Summer Time"
     assert london_summer.utc_offset == "UTC+01:00"
     assert london_summer.offset_minutes == 60
 
-    india = get_timezone_info(iana="Asia/Kolkata", now=winter)
+    india = get_timezone_info(iana="Asia/Kolkata", curr_time=winter)
     assert india.display_name == "India Standard Time"
     assert india.utc_offset == "UTC+05:30"
     assert india.offset_minutes == 330
 
-    utc_info = get_timezone_info(iana="UTC", now=winter)
+    utc_info = get_timezone_info(iana="UTC", curr_time=winter)
     assert utc_info.iana == "UTC"
     assert utc_info.display_name == "Coordinated Universal Time"
     assert utc_info.generic_name == "Coordinated Universal Time"
@@ -78,19 +78,19 @@ def test_get_timezone_info_reflects_dst_and_standard_time() -> None:
 def test_get_timezone_info_canonicalizes_legacy_aliases_and_case() -> None:
     winter = datetime(2026, 1, 15, 18, 0, tzinfo=UTC)
 
-    us_pacific = get_timezone_info(iana="US/Pacific", now=winter)
+    us_pacific = get_timezone_info(iana="US/Pacific", curr_time=winter)
     assert us_pacific.iana == "America/Los_Angeles"
     assert us_pacific.display_name == "Pacific Standard Time"
 
-    calcutta = get_timezone_info(iana="Asia/Calcutta", now=winter)
+    calcutta = get_timezone_info(iana="Asia/Calcutta", curr_time=winter)
     assert calcutta.iana == "Asia/Kolkata"
     assert calcutta.utc_offset == "UTC+05:30"
 
-    etc_utc = get_timezone_info(iana="Etc/UTC", now=winter)
+    etc_utc = get_timezone_info(iana="Etc/UTC", curr_time=winter)
     assert etc_utc.iana == "UTC"
     assert etc_utc.display_name == "Coordinated Universal Time"
 
-    lower_ny = get_timezone_info(iana="america/new_york", now=winter)
+    lower_ny = get_timezone_info(iana="america/new_york", curr_time=winter)
     assert lower_ny.iana == "America/New_York"
 
 
@@ -182,7 +182,7 @@ def test_resolve_timezone_rejects_nonzero_offsets_with_matching_zone_suggestions
 ) -> None:
     winter = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
     with pytest.raises(InvalidTimezoneError) as exc_info:
-        resolve_timezone(raw_timezone=raw_offset, now=winter)
+        resolve_timezone(raw_timezone=raw_offset, curr_time=winter)
     err = exc_info.value
     assert err.code is TimezoneErrorCode.OFFSET_NOT_SUPPORTED
     assert err.context.raw_value == raw_offset
@@ -228,39 +228,39 @@ def test_resolve_timezone_error_cases() -> None:
 def test_search_timezones_ranks_popular_aliases_cities_offsets_and_typos() -> None:
     winter = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
 
-    popular = search_timezones(query="", now=winter)
+    popular = search_timezones(query="", curr_time=winter)
     assert len(popular) == MAX_TIMEZONE_AUTOCOMPLETE_RESULTS
     assert [item.iana for item in popular] == list(POPULAR_TIMEZONES)
 
-    clamped = search_timezones(query="", limit=5, now=winter)
+    clamped = search_timezones(query="", limit=5, curr_time=winter)
     assert len(clamped) == 5
 
-    pst_results = [item.iana for item in search_timezones(query="PST", limit=5, now=winter)]
+    pst_results = [item.iana for item in search_timezones(query="PST", limit=5, curr_time=winter)]
     assert pst_results[0] == "America/Los_Angeles"
 
-    cst_results = [item.iana for item in search_timezones(query="CST", limit=5, now=winter)]
+    cst_results = [item.iana for item in search_timezones(query="CST", limit=5, curr_time=winter)]
     assert cst_results[:3] == ["America/Chicago", "Asia/Shanghai", "America/Havana"]
 
-    ist_results = [item.iana for item in search_timezones(query="IST", limit=5, now=winter)]
+    ist_results = [item.iana for item in search_timezones(query="IST", limit=5, curr_time=winter)]
     assert ist_results[:3] == ["Asia/Kolkata", "Europe/Dublin", "Asia/Jerusalem"]
 
-    tokyo_results = [item.iana for item in search_timezones(query="Tokyo", limit=5, now=winter)]
+    tokyo_results = [item.iana for item in search_timezones(query="Tokyo", limit=5, curr_time=winter)]
     assert "Asia/Tokyo" in tokyo_results
 
-    seattle_results = [item.iana for item in search_timezones(query="Seattle", limit=5, now=winter)]
+    seattle_results = [item.iana for item in search_timezones(query="Seattle", limit=5, curr_time=winter)]
     assert seattle_results[0] == "America/Los_Angeles"
 
-    pacific_results = [item.iana for item in search_timezones(query="Pacific", limit=10, now=winter)]
+    pacific_results = [item.iana for item in search_timezones(query="Pacific", limit=10, curr_time=winter)]
     assert "America/Los_Angeles" in pacific_results
     assert len(pacific_results) == len(set(pacific_results))
 
-    offset_results = [item.iana for item in search_timezones(query="UTC-8", limit=5, now=winter)]
+    offset_results = [item.iana for item in search_timezones(query="UTC-8", limit=5, curr_time=winter)]
     assert offset_results[0] == "America/Los_Angeles"
 
-    typo_results = [item.iana for item in search_timezones(query="los angele", limit=5, now=winter)]
+    typo_results = [item.iana for item in search_timezones(query="los angele", limit=5, curr_time=winter)]
     assert typo_results[0] == "America/Los_Angeles"
 
-    assert search_timezones(query="zzzzzznotazone", limit=5, now=winter) == []
+    assert search_timezones(query="zzzzzznotazone", limit=5, curr_time=winter) == []
 
 
 def test_deprecated_iana_links_excluded_from_catalog_and_offset_suggestions() -> None:
@@ -290,7 +290,7 @@ def test_deprecated_iana_links_excluded_from_catalog_and_offset_suggestions() ->
 
     winter = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
     with pytest.raises(InvalidTimezoneError) as exc_info:
-        resolve_timezone(raw_timezone="UTC-8", now=winter)
+        resolve_timezone(raw_timezone="UTC-8", curr_time=winter)
     suggestions = exc_info.value.context.suggestions
     assert "America/Los_Angeles" in suggestions
     assert "America/Vancouver" in suggestions

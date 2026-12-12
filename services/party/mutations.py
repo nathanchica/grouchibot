@@ -78,7 +78,7 @@ async def create_server_party(
                 alias=validated_alias,
                 category=validated_category,
                 creator_id=creator_id,
-                curr_time=resolve_now(now=party_ctx.now),
+                curr_time=resolve_now(curr_time=party_ctx.curr_time),
                 access=validated_access,
                 description=validated_description,
                 creator_bio=validated_bio,

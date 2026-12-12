@@ -151,14 +151,14 @@ async def test_handle_mention_availability_view_renders_public_utc_card_and_hand
     bot = _make_bot()
     context = _make_context(actor_id=222)
     target = _make_member(user_id=333, name="Bob")
-    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
     effective_view = EffectiveAvailabilityView(
         target_user_id=333,
         is_self=False,
         target_has_timezone=True,
         target_has_availability=True,
-        updated_at=now,
-        display_timezone=get_timezone_info(iana="UTC", now=now),
+        updated_at=curr_time,
+        display_timezone=get_timezone_info(iana="UTC", curr_time=curr_time),
         viewer_has_timezone=False,
         effective_days=(
             ProjectedDisplayDay(
@@ -208,7 +208,7 @@ async def test_handle_mention_availability_view_renders_public_utc_card_and_hand
         target_has_timezone=True,
         target_has_availability=False,
         updated_at=None,
-        display_timezone=get_timezone_info(iana="UTC", now=now),
+        display_timezone=get_timezone_info(iana="UTC", curr_time=curr_time),
         viewer_has_timezone=False,
         effective_days=(),
         forced_utc=True,
@@ -232,8 +232,8 @@ async def test_handle_mention_availability_view_renders_public_utc_card_and_hand
         is_self=False,
         target_has_timezone=True,
         target_has_availability=True,
-        updated_at=now,
-        display_timezone=get_timezone_info(iana="UTC", now=now),
+        updated_at=curr_time,
+        display_timezone=get_timezone_info(iana="UTC", curr_time=curr_time),
         viewer_has_timezone=False,
         effective_days=(),
         forced_utc=True,

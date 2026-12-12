@@ -46,7 +46,7 @@ async def adjust_user_fame(
     if actor_id == target_id:
         raise FameError.self_fame(action=spec.action)
 
-    curr_time = resolve_now(now=ctx.now)
+    curr_time = resolve_now(curr_time=ctx.curr_time)
 
     try:
         if spec.delta >= 0:
@@ -87,7 +87,7 @@ async def set_user_fame_as_admin(
         user=actor,
     )
 
-    curr_time = resolve_now(now=ctx.now)
+    curr_time = resolve_now(curr_time=ctx.curr_time)
     new_totals = await set_users_fame(
         server_id=ctx.guild_id,
         giver_id=actor.id,

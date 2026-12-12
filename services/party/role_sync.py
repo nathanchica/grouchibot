@@ -65,7 +65,7 @@ async def sync_party_role_rename(
         snapshot = await get_party_role_snapshot(
             party_id=party_id,
             server_id=ctx.guild_id,
-            curr_time=resolve_now(now=ctx.now),
+            curr_time=resolve_now(curr_time=ctx.curr_time),
         )
         if snapshot is None or snapshot.role_id is None:
             return ()
@@ -124,7 +124,7 @@ async def sync_party_role_for_users(
                 snapshot = await get_party_role_snapshot(
                     party_id=spec.party_id,
                     server_id=ctx.guild_id,
-                    curr_time=resolve_now(now=ctx.now),
+                    curr_time=resolve_now(curr_time=ctx.curr_time),
                     user_ids=(user_id,),
                 )
                 if snapshot is None:

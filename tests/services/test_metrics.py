@@ -120,10 +120,10 @@ async def test_capture_bot_guild_snapshots_collects_guilds():
     g1 = SimpleNamespace(id=111, member_count=42)
     g2 = SimpleNamespace(id=222, member_count=None)
     bot.guilds = [g1, g2]
-    now = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
 
     with patch("services.metrics.record_daily_guild_snapshots", new=AsyncMock(return_value=2)) as mock_record:
-        saved = await capture_bot_guild_snapshots(bot=bot, day=date(2026, 12, 9), curr_time=now)
+        saved = await capture_bot_guild_snapshots(bot=bot, day=date(2026, 12, 9), curr_time=curr_time)
 
     assert saved == 2
     mock_record.assert_awaited_once_with(
@@ -132,7 +132,7 @@ async def test_capture_bot_guild_snapshots_collects_guilds():
             GuildSnapshotInput(server_id=111, member_count=42),
             GuildSnapshotInput(server_id=222, member_count=0),
         ],
-        curr_time=now,
+        curr_time=curr_time,
     )
 
     # Pre-READY bot defers snapshot without writing empty state
@@ -140,7 +140,7 @@ async def test_capture_bot_guild_snapshots_collects_guilds():
     unready_bot.is_ready.return_value = False
     unready_bot.guilds = []
     with patch("services.metrics.record_daily_guild_snapshots", new=AsyncMock()) as mock_skip:
-        deferred = await capture_bot_guild_snapshots(bot=unready_bot, day=date(2026, 12, 9), curr_time=now)
+        deferred = await capture_bot_guild_snapshots(bot=unready_bot, day=date(2026, 12, 9), curr_time=curr_time)
     assert deferred is None
     mock_skip.assert_not_awaited()
 
@@ -148,7 +148,7 @@ async def test_capture_bot_guild_snapshots_collects_guilds():
 async def test_build_usage_report_computes_retention_efficiency_and_user_type_filtering():
     start_day = date(2026, 12, 1)
     end_day = date(2026, 12, 14)
-    now = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 
     actor_days = [
         # Regular user active on Dec 1, Dec 8 (D7 retained!), and Dec 14
@@ -191,7 +191,7 @@ async def test_build_usage_report_computes_retention_efficiency_and_user_type_fi
             active_parties=4,
             active_party_members=18,
             has_custom_config=True,
-            captured_at=now,
+            captured_at=curr_time,
         )
     ]
     domain_totals = DomainUsageTotals(
@@ -214,7 +214,7 @@ async def test_build_usage_report_computes_retention_efficiency_and_user_type_fi
             start_day=start_day,
             end_day=end_day,
             user_type_filter=ReportUserTypeFilter.ALL,
-            curr_time=now,
+            curr_time=curr_time,
         )
 
     assert mock_counters.await_args.kwargs["exclude_user_type"] is None
@@ -252,9 +252,9 @@ async def test_build_usage_report_computes_retention_efficiency_and_user_type_fi
     assert "Debouncer edits:" in text_out
     json_out = usage_report_to_dict(report=all_report)
     assert json_out["engagement"]["unique_active_users"] == 2  # type: ignore[index]
-    embed_out = build_usage_report_embed(report=all_report, curr_time=now)
+    embed_out = build_usage_report_embed(report=all_report, curr_time=curr_time)
     assert (embed_out.title or "").startswith("Grouchibot Usage Digest")
-    webhook_out = build_usage_report_webhook_payload(report=all_report, curr_time=now)
+    webhook_out = build_usage_report_webhook_payload(report=all_report, curr_time=curr_time)
     assert webhook_out["embeds"][0]["title"].startswith("Grouchibot Usage Digest")  # type: ignore[index]
 
     # Regular-only filter excludes admin/system metrics and marks reaction fast-path % as None
@@ -273,7 +273,7 @@ async def test_build_usage_report_computes_retention_efficiency_and_user_type_fi
             start_day=start_day,
             end_day=end_day,
             user_type_filter=ReportUserTypeFilter.REGULAR,
-            curr_time=now,
+            curr_time=curr_time,
         )
 
     assert reg_report.engagement.unique_active_users == 1
@@ -295,7 +295,7 @@ async def test_build_usage_report_computes_retention_efficiency_and_user_type_fi
             start_day=start_day,
             end_day=end_day,
             user_type_filter=ReportUserTypeFilter.NON_SYSTEM,
-            curr_time=now,
+            curr_time=curr_time,
         )
     assert non_sys_mock.await_args.kwargs["exclude_user_type"] is MetricUserType.SYSTEM
 
@@ -308,7 +308,7 @@ async def test_short_7_day_window_uses_lookback_for_mau_stickiness_d7_and_wow():
     # 7-day report window (Dec 8 - Dec 14) with prior activity from Nov 15 - Dec 7
     start_day = date(2026, 12, 8)
     end_day = date(2026, 12, 14)
-    now = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 
     actor_days = [
         # User 1 active on Dec 1 and Dec 8 (D7 retained into the 7-day report window + WoW retained)
@@ -332,7 +332,7 @@ async def test_short_7_day_window_uses_lookback_for_mau_stickiness_d7_and_wow():
         patch("services.metrics.get_usage_snapshots", new=AsyncMock(return_value=[])),
         patch("services.metrics.get_domain_usage_totals", new=AsyncMock(return_value=domain_totals)),
     ):
-        report = await build_usage_report(start_day=start_day, end_day=end_day, curr_time=now)
+        report = await build_usage_report(start_day=start_day, end_day=end_day, curr_time=curr_time)
 
     assert report.engagement.unique_active_users == 1
     assert report.engagement.wau == 1
@@ -346,7 +346,7 @@ async def test_short_7_day_window_uses_lookback_for_mau_stickiness_d7_and_wow():
 async def test_stickiness_uses_trailing_30_day_window_and_webhook_includes_unknown_and_curr_time():
     start_day = date(2026, 10, 1)
     end_day = date(2026, 11, 29)  # 60-day range
-    now = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
 
     # First 30 days (Oct 1 - Oct 30): 10 users/day -> high overall avg_dau
     # Last 30 days (Oct 31 - Nov 29): 1 user/day -> trailing 30d avg_dau = 1.0, MAU = 1 -> 100% stickiness
@@ -374,7 +374,7 @@ async def test_stickiness_uses_trailing_30_day_window_and_webhook_includes_unkno
         patch("services.metrics.get_usage_snapshots", new=AsyncMock(return_value=[])),
         patch("services.metrics.get_domain_usage_totals", new=AsyncMock(return_value=domain_totals)),
     ):
-        report = await build_usage_report(start_day=start_day, end_day=end_day, curr_time=now)
+        report = await build_usage_report(start_day=start_day, end_day=end_day, curr_time=curr_time)
 
     assert report.engagement.avg_dau == pytest.approx(5.5)
     assert report.engagement.mau == 1

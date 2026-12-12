@@ -28,7 +28,7 @@ def test_resolve_user_target_id_accepts_member_user_and_int_and_rejects_invalid(
             resolve_user_target_id(target=bad)  # type: ignore[arg-type]
 
 
-def test_guild_context_validation_factories_and_with_now() -> None:
+def test_guild_context_validation_factories_and_with_curr_time() -> None:
     bot = MagicMock(spec=commands.Bot)
     guild = MagicMock(spec=discord.Guild)
     guild.id = 111
@@ -43,16 +43,16 @@ def test_guild_context_validation_factories_and_with_now() -> None:
     with pytest.raises(ValueError, match="does not match guild_id"):
         GuildContext(guild_id=111, guild=other_guild)
 
-    from_guild = GuildContext.from_guild(guild=guild, bot=bot, now=t0)
+    from_guild = GuildContext.from_guild(guild=guild, bot=bot, curr_time=t0)
     assert from_guild.guild_id == 111
     assert from_guild.guild is guild
     assert from_guild.bot is bot
-    assert from_guild.now == t0
+    assert from_guild.curr_time == t0
 
     later = datetime(2026, 6, 2, 12, 0, tzinfo=UTC)
-    updated = from_guild.with_now(now=later)
-    assert updated.now == later
-    assert from_guild.now == t0
+    updated = from_guild.with_curr_time(curr_time=later)
+    assert updated.curr_time == later
+    assert from_guild.curr_time == t0
     assert updated.guild_id == 111
 
     full_ix = SimpleNamespace(guild=guild, guild_id=111, client=bot)
@@ -66,12 +66,12 @@ def test_guild_context_validation_factories_and_with_now() -> None:
     ac_ctx = GuildContext.from_interaction(
         interaction=autocomplete_ix,  # type: ignore[arg-type]
         bot=explicit_bot,
-        now=t0,
+        curr_time=t0,
     )
     assert ac_ctx.guild_id == 999
     assert ac_ctx.guild is None
     assert ac_ctx.bot is explicit_bot
-    assert ac_ctx.now == t0
+    assert ac_ctx.curr_time == t0
 
     for bad_ix in (
         SimpleNamespace(guild=None, guild_id=None, client=bot),
@@ -87,10 +87,10 @@ def test_guild_context_validation_factories_and_with_now() -> None:
     assert built_cmd.bot is bot
 
     minimal_cmd = SimpleNamespace(guild=guild, bot=None)
-    built_minimal = GuildContext.from_command(context=minimal_cmd, now=t0)  # type: ignore[arg-type]
+    built_minimal = GuildContext.from_command(context=minimal_cmd, curr_time=t0)  # type: ignore[arg-type]
     assert built_minimal.guild_id == 111
     assert built_minimal.bot is None
-    assert built_minimal.now == t0
+    assert built_minimal.curr_time == t0
 
     with pytest.raises(ValueError, match=r"context\.guild is required"):
         GuildContext.from_command(context=SimpleNamespace(guild=None, bot=bot))  # type: ignore[arg-type]

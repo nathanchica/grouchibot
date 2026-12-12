@@ -49,8 +49,8 @@ def _mock_session() -> MagicMock:
 
 async def test_select_user_availability_profile_compiles_pg_sql_and_options():
     session = _mock_session()
-    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
-    expected = UserAvailabilityProfile(user_id=222, created_at=now, updated_at=now)
+    curr_time = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    expected = UserAvailabilityProfile(user_id=222, created_at=curr_time, updated_at=curr_time)
     session.scalar.return_value = expected
 
     result = await select_user_availability_profile(session=session, user_id=222)
@@ -73,7 +73,7 @@ async def test_select_users_availability_short_circuits_empty_and_fetches_bounde
     session.execute.assert_not_awaited()
     session.scalars.assert_not_awaited()
 
-    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     start_date = date(2026, 12, 10)
     end_date = date(2026, 12, 20)
 
@@ -82,7 +82,9 @@ async def test_select_users_availability_short_circuits_empty_and_fetches_bounde
     # User 444: missing from user_settings
     meta_result = MagicMock()
     meta_result.all.return_value = [
-        SimpleNamespace(user_id=222, timezone="America/Los_Angeles", created_at=now, updated_at=now, is_paused=False),
+        SimpleNamespace(
+            user_id=222, timezone="America/Los_Angeles", created_at=curr_time, updated_at=curr_time, is_paused=False
+        ),
         SimpleNamespace(user_id=333, timezone="UTC", created_at=None, updated_at=None, is_paused=None),
     ]
     win_result = MagicMock()
@@ -113,8 +115,8 @@ async def test_select_users_availability_short_circuits_empty_and_fetches_bounde
     assert entries[0].availability.is_empty is True
 
     assert entries[1].timezone == "America/Los_Angeles"
-    assert entries[1].availability.created_at == now
-    assert entries[1].availability.updated_at == now
+    assert entries[1].availability.created_at == curr_time
+    assert entries[1].availability.updated_at == curr_time
     assert entries[1].availability.weekly_windows == (
         WeeklyAvailabilityWindow(day_of_week=0, start_minute=1080, end_minute=1380),
     )
@@ -175,14 +177,16 @@ async def test_select_users_availability_skips_child_queries_when_no_profiles():
 
 
 async def test_select_users_availability_respects_include_paused_flag():
-    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
 
     # Mixed active + paused: include_paused=False excludes paused user 555 from child queries
     meta_result = MagicMock()
     meta_result.all.return_value = [
-        SimpleNamespace(user_id=222, timezone="America/Los_Angeles", created_at=now, updated_at=now, is_paused=False),
-        SimpleNamespace(user_id=555, timezone="UTC", created_at=now, updated_at=now, is_paused=True),
+        SimpleNamespace(
+            user_id=222, timezone="America/Los_Angeles", created_at=curr_time, updated_at=curr_time, is_paused=False
+        ),
+        SimpleNamespace(user_id=555, timezone="UTC", created_at=curr_time, updated_at=curr_time, is_paused=True),
     ]
     win_result = MagicMock()
     win_result.all.return_value = [
@@ -200,8 +204,8 @@ async def test_select_users_availability_respects_include_paused_flag():
     assert default_entries[1].availability.is_paused is True
     assert default_entries[1].availability.weekly_windows == ()
     assert default_entries[1].availability.overrides == ()
-    assert default_entries[1].availability.created_at == now
-    assert default_entries[1].availability.updated_at == now
+    assert default_entries[1].availability.created_at == curr_time
+    assert default_entries[1].availability.updated_at == curr_time
     _, win_params = _compile_pg(session.execute.await_args_list[1].args[0])
     assert list(win_params.values()) == [[222]]
 
@@ -245,7 +249,7 @@ async def test_select_users_availability_respects_include_paused_flag():
     session.scalars.reset_mock()
     paused_only_meta = MagicMock()
     paused_only_meta.all.return_value = [
-        SimpleNamespace(user_id=555, timezone="UTC", created_at=now, updated_at=now, is_paused=True),
+        SimpleNamespace(user_id=555, timezone="UTC", created_at=curr_time, updated_at=curr_time, is_paused=True),
     ]
     session.execute.side_effect = None
     session.execute.return_value = paused_only_meta
@@ -259,14 +263,14 @@ async def test_select_users_availability_respects_include_paused_flag():
 
 
 async def test_upsert_and_delete_user_availability_profile_row():
-    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
-    saved = UserAvailabilityProfile(user_id=222, created_at=now, updated_at=now)
+    saved = UserAvailabilityProfile(user_id=222, created_at=curr_time, updated_at=curr_time)
     execute_result = MagicMock()
     execute_result.scalar_one.return_value = saved
     session.execute.return_value = execute_result
 
-    result = await upsert_user_availability_profile_row(session=session, user_id=222, curr_time=now)
+    result = await upsert_user_availability_profile_row(session=session, user_id=222, curr_time=curr_time)
     assert result is saved
 
     upsert_stmt = session.execute.await_args.args[0]
@@ -275,7 +279,7 @@ async def test_upsert_and_delete_user_availability_profile_row():
     assert "ON CONFLICT (user_id) DO UPDATE SET updated_at = excluded.updated_at" in sql
     assert "created_at = excluded.created_at" not in sql
     assert "is_paused = excluded.is_paused" not in sql
-    assert params == {"user_id": 222, "is_paused": False, "created_at": now, "updated_at": now}
+    assert params == {"user_id": 222, "is_paused": False, "created_at": curr_time, "updated_at": curr_time}
     assert upsert_stmt._execution_options.get("populate_existing") is True
 
     absent = MagicMock()
@@ -297,16 +301,16 @@ async def test_upsert_and_delete_user_availability_profile_row():
 
 
 async def test_update_user_availability_profile_row():
-    now = datetime(2026, 12, 11, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 11, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
-    updated = UserAvailabilityProfile(user_id=222, is_paused=True, created_at=now, updated_at=now)
+    updated = UserAvailabilityProfile(user_id=222, is_paused=True, created_at=curr_time, updated_at=curr_time)
     session.scalar.return_value = updated
 
     result = await update_user_availability_profile_row(
         session=session,
         user_id=222,
         is_paused=True,
-        curr_time=now,
+        curr_time=curr_time,
     )
     assert result is updated
 
@@ -317,7 +321,7 @@ async def test_update_user_availability_profile_row():
     assert "WHERE user_availability_profiles.user_id =" in sql
     assert "RETURNING user_availability_profiles.user_id" in sql
     assert stmt._execution_options.get("populate_existing") is True
-    assert list(params.values()) == [True, now, 222]
+    assert list(params.values()) == [True, curr_time, 222]
 
     session.scalar.return_value = None
     assert (
@@ -325,7 +329,7 @@ async def test_update_user_availability_profile_row():
             session=session,
             user_id=999,
             is_paused=False,
-            curr_time=now,
+            curr_time=curr_time,
         )
         is None
     )

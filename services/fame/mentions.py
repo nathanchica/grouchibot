@@ -96,7 +96,7 @@ async def execute_mention_fame(
         if actor_id in receiver_ids:
             return MentionFameResult(status="rejected", error=FameError.self_fame(action=spec.action))
 
-        curr_time = resolve_now(now=ctx.now)
+        curr_time = resolve_now(curr_time=ctx.curr_time)
         try:
             if spec.delta >= 0:
                 await increment_users_fame(

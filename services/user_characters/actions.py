@@ -158,18 +158,18 @@ async def load_user_characters(
     use_cache: bool = True,
     include_classicrank: bool = False,
     ctx: GuildContext | None = None,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
 ) -> UserCharactersSnapshot:
     """Loads a user's registered characters ordered oldest-first, optionally enriched via ClassicRank."""
     user_id = resolve_user_target_id(target=user)
     characters = await get_user_characters(user_id=user_id, use_cache=use_cache)
     classicrank_lookup: ClassicRankBatchLookupResult | None = None
     if include_classicrank and characters:
-        lookup_now = now if now is not None else (ctx.now if ctx is not None else None)
+        lookup_now = curr_time if curr_time is not None else (ctx.curr_time if ctx is not None else None)
         try:
             classicrank_lookup = await lookup_classicrank_characters(
                 names=[char.name for char in characters],
-                now=lookup_now,
+                curr_time=lookup_now,
             )
         except ClassicRankError as err:
             if err.code is not ClassicRankErrorCode.AUTH_FAILED:
@@ -218,7 +218,7 @@ async def prepare_add_user_character(
     user: UserTarget,
     raw_name: str | None,
     ctx: GuildContext | None = None,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
     actor: discord.User | discord.Member | None = None,
 ) -> PrepareAddUserCharacterResult:
     """Validates registration eligibility and fetches optional ClassicRank profile info prior to confirmation."""
@@ -247,9 +247,9 @@ async def prepare_add_user_character(
             current_count=len(existing_user_characters),
         )
 
-    lookup_now = now if now is not None else (ctx.now if ctx is not None else None)
+    lookup_now = curr_time if curr_time is not None else (ctx.curr_time if ctx is not None else None)
     try:
-        lookup_result = await lookup_classicrank_character(name=name, now=lookup_now)
+        lookup_result = await lookup_classicrank_character(name=name, curr_time=lookup_now)
     except ClassicRankError as err:
         if err.code in (ClassicRankErrorCode.NOT_FOUND, ClassicRankErrorCode.INVALID_NAME):
             return PrepareAddUserCharacterResult(
@@ -286,7 +286,7 @@ async def add_user_character(
     user: UserTarget,
     raw_name: str | None,
     ctx: GuildContext | None = None,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
     actor: discord.User | discord.Member | None = None,
     verify_target_member: bool = False,
 ) -> AddUserCharacterResult:
@@ -299,7 +299,7 @@ async def add_user_character(
         verify_member_via_rest=verify_target_member,
     )
     user_id = resolved.owner_user_id
-    curr_time = resolve_action_now(now=now, ctx=ctx)
+    curr_time = resolve_action_now(curr_time=curr_time, ctx=ctx)
     name = validate_character_name(raw_name=raw_name, action="add")
 
     try:

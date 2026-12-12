@@ -117,7 +117,7 @@ class ViewContext:
         self,
         *,
         interaction: discord.Interaction | None = None,
-        now: datetime | None = None,
+        curr_time: datetime | None = None,
     ) -> GuildContext:
         """Builds a GuildContext, preferring `interaction.guild` and backfilling `bot` when unset."""
         refreshed = self.with_interaction(interaction=interaction) if interaction is not None else self
@@ -126,7 +126,7 @@ class ViewContext:
         return GuildContext.from_guild(
             guild=refreshed.guild,
             bot=refreshed.bot,
-            now=now,
+            curr_time=curr_time,
         )
 
 
@@ -139,11 +139,11 @@ class ViewContextMixin:
         self,
         *,
         interaction: discord.Interaction,
-        now: datetime | None = None,
+        curr_time: datetime | None = None,
     ) -> GuildContext:
         """Updates `self.view_ctx` from `interaction` and returns the resulting `GuildContext`."""
         self.view_ctx = self.view_ctx.with_interaction(interaction=interaction)
-        return self.view_ctx.to_guild_context(now=now)
+        return self.view_ctx.to_guild_context(curr_time=curr_time)
 
     @property
     def author_id(self) -> int:

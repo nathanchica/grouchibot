@@ -190,7 +190,7 @@ async def test_load_user_characters_classicrank_enrichment_and_fallbacks(
 ) -> None:
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     t1 = datetime(2026, 12, 9, 13, 0, 0, tzinfo=UTC)
-    ctx = GuildContext(guild_id=111, now=t0)
+    ctx = GuildContext(guild_id=111, curr_time=t0)
 
     # UserCharactersSnapshot.get_classicrank_character handles None, missing, and case-insensitive match
     grouchi_cr = ClassicRankCharacter(
@@ -240,11 +240,11 @@ async def test_load_user_characters_classicrank_enrichment_and_fallbacks(
     assert empty_enrich.classicrank_lookup is None
     lookup_batch_mock.assert_not_awaited()
 
-    # Populated characters with include_classicrank=True pass ctx.now (or explicit now override)
+    # Populated characters with include_classicrank=True pass ctx.curr_time (or explicit curr_time override)
     get_mock.return_value = chars
     snap_ctx = await actions.load_user_characters(user=222, use_cache=False, include_classicrank=True, ctx=ctx)
     assert snap_ctx.classicrank_lookup is batch_res
-    lookup_batch_mock.assert_awaited_once_with(names=["grouchi", "Unscanned"], now=t0)
+    lookup_batch_mock.assert_awaited_once_with(names=["grouchi", "Unscanned"], curr_time=t0)
 
     lookup_batch_mock.reset_mock()
     snap_now = await actions.load_user_characters(
@@ -252,10 +252,10 @@ async def test_load_user_characters_classicrank_enrichment_and_fallbacks(
         use_cache=False,
         include_classicrank=True,
         ctx=ctx,
-        now=t1,
+        curr_time=t1,
     )
     assert snap_now.classicrank_lookup is batch_res
-    lookup_batch_mock.assert_awaited_once_with(names=["grouchi", "Unscanned"], now=t1)
+    lookup_batch_mock.assert_awaited_once_with(names=["grouchi", "Unscanned"], curr_time=t1)
 
     # ClassicRankError (non-auth) and unexpected exceptions degrade gracefully with warning log
     for err, expected_fragment in (
@@ -295,7 +295,7 @@ async def test_add_user_character_persists_translates_errors_and_records_metrics
     create_mock = AsyncMock(return_value=saved)
     monkeypatch.setattr(actions, "create_user_character", create_mock)
 
-    ctx = GuildContext(guild_id=111, now=t0)
+    ctx = GuildContext(guild_id=111, curr_time=t0)
     user_obj = SimpleNamespace(id=222)
     res_ctx = await actions.add_user_character(
         user=user_obj,  # type: ignore[arg-type]
@@ -305,9 +305,9 @@ async def test_add_user_character_persists_translates_errors_and_records_metrics
     assert res_ctx.character is saved
     create_mock.assert_awaited_once_with(user_id=222, name="Dark Knight", curr_time=t0)
 
-    # Explicit `now` overrides `ctx.now`, and omitting `ctx` records against GLOBAL_METRIC_SERVER_ID
+    # Explicit `curr_time` overrides `ctx.curr_time`, and omitting `ctx` records against GLOBAL_METRIC_SERVER_ID
     create_mock.reset_mock()
-    res_global = await actions.add_user_character(user=222, raw_name="Bishop", now=t1)
+    res_global = await actions.add_user_character(user=222, raw_name="Bishop", curr_time=t1)
     assert res_global.character is saved
     create_mock.assert_awaited_once_with(user_id=222, name="Bishop", curr_time=t1)
 
@@ -374,7 +374,7 @@ async def test_prepare_add_user_character_checks_eligibility_and_classicrank_out
 ) -> None:
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     t1 = datetime(2026, 12, 9, 13, 0, 0, tzinfo=UTC)
-    ctx = GuildContext(guild_id=111, now=t0)
+    ctx = GuildContext(guild_id=111, curr_time=t0)
 
     by_name_mock = AsyncMock(return_value=None)
     get_chars_mock = AsyncMock(return_value=[])
@@ -442,7 +442,8 @@ async def test_prepare_add_user_character_checks_eligibility_and_classicrank_out
     assert cap_exc.value.context.current_count == USER_MAX_CHARACTERS
     lookup_mock.assert_not_awaited()
 
-    # ClassicRank FOUND adopts canonical capitalization when normalized key matches and passes ctx.now / explicit now
+    # ClassicRank FOUND adopts canonical capitalization when normalized key matches
+    # and passes ctx.curr_time / explicit curr_time
     get_chars_mock.return_value = []
     found_result = ClassicRankLookupResult(
         character=ClassicRankCharacter(
@@ -461,9 +462,9 @@ async def test_prepare_add_user_character_checks_eligibility_and_classicrank_out
     assert prep_found.lookup_status is CharacterAddLookupStatus.FOUND
     assert prep_found.lookup_result is found_result
     assert prep_found.character_name == "Asianeu"
-    lookup_mock.assert_awaited_once_with(name="asianeu", now=t0)
+    lookup_mock.assert_awaited_once_with(name="asianeu", curr_time=t0)
 
-    # Mismatched ClassicRank name preserves requested name, and explicit `now` overrides `ctx.now`
+    # Mismatched ClassicRank name preserves requested name, and explicit `curr_time` overrides `ctx.curr_time`
     mismatched_result = ClassicRankLookupResult(
         character=ClassicRankCharacter(
             world="windia",
@@ -477,11 +478,11 @@ async def test_prepare_add_user_character_checks_eligibility_and_classicrank_out
     )
     lookup_mock.reset_mock()
     lookup_mock.return_value = mismatched_result
-    prep_mismatched = await actions.prepare_add_user_character(user=222, raw_name="asianeu", ctx=ctx, now=t1)
+    prep_mismatched = await actions.prepare_add_user_character(user=222, raw_name="asianeu", ctx=ctx, curr_time=t1)
     assert prep_mismatched.lookup_status is CharacterAddLookupStatus.FOUND
     assert prep_mismatched.lookup_result is mismatched_result
     assert prep_mismatched.character_name == "asianeu"
-    lookup_mock.assert_awaited_once_with(name="asianeu", now=t1)
+    lookup_mock.assert_awaited_once_with(name="asianeu", curr_time=t1)
 
     # NOT_FOUND and INVALID_NAME map to NOT_FOUND with lookup_result=None
     for not_found_err, raw_name, expected_name in (
@@ -539,7 +540,7 @@ async def test_remove_user_character_deletes_translates_not_found_and_records_me
     delete_mock = AsyncMock(return_value=deleted_row)
     monkeypatch.setattr(actions, "delete_user_character", delete_mock)
 
-    ctx = GuildContext(guild_id=111, now=t0)
+    ctx = GuildContext(guild_id=111, curr_time=t0)
     res_ctx = await actions.remove_user_character(user=222, raw_name="  dark   knight ", ctx=ctx)
     assert res_ctx.character is deleted_row
     delete_mock.assert_awaited_once_with(user_id=222, name="dark knight")
@@ -656,7 +657,7 @@ async def test_admin_actor_authorization_membership_metrics_and_audit_logs(
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     guild = MagicMock(spec=discord.Guild)
     guild.id = 111
-    ctx = GuildContext(guild_id=111, guild=guild, now=t0)
+    ctx = GuildContext(guild_id=111, guild=guild, curr_time=t0)
     admin_actor = _make_member(user_id=222, guild_id=111, is_admin=True)
     target = _make_member(user_id=555, guild_id=111)
 
@@ -746,7 +747,7 @@ async def test_admin_actor_authorization_membership_metrics_and_audit_logs(
             user=target,
             actor=admin_actor,
             raw_name="Hero",
-            ctx=GuildContext(guild_id=111, guild=None, now=t0),
+            ctx=GuildContext(guild_id=111, guild=None, curr_time=t0),
             verify_target_member=True,
         )
     assert no_guild_exc.value.code is UserCharactersErrorCode.MEMBER_NOT_FOUND

@@ -120,11 +120,11 @@ def _make_interaction(
 
 
 def _make_party(*, alias: str = "zak") -> Party:
-    now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
     member = make_party_member(
         user_id=222,
         membership_type=PartyMembershipType.PERMANENT,
-        joined_at=now,
+        joined_at=curr_time,
         expires_at=None,
         bio="Bishop",
     )
@@ -139,8 +139,8 @@ def _make_party(*, alias: str = "zak") -> Party:
         leader_ids=[222],
         members=[member],
         created_by=222,
-        created_at=now,
-        updated_at=now,
+        created_at=curr_time,
+        updated_at=curr_time,
     )
 
 
@@ -876,7 +876,7 @@ async def test_slash_ephemeral_self_and_delete_handlers():
 
 async def test_handle_slash_party_availability_success_warnings_and_errors():
     bot = _make_bot()
-    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
     summary = PartySummary(
         party_id=uuid4(),
         server_id=111,
@@ -891,12 +891,12 @@ async def test_handle_slash_party_availability_success_warnings_and_errors():
     entry = AvailablePartyMemberEntry(
         user_id=222,
         display_name="Alice",
-        available_until_utc=now + timedelta(hours=3),
+        available_until_utc=curr_time + timedelta(hours=3),
         remaining=timedelta(hours=3),
     )
     avail_res = PartyAvailabilityResult(
         summary=summary,
-        target_utc=now + timedelta(hours=2),
+        target_utc=curr_time + timedelta(hours=2),
         is_now=False,
         entries=(entry,),
         role_warnings=("expired_role_unassign_failed",),
@@ -929,7 +929,7 @@ async def test_handle_slash_party_availability_success_warnings_and_errors():
     sent_view.stop()
 
     # Happy path with when=None and no role warnings
-    now_res = PartyAvailabilityResult(summary=summary, target_utc=now, is_now=True, entries=())
+    now_res = PartyAvailabilityResult(summary=summary, target_utc=curr_time, is_now=True, entries=())
     now_ix = _make_interaction()
     with (
         patch("handlers.party.slash.load_party_availability", new=AsyncMock(return_value=now_res)) as mock_now,

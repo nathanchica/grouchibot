@@ -121,8 +121,8 @@ def _make_effective_view(
     viewer_has_timezone: bool = False,
     with_further_special: bool = False,
 ) -> EffectiveAvailabilityView:
-    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
-    tz_info = get_timezone_info(iana=display_iana, now=now)
+    curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    tz_info = get_timezone_info(iana=display_iana, curr_time=curr_time)
     days = (
         ProjectedDisplayDay(
             display_date=date(2026, 12, 10),
@@ -151,7 +151,7 @@ def _make_effective_view(
         is_self=is_self,
         target_has_timezone=target_has_timezone,
         target_has_availability=target_has_availability,
-        updated_at=now if target_has_availability else None,
+        updated_at=curr_time if target_has_availability else None,
         display_timezone=tz_info,
         viewer_has_timezone=viewer_has_timezone,
         effective_days=days if (target_has_availability and not target_is_paused) else (),
@@ -162,8 +162,8 @@ def _make_effective_view(
 
 
 def _make_user_state(*, with_data: bool = True, with_tz: bool = True) -> UserAvailabilityState:
-    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
-    tz_info = get_timezone_info(iana="America/Los_Angeles", now=now) if with_tz else None
+    curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    tz_info = get_timezone_info(iana="America/Los_Angeles", curr_time=curr_time) if with_tz else None
     weekly = (LocalAvailabilityWindow(0, 1080, 1380),) if with_data else ()
     ov = (
         AvailabilityOverride(
@@ -410,8 +410,8 @@ async def test_self_availability_view_modals_clear_and_permissions(
     assert "/settings timezone" in no_tz_ix.response.send_message.await_args.args[0]
 
     # handle_schedule_saved reloads fresh view and updates parent card rather than the confirm interaction.
-    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
-    tz_info = get_timezone_info(iana="America/Los_Angeles", now=now)
+    curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    tz_info = get_timezone_info(iana="America/Los_Angeles", curr_time=curr_time)
     load_eff_mock = AsyncMock(
         return_value=_make_effective_view(
             target_user_id=100,

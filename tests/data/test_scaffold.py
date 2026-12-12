@@ -382,7 +382,7 @@ def test_scaffold_constants_and_common_types():
 
 
 def test_fame_and_party_result_dataclasses_are_frozen():
-    now = datetime.now(UTC)
+    curr_time = datetime.now(UTC)
     party_id = uuid4()
     other_party_id = uuid4()
 
@@ -423,7 +423,7 @@ def test_fame_and_party_result_dataclasses_are_frozen():
         party_id=party_id,
         user_id=222,
         membership_type=PartyMembershipType.PERMANENT,
-        joined_at=now,
+        joined_at=curr_time,
     )
     member_input = CreatePartyMemberInput(user_id=222)
 
@@ -474,8 +474,8 @@ def test_fame_and_party_result_dataclasses_are_frozen():
         (entry, "delta", 99),
         (fame_page, "total_count", 99),
         (fame_reaction_res, "join_count", 99),
-        (PermanentMembership(), "expires_at", now),
-        (TemporaryMembership(expires_at=now + timedelta(minutes=30)), "expires_at", now),
+        (PermanentMembership(), "expires_at", curr_time),
+        (TemporaryMembership(expires_at=curr_time + timedelta(minutes=30)), "expires_at", curr_time),
         (member_input, "user_id", 999),
         (party_list_entry, "member_count", 99),
         (party_list_page, "total_count", 99),
@@ -529,8 +529,8 @@ def test_fame_and_party_result_dataclasses_are_frozen():
 
 
 def test_metrics_result_and_input_dataclasses_are_frozen():
-    now = datetime.now(UTC)
-    day = now.date()
+    curr_time = datetime.now(UTC)
+    day = curr_time.date()
     counter_in = CounterIncrementInput(
         day=day,
         server_id=111,
@@ -543,7 +543,7 @@ def test_metrics_result_and_input_dataclasses_are_frozen():
         server_id=111,
         user_id=222,
         user_type=MetricActorType.ADMIN,
-        seen_at=now,
+        seen_at=curr_time,
     )
     actor_day = ActorDayRecord(day=day, user_id=222, user_type=MetricActorType.REGULAR)
     guild_in = GuildSnapshotInput(server_id=111, member_count=50)
@@ -583,7 +583,7 @@ def test_metrics_result_and_input_dataclasses_are_frozen():
 
 
 def test_availability_dataclasses_are_frozen():
-    now = datetime.now(UTC)
+    curr_time = datetime.now(UTC)
     target_date = date(2026, 12, 18)
     weekly_win = WeeklyAvailabilityWindow(day_of_week=0, start_minute=1080, end_minute=1380)
     assert weekly_win.duration_minutes == 300
@@ -619,8 +619,8 @@ def test_availability_dataclasses_are_frozen():
 
     populated_snapshot = UserAvailabilitySnapshot(
         user_id=222,
-        created_at=now,
-        updated_at=now,
+        created_at=curr_time,
+        updated_at=curr_time,
         weekly_windows=(weekly_win,),
         overrides=(add_override, off_override),
         is_paused=True,

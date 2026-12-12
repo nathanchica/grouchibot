@@ -35,10 +35,10 @@ def _mock_session() -> MagicMock:
 
 
 async def test_upsert_daily_counter_rows_compiles_additive_on_conflict_and_handles_empty():
-    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
 
-    assert await upsert_daily_counter_rows(session=session, rows=[], curr_time=now) == 0
+    assert await upsert_daily_counter_rows(session=session, rows=[], curr_time=curr_time) == 0
     session.execute.assert_not_awaited()
 
     rows = [
@@ -57,7 +57,7 @@ async def test_upsert_daily_counter_rows_compiles_additive_on_conflict_and_handl
             delta=1,
         ),
     ]
-    count = await upsert_daily_counter_rows(session=session, rows=rows, curr_time=now)
+    count = await upsert_daily_counter_rows(session=session, rows=rows, curr_time=curr_time)
     assert count == 2
     sql, _ = _compile_pg(session.execute.await_args.args[0])
     assert "INSERT INTO usage_daily_counters" in sql
@@ -66,7 +66,7 @@ async def test_upsert_daily_counter_rows_compiles_additive_on_conflict_and_handl
 
 
 async def test_upsert_daily_actor_rows_compiles_admin_precedence_merge():
-    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
 
     assert await upsert_daily_actor_rows(session=session, rows=[]) == 0
@@ -78,7 +78,7 @@ async def test_upsert_daily_actor_rows_compiles_admin_precedence_merge():
             server_id=111,
             user_id=222,
             user_type=MetricActorType.REGULAR,
-            seen_at=now,
+            seen_at=curr_time,
         )
     ]
     assert await upsert_daily_actor_rows(session=session, rows=rows) == 1
@@ -91,11 +91,11 @@ async def test_upsert_daily_actor_rows_compiles_admin_precedence_merge():
 
 
 async def test_upsert_daily_snapshot_rows_aggregates_party_and_config_state():
-    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     day = date(2026, 12, 9)
     session = _mock_session()
 
-    assert await upsert_daily_snapshot_rows(session=session, day=day, guilds=[], curr_time=now) == 0
+    assert await upsert_daily_snapshot_rows(session=session, day=day, guilds=[], curr_time=curr_time) == 0
 
     party_result = MagicMock()
     party_result.all.return_value = [(111, 3)]
@@ -115,7 +115,7 @@ async def test_upsert_daily_snapshot_rows_aggregates_party_and_config_state():
             GuildSnapshotInput(server_id=222, member_count=20),
             GuildSnapshotInput(server_id=111, member_count=100),
         ],
-        curr_time=now,
+        curr_time=curr_time,
     )
     assert inserted == 2
     upsert_sql, upsert_params = _compile_pg(session.execute.await_args_list[2].args[0])
@@ -128,7 +128,7 @@ async def test_upsert_daily_snapshot_rows_aggregates_party_and_config_state():
 async def test_select_usage_counters_actors_snapshots_and_domain_totals():
     start_day = date(2026, 12, 1)
     end_day = date(2026, 12, 9)
-    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
 
     counter = UsageDailyCounter(
@@ -137,15 +137,15 @@ async def test_select_usage_counters_actors_snapshots_and_domain_totals():
         metric_key="cmd.slash.time.ok",
         user_type=MetricUserType.REGULAR,
         count=4,
-        updated_at=now,
+        updated_at=curr_time,
     )
     actor = UsageDailyActor(
         day=end_day,
         server_id=111,
         user_id=222,
         user_type=MetricActorType.REGULAR,
-        first_seen_at=now,
-        last_seen_at=now,
+        first_seen_at=curr_time,
+        last_seen_at=curr_time,
     )
     snapshot = UsageDailySnapshot(
         day=end_day,
@@ -154,7 +154,7 @@ async def test_select_usage_counters_actors_snapshots_and_domain_totals():
         active_parties=2,
         active_party_members=7,
         has_custom_config=True,
-        captured_at=now,
+        captured_at=curr_time,
     )
 
     counter_res = MagicMock()
@@ -211,7 +211,7 @@ async def test_select_usage_counters_actors_snapshots_and_domain_totals():
         session=session,
         start_time=datetime(2026, 12, 1, 0, 0, tzinfo=UTC),
         end_time=datetime(2026, 12, 10, 0, 0, tzinfo=UTC),
-        curr_time=now,
+        curr_time=curr_time,
         server_id=111,
     )
     assert domain_totals.fame_transactions_by_source == (("fame_raise_command", 5),)

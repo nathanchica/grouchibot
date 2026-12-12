@@ -32,13 +32,13 @@ class CancelTimeoutResult:
     timeout: UserTimeout | None = None
 
 
-def get_expires_at(*, duration: timedelta, now: datetime | None = None) -> datetime:
+def get_expires_at(*, duration: timedelta, curr_time: datetime | None = None) -> datetime:
     """Computes a whole-second UTC expiration timestamp for `duration`.
 
     Zeroes microseconds so the stored deadline matches second-precision Discord
     `<t:epoch:F>` tags.
     """
-    base = resolve_now(now=now)
+    base = resolve_now(curr_time=curr_time)
     return (base + duration).replace(microsecond=0)
 
 
@@ -67,13 +67,13 @@ async def apply_user_timeout(
         raise TimeoutServiceError.self_timeout()
 
     duration = parse_timeout_duration(raw_duration=raw_duration)
-    expires_at = get_expires_at(duration=duration, now=ctx.now)
+    expires_at = get_expires_at(duration=duration, curr_time=ctx.curr_time)
     saved = await update_user_timeout(
         server_id=ctx.guild_id,
         user_id=target_id,
         moderator_id=moderator_id,
         expires_at=expires_at,
-        curr_time=resolve_now(now=ctx.now),
+        curr_time=resolve_now(curr_time=ctx.curr_time),
     )
     increment_metric(
         server_id=ctx.guild_id,
@@ -121,7 +121,7 @@ async def cancel_timeout_for_user(
     removed = await delete_user_timeout(
         server_id=ctx.guild_id,
         user_id=target_user_id,
-        curr_time=resolve_now(now=ctx.now),
+        curr_time=resolve_now(curr_time=ctx.curr_time),
     )
     if removed is not None:
         increment_metric(
@@ -175,7 +175,7 @@ async def list_server_timeouts(
 
     return await get_user_timeouts(
         server_id=ctx.guild_id,
-        curr_time=resolve_now(now=ctx.now),
+        curr_time=resolve_now(curr_time=ctx.curr_time),
     )
 
 

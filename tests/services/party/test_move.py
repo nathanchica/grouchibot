@@ -35,7 +35,7 @@ from utils.lock import KeyedAsyncLock
 
 async def test_move_permissions_same_party_missing_and_target_validation(monkeypatch: pytest.MonkeyPatch):
     store = patch_party_data_store(monkeypatch)
-    now = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
 
     src_leader = make_member(user_id=LEADER_ID)
     dst_leader = make_member(user_id=USER_2_ID)
@@ -44,12 +44,12 @@ async def test_move_permissions_same_party_missing_and_target_validation(monkeyp
     admin = make_member(user_id=ADMIN_ID, role_ids=[ADMIN_ROLE_ID])
 
     src = await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=src_leader,
         data=CreatePartyInput(name="Source", alias="src", category="boss"),
     )
     dst = await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=dst_leader,
         data=CreatePartyInput(name="Dest", alias="dst", category="boss"),
     )
@@ -59,7 +59,7 @@ async def test_move_permissions_same_party_missing_and_target_validation(monkeyp
     for actor in (regular, src_leader):
         with pytest.raises(PartyError) as perm_err:
             await move_member_between_parties(
-                ctx=make_party_ctx(now=now),
+                ctx=make_party_ctx(curr_time=curr_time),
                 actor=actor,
                 from_party=PartyRef.by_alias("src"),
                 to_party=PartyRef.by_alias("dst"),
@@ -73,7 +73,7 @@ async def test_move_permissions_same_party_missing_and_target_validation(monkeyp
     # Same-party rejected via alias, ID, and mixed alias/ID without deadlocking.
     with pytest.raises(PartyError) as same_alias:
         await move_member_between_parties(
-            ctx=make_party_ctx(now=now),
+            ctx=make_party_ctx(curr_time=curr_time),
             actor=dst_leader,
             from_party=PartyRef.by_alias("DST"),
             to_party=PartyRef.by_alias("dst"),
@@ -84,7 +84,7 @@ async def test_move_permissions_same_party_missing_and_target_validation(monkeyp
 
     with pytest.raises(PartyError) as same_id:
         await move_member_between_parties(
-            ctx=make_party_ctx(now=now),
+            ctx=make_party_ctx(curr_time=curr_time),
             actor=dst_leader,
             from_party=PartyRef.by_id(dst.party.id),
             to_party=PartyRef.by_id(dst.party.id),
@@ -94,7 +94,7 @@ async def test_move_permissions_same_party_missing_and_target_validation(monkeyp
 
     with pytest.raises(PartyError) as same_mixed:
         await move_member_between_parties(
-            ctx=make_party_ctx(now=now),
+            ctx=make_party_ctx(curr_time=curr_time),
             actor=dst_leader,
             from_party=PartyRef.by_id(dst.party.id),
             to_party=PartyRef.by_alias("dst"),
@@ -105,7 +105,7 @@ async def test_move_permissions_same_party_missing_and_target_validation(monkeyp
     # Missing source or destination raises PARTY_NOT_FOUND with expected alias.
     with pytest.raises(PartyError) as missing_src:
         await move_member_between_parties(
-            ctx=make_party_ctx(now=now),
+            ctx=make_party_ctx(curr_time=curr_time),
             actor=dst_leader,
             from_party=PartyRef.by_alias("nope"),
             to_party=PartyRef.by_alias("dst"),
@@ -116,7 +116,7 @@ async def test_move_permissions_same_party_missing_and_target_validation(monkeyp
 
     with pytest.raises(PartyError) as missing_dst:
         await move_member_between_parties(
-            ctx=make_party_ctx(now=now),
+            ctx=make_party_ctx(curr_time=curr_time),
             actor=dst_leader,
             from_party=PartyRef.by_alias("src"),
             to_party=PartyRef.by_alias("nope"),
@@ -128,7 +128,7 @@ async def test_move_permissions_same_party_missing_and_target_validation(monkeyp
     # Bot, system, non-Member, and wrong-guild targets rejected.
     with pytest.raises(PartyError) as bot_err:
         await move_member_between_parties(
-            ctx=make_party_ctx(now=now),
+            ctx=make_party_ctx(curr_time=curr_time),
             actor=dst_leader,
             from_party=PartyRef.by_alias("src"),
             to_party=PartyRef.by_alias("dst"),
@@ -138,7 +138,7 @@ async def test_move_permissions_same_party_missing_and_target_validation(monkeyp
 
     with pytest.raises(PartyError) as sys_err:
         await move_member_between_parties(
-            ctx=make_party_ctx(now=now),
+            ctx=make_party_ctx(curr_time=curr_time),
             actor=dst_leader,
             from_party=PartyRef.by_alias("src"),
             to_party=PartyRef.by_alias("dst"),
@@ -150,7 +150,7 @@ async def test_move_permissions_same_party_missing_and_target_validation(monkeyp
     departed_user = MagicMock(spec=discord.User, id=DEPARTED_ID, bot=False, system=False)
     with pytest.raises(PartyError) as departed_err:
         await move_member_between_parties(
-            ctx=make_party_ctx(now=now),
+            ctx=make_party_ctx(curr_time=curr_time),
             actor=dst_leader,
             from_party=PartyRef.by_alias("src"),
             to_party=PartyRef.by_alias("dst"),
@@ -161,7 +161,7 @@ async def test_move_permissions_same_party_missing_and_target_validation(monkeyp
     wrong_guild = make_member(user_id=USER_3_ID, guild_id=OTHER_GUILD_ID)
     with pytest.raises(PartyError) as wrong_guild_err:
         await move_member_between_parties(
-            ctx=make_party_ctx(now=now),
+            ctx=make_party_ctx(curr_time=curr_time),
             actor=dst_leader,
             from_party=PartyRef.by_alias("src"),
             to_party=PartyRef.by_alias("dst"),
@@ -174,11 +174,11 @@ async def test_move_permissions_same_party_missing_and_target_validation(monkeyp
         party_id=dst.party.id,
         server_id=GUILD_ID,
         user_ids=[USER_2_ID],
-        curr_time=now + timedelta(seconds=1),
+        curr_time=curr_time + timedelta(seconds=1),
     )
     with pytest.raises(PartyError) as leaderless_perm:
         await move_member_between_parties(
-            ctx=make_party_ctx(now=now + timedelta(seconds=2)),
+            ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=2)),
             actor=dst_leader,
             from_party=PartyRef.by_alias("src"),
             to_party=PartyRef.by_alias("dst"),
@@ -188,7 +188,7 @@ async def test_move_permissions_same_party_missing_and_target_validation(monkeyp
     assert leaderless_perm.value.context.is_leaderless is True
 
     admin_add = await move_member_between_parties(
-        ctx=make_party_ctx(now=now + timedelta(seconds=3)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=3)),
         actor=admin,
         from_party=PartyRef.by_alias("src"),
         to_party=PartyRef.by_alias("dst"),
@@ -200,7 +200,7 @@ async def test_move_permissions_same_party_missing_and_target_validation(monkeyp
 
 async def test_move_four_membership_cases_source_flags_and_capacity(monkeypatch: pytest.MonkeyPatch):
     store = patch_party_data_store(monkeypatch)
-    now = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
 
     src_leader = make_member(user_id=LEADER_ID)
     dst_leader = make_member(user_id=USER_2_ID)
@@ -208,12 +208,12 @@ async def test_move_four_membership_cases_source_flags_and_capacity(monkeypatch:
     u4 = make_member(user_id=USER_4_ID)
 
     src = await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=src_leader,
         data=CreatePartyInput(name="Private Src", alias="src", category="boss", access="private"),
     )
     dst = await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=dst_leader,
         data=CreatePartyInput(name="Public Dst", alias="dst", category="boss", access="public"),
     )
@@ -228,15 +228,15 @@ async def test_move_four_membership_cases_source_flags_and_capacity(monkeypatch:
                 user_id=USER_3_ID,
                 membership_type=PartyMembershipType.TEMPORARY,
                 bio="Temp in src",
-                expires_at=now + timedelta(hours=1),
+                expires_at=curr_time + timedelta(hours=1),
             )
         ],
-        curr_time=now + timedelta(seconds=1),
+        curr_time=curr_time + timedelta(seconds=1),
     )
 
     # Case 1 (in src, not in dst): temp in src -> permanent with bio=None in dst.
     res_move = await move_member_between_parties(
-        ctx=make_party_ctx(now=now + timedelta(minutes=1)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=1)),
         actor=dst_leader,
         from_party=PartyRef.by_alias("src"),
         to_party=PartyRef.by_alias("dst"),
@@ -258,9 +258,9 @@ async def test_move_four_membership_cases_source_flags_and_capacity(monkeypatch:
         party_id=src.party.id,
         server_id=GUILD_ID,
         members=[CreatePartyMemberInput(user_id=USER_4_ID)],
-        curr_time=now + timedelta(minutes=2),
+        curr_time=curr_time + timedelta(minutes=2),
     )
-    temp_exp = now + timedelta(hours=2)
+    temp_exp = curr_time + timedelta(hours=2)
     await store.create_party_members(
         party_id=dst.party.id,
         server_id=GUILD_ID,
@@ -272,10 +272,10 @@ async def test_move_four_membership_cases_source_flags_and_capacity(monkeypatch:
                 expires_at=temp_exp,
             )
         ],
-        curr_time=now + timedelta(minutes=3),
+        curr_time=curr_time + timedelta(minutes=3),
     )
     res_already_u4 = await move_member_between_parties(
-        ctx=make_party_ctx(now=now + timedelta(minutes=4)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=4)),
         actor=dst_leader,
         from_party=PartyRef.by_alias("src"),
         to_party=PartyRef.by_alias("dst"),
@@ -290,7 +290,7 @@ async def test_move_four_membership_cases_source_flags_and_capacity(monkeypatch:
 
     # Move leader from private src -> src becomes empty + private, yet retains leader_ids (source_is_leaderless=False).
     res_empty = await move_member_between_parties(
-        ctx=make_party_ctx(now=now + timedelta(minutes=5)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=5)),
         actor=dst_leader,
         from_party=PartyRef.by_alias("src"),
         to_party=PartyRef.by_alias("dst"),
@@ -306,7 +306,7 @@ async def test_move_four_membership_cases_source_flags_and_capacity(monkeypatch:
     # Case 3 (absent from empty src, not in dst): treated as add; source_became_empty must be False.
     u5 = make_member(user_id=600000000000000005)
     res_add = await move_member_between_parties(
-        ctx=make_party_ctx(now=now + timedelta(minutes=6)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=6)),
         actor=dst_leader,
         from_party=PartyRef.by_alias("src"),
         to_party=PartyRef.by_alias("dst"),
@@ -322,16 +322,16 @@ async def test_move_four_membership_cases_source_flags_and_capacity(monkeypatch:
         party_id=src.party.id,
         server_id=GUILD_ID,
         user_ids=[LEADER_ID],
-        curr_time=now + timedelta(minutes=6),
+        curr_time=curr_time + timedelta(minutes=6),
     )
     await store.create_party_members(
         party_id=src.party.id,
         server_id=GUILD_ID,
         members=[CreatePartyMemberInput(user_id=u5.id)],
-        curr_time=now + timedelta(minutes=6),
+        curr_time=curr_time + timedelta(minutes=6),
     )
     res_leaderless_move = await move_member_between_parties(
-        ctx=make_party_ctx(now=now + timedelta(minutes=7)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=7)),
         actor=dst_leader,
         from_party=PartyRef.by_alias("src"),
         to_party=PartyRef.by_alias("dst"),
@@ -345,7 +345,7 @@ async def test_move_four_membership_cases_source_flags_and_capacity(monkeypatch:
 
     # Case 4 (absent from src, already in dst): no-op.
     res_noop = await move_member_between_parties(
-        ctx=make_party_ctx(now=now + timedelta(minutes=7)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=7)),
         actor=dst_leader,
         from_party=PartyRef.by_alias("src"),
         to_party=PartyRef.by_alias("dst"),
@@ -362,12 +362,12 @@ async def test_move_four_membership_cases_source_flags_and_capacity(monkeypatch:
             CreatePartyMemberInput(user_id=700000000000000000 + i)
             for i in range(PARTY_MAX_MEMBERS - len(res_noop.to_party.members))
         ],
-        curr_time=now + timedelta(minutes=8),
+        curr_time=curr_time + timedelta(minutes=8),
     )
     overflow = make_member(user_id=600000000000000099)
     with pytest.raises(PartyError) as cap_err:
         await move_member_between_parties(
-            ctx=make_party_ctx(now=now + timedelta(minutes=9)),
+            ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=9)),
             actor=dst_leader,
             from_party=PartyRef.by_alias("src"),
             to_party=PartyRef.by_alias("dst"),
@@ -412,12 +412,12 @@ async def test_move_role_sync_and_warnings(monkeypatch: pytest.MonkeyPatch):
 
     t0 = datetime(2026, 12, 5, 10, 0, 0, tzinfo=UTC)
     await create_server_party(
-        ctx=make_party_ctx(guild=guild, now=t0),
+        ctx=make_party_ctx(guild=guild, curr_time=t0),
         creator=src_leader,
         data=CreatePartyInput(name="Source", alias="src", category="boss"),
     )
     await create_server_party(
-        ctx=make_party_ctx(guild=guild, now=t0),
+        ctx=make_party_ctx(guild=guild, curr_time=t0),
         creator=dst_leader,
         data=CreatePartyInput(name="Dest", alias="dst", category="boss"),
     )
@@ -425,7 +425,7 @@ async def test_move_role_sync_and_warnings(monkeypatch: pytest.MonkeyPatch):
     # 0. Moving a source leader out preserves src.leader_ids, unassigns src_role, and assigns dst_role.
     src_leader.roles = [src_role]
     res0 = await move_member_between_parties(
-        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(seconds=30)),
+        ctx=make_party_ctx(guild=guild, curr_time=t0 + timedelta(seconds=30)),
         actor=dst_leader,
         from_party=PartyRef.by_alias("src"),
         to_party=PartyRef.by_alias("dst"),
@@ -438,13 +438,13 @@ async def test_move_role_sync_and_warnings(monkeypatch: pytest.MonkeyPatch):
     src_leader.add_roles.assert_awaited_with(dst_role, reason="Moved from party 'src' to 'dst'")
 
     # 1. Normal move: unassigns src_role and assigns dst_role.
-    await join_server_party(ctx=make_party_ctx(guild=guild, now=t0), actor=u3, party=PartyRef.by_alias("src"))
+    await join_server_party(ctx=make_party_ctx(guild=guild, curr_time=t0), actor=u3, party=PartyRef.by_alias("src"))
     u3.roles = [src_role]
     u3.add_roles.reset_mock()
     u3.remove_roles.reset_mock()
 
     res1 = await move_member_between_parties(
-        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(minutes=1)),
+        ctx=make_party_ctx(guild=guild, curr_time=t0 + timedelta(minutes=1)),
         actor=dst_leader,
         from_party=PartyRef.by_alias("src"),
         to_party=PartyRef.by_alias("dst"),
@@ -459,7 +459,7 @@ async def test_move_role_sync_and_warnings(monkeypatch: pytest.MonkeyPatch):
     u3.add_roles.reset_mock()
     u3.remove_roles.reset_mock()
     res2 = await move_member_between_parties(
-        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(minutes=2)),
+        ctx=make_party_ctx(guild=guild, curr_time=t0 + timedelta(minutes=2)),
         actor=dst_leader,
         from_party=PartyRef.by_alias("src"),
         to_party=PartyRef.by_alias("dst"),
@@ -470,12 +470,12 @@ async def test_move_role_sync_and_warnings(monkeypatch: pytest.MonkeyPatch):
     u3.add_roles.assert_not_awaited()
 
     # 3. Already in dst + active in src: unassigns src_role only.
-    await join_server_party(ctx=make_party_ctx(guild=guild, now=t0), actor=u3, party=PartyRef.by_alias("src"))
+    await join_server_party(ctx=make_party_ctx(guild=guild, curr_time=t0), actor=u3, party=PartyRef.by_alias("src"))
     u3.roles = [src_role, dst_role]
     u3.add_roles.reset_mock()
     u3.remove_roles.reset_mock()
     res3 = await move_member_between_parties(
-        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(minutes=3)),
+        ctx=make_party_ctx(guild=guild, curr_time=t0 + timedelta(minutes=3)),
         actor=dst_leader,
         from_party=PartyRef.by_alias("src"),
         to_party=PartyRef.by_alias("dst"),
@@ -488,7 +488,7 @@ async def test_move_role_sync_and_warnings(monkeypatch: pytest.MonkeyPatch):
     # 4. Absent from src + not in dst: assigns dst_role only with "Added to party 'dst'" reason.
     u4.roles = []
     res4 = await move_member_between_parties(
-        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(minutes=4)),
+        ctx=make_party_ctx(guild=guild, curr_time=t0 + timedelta(minutes=4)),
         actor=dst_leader,
         from_party=PartyRef.by_alias("src"),
         to_party=PartyRef.by_alias("dst"),
@@ -506,7 +506,7 @@ async def test_move_role_sync_and_warnings(monkeypatch: pytest.MonkeyPatch):
     u4_expired.remove_roles = AsyncMock()
     members_by_id[u4_expired.id] = u4_expired
     await join_server_party(
-        ctx=make_party_ctx(guild=guild, now=t0),
+        ctx=make_party_ctx(guild=guild, curr_time=t0),
         actor=u4_expired,
         party=PartyRef.by_alias("src"),
         data=JoinPartyInput(membership_type="temporary", raw_duration="2m"),
@@ -514,7 +514,7 @@ async def test_move_role_sync_and_warnings(monkeypatch: pytest.MonkeyPatch):
     u4_expired.add_roles.reset_mock()
     u4_expired.remove_roles.reset_mock()
     res5 = await move_member_between_parties(
-        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(minutes=5)),
+        ctx=make_party_ctx(guild=guild, curr_time=t0 + timedelta(minutes=5)),
         actor=dst_leader,
         from_party=PartyRef.by_alias("src"),
         to_party=PartyRef.by_alias("dst"),
@@ -533,12 +533,12 @@ async def test_move_role_sync_and_warnings(monkeypatch: pytest.MonkeyPatch):
     u_dst_exp.remove_roles = AsyncMock()
     members_by_id[u_dst_exp.id] = u_dst_exp
     await join_server_party(
-        ctx=make_party_ctx(guild=guild, now=t0),
+        ctx=make_party_ctx(guild=guild, curr_time=t0),
         actor=u_dst_exp,
         party=PartyRef.by_alias("src"),
     )
     await join_server_party(
-        ctx=make_party_ctx(guild=guild, now=t0),
+        ctx=make_party_ctx(guild=guild, curr_time=t0),
         actor=u_dst_exp,
         party=PartyRef.by_alias("dst"),
         data=JoinPartyInput(membership_type="temporary", raw_duration="2m"),
@@ -546,7 +546,7 @@ async def test_move_role_sync_and_warnings(monkeypatch: pytest.MonkeyPatch):
     u_dst_exp.add_roles.reset_mock()
     u_dst_exp.remove_roles.reset_mock()
     res6 = await move_member_between_parties(
-        ctx=make_party_ctx(guild=guild, now=t0 + timedelta(minutes=5)),
+        ctx=make_party_ctx(guild=guild, curr_time=t0 + timedelta(minutes=5)),
         actor=dst_leader,
         from_party=PartyRef.by_alias("src"),
         to_party=PartyRef.by_alias("dst"),
@@ -569,7 +569,7 @@ async def test_move_role_sync_and_warnings(monkeypatch: pytest.MonkeyPatch):
     u_cap.remove_roles = AsyncMock()
     members_by_id[u_cap.id] = u_cap
     await join_server_party(
-        ctx=make_party_ctx(guild=guild, now=t0),
+        ctx=make_party_ctx(guild=guild, curr_time=t0),
         actor=u_cap,
         party=PartyRef.by_alias("src"),
     )
@@ -588,7 +588,7 @@ async def test_move_role_sync_and_warnings(monkeypatch: pytest.MonkeyPatch):
     u_cap.remove_roles.reset_mock()
     with pytest.raises(PartyError) as cap_err:
         await move_member_between_parties(
-            ctx=make_party_ctx(guild=guild, now=t0 + timedelta(minutes=7)),
+            ctx=make_party_ctx(guild=guild, curr_time=t0 + timedelta(minutes=7)),
             actor=dst_leader,
             from_party=PartyRef.by_alias("src"),
             to_party=PartyRef.by_alias("dst"),
@@ -608,7 +608,7 @@ async def test_concurrent_opposite_moves_acquire_locks_in_sorted_order_without_d
 ):
     store = patch_party_data_store(monkeypatch)
     locks: KeyedAsyncLock[tuple[int, str]] = KeyedAsyncLock()
-    now = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
 
     leader_a = make_member(user_id=LEADER_ID)
     leader_b = make_member(user_id=USER_2_ID)
@@ -616,12 +616,12 @@ async def test_concurrent_opposite_moves_acquire_locks_in_sorted_order_without_d
     u4 = make_member(user_id=USER_4_ID)
 
     pa = await create_server_party(
-        ctx=make_party_ctx(now=now, locks=locks),
+        ctx=make_party_ctx(curr_time=curr_time, locks=locks),
         creator=leader_a,
         data=CreatePartyInput(name="Party A", alias="pa", category="boss"),
     )
     pb = await create_server_party(
-        ctx=make_party_ctx(now=now, locks=locks),
+        ctx=make_party_ctx(curr_time=curr_time, locks=locks),
         creator=leader_b,
         data=CreatePartyInput(name="Party B", alias="pb", category="boss"),
     )
@@ -630,13 +630,13 @@ async def test_concurrent_opposite_moves_acquire_locks_in_sorted_order_without_d
         party_id=pa.party.id,
         server_id=GUILD_ID,
         members=[CreatePartyMemberInput(user_id=USER_3_ID)],
-        curr_time=now + timedelta(seconds=1),
+        curr_time=curr_time + timedelta(seconds=1),
     )
     await store.create_party_members(
         party_id=pb.party.id,
         server_id=GUILD_ID,
         members=[CreatePartyMemberInput(user_id=USER_4_ID)],
-        curr_time=now + timedelta(seconds=2),
+        curr_time=curr_time + timedelta(seconds=2),
     )
 
     entered_order: list[tuple[int, str]] = []
@@ -658,14 +658,14 @@ async def test_concurrent_opposite_moves_acquire_locks_in_sorted_order_without_d
     res_a_to_b, res_b_to_a = await asyncio.wait_for(
         asyncio.gather(
             move_member_between_parties(
-                ctx=make_party_ctx(now=now + timedelta(minutes=1), locks=locks),
+                ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=1), locks=locks),
                 actor=leader_b,
                 from_party=PartyRef.by_alias("pa"),
                 to_party=PartyRef.by_alias("pb"),
                 target=u3,
             ),
             move_member_between_parties(
-                ctx=make_party_ctx(now=now + timedelta(minutes=1), locks=locks),
+                ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=1), locks=locks),
                 actor=leader_a,
                 from_party=PartyRef.by_alias("pb"),
                 to_party=PartyRef.by_alias("pa"),
@@ -685,19 +685,19 @@ async def test_concurrent_opposite_moves_acquire_locks_in_sorted_order_without_d
 
 async def test_move_alias_rename_race_and_external_deletion_attribution(monkeypatch: pytest.MonkeyPatch):
     store = patch_party_data_store(monkeypatch)
-    now = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
 
     src_leader = make_member(user_id=LEADER_ID)
     dst_leader = make_member(user_id=USER_2_ID)
     target = make_member(user_id=USER_3_ID)
 
     src = await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=src_leader,
         data=CreatePartyInput(name="Source", alias="src", category="boss"),
     )
     dst = await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=dst_leader,
         data=CreatePartyInput(name="Dest", alias="dst", category="boss"),
     )
@@ -717,7 +717,7 @@ async def test_move_alias_rename_race_and_external_deletion_attribution(monkeypa
                 party_id=src.party.id,
                 server_id=GUILD_ID,
                 alias="dst",
-                curr_time=now + timedelta(seconds=1),
+                curr_time=curr_time + timedelta(seconds=1),
             )
         return found
 
@@ -726,7 +726,7 @@ async def test_move_alias_rename_race_and_external_deletion_attribution(monkeypa
         pytest.raises(PartyError) as rename_race_err,
     ):
         await move_member_between_parties(
-            ctx=make_party_ctx(now=now + timedelta(seconds=2)),
+            ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=2)),
             actor=dst_leader,
             from_party=PartyRef.by_alias("src"),
             to_party=PartyRef.by_alias("dst"),
@@ -738,12 +738,12 @@ async def test_move_alias_rename_race_and_external_deletion_attribution(monkeypa
     # Reset store for external-deletion tests.
     store.reset()
     src = await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=src_leader,
         data=CreatePartyInput(name="Source", alias="src", category="boss"),
     )
     dst = await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=dst_leader,
         data=CreatePartyInput(name="Dest", alias="dst", category="boss"),
     )
@@ -759,7 +759,7 @@ async def test_move_alias_rename_race_and_external_deletion_attribution(monkeypa
         pytest.raises(PartyError) as del_src_alias_err,
     ):
         await move_member_between_parties(
-            ctx=make_party_ctx(now=now + timedelta(seconds=1)),
+            ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=1)),
             actor=dst_leader,
             from_party=PartyRef.by_alias("src"),
             to_party=PartyRef.by_alias("dst"),
@@ -771,7 +771,7 @@ async def test_move_alias_rename_race_and_external_deletion_attribution(monkeypa
 
     # Recreate src and test deletion attribution when from_party was passed by ID.
     src_recreated = await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=src_leader,
         data=CreatePartyInput(name="Source", alias="src", category="boss"),
     )
@@ -786,7 +786,7 @@ async def test_move_alias_rename_race_and_external_deletion_attribution(monkeypa
         pytest.raises(PartyError) as del_src_id_err,
     ):
         await move_member_between_parties(
-            ctx=make_party_ctx(now=now + timedelta(seconds=2)),
+            ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=2)),
             actor=dst_leader,
             from_party=PartyRef.by_id(src_recreated.party.id),
             to_party=PartyRef.by_alias("dst"),
@@ -798,7 +798,7 @@ async def test_move_alias_rename_race_and_external_deletion_attribution(monkeypa
 
     # 3. External deletion of to_party during move_party_member attributes dst.
     src_final = await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=src_leader,
         data=CreatePartyInput(name="Source", alias="src", category="boss"),
     )
@@ -813,7 +813,7 @@ async def test_move_alias_rename_race_and_external_deletion_attribution(monkeypa
         pytest.raises(PartyError) as del_dst_err,
     ):
         await move_member_between_parties(
-            ctx=make_party_ctx(now=now + timedelta(seconds=3)),
+            ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=3)),
             actor=dst_leader,
             from_party=PartyRef.by_alias("src"),
             to_party=PartyRef.by_alias("dst"),
@@ -821,12 +821,12 @@ async def test_move_alias_rename_race_and_external_deletion_attribution(monkeypa
         )
     assert del_dst_err.value.code is PartyErrorCode.PARTY_NOT_FOUND
     assert del_dst_err.value.context.alias == "dst"
-    assert await store.get_party(party_id=src_final.party.id, server_id=GUILD_ID, curr_time=now) is not None
+    assert await store.get_party(party_id=src_final.party.id, server_id=GUILD_ID, curr_time=curr_time) is not None
 
 
 async def test_move_invalidates_scheduler_only_when_removing_temp_member(monkeypatch: pytest.MonkeyPatch):
     patch_party_data_store(monkeypatch)
-    now = datetime(2026, 12, 5, 18, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 5, 18, 0, 0, tzinfo=UTC)
     src_leader = make_member(user_id=LEADER_ID)
     dst_leader = make_member(user_id=USER_2_ID)
     u3 = make_member(user_id=USER_3_ID)
@@ -834,23 +834,23 @@ async def test_move_invalidates_scheduler_only_when_removing_temp_member(monkeyp
     u5 = make_member(user_id=600000000000000055)
 
     await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=src_leader,
         data=CreatePartyInput(name="Src", alias="src", category="boss"),
     )
     await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=dst_leader,
         data=CreatePartyInput(name="Dst", alias="dst", category="boss"),
     )
     await join_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         actor=u3,
         party=PartyRef.by_alias("src"),
         data=JoinPartyInput(membership_type="temporary", raw_duration="15m"),
     )
     await join_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         actor=u4,
         party=PartyRef.by_alias("src"),
         data=JoinPartyInput(membership_type="permanent"),
@@ -861,25 +861,25 @@ async def test_move_invalidates_scheduler_only_when_removing_temp_member(monkeyp
 
     # Moving a temp member out of src invalidates with their source expires_at
     await move_member_between_parties(
-        ctx=make_party_ctx(now=now + timedelta(minutes=1)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=1)),
         actor=dst_leader,
         from_party=PartyRef.by_alias("src"),
         to_party=PartyRef.by_alias("dst"),
         target=u3,
     )
-    mock_scheduler.invalidate_expiry.assert_called_once_with(cleared_expires_at=now + timedelta(minutes=15))
+    mock_scheduler.invalidate_expiry.assert_called_once_with(cleared_expires_at=curr_time + timedelta(minutes=15))
 
     # Moving a permanent member or adding a user absent from src does not invalidate
     mock_scheduler.invalidate_expiry.reset_mock()
     await move_member_between_parties(
-        ctx=make_party_ctx(now=now + timedelta(minutes=2)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=2)),
         actor=dst_leader,
         from_party=PartyRef.by_alias("src"),
         to_party=PartyRef.by_alias("dst"),
         target=u4,
     )
     await move_member_between_parties(
-        ctx=make_party_ctx(now=now + timedelta(minutes=2)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=2)),
         actor=dst_leader,
         from_party=PartyRef.by_alias("src"),
         to_party=PartyRef.by_alias("dst"),

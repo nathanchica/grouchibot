@@ -75,8 +75,8 @@ class PartyCog(
     async def _get_next_expiration(self) -> datetime | None:
         return await get_next_party_member_expiration()
 
-    async def _sweep_expired_members(self, now: datetime) -> None:
-        await sweep_expired_party_members(bot=self.bot, now=now)
+    async def _sweep_expired_members(self, curr_time: datetime) -> None:
+        await sweep_expired_party_members(bot=self.bot, curr_time=curr_time)
 
     async def _autocomplete_all_parties(
         self,

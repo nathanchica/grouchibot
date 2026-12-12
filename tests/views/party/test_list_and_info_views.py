@@ -99,8 +99,8 @@ async def _defer_auth_ok(*, interaction: object, **_kwargs: object) -> bool:
 
 
 def _make_party(*, alias: str = "zak", access: PartyAccess = PartyAccess.PUBLIC) -> Party:
-    now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
-    member = make_party_member(user_id=100, joined_at=now, bio="Bishop Lv 265")
+    curr_time = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+    member = make_party_member(user_id=100, joined_at=curr_time, bio="Bishop Lv 265")
     return make_party(
         id=uuid4(),
         server_id=1,
@@ -112,8 +112,8 @@ def _make_party(*, alias: str = "zak", access: PartyAccess = PartyAccess.PUBLIC)
         leader_ids=(100,),
         members=(member,),
         created_by=100,
-        created_at=now,
-        updated_at=now,
+        created_at=curr_time,
+        updated_at=curr_time,
     )
 
 
@@ -149,8 +149,8 @@ def _copy_party(party: Party, **updates: Any) -> Party:
 
 
 def test_worst_case_party_info_members_and_list_views_stay_strictly_under_4000_chars() -> None:
-    now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
-    expires = now + timedelta(days=365 * 5)
+    curr_time = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+    expires = curr_time + timedelta(days=365 * 5)
 
     # 1. Worst-case PartyInfoView in Info mode: 25 leaders with 30-char all-"*" display names.
     leader_ids = tuple(100_000_000_000_000_000 + idx for idx in range(25))
@@ -179,7 +179,7 @@ def test_worst_case_party_info_members_and_list_views_stay_strictly_under_4000_c
         make_party_member(
             user_id=100_000_000_000_000_000 + idx,
             membership_type=PartyMembershipType.TEMPORARY,
-            joined_at=now + timedelta(seconds=idx),
+            joined_at=curr_time + timedelta(seconds=idx),
             expires_at=expires,
             bio="*" * 50,
         )
@@ -835,9 +835,9 @@ async def test_party_info_view_buttons_quick_actions_and_live_refresh(
 async def test_party_info_view_members_mode_switching_caller_only_pagination_and_external_deletion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
-    m1 = make_party_member(user_id=100, joined_at=now, bio="Leader bio")
-    m2 = make_party_member(user_id=200, joined_at=now + timedelta(seconds=1), bio="Member bio")
+    curr_time = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+    m1 = make_party_member(user_id=100, joined_at=curr_time, bio="Leader bio")
+    m2 = make_party_member(user_id=200, joined_at=curr_time + timedelta(seconds=1), bio="Member bio")
     party_id = uuid4()
     summary = PartySummary(
         party_id=party_id,

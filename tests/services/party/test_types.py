@@ -42,11 +42,11 @@ def test_party_ref_and_action_context_validation() -> None:
     assert custom_ctx.locks is custom_locks
 
     t0 = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
-    updated_ctx = custom_ctx.with_now(now=t0)
+    updated_ctx = custom_ctx.with_curr_time(curr_time=t0)
     assert isinstance(updated_ctx, PartyActionContext)
-    assert updated_ctx.now == t0
+    assert updated_ctx.curr_time == t0
     assert updated_ctx.locks is custom_locks
-    assert custom_ctx.now is None
+    assert custom_ctx.curr_time is None
 
     fixed_uuid = UUID("12345678-1234-5678-1234-567812345678")
     assert PartyRef.by_id(fixed_uuid).party_id == fixed_uuid

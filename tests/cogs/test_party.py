@@ -316,4 +316,4 @@ async def test_background_scheduler_lifecycle_and_callbacks():
     sweep_ts = datetime(2026, 12, 10, 12, 6, 0, tzinfo=UTC)
     with patch("cogs.party.sweep_expired_party_members", new=AsyncMock()) as mock_sweep:
         await cog._sweep_expired_members(sweep_ts)
-    mock_sweep.assert_awaited_once_with(bot=bot_with_db, now=sweep_ts)
+    mock_sweep.assert_awaited_once_with(bot=bot_with_db, curr_time=sweep_ts)

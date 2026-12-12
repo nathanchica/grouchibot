@@ -587,7 +587,7 @@ async def test_daily_snapshot_and_maintenance_consolidates_availability_sweep_an
         assert await bot._run_daily_snapshot_and_maintenance(day=day, curr_time=curr_time) == 4
     assert call_order == ["snapshot", "sweep"]
     mock_snapshot.assert_awaited_once_with(bot=bot, day=day, curr_time=curr_time)
-    mock_sweep.assert_awaited_once_with(now=curr_time)
+    mock_sweep.assert_awaited_once_with(curr_time=curr_time)
 
     # 4. Sweep failure is logged and suppressed so daily snapshot still completes
     with (
@@ -615,8 +615,8 @@ async def test_setup_hook_daily_snapshot_flushes_swept_and_passive_metrics_in_si
     from data.metrics.types import FlushUsageMetricsResult
     from utils.metrics import increment_metric
 
-    async def _sweep_and_record(*, now: datetime) -> MagicMock:
-        assert now.tzinfo is UTC
+    async def _sweep_and_record(*, curr_time: datetime) -> MagicMock:
+        assert curr_time.tzinfo is UTC
         increment_metric(
             server_id=GLOBAL_METRIC_SERVER_ID,
             metric_key=MetricName.USER_AVAILABILITY_OVERRIDES_EXPIRED_SWEPT,
@@ -658,7 +658,7 @@ async def test_setup_hook_daily_snapshot_flushes_swept_and_passive_metrics_in_si
             assert captured is True
             mock_snapshot.assert_awaited_once()
             mock_sweep.assert_awaited_once()
-            assert mock_sweep.await_args.kwargs["now"] == mock_snapshot.await_args.kwargs["curr_time"]
+            assert mock_sweep.await_args.kwargs["curr_time"] == mock_snapshot.await_args.kwargs["curr_time"]
 
             mock_flush.assert_awaited_once()
             counters = mock_flush.await_args.kwargs["counters"]
@@ -704,8 +704,8 @@ async def test_daily_availability_maintenance_fallback_loop_schedule_and_retry(
 
     sweep_outcomes = iter([MagicMock(), RuntimeError("db down"), MagicMock()])
 
-    async def _sweep_side_effect(*, now: datetime) -> MagicMock:
-        assert now.tzinfo is UTC
+    async def _sweep_side_effect(*, curr_time: datetime) -> MagicMock:
+        assert curr_time.tzinfo is UTC
         outcome = next(sweep_outcomes)
         if isinstance(outcome, Exception):
             raise outcome
@@ -758,8 +758,8 @@ async def test_on_ready_schedules_fallback_availability_maintenance_only_when_me
     sweep_ran = asyncio.Event()
     sleep_blocker = asyncio.Event()
 
-    async def _sweep_once(*, now: datetime) -> MagicMock:
-        assert now.tzinfo is UTC
+    async def _sweep_once(*, curr_time: datetime) -> MagicMock:
+        assert curr_time.tzinfo is UTC
         sweep_ran.set()
         return MagicMock()
 

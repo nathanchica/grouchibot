@@ -121,8 +121,8 @@ async def test_load_party_availability_validation_prereqs_and_missing_party(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = patch_party_data_store(monkeypatch)
-    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)  # 10:00 AM PST
-    ctx = make_party_ctx(now=now)
+    curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)  # 10:00 AM PST
+    ctx = make_party_ctx(curr_time=curr_time)
 
     get_settings_mock = AsyncMock(return_value=UserSettings(user_id=USER_2_ID, timezone=None))
     resolve_avail_mock = AsyncMock(return_value=())
@@ -201,7 +201,7 @@ async def test_load_party_availability_membership_filtering_expiration_and_short
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = patch_party_data_store(monkeypatch)
-    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)  # 10:00 AM PST
+    curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)  # 10:00 AM PST
     leader = make_member(user_id=LEADER_ID)
     u2 = make_member(user_id=USER_2_ID)
     u3 = make_member(user_id=USER_3_ID)
@@ -211,26 +211,26 @@ async def test_load_party_availability_membership_filtering_expiration_and_short
     # - u2 expires at +30m (already expired when checked at +40m)
     # - u3 expires at +2h (exact boundary when queried at +2h -> excluded for future query at +2h)
     created = await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=LEADER_ID,
         data=CreatePartyInput(name="Zakum Squad", alias="zak", category="boss"),
     )
     party_id = created.party.id
     # Make LEADER_ID a non-member leader so we verify leaders outside `Party.members` are NOT included.
     await add_members_to_party(
-        ctx=make_party_ctx(now=now + timedelta(seconds=1)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=1)),
         actor=leader,
         party=PartyRef.by_id(party_id),
         targets=[u4],
     )
     await join_server_party(
-        ctx=make_party_ctx(now=now + timedelta(seconds=2)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=2)),
         actor=u2,
         party=PartyRef.by_id(party_id),
         data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="30m"),
     )
     await join_server_party(
-        ctx=make_party_ctx(now=now + timedelta(seconds=3)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=3)),
         actor=u3,
         party=PartyRef.by_id(party_id),
         data=JoinPartyInput(membership_type=PartyMembershipType.TEMPORARY, raw_duration="2h"),
@@ -268,7 +268,7 @@ async def test_load_party_availability_membership_filtering_expiration_and_short
 
     # At query_time (+40m + 3s), u2 is expired & pruned -> missing Manage Roles warning is surfaced.
     # Also querying "in 80m" hits u3's exact expiration (expires_at <= target_utc), excluding u3.
-    query_now = now + timedelta(minutes=40, seconds=3)
+    query_now = curr_time + timedelta(minutes=40, seconds=3)
     guild = MagicMock(spec=discord.Guild)
     guild.id = GUILD_ID
     guild.get_role.return_value = make_role_obj(role_id=9876543210, name="Party-zak", position=5)
@@ -276,14 +276,14 @@ async def test_load_party_availability_membership_filtering_expiration_and_short
     guild.me.guild_permissions = MagicMock(manage_roles=False)
 
     future_res = await party_availability.load_party_availability(
-        ctx=make_party_ctx(guild=guild, now=query_now),
+        ctx=make_party_ctx(guild=guild, curr_time=query_now),
         requester=USER_4_ID,
         party=PartyRef.by_alias("ZAK"),
         raw_when="in 80m",
     )
     assert future_res.is_empty is True
     assert future_res.is_now is False
-    assert future_res.target_utc == now + timedelta(hours=2, seconds=3)
+    assert future_res.target_utc == curr_time + timedelta(hours=2, seconds=3)
     assert future_res.role_warnings == ("expired_role_unassign_missing_permissions",)
     assert future_res.summary.alias == "zak"
     assert resolve_avail_mock.await_args.kwargs["user_ids"] == [USER_4_ID]
@@ -297,7 +297,7 @@ async def test_load_party_availability_membership_filtering_expiration_and_short
     # Querying "now" at query_now keeps permanent u4 AND still-active temp u3 (expires_at > query_now)
     resolve_avail_mock.reset_mock()
     await party_availability.load_party_availability(
-        ctx=make_party_ctx(guild=guild, now=query_now),
+        ctx=make_party_ctx(guild=guild, curr_time=query_now),
         requester=USER_4_ID,
         party=PartyRef.by_id(party_id),
     )
@@ -306,12 +306,12 @@ async def test_load_party_availability_membership_filtering_expiration_and_short
     # Empty eligible member list short-circuits resolve_available_users_at_utc entirely:
     # Create an empty party where the creator leaves (or empty members directly).
     empty_created = await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=LEADER_ID,
         data=CreatePartyInput(name="Empty Party", alias="empty", category="other"),
     )
     await demote_leaders_from_party(
-        ctx=make_party_ctx(now=now + timedelta(seconds=1)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=1)),
         actor=leader,
         party=PartyRef.by_id(empty_created.party.id),
         targets=[leader],
@@ -327,7 +327,7 @@ async def test_load_party_availability_membership_filtering_expiration_and_short
     )
     # Also test a party with only temporary members whose expiration <= future target_utc.
     temp_only = await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=USER_4_ID,
         data=CreatePartyInput(name="Temp Only", alias="temponly", category="other"),
     )
@@ -344,21 +344,21 @@ async def test_load_party_availability_membership_filtering_expiration_and_short
                 party_id=stored_temp.id,
                 user_id=USER_4_ID,
                 membership_type=PartyMembershipType.TEMPORARY,
-                joined_at=now,
-                expires_at=now + timedelta(hours=1),
+                joined_at=curr_time,
+                expires_at=curr_time + timedelta(hours=1),
             )
         ],
     )
 
     resolve_avail_mock.reset_mock()
     empty_res = await party_availability.load_party_availability(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         requester=USER_4_ID,
         party=PartyRef.by_alias("empty"),
     )
     assert empty_res.is_empty is True
     temp_only_future_res = await party_availability.load_party_availability(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         requester=USER_4_ID,
         party=PartyRef.by_alias("temponly"),
         raw_when="in 2h",
@@ -371,10 +371,10 @@ async def test_load_party_availability_enrichment_sorting_and_classicrank_fallba
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = patch_party_data_store(monkeypatch)
-    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)  # 10:00 AM PST
+    curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)  # 10:00 AM PST
     member_ids = [10, 20, 30, 40, 50, 60, 70]
     created = await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=10,
         data=CreatePartyInput(name="Main Raid", alias="raid", category="boss"),
     )
@@ -386,7 +386,7 @@ async def test_load_party_availability_enrichment_sorting_and_classicrank_fallba
         alias="raid",
         category=PartyCategory.BOSS,
         leader_ids=[10],
-        members=[make_party_member(party_id=stored.id, user_id=uid, joined_at=now) for uid in member_ids],
+        members=[make_party_member(party_id=stored.id, user_id=uid, joined_at=curr_time) for uid in member_ids],
     )
 
     monkeypatch.setattr(
@@ -400,28 +400,28 @@ async def test_load_party_availability_enrichment_sorting_and_classicrank_fallba
         AsyncMock(
             return_value=(
                 AvailableUserWindow(
-                    user_id=10, available_until_utc=now + timedelta(hours=2), remaining=timedelta(hours=2)
+                    user_id=10, available_until_utc=curr_time + timedelta(hours=2), remaining=timedelta(hours=2)
                 ),
                 AvailableUserWindow(
-                    user_id=20, available_until_utc=now + timedelta(hours=5), remaining=timedelta(hours=5)
+                    user_id=20, available_until_utc=curr_time + timedelta(hours=5), remaining=timedelta(hours=5)
                 ),
                 AvailableUserWindow(
                     user_id=30,
-                    available_until_utc=now + timedelta(days=7),
+                    available_until_utc=curr_time + timedelta(days=7),
                     remaining=timedelta(days=7),
                     extends_beyond_lookahead=True,
                 ),
                 AvailableUserWindow(
-                    user_id=40, available_until_utc=now + timedelta(hours=2), remaining=timedelta(hours=2)
+                    user_id=40, available_until_utc=curr_time + timedelta(hours=2), remaining=timedelta(hours=2)
                 ),
                 AvailableUserWindow(
-                    user_id=50, available_until_utc=now + timedelta(hours=1), remaining=timedelta(hours=1)
+                    user_id=50, available_until_utc=curr_time + timedelta(hours=1), remaining=timedelta(hours=1)
                 ),
                 AvailableUserWindow(
-                    user_id=60, available_until_utc=now + timedelta(hours=8), remaining=timedelta(hours=8)
+                    user_id=60, available_until_utc=curr_time + timedelta(hours=8), remaining=timedelta(hours=8)
                 ),
                 AvailableUserWindow(
-                    user_id=70, available_until_utc=now + timedelta(hours=9), remaining=timedelta(hours=9)
+                    user_id=70, available_until_utc=curr_time + timedelta(hours=9), remaining=timedelta(hours=9)
                 ),
             )
         ),
@@ -440,12 +440,12 @@ async def test_load_party_availability_enrichment_sorting_and_classicrank_fallba
     )
     get_chars_mock = AsyncMock(
         return_value={
-            10: UserCharacter(id=1, user_id=10, name="CharBob", normalized_name="charbob", created_at=now),
-            20: UserCharacter(id=2, user_id=20, name="CharCarol", normalized_name="charcarol", created_at=now),
-            30: UserCharacter(id=3, user_id=30, name="CharDan", normalized_name="chardan", created_at=now),
-            40: UserCharacter(id=4, user_id=40, name="CharAlice", normalized_name="charalice", created_at=now),
-            50: UserCharacter(id=5, user_id=50, name="CharEve", normalized_name="chareve", created_at=now),
-            60: UserCharacter(id=6, user_id=60, name="CharFrank", normalized_name="charfrank", created_at=now),
+            10: UserCharacter(id=1, user_id=10, name="CharBob", normalized_name="charbob", created_at=curr_time),
+            20: UserCharacter(id=2, user_id=20, name="CharCarol", normalized_name="charcarol", created_at=curr_time),
+            30: UserCharacter(id=3, user_id=30, name="CharDan", normalized_name="chardan", created_at=curr_time),
+            40: UserCharacter(id=4, user_id=40, name="CharAlice", normalized_name="charalice", created_at=curr_time),
+            50: UserCharacter(id=5, user_id=50, name="CharEve", normalized_name="chareve", created_at=curr_time),
+            60: UserCharacter(id=6, user_id=60, name="CharFrank", normalized_name="charfrank", created_at=curr_time),
         }
     )
 
@@ -454,7 +454,7 @@ async def test_load_party_availability_enrichment_sorting_and_classicrank_fallba
             name,
             ClassicRankLookupResult(
                 character=ClassicRankCharacter(world="windia", name=name, display_name=name, level=level, fame=5),
-                fetched_at=now,
+                fetched_at=curr_time,
                 source=ClassicRankLookupSource.CACHE,
             ),
         )
@@ -484,7 +484,7 @@ async def test_load_party_availability_enrichment_sorting_and_classicrank_fallba
     requester_member.display_name = "  BobMember  "
 
     result = await party_availability.load_party_availability(
-        ctx=make_party_ctx(bot=bot, now=now),
+        ctx=make_party_ctx(bot=bot, curr_time=curr_time),
         requester=requester_member,
         party=PartyRef.by_alias("raid"),
         existing_display_names={"20": "CachedCarol"},
@@ -509,7 +509,7 @@ async def test_load_party_availability_enrichment_sorting_and_classicrank_fallba
 
     # Existing display_names takes precedence over requester member seeding
     await party_availability.load_party_availability(
-        ctx=make_party_ctx(guild=guild, now=now),
+        ctx=make_party_ctx(guild=guild, curr_time=curr_time),
         requester=requester_member,
         party=PartyRef.by_alias("raid"),
         existing_display_names={"10": "ExistingBob"},
@@ -524,7 +524,7 @@ async def test_load_party_availability_enrichment_sorting_and_classicrank_fallba
     ):
         cr_lookup_mock.side_effect = cr_err
         degraded = await party_availability.load_party_availability(
-            ctx=make_party_ctx(guild=guild, now=now),
+            ctx=make_party_ctx(guild=guild, curr_time=curr_time),
             requester=10,
             party=PartyRef.by_alias("raid"),
         )

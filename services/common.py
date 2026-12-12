@@ -31,14 +31,14 @@ DEFAULT_TIMEOUT_LOOKUP_SECONDS: Final[float] = 2.0
 COLD_START_RESTRICTION_LOOKUP_SECONDS: Final[float] = 10.0
 
 
-def resolve_now(*, now: datetime | None = None) -> datetime:
-    """Returns `now` normalized to UTC, or the current UTC time when `None`."""
-    return datetime.now(UTC) if now is None else ensure_utc_datetime(now)
+def resolve_now(*, curr_time: datetime | None = None) -> datetime:
+    """Returns `curr_time` normalized to UTC, or the current UTC time when `None`."""
+    return datetime.now(UTC) if curr_time is None else ensure_utc_datetime(curr_time)
 
 
-def resolve_action_now(*, now: datetime | None = None, ctx: GuildContext | None = None) -> datetime:
-    """Returns `now` (falling back to `ctx.now`, then current UTC time) normalized to UTC."""
-    return resolve_now(now=now if now is not None else (ctx.now if ctx is not None else None))
+def resolve_action_now(*, curr_time: datetime | None = None, ctx: GuildContext | None = None) -> datetime:
+    """Returns `curr_time` (falling back to `ctx.curr_time`, then current UTC time) normalized to UTC."""
+    return resolve_now(curr_time=curr_time if curr_time is not None else (ctx.curr_time if ctx is not None else None))
 
 
 class UserRestrictionKind(StrEnum):

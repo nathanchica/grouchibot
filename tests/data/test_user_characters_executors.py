@@ -85,9 +85,9 @@ async def test_lock_user_characters_for_update_compiles_advisory_lock():
 
 
 async def test_insert_user_character_row_compiles_pg_insert_returning():
-    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
-    saved = UserCharacter(id=5, user_id=222, name="Dark Knight", normalized_name="dark knight", created_at=now)
+    saved = UserCharacter(id=5, user_id=222, name="Dark Knight", normalized_name="dark knight", created_at=curr_time)
     execute_result = MagicMock()
     execute_result.scalar_one.return_value = saved
     session.execute.return_value = execute_result
@@ -97,7 +97,7 @@ async def test_insert_user_character_row_compiles_pg_insert_returning():
         user_id=222,
         name="Dark Knight",
         normalized_name="dark knight",
-        curr_time=now,
+        curr_time=curr_time,
     )
     assert result is saved
 
@@ -108,12 +108,12 @@ async def test_insert_user_character_row_compiles_pg_insert_returning():
     assert params["user_id"] == 222
     assert params["name"] == "Dark Knight"
     assert params["normalized_name"] == "dark knight"
-    assert params["created_at"] == now
+    assert params["created_at"] == curr_time
     assert statement._execution_options.get("populate_existing") is True
 
 
 async def test_delete_user_character_row_returns_deleted_or_none():
-    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
 
     absent_result = MagicMock()
@@ -128,7 +128,7 @@ async def test_delete_user_character_row_returns_deleted_or_none():
         user_id=222,
         name="Hero",
         normalized_name="hero",
-        created_at=now,
+        created_at=curr_time,
     )
     session.execute.return_value = present_result
 
@@ -138,7 +138,7 @@ async def test_delete_user_character_row_returns_deleted_or_none():
     assert deleted.user_id == 222
     assert deleted.name == "Hero"
     assert deleted.normalized_name == "hero"
-    assert deleted.created_at == now
+    assert deleted.created_at == curr_time
 
     delete_statement = session.execute.await_args.args[0]
     del_sql, del_params = _compile_pg(delete_statement)

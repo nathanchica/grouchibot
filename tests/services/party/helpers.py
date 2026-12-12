@@ -937,7 +937,7 @@ def make_party_ctx(
     guild_id: int = GUILD_ID,
     guild: discord.Guild | None = None,
     bot: discord.Client | None = None,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
     locks: KeyedAsyncLock[tuple[int, str]] | None = None,
 ) -> GuildContext:
     if locks is not None:
@@ -945,12 +945,12 @@ def make_party_ctx(
             guild_id=guild_id,
             guild=guild,
             bot=bot,
-            now=now,
+            curr_time=curr_time,
             locks=locks,
         )
     return GuildContext(
         guild_id=guild_id,
         guild=guild,
         bot=bot,
-        now=now,
+        curr_time=curr_time,
     )

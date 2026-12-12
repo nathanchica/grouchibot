@@ -118,9 +118,9 @@ def test_format_weekly_hours_total_and_display_days() -> None:
 
 def test_format_availability_timezone_label_header_empty_and_footer_privacy() -> None:
     now_utc = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
-    utc_tz = get_timezone_info(iana="UTC", now=now_utc)
-    la_tz = get_timezone_info(iana="America/Los_Angeles", now=now_utc)
-    sg_tz = get_timezone_info(iana="Asia/Singapore", now=now_utc)
+    utc_tz = get_timezone_info(iana="UTC", curr_time=now_utc)
+    la_tz = get_timezone_info(iana="America/Los_Angeles", curr_time=now_utc)
+    sg_tz = get_timezone_info(iana="Asia/Singapore", curr_time=now_utc)
 
     forced_utc_view = EffectiveAvailabilityView(
         target_user_id=222,
@@ -325,7 +325,7 @@ def test_format_availability_timezone_label_header_empty_and_footer_privacy() ->
 
 def test_format_mutation_feedback_clear_and_redirect_messages() -> None:
     now_utc = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
-    la_tz = get_timezone_info(iana="America/Los_Angeles", now=now_utc)
+    la_tz = get_timezone_info(iana="America/Los_Angeles", curr_time=now_utc)
     ov = AvailabilityOverride(
         date(2026, 12, 18),
         AvailabilityOverrideMode.ADD,
@@ -420,7 +420,7 @@ def test_format_availability_pause_result_messages() -> None:
 
 def test_format_availability_edit_confirmation_helpers() -> None:
     now_utc = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
-    la_tz = get_timezone_info(iana="America/Los_Angeles", now=now_utc)
+    la_tz = get_timezone_info(iana="America/Los_Angeles", curr_time=now_utc)
 
     # Weekly populated (grouped + all day) & empty
     weekly_windows = (

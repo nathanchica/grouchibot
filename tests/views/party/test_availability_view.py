@@ -98,25 +98,25 @@ def _make_entries(*, count: int, base_time: datetime) -> tuple[AvailablePartyMem
 
 async def test_party_availability_view_empty_single_page_and_worst_case_limits() -> None:
     view_ctx = ViewContext(author_id=100, embed_color=0x336699)
-    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
 
     with pytest.raises(ValueError, match="positive"):
         PartyAvailabilityView(
             view_ctx=view_ctx,
-            result=PartyAvailabilityResult(summary=_make_summary(member_count=0), target_utc=now, is_now=True),
+            result=PartyAvailabilityResult(summary=_make_summary(member_count=0), target_utc=curr_time, is_now=True),
             page_size=0,
         )
     with pytest.raises(ValueError, match="integer"):
         PartyAvailabilityView(
             view_ctx=view_ctx,
-            result=PartyAvailabilityResult(summary=_make_summary(member_count=0), target_utc=now, is_now=True),
+            result=PartyAvailabilityResult(summary=_make_summary(member_count=0), target_utc=curr_time, is_now=True),
             page_size=True,  # type: ignore[arg-type]
         )
 
     # Empty state: no footer, no pagination row, stopped immediately
     empty_view = PartyAvailabilityView(
         view_ctx=view_ctx,
-        result=PartyAvailabilityResult(summary=_make_summary(member_count=0), target_utc=now, is_now=True),
+        result=PartyAvailabilityResult(summary=_make_summary(member_count=0), target_utc=curr_time, is_now=True),
     )
     assert empty_view.total_pages == 1
     assert empty_view.is_finished() is True
@@ -127,12 +127,12 @@ async def test_party_availability_view_empty_single_page_and_worst_case_limits()
     assert "available member" not in empty_text
 
     # Single-page state (<= 10 entries): shows footer, no pagination ActionRow, stopped immediately
-    entries_10 = _make_entries(count=10, base_time=now)
+    entries_10 = _make_entries(count=10, base_time=curr_time)
     single_view = PartyAvailabilityView(
         view_ctx=view_ctx,
         result=PartyAvailabilityResult(
             summary=_make_summary(member_count=10),
-            target_utc=now,
+            target_utc=curr_time,
             is_now=True,
             entries=entries_10,
         ),
@@ -150,7 +150,7 @@ async def test_party_availability_view_empty_single_page_and_worst_case_limits()
         AvailablePartyMemberEntry(
             user_id=100_000_000_000_000_000 + i,
             display_name="*" * 32,
-            available_until_utc=now + timedelta(days=2, hours=3, minutes=15),
+            available_until_utc=curr_time + timedelta(days=2, hours=3, minutes=15),
             remaining=timedelta(days=2, hours=3, minutes=15),
             character_name="W" * 12,
             classicrank_character=ClassicRankCharacter(
@@ -180,7 +180,7 @@ async def test_party_availability_view_empty_single_page_and_worst_case_limits()
         view_ctx=view_ctx,
         result=PartyAvailabilityResult(
             summary=worst_summary,
-            target_utc=now + timedelta(hours=2),
+            target_utc=curr_time + timedelta(hours=2),
             is_now=False,
             entries=worst_entries,
         ),
@@ -192,13 +192,13 @@ async def test_party_availability_view_empty_single_page_and_worst_case_limits()
 async def test_party_availability_view_pagination_caller_guards_and_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
     view_ctx = ViewContext(author_id=100, embed_color=0xABCDEF)
     result = PartyAvailabilityResult(
         summary=_make_summary(member_count=23),
-        target_utc=now + timedelta(hours=1),
+        target_utc=curr_time + timedelta(hours=1),
         is_now=False,
-        entries=_make_entries(count=23, base_time=now),
+        entries=_make_entries(count=23, base_time=curr_time),
     )
     view = PartyAvailabilityView(view_ctx=view_ctx, result=result, page_size=10)
     try:
@@ -233,7 +233,7 @@ async def test_party_availability_view_pagination_caller_guards_and_timeout(
         blocked_inter.response.send_message.assert_awaited_once_with(BOT_ACCESS_DENIED_ERROR, ephemeral=True)
         assert view.page == 0
 
-        expires_at = now + timedelta(hours=2)
+        expires_at = curr_time + timedelta(hours=2)
         monkeypatch.setattr(
             common_views,
             "check_user_restriction",

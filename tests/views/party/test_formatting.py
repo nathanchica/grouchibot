@@ -80,8 +80,8 @@ from views.party.formatting import (
 
 
 def _make_party(**overrides: Any) -> Party:
-    now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
-    leader_member = make_party_member(user_id=100, joined_at=now, bio="Bishop Lv 265")
+    curr_time = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+    leader_member = make_party_member(user_id=100, joined_at=curr_time, bio="Bishop Lv 265")
     defaults: dict[str, Any] = {
         "server_id": 1,
         "name": "Zakum Run",
@@ -92,8 +92,8 @@ def _make_party(**overrides: Any) -> Party:
         "leader_ids": (100,),
         "members": (leader_member,),
         "created_by": 100,
-        "created_at": now,
-        "updated_at": now,
+        "created_at": curr_time,
+        "updated_at": curr_time,
     }
     defaults.update(overrides)
     return make_party(**defaults)
@@ -360,13 +360,13 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
 
 
 def test_action_confirmation_and_notice_embed_formatters() -> None:
-    now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
     expires = datetime(2026, 5, 1, 12, 30, tzinfo=UTC)
     party = _make_party()
     temp_member = PartyMember(
         user_id=200,
         membership_type=PartyMembershipType.TEMPORARY,
-        joined_at=now,
+        joined_at=curr_time,
         expires_at=expires,
         bio="Tank",
     )
@@ -394,7 +394,7 @@ def test_action_confirmation_and_notice_embed_formatters() -> None:
     assert "(renamed from `zak`)" in edit_msg
     assert "Invite-only" in edit_msg
 
-    perm_member = PartyMember(user_id=100, joined_at=now, bio="New bio")
+    perm_member = PartyMember(user_id=100, joined_at=curr_time, bio="New bio")
     assert (
         format_party_self_updated_note(
             result=UpdatePartySelfResult(party=party, member=perm_member, upgraded=True, bio_changed=True, changed=True)

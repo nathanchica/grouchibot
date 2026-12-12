@@ -623,7 +623,7 @@ def test_metrics_postgres_ddl():
 
 
 def test_orm_model_instantiation_repr_and_properties():
-    now = datetime.now(UTC)
+    curr_time = datetime.now(UTC)
     party_id = uuid4()
 
     config = ServerConfig(
@@ -659,15 +659,15 @@ def test_orm_model_instantiation_repr_and_properties():
         access=PartyAccess.PRIVATE,
         created_by=222,
         leaders=[
-            PartyLeader(party_id=party_id, user_id=222, promoted_at=now),
-            PartyLeader(party_id=party_id, user_id=333, promoted_at=now + timedelta(seconds=5)),
+            PartyLeader(party_id=party_id, user_id=222, promoted_at=curr_time),
+            PartyLeader(party_id=party_id, user_id=333, promoted_at=curr_time + timedelta(seconds=5)),
         ],
         members=[
             PartyMember(
                 party_id=party_id,
                 user_id=222,
                 membership_type=PartyMembershipType.PERMANENT,
-                joined_at=now,
+                joined_at=curr_time,
             ),
         ],
     )
@@ -676,7 +676,7 @@ def test_orm_model_instantiation_repr_and_properties():
     assert repr(party.leaders[0]) == f"<PartyLeader party_id={party_id!r}, user_id=222>"
     assert repr(party.members[0]) == f"<PartyMember party_id={party_id!r}, user_id=222>"
 
-    total = UserFameTotal(server_id=111, user_id=222, total_fame=5, last_famed_at=now)
+    total = UserFameTotal(server_id=111, user_id=222, total_fame=5, last_famed_at=curr_time)
     assert repr(total) == "<UserFameTotal server_id=111, user_id=222>"
 
     tx = FameTransaction(
@@ -698,7 +698,7 @@ def test_orm_model_instantiation_repr_and_properties():
         reaction_emoji="👍",
         emoji_display="👍",
         join_count=0,
-        created_at=now,
+        created_at=curr_time,
         targets=[
             FameMessageTarget(message_id=999, target_id=222),
             FameMessageTarget(message_id=999, target_id=333),
@@ -714,18 +714,18 @@ def test_orm_model_instantiation_repr_and_properties():
         server_id=111,
         user_id=333,
         moderator_id=222,
-        created_at=now,
-        expires_at=now + timedelta(minutes=15),
+        created_at=curr_time,
+        expires_at=curr_time + timedelta(minutes=15),
     )
     assert repr(timeout) == "<UserTimeout server_id=111, user_id=333>"
 
     transient_settings = UserSettings(timezone="America/Los_Angeles")
     assert repr(transient_settings) == "<UserSettings (transient)>"
 
-    settings = UserSettings(user_id=222, timezone="America/Los_Angeles", created_at=now, updated_at=now)
+    settings = UserSettings(user_id=222, timezone="America/Los_Angeles", created_at=curr_time, updated_at=curr_time)
     assert repr(settings) == "<UserSettings user_id=222>"
 
-    transient_avail_profile = UserAvailabilityProfile(created_at=now, updated_at=now)
+    transient_avail_profile = UserAvailabilityProfile(created_at=curr_time, updated_at=curr_time)
     assert repr(transient_avail_profile) == "<UserAvailabilityProfile (transient)>"
 
     transient_avail_window = UserAvailabilityWindow(
@@ -804,8 +804,8 @@ def test_orm_model_instantiation_repr_and_properties():
 
     avail_profile = UserAvailabilityProfile(
         user_id=222,
-        created_at=now,
-        updated_at=now,
+        created_at=curr_time,
+        updated_at=curr_time,
         windows=[avail_window],
         overrides=[avail_override, day_off_override],
     )
@@ -820,17 +820,17 @@ def test_orm_model_instantiation_repr_and_properties():
     paused_profile = UserAvailabilityProfile(
         user_id=222,
         is_paused=True,
-        created_at=now,
-        updated_at=now,
+        created_at=curr_time,
+        updated_at=curr_time,
         windows=[avail_window],
         overrides=[],
     )
     assert paused_profile.to_snapshot().is_paused is True
 
-    transient_char = UserCharacter(user_id=222, name="Hero", normalized_name="hero", created_at=now)
+    transient_char = UserCharacter(user_id=222, name="Hero", normalized_name="hero", created_at=curr_time)
     assert repr(transient_char) == "<UserCharacter (transient)>"
 
-    char = UserCharacter(id=7, user_id=222, name="Hero", normalized_name="hero", created_at=now)
+    char = UserCharacter(id=7, user_id=222, name="Hero", normalized_name="hero", created_at=curr_time)
     assert repr(char) == "<UserCharacter id=7>"
 
     transient_cr = ClassicRankCharacterRecord(name="Asianeu", display_name="Asianeu", level=94, fame=220)
@@ -843,9 +843,9 @@ def test_orm_model_instantiation_repr_and_properties():
         display_name="Asianeu",
         level=94,
         fame=220,
-        fetched_at=now,
-        created_at=now,
-        updated_at=now,
+        fetched_at=curr_time,
+        created_at=curr_time,
+        updated_at=curr_time,
     )
     assert repr(cr_record) == "<ClassicRankCharacterRecord world='windia', normalized_name='asianeu'>"
 
@@ -855,7 +855,7 @@ def test_orm_model_instantiation_repr_and_properties():
         metric_key="db.retry.attempted",
         user_type=MetricUserType.SYSTEM,
         count=2,
-        updated_at=now,
+        updated_at=curr_time,
     )
     assert repr(counter) == (
         "<UsageDailyCounter day=datetime.date(2026, 12, 9), server_id=0, "
@@ -867,8 +867,8 @@ def test_orm_model_instantiation_repr_and_properties():
         server_id=111,
         user_id=222,
         user_type=MetricActorType.REGULAR,
-        first_seen_at=now,
-        last_seen_at=now,
+        first_seen_at=curr_time,
+        last_seen_at=curr_time,
     )
     assert repr(actor) == "<UsageDailyActor day=datetime.date(2026, 12, 9), server_id=111, user_id=222>"
 
@@ -879,7 +879,7 @@ def test_orm_model_instantiation_repr_and_properties():
         active_parties=3,
         active_party_members=12,
         has_custom_config=True,
-        captured_at=now,
+        captured_at=curr_time,
     )
     assert repr(snapshot) == "<UsageDailySnapshot day=datetime.date(2026, 12, 9), server_id=111>"
 

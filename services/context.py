@@ -27,7 +27,7 @@ class GuildContext:
     guild_id: int
     guild: discord.Guild | None = None
     bot: discord.Client | None = None
-    now: datetime | None = None
+    curr_time: datetime | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.guild_id, bool) or not isinstance(self.guild_id, int):
@@ -43,10 +43,10 @@ class GuildContext:
         *,
         guild: discord.Guild,
         bot: discord.Client | None = None,
-        now: datetime | None = None,
+        curr_time: datetime | None = None,
     ) -> Self:
         """Builds a GuildContext from a resolved Discord Guild."""
-        return cls(guild_id=guild.id, guild=guild, bot=bot, now=now)
+        return cls(guild_id=guild.id, guild=guild, bot=bot, curr_time=curr_time)
 
     @classmethod
     def from_interaction(
@@ -54,7 +54,7 @@ class GuildContext:
         *,
         interaction: discord.Interaction,
         bot: discord.Client | None = None,
-        now: datetime | None = None,
+        curr_time: datetime | None = None,
     ) -> Self:
         """Builds a GuildContext from an Interaction, supporting partial/autocomplete guild_id fallback."""
         guild = getattr(interaction, "guild", None)
@@ -68,7 +68,7 @@ class GuildContext:
         else:
             raise ValueError("interaction must have a guild or guild_id to build GuildContext")
         resolved_bot = bot if bot is not None else getattr(interaction, "client", None)
-        return cls(guild_id=resolved_guild_id, guild=guild, bot=resolved_bot, now=now)
+        return cls(guild_id=resolved_guild_id, guild=guild, bot=resolved_bot, curr_time=curr_time)
 
     @classmethod
     def from_command(
@@ -76,7 +76,7 @@ class GuildContext:
         *,
         context: commands.Context,
         bot: discord.Client | None = None,
-        now: datetime | None = None,
+        curr_time: datetime | None = None,
     ) -> Self:
         """Builds a GuildContext from a prefix/mention command Context."""
         guild = getattr(context, "guild", None)
@@ -84,8 +84,8 @@ class GuildContext:
         if guild is None or not isinstance(guild_id, int) or isinstance(guild_id, bool):
             raise ValueError("context.guild is required to build GuildContext")
         resolved_bot = bot if bot is not None else getattr(context, "bot", None)
-        return cls(guild_id=guild_id, guild=guild, bot=resolved_bot, now=now)
+        return cls(guild_id=guild_id, guild=guild, bot=resolved_bot, curr_time=curr_time)
 
-    def with_now(self, *, now: datetime | None) -> Self:
-        """Returns a copy of this GuildContext with an updated `now` timestamp."""
-        return replace(self, now=now)
+    def with_curr_time(self, *, curr_time: datetime | None) -> Self:
+        """Returns a copy of this GuildContext with an updated `curr_time` timestamp."""
+        return replace(self, curr_time=curr_time)

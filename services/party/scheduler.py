@@ -265,8 +265,8 @@ class PartyExpirationScheduler:
                 await wake_event.wait()
                 continue
 
-            now = ensure_utc_datetime(self._now_fn())
-            remaining = (target - now).total_seconds()
+            curr_time = ensure_utc_datetime(self._now_fn())
+            remaining = (target - curr_time).total_seconds()
             if remaining > 0:
                 wake_event.clear()
                 if stop_event.is_set():
@@ -278,7 +278,7 @@ class PartyExpirationScheduler:
                     await asyncio.wait_for(wake_event.wait(), timeout=sleep_seconds)
                 continue
 
-            ok, needs_backoff = await self._run_sweep_and_refresh(sweep_time=now)
+            ok, needs_backoff = await self._run_sweep_and_refresh(sweep_time=curr_time)
             if not ok:
                 await self._sleep_db_error_backoff(seconds=self._compute_error_backoff())
                 continue

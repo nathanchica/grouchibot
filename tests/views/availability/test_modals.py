@@ -65,8 +65,8 @@ def _make_state(
     weekly_windows: tuple[LocalAvailabilityWindow, ...] = (),
     active_overrides: tuple[AvailabilityOverride, ...] = (),
 ) -> UserAvailabilityState:
-    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
-    tz_info = get_timezone_info(iana=iana, now=now)
+    curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    tz_info = get_timezone_info(iana=iana, curr_time=curr_time)
     return UserAvailabilityState(
         user_id=100,
         timezone_info=tz_info,
@@ -138,12 +138,12 @@ def test_modal_examples_are_valid_schedule_inputs() -> None:
         assert parse_availability_schedule(raw_text=example)
 
     # Verify special-modal examples and placeholders remain valid across regular, month-end, and year-end dates.
-    for now in (
+    for curr_time in (
         datetime(2026, 12, 10, 18, 0, tzinfo=UTC),
         datetime(2026, 12, 26, 18, 0, tzinfo=UTC),
         datetime(2027, 1, 15, 18, 0, tzinfo=UTC),
     ):
-        tz_info = get_timezone_info(iana="America/Los_Angeles", now=now)
+        tz_info = get_timezone_info(iana="America/Los_Angeles", curr_time=curr_time)
         state = UserAvailabilityState(
             user_id=100,
             timezone_info=tz_info,
@@ -155,9 +155,9 @@ def test_modal_examples_are_valid_schedule_inputs() -> None:
         special_modal = SpecialAvailabilityModal(state=state)
         placeholder = special_modal.schedule_input.placeholder
         assert placeholder is not None
-        if now.date() == date(2026, 12, 10):
+        if curr_time.date() == date(2026, 12, 10):
             assert placeholder == "Dec 18 + 1-3pm\nDec 24-26 off"
-        elif now.date() == date(2027, 1, 15):
+        elif curr_time.date() == date(2027, 1, 15):
             assert "Jan" in placeholder
         assert parse_special_availability_schedule(raw_text=placeholder, local_now=tz_info.local_time)
 
@@ -218,9 +218,9 @@ async def test_modal_authorization_checks_and_deduplication(monkeypatch: pytest.
     # 4. Deduplicate check_user_restriction between interaction_check and on_submit.
     restriction_lookup = AsyncMock(return_value=None)
     monkeypatch.setattr(common_views, "check_user_restriction", restriction_lookup)
-    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
     prepare_mock.return_value = PreparedWeeklyAvailability(
-        timezone_info=get_timezone_info(iana="UTC", now=now),
+        timezone_info=get_timezone_info(iana="UTC", curr_time=curr_time),
         weekly_windows=(),
         total_weekly_minutes=0,
     )
@@ -236,8 +236,8 @@ async def test_modal_submission_opens_confirm_view_and_handles_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
-    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
-    tz_info = get_timezone_info(iana="America/Los_Angeles", now=now)
+    curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    tz_info = get_timezone_info(iana="America/Los_Angeles", curr_time=curr_time)
     prepared_weekly = PreparedWeeklyAvailability(
         timezone_info=tz_info,
         weekly_windows=(LocalAvailabilityWindow(0, 1080, 1380),),

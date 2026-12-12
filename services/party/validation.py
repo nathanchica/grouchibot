@@ -150,8 +150,8 @@ def validate_party_duration(*, raw_duration: str | None) -> timedelta:
 def compute_temp_member_expires_at(
     *,
     duration: timedelta,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
 ) -> datetime:
     """Computes a whole-second UTC expiration timestamp for a temporary party member."""
-    base = datetime.now(UTC) if now is None else ensure_utc_datetime(now)
+    base = datetime.now(UTC) if curr_time is None else ensure_utc_datetime(curr_time)
     return base.replace(microsecond=0) + duration

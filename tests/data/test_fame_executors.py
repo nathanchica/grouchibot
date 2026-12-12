@@ -39,9 +39,9 @@ def _mock_session() -> MagicMock:
 
 
 async def test_select_user_fame_total_and_count_and_page():
-    now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
-    row = UserFameTotal(server_id=111, user_id=222, total_fame=7, last_famed_at=now)
+    row = UserFameTotal(server_id=111, user_id=222, total_fame=7, last_famed_at=curr_time)
     session.scalar.return_value = row
 
     assert await select_user_fame_total(session=session, server_id=111, user_id=222) is row
@@ -78,8 +78,8 @@ async def test_select_user_fame_total_and_count_and_page():
 
 
 async def test_select_fame_deltas_for_users_and_transaction_exists():
-    now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
-    since = now - timedelta(days=7)
+    curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    since = curr_time - timedelta(days=7)
     session = _mock_session()
 
     assert (
@@ -88,7 +88,7 @@ async def test_select_fame_deltas_for_users_and_transaction_exists():
             server_id=111,
             user_ids=[],
             since=since,
-            until=now,
+            until=curr_time,
         )
         == {}
     )
@@ -103,7 +103,7 @@ async def test_select_fame_deltas_for_users_and_transaction_exists():
         server_id=111,
         user_ids=[222, 333, 222],
         since=since,
-        until=now,
+        until=curr_time,
     )
     assert deltas == {222: 5, 333: -2}
     assert all(type(val) is int for val in deltas.values())
@@ -116,7 +116,7 @@ async def test_select_fame_deltas_for_users_and_transaction_exists():
     assert "GROUP BY fame_transactions.receiver_id" in delta_sql
     assert delta_params["receiver_id_1"] == [222, 333]
     assert delta_params["timestamp_1"] == since
-    assert delta_params["timestamp_2"] == now
+    assert delta_params["timestamp_2"] == curr_time
 
     session.scalar.return_value = True
     assert (
@@ -135,7 +135,7 @@ async def test_select_fame_deltas_for_users_and_transaction_exists():
 
 
 async def test_select_insert_and_increment_fame_messages():
-    now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     fame_message = FameMessage(
         message_id=999,
         server_id=111,
@@ -144,7 +144,7 @@ async def test_select_insert_and_increment_fame_messages():
         reaction_emoji="👍",
         emoji_display="👍",
         join_count=0,
-        created_at=now,
+        created_at=curr_time,
         targets=[FameMessageTarget(message_id=999, target_id=333)],
     )
     session = _mock_session()
@@ -198,7 +198,7 @@ async def test_select_insert_and_increment_fame_messages():
 
 
 async def test_insert_fame_transactions_and_increment_and_overwrite():
-    now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
 
     await insert_fame_transactions(session=session, transactions=[])
@@ -211,7 +211,7 @@ async def test_insert_fame_transactions_and_increment_and_overwrite():
         receiver_id=333,
         amount=1,
         source=FameSource.FAME_RAISE_COMMAND,
-        timestamp=now,
+        timestamp=curr_time,
     )
     events: list[str] = []
     session.add_all.side_effect = lambda rows: events.append(f"add_all:{len(rows)}")
@@ -220,7 +220,10 @@ async def test_insert_fame_transactions_and_increment_and_overwrite():
     assert events == ["add_all:1", "flush"]
 
     # increment_user_fame_totals
-    assert await increment_user_fame_totals(session=session, server_id=111, user_ids=[], delta=1, curr_time=now) == {}
+    assert (
+        await increment_user_fame_totals(session=session, server_id=111, user_ids=[], delta=1, curr_time=curr_time)
+        == {}
+    )
     session.execute.assert_not_awaited()
 
     inc_result = MagicMock()
@@ -231,7 +234,7 @@ async def test_insert_fame_transactions_and_increment_and_overwrite():
         server_id=111,
         user_ids=[30, 10, 30],
         delta=2,
-        curr_time=now,
+        curr_time=curr_time,
     )
     assert totals == {10: 5, 30: -1}
     assert all(type(val) is int for val in totals.values())
@@ -250,7 +253,7 @@ async def test_insert_fame_transactions_and_increment_and_overwrite():
             session=session,
             server_id=111,
             fame_by_user_id={},
-            curr_time=now,
+            curr_time=curr_time,
         )
         == {}
     )
@@ -264,7 +267,7 @@ async def test_insert_fame_transactions_and_increment_and_overwrite():
         session=session,
         server_id=111,
         fame_by_user_id={30: 100, 10: -5, 20: 7},
-        curr_time=now,
+        curr_time=curr_time,
     )
     assert prior == {10: 4, 20: 0, 30: 0}
     assert session.execute.await_count == 3

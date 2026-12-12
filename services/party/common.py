@@ -57,7 +57,7 @@ def to_party_ctx(*, ctx: GuildContext) -> PartyActionContext:
         guild_id=ctx.guild_id,
         guild=ctx.guild,
         bot=ctx.bot,
-        now=ctx.now,
+        curr_time=ctx.curr_time,
         locks=DEFAULT_PARTY_LOCKS,
     )
 
@@ -141,7 +141,7 @@ async def _resolve_party_id(
         return party.party_id, None, None
     assert party.alias is not None
     normalized_alias = validate_party_alias(alias=party.alias)
-    current_now = resolve_now(now=ctx.now)
+    current_now = resolve_now(curr_time=ctx.curr_time)
     loaded = await get_party(
         curr_time=current_now,
         server_id=ctx.guild_id,
@@ -160,19 +160,19 @@ async def _fetch_party_by_id(
     ctx: PartyActionContext,
     party_oid: PartyId,
     delete_expired: bool,
-    now: datetime,
+    curr_time: datetime,
     expired_out: list[ExpiredPartyMembers] | None = None,
 ) -> Party | None:
     if delete_expired:
         prune_res = await delete_expired_party_members(
-            curr_time=now,
+            curr_time=curr_time,
             server_id=ctx.guild_id,
             party_id=party_oid,
         )
         if expired_out is not None and prune_res.expired_by_party:
             expired_out.extend(prune_res.expired_by_party)
     return await get_party(
-        curr_time=now,
+        curr_time=curr_time,
         server_id=ctx.guild_id,
         party_id=party_oid,
         include_expired=not delete_expired,
@@ -196,21 +196,21 @@ async def load_party(
             ctx=ctx,
             party_oid=party_oid,
             delete_expired=False,
-            now=resolve_now(now=ctx.now),
+            curr_time=resolve_now(curr_time=ctx.curr_time),
         )
     if loaded is None:
         raise PartyError.not_found(alias=expected_alias, party_id=str(party_oid))
 
-    current_now = resolve_now(now=ctx.now)
+    current_now = resolve_now(curr_time=ctx.curr_time)
     if any(member.expires_at is not None and member.expires_at <= current_now for member in loaded.members):
         expired_out: list[ExpiredPartyMembers] = []
         async with ctx.locks.acquire((ctx.guild_id, str(party_oid))):
-            prune_now = resolve_now(now=ctx.now)
+            prune_now = resolve_now(curr_time=ctx.curr_time)
             cleaned = await _fetch_party_by_id(
                 ctx=ctx,
                 party_oid=party_oid,
                 delete_expired=True,
-                now=prune_now,
+                curr_time=prune_now,
                 expired_out=expired_out,
             )
         prune_warnings = await unassign_expired_entries_reconciled(
@@ -237,14 +237,14 @@ async def _load_locked_party(
     ctx: PartyActionContext,
     party_oid: PartyId,
     expected_alias: str | None,
-    now: datetime,
+    curr_time: datetime,
     expired_out: list[ExpiredPartyMembers],
 ) -> Party:
     loaded = await _fetch_party_by_id(
         ctx=ctx,
         party_oid=party_oid,
         delete_expired=True,
-        now=now,
+        curr_time=curr_time,
         expired_out=expired_out,
     )
     if loaded is None or (expected_alias is not None and loaded.alias != expected_alias):
@@ -296,12 +296,12 @@ async def acquire_locked_party(
     raised = False
     try:
         async with ctx.locks.acquire((ctx.guild_id, str(party_oid))):
-            locked_now = resolve_now(now=ctx.now)
+            locked_now = resolve_now(curr_time=ctx.curr_time)
             loaded = await _load_locked_party(
                 ctx=ctx,
                 party_oid=party_oid,
                 expected_alias=expected_alias,
-                now=locked_now,
+                curr_time=locked_now,
                 expired_out=expired_out,
             )
             yield party_oid, expected_alias, loaded, locked_now
@@ -358,19 +358,19 @@ async def acquire_locked_parties(
             ctx.locks.acquire((ctx.guild_id, str(first_oid))),
             ctx.locks.acquire((ctx.guild_id, str(second_oid))),
         ):
-            locked_now = resolve_now(now=ctx.now)
+            locked_now = resolve_now(curr_time=ctx.curr_time)
             loaded_from = await _load_locked_party(
                 ctx=ctx,
                 party_oid=from_oid,
                 expected_alias=from_expected_alias,
-                now=locked_now,
+                curr_time=locked_now,
                 expired_out=expired_out,
             )
             loaded_to = await _load_locked_party(
                 ctx=ctx,
                 party_oid=to_oid,
                 expected_alias=to_expected_alias,
-                now=locked_now,
+                curr_time=locked_now,
                 expired_out=expired_out,
             )
             yield loaded_from, loaded_to, locked_now
