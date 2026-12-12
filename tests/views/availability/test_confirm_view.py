@@ -72,14 +72,24 @@ def _make_interaction(
     interaction.message = message
 
     interaction.response = MagicMock()
-    interaction.response.is_done = MagicMock(return_value=response_done)
-    interaction.response.defer = AsyncMock()
+    is_done = MagicMock(return_value=response_done)
+
+    async def _defer(*_args: object, **_kwargs: object) -> None:
+        is_done.return_value = True
+
+    interaction.response.is_done = is_done
+    interaction.response.defer = AsyncMock(side_effect=_defer)
     interaction.response.edit_message = AsyncMock()
     interaction.response.send_message = AsyncMock()
     interaction.edit_original_response = AsyncMock()
     interaction.followup = MagicMock()
     interaction.followup.send = AsyncMock()
     return interaction
+
+
+async def _defer_auth_ok(*, interaction: object, **_kwargs: object) -> bool:
+    await interaction.response.defer()  # type: ignore[attr-defined]
+    return True
 
 
 def _assert_non_pinging_view_edit(mock_edit: AsyncMock, expected_view: object) -> None:
@@ -192,6 +202,7 @@ async def test_confirm_view_denies_non_caller_and_handles_confirm_cancel_flows(
 
     # Non-caller authorization denial on both Confirm and Cancel
     auth_mock = AsyncMock(return_value=False)
+    monkeypatch.setattr(confirm_module, "defer_and_authorize_caller_interaction", auth_mock)
     monkeypatch.setattr(confirm_module, "authorize_caller_interaction", auth_mock)
     save_weekly_mock = AsyncMock()
     save_special_mock = AsyncMock()
@@ -213,6 +224,7 @@ async def test_confirm_view_denies_non_caller_and_handles_confirm_cancel_flows(
     assert denied_view.cancel_button.disabled is False
 
     # Confirm success for weekly & special (populated & empty, changed & unchanged)
+    monkeypatch.setattr(confirm_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok))
     monkeypatch.setattr(confirm_module, "authorize_caller_interaction", AsyncMock(return_value=True))
     for prepared, is_weekly, changed in (
         (weekly_prep, True, True),
@@ -264,7 +276,7 @@ async def test_confirm_view_denies_non_caller_and_handles_confirm_cancel_flows(
         assert view.cancel_button.disabled is True
         expected_status = format_availability_edit_confirmed_message(prepared=prepared, result=saved_result)
         assert expected_status in _collect_text(view.container)
-        _assert_non_pinging_view_edit(confirm_ix.response.edit_message, view)
+        _assert_non_pinging_view_edit(confirm_ix.edit_original_response, view)
         on_confirmed.assert_awaited_once_with(confirm_ix, saved_result)
 
     # Post-commit on_confirmed failure sends ephemeral fallback notice after confirmation edit
@@ -284,11 +296,6 @@ async def test_confirm_view_denies_non_caller_and_handles_confirm_cancel_flows(
         on_confirmed=failing_cb,
     )
     cb_ix = _make_interaction(response_done=False)
-
-    async def _mark_done(**_: object) -> None:
-        cb_ix.response.is_done.return_value = True
-
-    cb_ix.response.edit_message.side_effect = _mark_done
     await cb_view.confirm_button.callback(cb_ix)  # type: ignore[arg-type]
     assert cb_view.is_finished() is True
     cb_ix.followup.send.assert_awaited_once_with(
@@ -322,6 +329,7 @@ async def test_confirm_view_denies_non_caller_and_handles_confirm_cancel_flows(
 async def test_confirm_view_handles_errors_reentry_and_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(confirm_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok))
     monkeypatch.setattr(confirm_module, "authorize_caller_interaction", AsyncMock(return_value=True))
     weekly_prep = _make_prepared_weekly(empty=False)
     special_prep = _make_prepared_special(empty=False)
@@ -343,7 +351,7 @@ async def test_confirm_view_handles_errors_reentry_and_timeout(
         assert view.confirm_button.disabled is True
         assert view.cancel_button.disabled is True
         assert format_availability_error_message(error=term_err) in _collect_text(view.container)
-        _assert_non_pinging_view_edit(err_ix.response.edit_message, view)
+        _assert_non_pinging_view_edit(err_ix.edit_original_response, view)
 
     # Retryable DB / unexpected error sends ephemeral notice and keeps controls active
     for err in (DatabaseUnavailableError("db down"), RuntimeError("boom")):
@@ -356,8 +364,8 @@ async def test_confirm_view_handles_errors_reentry_and_timeout(
         assert view._resolved is False
         assert view.confirm_button.disabled is False
         assert view.cancel_button.disabled is False
-        err_ix.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
-        err_ix.response.edit_message.assert_not_awaited()
+        err_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+        err_ix.edit_original_response.assert_not_awaited()
 
     # Re-entry / double-click guard when _is_busy or _resolved is True
     busy_view = AvailabilityEditConfirmView(view_ctx=ViewContext(author_id=222), prepared=weekly_prep)
@@ -445,7 +453,7 @@ async def test_confirm_view_handles_errors_reentry_and_timeout(
 async def test_confirm_view_resolves_inflight_timeout_race(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(confirm_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(confirm_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok))
     weekly_prep = _make_prepared_weekly(empty=False)
 
     # Retryable failure after timeout fires in-flight applies pending timeout once callback finishes
@@ -468,8 +476,8 @@ async def test_confirm_view_resolves_inflight_timeout_race(
     confirm_ix = _make_interaction(message=msg)
     await view.confirm_button.callback(confirm_ix)  # type: ignore[arg-type]
 
-    confirm_ix.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
-    confirm_ix.response.edit_message.assert_not_awaited()
+    confirm_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+    confirm_ix.edit_original_response.assert_not_awaited()
     assert view._is_busy is False
     assert view._timeout_pending is False
     assert view._resolved is True
@@ -520,6 +528,6 @@ async def test_confirm_view_resolves_inflight_timeout_race(
     rendered = _collect_text(success_view.container)
     assert format_availability_edit_confirmed_message(prepared=weekly_prep, result=saved_res) in rendered
     assert format_availability_edit_timeout_message(prepared=weekly_prep) not in rendered
-    ok_ix.response.edit_message.assert_awaited_once()
-    _assert_non_pinging_view_edit(ok_ix.response.edit_message, success_view)
+    ok_ix.edit_original_response.assert_awaited_once()
+    _assert_non_pinging_view_edit(ok_ix.edit_original_response, success_view)
     success_msg.edit.assert_not_awaited()

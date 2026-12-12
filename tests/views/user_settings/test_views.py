@@ -61,8 +61,14 @@ def test_user_settings_view_renders_unset_and_configured_read_only_states() -> N
 def _make_interaction(*, guild_id: int = 1, user_id: int = 100) -> SimpleNamespace:
     guild = SimpleNamespace(id=guild_id)
     user = SimpleNamespace(id=user_id, display_name="Alice")
+    is_done = MagicMock(return_value=False)
+
+    async def _defer(*_args: object, **_kwargs: object) -> None:
+        is_done.return_value = True
+
     response = SimpleNamespace(
-        is_done=MagicMock(return_value=False),
+        is_done=is_done,
+        defer=AsyncMock(side_effect=_defer),
         send_message=AsyncMock(),
         edit_message=AsyncMock(),
     )
@@ -75,6 +81,11 @@ def _make_interaction(*, guild_id: int = 1, user_id: int = 100) -> SimpleNamespa
         followup=followup,
         edit_original_response=AsyncMock(),
     )
+
+
+async def _defer_auth_ok(*, interaction: object, **_kwargs: object) -> bool:
+    await interaction.response.defer()  # type: ignore[attr-defined]
+    return True
 
 
 async def test_timezone_clear_confirm_view_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -100,18 +111,20 @@ async def test_timezone_clear_confirm_view_lifecycle(monkeypatch: pytest.MonkeyP
     assert "recurring weekly schedule and your upcoming special hours" in prompt_text
 
     # Non-caller blocked.
-    monkeypatch.setattr(clear_tz_module, "authorize_caller_interaction", AsyncMock(return_value=False))
+    monkeypatch.setattr(clear_tz_module, "defer_and_authorize_caller_interaction", AsyncMock(return_value=False))
     denied_ix = _make_interaction(guild_id=1, user_id=999)
     await view.confirm_button.callback(denied_ix)  # type: ignore[arg-type]
     assert view.confirm_button.disabled is False
 
-    # DB error keeps controls enabled.
-    monkeypatch.setattr(clear_tz_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    # DB error keeps controls enabled and sends followup after defer.
+    monkeypatch.setattr(
+        clear_tz_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok)
+    )
     clear_mock = AsyncMock(side_effect=DatabaseUnavailableError("db down"))
     monkeypatch.setattr(clear_tz_module, "clear_user_timezone", clear_mock)
     db_ix = _make_interaction(guild_id=1, user_id=100)
     await view.confirm_button.callback(db_ix)  # type: ignore[arg-type]
-    db_ix.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+    db_ix.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
     assert view.confirm_button.disabled is False
 
     # Confirm succeeds, updates message cleanly, stops view, and calls on_confirmed.
@@ -133,10 +146,11 @@ async def test_timezone_clear_confirm_view_lifecycle(monkeypatch: pytest.MonkeyP
     confirmed_text = _collect_text(view.container)
     assert "Timezone Cleared" in confirmed_text
     assert "Cleared your timezone setting and deleted your saved availability." in confirmed_text
-    ok_ix.response.edit_message.assert_awaited_once()
+    ok_ix.edit_original_response.assert_awaited_once()
     on_confirmed.assert_awaited_once_with(ok_ix, clear_res)
 
     # Cancel button stops view without modifying settings.
+    monkeypatch.setattr(clear_tz_module, "authorize_caller_interaction", AsyncMock(return_value=True))
     cancel_view = TimezoneClearConfirmView(view_ctx=ViewContext(author_id=100), impact=impact)
     cancel_ix = _make_interaction(guild_id=1, user_id=100)
     await cancel_view.cancel_button.callback(cancel_ix)  # type: ignore[arg-type]

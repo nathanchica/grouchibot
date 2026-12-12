@@ -37,8 +37,14 @@ from views.common import CALLER_ONLY_USER_CONTROL_ERROR, format_timeout_notice
 def _make_interaction(*, guild_id: int | None = 1, user_id: int = 100) -> SimpleNamespace:
     guild = SimpleNamespace(id=guild_id) if guild_id is not None else None
     user = SimpleNamespace(id=user_id, display_name="Alice")
+    is_done = MagicMock(return_value=False)
+
+    async def _defer(*_args: object, **_kwargs: object) -> None:
+        is_done.return_value = True
+
     response = SimpleNamespace(
-        is_done=MagicMock(return_value=False),
+        is_done=is_done,
+        defer=AsyncMock(side_effect=_defer),
         send_message=AsyncMock(),
         edit_message=AsyncMock(),
     )
@@ -176,11 +182,13 @@ async def test_modal_authorization_checks_and_deduplication(monkeypatch: pytest.
     # 1. DM check.
     dm_ix = _make_interaction(guild_id=None, user_id=100)
     await modal.on_submit(dm_ix)  # type: ignore[arg-type]
+    dm_ix.response.defer.assert_not_awaited()
     dm_ix.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
 
     # 2. Caller mismatch.
     other_ix = _make_interaction(guild_id=1, user_id=999)
     assert await modal.interaction_check(other_ix) is False  # type: ignore[arg-type]
+    other_ix.response.defer.assert_not_awaited()
     other_ix.response.send_message.assert_awaited_once_with(CALLER_ONLY_USER_CONTROL_ERROR, ephemeral=True)
 
     # 3. Timeout & blocked role.
@@ -191,9 +199,9 @@ async def test_modal_authorization_checks_and_deduplication(monkeypatch: pytest.
     )
     timed_out_ix = _make_interaction(guild_id=1, user_id=100)
     assert await modal.interaction_check(timed_out_ix) is False  # type: ignore[arg-type]
-    timed_out_ix.response.send_message.assert_awaited_once_with(
-        format_timeout_notice(expires_at=expires_at),
-        ephemeral=True,
+    timed_out_ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    assert timed_out_ix.edit_original_response.await_args.kwargs["content"] == format_timeout_notice(
+        expires_at=expires_at
     )
 
     monkeypatch.setattr(
@@ -203,7 +211,8 @@ async def test_modal_authorization_checks_and_deduplication(monkeypatch: pytest.
     )
     blocked_ix = _make_interaction(guild_id=1, user_id=100)
     await modal.on_submit(blocked_ix)  # type: ignore[arg-type]
-    blocked_ix.response.send_message.assert_awaited_once_with(BOT_ACCESS_DENIED_ERROR, ephemeral=True)
+    blocked_ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    assert blocked_ix.edit_original_response.await_args.kwargs["content"] == BOT_ACCESS_DENIED_ERROR
     prepare_mock.assert_not_awaited()
 
     # 4. Deduplicate check_user_restriction between interaction_check and on_submit.
@@ -254,20 +263,20 @@ async def test_modal_submission_opens_confirm_view_and_handles_errors(
         ctx=GuildContext(guild_id=42, guild=ix.guild, bot=ix.client),
     )
     on_success.assert_not_awaited()
-    send_kwargs = ix.response.send_message.await_args.kwargs
-    confirm_view = send_kwargs["view"]
+    ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    edit_kwargs = ix.edit_original_response.await_args.kwargs
+    confirm_view = edit_kwargs["view"]
     assert isinstance(confirm_view, AvailabilityEditConfirmView)
-    assert send_kwargs["ephemeral"] is True
-    assert send_kwargs["allowed_mentions"].to_dict() == {"parse": []}
+    assert edit_kwargs["allowed_mentions"].to_dict() == {"parse": []}
     assert confirm_view.prepared is prepared_weekly
     assert confirm_view.embed_color == 0x123456
     assert confirm_view.on_confirmed is on_success
     assert confirm_view.interaction is ix
     confirm_view.stop()
 
-    # If send_message raises while sending confirmation view, view is stopped and error notice is sent.
+    # If edit_original_response raises while sending confirmation view, view is stopped and error notice is sent.
     failing_ix = _make_interaction(guild_id=42, user_id=100)
-    failing_ix.response.send_message = AsyncMock(
+    failing_ix.edit_original_response = AsyncMock(
         side_effect=[RuntimeError("discord send failed"), None],
     )
     created_views: list[AvailabilityEditConfirmView] = []
@@ -282,9 +291,8 @@ async def test_modal_submission_opens_confirm_view_and_handles_errors(
     await modal.on_submit(failing_ix)  # type: ignore[arg-type]
     assert len(created_views) == 1
     assert created_views[0].is_finished() is True
-    assert failing_ix.response.send_message.await_count == 2
-    assert failing_ix.response.send_message.await_args_list[1].args == (GENERIC_ERROR,)
-    assert failing_ix.response.send_message.await_args_list[1].kwargs == {"ephemeral": True}
+    assert failing_ix.edit_original_response.await_count == 2
+    assert failing_ix.edit_original_response.await_args_list[1].kwargs["content"] == GENERIC_ERROR
     monkeypatch.setattr(modals_module, "AvailabilityEditConfirmView", orig_confirm_cls)
 
     # Special modal prepares overrides and opens ephemeral confirmation view.
@@ -305,7 +313,7 @@ async def test_modal_submission_opens_confirm_view_and_handles_errors(
     special_ix = _make_interaction(guild_id=42, user_id=100)
     await special_modal.on_submit(special_ix)  # type: ignore[arg-type]
     special_mock.assert_awaited_once()
-    special_view = special_ix.response.send_message.await_args.kwargs["view"]
+    special_view = special_ix.edit_original_response.await_args.kwargs["view"]
     assert isinstance(special_view, AvailabilityEditConfirmView)
     assert special_view.prepared is prepared_special
     assert special_view.embed_color == 0xABCDEF
@@ -324,10 +332,10 @@ async def test_modal_submission_opens_confirm_view_and_handles_errors(
     )
     err_ix = _make_interaction(guild_id=42, user_id=100)
     await special_modal.on_submit(err_ix)  # type: ignore[arg-type]
-    assert "Line 1:" in err_ix.response.send_message.await_args.args[0]
+    assert "Line 1:" in err_ix.edit_original_response.await_args.kwargs["content"]
 
     # DatabaseUnavailableError -> GENERIC_ERROR.
     special_mock.side_effect = DatabaseUnavailableError("db down")
     db_ix = _make_interaction(guild_id=42, user_id=100)
     await special_modal.on_submit(db_ix)  # type: ignore[arg-type]
-    db_ix.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+    assert db_ix.edit_original_response.await_args.kwargs["content"] == GENERIC_ERROR

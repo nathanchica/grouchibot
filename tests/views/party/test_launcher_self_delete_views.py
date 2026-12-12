@@ -26,6 +26,7 @@ from services.party.types import (
     UpdatePartySelfResult,
 )
 from tests.factories import make_party, make_party_member
+from utils.interactions import DeferredNoticeMode
 from views import common as common_views
 from views.common import ViewContext
 from views.party import delete_view as delete_module
@@ -59,8 +60,14 @@ def _make_interaction(
         display_name="Alice",
         display_avatar=SimpleNamespace(url=f"https://cdn.example/{user_id}.png"),
     )
+    is_done = MagicMock(return_value=False)
+
+    async def _defer(*_args: object, **_kwargs: object) -> None:
+        is_done.return_value = True
+
     response = SimpleNamespace(
-        is_done=MagicMock(return_value=False),
+        is_done=is_done,
+        defer=AsyncMock(side_effect=_defer),
         send_message=AsyncMock(),
         edit_message=AsyncMock(),
         send_modal=AsyncMock(),
@@ -75,6 +82,21 @@ def _make_interaction(
         followup=followup,
         edit_original_response=AsyncMock(),
     )
+
+
+async def _defer_auth_ok(
+    *,
+    interaction: object,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.MESSAGE_UPDATE,
+    **_kwargs: object,
+) -> bool:
+    if deferred_mode is DeferredNoticeMode.EPHEMERAL_THINKING:
+        await interaction.response.defer(ephemeral=True, thinking=True)  # type: ignore[attr-defined]
+    elif deferred_mode is DeferredNoticeMode.PUBLIC_THINKING:
+        await interaction.response.defer(thinking=True)  # type: ignore[attr-defined]
+    elif deferred_mode is DeferredNoticeMode.MESSAGE_UPDATE:
+        await interaction.response.defer()  # type: ignore[attr-defined]
+    return True
 
 
 def _collect_action_buttons(container: discord.ui.Container) -> list[discord.ui.Button]:
@@ -286,13 +308,15 @@ async def test_party_edit_and_join_launchers_handle_permissions_missing_cancel_a
     delete_msg = SimpleNamespace(id=666, edit=AsyncMock())
     delete_edit_launcher = PartyLauncherView.for_edit(view_ctx=ViewContext(author_id=100), party=party)
     assert delete_edit_launcher.delete_button is not None
-    monkeypatch.setattr(launcher_module, "authorize_caller_interaction", AsyncMock(return_value=False))
+    monkeypatch.setattr(launcher_module, "defer_and_authorize_caller_interaction", AsyncMock(return_value=False))
     prep_del_mock = AsyncMock()
     monkeypatch.setattr(launcher_module, "prepare_party_delete", prep_del_mock)
     await delete_edit_launcher.delete_button.callback(_make_interaction(user_id=999, message=delete_msg))  # type: ignore[arg-type]
     prep_del_mock.assert_not_awaited()
 
-    monkeypatch.setattr(launcher_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        launcher_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok)
+    )
     monkeypatch.setattr(
         launcher_module,
         "prepare_party_delete",
@@ -300,10 +324,23 @@ async def test_party_edit_and_join_launchers_handle_permissions_missing_cancel_a
     )
     del_ix = _make_interaction(user_id=100, message=delete_msg)
     await delete_edit_launcher.delete_button.callback(del_ix)  # type: ignore[arg-type]
-    del_ix.response.send_message.assert_awaited_once()
-    assert del_ix.response.send_message.call_args.kwargs["ephemeral"] is True
-    confirm_view = del_ix.response.send_message.call_args.kwargs["view"]
+    del_ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    del_ix.edit_original_response.assert_awaited_once()
+    confirm_view = del_ix.edit_original_response.call_args.kwargs["view"]
     assert isinstance(confirm_view, PartyDeleteConfirmView)
+
+    # Delete launcher surfaces PARTY_NOT_FOUND by editing the deferred ephemeral response & disabling launcher.
+    gone_del_msg = SimpleNamespace(id=667, edit=AsyncMock())
+    gone_del_launcher = PartyLauncherView.for_edit(view_ctx=ViewContext(author_id=100), party=party)
+    monkeypatch.setattr(
+        launcher_module,
+        "prepare_party_delete",
+        AsyncMock(side_effect=PartyError.not_found(party_id=str(party.id))),
+    )
+    gone_del_ix = _make_interaction(user_id=100, message=gone_del_msg)
+    await gone_del_launcher.delete_button.callback(gone_del_ix)  # type: ignore[arg-type]
+    assert gone_del_ix.edit_original_response.call_args.kwargs["content"] == PARTY_NO_LONGER_EXISTS_ERROR
+    _assert_non_pinging_view_edit(gone_del_msg.edit, gone_del_launcher)
 
     await delete_edit_launcher.handle_party_deleted(
         del_ix,  # type: ignore[arg-type]
@@ -647,6 +684,7 @@ async def test_party_delete_confirm_view_confirms_cancels_and_handles_missing_pa
     with pytest.raises(ValueError, match=r"party\.id is required"):
         PartyDeleteConfirmView(view_ctx=ViewContext(author_id=100), party=_copy_party(party, id=None))
 
+    monkeypatch.setattr(delete_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok))
     monkeypatch.setattr(delete_module, "authorize_caller_interaction", AsyncMock(return_value=True))
     on_confirmed = AsyncMock()
     view = PartyDeleteConfirmView(
@@ -669,7 +707,7 @@ async def test_party_delete_confirm_view_confirms_cancels_and_handles_missing_pa
     assert view.confirm_button.disabled is True
     assert view.cancel_button.disabled is True
     assert "Manage Roles" in _collect_text(view.container)
-    _assert_non_pinging_view_edit(confirm_ix.response.edit_message, view)
+    _assert_non_pinging_view_edit(confirm_ix.edit_original_response, view)
     on_confirmed.assert_awaited_once_with(confirm_ix, delete_result)
 
     # Cancel button flow.

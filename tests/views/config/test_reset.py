@@ -19,13 +19,30 @@ from views.config.reset import ConfigResetConfirmView
 def _make_interaction(*, guild_id: int = 1, user_id: int = 10) -> SimpleNamespace:
     guild = SimpleNamespace(id=guild_id, get_role=MagicMock(return_value=None), get_emoji=MagicMock(return_value=None))
     user = SimpleNamespace(id=user_id)
+    is_done = MagicMock(return_value=False)
+
+    async def _defer(*_args: object, **_kwargs: object) -> None:
+        is_done.return_value = True
+
     response = SimpleNamespace(
-        is_done=MagicMock(return_value=False),
+        is_done=is_done,
+        defer=AsyncMock(side_effect=_defer),
         edit_message=AsyncMock(),
         send_message=AsyncMock(),
     )
     followup = SimpleNamespace(send=AsyncMock())
-    return SimpleNamespace(guild=guild, user=user, response=response, followup=followup)
+    return SimpleNamespace(
+        guild=guild,
+        user=user,
+        response=response,
+        followup=followup,
+        edit_original_response=AsyncMock(),
+    )
+
+
+async def _defer_auth_ok(*, interaction: object, **_kwargs: object) -> bool:
+    await interaction.response.defer()  # type: ignore[attr-defined]
+    return True
 
 
 async def test_confirm_reset_button_handles_unauthorized_and_config_errors(
@@ -39,7 +56,7 @@ async def test_confirm_reset_button_handles_unauthorized_and_config_errors(
         on_confirmed=on_confirmed,
     )
 
-    monkeypatch.setattr(reset_module, "authorize_admin_interaction", AsyncMock(return_value=False))
+    monkeypatch.setattr(reset_module, "defer_and_authorize_admin_interaction", AsyncMock(return_value=False))
     reset_mock = AsyncMock()
     monkeypatch.setattr(reset_module, "reset_server_config", reset_mock)
 
@@ -47,7 +64,7 @@ async def test_confirm_reset_button_handles_unauthorized_and_config_errors(
     reset_mock.assert_not_awaited()
     assert not view.is_finished()
 
-    monkeypatch.setattr(reset_module, "authorize_admin_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(reset_module, "defer_and_authorize_admin_interaction", AsyncMock(side_effect=_defer_auth_ok))
     monkeypatch.setattr(
         reset_module,
         "reset_server_config",
@@ -108,7 +125,7 @@ async def test_confirm_reset_button_resets_stops_view_and_invokes_callback(
         on_confirmed=on_confirmed,
     )
 
-    monkeypatch.setattr(reset_module, "authorize_admin_interaction", AsyncMock(return_value=True))
+    monkeypatch.setattr(reset_module, "defer_and_authorize_admin_interaction", AsyncMock(side_effect=_defer_auth_ok))
     reset_mock = AsyncMock(return_value=updated)
     monkeypatch.setattr(reset_module, "reset_server_config", reset_mock)
 
@@ -122,8 +139,8 @@ async def test_confirm_reset_button_resets_stops_view_and_invokes_callback(
     assert view.confirm_button.disabled is True
     assert view.cancel_button.disabled is True
     assert view.is_finished() is True
-    interaction.response.edit_message.assert_awaited_once()
-    edited_embed = interaction.response.edit_message.call_args.kwargs["embed"]
+    interaction.edit_original_response.assert_awaited_once()
+    edited_embed = interaction.edit_original_response.call_args.kwargs["embed"]
     assert edited_embed.title == "Server Configuration Reset"
     on_confirmed.assert_awaited_once_with(updated)
 

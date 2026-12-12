@@ -17,13 +17,20 @@ from services.party.types import (
     PartyRef,
 )
 from utils.constants import GENERIC_ERROR
-from utils.interactions import send_ephemeral_notice
+from utils.interactions import (
+    DeferredNoticeMode,
+    edit_ephemeral_deferred_error,
+    edit_original_view,
+    send_deferred_ephemeral_notice,
+    send_ephemeral_notice,
+)
 from utils.text import escape_discord_text
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
     ViewContext,
     ViewContextMixin,
     authorize_caller_interaction,
+    defer_and_authorize_caller_interaction,
     edit_view_from_interaction,
     sanitize_db_error_message,
 )
@@ -202,15 +209,16 @@ class _DeleteLauncherButton(discord.ui.Button["PartyLauncherView"]):
         if view.message is None and interaction.message is not None:
             view.message = interaction.message
 
-        if not await authorize_caller_interaction(
+        if not await defer_and_authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
+            deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
         ):
             return
 
         if view.party_id is None:
-            await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
+            await edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
             return
 
         ctx = view.sync_guild_context(interaction=interaction)
@@ -222,16 +230,16 @@ class _DeleteLauncherButton(discord.ui.Button["PartyLauncherView"]):
             )
         except PartyError as err:
             if err.code is PartyErrorCode.PARTY_NOT_FOUND:
-                await view.handle_party_missing(interaction)
+                await view.handle_party_missing(interaction, deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING)
                 return
-            await send_ephemeral_notice(
+            await edit_ephemeral_deferred_error(
                 interaction=interaction,
                 message=format_party_error_message(error=err),
             )
             return
         except Exception as err:
             logger.exception("Failed to prepare party delete launcher for party %s", view.party_id)
-            await send_ephemeral_notice(
+            await edit_ephemeral_deferred_error(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
             )
@@ -245,7 +253,7 @@ class _DeleteLauncherButton(discord.ui.Button["PartyLauncherView"]):
             on_confirmed=view.handle_party_deleted,
             on_party_missing=view.handle_party_missing_silent,
         )
-        await interaction.response.send_message(view=confirm_view, ephemeral=True)
+        await edit_original_view(interaction=interaction, view=confirm_view)
 
 
 class _CancelLauncherButton(discord.ui.Button["PartyLauncherView"]):
@@ -478,7 +486,12 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
         )
         await edit_view_from_interaction(interaction=interaction, view=self)
 
-    async def handle_party_missing(self, interaction: discord.Interaction) -> None:
+    async def handle_party_missing(
+        self,
+        interaction: discord.Interaction,
+        *,
+        deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
+    ) -> None:
         if self.message is None and interaction.message is not None:
             self.message = interaction.message
         self.disable_all()
@@ -487,7 +500,11 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
             title="Party Unavailable",
             body=PARTY_NO_LONGER_EXISTS_ERROR,
         )
-        await send_ephemeral_notice(interaction=interaction, message=PARTY_NO_LONGER_EXISTS_ERROR)
+        await send_deferred_ephemeral_notice(
+            interaction=interaction,
+            message=PARTY_NO_LONGER_EXISTS_ERROR,
+            deferred_mode=deferred_mode,
+        )
         await self._safe_edit_view()
 
     async def handle_party_missing_silent(self, _interaction: discord.Interaction) -> None:

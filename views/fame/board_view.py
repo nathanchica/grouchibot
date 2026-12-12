@@ -14,7 +14,7 @@ from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
     ViewContext,
     ViewContextMixin,
-    authorize_caller_interaction,
+    defer_and_authorize_caller_interaction,
     sanitize_db_error_message,
 )
 from views.fame.board_image import FameBoardPayload, build_fame_board_payload
@@ -34,14 +34,12 @@ class _PaginationButton(discord.ui.Button["FameBoardView"]):
         if view is None:
             return
 
-        if not await authorize_caller_interaction(
+        if not await defer_and_authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
         ):
             return
-
-        await interaction.response.defer()
 
         async with view._page_lock:
             if view.is_finished():

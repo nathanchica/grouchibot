@@ -22,8 +22,9 @@ from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
     ViewContext,
     ViewContextMixin,
-    authorize_caller_interaction,
     authorize_guild_user_interaction,
+    defer_and_authorize_caller_interaction,
+    defer_and_authorize_guild_user_interaction,
     edit_view_from_interaction,
     sanitize_db_error_message,
 )
@@ -103,7 +104,7 @@ class _PartyViewMembersButton(discord.ui.Button["PartyInfoView"]):
             return
         view._capture_message(interaction=interaction)
 
-        if not await authorize_caller_interaction(
+        if not await defer_and_authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
@@ -111,7 +112,6 @@ class _PartyViewMembersButton(discord.ui.Button["PartyInfoView"]):
             return
 
         ctx = view.sync_guild_context(interaction=interaction)
-        await interaction.response.defer()
         try:
             data = await load_party_members_page(
                 ctx=ctx,
@@ -203,7 +203,7 @@ class _PartyLeaveButton(discord.ui.Button["PartyInfoView"]):
             return
         view._capture_message(interaction=interaction)
 
-        if not await authorize_guild_user_interaction(interaction=interaction):
+        if not await defer_and_authorize_guild_user_interaction(interaction=interaction):
             return
 
         ctx = view.sync_guild_context(interaction=interaction)
@@ -260,7 +260,7 @@ class _PartyMembersPaginationButton(discord.ui.Button["PartyInfoView"]):
             return
         view._capture_message(interaction=interaction)
 
-        if not await authorize_caller_interaction(
+        if not await defer_and_authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
@@ -269,10 +269,8 @@ class _PartyMembersPaginationButton(discord.ui.Button["PartyInfoView"]):
 
         target_page = max(0, min(view.page + self.delta, view.total_pages - 1))
         if target_page == view.page:
-            await interaction.response.defer()
             return
 
-        await interaction.response.defer()
         await view.refresh_from_interaction(
             interaction=interaction,
             target_page=target_page,
@@ -289,7 +287,7 @@ class _PartyReturnToInfoButton(discord.ui.Button["PartyInfoView"]):
             return
         view._capture_message(interaction=interaction)
 
-        if not await authorize_caller_interaction(
+        if not await defer_and_authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
@@ -297,7 +295,6 @@ class _PartyReturnToInfoButton(discord.ui.Button["PartyInfoView"]):
             return
 
         ctx = view.sync_guild_context(interaction=interaction)
-        await interaction.response.defer()
         try:
             data = await load_party_info_card(
                 ctx=ctx,

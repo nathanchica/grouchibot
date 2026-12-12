@@ -37,10 +37,7 @@ from utils.duration import (
     DurationErrorCode,
     DurationErrorContext,
 )
-from utils.interactions import (
-    DeferredNoticeMode,
-    send_ephemeral_notice,
-)
+from utils.interactions import DeferredNoticeMode
 from utils.interactions import (
     send_deferred_ephemeral_notice as send_deferred_ephemeral_notice,
 )
@@ -353,6 +350,48 @@ def _record_authorized_ui_interaction(
         )
 
 
+async def _defer_interaction_for_mode(
+    *,
+    interaction: discord.Interaction,
+    deferred_mode: DeferredNoticeMode,
+) -> DeferredNoticeMode:
+    """Defers `interaction` according to `deferred_mode`."""
+    if deferred_mode is DeferredNoticeMode.NONE:
+        return DeferredNoticeMode.NONE
+    if deferred_mode is DeferredNoticeMode.MESSAGE_UPDATE:
+        await interaction.response.defer()
+    elif deferred_mode is DeferredNoticeMode.EPHEMERAL_THINKING:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+    elif deferred_mode is DeferredNoticeMode.PUBLIC_THINKING:
+        await interaction.response.defer(thinking=True)
+    else:
+        assert_never(deferred_mode)
+    return deferred_mode
+
+
+async def _precheck_and_defer(
+    *,
+    interaction: discord.Interaction,
+    deferred_mode: DeferredNoticeMode,
+    author_id: int | None = None,
+    caller_error: str = CALLER_ONLY_CONTROL_ERROR,
+) -> DeferredNoticeMode | None:
+    """Verifies guild/caller synchronously, then defers `interaction` for `deferred_mode`."""
+    is_done = getattr(interaction.response, "is_done", None)
+    already_done = callable(is_done) and is_done() is True
+    precheck_mode = deferred_mode if already_done else DeferredNoticeMode.NONE
+    if not await precheck_interaction_guild_caller(
+        interaction=interaction,
+        author_id=author_id,
+        caller_error=caller_error,
+        deferred_mode=precheck_mode,
+    ):
+        return None
+    if already_done:
+        return deferred_mode
+    return await _defer_interaction_for_mode(interaction=interaction, deferred_mode=deferred_mode)
+
+
 async def authorize_guild_user_interaction(
     *,
     interaction: discord.Interaction,
@@ -374,6 +413,24 @@ async def authorize_guild_user_interaction(
         return False
     _record_authorized_ui_interaction(interaction=interaction, guild_id=interaction.guild.id)
     return True
+
+
+async def defer_and_authorize_guild_user_interaction(
+    *,
+    interaction: discord.Interaction,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.MESSAGE_UPDATE,
+) -> bool:
+    """Defers `interaction` for `deferred_mode` after guild precheck, then checks restriction status."""
+    active_mode = await _precheck_and_defer(
+        interaction=interaction,
+        deferred_mode=deferred_mode,
+    )
+    if active_mode is None:
+        return False
+    return await authorize_guild_user_interaction(
+        interaction=interaction,
+        deferred_mode=active_mode,
+    )
 
 
 async def _authorize_caller_not_restricted(
@@ -419,16 +476,42 @@ async def authorize_caller_interaction(
     return True
 
 
+async def defer_and_authorize_caller_interaction(
+    *,
+    interaction: discord.Interaction,
+    author_id: int,
+    caller_error: str = CALLER_ONLY_CONTROL_ERROR,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.MESSAGE_UPDATE,
+) -> bool:
+    """Verifies guild/caller, defers for `deferred_mode`, then checks restriction status."""
+    active_mode = await _precheck_and_defer(
+        interaction=interaction,
+        deferred_mode=deferred_mode,
+        author_id=author_id,
+        caller_error=caller_error,
+    )
+    if active_mode is None:
+        return False
+    return await authorize_caller_interaction(
+        interaction=interaction,
+        author_id=author_id,
+        caller_error=caller_error,
+        deferred_mode=active_mode,
+    )
+
+
 async def authorize_admin_config(
     *,
     interaction: discord.Interaction,
     author_id: int,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
 ) -> ServerConfig | None:
     """Verifies caller, restriction status, and current admin permission, returning the latest ServerConfig or None."""
     if not await _authorize_caller_not_restricted(
         interaction=interaction,
         author_id=author_id,
         caller_error=CALLER_ONLY_CONTROL_ERROR,
+        deferred_mode=deferred_mode,
     ):
         return None
     assert interaction.guild is not None
@@ -439,29 +522,75 @@ async def authorize_admin_config(
             user=interaction.user,
         )
     except AdminPermissionError:
-        await send_ephemeral_notice(interaction=interaction, message=ADMIN_PERMISSION_ERROR)
+        await send_deferred_ephemeral_notice(
+            interaction=interaction,
+            message=ADMIN_PERMISSION_ERROR,
+            deferred_mode=deferred_mode,
+        )
         return None
     except Exception as err:
         logger.exception("Failed to load server config for server %s", interaction.guild.id)
-        await send_ephemeral_notice(
+        await send_deferred_ephemeral_notice(
             interaction=interaction,
             message=sanitize_db_error_message(err=err, fallback=CONFIG_LOAD_ERROR),
+            deferred_mode=deferred_mode,
         )
         return None
     _record_authorized_ui_interaction(interaction=interaction, guild_id=interaction.guild.id, config=config)
     return config
 
 
+async def defer_and_authorize_admin_config(
+    *,
+    interaction: discord.Interaction,
+    author_id: int,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.MESSAGE_UPDATE,
+) -> ServerConfig | None:
+    """Verifies guild/caller, defers for `deferred_mode`, then checks restriction and admin permission."""
+    active_mode = await _precheck_and_defer(
+        interaction=interaction,
+        deferred_mode=deferred_mode,
+        author_id=author_id,
+        caller_error=CALLER_ONLY_CONTROL_ERROR,
+    )
+    if active_mode is None:
+        return None
+    return await authorize_admin_config(
+        interaction=interaction,
+        author_id=author_id,
+        deferred_mode=active_mode,
+    )
+
+
 async def authorize_admin_interaction(
     *,
     interaction: discord.Interaction,
     author_id: int,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
 ) -> bool:
     """Verifies guild, caller identity, restriction status, and current admin permission."""
     return (
         await authorize_admin_config(
             interaction=interaction,
             author_id=author_id,
+            deferred_mode=deferred_mode,
+        )
+        is not None
+    )
+
+
+async def defer_and_authorize_admin_interaction(
+    *,
+    interaction: discord.Interaction,
+    author_id: int,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.MESSAGE_UPDATE,
+) -> bool:
+    """Verifies guild/caller, defers for `deferred_mode`, then checks restriction and admin permission."""
+    return (
+        await defer_and_authorize_admin_config(
+            interaction=interaction,
+            author_id=author_id,
+            deferred_mode=deferred_mode,
         )
         is not None
     )

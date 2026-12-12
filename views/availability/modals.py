@@ -24,7 +24,7 @@ from services.availability.types import (
 )
 from services.context import GuildContext
 from utils.constants import GENERIC_ERROR
-from utils.interactions import send_ephemeral_notice
+from utils.interactions import DeferredNoticeMode, edit_ephemeral_deferred_error, edit_original_view
 from utils.timezone import TimezoneInfo
 from views.availability.confirm_view import AvailabilityEditConfirmView
 from views.availability.formatting import (
@@ -35,8 +35,8 @@ from views.availability.formatting import (
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
     ViewContext,
-    authorize_caller_interaction,
-    authorize_guild_user_interaction,
+    defer_and_authorize_caller_interaction,
+    defer_and_authorize_guild_user_interaction,
     sanitize_db_error_message,
 )
 
@@ -166,13 +166,17 @@ class _BaseAvailabilityModal(discord.ui.Modal):
             return True
 
         if self.author_id is not None:
-            allowed = await authorize_caller_interaction(
+            allowed = await defer_and_authorize_caller_interaction(
                 interaction=interaction,
                 author_id=self.author_id,
                 caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
+                deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
             )
         else:
-            allowed = await authorize_guild_user_interaction(interaction=interaction)
+            allowed = await defer_and_authorize_guild_user_interaction(
+                interaction=interaction,
+                deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+            )
         if allowed:
             self._authorized_interaction_id = id(interaction)
         return allowed
@@ -194,7 +198,7 @@ class _BaseAvailabilityModal(discord.ui.Modal):
         try:
             prepared = await self._prepare_submission(interaction=interaction)
         except AvailabilityError as err:
-            await send_ephemeral_notice(
+            await edit_ephemeral_deferred_error(
                 interaction=interaction,
                 message=format_availability_error_message(error=err),
             )
@@ -205,7 +209,7 @@ class _BaseAvailabilityModal(discord.ui.Modal):
                 type(self).__name__,
                 getattr(interaction.guild, "id", None),
             )
-            await send_ephemeral_notice(
+            await edit_ephemeral_deferred_error(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
             )
@@ -219,11 +223,7 @@ class _BaseAvailabilityModal(discord.ui.Modal):
             on_confirmed=self.on_success,
         )
         try:
-            await interaction.response.send_message(
-                view=confirm_view,
-                ephemeral=True,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
+            await edit_original_view(interaction=interaction, view=confirm_view)
             confirm_view.interaction = interaction
         except Exception:
             confirm_view.stop()
@@ -232,7 +232,7 @@ class _BaseAvailabilityModal(discord.ui.Modal):
                 type(self).__name__,
                 getattr(interaction.guild, "id", None),
             )
-            await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
+            await edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
 
 
 class WeeklyAvailabilityModal(_BaseAvailabilityModal):

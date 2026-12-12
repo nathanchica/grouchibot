@@ -16,6 +16,7 @@ from views.common import (
     ViewContext,
     ViewContextMixin,
     authorize_caller_interaction,
+    defer_and_authorize_caller_interaction,
     edit_view_from_interaction,
     sanitize_db_error_message,
 )
@@ -98,7 +99,7 @@ class _PartyListFilterSelect(discord.ui.Select["PartyListView"]):
         if view.message is None and interaction.message is not None:
             view.message = interaction.message
 
-        if not await authorize_caller_interaction(
+        if not await defer_and_authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
@@ -112,7 +113,6 @@ class _PartyListFilterSelect(discord.ui.Select["PartyListView"]):
 
         ctx = view.sync_guild_context(interaction=interaction)
 
-        await interaction.response.defer()
         try:
             data = await load_server_parties_page(
                 ctx=ctx,
@@ -177,7 +177,7 @@ class _PartyListPaginationButton(discord.ui.Button["PartyListView"]):
         if view.message is None and interaction.message is not None:
             view.message = interaction.message
 
-        if not await authorize_caller_interaction(
+        if not await defer_and_authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
@@ -186,12 +186,10 @@ class _PartyListPaginationButton(discord.ui.Button["PartyListView"]):
 
         target_page = max(0, min(view.page + self.delta, view.total_pages - 1))
         if target_page == view.page:
-            await interaction.response.defer()
             return
 
         ctx = view.sync_guild_context(interaction=interaction)
 
-        await interaction.response.defer()
         try:
             data = await load_server_parties_page(
                 ctx=ctx,

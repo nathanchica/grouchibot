@@ -19,6 +19,7 @@ from views.common import (
     ViewContext,
     ViewContextMixin,
     authorize_caller_interaction,
+    defer_and_authorize_caller_interaction,
     edit_view_from_interaction,
     safe_edit_layout_view,
     sanitize_db_error_message,
@@ -38,7 +39,7 @@ class _ConfirmClearButton(discord.ui.Button["AvailabilityClearConfirmView"]):
         if not view.is_ephemeral and view.message is None and interaction.message is not None:
             view.message = interaction.message
 
-        if not await authorize_caller_interaction(
+        if not await defer_and_authorize_caller_interaction(
             interaction=interaction,
             author_id=view.author_id,
             caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
