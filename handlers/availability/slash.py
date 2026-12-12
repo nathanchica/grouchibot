@@ -25,6 +25,9 @@ from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import (
     edit_ephemeral_deferred_error,
     edit_original_view,
+    ensure_interaction_deferred,
+    get_interaction_deferred_mode,
+    send_deferred_ephemeral_notice,
     send_ephemeral_followup_error,
     send_ephemeral_notice,
     send_followup_view,
@@ -70,7 +73,7 @@ async def handle_slash_availability_view(
     is_self = target.id == interaction.user.id
     is_ephemeral = not public
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer(ephemeral=is_ephemeral)
+    await ensure_interaction_deferred(interaction=interaction, ephemeral=is_ephemeral)
     should_render_card = False
     embed_color: int | None = None
     try:
@@ -211,14 +214,20 @@ async def handle_slash_availability_clear(
         resolved_scope = parse_clear_scope(raw_scope=scope)
     except AvailabilityError as err:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await send_ephemeral_notice(
-            interaction=interaction,
-            message=format_availability_error_message(error=err),
-        )
+        is_done = getattr(interaction.response, "is_done", None)
+        message = format_availability_error_message(error=err)
+        if callable(is_done) and is_done() is True:
+            await send_deferred_ephemeral_notice(
+                interaction=interaction,
+                message=message,
+                deferred_mode=get_interaction_deferred_mode(interaction=interaction),
+            )
+        else:
+            await send_ephemeral_notice(interaction=interaction, message=message)
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer(ephemeral=True)
+    await ensure_interaction_deferred(interaction=interaction, ephemeral=True)
     has_active = False
     embed_color: int | None = None
     try:
@@ -282,7 +291,7 @@ async def _handle_slash_availability_pause_toggle(
     target = user if user is not None and user.id != interaction.user.id else None
     target_user_id = target.id if target is not None else None
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer(ephemeral=True)
+    await ensure_interaction_deferred(interaction=interaction, ephemeral=True)
     action_fn = pause_user_availability if is_paused else unpause_user_availability
     action_name = "pause" if is_paused else "unpause"
     try:

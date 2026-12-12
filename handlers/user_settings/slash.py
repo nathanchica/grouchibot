@@ -22,7 +22,7 @@ from services.user_settings.actions import (
 from services.user_settings.errors import UserSettingsError
 from services.user_settings.types import TimezoneClearImpact, UpdateTimezoneResult
 from utils.constants import GENERIC_ERROR
-from utils.interactions import edit_ephemeral_deferred_error, edit_original_view
+from utils.interactions import edit_ephemeral_deferred_error, edit_original_view, ensure_interaction_deferred
 from utils.timezone import MAX_TIMEZONE_AUTOCOMPLETE_RESULTS
 from views.common import ViewContext
 from views.user_settings.clear_timezone_view import TimezoneClearConfirmView
@@ -81,7 +81,7 @@ async def handle_slash_settings_view(*, interaction: discord.Interaction) -> Non
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer(ephemeral=True)
+    await ensure_interaction_deferred(interaction=interaction, ephemeral=True)
     try:
         snapshot = await load_user_settings(user=interaction.user, use_cache=False)
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
@@ -112,7 +112,7 @@ async def handle_slash_settings_timezone(
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer(ephemeral=True)
+    await ensure_interaction_deferred(interaction=interaction, ephemeral=True)
     confirm_impact: TimezoneClearImpact | None = None
     confirm_embed_color: int | None = None
     result: UpdateTimezoneResult | None = None

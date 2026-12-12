@@ -12,6 +12,7 @@ from handlers.availability.slash import (
     handle_slash_availability_view,
 )
 from services.availability.types import AvailabilityClearScope
+from utils.interactions import SlashDeferPolicy, slash_defer_extras
 
 
 @app_commands.guild_only()
@@ -25,7 +26,11 @@ class AvailabilityCog(
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
 
-    @app_commands.command(name="view", description="View your availability (or another member's)")
+    @app_commands.command(
+        name="view",
+        description="View your availability (or another member's)",
+        extras=slash_defer_extras(SlashDeferPolicy.AVAILABILITY_VIEW),
+    )
     @app_commands.describe(
         user="Server member to inspect (defaults to yourself)",
         public="Post publicly in UTC with a View in My Timezone button instead of privately",
@@ -40,17 +45,29 @@ class AvailabilityCog(
         """Displays effective availability privately in your timezone or publicly in UTC."""
         await handle_slash_availability_view(interaction=interaction, user=user, public=public)
 
-    @app_commands.command(name="edit", description="Edit your recurring weekly availability schedule")
+    @app_commands.command(
+        name="edit",
+        description="Edit your recurring weekly availability schedule",
+        extras=slash_defer_extras(SlashDeferPolicy.NONE),
+    )
     async def edit_availability_slash(self, interaction: discord.Interaction) -> None:
         """Opens a pre-filled modal to edit or clear your recurring weekly schedule."""
         await handle_slash_availability_edit(interaction=interaction)
 
-    @app_commands.command(name="special", description="Edit all of your active special hours and days off")
+    @app_commands.command(
+        name="special",
+        description="Edit all of your active special hours and days off",
+        extras=slash_defer_extras(SlashDeferPolicy.NONE),
+    )
     async def special_availability_slash(self, interaction: discord.Interaction) -> None:
         """Opens a pre-filled modal to edit or clear all active special-date overrides."""
         await handle_slash_availability_special(interaction=interaction)
 
-    @app_commands.command(name="clear", description="Clear your saved availability schedule")
+    @app_commands.command(
+        name="clear",
+        description="Clear your saved availability schedule",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
     @app_commands.describe(scope="Which part of your saved availability to clear (defaults to all)")
     @app_commands.choices(
         scope=[
@@ -72,7 +89,9 @@ class AvailabilityCog(
         )
 
     @app_commands.command(
-        name="pause", description="Pause your availability schedule (or another member's, for admins)"
+        name="pause",
+        description="Pause your availability schedule (or another member's, for admins)",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
     )
     @app_commands.describe(user="(Admin only) Member whose availability to pause (defaults to yourself)")
     async def pause_availability_slash(
@@ -87,6 +106,7 @@ class AvailabilityCog(
     @app_commands.command(
         name="unpause",
         description="Resume your paused availability schedule (or another member's, for admins)",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
     )
     @app_commands.describe(user="(Admin only) Member whose availability to unpause (defaults to yourself)")
     async def unpause_availability_slash(

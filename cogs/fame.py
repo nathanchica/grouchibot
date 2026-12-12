@@ -21,6 +21,7 @@ from services.fame.common import (
     SLASH_DROP_FAME,
     SLASH_RAISE_FAME,
 )
+from utils.interactions import SlashDeferPolicy, slash_defer_extras
 from utils.lock import KeyedAsyncLock
 
 
@@ -36,7 +37,11 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
         """Cancels any pending debounced fame message edits on cog unload."""
         await self._edit_debouncer.aclose()
 
-    @app_commands.command(name="raise", description="Raise a user's fame level by 1")
+    @app_commands.command(
+        name="raise",
+        description="Raise a user's fame level by 1",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
+    )
     @app_commands.describe(user="The server member to give fame to")
     async def raise_fame(
         self,
@@ -50,7 +55,11 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             spec=SLASH_RAISE_FAME,
         )
 
-    @app_commands.command(name="drop", description="Decrease a user's fame level by 1")
+    @app_commands.command(
+        name="drop",
+        description="Decrease a user's fame level by 1",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
+    )
     @app_commands.describe(user="The server member to drop fame for")
     async def drop_fame(
         self,
@@ -64,7 +73,11 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             spec=SLASH_DROP_FAME,
         )
 
-    @app_commands.command(name="set", description="(Admin only) Set a user's fame level to a specified value")
+    @app_commands.command(
+        name="set",
+        description="(Admin only) Set a user's fame level to a specified value",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
+    )
     @app_commands.describe(user="The server member to set fame for", value="The fame level to set")
     async def set_fame(self, interaction: discord.Interaction, *, user: discord.Member, value: int) -> None:
         """Overwrites the target user's fame level to a specified value."""
@@ -74,7 +87,11 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             value=value,
         )
 
-    @app_commands.command(name="check", description="Check a user's fame level")
+    @app_commands.command(
+        name="check",
+        description="Check a user's fame level",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
+    )
     @app_commands.describe(user="The server member to check (defaults to yourself)")
     async def check_fame(
         self,
@@ -87,7 +104,11 @@ class FameCog(commands.GroupCog, group_name="fame", group_description="Fame rela
             user=user,
         )
 
-    @app_commands.command(name="board", description="View the server's fame board and 7-day changes")
+    @app_commands.command(
+        name="board",
+        description="View the server's fame board and 7-day changes",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
+    )
     async def board(self, interaction: discord.Interaction) -> None:
         """Displays the server's fame board ordered by fame descending with 7-day deltas."""
         await handle_slash_fame_board(interaction=interaction)

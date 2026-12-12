@@ -6,7 +6,13 @@ from data.common.retry import run_transaction
 from data.common.types import SnowflakeInput
 from data.common.validators import CurrTimeInput
 from data.timeout import executors
-from data.timeout.cache import clear_timeouts_cache, invalidate_server_timeouts_cache
+from data.timeout.cache import (
+    apply_cached_user_timeout_delete,
+    apply_cached_user_timeout_upsert,
+    clear_timeouts_cache,
+    invalidate_server_timeouts_cache,
+    prune_cached_expired_user_timeouts,
+)
 from data.timeout.models import UserTimeout
 from data.timeout.validators import DeleteUserTimeoutInput, UpdateUserTimeoutInput
 
@@ -39,9 +45,12 @@ async def handle_update_user_timeout(
         )
 
     try:
-        return await run_transaction(_write, idempotent=True)
-    finally:
+        saved = await run_transaction(_write, idempotent=True)
+    except BaseException:
         invalidate_server_timeouts_cache(server_id=params.server_id)
+        raise
+    apply_cached_user_timeout_upsert(timeout=saved)
+    return saved
 
 
 async def handle_delete_user_timeout(
@@ -51,7 +60,7 @@ async def handle_delete_user_timeout(
     curr_time: datetime,
     include_expired: bool = False,
 ) -> UserTimeout | None:
-    """Validates inputs, deletes the timeout row transactionally, and invalidates server cache."""
+    """Validates inputs, deletes the timeout row transactionally, and updates server cache."""
     params = DeleteUserTimeoutInput(
         server_id=server_id,
         user_id=user_id,
@@ -69,13 +78,16 @@ async def handle_delete_user_timeout(
         )
 
     try:
-        return await run_transaction(_write)
-    finally:
+        deleted = await run_transaction(_write)
+    except BaseException:
         invalidate_server_timeouts_cache(server_id=params.server_id)
+        raise
+    apply_cached_user_timeout_delete(server_id=params.server_id, user_id=params.user_id)
+    return deleted
 
 
 async def handle_delete_expired_user_timeouts(*, curr_time: datetime) -> int:
-    """Deletes expired timeouts across all servers and clears timeout caches when rows are removed."""
+    """Deletes expired timeouts across all servers and prunes cached entries when rows are removed."""
     params = CurrTimeInput(curr_time=curr_time)
 
     async def _write(session: AsyncSession) -> int:
@@ -84,10 +96,11 @@ async def handle_delete_expired_user_timeouts(*, curr_time: datetime) -> int:
             curr_time=params.curr_time,
         )
 
-    deleted_count: int | None = None
     try:
         deleted_count = await run_transaction(_write)
-        return deleted_count
-    finally:
-        if deleted_count is None or deleted_count > 0:
-            clear_timeouts_cache()
+    except BaseException:
+        clear_timeouts_cache()
+        raise
+    if deleted_count > 0:
+        prune_cached_expired_user_timeouts(curr_time=params.curr_time)
+    return deleted_count

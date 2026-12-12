@@ -788,7 +788,7 @@ async def test_slash_ephemeral_self_and_delete_handlers():
         ),
     ):
         await handle_slash_party_self(interaction=err_self_ix, alias="zak")
-    err_self_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+    err_self_ix.response.defer.assert_not_awaited()
     err_self_ix.edit_original_response.assert_awaited_once()
     assert "You are not a member of `zak`." in err_self_ix.edit_original_response.await_args.kwargs["content"]
     err_self_allowed = err_self_ix.edit_original_response.await_args.kwargs["allowed_mentions"]
@@ -796,7 +796,7 @@ async def test_slash_ephemeral_self_and_delete_handlers():
     err_self_ix.followup.send.assert_not_awaited()
 
     # /party self unexpected error edits deferred ephemeral response (and swallows HTTPException)
-    exc_self_ix = _make_interaction(response_done=True)
+    exc_self_ix = _make_interaction(response_done=False)
     exc_self_ix.edit_original_response = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "edit err"))
     with patch("handlers.party.slash.get_party_self_info", new=AsyncMock(side_effect=RuntimeError("db down"))):
         await handle_slash_party_self(interaction=exc_self_ix, alias="zak")
@@ -843,7 +843,7 @@ async def test_slash_ephemeral_self_and_delete_handlers():
         ),
     ):
         await handle_slash_party_delete(interaction=perm_del_ix, alias="zak")
-    perm_del_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+    perm_del_ix.response.defer.assert_not_awaited()
     perm_del_ix.edit_original_response.assert_awaited_once()
     assert (
         "Only a party leader or a server admin can delete `zak`."
@@ -854,7 +854,7 @@ async def test_slash_ephemeral_self_and_delete_handlers():
     perm_del_ix.followup.send.assert_not_awaited()
 
     # /party delete unexpected error edits deferred ephemeral response without sending a second followup
-    err_del_ix = _make_interaction(response_done=True)
+    err_del_ix = _make_interaction(response_done=False)
     with patch("handlers.party.slash.prepare_party_delete", new=AsyncMock(side_effect=RuntimeError("db down"))):
         await handle_slash_party_delete(interaction=err_del_ix, alias="zak")
     err_del_ix.response.defer.assert_awaited_once_with(ephemeral=True)

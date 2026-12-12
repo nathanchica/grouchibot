@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta, timezone
@@ -12,7 +13,7 @@ from data import client
 from data.common.errors import RoleOverlapError
 from data.config import cache as config_cache
 from data.config import executors
-from data.config.cache import clear_server_config_cache
+from data.config.cache import clear_server_config_cache, preload_server_configs_cache
 from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
 from data.config.models import ServerConfig, ServerConfigRole
 from data.config.mutations import delete_server_config, update_server_config
@@ -146,10 +147,10 @@ async def test_update_server_config_validates_syncs_roles_and_invalidates_cache(
     assert upsert_mock.await_args.kwargs["fame_emoji_id"] == "98765"
     assert upsert_mock.await_args.kwargs["defame_emoji_id"] == "42"
 
-    # Cache was invalidated so next read hits DB again
+    # Write-through keeps cache warm with updated config (no extra DB read)
     refetched = await get_server_config(server_id=111)
     assert refetched.embed_color == EmbedColor.GOLD
-    assert select_mock.await_count == 3
+    assert select_mock.await_count == 2
 
 
 async def test_update_server_config_rejects_invalid_inputs_and_translates_pg_errors(
@@ -196,7 +197,9 @@ async def test_update_server_config_rejects_invalid_inputs_and_translates_pg_err
         await update_server_config(server_id=111, curr_time=t0, admin_role_ids=[10])
 
 
-async def test_delete_server_config_invalidates_cache(monkeypatch: pytest.MonkeyPatch):
+async def test_delete_server_config_writes_default_through_and_invalidates_on_error(
+    monkeypatch: pytest.MonkeyPatch,
+):
     existing = ServerConfig(server_id=111, embed_color=EmbedColor.RED, roles=[])
     select_mock = AsyncMock(return_value=existing)
     delete_mock = AsyncMock(return_value=existing)
@@ -210,9 +213,17 @@ async def test_delete_server_config_invalidates_cache(monkeypatch: pytest.Monkey
     assert deleted is existing
     delete_mock.assert_awaited_once()
 
+    # Successful delete writes default config through to cache without extra DB read
     select_mock.return_value = None
     after = await get_server_config(server_id=111)
     assert after.embed_color == DEFAULT_EMBED_COLOR
+    assert select_mock.await_count == 1
+
+    # Failed delete invalidates cache so next read queries DB
+    monkeypatch.setattr(executors, "delete_server_config_row", AsyncMock(side_effect=RuntimeError("tx failed")))
+    with pytest.raises(RuntimeError, match="tx failed"):
+        await delete_server_config(server_id=111)
+    await get_server_config(server_id=111)
     assert select_mock.await_count == 2
 
 
@@ -262,5 +273,57 @@ async def test_get_server_config_records_unified_hit_and_miss_metrics(monkeypatc
 
 
 def test_server_config_cache_ttl_configuration():
-    assert config_cache.SERVER_CONFIG_CACHE_TTL_SECONDS == 86_400
+    assert config_cache.SERVER_CONFIG_CACHE_TTL_SECONDS == 90_000
     assert config_cache._config_cache._cache.ttl == config_cache.SERVER_CONFIG_CACHE_TTL_SECONDS
+
+
+async def test_preload_server_configs_cache_populates_defaults_and_skips_concurrent_mutations(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    select_many_mock = AsyncMock()
+    monkeypatch.setattr(executors, "select_server_configs", select_many_mock)
+    assert await preload_server_configs_cache(server_ids=[]) == 0
+    select_many_mock.assert_not_awaited()
+
+    cfg_111 = ServerConfig(
+        server_id=111,
+        embed_color=EmbedColor.GOLD,
+        roles=[ServerConfigRole(server_id=111, role_id=10, role_type=ServerConfigRoleType.ADMIN)],
+    )
+    select_many_mock.return_value = [cfg_111]
+    select_one_mock = AsyncMock()
+    monkeypatch.setattr(executors, "select_server_config", select_one_mock)
+
+    populated = await preload_server_configs_cache(server_ids=[111, 222, 111])
+    assert populated == 2
+    select_many_mock.assert_awaited_once()
+
+    # Both configured and unconfigured guilds are now cached without hitting DB
+    loaded_111 = await get_server_config(server_id=111)
+    loaded_222 = await get_server_config(server_id=222)
+    assert loaded_111.embed_color == EmbedColor.GOLD
+    assert loaded_111.admin_role_ids == [10]
+    assert loaded_222.embed_color == DEFAULT_EMBED_COLOR
+    select_one_mock.assert_not_awaited()
+
+    # Concurrent mutation while preload read is in-flight prevents stale overwrite
+    clear_server_config_cache()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _slow_select_many(*, session, server_ids):
+        del session, server_ids
+        started.set()
+        await release.wait()
+        return [ServerConfig(server_id=111, embed_color=EmbedColor.RED, roles=[])]
+
+    monkeypatch.setattr(executors, "select_server_configs", _slow_select_many)
+    preload_task = asyncio.create_task(preload_server_configs_cache(server_ids=[111, 222]))
+    await started.wait()
+
+    fresh_111 = ServerConfig(server_id=111, embed_color=EmbedColor.GREEN, roles=[])
+    config_cache.put_cached_server_config(config=fresh_111)
+    release.set()
+
+    assert await preload_task == 1
+    assert (await get_server_config(server_id=111)).embed_color == EmbedColor.GREEN

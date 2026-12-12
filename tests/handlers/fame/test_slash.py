@@ -69,6 +69,8 @@ def _make_interaction(
     interaction.response = MagicMock()
     interaction.response.send_message = AsyncMock()
     interaction.response.defer = AsyncMock()
+    interaction.response.is_done = MagicMock(return_value=False)
+    interaction.edit_original_response = AsyncMock()
     interaction.delete_original_response = AsyncMock()
     interaction.followup = MagicMock()
     msg = followup_message or MagicMock(spec=discord.Message, id=999, channel=MagicMock(id=555))
@@ -305,6 +307,7 @@ async def test_handle_slash_check_fame_rejects_outside_guild_and_defaults_or_use
     with patch("handlers.fame.slash.get_user_fame_summary", new=AsyncMock()) as mock_summary:
         await handle_slash_check_fame(interaction=dm_interaction)
     dm_interaction.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
+    dm_interaction.response.defer.assert_not_awaited()
     mock_summary.assert_not_awaited()
 
     self_interaction = _make_interaction(actor_id=222)
@@ -313,11 +316,12 @@ async def test_handle_slash_check_fame_rejects_outside_guild_and_defaults_or_use
         new=AsyncMock(return_value=FameProfileSummary(total_fame=7, embed_color=EmbedColor.GREEN.hex_value)),
     ) as mock_summary:
         await handle_slash_check_fame(interaction=self_interaction, user=None)
+    self_interaction.response.defer.assert_awaited_once_with()
     mock_summary.assert_awaited_once_with(
         ctx=GuildContext.from_interaction(interaction=self_interaction),
         user=self_interaction.user,
     )
-    self_embed = self_interaction.response.send_message.await_args.kwargs["embed"]
+    self_embed = self_interaction.followup.send.await_args.kwargs["embed"]
     assert isinstance(self_embed, discord.Embed)
     assert self_embed.title == "Alice"
     assert self_embed.fields[0].value == "`7`"
@@ -330,14 +334,30 @@ async def test_handle_slash_check_fame_rejects_outside_guild_and_defaults_or_use
         new=AsyncMock(return_value=FameProfileSummary(total_fame=25, embed_color=EmbedColor.PURPLE.hex_value)),
     ) as mock_summary:
         await handle_slash_check_fame(interaction=target_interaction, user=bob)
+    target_interaction.response.defer.assert_awaited_once_with()
     mock_summary.assert_awaited_once_with(
         ctx=GuildContext.from_interaction(interaction=target_interaction),
         user=bob,
     )
-    target_embed = target_interaction.response.send_message.await_args.kwargs["embed"]
+    target_embed = target_interaction.followup.send.await_args.kwargs["embed"]
     assert target_embed.title == "Bob"
     assert target_embed.fields[0].value == "`25`"
     assert target_embed.color is not None and target_embed.color.value == EmbedColor.PURPLE.hex_value
+
+    err_interaction = _make_interaction(actor_id=222)
+    with patch("handlers.fame.slash.get_user_fame_summary", new=AsyncMock(side_effect=RuntimeError("db down"))):
+        await handle_slash_check_fame(interaction=err_interaction, user=None)
+    err_interaction.response.defer.assert_awaited_once_with()
+    err_interaction.delete_original_response.assert_awaited_once_with()
+    err_interaction.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+
+    # Pre-deferred _validate_slash_target routes rejection through deferred notice instead of response.send_message
+    pre_deferred_ix = _make_interaction(actor_id=222)
+    pre_deferred_ix.response.is_done = MagicMock(return_value=True)
+    self_target = _make_member(222, display_name="Alice")
+    await handle_slash_adjust_fame(interaction=pre_deferred_ix, user=self_target, spec=SLASH_RAISE_FAME)
+    pre_deferred_ix.response.send_message.assert_not_awaited()
+    pre_deferred_ix.followup.send.assert_awaited_once_with("You cannot raise your own fame!", ephemeral=True)
 
 
 async def test_handle_slash_fame_board_rejects_outside_guild_and_handles_load_errors():

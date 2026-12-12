@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import datetime
 
 from sqlalchemy import delete, select
@@ -59,6 +60,41 @@ async def select_server_timeouts(
     if not include_expired:
         statement = statement.where(UserTimeout.expires_at > curr_time)
     statement = statement.order_by(UserTimeout.expires_at.asc(), UserTimeout.user_id.asc())
+    result = await session.scalars(statement)
+    return list(result.all())
+
+
+async def select_servers_timeouts(
+    *,
+    session: AsyncSession,
+    server_ids: Sequence[int],
+    curr_time: datetime,
+    include_expired: bool = False,
+) -> list[UserTimeout]:
+    """Selects `UserTimeout` rows for all unique `server_ids` ordered by server, expiration, and user.
+
+    Args:
+        session: Active SQLAlchemy async session.
+        server_ids: Sequence of normalized server Discord snowflake IDs to load.
+        curr_time: Current UTC timestamp used to filter expired rows when `include_expired` is `False`.
+        include_expired: When `True`, include expired rows; when `False`, require `expires_at > curr_time`.
+
+    Returns:
+        List of matching `UserTimeout` rows sorted by `server_id`, `expires_at`, and `user_id` ascending.
+    """
+    unique_ids = list(dict.fromkeys(server_ids))
+    if not unique_ids:
+        return []
+    statement = (
+        select(UserTimeout).where(UserTimeout.server_id.in_(unique_ids)).execution_options(populate_existing=True)
+    )
+    if not include_expired:
+        statement = statement.where(UserTimeout.expires_at > curr_time)
+    statement = statement.order_by(
+        UserTimeout.server_id.asc(),
+        UserTimeout.expires_at.asc(),
+        UserTimeout.user_id.asc(),
+    )
     result = await session.scalars(statement)
     return list(result.all())
 

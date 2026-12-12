@@ -10,7 +10,12 @@ from pydantic import ValidationError
 from data import client
 from data.timeout import cache as timeout_cache
 from data.timeout import executors
-from data.timeout.cache import clear_timeouts_cache, invalidate_server_timeouts_cache
+from data.timeout.cache import (
+    clear_timeouts_cache,
+    invalidate_server_timeouts_cache,
+    peek_cached_user_timeout,
+    preload_server_timeouts_cache,
+)
 from data.timeout.models import UserTimeout
 from data.timeout.mutations import delete_expired_user_timeouts, delete_user_timeout, update_user_timeout
 from data.timeout.queries import get_user_timeout, get_user_timeouts
@@ -146,26 +151,54 @@ async def test_update_delete_and_prune_timeouts(monkeypatch: pytest.MonkeyPatch)
     assert upsert_mock.await_args.kwargs["expires_at"] == t0 + timedelta(minutes=15)
     assert upsert_mock.await_args.kwargs["curr_time"] == t0
 
-    # Cache invalidated by update
+    # Write-through updates cached map in place without re-reading DB
     select_server_mock.return_value = [saved]
     loaded = await get_user_timeout(server_id=111, user_id=222, curr_time=t0)
     assert loaded is not None and loaded.user_id == 222
-    assert select_server_mock.await_count == 2
+    assert select_server_mock.await_count == 1
 
     removed = await delete_user_timeout(server_id=111, user_id=222, curr_time=t0)
     assert removed is saved
     assert delete_mock.await_args.kwargs["curr_time"] == t0
     assert delete_mock.await_args.kwargs["include_expired"] is False
 
+    # Write-through delete removes user from cached map without re-reading DB
     select_server_mock.return_value = []
     assert await get_user_timeout(server_id=111, user_id=222, curr_time=t0) is None
-    assert select_server_mock.await_count == 3
+    assert select_server_mock.await_count == 1
 
+    # Prune keeps cached servers warm while removing expired rows
     assert await delete_expired_user_timeouts(curr_time=t0) == 3
     prune_mock.assert_awaited_once()
     assert prune_mock.await_args.kwargs["curr_time"] == t0
     await get_user_timeout(server_id=111, user_id=222, curr_time=t0)
-    assert select_server_mock.await_count == 4
+    assert select_server_mock.await_count == 1
+
+    # Writing to an uncached server does NOT fabricate a partial cached map
+    clear_timeouts_cache()
+    await update_user_timeout(
+        server_id=111,
+        user_id=222,
+        moderator_id=333,
+        expires_at=t0 + timedelta(minutes=15),
+        curr_time=t0,
+    )
+    select_server_mock.return_value = [saved]
+    assert (await get_user_timeout(server_id=111, user_id=222, curr_time=t0)) is not None
+    assert select_server_mock.await_count == 2
+
+    # Failure during update invalidates cache
+    monkeypatch.setattr(executors, "upsert_user_timeout_row", AsyncMock(side_effect=RuntimeError("tx boom")))
+    with pytest.raises(RuntimeError, match="tx boom"):
+        await update_user_timeout(
+            server_id=111,
+            user_id=222,
+            moderator_id=333,
+            expires_at=t0 + timedelta(minutes=15),
+            curr_time=t0,
+        )
+    await get_user_timeout(server_id=111, user_id=222, curr_time=t0)
+    assert select_server_mock.await_count == 3
 
 
 async def test_get_user_timeout_clones_only_matching_entry_and_prune_forwards_curr_time(
@@ -251,7 +284,7 @@ async def test_cached_timeout_accessors_filter_expired_entries_before_cloning(mo
     clone_spy.reset_mock()
     assert await timeout_cache.get_cached_user_timeout(server_id=111, user_id=222, curr_time=t_later) is None
     clone_spy.assert_not_called()
-    assert timeout_cache.TIMEOUT_CACHE_TTL_SECONDS == 86_400
+    assert timeout_cache.TIMEOUT_CACHE_TTL_SECONDS == 90_000
     assert timeout_cache._cache.ttl == timeout_cache.TIMEOUT_CACHE_TTL_SECONDS
 
 
@@ -453,3 +486,58 @@ async def test_timeout_cache_reloads_when_queried_with_earlier_curr_time(monkeyp
     # Subsequent query at t2 can now reuse the broader t1 cache entry without hitting DB again
     assert await timeout_cache.get_cached_user_timeout(server_id=111, user_id=222, curr_time=t2) is None
     assert select_mock.await_count == 2
+
+
+async def test_peek_and_preload_server_timeouts_cache(monkeypatch: pytest.MonkeyPatch):
+    t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    assert peek_cached_user_timeout(server_id=111, user_id=222, curr_time=t0) == (False, None)
+
+    select_many_mock = AsyncMock()
+    monkeypatch.setattr(executors, "select_servers_timeouts", select_many_mock)
+    assert await preload_server_timeouts_cache(server_ids=[], curr_time=t0) == 0
+    select_many_mock.assert_not_awaited()
+
+    active_111 = UserTimeout(
+        server_id=111,
+        user_id=222,
+        moderator_id=333,
+        created_at=t0,
+        expires_at=t0 + timedelta(minutes=10),
+    )
+    select_many_mock.return_value = [active_111]
+    select_one_mock = AsyncMock()
+    monkeypatch.setattr(executors, "select_server_timeouts", select_one_mock)
+
+    populated = await preload_server_timeouts_cache(server_ids=[111, 444, 111], curr_time=t0)
+    assert populated == 2
+    select_many_mock.assert_awaited_once()
+
+    found_active, peeked_active = peek_cached_user_timeout(server_id=111, user_id=222, curr_time=t0)
+    assert found_active is True and peeked_active is not None and peeked_active.expires_at == active_111.expires_at
+    assert peek_cached_user_timeout(server_id=444, user_id=222, curr_time=t0) == (True, None)
+    assert peek_cached_user_timeout(server_id=111, user_id=222, curr_time=t0 + timedelta(minutes=10)) == (True, None)
+    # Earlier curr_time than fetched_curr_time reports cache miss for safety
+    assert peek_cached_user_timeout(server_id=111, user_id=222, curr_time=t0 - timedelta(seconds=1)) == (False, None)
+    select_one_mock.assert_not_awaited()
+
+    # Concurrent mutation while preload read is in-flight skips overwriting mutated guild
+    clear_timeouts_cache()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _slow_select_many(*, session, server_ids, curr_time, include_expired):
+        del session, server_ids, curr_time, include_expired
+        started.set()
+        await release.wait()
+        return [active_111]
+
+    monkeypatch.setattr(executors, "select_servers_timeouts", _slow_select_many)
+    preload_task = asyncio.create_task(preload_server_timeouts_cache(server_ids=[111, 444], curr_time=t0))
+    await started.wait()
+
+    invalidate_server_timeouts_cache(server_id=111)
+    release.set()
+
+    assert await preload_task == 1
+    assert peek_cached_user_timeout(server_id=111, user_id=222, curr_time=t0) == (False, None)
+    assert peek_cached_user_timeout(server_id=444, user_id=222, curr_time=t0) == (True, None)

@@ -37,6 +37,33 @@ async def select_server_config(
     return await session.scalar(statement)
 
 
+async def select_server_configs(
+    *,
+    session: AsyncSession,
+    server_ids: Sequence[int],
+) -> list[ServerConfig]:
+    """Selects `ServerConfig` rows (with `roles` loaded) for all unique `server_ids`.
+
+    Args:
+        session: Active SQLAlchemy async session.
+        server_ids: Sequence of normalized server Discord snowflake IDs to load.
+
+    Returns:
+        List of matching `ServerConfig` rows with `roles` loaded (empty when `server_ids` is empty).
+    """
+    unique_ids = list(dict.fromkeys(server_ids))
+    if not unique_ids:
+        return []
+    statement = (
+        select(ServerConfig)
+        .where(ServerConfig.server_id.in_(unique_ids))
+        .options(selectinload(ServerConfig.roles))
+        .execution_options(populate_existing=True)
+    )
+    result = await session.scalars(statement)
+    return list(result.all())
+
+
 async def upsert_server_config_row(
     *,
     session: AsyncSession,

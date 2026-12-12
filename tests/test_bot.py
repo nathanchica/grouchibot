@@ -1679,3 +1679,291 @@ async def test_tree_on_error_records_autocomplete_metrics_without_double_countin
     assert counter_map[("cmd.autocomplete.party.join.db_error", MetricUserType.REGULAR)] == 1
     assert counter_map[("cmd.autocomplete.party.join.error", MetricUserType.REGULAR)] == 1
     assert not any(k.startswith("cmd.slash.") for k, _ in counter_map)
+
+
+def _make_policy_interaction(
+    *,
+    bot: GrouchiBot,
+    policy: object,
+    guild: MagicMock | None = None,
+    data: dict[str, object] | None = None,
+    interaction_type: discord.InteractionType = discord.InteractionType.application_command,
+) -> MagicMock:
+    from utils.interactions import SLASH_DEFER_POLICY_EXTRA_KEY
+
+    cmd = MagicMock(spec=app_commands.Command)
+    cmd.qualified_name = "test cmd"
+    cmd.extras = {SLASH_DEFER_POLICY_EXTRA_KEY: policy} if policy is not None else {}
+    ix = _make_interaction(
+        bot=bot,
+        guild=guild or _make_guild(),
+        guild_id=111,
+        user_id=222,
+        interaction_type=interaction_type,
+        command=cmd,
+    )
+    ix.extras = {}
+    ix.data = data or {"name": "test", "type": 1, "options": []}
+    ix.response.defer = AsyncMock(side_effect=lambda **_k: ix.response.is_done.configure_mock(return_value=True))
+    ix.edit_original_response = AsyncMock()
+    ix.delete_original_response = AsyncMock()
+    return ix
+
+
+async def test_command_tree_interaction_check_early_defer_policies_and_deferred_on_error(
+    caplog: pytest.LogCaptureFixture,
+):
+    from services.common import UNDEFERRED_RESTRICTION_LOOKUP_SECONDS
+    from utils.interactions import DeferredNoticeMode, SlashDeferPolicy, get_interaction_deferred_mode
+
+    bot = GrouchiBot(connect_db=False)
+    guild = _make_guild()
+
+    # 1. PUBLIC defers before check_user_restriction, and on_error deletes placeholder + sends ephemeral followup
+    events: list[str] = []
+    pub_ix = _make_policy_interaction(bot=bot, policy=SlashDeferPolicy.PUBLIC, guild=guild)
+    pub_ix.response.defer = AsyncMock(
+        side_effect=lambda **_k: (events.append("defer"), pub_ix.response.is_done.configure_mock(return_value=True))
+    )
+
+    async def _restrict_restricted(**_k):
+        events.append("restrict")
+        return UserRestriction.blocked_role()
+
+    with (
+        patch("bot.check_user_restriction", side_effect=_restrict_restricted),
+        pytest.raises(UserRestrictedAppError) as err_info,
+    ):
+        await bot.tree.interaction_check(pub_ix)
+    assert events == ["defer", "restrict"]
+    pub_ix.response.defer.assert_awaited_once_with()
+    assert get_interaction_deferred_mode(interaction=pub_ix) is DeferredNoticeMode.PUBLIC_THINKING
+    await bot.tree.on_error(pub_ix, err_info.value)
+    pub_ix.delete_original_response.assert_awaited_once_with()
+    pub_ix.followup.send.assert_awaited_once_with(BOT_ACCESS_DENIED_ERROR, ephemeral=True)
+
+    # 2. EPHEMERAL defers ephemerally before check_user_restriction, and on_error edits deferred ephemeral response
+    eph_ix = _make_policy_interaction(bot=bot, policy=SlashDeferPolicy.EPHEMERAL, guild=guild)
+    with (
+        patch("bot.check_user_restriction", new=AsyncMock(side_effect=TimeoutLookupError("db down"))),
+        pytest.raises(DatabaseUnavailableAppError) as db_err_info,
+    ):
+        await bot.tree.interaction_check(eph_ix)
+    eph_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+    assert get_interaction_deferred_mode(interaction=eph_ix) is DeferredNoticeMode.EPHEMERAL_THINKING
+    await bot.tree.on_error(eph_ix, db_err_info.value)
+    eph_ix.delete_original_response.assert_not_awaited()
+    eph_ix.edit_original_response.assert_awaited_once()
+    assert eph_ix.edit_original_response.await_args.kwargs["content"] == GENERIC_ERROR
+
+    # 3. AVAILABILITY_VIEW branches on `public` option
+    avail_priv_ix = _make_policy_interaction(
+        bot=bot,
+        policy=SlashDeferPolicy.AVAILABILITY_VIEW,
+        guild=guild,
+        data={"name": "availability", "type": 1, "options": [{"name": "view", "type": 1, "options": []}]},
+    )
+    with patch("bot.check_user_restriction", new=AsyncMock(return_value=None)):
+        assert await bot.tree.interaction_check(avail_priv_ix) is True
+    avail_priv_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+
+    avail_pub_ix = _make_policy_interaction(
+        bot=bot,
+        policy=SlashDeferPolicy.AVAILABILITY_VIEW,
+        guild=guild,
+        data={
+            "name": "availability",
+            "type": 1,
+            "options": [{"name": "view", "type": 1, "options": [{"name": "public", "type": 5, "value": True}]}],
+        },
+    )
+    with patch("bot.check_user_restriction", new=AsyncMock(return_value=None)):
+        assert await bot.tree.interaction_check(avail_pub_ix) is True
+    avail_pub_ix.response.defer.assert_awaited_once_with()
+
+    # 4. PARTY_ADD branches on `user` option
+    add_modal_ix = _make_policy_interaction(
+        bot=bot,
+        policy=SlashDeferPolicy.PARTY_ADD,
+        guild=guild,
+        data={"name": "party", "type": 1, "options": [{"name": "add", "type": 1, "options": []}]},
+    )
+    with patch("bot.check_user_restriction", new=AsyncMock(return_value=None)) as mock_chk:
+        assert await bot.tree.interaction_check(add_modal_ix) is True
+    add_modal_ix.response.defer.assert_not_awaited()
+    assert mock_chk.await_args.kwargs["timeout"] == UNDEFERRED_RESTRICTION_LOOKUP_SECONDS
+
+    add_direct_ix = _make_policy_interaction(
+        bot=bot,
+        policy=SlashDeferPolicy.PARTY_ADD,
+        guild=guild,
+        data={
+            "name": "party",
+            "type": 1,
+            "options": [{"name": "add", "type": 1, "options": [{"name": "user", "type": 6, "value": "333"}]}],
+        },
+    )
+    with patch("bot.check_user_restriction", new=AsyncMock(return_value=None)) as mock_chk:
+        assert await bot.tree.interaction_check(add_direct_ix) is True
+    add_direct_ix.response.defer.assert_awaited_once_with()
+    assert "timeout" not in mock_chk.await_args.kwargs
+
+    # 5. PUBLIC_IF_COLD: skips defer+DB on warm hit; defers then checks DB on cold miss
+    time_warm_ix = _make_policy_interaction(bot=bot, policy=SlashDeferPolicy.PUBLIC_IF_COLD, guild=guild)
+    with (
+        patch("bot.peek_user_restriction", return_value=(True, None)),
+        patch("bot.check_user_restriction", new=AsyncMock()) as mock_chk,
+    ):
+        assert await bot.tree.interaction_check(time_warm_ix) is True
+    time_warm_ix.response.defer.assert_not_awaited()
+    mock_chk.assert_not_awaited()
+
+    time_cold_ix = _make_policy_interaction(bot=bot, policy=SlashDeferPolicy.PUBLIC_IF_COLD, guild=guild)
+    with (
+        patch("bot.peek_user_restriction", return_value=(False, None)),
+        patch("bot.check_user_restriction", new=AsyncMock(return_value=None)) as mock_chk,
+    ):
+        assert await bot.tree.interaction_check(time_cold_ix) is True
+    time_cold_ix.response.defer.assert_awaited_once_with()
+    mock_chk.assert_awaited_once()
+
+    # 6. OPTIMISTIC_MODAL: warm allowed, warm restricted, cold miss schedules warmup without defer/DB
+    opt_warm_ok = _make_policy_interaction(bot=bot, policy=SlashDeferPolicy.OPTIMISTIC_MODAL, guild=guild)
+    with (
+        patch("bot.peek_user_restriction", return_value=(True, None)),
+        patch.object(bot, "schedule_restriction_cache_warm") as mock_warm,
+    ):
+        assert await bot.tree.interaction_check(opt_warm_ok) is True
+    opt_warm_ok.response.defer.assert_not_awaited()
+    mock_warm.assert_not_called()
+
+    opt_warm_blocked = _make_policy_interaction(bot=bot, policy=SlashDeferPolicy.OPTIMISTIC_MODAL, guild=guild)
+    with (
+        patch("bot.peek_user_restriction", return_value=(True, UserRestriction.blocked_role())),
+        pytest.raises(UserRestrictedAppError),
+    ):
+        await bot.tree.interaction_check(opt_warm_blocked)
+    opt_warm_blocked.response.defer.assert_not_awaited()
+
+    opt_cold = _make_policy_interaction(bot=bot, policy=SlashDeferPolicy.OPTIMISTIC_MODAL, guild=guild)
+    with (
+        patch("bot.peek_user_restriction", return_value=(False, None)),
+        patch("bot.check_user_restriction", new=AsyncMock()) as mock_chk,
+        patch.object(bot, "schedule_restriction_cache_warm") as mock_warm,
+    ):
+        assert await bot.tree.interaction_check(opt_cold) is True
+    opt_cold.response.defer.assert_not_awaited()
+    mock_chk.assert_not_awaited()
+    mock_warm.assert_called_once_with(guild_id=111)
+
+    # 7. Autocomplete uses peek when warm, and short timeout + warning log when cold
+    ac_warm = _make_policy_interaction(
+        bot=bot,
+        policy=SlashDeferPolicy.PUBLIC,
+        guild=guild,
+        interaction_type=discord.InteractionType.autocomplete,
+    )
+    with (
+        patch("bot.peek_user_restriction", return_value=(True, None)),
+        patch("bot.check_user_restriction", new=AsyncMock()) as mock_chk,
+    ):
+        assert await bot.tree.interaction_check(ac_warm) is True
+    mock_chk.assert_not_awaited()
+
+    ac_cold = _make_policy_interaction(
+        bot=bot,
+        policy=SlashDeferPolicy.PUBLIC,
+        guild=guild,
+        interaction_type=discord.InteractionType.autocomplete,
+    )
+    with (
+        patch("bot.peek_user_restriction", return_value=(False, None)),
+        patch("bot.check_user_restriction", new=AsyncMock(return_value=None)) as mock_chk,
+    ):
+        assert await bot.tree.interaction_check(ac_cold) is True
+    mock_chk.assert_awaited_once_with(
+        guild_id=111,
+        user=ac_cold.user,
+        guild=guild,
+        timeout=UNDEFERRED_RESTRICTION_LOOKUP_SECONDS,
+        log_timeout_as_warning=True,
+    )
+
+    # 8. Failed defer logs warning and returns False cleanly without invoking DB check
+    fail_defer_ix = _make_policy_interaction(bot=bot, policy=SlashDeferPolicy.PUBLIC, guild=guild)
+    fail_defer_ix.response.defer = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=404, reason="Unknown Interaction"), "expired")
+    )
+    with (
+        caplog.at_level(logging.WARNING, logger="grouchibot"),
+        patch("bot.check_user_restriction", new=AsyncMock()) as mock_chk,
+    ):
+        assert await bot.tree.interaction_check(fail_defer_ix) is False
+    mock_chk.assert_not_awaited()
+    assert any("Failed to defer app command" in rec.message for rec in caplog.records)
+
+
+async def test_schedule_restriction_cache_warm_and_preload_on_maintenance_wakes(
+    caplog: pytest.LogCaptureFixture,
+):
+    bot_no_db = GrouchiBot(connect_db=False)
+    bot_no_db.schedule_restriction_cache_warm(guild_id=111)
+    assert len(bot_no_db._background_tasks) == 0
+
+    bot = GrouchiBot(connect_db=True, enable_error_alerts=False, enable_metrics=False)
+    with (
+        patch("bot.is_client_initialized", return_value=True),
+        patch("bot.warm_user_restriction_cache", new=AsyncMock()) as mock_warm,
+    ):
+        bot.schedule_restriction_cache_warm(guild_id=111)
+        assert len(bot._background_tasks) == 1
+        await asyncio.gather(*list(bot._background_tasks))
+    mock_warm.assert_awaited_once_with(guild_id=111)
+    assert len(bot._background_tasks) == 0
+
+    # _run_restriction_cache_preload preloads joined guilds and isolates preload errors
+    curr_time = datetime(2026, 12, 11, 0, 5, 0, tzinfo=UTC)
+    day = date(2026, 12, 11)
+    guild_1 = _make_guild(guild_id=111)
+    guild_2 = _make_guild(guild_id=222)
+    with (
+        patch.object(GrouchiBot, "guilds", new_callable=PropertyMock, return_value=[guild_1, guild_2]),
+        patch("bot.is_client_initialized", return_value=True),
+        patch("bot.capture_bot_guild_snapshots", new=AsyncMock(return_value=2)),
+        patch("bot.sweep_expired_special_availability", new=AsyncMock()),
+        patch("bot.preload_server_configs_cache", new=AsyncMock(return_value=2)) as mock_cfg_preload,
+        patch("bot.preload_server_timeouts_cache", new=AsyncMock(return_value=2)) as mock_to_preload,
+    ):
+        assert await bot._run_daily_snapshot_and_maintenance(day=day, curr_time=curr_time) == 2
+    mock_cfg_preload.assert_awaited_once_with(server_ids=[111, 222])
+    mock_to_preload.assert_awaited_once_with(server_ids=[111, 222], curr_time=curr_time)
+
+    # Preload failure logs warning and does not fail the snapshot wake
+    with (
+        caplog.at_level(logging.WARNING, logger="grouchibot"),
+        patch.object(GrouchiBot, "guilds", new_callable=PropertyMock, return_value=[guild_1]),
+        patch("bot.is_client_initialized", return_value=True),
+        patch("bot.capture_bot_guild_snapshots", new=AsyncMock(return_value=1)),
+        patch("bot.sweep_expired_special_availability", new=AsyncMock()),
+        patch("bot.preload_server_configs_cache", new=AsyncMock(side_effect=RuntimeError("preload err"))),
+        patch("bot.preload_server_timeouts_cache", new=AsyncMock(return_value=1)),
+    ):
+        assert await bot._run_daily_snapshot_and_maintenance(day=day, curr_time=curr_time) == 1
+    assert any("Background restriction cache preload failed" in rec.message for rec in caplog.records)
+
+
+async def test_all_registered_slash_commands_define_explicit_defer_policy():
+    from utils.interactions import SLASH_DEFER_POLICY_EXTRA_KEY, SlashDeferPolicy
+
+    bot = GrouchiBot(connect_db=False)
+    await bot.setup_hook()
+    try:
+        leaf_commands = [cmd for cmd in bot.tree.walk_commands() if isinstance(cmd, app_commands.Command)]
+        assert len(leaf_commands) > 0
+        for cmd in leaf_commands:
+            policy = cmd.extras.get(SLASH_DEFER_POLICY_EXTRA_KEY)
+            assert isinstance(policy, SlashDeferPolicy), (
+                f"Slash command {cmd.qualified_name!r} is missing a SlashDeferPolicy in extras"
+            )
+    finally:
+        await bot.close()

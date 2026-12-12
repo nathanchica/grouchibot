@@ -14,6 +14,7 @@ from services.errors import (
     TimeoutLookupError,
 )
 from tests.factories import make_server_config
+from utils import interactions as utils_interactions
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
     BOT_ACCESS_DENIED_ERROR,
@@ -74,7 +75,7 @@ async def test_authorize_caller_interaction_rejects_dm_wrong_caller_lookup_error
     async def fake_send_notice(*, interaction: object, message: str) -> None:
         notices.append(message)
 
-    monkeypatch.setattr(common_views, "send_ephemeral_notice", fake_send_notice)
+    monkeypatch.setattr(utils_interactions, "send_ephemeral_notice", fake_send_notice)
 
     assert not await authorize_caller_interaction(
         interaction=_make_interaction(guild_id=None, user_id=10),  # type: ignore[arg-type]
@@ -153,7 +154,7 @@ async def test_authorize_guild_user_interaction_allows_any_unrestricted_guild_us
     async def fake_send_notice(*, interaction: object, message: str) -> None:
         notices.append(message)
 
-    monkeypatch.setattr(common_views, "send_ephemeral_notice", fake_send_notice)
+    monkeypatch.setattr(utils_interactions, "send_ephemeral_notice", fake_send_notice)
 
     assert not await authorize_guild_user_interaction(
         interaction=_make_interaction(guild_id=None, user_id=42),  # type: ignore[arg-type]
@@ -232,8 +233,8 @@ async def test_precheck_and_deferred_mode_auth_routing(monkeypatch: pytest.Monke
 
     followup_notice = AsyncMock()
     ephemeral_edit = AsyncMock()
-    monkeypatch.setattr(common_views, "send_ephemeral_followup_notice", followup_notice)
-    monkeypatch.setattr(common_views, "edit_ephemeral_deferred_error", ephemeral_edit)
+    monkeypatch.setattr(utils_interactions, "send_ephemeral_followup_notice", followup_notice)
+    monkeypatch.setattr(utils_interactions, "edit_ephemeral_deferred_error", ephemeral_edit)
     monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=UserRestriction.blocked_role()))
     assert (
         await authorize_caller_interaction(
@@ -276,6 +277,7 @@ async def test_authorize_admin_config_and_interaction_handle_caller_perms_db_and
     async def fake_send_notice(*, interaction: object, message: str) -> None:
         notices.append(message)
 
+    monkeypatch.setattr(utils_interactions, "send_ephemeral_notice", fake_send_notice)
     monkeypatch.setattr(common_views, "send_ephemeral_notice", fake_send_notice)
     monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
 

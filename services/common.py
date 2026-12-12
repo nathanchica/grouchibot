@@ -8,9 +8,11 @@ from typing import Final, Self
 import discord
 
 from data.common.validators import ensure_utc_datetime
+from data.config.cache import peek_cached_server_config
 from data.config.constants import DEFAULT_EMBED_COLOR
 from data.config.models import ServerConfig
 from data.config.queries import get_server_config
+from data.timeout.cache import get_cached_server_timeouts, peek_cached_user_timeout
 from data.timeout.models import UserTimeout
 from data.timeout.queries import get_user_timeout
 from services.context import GuildContext
@@ -24,8 +26,9 @@ from utils.perms import has_member_role_data, is_role_blocked, is_server_admin
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS: Final[float] = 2.0
-DEFAULT_TIMEOUT_LOOKUP_SECONDS: Final[float] = 2.0
+DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS: Final[float] = 10.0
+DEFAULT_TIMEOUT_LOOKUP_SECONDS: Final[float] = 10.0
+UNDEFERRED_RESTRICTION_LOOKUP_SECONDS: Final[float] = 2.0
 
 
 def resolve_now(*, now: datetime | None = None) -> datetime:
@@ -105,14 +108,25 @@ async def _resolve_guild_member_for_blocklist(
     return member
 
 
-async def _fetch_server_config_for_restriction(*, guild_id: int | str | None) -> ServerConfig | None:
+async def _fetch_server_config_for_restriction(
+    *,
+    guild_id: int | str | None,
+    timeout: float = DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS,
+    log_timeout_as_warning: bool = False,
+) -> ServerConfig | None:
     if guild_id is None:
         return None
     try:
         return await asyncio.wait_for(
             get_server_config(server_id=guild_id),
-            timeout=DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS,
+            timeout=timeout,
         )
+    except TimeoutError as err:
+        if log_timeout_as_warning:
+            logger.warning("Timed out loading server config for server %s", guild_id, exc_info=True)
+        else:
+            logger.exception("Failed to load server config for server %s", guild_id)
+        raise ServerConfigLookupError("Failed to load server configuration.") from err
     except Exception as err:
         logger.exception("Failed to load server config for server %s", guild_id)
         raise ServerConfigLookupError("Failed to load server configuration.") from err
@@ -122,14 +136,31 @@ async def _fetch_active_timeout_for_restriction(
     *,
     guild_id: int | str | None,
     user_id: int | str,
+    timeout: float = DEFAULT_TIMEOUT_LOOKUP_SECONDS,
+    log_timeout_as_warning: bool = False,
 ) -> UserTimeout | None:
     if guild_id is None:
         return None
     try:
         return await asyncio.wait_for(
             get_user_timeout(server_id=guild_id, user_id=user_id, curr_time=datetime.now(UTC)),
-            timeout=DEFAULT_TIMEOUT_LOOKUP_SECONDS,
+            timeout=timeout,
         )
+    except TimeoutError as err:
+        if log_timeout_as_warning:
+            logger.warning(
+                "Timed out checking active timeout for user %s in server %s",
+                user_id,
+                guild_id,
+                exc_info=True,
+            )
+        else:
+            logger.exception(
+                "Failed to check active timeout for user %s in server %s",
+                user_id,
+                guild_id,
+            )
+        raise TimeoutLookupError("Failed to verify active timeout status.") from err
     except Exception as err:
         logger.exception(
             "Failed to check active timeout for user %s in server %s",
@@ -139,6 +170,86 @@ async def _fetch_active_timeout_for_restriction(
         raise TimeoutLookupError("Failed to verify active timeout status.") from err
 
 
+def _extract_restriction_user_id(*, user: object) -> int | str:
+    user_id = user if (isinstance(user, int) and not isinstance(user, bool)) else getattr(user, "id", None)
+    if user_id is None or isinstance(user, bool) or isinstance(user_id, bool):
+        raise ValueError("user must provide an id")
+    return user_id
+
+
+def _resolve_numeric_snowflake(*, value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    return None
+
+
+def peek_user_restriction(
+    *,
+    guild_id: int | str | None,
+    user: object,
+    curr_time: datetime | None = None,
+) -> tuple[bool, UserRestriction | None]:
+    """Synchronously checks cached restriction state, returning `(cache_hit, restriction_or_none)`."""
+    if guild_id is None:
+        return True, None
+
+    user_id = _extract_restriction_user_id(user=user)
+    server_id = _resolve_numeric_snowflake(value=guild_id)
+    numeric_user_id = _resolve_numeric_snowflake(value=user_id)
+    if server_id is None or numeric_user_id is None:
+        return False, None
+
+    config = peek_cached_server_config(server_id=server_id)
+    if config is None:
+        return False, None
+
+    if config.blocked_role_ids:
+        if not has_member_role_data(user=user):
+            return False, None
+        if is_role_blocked(user=user, blocked_role_ids=config.blocked_role_ids):
+            return True, UserRestriction.blocked_role()
+
+    found_timeout, active_timeout = peek_cached_user_timeout(
+        server_id=server_id,
+        user_id=numeric_user_id,
+        curr_time=resolve_now(now=curr_time),
+    )
+    if not found_timeout:
+        return False, None
+    if active_timeout is not None:
+        return True, UserRestriction.timeout(expires_at=active_timeout.expires_at)
+    return True, None
+
+
+async def warm_user_restriction_cache(
+    *,
+    guild_id: int,
+    curr_time: datetime | None = None,
+    timeout: float = DEFAULT_TIMEOUT_LOOKUP_SECONDS,
+) -> None:
+    """Best-effort concurrent warmup of `ServerConfig` and `UserTimeout` caches for `guild_id`."""
+    resolved_now = resolve_now(now=curr_time)
+    results = await asyncio.gather(
+        asyncio.wait_for(get_server_config(server_id=guild_id), timeout=timeout),
+        asyncio.wait_for(
+            get_cached_server_timeouts(server_id=guild_id, curr_time=resolved_now),
+            timeout=timeout,
+        ),
+        return_exceptions=True,
+    )
+    for item in results:
+        if isinstance(item, asyncio.CancelledError):
+            raise item
+        if isinstance(item, BaseException):
+            logger.warning(
+                "Best-effort restriction cache warmup failed for server %s",
+                guild_id,
+                exc_info=item,
+            )
+
+
 async def check_user_restriction(
     *,
     guild_id: int | str | None,
@@ -146,6 +257,8 @@ async def check_user_restriction(
     config: ServerConfig | None = None,
     guild: discord.Guild | None = None,
     refresh_member: bool = False,
+    timeout: float | None = None,
+    log_timeout_as_warning: bool = False,
 ) -> UserRestriction | None:
     """Checks whether `user` is restricted via a blocked role or active timeout in `guild_id`.
 
@@ -155,9 +268,9 @@ async def check_user_restriction(
     if guild_id is None:
         return None
 
-    user_id = user if (isinstance(user, int) and not isinstance(user, bool)) else getattr(user, "id", None)
-    if user_id is None or isinstance(user, bool) or isinstance(user_id, bool):
-        raise ValueError("user must provide an id")
+    user_id = _extract_restriction_user_id(user=user)
+    config_timeout = DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS if timeout is None else timeout
+    timeout_lookup_timeout = DEFAULT_TIMEOUT_LOOKUP_SECONDS if timeout is None else timeout
 
     if config is not None:
         if config.blocked_role_ids:
@@ -169,11 +282,22 @@ async def check_user_restriction(
         active_timeout = await _fetch_active_timeout_for_restriction(
             guild_id=guild_id,
             user_id=user_id,
+            timeout=timeout_lookup_timeout,
+            log_timeout_as_warning=log_timeout_as_warning,
         )
     else:
         resolved_config, active_timeout = await asyncio.gather(
-            _fetch_server_config_for_restriction(guild_id=guild_id),
-            _fetch_active_timeout_for_restriction(guild_id=guild_id, user_id=user_id),
+            _fetch_server_config_for_restriction(
+                guild_id=guild_id,
+                timeout=config_timeout,
+                log_timeout_as_warning=log_timeout_as_warning,
+            ),
+            _fetch_active_timeout_for_restriction(
+                guild_id=guild_id,
+                user_id=user_id,
+                timeout=timeout_lookup_timeout,
+                log_timeout_as_warning=log_timeout_as_warning,
+            ),
         )
         if resolved_config is not None and resolved_config.blocked_role_ids:
             role_subject = user

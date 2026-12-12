@@ -8,8 +8,12 @@ from data.common.errors import RoleOverlapError, is_check_violation, is_unique_v
 from data.common.retry import run_transaction
 from data.common.types import UNSET, SnowflakeInput, UnsetType
 from data.config import executors
-from data.config.cache import invalidate_server_config_cache
-from data.config.constants import EmbedColor
+from data.config.cache import (
+    get_server_config_cache_token,
+    invalidate_server_config_cache,
+    put_cached_server_config,
+)
+from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from data.config.models import ServerConfig
 from data.config.validators import (
     DeleteServerConfigInput,
@@ -85,20 +89,32 @@ async def handle_update_server_config(
 
         return saved
 
+    scope, cache_generation = get_server_config_cache_token()
     try:
-        return await run_transaction(_write, idempotent=True)
-    finally:
+        saved = await run_transaction(_write, idempotent=True)
+    except BaseException:
         invalidate_server_config_cache(server_id=params.server_id)
+        raise
+    put_cached_server_config(config=saved, scope=scope, cache_generation=cache_generation)
+    return saved
 
 
 async def handle_delete_server_config(*, server_id: SnowflakeInput) -> ServerConfig | None:
-    """Validates `server_id`, deletes the server configuration, and invalidates cache."""
+    """Validates `server_id`, deletes the server configuration, and writes default config through to cache."""
     params = DeleteServerConfigInput(server_id=server_id)
 
     async def _write(session: AsyncSession) -> ServerConfig | None:
         return await executors.delete_server_config_row(session=session, server_id=params.server_id)
 
+    scope, cache_generation = get_server_config_cache_token()
     try:
-        return await run_transaction(_write)
-    finally:
+        deleted = await run_transaction(_write)
+    except BaseException:
         invalidate_server_config_cache(server_id=params.server_id)
+        raise
+    put_cached_server_config(
+        config=ServerConfig(server_id=params.server_id, embed_color=DEFAULT_EMBED_COLOR, roles=[]),
+        scope=scope,
+        cache_generation=cache_generation,
+    )
+    return deleted

@@ -32,6 +32,7 @@ from services.party.scheduler import (
     get_party_expiration_scheduler,
     set_party_expiration_scheduler,
 )
+from utils.interactions import SlashDeferPolicy, slash_defer_extras
 
 
 @app_commands.guild_only()
@@ -130,24 +131,40 @@ class PartyCog(
             current=current,
         )
 
-    @app_commands.command(name="create", description="Create a new party in this server")
+    @app_commands.command(
+        name="create",
+        description="Create a new party in this server",
+        extras=slash_defer_extras(SlashDeferPolicy.OPTIMISTIC_MODAL),
+    )
     async def create_party_slash(self, interaction: discord.Interaction) -> None:
         """Opens the Create Party modal and posts a public party card on submit."""
         await handle_slash_party_create(bot=self.bot, interaction=interaction)
 
-    @app_commands.command(name="list", description="List all parties in this server")
+    @app_commands.command(
+        name="list",
+        description="List all parties in this server",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
+    )
     async def list_parties_slash(self, interaction: discord.Interaction) -> None:
         """Displays a paginated list of all server parties sorted alphabetically by alias."""
         await handle_slash_party_list(interaction=interaction)
 
-    @app_commands.command(name="view", description="View a party's details and members")
+    @app_commands.command(
+        name="view",
+        description="View a party's details and members",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
+    )
     @app_commands.describe(alias="The party alias to view")
     @app_commands.autocomplete(alias=_autocomplete_all_parties)
     async def view_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
         """Displays the public party card with quick-action buttons."""
         await handle_slash_party_view(bot=self.bot, interaction=interaction, alias=alias)
 
-    @app_commands.command(name="availability", description="Find party members available now or at a specific time")
+    @app_commands.command(
+        name="availability",
+        description="Find party members available now or at a specific time",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
+    )
     @app_commands.describe(
         alias="The party alias to check",
         when="Optional time to check (e.g. now, in 2hrs, tomorrow 6pm, dec 12 3pm; defaults to now)",
@@ -168,28 +185,44 @@ class PartyCog(
             when=when,
         )
 
-    @app_commands.command(name="join", description="Join a party")
+    @app_commands.command(
+        name="join",
+        description="Join a party",
+        extras=slash_defer_extras(SlashDeferPolicy.NONE),
+    )
     @app_commands.describe(alias="The party alias to join")
     @app_commands.autocomplete(alias=_autocomplete_all_parties)
     async def join_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
         """Opens the Join Party modal for `<alias>`."""
         await handle_slash_party_join(interaction=interaction, alias=alias)
 
-    @app_commands.command(name="leave", description="Leave a party")
+    @app_commands.command(
+        name="leave",
+        description="Leave a party",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
+    )
     @app_commands.describe(alias="The party alias to leave")
     @app_commands.autocomplete(alias=_autocomplete_member_parties)
     async def leave_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
         """Removes you from `<alias>`."""
         await handle_slash_party_leave(interaction=interaction, alias=alias)
 
-    @app_commands.command(name="self", description="View or edit your membership details in a party")
+    @app_commands.command(
+        name="self",
+        description="View or edit your membership details in a party",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
     @app_commands.describe(alias="The party alias to inspect")
     @app_commands.autocomplete(alias=_autocomplete_member_parties)
     async def self_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
         """Shows your membership card with an Edit My Info modal button."""
         await handle_slash_party_self(interaction=interaction, alias=alias)
 
-    @app_commands.command(name="add", description="(Leader/Admin) Add server members to a party")
+    @app_commands.command(
+        name="add",
+        description="(Leader/Admin) Add server members to a party",
+        extras=slash_defer_extras(SlashDeferPolicy.PARTY_ADD),
+    )
     @app_commands.describe(
         alias="The party alias",
         user="Optional server member to add immediately (omit to open the multi-user form)",
@@ -205,7 +238,11 @@ class PartyCog(
         """Opens the Add Members modal when `user` is omitted, or immediately adds `user` permanently."""
         await handle_slash_party_add(interaction=interaction, alias=alias, user=user)
 
-    @app_commands.command(name="remove", description="(Leader/Admin) Remove a member from a party")
+    @app_commands.command(
+        name="remove",
+        description="(Leader/Admin) Remove a member from a party",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
+    )
     @app_commands.describe(alias="The party alias", user="The member to remove")
     @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
     async def remove_party_member_slash(
@@ -218,7 +255,11 @@ class PartyCog(
         """Removes `user` from `<alias>`."""
         await handle_slash_party_remove(interaction=interaction, alias=alias, user=user)
 
-    @app_commands.command(name="move", description="(Leader/Admin) Move a server member from one party to another")
+    @app_commands.command(
+        name="move",
+        description="(Leader/Admin) Move a server member from one party to another",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
+    )
     @app_commands.describe(
         user="The server member to move",
         from_party="The party alias to move the member from",
@@ -244,14 +285,22 @@ class PartyCog(
             to_party=to_party,
         )
 
-    @app_commands.command(name="edit", description="(Leader/Admin) Edit a party's settings")
+    @app_commands.command(
+        name="edit",
+        description="(Leader/Admin) Edit a party's settings",
+        extras=slash_defer_extras(SlashDeferPolicy.NONE),
+    )
     @app_commands.describe(alias="The party alias to edit")
     @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
     async def edit_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
         """Opens the pre-filled Edit Party modal for `<alias>`."""
         await handle_slash_party_edit(interaction=interaction, alias=alias)
 
-    @app_commands.command(name="promote", description="(Leader/Admin) Promote a server member to party leader")
+    @app_commands.command(
+        name="promote",
+        description="(Leader/Admin) Promote a server member to party leader",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
+    )
     @app_commands.describe(alias="The party alias", user="The server member to promote")
     @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
     async def promote_party_leader_slash(
@@ -264,7 +313,11 @@ class PartyCog(
         """Promotes `user` to leader of `<alias>`."""
         await handle_slash_party_promote(interaction=interaction, alias=alias, user=user)
 
-    @app_commands.command(name="demote", description="(Leader/Admin) Remove party leader status from a user")
+    @app_commands.command(
+        name="demote",
+        description="(Leader/Admin) Remove party leader status from a user",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
+    )
     @app_commands.describe(alias="The party alias", user="The party leader to demote")
     @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
     async def demote_party_leader_slash(
@@ -277,7 +330,11 @@ class PartyCog(
         """Demotes `user` from leader of `<alias>`."""
         await handle_slash_party_demote(interaction=interaction, alias=alias, user=user)
 
-    @app_commands.command(name="delete", description="(Leader/Admin) Delete a party")
+    @app_commands.command(
+        name="delete",
+        description="(Leader/Admin) Delete a party",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
     @app_commands.describe(alias="The party alias to delete")
     @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
     async def delete_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:

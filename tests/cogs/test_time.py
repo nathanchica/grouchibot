@@ -28,7 +28,10 @@ async def test_time_command_sends_utc_and_local_timestamp_embed():
     cog = TimeCog(bot)
     interaction = MagicMock(spec=discord.Interaction)
     interaction.response = MagicMock()
+    interaction.response.is_done = MagicMock(return_value=False)
     interaction.response.send_message = AsyncMock()
+    interaction.followup = MagicMock()
+    interaction.followup.send = AsyncMock()
     fixed_now = datetime(2026, 12, 3, 10, 30, 45, tzinfo=UTC)
 
     with patch("cogs.time.datetime") as mock_datetime:
@@ -37,6 +40,7 @@ async def test_time_command_sends_utc_and_local_timestamp_embed():
 
     mock_datetime.now.assert_called_once_with(UTC)
     interaction.response.send_message.assert_awaited_once()
+    interaction.followup.send.assert_not_awaited()
     assert interaction.response.send_message.await_args.args == ()
     embed = interaction.response.send_message.await_args.kwargs["embed"]
     assert isinstance(embed, discord.Embed)
@@ -47,3 +51,17 @@ async def test_time_command_sends_utc_and_local_timestamp_embed():
         ("UTC Time", "`2026-12-03 10:30:45 UTC`", False),
         ("Your Local Time", f"<t:{int(fixed_now.timestamp())}:F>", False),
     ]
+
+    # When pre-deferred on cold cache, time_command sends via followup.send instead of response.send_message
+    deferred_ix = MagicMock(spec=discord.Interaction)
+    deferred_ix.response = MagicMock()
+    deferred_ix.response.is_done = MagicMock(return_value=True)
+    deferred_ix.response.send_message = AsyncMock()
+    deferred_ix.followup = MagicMock()
+    deferred_ix.followup.send = AsyncMock()
+    with patch("cogs.time.datetime") as mock_datetime:
+        mock_datetime.now.return_value = fixed_now
+        await cog.time_command.callback(cog, deferred_ix)
+    deferred_ix.response.send_message.assert_not_awaited()
+    deferred_ix.followup.send.assert_awaited_once()
+    assert isinstance(deferred_ix.followup.send.await_args.kwargs["embed"], discord.Embed)

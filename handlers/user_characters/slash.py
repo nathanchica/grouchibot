@@ -26,7 +26,13 @@ from services.user_characters.actions import (
 )
 from services.user_characters.errors import UserCharactersError
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
-from utils.interactions import send_ephemeral_followup_error, send_followup_view
+from utils.interactions import (
+    ensure_interaction_deferred,
+    get_interaction_deferred_mode,
+    send_deferred_ephemeral_notice,
+    send_ephemeral_followup_error,
+    send_followup_view,
+)
 from views.common import ViewContext
 from views.user_characters.character_view import CharacterView
 from views.user_characters.confirm_view import CharacterRegisterConfirmView
@@ -43,6 +49,14 @@ logger = logging.getLogger(__name__)
 
 async def _reject_ephemeral(*, interaction: discord.Interaction, message: str) -> None:
     set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+    is_done = getattr(interaction.response, "is_done", None)
+    if callable(is_done) and is_done() is True:
+        await send_deferred_ephemeral_notice(
+            interaction=interaction,
+            message=message,
+            deferred_mode=get_interaction_deferred_mode(interaction=interaction),
+        )
+        return
     await interaction.response.send_message(
         message,
         ephemeral=True,
@@ -160,7 +174,7 @@ async def handle_slash_characters_add(
             return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer()
+    await ensure_interaction_deferred(interaction=interaction)
     try:
         prepared = await prepare_add_user_character(
             user=target if target is not None else interaction.user,
@@ -226,7 +240,7 @@ async def handle_slash_characters_remove(
             return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer()
+    await ensure_interaction_deferred(interaction=interaction)
     try:
         result = await remove_user_character(
             user=target if target is not None else interaction.user,
@@ -273,7 +287,7 @@ async def handle_slash_characters_list(
     target = user if user is not None else interaction.user
     is_self = target.id == interaction.user.id
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer()
+    await ensure_interaction_deferred(interaction=interaction)
     try:
         snapshot = await load_user_characters(
             user=target,
@@ -323,7 +337,7 @@ async def handle_slash_characters_view(
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await interaction.response.defer()
+    await ensure_interaction_deferred(interaction=interaction)
     try:
         result = await lookup_classicrank_character(name=normalized_name)
         embed_color = await get_embed_color(guild_id=ctx.guild_id)

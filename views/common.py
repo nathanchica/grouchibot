@@ -33,9 +33,10 @@ from utils.duration import (
 )
 from utils.interactions import (
     DeferredNoticeMode,
-    edit_ephemeral_deferred_error,
-    send_ephemeral_followup_notice,
     send_ephemeral_notice,
+)
+from utils.interactions import (
+    send_deferred_ephemeral_notice as send_deferred_ephemeral_notice,
 )
 from utils.metrics import (
     get_target_metric_metadata,
@@ -234,22 +235,6 @@ def format_duration_error(
 def sanitize_db_error_message(*, err: BaseException, fallback: str) -> str:
     """Returns GENERIC_ERROR for database/connectivity errors, or `fallback` otherwise."""
     return GENERIC_ERROR if is_database_error(exc=err) else fallback
-
-
-async def send_deferred_ephemeral_notice(
-    *,
-    interaction: discord.Interaction,
-    message: str,
-    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
-) -> None:
-    """Sends a private notice respecting how `interaction` was deferred (deleting/editing thinking states)."""
-    if deferred_mode is DeferredNoticeMode.PUBLIC_THINKING:
-        await send_ephemeral_followup_notice(interaction=interaction, message=message)
-        return
-    if deferred_mode is DeferredNoticeMode.EPHEMERAL_THINKING:
-        await edit_ephemeral_deferred_error(interaction=interaction, message=message)
-        return
-    await send_ephemeral_notice(interaction=interaction, message=message)
 
 
 async def precheck_interaction_guild_caller(

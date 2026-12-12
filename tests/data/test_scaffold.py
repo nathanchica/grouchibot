@@ -191,6 +191,7 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
     },
     "data.config.executors": {
         "select_server_config",
+        "select_server_configs",
         "upsert_server_config_row",
         "sync_server_config_roles",
         "delete_server_config_row",
@@ -235,6 +236,7 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
     "data.timeout.executors": {
         "select_user_timeout",
         "select_server_timeouts",
+        "select_servers_timeouts",
         "upsert_user_timeout_row",
         "delete_user_timeout_row",
         "delete_expired_user_timeout_rows",

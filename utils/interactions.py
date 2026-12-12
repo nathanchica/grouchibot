@@ -1,11 +1,32 @@
 import logging
 from collections.abc import Sequence
 from enum import StrEnum
+from typing import Final
 
 import discord
 from discord.ext import commands
 
 logger = logging.getLogger(__name__)
+
+SLASH_DEFER_POLICY_EXTRA_KEY: Final[str] = "defer_policy"
+_DEFERRED_MODE_KEY: Final[str] = "_grouchibot_deferred_mode"
+
+
+class SlashDeferPolicy(StrEnum):
+    """How `GrouchiCommandTree` defers an application command before running restriction checks."""
+
+    PUBLIC = "public"
+    EPHEMERAL = "ephemeral"
+    PUBLIC_IF_COLD = "public_if_cold"
+    OPTIMISTIC_MODAL = "optimistic_modal"
+    NONE = "none"
+    AVAILABILITY_VIEW = "availability_view"
+    PARTY_ADD = "party_add"
+
+
+def slash_defer_extras(policy: SlashDeferPolicy) -> dict[str, SlashDeferPolicy]:
+    """Returns `app_commands.command(extras=...)` metadata tagging a command's `SlashDeferPolicy`."""
+    return {SLASH_DEFER_POLICY_EXTRA_KEY: policy}
 
 
 class DeferredNoticeMode(StrEnum):
@@ -15,6 +36,44 @@ class DeferredNoticeMode(StrEnum):
     MESSAGE_UPDATE = "message_update"
     PUBLIC_THINKING = "public_thinking"
     EPHEMERAL_THINKING = "ephemeral_thinking"
+
+
+def set_interaction_deferred_mode(*, interaction: discord.Interaction, mode: DeferredNoticeMode) -> None:
+    """Stores `mode` on `interaction` (`extras` dict when present, else attribute)."""
+    extras = getattr(interaction, "extras", None)
+    if isinstance(extras, dict):
+        extras[_DEFERRED_MODE_KEY] = mode
+        return
+    setattr(interaction, _DEFERRED_MODE_KEY, mode)
+
+
+def get_interaction_deferred_mode(*, interaction: discord.Interaction) -> DeferredNoticeMode:
+    """Returns the stored `DeferredNoticeMode` for `interaction`, defaulting to `NONE`."""
+    extras = getattr(interaction, "extras", None)
+    value = (
+        extras.get(_DEFERRED_MODE_KEY) if isinstance(extras, dict) else getattr(interaction, _DEFERRED_MODE_KEY, None)
+    )
+    return value if isinstance(value, DeferredNoticeMode) else DeferredNoticeMode.NONE
+
+
+async def ensure_interaction_deferred(
+    *,
+    interaction: discord.Interaction,
+    ephemeral: bool | None = None,
+) -> DeferredNoticeMode:
+    """Defers `interaction` once if not already done, recording and returning its `DeferredNoticeMode`."""
+    is_done = getattr(interaction.response, "is_done", None)
+    if callable(is_done) and is_done() is True:
+        return get_interaction_deferred_mode(interaction=interaction)
+
+    if ephemeral is None:
+        await interaction.response.defer()
+        mode = DeferredNoticeMode.PUBLIC_THINKING
+    else:
+        await interaction.response.defer(ephemeral=ephemeral)
+        mode = DeferredNoticeMode.EPHEMERAL_THINKING if ephemeral else DeferredNoticeMode.PUBLIC_THINKING
+    set_interaction_deferred_mode(interaction=interaction, mode=mode)
+    return mode
 
 
 async def send_non_pinging_reply(
@@ -119,6 +178,22 @@ async def edit_ephemeral_deferred_error(*, interaction: discord.Interaction, mes
             _resolve_interaction_guild_id(interaction=interaction),
             exc_info=True,
         )
+
+
+async def send_deferred_ephemeral_notice(
+    *,
+    interaction: discord.Interaction,
+    message: str,
+    deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
+) -> None:
+    """Sends a private notice respecting how `interaction` was deferred (deleting/editing thinking states)."""
+    if deferred_mode is DeferredNoticeMode.PUBLIC_THINKING:
+        await send_ephemeral_followup_notice(interaction=interaction, message=message)
+        return
+    if deferred_mode is DeferredNoticeMode.EPHEMERAL_THINKING:
+        await edit_ephemeral_deferred_error(interaction=interaction, message=message)
+        return
+    await send_ephemeral_notice(interaction=interaction, message=message)
 
 
 async def edit_original_view(
