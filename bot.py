@@ -22,14 +22,11 @@ from core.command_resolution import (
     resolve_mention_command_name,
 )
 from core.command_tree import GrouchiCommandTree
+from core.lifecycle import run_shutdown, run_startup
 from core.maintenance import run_daily_maintenance, run_daily_maintenance_loop
 from data.client import (
-    close_client,
-    init_client,
     is_configured_database_url,
-    ping_database,
 )
-from data.config.cache import clear_server_config_cache, load_server_config_cache
 from data.metrics.constants import (
     LATENCY_MENTION_PREFIX,
     LATENCY_SLASH_PREFIX,
@@ -39,16 +36,10 @@ from data.metrics.constants import (
     mention_command_metric_key,
     slash_command_metric_key,
 )
-from data.metrics.mutations import flush_usage_metrics
-from data.timeout.cache import (
-    clear_user_timeout_cache,
-    load_user_timeout_cache,
-)
 from handlers.common import (
     get_command_metric_outcome,
     is_mention_command_succeeded,
 )
-from services.classicrank.client import close_classicrank_client
 from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     UserRestriction,
@@ -62,7 +53,6 @@ from services.metrics import (
 from utils.alerting import (
     DiscordErrorAlertHandler,
     is_configured_alert_webhook_url,
-    require_alert_webhook_url,
 )
 from utils.constants import GENERIC_ERROR
 from utils.idempotency import IdempotencyGuard, extract_message_idempotency_key
@@ -71,11 +61,9 @@ from utils.interactions import (
 )
 from utils.metrics import (
     MetricsCollector,
-    get_metrics_collector,
     increment_metric,
     normalize_metric_segment,
     observe_latency_ms,
-    set_metrics_collector,
 )
 from utils.text import escape_discord_text
 from views.common import format_user_restriction_notice
@@ -98,10 +86,6 @@ MAX_UNKNOWN_COMMAND_DISPLAY_LENGTH = 64
 COMMAND_EDIT_MAX_AGE = timedelta(minutes=15)
 RESTRICTED_REPLY_DELETE_AFTER_SECONDS = 10.0
 _MENTION_STARTED_AT_ATTR = "_grouchibot_mention_started_at"
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 class GrouchiBot(commands.Bot):
@@ -177,109 +161,13 @@ class GrouchiBot(commands.Bot):
         return snapshot_count
 
     async def setup_hook(self):
-        alert_webhook_url: str | None = None
-        if self.enable_error_alerts:
-            alert_webhook_url = require_alert_webhook_url()
-
-        # Require a live database connection on bot startup (sync.py passes connect_db=False).
-        if self.connect_db:
-            if not is_configured_database_url():
-                raise ValueError(
-                    "DATABASE_URL is missing or not set in .env! "
-                    "Please add your PostgreSQL connection string to .env before starting the bot."
-                )
-            try:
-                init_client()
-                await ping_database()
-                logger.info("PostgreSQL connected and initialized.")
-                config_count, timeout_count = await asyncio.gather(
-                    load_server_config_cache(),
-                    load_user_timeout_cache(curr_time=_utc_now()),
-                )
-                logger.info(
-                    "Preloaded authoritative caches (%d server configs, %d active user timeouts).",
-                    config_count,
-                    timeout_count,
-                )
-            except Exception as e:
-                logger.error("Failed to connect/initialize PostgreSQL: %s", e, exc_info=True)
-                raise
-
-        # Dynamically load all cogs from the cogs/ directory
-        cogs_dir = os.path.join(os.path.dirname(__file__), "cogs")
-        if os.path.exists(cogs_dir):
-            for filename in os.listdir(cogs_dir):
-                if filename.endswith(".py") and not filename.startswith("_"):
-                    extension = f"cogs.{filename[:-3]}"
-                    try:
-                        await self.load_extension(extension)
-                        logger.info("Loaded cog: %s", extension)
-                    except Exception as e:
-                        logger.error("Failed to load cog %s: %s", extension, e, exc_info=True)
-                        raise
-
-        if self.enable_error_alerts and alert_webhook_url is not None:
-            handler = DiscordErrorAlertHandler(webhook_url=alert_webhook_url)
-            handler.start()
-            self.error_alert_handler = handler
-            logger.info("Discord runtime error webhook alerting enabled.")
-
-        if self.enable_metrics:
-            collector = MetricsCollector(
-                flush_fn=lambda counters, actors, curr_time: flush_usage_metrics(
-                    counters=counters,
-                    actors=actors,
-                    curr_time=curr_time,
-                ),
-                # When metrics are enabled, expired availability cleanup rides on this same daily
-                # UTC snapshot wake; when `connect_db=True` and `enable_metrics=False`, `on_ready`
-                # starts `run_daily_maintenance_loop` instead.
-                snapshot_fn=lambda day, curr_time: self._run_daily_snapshot_and_maintenance(
-                    day=day,
-                    curr_time=curr_time,
-                ),
-            )
-            collector.start()
-            self.metrics_collector = collector
-            set_metrics_collector(collector)
-            logger.info("Usage metrics collector enabled.")
+        await run_startup(self)
 
     async def close(self):
         try:
             await super().close()
         finally:
-            try:
-                self._daily_availability_maintenance_task = None
-                if self._background_tasks:
-                    tasks = list(self._background_tasks)
-                    self._background_tasks.clear()
-                    for task in tasks:
-                        task.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
-                if self.metrics_collector is not None:
-                    collector = self.metrics_collector
-                    self.metrics_collector = None
-                    try:
-                        await collector.aclose()
-                    finally:
-                        if get_metrics_collector() is collector:
-                            set_metrics_collector(None)
-            finally:
-                try:
-                    if self.error_alert_handler is not None:
-                        handler = self.error_alert_handler
-                        self.error_alert_handler = None
-                        await handler.aclose()
-                finally:
-                    try:
-                        await close_classicrank_client()
-                    finally:
-                        if self.connect_db:
-                            try:
-                                await close_client()
-                            finally:
-                                clear_server_config_cache()
-                                clear_user_timeout_cache()
+            await run_shutdown(self)
 
     async def invoke(self, context: commands.Context, /) -> None:
         """Deduplicates edited mention commands once a command invocation succeeds on that message."""
