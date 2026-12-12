@@ -293,6 +293,19 @@ async def load_availability_view(
         else ()
     )
     target_has_availability = bool(target_snapshot.weekly_windows or active_overrides)
+    weekly_local = _weekly_to_local_windows(windows=target_snapshot.weekly_windows) if is_self else ()
+    owner_state = (
+        UserAvailabilityState(
+            user_id=target_id,
+            timezone_info=target_tz_info,
+            snapshot=target_snapshot,
+            weekly_windows=weekly_local,
+            active_overrides=active_overrides,
+            total_weekly_minutes=total_weekly_minutes(windows=weekly_local),
+        )
+        if is_self
+        else None
+    )
 
     if target_tz_info is None or not target_has_availability:
         return EffectiveAvailabilityView(
@@ -307,6 +320,7 @@ async def load_availability_view(
             further_special_days=(),
             forced_utc=force_utc,
             target_is_paused=False,
+            owner_state=owner_state,
         )
 
     if target_snapshot.is_paused:
@@ -322,6 +336,7 @@ async def load_availability_view(
             further_special_days=(),
             forced_utc=force_utc,
             target_is_paused=True,
+            owner_state=owner_state,
         )
 
     display_start_date = display_tz_info.local_time.date()
@@ -353,6 +368,7 @@ async def load_availability_view(
         further_special_days=further_special_days,
         forced_utc=force_utc,
         target_is_paused=False,
+        owner_state=owner_state,
     )
 
 

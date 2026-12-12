@@ -1,12 +1,12 @@
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Final, Literal, Self
 
 import discord
 
 from data.party.models import Party
 from services.party.errors import PartyError, PartyErrorCode
-from services.party.members import prepare_party_add, prepare_party_join
-from services.party.mutations import prepare_party_delete, prepare_party_edit
+from services.party.mutations import prepare_party_delete
 from services.party.types import (
     AddPartyMembersOutcome,
     CreatePartyResult,
@@ -32,6 +32,7 @@ from views.common import (
     authorize_caller_interaction,
     defer_and_authorize_caller_interaction,
     edit_view_from_interaction,
+    safe_edit_layout_view,
     sanitize_db_error_message,
 )
 from views.party.delete_view import PartyDeleteConfirmView
@@ -91,34 +92,12 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
             await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
             return
 
-        ctx = view.sync_guild_context(interaction=interaction)
         if view.mode == "edit":
-            try:
-                edit_ctx = await prepare_party_edit(
-                    ctx=ctx,
-                    actor=interaction.user,
-                    party=PartyRef.by_id(view.party_id),
-                )
-            except PartyError as err:
-                if err.code is PartyErrorCode.PARTY_NOT_FOUND:
-                    await view.handle_party_missing(interaction)
-                    return
-                await send_ephemeral_notice(
-                    interaction=interaction,
-                    message=format_party_error_message(error=err),
-                )
+            if view.party is None:
+                await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
                 return
-            except Exception as err:
-                logger.exception("Failed to prepare party edit launcher for party %s", view.party_id)
-                await send_ephemeral_notice(
-                    interaction=interaction,
-                    message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
-                )
-                return
-
-            view.party = edit_ctx.party
             edit_modal = EditPartyModal(
-                party=edit_ctx.party,
+                party=view.party,
                 author_id=view.author_id,
                 on_success=view.handle_edit_submitted,
                 on_party_deleted=view.handle_party_missing,
@@ -127,34 +106,11 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
             await interaction.response.send_modal(edit_modal)
             return
 
+        alias = view.party.alias if view.party is not None else "party"
         if view.mode == "add":
-            try:
-                add_ctx = await prepare_party_add(
-                    ctx=ctx,
-                    actor=interaction.user,
-                    party=PartyRef.by_id(view.party_id),
-                )
-            except PartyError as err:
-                if err.code is PartyErrorCode.PARTY_NOT_FOUND:
-                    await view.handle_party_missing(interaction)
-                    return
-                await send_ephemeral_notice(
-                    interaction=interaction,
-                    message=format_party_error_message(error=err),
-                )
-                return
-            except Exception as err:
-                logger.exception("Failed to prepare party add launcher for party %s", view.party_id)
-                await send_ephemeral_notice(
-                    interaction=interaction,
-                    message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
-                )
-                return
-
-            view.party = add_ctx.party
             add_modal = AddPartyMembersModal(
                 party_id=view.party_id,
-                party_alias=add_ctx.party.alias,
+                party_alias=alias,
                 author_id=view.author_id,
                 on_success=view.handle_add_submitted,
                 on_party_deleted=view.handle_party_missing,
@@ -163,33 +119,9 @@ class _OpenModalLauncherButton(discord.ui.Button["PartyLauncherView"]):
             await interaction.response.send_modal(add_modal)
             return
 
-        try:
-            join_ctx = await prepare_party_join(
-                ctx=ctx,
-                actor=interaction.user,
-                party=PartyRef.by_id(view.party_id),
-            )
-        except PartyError as err:
-            if err.code is PartyErrorCode.PARTY_NOT_FOUND:
-                await view.handle_party_missing(interaction)
-                return
-            await send_ephemeral_notice(
-                interaction=interaction,
-                message=format_party_error_message(error=err),
-            )
-            return
-        except Exception as err:
-            logger.exception("Failed to prepare party join launcher for party %s", view.party_id)
-            await send_ephemeral_notice(
-                interaction=interaction,
-                message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
-            )
-            return
-
-        view.party = join_ctx.party
         join_modal = JoinPartyModal(
             party_id=view.party_id,
-            party_alias=join_ctx.party.alias,
+            party_alias=alias,
             author_id=view.author_id,
             on_success=view.handle_join_submitted,
             on_party_deleted=view.handle_party_missing,
@@ -296,6 +228,10 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
         view_ctx: ViewContext,
         mode: LauncherMode,
         party: Party | None = None,
+        is_ephemeral: bool = False,
+        interaction: discord.Interaction | None = None,
+        show_delete_button: bool = True,
+        on_edit_submitted: Callable[[discord.Interaction, EditPartyResult], Awaitable[None]] | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> None:
         if mode not in _PRIMARY_LABELS:
@@ -308,10 +244,15 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
         self.mode: LauncherMode = mode
         self.party = party
         self.party_id: PartyId | None = party.id if party is not None else None
+        self.is_ephemeral = is_ephemeral
+        self.interaction = interaction
+        self.on_edit_submitted = on_edit_submitted
         self.message: discord.Message | None = None
 
         self.primary_button = _OpenModalLauncherButton(mode=mode)
-        self.delete_button: _DeleteLauncherButton | None = _DeleteLauncherButton() if mode == "edit" else None
+        self.delete_button: _DeleteLauncherButton | None = (
+            _DeleteLauncherButton() if (mode == "edit" and show_delete_button) else None
+        )
         self.cancel_button = _CancelLauncherButton()
         self.container: discord.ui.Container
         self.render_launcher_layout()
@@ -321,11 +262,15 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
         cls,
         *,
         view_ctx: ViewContext,
+        is_ephemeral: bool = False,
+        interaction: discord.Interaction | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> Self:
         return cls(
             view_ctx=view_ctx,
             mode="create",
+            is_ephemeral=is_ephemeral,
+            interaction=interaction,
             timeout=timeout,
         )
 
@@ -335,12 +280,20 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
         *,
         view_ctx: ViewContext,
         party: Party,
+        is_ephemeral: bool = False,
+        interaction: discord.Interaction | None = None,
+        show_delete_button: bool = True,
+        on_edit_submitted: Callable[[discord.Interaction, EditPartyResult], Awaitable[None]] | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> Self:
         return cls(
             view_ctx=view_ctx,
             mode="edit",
             party=party,
+            is_ephemeral=is_ephemeral,
+            interaction=interaction,
+            show_delete_button=show_delete_button,
+            on_edit_submitted=on_edit_submitted,
             timeout=timeout,
         )
 
@@ -350,12 +303,16 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
         *,
         view_ctx: ViewContext,
         party: Party,
+        is_ephemeral: bool = False,
+        interaction: discord.Interaction | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> Self:
         return cls(
             view_ctx=view_ctx,
             mode="join",
             party=party,
+            is_ephemeral=is_ephemeral,
+            interaction=interaction,
             timeout=timeout,
         )
 
@@ -365,12 +322,16 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
         *,
         view_ctx: ViewContext,
         party: Party,
+        is_ephemeral: bool = False,
+        interaction: discord.Interaction | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> Self:
         return cls(
             view_ctx=view_ctx,
             mode="add",
             party=party,
+            is_ephemeral=is_ephemeral,
+            interaction=interaction,
             timeout=timeout,
         )
 
@@ -381,9 +342,10 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
         escaped_alias = escape_discord_text(text=self.party.alias, escape_brackets=True)
         escaped_name = escape_discord_text(text=self.party.name, escape_brackets=True)
         if self.mode == "edit":
+            suffix = ", or **Delete** to remove it." if self.delete_button is not None else "."
             return (
                 f"## [{escaped_alias}] Edit {escaped_name}\n"
-                "Click **Edit Party** below to update this party's settings, or **Delete** to remove it."
+                f"Click **Edit Party** below to update this party's settings{suffix}"
             )
         if self.mode == "add":
             return (
@@ -456,6 +418,8 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
             body=format_party_edited_message(result=result),
         )
         await edit_view_from_interaction(interaction=interaction, view=self)
+        if self.on_edit_submitted is not None:
+            await self.on_edit_submitted(interaction, result)
 
     async def handle_join_submitted(
         self,
@@ -531,12 +495,13 @@ class PartyLauncherView(ViewContextMixin, discord.ui.LayoutView):
         await self._safe_edit_view()
 
     async def _safe_edit_view(self) -> None:
-        if self.message is None:
-            return
-        try:
-            await self.message.edit(view=self, allowed_mentions=discord.AllowedMentions.none())
-        except (discord.NotFound, discord.HTTPException):
-            logger.debug("Could not edit party launcher message %s", getattr(self.message, "id", None))
+        await safe_edit_layout_view(
+            view=self,
+            is_ephemeral=self.is_ephemeral,
+            message=self.message,
+            interaction=self.interaction,
+            context_label="party launcher",
+        )
 
     def disable_all(self) -> None:
         self.primary_button.disabled = True

@@ -41,7 +41,8 @@ from views.availability.formatting import (
     format_availability_pause_result_message,
     format_availability_paused_message,
 )
-from views.availability.modals import AvailabilityModalKind, build_availability_modal
+from views.availability.launcher_view import AvailabilityEditLauncherView
+from views.availability.modals import AvailabilityModalKind
 from views.common import ViewContext
 
 logger = logging.getLogger(__name__)
@@ -81,7 +82,7 @@ async def handle_slash_availability_view(
             target_user=target,
             viewer_user=interaction.user,
             force_utc=public,
-            use_cache=False,
+            use_cache=True,
         )
         should_render_card = not effective_view.target_is_paused and (
             effective_view.target_has_availability or (is_self and is_ephemeral)
@@ -157,11 +158,15 @@ async def _handle_slash_availability_modal(
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
+    await ensure_interaction_deferred(interaction=interaction, ephemeral=True)
+    embed_color: int | None = None
     try:
-        state = await load_user_availability(user=interaction.user, use_cache=False)
+        state = await load_user_availability(user=interaction.user, use_cache=True)
+        if state.timezone_info is not None:
+            embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except AvailabilityError as err:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await send_ephemeral_notice(
+        await edit_ephemeral_deferred_error(
             interaction=interaction,
             message=format_availability_error_message(error=err),
         )
@@ -174,12 +179,12 @@ async def _handle_slash_availability_modal(
             interaction.user.id,
             ctx.guild_id,
         )
-        await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
+        await edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
     if state.timezone_info is None:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await send_ephemeral_notice(
+        await edit_ephemeral_deferred_error(
             interaction=interaction,
             message=format_availability_error_message(
                 error=AvailabilityError.timezone_required(user_id=interaction.user.id),
@@ -187,8 +192,16 @@ async def _handle_slash_availability_modal(
         )
         return
 
-    modal = build_availability_modal(kind=kind, state=state, author_id=interaction.user.id)
-    await interaction.response.send_modal(modal)
+    assert embed_color is not None
+    view_ctx = ViewContext.from_interaction(interaction=interaction, embed_color=embed_color)
+    view = AvailabilityEditLauncherView(
+        view_ctx=view_ctx,
+        kind=kind,
+        state=state,
+        is_ephemeral=True,
+        interaction=interaction,
+    )
+    await edit_original_view(interaction=interaction, view=view)
 
 
 async def handle_slash_availability_edit(*, interaction: discord.Interaction) -> None:
@@ -231,7 +244,7 @@ async def handle_slash_availability_clear(
     has_active = False
     embed_color: int | None = None
     try:
-        state = await load_user_availability(user=interaction.user, use_cache=False)
+        state = await load_user_availability(user=interaction.user, use_cache=True)
         has_active = state.has_active_for_scope(scope=resolved_scope)
         if not has_active:
             if state.has_persisted_for_scope(scope=resolved_scope):

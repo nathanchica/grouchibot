@@ -32,6 +32,7 @@ from views.availability.formatting import (
     format_effective_availability_days,
     format_further_special_days,
 )
+from views.availability.launcher_view import AvailabilityEditLauncherView
 from views.availability.modals import AvailabilityModalKind, build_availability_modal
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
@@ -60,33 +61,64 @@ async def _open_self_edit_modal(
     interaction: discord.Interaction,
     kind: AvailabilityModalKind,
 ) -> None:
-    if not await authorize_caller_interaction(
+    if view.effective_view.owner_state is not None:
+        if not await authorize_caller_interaction(
+            interaction=interaction,
+            author_id=view.author_id,
+            caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
+        ):
+            return
+
+        state = view.effective_view.owner_state
+        if state.timezone_info is None:
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=format_availability_error_message(
+                    error=AvailabilityError.timezone_required(user_id=view.author_id)
+                ),
+            )
+            return
+
+        modal = build_availability_modal(
+            kind=kind,
+            state=state,
+            author_id=view.author_id,
+            embed_color=view.embed_color,
+            on_success=view.handle_schedule_saved,
+        )
+        await interaction.response.send_modal(modal)
+        return
+
+    view._capture_message(interaction=interaction)
+    if not await defer_and_authorize_caller_interaction(
         interaction=interaction,
         author_id=view.author_id,
         caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
+        deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
     ):
         return
 
     try:
-        state = await load_user_availability(user=interaction.user, use_cache=False)
+        state = await load_user_availability(user=interaction.user, use_cache=True)
     except AvailabilityError as err:
-        await send_ephemeral_notice(
+        await edit_ephemeral_deferred_error(
             interaction=interaction,
             message=format_availability_error_message(error=err),
         )
         return
     except Exception as err:
         logger.exception(
-            "Failed to load user availability for modal edit in server %s", getattr(view.guild, "id", None)
+            "Failed to load user availability for modal edit in server %s",
+            getattr(view.guild, "id", None),
         )
-        await send_ephemeral_notice(
+        await edit_ephemeral_deferred_error(
             interaction=interaction,
             message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
         )
         return
 
     if state.timezone_info is None:
-        await send_ephemeral_notice(
+        await edit_ephemeral_deferred_error(
             interaction=interaction,
             message=format_availability_error_message(
                 error=AvailabilityError.timezone_required(user_id=view.author_id)
@@ -94,14 +126,15 @@ async def _open_self_edit_modal(
         )
         return
 
-    modal = build_availability_modal(
+    launcher = AvailabilityEditLauncherView(
+        view_ctx=ViewContext.from_interaction(interaction=interaction, embed_color=view.embed_color),
         kind=kind,
         state=state,
-        author_id=view.author_id,
-        embed_color=view.embed_color,
-        on_success=view.handle_schedule_saved,
+        is_ephemeral=True,
+        interaction=interaction,
+        on_saved=view.handle_schedule_saved,
     )
-    await interaction.response.send_modal(modal)
+    await edit_original_view(interaction=interaction, view=launcher)
 
 
 class _ViewInMyTimezoneButton(discord.ui.Button["AvailabilityView"]):
@@ -125,7 +158,7 @@ class _ViewInMyTimezoneButton(discord.ui.Button["AvailabilityView"]):
                 viewer_user=interaction.user,
                 force_utc=False,
                 days=view.days,
-                use_cache=False,
+                use_cache=True,
             )
         except AvailabilityError as err:
             await edit_ephemeral_deferred_error(
@@ -216,7 +249,7 @@ class _ClearAvailabilityButton(discord.ui.Button["AvailabilityView"]):
             return
 
         try:
-            state = await load_user_availability(user=interaction.user, use_cache=False)
+            state = await load_user_availability(user=interaction.user, use_cache=True)
         except AvailabilityError as err:
             await edit_ephemeral_deferred_error(
                 interaction=interaction,
@@ -419,7 +452,7 @@ class AvailabilityView(ViewContextMixin, discord.ui.LayoutView):
             viewer_user=viewer_user,
             force_utc=self.effective_view.forced_utc,
             days=self.days,
-            use_cache=False,
+            use_cache=True,
         )
         self.effective_view = fresh
         self.render_layout(note=note)

@@ -1933,10 +1933,21 @@ async def test_all_registered_slash_commands_define_explicit_defer_policy():
     try:
         leaf_commands = [cmd for cmd in bot.tree.walk_commands() if isinstance(cmd, app_commands.Command)]
         assert len(leaf_commands) > 0
+        policies: dict[str, SlashDeferPolicy] = {}
         for cmd in leaf_commands:
             policy = cmd.extras.get(SLASH_DEFER_POLICY_EXTRA_KEY)
             assert isinstance(policy, SlashDeferPolicy), (
                 f"Slash command {cmd.qualified_name!r} is missing a SlashDeferPolicy in extras"
             )
+            policies[cmd.qualified_name] = policy
+        assert policies["party edit"] is SlashDeferPolicy.EPHEMERAL
+        assert policies["availability edit"] is SlashDeferPolicy.EPHEMERAL
+        assert policies["availability special"] is SlashDeferPolicy.EPHEMERAL
+        assert {name for name, p in policies.items() if p is SlashDeferPolicy.NONE} == {
+            "time",
+            "party create",
+            "party join",
+        }
+        assert {name for name, p in policies.items() if p is SlashDeferPolicy.PARTY_ADD} == {"party add"}
     finally:
         await bot.close()

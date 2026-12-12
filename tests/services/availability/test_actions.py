@@ -156,6 +156,12 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
     self_view = await actions.load_availability_view(target_user=222, viewer_user=222, now=now)
     assert get_settings_mock.await_count == 1
     assert self_view.is_self is True
+    assert self_view.owner_state is not None
+    assert self_view.owner_state.user_id == 222
+    assert self_view.owner_state.timezone_info == self_view.display_timezone
+    assert self_view.owner_state.snapshot == get_avail_mock.return_value
+    assert len(self_view.owner_state.weekly_windows) == 1
+    assert len(self_view.owner_state.active_overrides) == 1
     assert self_view.forced_utc is False
     assert self_view.display_timezone.iana == "America/Los_Angeles"
     assert self_view.viewer_has_timezone is True
@@ -176,6 +182,7 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
     get_settings_mock.side_effect = _settings_by_user
     other_no_tz = await actions.load_availability_view(target_user=222, viewer_user=333, now=now)
     assert other_no_tz.is_self is False
+    assert other_no_tz.owner_state is None
     assert other_no_tz.forced_utc is False
     assert other_no_tz.display_timezone.iana == "UTC"
     assert other_no_tz.viewer_has_timezone is False

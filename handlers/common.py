@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 _MENTION_COMMAND_SUCCEEDED_ATTR: Final[str] = "_grouchibot_mention_succeeded"
 _MENTION_METRIC_COMMAND_ATTR: Final[str] = "_grouchibot_mention_metric_command"
 _COMMAND_METRIC_OUTCOME_KEY: Final[str] = "_grouchibot_command_metric_outcome"
+AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS: Final[float] = 2.0
 
 
 def mark_mention_command_succeeded(*, context: commands.Context) -> None:

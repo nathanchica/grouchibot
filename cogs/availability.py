@@ -48,19 +48,19 @@ class AvailabilityCog(
     @app_commands.command(
         name="edit",
         description="Edit your recurring weekly availability schedule",
-        extras=slash_defer_extras(SlashDeferPolicy.NONE),
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
     )
     async def edit_availability_slash(self, interaction: discord.Interaction) -> None:
-        """Opens a pre-filled modal to edit or clear your recurring weekly schedule."""
+        """Opens an ephemeral prompt with a button to edit or clear your recurring weekly schedule."""
         await handle_slash_availability_edit(interaction=interaction)
 
     @app_commands.command(
         name="special",
         description="Edit all of your active special hours and days off",
-        extras=slash_defer_extras(SlashDeferPolicy.NONE),
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
     )
     async def special_availability_slash(self, interaction: discord.Interaction) -> None:
-        """Opens a pre-filled modal to edit or clear all active special-date overrides."""
+        """Opens an ephemeral prompt with a button to edit or clear all active special-date overrides."""
         await handle_slash_availability_special(interaction=interaction)
 
     @app_commands.command(

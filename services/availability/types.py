@@ -439,6 +439,7 @@ class EffectiveAvailabilityView:
     further_special_days: tuple[ProjectedDisplayDay, ...] = ()
     forced_utc: bool = False
     target_is_paused: bool = False
+    owner_state: UserAvailabilityState | None = None
 
 
 class AvailabilityPauseOutcome(StrEnum):

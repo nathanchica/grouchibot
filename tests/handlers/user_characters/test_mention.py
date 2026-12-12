@@ -274,7 +274,7 @@ async def test_handle_mention_characters_add_remove_and_list():
         await handle_mention_characters(bot=bot, context=list_self_context, args="list")
     mock_load.assert_awaited_once()
     assert mock_load.await_args.kwargs["user"] is list_self_context.author
-    assert mock_load.await_args.kwargs["use_cache"] is False
+    assert mock_load.await_args.kwargs["use_cache"] is True
     assert mock_load.await_args.kwargs["include_classicrank"] is True
     assert isinstance(mock_load.await_args.kwargs["ctx"], GuildContext)
     assert mock_load.await_args.kwargs["ctx"].guild_id == 111
@@ -313,7 +313,7 @@ async def test_handle_mention_characters_add_remove_and_list():
         await handle_mention_characters(bot=bot, context=list_other_context, args="list <@333000000000000001>")
     mock_other_load.assert_awaited_once()
     assert mock_other_load.await_args.kwargs["user"] is target_member
-    assert mock_other_load.await_args.kwargs["use_cache"] is False
+    assert mock_other_load.await_args.kwargs["use_cache"] is True
     assert mock_other_load.await_args.kwargs["include_classicrank"] is True
     assert isinstance(mock_other_load.await_args.kwargs["ctx"], GuildContext)
     assert mock_other_load.await_args.kwargs["ctx"].guild_id == 111

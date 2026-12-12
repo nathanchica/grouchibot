@@ -88,7 +88,7 @@ def _assert_allowed_mentions_none(mock_call: AsyncMock) -> dict[str, object]:
     return kwargs
 
 
-async def test_handle_slash_characters_remove_autocomplete_cases():
+async def test_handle_slash_characters_remove_autocomplete_cases(caplog):
     dm_interaction = _make_interaction(guild_id=None, raw_guild_id=None)
     assert await handle_slash_characters_remove_autocomplete(interaction=dm_interaction, current="he") == []
 
@@ -127,6 +127,24 @@ async def test_handle_slash_characters_remove_autocomplete_cases():
         )
     assert err_choices == []
     assert get_command_metric_outcome(target=error_interaction) is MetricOutcome.DB_ERROR
+
+    caplog.clear()
+    timeout_interaction = _make_interaction(guild_id=111)
+    with (
+        patch(
+            "handlers.user_characters.slash.search_user_character_candidates",
+            new=AsyncMock(side_effect=TimeoutError("cold wake")),
+        ),
+        caplog.at_level("WARNING", logger="handlers.user_characters.slash"),
+    ):
+        timed_out_choices = await handle_slash_characters_remove_autocomplete(
+            interaction=timeout_interaction,
+            current="he",
+        )
+    assert timed_out_choices == []
+    assert get_command_metric_outcome(target=timeout_interaction) is MetricOutcome.DB_ERROR
+    assert any(rec.levelname == "WARNING" and "Timed out" in rec.message for rec in caplog.records)
+    assert not any(rec.levelname == "ERROR" for rec in caplog.records)
 
 
 async def test_handle_slash_characters_add_cases():
@@ -392,7 +410,7 @@ async def test_handle_slash_characters_list_cases():
     self_interaction.response.defer.assert_awaited_once_with()
     mock_load.assert_awaited_once()
     assert mock_load.await_args.kwargs["user"] is self_interaction.user
-    assert mock_load.await_args.kwargs["use_cache"] is False
+    assert mock_load.await_args.kwargs["use_cache"] is True
     assert mock_load.await_args.kwargs["include_classicrank"] is True
     assert isinstance(mock_load.await_args.kwargs["ctx"], GuildContext)
     assert mock_load.await_args.kwargs["ctx"].guild_id == 111
@@ -425,7 +443,7 @@ async def test_handle_slash_characters_list_cases():
 
     mock_other_load.assert_awaited_once()
     assert mock_other_load.await_args.kwargs["user"] is other_member
-    assert mock_other_load.await_args.kwargs["use_cache"] is False
+    assert mock_other_load.await_args.kwargs["use_cache"] is True
     assert mock_other_load.await_args.kwargs["include_classicrank"] is True
     assert isinstance(mock_other_load.await_args.kwargs["ctx"], GuildContext)
     assert mock_other_load.await_args.kwargs["ctx"].guild_id == 111
@@ -446,7 +464,7 @@ async def test_handle_slash_characters_list_cases():
     mock_err_followup.assert_awaited_once_with(interaction=err_interaction, message=GENERIC_ERROR)
 
 
-async def test_handle_slash_characters_view_autocomplete_cases():
+async def test_handle_slash_characters_view_autocomplete_cases(caplog):
     dm_interaction = _make_interaction(guild_id=None, raw_guild_id=None)
     assert await handle_slash_characters_view_autocomplete(interaction=dm_interaction, current="as") == []
 
@@ -481,6 +499,24 @@ async def test_handle_slash_characters_view_autocomplete_cases():
         )
     assert err_choices == []
     assert get_command_metric_outcome(target=error_interaction) is MetricOutcome.DB_ERROR
+
+    caplog.clear()
+    timeout_interaction = _make_interaction(guild_id=111)
+    with (
+        patch(
+            "handlers.user_characters.slash.search_user_character_candidates",
+            new=AsyncMock(side_effect=TimeoutError("cold wake")),
+        ),
+        caplog.at_level("WARNING", logger="handlers.user_characters.slash"),
+    ):
+        timed_out_choices = await handle_slash_characters_view_autocomplete(
+            interaction=timeout_interaction,
+            current="as",
+        )
+    assert timed_out_choices == []
+    assert get_command_metric_outcome(target=timeout_interaction) is MetricOutcome.DB_ERROR
+    assert any(rec.levelname == "WARNING" and "Timed out" in rec.message for rec in caplog.records)
+    assert not any(rec.levelname == "ERROR" for rec in caplog.records)
 
 
 async def test_handle_slash_characters_view_cases(caplog):

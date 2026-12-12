@@ -9,8 +9,8 @@ Each Discord user can maintain a personal recurring weekly availability schedule
 | Command | Visibility | What it does |
 | :--- | :--- | :--- |
 | `/availability view [user] [public]` | Ephemeral *(or public with `public: true`)* | Shows the effective **Next 7 Days** plus any upcoming special dates beyond day 7. Private views convert times to your configured timezone (or UTC if unset) and include **Edit Weekly**, **Edit Special**, and **Clear** buttons on your own card; public cards render in **UTC** with a **View in My Timezone** button for any viewer. |
-| `/availability edit` | Ephemeral modal | Opens a pre-filled multi-line editor for your recurring weekly schedule (leave blank to clear weekly hours). |
-| `/availability special` | Ephemeral modal | Opens a pre-filled multi-line editor for all of your active special hours and days off (leave blank to clear all special hours). |
+| `/availability edit` | Ephemeral prompt + modal | Defers ephemerally and posts a prompt card holding your loaded schedule (`AvailabilityEditLauncherView`) that opens the pre-filled weekly schedule modal in 1 click (leave blank to clear weekly hours). |
+| `/availability special` | Ephemeral prompt + modal | Defers ephemerally and posts a prompt card holding your loaded overrides (`AvailabilityEditLauncherView`) that opens the pre-filled special hours editor in 1 click (leave blank to clear all special hours). |
 | `/availability clear [scope]` | Ephemeral confirmation | Prompts before clearing `all` saved availability, `weekly` hours only, or `special` hours only. |
 | `/availability pause [user]` | Ephemeral status | Pauses your availability so you are hidden from `/party availability` searches (`user` is admin only). |
 | `/availability unpause [user]` | Ephemeral status | Resumes your paused availability so you appear in `/party availability` searches again (`user` is admin only). |

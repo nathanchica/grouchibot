@@ -1,3 +1,4 @@
+import asyncio
 import logging
 
 import discord
@@ -5,6 +6,7 @@ from discord import app_commands
 
 from data.metrics.constants import MetricOutcome
 from handlers.common import (
+    AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS,
     extract_namespace_user_id,
     mark_command_error_outcome,
     set_command_metric_outcome,
@@ -80,14 +82,25 @@ async def handle_slash_characters_remove_autocomplete(
         target_id if target_id is not None and target_id != interaction.user.id else interaction.user
     )
     try:
-        candidates = await search_user_character_candidates(
-            user=search_user,
-            actor=interaction.user,
-            ctx=ctx,
-            query=current,
-            use_cache=True,
+        candidates = await asyncio.wait_for(
+            search_user_character_candidates(
+                user=search_user,
+                actor=interaction.user,
+                ctx=ctx,
+                query=current,
+                use_cache=True,
+            ),
+            timeout=AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS,
         )
     except AdminPermissionError:
+        return []
+    except TimeoutError as err:
+        mark_command_error_outcome(target=interaction, exc=err)
+        logger.warning(
+            "Timed out loading character autocomplete candidates for user %s in server %s",
+            interaction.user.id,
+            ctx.guild_id,
+        )
         return []
     except Exception as err:
         mark_command_error_outcome(target=interaction, exc=err)
@@ -120,11 +133,22 @@ async def handle_slash_characters_view_autocomplete(
         return []
 
     try:
-        candidates = await search_user_character_candidates(
-            user=interaction.user,
-            query=current,
-            use_cache=True,
+        candidates = await asyncio.wait_for(
+            search_user_character_candidates(
+                user=interaction.user,
+                query=current,
+                use_cache=True,
+            ),
+            timeout=AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS,
         )
+    except TimeoutError as err:
+        mark_command_error_outcome(target=interaction, exc=err)
+        logger.warning(
+            "Timed out loading character view autocomplete candidates for user %s in server %s",
+            interaction.user.id,
+            ctx.guild_id,
+        )
+        return []
     except Exception as err:
         mark_command_error_outcome(target=interaction, exc=err)
         logger.warning(
@@ -291,7 +315,7 @@ async def handle_slash_characters_list(
     try:
         snapshot = await load_user_characters(
             user=target,
-            use_cache=False,
+            use_cache=True,
             include_classicrank=True,
             ctx=ctx,
         )

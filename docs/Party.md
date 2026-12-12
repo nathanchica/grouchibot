@@ -141,7 +141,7 @@ All commands must run in a **server channel**. "Admin" follows `utils/perms.py` 
 
 ### Slash Commands (`/party ...`)
 
-Slash commands provide an `Interaction` directly, so modal-backed commands (`create`, `edit`, `join`, and `add` without `user`) open their modal **immediately in one step** without needing a launcher card! Validation and permission failures always reply **ephemerally**.
+Slash commands provide an `Interaction` directly, so zero-DB modal commands (`create`, `join`, and `add` without `user`) open their modal **immediately in one step** optimistically after synchronous validation (with full eligibility/permission checks enforced on deferred modal submission), while pre-filled `/party edit` defers **ephemerally** and replies with a 1-button `PartyLauncherView` holding the loaded party details. Validation and permission failures always reply **ephemerally**.
 
 All `<alias>` parameters support **context-aware Discord autocomplete** (max `25` choices, sorted alphabetically by `alias`, displaying e.g. `alias — Name`):
 - `view`, `join`, `availability`: Matching parties in the server.
@@ -155,13 +155,13 @@ All `<alias>` parameters support **context-aware Discord autocomplete** (max `25
 | `/party list` | Any member | Displays the public paginated list of all server parties sorted alphabetically by alias. |
 | `/party view <alias>` | Any member | Displays the public `PartyInfoView` card with leaders list and quick-action buttons. |
 | `/party availability <alias> [when]` | Any member *(timezone required)* | Displays a public paginated list of active `<alias>` members available at `<when>` (defaulting to `now`), ordered by character level descending. |
-| `/party join <alias>` | Any member *(leaders/admins for private)* | Validates `public` (or leader/admin for `private`) + non-member, immediately opens the **Join Party** modal, assigns the party role, and posts a public non-pinging join confirmation on submit. |
+| `/party join <alias>` | Any member *(leaders/admins for private)* | Validates alias syntax synchronously and immediately opens the **Join Party** modal optimistically; deferred modal submit validates access (`public` vs. `private`) and non-membership, assigns the party role, and posts a public non-pinging join confirmation. |
 | `/party leave <alias>` | Party members | Removes caller from `<alias>`, unassigns the party role (preserving `leader_ids`), and posts a public non-pinging confirmation (noting empty private leaderless recovery if applicable). |
 | `/party self <alias>` | Party members | Sends an **ephemeral** card showing caller's membership details for `<alias>` with the **Edit My Info** button. |
-| `/party add <alias> [user]` | Leader or Server Admin | When `user` is omitted, validates permission/capacity and immediately opens the **Add members** modal (allowing up to 25 server members to be selected as `Permanent` or `Temporary` with an optional duration) and posts a public non-pinging confirmation on submit. When `user` is provided, immediately adds `user` (a `discord.Member`) as a permanent member, assigns the party role, and posts a public non-pinging confirmation. |
+| `/party add <alias> [user]` | Leader or Server Admin | When `user` is omitted, validates alias syntax synchronously and immediately opens the **Add members** modal optimistically (allowing up to 25 server members to be selected as `Permanent` or `Temporary` with an optional duration); deferred modal submit enforces leader/admin permissions and capacity and posts a public non-pinging confirmation. When `user` is provided, immediately adds `user` (a `discord.Member`) as a permanent member, assigns the party role, and posts a public non-pinging confirmation. |
 | `/party remove <alias> <user>` | Leader or Server Admin | Removes `user` (`discord.User`, works even if they left the server) from `<alias>`, unassigns the party role if present (preserving `leader_ids`), and posts a public non-pinging confirmation. |
 | `/party move <user> <from_party> <to_party>` | Destination Leader or Server Admin | Moves `user` (`discord.Member`) from `from_party` to `to_party` as a permanent member (or adds to `to_party` if absent from `from_party`; keeps existing `to_party` membership as-is if already a member), preserves `leader_ids`, updates party roles, and posts a public non-pinging confirmation. |
-| `/party edit <alias>` | Leader or Server Admin | Validates leader/admin, immediately opens the pre-populated **Edit Party** modal, renames `Party-<alias>` if `alias` changed, and posts a public non-pinging update summary on submit. |
+| `/party edit <alias>` | Leader or Server Admin | Defers ephemerally, validates leader/admin access, and sends an ephemeral launcher holding the pre-loaded **Edit Party** modal button; on submit, renames `Party-<alias>` if `alias` changed and posts a public non-pinging update summary. |
 | `/party promote <alias> <user>` | Leader or Server Admin | Promotes a server member (`discord.Member`) to leader and posts a public non-pinging confirmation (mention `promote @u1 @u2` also supports multiple mentions). |
 | `/party demote <alias> <user>` | Leader or Server Admin | Removes party leader status from `user` (`discord.User`, works for non-member or departed leaders) and posts a public non-pinging confirmation, noting if the party becomes leaderless or requires admin-only recovery if empty and private (mention `demote @u1 @u2` also supports multiple mentions). |
 | `/party delete <alias>` | Leader or Server Admin | Prompts for **ephemeral** confirmation, then deletes `<alias>` and its Discord role and posts a public confirmation. |
@@ -202,9 +202,9 @@ Discord prohibits `TextInput` on message views, and mention commands have no `In
    - **Membership Type** (`RadioGroup`, required: `Permanent` [`default=True`] / `Temporary (30m default)`)
    - **Temporary Duration** (`TextInput`, optional, placeholder `e.g. 30m, 1h 30m, 2d (ignored if Permanent)`)
 
-### Launcher Cards (Mention Commands Only)
+### Launcher Cards (Mention Commands & Ephemeral Slash Prompts)
 
-For `@grouchibot party create`, `@grouchibot party <alias> edit`, `@grouchibot party join <alias>`, and `@grouchibot party <alias> add` (without `@user...`):
+For `@grouchibot party create`, `@grouchibot party <alias> edit`, `@grouchibot party join <alias>`, `@grouchibot party <alias> add` (without `@user...`), and ephemeral `/party edit <alias>`:
 - Bot replies with a caller-only `LayoutView` card (`timeout=300`):
   - `create`, `join`, and `add`: `[Create Party]` / `[Join Party]` / `[Add members]` + `[Cancel]`
   - `edit`: `[Edit Party]` + `[Delete]` (danger/red) + `[Cancel]`
@@ -220,9 +220,9 @@ Displays a dual-mode `LayoutView` card keyed by `party.id` (so alias renames dur
    - **Header & metadata:** ``## [alias] Name `Category` `` title (with markdown-escaped `alias` and `name`, plus inline category pill), `-# [<@&role_id> • ]X member(s)` subtext line showing a non-pinging `<@&role_id>` pill on the left when the party's role exists (omitted for roleless or deleted-role parties; `*(Invite-only)*` appended only when `access == "private"`), and description (if set).
    - **Leaders section (`### Leaders`):** Lists up to **25** party leaders in stored promotion order using clickable masked profile links (`[Name](https://discord.com/users/{id})`, truncated to `16` chars, **no bios** and no non-member tag). When the party has no leaders, displays `This party currently has no leaders.`.
    - **Action buttons (single `ActionRow`):**
-     - **Join** *(shared)* — Validates party is `public` (or clicker is a party leader or server admin for `private`) and clicker is not already a member; opens **Join Party Modal**, and refreshes the card in-place on submit.
+     - **Join** *(shared)* — Opens the **Join Party Modal** optimistically using the card's `party_id`/`alias` (enforcing `public` vs. `private` access and non-membership on deferred submit), and refreshes the card in-place on submit.
      - **View members** *(caller-only)* — Loads the 15-member paginated roster (member leaders first, sorted oldest-first by join date; non-member leaders are omitted) and switches the card in-place to **Members Mode**.
-     - **My info** *(shared)* — Validates clicker is a member; immediately opens the pre-populated **Edit My Info Modal** in 1 click, and refreshes the card in-place on submit.
+     - **My info** *(shared)* — Defers ephemerally, verifies membership and loads the caller's party details, sends an ephemeral `PartySelfView` card with an **Edit My Info** button opening the pre-populated **Edit My Info Modal** in 0 DB calls, and silently refreshes the parent card on submit.
      - **Leave** *(shared)* — Validates clicker is a member; removes them (preserving leadership) and refreshes the card live (sending an ephemeral notice if an empty `private` party is also leaderless).
    - *(If the party was deleted externally, any button click replies ephemerally with `"This party no longer exists"` and updates/disables the card in-place.)*
 

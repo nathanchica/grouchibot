@@ -45,12 +45,10 @@ from services.party.types import (
     JoinPartyResult,
     LeavePartyResult,
     MovePartyMemberOutcome,
-    PartyAddContext,
     PartyAvailabilityResult,
     PartyDeleteContext,
     PartyEditContext,
     PartyInfoCardData,
-    PartyJoinContext,
     PartyListViewData,
     PartyRef,
     PartySelfInfoResult,
@@ -62,8 +60,9 @@ from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
 from views.party.availability_view import PartyAvailabilityView
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.info_view import PartyInfoView
+from views.party.launcher_view import PartyLauncherView
 from views.party.list_view import PartyListView
-from views.party.modals import AddPartyMembersModal, CreatePartyModal, EditPartyModal, JoinPartyModal
+from views.party.modals import AddPartyMembersModal, CreatePartyModal, JoinPartyModal
 from views.party.self_view import PartySelfView
 
 
@@ -201,6 +200,22 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
     assert len(choices[0].name) == 100
     assert choices[1].name == "p00 — Party 0"
     assert choices[1].value == "p00"
+
+    # TimeoutError fails safely with [] and logs WARNING without ERROR.
+    timeout_ix = _make_interaction()
+    with patch(
+        "handlers.party.slash.load_party_autocomplete_candidates",
+        new=AsyncMock(side_effect=TimeoutError("cold wake")),
+    ):
+        assert (
+            await handle_slash_party_alias_autocomplete(
+                interaction=timeout_ix,
+                current="",
+                scope="all",
+            )
+            == []
+        )
+    assert get_command_metric_outcome(target=timeout_ix) is MetricOutcome.DB_ERROR
 
     # Exceptions fail safely with [].
     with patch(
@@ -426,26 +441,22 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
     assert second_call.kwargs["ephemeral"] is True
     done_view.stop()
 
-    # /party join error before modal -> ephemeral notice without defer
+    # /party join invalid alias -> ephemeral notice without defer
     bad_join_ix = _make_interaction()
-    with patch(
-        "handlers.party.slash.prepare_party_join",
-        new=AsyncMock(
-            side_effect=PartyError.private_join(alias="zak"),
-        ),
-    ):
-        await handle_slash_party_join(interaction=bad_join_ix, alias="zak")
+    await handle_slash_party_join(interaction=bad_join_ix, alias="bad alias!")
+    bad_join_ix.response.defer.assert_not_awaited()
     bad_join_ix.response.send_message.assert_awaited_once()
     assert bad_join_ix.response.send_message.await_args.kwargs["ephemeral"] is True
+    assert get_command_metric_outcome(target=bad_join_ix) is MetricOutcome.REJECTED
     bad_join_ix.response.send_modal.assert_not_awaited()
 
-    # /party join success -> opens modal, submits public non-pinging embed
+    # /party join success -> opens modal optimistically with PartyRef.by_alias, submits public non-pinging embed
     join_ix = _make_interaction()
-    with patch("handlers.party.slash.prepare_party_join", new=AsyncMock(return_value=PartyJoinContext(party=party))):
-        await handle_slash_party_join(interaction=join_ix, alias="zak")
+    await handle_slash_party_join(interaction=join_ix, alias="ZAK")
     join_ix.response.defer.assert_not_awaited()
     join_modal = join_ix.response.send_modal.await_args.args[0]
     assert isinstance(join_modal, JoinPartyModal)
+    assert join_modal.party_ref == PartyRef.by_alias("zak")
 
     join_submit_ix = _make_interaction()
     with patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0xABCDEF)):
@@ -458,47 +469,62 @@ async def test_slash_modal_create_join_edit_open_modals_without_defer_and_post_p
     allowed = join_submit_ix.response.send_message.await_args.kwargs["allowed_mentions"]
     assert not allowed.users and not allowed.roles and not allowed.everyone
 
-    # /party edit unexpected error -> generic ephemeral notice; success -> opens modal + public embed
+    # /party edit unexpected error -> defers ephemerally and edits original response with GENERIC_ERROR;
+    # success -> sends ephemeral PartyLauncherView + public followup embed on submit
     err_edit_ix = _make_interaction()
     with patch("handlers.party.slash.prepare_party_edit", new=AsyncMock(side_effect=RuntimeError("db down"))):
         await handle_slash_party_edit(interaction=err_edit_ix, alias="zak")
-    err_edit_ix.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+    err_edit_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+    assert err_edit_ix.edit_original_response.await_args.kwargs["content"] == GENERIC_ERROR
+
+    perm_edit_ix = _make_interaction()
+    with patch(
+        "handlers.party.slash.prepare_party_edit",
+        new=AsyncMock(side_effect=PartyError.permission_denied(action="edit", alias="zak")),
+    ):
+        await handle_slash_party_edit(interaction=perm_edit_ix, alias="zak")
+    perm_edit_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+    assert get_command_metric_outcome(target=perm_edit_ix) is MetricOutcome.REJECTED
+    assert "Only a party leader or a server admin" in perm_edit_ix.edit_original_response.await_args.kwargs["content"]
 
     edit_ix = _make_interaction()
-    with patch("handlers.party.slash.prepare_party_edit", new=AsyncMock(return_value=PartyEditContext(party=party))):
+    with (
+        patch("handlers.party.slash.prepare_party_edit", new=AsyncMock(return_value=PartyEditContext(party=party))),
+        patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0xABCDEF)),
+    ):
         await handle_slash_party_edit(interaction=edit_ix, alias="zak")
-    edit_ix.response.defer.assert_not_awaited()
-    edit_modal = edit_ix.response.send_modal.await_args.args[0]
-    assert isinstance(edit_modal, EditPartyModal)
+    edit_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+    edit_ix.response.send_modal.assert_not_awaited()
+    edit_launcher = edit_ix.edit_original_response.await_args.kwargs["view"]
+    assert isinstance(edit_launcher, PartyLauncherView)
+    assert edit_launcher.mode == "edit"
+    assert edit_launcher.is_ephemeral is True
+    assert edit_launcher.delete_button is None
+    assert edit_launcher.party is party
 
     edit_submit_ix = _make_interaction(response_done=True)
     with patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0xABCDEF)):
-        await edit_modal.on_success(edit_submit_ix, EditPartyResult(previous=party, party=party))
+        assert edit_launcher.on_edit_submitted is not None
+        await edit_launcher.on_edit_submitted(edit_submit_ix, EditPartyResult(previous=party, party=party))
     edit_embed = edit_submit_ix.followup.send.await_args.kwargs["embed"]
     assert "Updated party **Zakum Run** (`zak`)" in edit_embed.description
+    edit_launcher.stop()
 
-    # /party add without user -> preflight errors ephemerally without defer; success opens AddPartyMembersModal
+    # /party add without user -> invalid alias rejects ephemerally without defer;
+    # valid alias opens AddPartyMembersModal optimistically with PartyRef.by_alias
     bad_add_ix = _make_interaction()
-    with patch(
-        "handlers.party.slash.prepare_party_add",
-        new=AsyncMock(side_effect=PartyError.permission_denied(action="add", alias="zak")),
-    ):
-        await handle_slash_party_add(interaction=bad_add_ix, alias="zak")
+    await handle_slash_party_add(interaction=bad_add_ix, alias="bad alias!")
     bad_add_ix.response.defer.assert_not_awaited()
     assert bad_add_ix.response.send_message.await_args.kwargs["ephemeral"] is True
+    assert get_command_metric_outcome(target=bad_add_ix) is MetricOutcome.REJECTED
     bad_add_ix.response.send_modal.assert_not_awaited()
 
-    err_add_ix = _make_interaction()
-    with patch("handlers.party.slash.prepare_party_add", new=AsyncMock(side_effect=RuntimeError("db down"))):
-        await handle_slash_party_add(interaction=err_add_ix, alias="zak")
-    err_add_ix.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
-
     modal_add_ix = _make_interaction()
-    with patch("handlers.party.slash.prepare_party_add", new=AsyncMock(return_value=PartyAddContext(party=party))):
-        await handle_slash_party_add(interaction=modal_add_ix, alias="zak")
+    await handle_slash_party_add(interaction=modal_add_ix, alias="ZAK")
     modal_add_ix.response.defer.assert_not_awaited()
     add_modal = modal_add_ix.response.send_modal.await_args.args[0]
     assert isinstance(add_modal, AddPartyMembersModal)
+    assert add_modal.party_ref == PartyRef.by_alias("zak")
     assert add_modal.author_id == 222
 
     add_submit_ix = _make_interaction()

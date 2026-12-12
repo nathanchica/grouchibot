@@ -449,6 +449,16 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     )
     on_joined.assert_awaited_once_with(ok_join_ix, join_result)
 
+    # JoinPartyModal supports PartyRef.by_alias (used by zero-DB slash /party join) and requires party or party_id.
+    with pytest.raises(ValueError, match="party_id or party is required"):
+        JoinPartyModal(party_alias="zak")
+    alias_join_modal = JoinPartyModal(party=PartyRef.by_alias("zak"), party_alias="zak", author_id=200)
+    assert alias_join_modal.party_ref == PartyRef.by_alias("zak")
+    assert alias_join_modal.party_id is None
+    alias_join_ix = _make_interaction(user_id=200)
+    await alias_join_modal.on_submit(alias_join_ix)  # type: ignore[arg-type]
+    assert join_service_mock.await_args.kwargs["party"] == PartyRef.by_alias("zak")
+
     # PartySelfModal: 1 item (Bio only) for permanent member; 2 items (Checkbox + Bio) for temporary member.
     perm_member = make_party_member(user_id=100, joined_at=now, bio="Bishop")
     perm_modal = PartySelfModal(
@@ -511,6 +521,41 @@ async def test_join_and_self_modals_enforce_item_layouts_and_upgrade_only_rules(
     db_err_ix.delete_original_response.assert_not_awaited()
     db_err_ix.followup.send.assert_not_awaited()
     _assert_edited_ephemeral_notice(db_err_ix.edit_original_response, GENERIC_ERROR)
+
+    # PartySelfModal invokes on_not_member on pre-commit PartyError.not_member, but not post-commit.
+    on_not_member = AsyncMock()
+    not_member_err = PartyError.not_member(alias="zak", user_id="200", action="self")
+    not_member_modal = PartySelfModal(
+        party_id=party.id,
+        party_alias="zak",
+        member=temp_member,
+        on_success=AsyncMock(),
+        on_not_member=on_not_member,
+        response_mode="update_message",
+    )
+    monkeypatch.setattr(
+        modals_module,
+        "update_party_self_info",
+        AsyncMock(side_effect=not_member_err),
+    )
+    nm_ix = _make_interaction(user_id=200)
+    await not_member_modal.on_submit(nm_ix)  # type: ignore[arg-type]
+    on_not_member.assert_awaited_once_with(nm_ix, not_member_err)
+
+    on_not_member.reset_mock()
+    monkeypatch.setattr(modals_module, "update_party_self_info", AsyncMock(return_value=self_result))
+    post_err_modal = PartySelfModal(
+        party_id=party.id,
+        party_alias="zak",
+        member=temp_member,
+        on_success=AsyncMock(side_effect=not_member_err),
+        on_not_member=on_not_member,
+        response_mode="update_message",
+    )
+    post_nm_ix = _make_interaction(user_id=200)
+    await post_err_modal.on_submit(post_nm_ix)  # type: ignore[arg-type]
+    on_not_member.assert_not_awaited()
+    assert "The change succeeded, but the display could not be updated." in post_nm_ix.followup.send.call_args.args[0]
 
 
 async def test_modal_post_commit_on_success_failure_reports_saved_change_instead_of_retry_error(
@@ -646,6 +691,12 @@ async def test_add_party_members_modal_layout_resolution_and_submission_paths(
 
     on_added = AsyncMock()
     on_deleted = AsyncMock()
+    with pytest.raises(ValueError, match="party_id or party is required"):
+        AddPartyMembersModal(party_alias="zak")
+    alias_add_modal = AddPartyMembersModal(party=PartyRef.by_alias("zak"), party_alias="zak", author_id=100)
+    assert alias_add_modal.party_ref == PartyRef.by_alias("zak")
+    assert alias_add_modal.party_id is None
+
     modal = AddPartyMembersModal(
         party_id=party.id,
         party_alias="zak",

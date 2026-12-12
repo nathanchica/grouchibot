@@ -145,7 +145,7 @@ async def test_handle_slash_settings_view_rejects_dm_and_renders_ephemeral_read_
         await handle_slash_settings_view(interaction=interaction)
 
     interaction.response.defer.assert_awaited_once_with(ephemeral=True)
-    mock_load.assert_awaited_once_with(user=interaction.user, use_cache=False)
+    mock_load.assert_awaited_once_with(user=interaction.user, use_cache=True)
     mock_color.assert_awaited_once_with(guild_id=111)
     kwargs = _assert_allowed_mentions_none(interaction.edit_original_response)
     view = kwargs["view"]
