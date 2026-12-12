@@ -1,12 +1,14 @@
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import discord
 import pytest
 
 from core.command_resolution import (
     extract_interaction_option_value,
     interaction_timing_key,
     record_actor_if_guild_human,
+    resolve_guild_id,
     resolve_interaction_command_name,
     resolve_mention_command_name,
 )
@@ -105,3 +107,25 @@ def test_record_actor_if_guild_human_records_human_guild_users():
     mock_record.assert_called_once()
     assert mock_record.call_args.kwargs["server_id"] == 1
     assert mock_record.call_args.kwargs["user_id"] == 5
+
+
+@pytest.mark.parametrize(
+    ("guild_id_attr", "raw_guild_id", "expected"),
+    [
+        (111, 999, 111),
+        (None, 222, 222),
+        (None, True, None),
+        (None, "222", None),
+        (None, None, None),
+    ],
+)
+def test_resolve_guild_id(guild_id_attr: int | None, raw_guild_id: object, expected: int | None):
+    interaction = MagicMock(spec=discord.Interaction)
+    if guild_id_attr is None:
+        interaction.guild = None
+    else:
+        interaction.guild = MagicMock(spec=discord.Guild)
+        interaction.guild.id = guild_id_attr
+    interaction.guild_id = raw_guild_id
+
+    assert resolve_guild_id(interaction) == expected

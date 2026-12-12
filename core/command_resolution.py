@@ -159,3 +159,15 @@ def record_actor_if_guild_human(*, guild_id: int | None, user: object, user_type
             user_id=user_id,
             user_type=to_metric_actor_type(user_type=user_type),
         )
+
+
+def resolve_guild_id(interaction: discord.Interaction) -> int | None:
+    """Returns the guild ID for `interaction`, preferring `interaction.guild.id` over the raw `guild_id` payload."""
+    guild = getattr(interaction, "guild", None)
+    guild_id = getattr(guild, "id", None)
+    if guild_id is not None:
+        return guild_id
+    raw_guild_id = getattr(interaction, "guild_id", None)
+    if isinstance(raw_guild_id, int) and not isinstance(raw_guild_id, bool):
+        return raw_guild_id
+    return None
