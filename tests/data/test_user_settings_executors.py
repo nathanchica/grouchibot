@@ -50,14 +50,14 @@ async def test_select_user_settings_compiles_pg_sql_and_options():
 
 
 async def test_upsert_user_settings_row_handles_unset_explicit_timezone_and_clear():
-    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
-    saved_default = UserSettings(user_id=222, timezone=None, created_at=now, updated_at=now)
+    saved_default = UserSettings(user_id=222, timezone=None, created_at=curr_time, updated_at=curr_time)
     default_result = MagicMock()
     default_result.scalar_one.return_value = saved_default
     session.execute.return_value = default_result
 
-    result = await upsert_user_settings_row(session=session, user_id=222, curr_time=now, timezone=UNSET)
+    result = await upsert_user_settings_row(session=session, user_id=222, curr_time=curr_time, timezone=UNSET)
     assert result is saved_default
 
     statement = session.execute.await_args.args[0]
@@ -67,13 +67,13 @@ async def test_upsert_user_settings_row_handles_unset_explicit_timezone_and_clea
     assert "created_at = excluded.created_at" not in sql
     assert "timezone" not in sql.split("RETURNING")[0]
     assert params["user_id"] == 222
-    assert params["created_at"] == now
-    assert params["updated_at"] == now
+    assert params["created_at"] == curr_time
+    assert params["updated_at"] == curr_time
     assert statement._execution_options.get("populate_existing") is True
 
     # Explicit timezone value
     session.execute.reset_mock()
-    saved_tz = UserSettings(user_id=222, timezone="America/Los_Angeles", created_at=now, updated_at=now)
+    saved_tz = UserSettings(user_id=222, timezone="America/Los_Angeles", created_at=curr_time, updated_at=curr_time)
     tz_result = MagicMock()
     tz_result.scalar_one.return_value = saved_tz
     session.execute.return_value = tz_result
@@ -81,7 +81,7 @@ async def test_upsert_user_settings_row_handles_unset_explicit_timezone_and_clea
     result_tz = await upsert_user_settings_row(
         session=session,
         user_id=222,
-        curr_time=now,
+        curr_time=curr_time,
         timezone="America/Los_Angeles",
     )
     assert result_tz is saved_tz
@@ -97,7 +97,7 @@ async def test_upsert_user_settings_row_handles_unset_explicit_timezone_and_clea
 
     # Explicit None clears timezone
     session.execute.reset_mock()
-    cleared_tz = UserSettings(user_id=222, timezone=None, created_at=now, updated_at=now)
+    cleared_tz = UserSettings(user_id=222, timezone=None, created_at=curr_time, updated_at=curr_time)
     cleared_result = MagicMock()
     cleared_result.scalar_one.return_value = cleared_tz
     session.execute.return_value = cleared_result
@@ -105,7 +105,7 @@ async def test_upsert_user_settings_row_handles_unset_explicit_timezone_and_clea
     result_cleared = await upsert_user_settings_row(
         session=session,
         user_id=222,
-        curr_time=now,
+        curr_time=curr_time,
         timezone=None,
     )
     assert result_cleared is cleared_tz
@@ -117,7 +117,7 @@ async def test_upsert_user_settings_row_handles_unset_explicit_timezone_and_clea
 
 
 async def test_delete_user_settings_row_returns_deleted_or_none():
-    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
 
     absent_result = MagicMock()
@@ -130,8 +130,8 @@ async def test_delete_user_settings_row_returns_deleted_or_none():
     present_result.one_or_none.return_value = SimpleNamespace(
         user_id=222,
         timezone="America/Los_Angeles",
-        created_at=now,
-        updated_at=now,
+        created_at=curr_time,
+        updated_at=curr_time,
     )
     session.execute.return_value = present_result
 
@@ -139,8 +139,8 @@ async def test_delete_user_settings_row_returns_deleted_or_none():
     assert isinstance(deleted, UserSettings)
     assert deleted.user_id == 222
     assert deleted.timezone == "America/Los_Angeles"
-    assert deleted.created_at == now
-    assert deleted.updated_at == now
+    assert deleted.created_at == curr_time
+    assert deleted.updated_at == curr_time
 
     delete_statement = session.execute.await_args.args[0]
     del_sql, del_params = _compile_pg(delete_statement)

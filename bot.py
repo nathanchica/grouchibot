@@ -615,7 +615,7 @@ class GrouchiBot(commands.Bot):
         if not (self.connect_db and is_client_initialized()):
             return False
         try:
-            await sweep_expired_special_availability(now=curr_time)
+            await sweep_expired_special_availability(curr_time=curr_time)
         except Exception:
             logger.exception("Background availability override expiration sweep failed")
             return False

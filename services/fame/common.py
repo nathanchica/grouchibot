@@ -182,7 +182,7 @@ async def persist_fame_message_safely(
     reply_message_id: int | None = None,
 ) -> bool:
     """Persists a tracked `FameMessage`, logging and returning False on DB errors without failing the command."""
-    curr_time = resolve_now(now=ctx.now)
+    curr_time = resolve_now(curr_time=ctx.curr_time)
     try:
         await create_fame_message(
             message_id=message_id,
@@ -241,7 +241,7 @@ async def load_server_fame_board_page(
     """Loads one paginated server fame leaderboard page from PostgreSQL."""
     return await get_user_fame_totals(
         server_id=server_id,
-        curr_time=resolve_now(now=curr_time),
+        curr_time=resolve_now(curr_time=curr_time),
         page=page,
         page_size=page_size,
         lookback=DEFAULT_FAME_BOARD_LOOKBACK,
@@ -263,7 +263,7 @@ async def load_server_fame_board(
             server_id=ctx.guild_id,
             page=page,
             page_size=page_size,
-            curr_time=ctx.now,
+            curr_time=ctx.curr_time,
         ),
         get_embed_color(guild_id=ctx.guild_id),
     )

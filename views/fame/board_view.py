@@ -55,7 +55,7 @@ class _PaginationButton(discord.ui.Button["FameBoardView"]):
                     server_id=ctx.guild_id,
                     page=target_page,
                     page_size=view.page_size,
-                    curr_time=ctx.now,
+                    curr_time=ctx.curr_time,
                 )
             except Exception as err:
                 logger.exception("Failed to load fame board page %s in server %s", target_page, ctx.guild_id)

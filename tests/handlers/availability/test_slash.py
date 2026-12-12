@@ -99,14 +99,14 @@ def _make_effective_view(
     target_has_availability: bool = True,
     target_is_paused: bool = False,
 ) -> EffectiveAvailabilityView:
-    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
-    tz_info = get_timezone_info(iana="UTC" if forced_utc else "America/Los_Angeles", now=now)
+    curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    tz_info = get_timezone_info(iana="UTC" if forced_utc else "America/Los_Angeles", curr_time=curr_time)
     return EffectiveAvailabilityView(
         target_user_id=222 if is_self else 333,
         is_self=is_self,
         target_has_timezone=True,
         target_has_availability=target_has_availability,
-        updated_at=now if target_has_availability else None,
+        updated_at=curr_time if target_has_availability else None,
         display_timezone=tz_info,
         viewer_has_timezone=not forced_utc,
         effective_days=(
@@ -125,8 +125,8 @@ def _make_effective_view(
 
 
 def _make_state(*, with_tz: bool = True, weekly: bool = True, active_ov: bool = False, expired_ov: bool = False):
-    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
-    tz_info = get_timezone_info(iana="America/Los_Angeles", now=now) if with_tz else None
+    curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    tz_info = get_timezone_info(iana="America/Los_Angeles", curr_time=curr_time) if with_tz else None
     weekly_windows = (LocalAvailabilityWindow(0, 1080, 1380),) if weekly else ()
     active = (
         (

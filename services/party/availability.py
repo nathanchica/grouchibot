@@ -84,7 +84,7 @@ async def load_party_availability(
     lookahead = require_positive_int(value=lookahead_days, name="lookahead_days")
     normalized_oid, validated_alias = normalize_party_lookup_args(party=party)
     party_ctx = to_party_ctx(ctx=ctx)
-    curr_time = resolve_now(now=party_ctx.now)
+    curr_time = resolve_now(curr_time=party_ctx.curr_time)
 
     settings = await get_user_settings(user_id=requester_id, use_cache=True)
     if settings.timezone is None:
@@ -183,7 +183,7 @@ async def load_party_availability(
         try:
             classicrank_lookup = await lookup_classicrank_characters(
                 names=[char.name for char in first_chars.values()],
-                now=curr_time,
+                curr_time=curr_time,
             )
         except ClassicRankError as err:
             if err.code is not ClassicRankErrorCode.AUTH_FAILED:

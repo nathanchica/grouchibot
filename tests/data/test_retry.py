@@ -233,7 +233,7 @@ async def test_run_transaction_resets_commit_started_across_attempts(monkeypatch
 
 
 async def test_config_and_timeout_handlers_retry_policies(monkeypatch):
-    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     read_attempts = 0
 
     @asynccontextmanager
@@ -274,7 +274,7 @@ async def test_config_and_timeout_handlers_retry_policies(monkeypatch):
     monkeypatch.setattr(client, "get_transaction", flaky_commit_tx)
     monkeypatch.setattr(config_executors, "upsert_server_config_row", fake_upsert_config)
 
-    updated_cfg = await handle_update_server_config(server_id=1002, curr_time=now)
+    updated_cfg = await handle_update_server_config(server_id=1002, curr_time=curr_time)
     assert updated_cfg.server_id == 1002
     assert config_tx_attempts == 2
 
@@ -290,7 +290,7 @@ async def test_config_and_timeout_handlers_retry_policies(monkeypatch):
     monkeypatch.setattr(config_executors, "select_server_config", fake_select_missing)
 
     with pytest.raises(NoResultFound) as exc_info:
-        await handle_update_server_config(server_id=1002, curr_time=now, admin_role_ids=[11])
+        await handle_update_server_config(server_id=1002, curr_time=curr_time, admin_role_ids=[11])
     assert is_database_error(exc=exc_info.value)
 
     # Timeout upsert retries commit-phase drop (idempotent=True), while delete does not (idempotent=False).
@@ -320,8 +320,8 @@ async def test_config_and_timeout_handlers_retry_policies(monkeypatch):
         server_id=1003,
         user_id=2001,
         moderator_id=3001,
-        expires_at=now + timedelta(minutes=5),
-        curr_time=now,
+        expires_at=curr_time + timedelta(minutes=5),
+        curr_time=curr_time,
     )
     assert saved_timeout.user_id == 2001
     assert timeout_upsert_attempts == 2
@@ -341,12 +341,12 @@ async def test_config_and_timeout_handlers_retry_policies(monkeypatch):
     monkeypatch.setattr(client, "get_transaction", timeout_delete_tx)
     monkeypatch.setattr(timeout_executors, "delete_user_timeout_row", fake_delete_timeout)
     with pytest.raises(ConnectionResetError):
-        await handle_delete_user_timeout(server_id=1003, user_id=2001, curr_time=now)
+        await handle_delete_user_timeout(server_id=1003, user_id=2001, curr_time=curr_time)
     assert delete_attempts == 1
 
 
 async def test_fame_and_party_handlers_recreate_orm_instances_on_retry(monkeypatch):
-    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
 
     # Fame adjustment reconstructs FameTransaction instances cleanly across attempts.
     seen_tx_batches: list[list[object]] = []
@@ -379,7 +379,7 @@ async def test_fame_and_party_handlers_recreate_orm_instances_on_retry(monkeypat
         amount=1,
         sign=1,
         source=FameSource.FAME_RAISE_COMMAND,
-        curr_time=now,
+        curr_time=curr_time,
     )
     assert totals == {3: 1, 4: 1}
     assert len(seen_tx_batches) == 2
@@ -407,7 +407,7 @@ async def test_fame_and_party_handlers_recreate_orm_instances_on_retry(monkeypat
         target_ids=[3],
         reaction_emoji="👍",
         emoji_display="👍",
-        curr_time=now,
+        curr_time=curr_time,
     )
     assert len(seen_messages) == 2
     assert seen_messages[0] is not seen_messages[1]
@@ -433,7 +433,7 @@ async def test_fame_and_party_handlers_recreate_orm_instances_on_retry(monkeypat
         alias="raiders",
         category=PartyCategory.TRAINING,
         creator_id=42,
-        curr_time=now,
+        curr_time=curr_time,
     )
     assert len(seen_parties) == 2
     assert seen_parties[0] is not seen_parties[1]
@@ -441,7 +441,7 @@ async def test_fame_and_party_handlers_recreate_orm_instances_on_retry(monkeypat
 
 
 async def test_party_missing_post_write_reload_raises_no_result_found(monkeypatch):
-    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     pid_a = uuid4()
     pid_b = uuid4()
     party_a = Party(id=pid_a, server_id=1, name="Alpha", alias="alpha", category=PartyCategory.TRAINING, created_by=10)
@@ -470,7 +470,7 @@ async def test_party_missing_post_write_reload_raises_no_result_found(monkeypatc
     monkeypatch.setattr(party_executors, "select_party", fake_select_none)
 
     with pytest.raises(NoResultFound):
-        await handle_update_party(party_id=pid_a, server_id=1, curr_time=now, name="Alpha 2")
+        await handle_update_party(party_id=pid_a, server_id=1, curr_time=curr_time, name="Alpha 2")
 
     async def fake_lock_two(**_kwargs):
         return {pid_a: party_a, pid_b: party_b}
@@ -486,11 +486,13 @@ async def test_party_missing_post_write_reload_raises_no_result_found(monkeypatc
     monkeypatch.setattr(party_executors, "touch_party_updated_at", fake_touch)
 
     with pytest.raises(NoResultFound):
-        await handle_move_party_member(from_party_id=pid_a, to_party_id=pid_b, server_id=1, user_id=77, curr_time=now)
+        await handle_move_party_member(
+            from_party_id=pid_a, to_party_id=pid_b, server_id=1, user_id=77, curr_time=curr_time
+        )
 
 
 async def test_cached_reads_retry_on_cache_miss_and_cache_result(monkeypatch):
-    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     config_attempts = 0
     timeout_attempts = 0
 
@@ -532,8 +534,8 @@ async def test_cached_reads_retry_on_cache_miss_and_cache_result(monkeypatch):
     assert cfg1 is not cfg2
     assert config_attempts == 2
 
-    t1 = await handle_get_user_timeout(server_id=5001, user_id=2001, curr_time=now, use_cache=True)
-    t2 = await handle_get_user_timeout(server_id=5001, user_id=2001, curr_time=now, use_cache=True)
+    t1 = await handle_get_user_timeout(server_id=5001, user_id=2001, curr_time=curr_time, use_cache=True)
+    t2 = await handle_get_user_timeout(server_id=5001, user_id=2001, curr_time=curr_time, use_cache=True)
     assert t1 is not None and t2 is not None
     assert t1.user_id == t2.user_id == 2001
     assert t1 is not t2
@@ -541,7 +543,7 @@ async def test_cached_reads_retry_on_cache_miss_and_cache_result(monkeypatch):
 
 
 async def test_retry_logs_handler_name_and_omits_sql_parameters(monkeypatch, caplog):
-    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     pid = uuid4()
     party = Party(id=pid, server_id=1, name="Alpha", alias="alpha", category=PartyCategory.TRAINING, created_by=10)
     attempts = 0
@@ -579,7 +581,7 @@ async def test_retry_logs_handler_name_and_omits_sql_parameters(monkeypatch, cap
     monkeypatch.setattr(party_executors, "select_party", fake_select_party)
 
     with caplog.at_level(logging.WARNING, logger="grouchibot.data.retry"):
-        result = await handle_update_party(party_id=pid, server_id=1, curr_time=now, name="Alpha 2")
+        result = await handle_update_party(party_id=pid, server_id=1, curr_time=curr_time, name="Alpha 2")
 
     assert result is not None
     assert result.party is party
@@ -601,7 +603,7 @@ async def test_retry_logs_handler_name_and_omits_sql_parameters(monkeypatch, cap
 
 
 async def test_config_and_timeout_mutations_invalidate_cache_on_commit_error(monkeypatch):
-    now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     config_reads = 0
     timeout_reads = 0
     fail_commit = True
@@ -665,24 +667,24 @@ async def test_config_and_timeout_mutations_invalidate_cache_on_commit_error(mon
     assert config_reads == 2
 
     # Timeout cache is invalidated even when delete commit raises.
-    await handle_get_user_timeout(server_id=7001, user_id=2001, curr_time=now, use_cache=True)
+    await handle_get_user_timeout(server_id=7001, user_id=2001, curr_time=curr_time, use_cache=True)
     assert timeout_reads == 1
     with pytest.raises(ConnectionResetError):
-        await handle_delete_user_timeout(server_id=7001, user_id=2001, curr_time=now)
-    await handle_get_user_timeout(server_id=7001, user_id=2001, curr_time=now, use_cache=True)
+        await handle_delete_user_timeout(server_id=7001, user_id=2001, curr_time=curr_time)
+    await handle_get_user_timeout(server_id=7001, user_id=2001, curr_time=curr_time, use_cache=True)
     assert timeout_reads == 2
 
     # Expired prune returning 0 preserves cache, while commit error clears cache.
     fail_commit = False
     prune_count = 0
-    assert await handle_delete_expired_user_timeouts(curr_time=now) == 0
-    await handle_get_user_timeout(server_id=7001, user_id=2001, curr_time=now, use_cache=True)
+    assert await handle_delete_expired_user_timeouts(curr_time=curr_time) == 0
+    await handle_get_user_timeout(server_id=7001, user_id=2001, curr_time=curr_time, use_cache=True)
     assert timeout_reads == 2
 
     fail_commit = True
     with pytest.raises(ConnectionResetError):
-        await handle_delete_expired_user_timeouts(curr_time=now)
-    await handle_get_user_timeout(server_id=7001, user_id=2001, curr_time=now, use_cache=True)
+        await handle_delete_expired_user_timeouts(curr_time=curr_time)
+    await handle_get_user_timeout(server_id=7001, user_id=2001, curr_time=curr_time, use_cache=True)
     assert timeout_reads == 3
 
 

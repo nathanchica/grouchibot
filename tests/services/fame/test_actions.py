@@ -21,8 +21,8 @@ from tests.factories import make_server_config
 
 
 async def test_adjust_user_fame_raise_drop_self_and_duplicate():
-    now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
-    ctx = GuildContext(guild_id=111, now=now)
+    curr_time = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+    ctx = GuildContext(guild_id=111, curr_time=curr_time)
 
     with (
         patch("services.fame.actions.increment_users_fame", new=AsyncMock()) as mock_inc,
@@ -76,7 +76,7 @@ async def test_adjust_user_fame_raise_drop_self_and_duplicate():
         giver_id=222,
         receiver_ids=[333],
         source=FameSource.FAME_RAISE_COMMAND,
-        curr_time=now,
+        curr_time=curr_time,
         amount=1,
     )
     mock_dec.assert_awaited_once_with(
@@ -84,14 +84,14 @@ async def test_adjust_user_fame_raise_drop_self_and_duplicate():
         giver_id=222,
         receiver_ids=[333],
         source=FameSource.FAME_DROP_COMMAND,
-        curr_time=now,
+        curr_time=curr_time,
         amount=1,
     )
 
 
 async def test_set_user_fame_as_admin_authorizes_and_sets():
-    now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
-    ctx = GuildContext(guild_id=111, now=now)
+    curr_time = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+    ctx = GuildContext(guild_id=111, curr_time=curr_time)
     actor = MagicMock(spec=discord.Member)
     actor.id = 222
     config = make_server_config(server_id=111, embed_color=EmbedColor.PURPLE, admin_role_ids=[999])
@@ -120,5 +120,5 @@ async def test_set_user_fame_as_admin_authorizes_and_sets():
         giver_id=222,
         fame_by_user_id={333: 99},
         source=FameSource.FAME_SET_COMMAND,
-        curr_time=now,
+        curr_time=curr_time,
     )

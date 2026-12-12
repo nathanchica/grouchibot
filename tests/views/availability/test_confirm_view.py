@@ -105,7 +105,7 @@ def _assert_non_pinging_view_edit(mock_edit: AsyncMock, expected_view: object) -
 def _make_prepared_weekly(*, empty: bool = False) -> PreparedWeeklyAvailability:
     from utils.timezone import get_timezone_info
 
-    tz = get_timezone_info(iana="America/Los_Angeles", now=datetime(2026, 12, 10, 18, 0, tzinfo=UTC))
+    tz = get_timezone_info(iana="America/Los_Angeles", curr_time=datetime(2026, 12, 10, 18, 0, tzinfo=UTC))
     windows = () if empty else (LocalAvailabilityWindow(0, 1080, 1380), LocalAvailabilityWindow(1, 1080, 1380))
     return PreparedWeeklyAvailability(
         timezone_info=tz,
@@ -117,7 +117,7 @@ def _make_prepared_weekly(*, empty: bool = False) -> PreparedWeeklyAvailability:
 def _make_prepared_special(*, empty: bool = False) -> PreparedSpecialAvailability:
     from utils.timezone import get_timezone_info
 
-    tz = get_timezone_info(iana="America/Los_Angeles", now=datetime(2026, 12, 10, 18, 0, tzinfo=UTC))
+    tz = get_timezone_info(iana="America/Los_Angeles", curr_time=datetime(2026, 12, 10, 18, 0, tzinfo=UTC))
     overrides = (
         ()
         if empty

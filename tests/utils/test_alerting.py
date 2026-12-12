@@ -394,14 +394,14 @@ def test_redact_sensitive_text_and_build_alert_embed_payload():
 
 
 async def test_handler_delivers_deduplicates_and_caps_bursts():
-    now = [100.0]
+    curr_time = [100.0]
     session = _make_mock_session(status=204)
     handler = DiscordErrorAlertHandler(
         webhook_url=VALID_WEBHOOK_URL,
         cooldown_seconds=300.0,
         burst_window_seconds=60.0,
         max_alerts_per_window=2,
-        clock=lambda: now[0],
+        clock=lambda: curr_time[0],
         hostname="test-vm",
         session=session,
     )
@@ -428,33 +428,33 @@ async def test_handler_delivers_deduplicates_and_caps_bursts():
         assert "Suppressed" not in {f["name"] for f in call_kwargs["json"]["embeds"][0]["fields"]}
 
         # 2. Repeat within cooldown is suppressed (different dynamic arg, same template & call site)
-        now[0] = 150.0
+        curr_time[0] = 150.0
         log_guild_failure("222")
         await asyncio.sleep(0)
         assert session.post.call_count == 1
 
         # 3. Distinct errors hit global burst cap (max 2 per 60s window: t=100, t=155 -> 3rd at t=156 dropped)
-        now[0] = 155.0
+        curr_time[0] = 155.0
         test_logger.error("Second distinct failure")
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         assert session.post.call_count == 2
 
-        now[0] = 156.0
+        curr_time[0] = 156.0
         log_third_failure()
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         assert session.post.call_count == 2
 
         # 4. Once burst window slides, the 3rd error is NOT wrongly marked alerted and delivers immediately
-        now[0] = 220.0
+        curr_time[0] = 220.0
         log_third_failure()
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         assert session.post.call_count == 3
 
         # 5. Once error #1 cooldown expires, it delivers again and reports suppressed count
-        now[0] = 405.0
+        curr_time[0] = 405.0
         log_guild_failure("333")
         await asyncio.sleep(0)
         await asyncio.sleep(0)
@@ -759,14 +759,14 @@ async def test_aclose_drains_times_out_and_propagates_caller_cancellation(monkey
 
 async def test_handler_lru_eviction_and_queue_full_suppression():
     # 1. LRU eviction when max_tracked_fingerprints is exceeded
-    now = [10.0]
+    curr_time = [10.0]
     lru_session = _make_mock_session(status=204)
     lru_handler = DiscordErrorAlertHandler(
         webhook_url=VALID_WEBHOOK_URL,
         cooldown_seconds=300.0,
         max_alerts_per_window=10,
         max_tracked_fingerprints=2,
-        clock=lambda: now[0],
+        clock=lambda: curr_time[0],
         session=lru_session,
     )
     lru_logger = logging.getLogger("services.test_alerting_lru")
@@ -792,7 +792,7 @@ async def test_handler_lru_eviction_and_queue_full_suppression():
         assert lru_session.post.call_count == 3
 
         # B is still tracked and suppressed within cooldown
-        now[0] = 20.0
+        curr_time[0] = 20.0
         log_b()
         await asyncio.sleep(0)
         assert lru_session.post.call_count == 3

@@ -54,7 +54,7 @@ def _mock_session() -> MagicMock:
 
 
 async def test_select_party_and_resolve_party_id_lookup_paths():
-    now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     pid = uuid4()
     party = Party(
         id=pid,
@@ -71,7 +71,7 @@ async def test_select_party_and_resolve_party_id_lookup_paths():
     session.scalar.return_value = party
 
     # By party_id without server_id, active members only
-    loaded = await select_party(session=session, curr_time=now, party_id=pid, include_expired=False)
+    loaded = await select_party(session=session, curr_time=curr_time, party_id=pid, include_expired=False)
     assert loaded is party
     active_statement = session.scalar.await_args.args[0]
     active_sql, active_params = _compile_pg(active_statement)
@@ -83,7 +83,7 @@ async def test_select_party_and_resolve_party_id_lookup_paths():
 
     # By (server_id, alias) with include_expired=True
     session.scalar.reset_mock()
-    await select_party(session=session, curr_time=now, server_id=111, alias="boss1", include_expired=True)
+    await select_party(session=session, curr_time=curr_time, server_id=111, alias="boss1", include_expired=True)
     alias_statement = session.scalar.await_args.args[0]
     alias_sql, alias_params = _compile_pg(alias_statement)
     assert "parties.server_id =" in alias_sql
@@ -92,9 +92,9 @@ async def test_select_party_and_resolve_party_id_lookup_paths():
 
     # Invalid selectors raise ValueError
     with pytest.raises(ValueError, match="server_id is required"):
-        await select_party(session=session, curr_time=now, alias="boss1")
+        await select_party(session=session, curr_time=curr_time, alias="boss1")
     with pytest.raises(ValueError, match="Either party_id or alias"):
-        await select_party(session=session, curr_time=now, server_id=111)
+        await select_party(session=session, curr_time=curr_time, server_id=111)
 
     # resolve_party_id by party_id and by alias
     session.scalar.reset_mock()
@@ -114,17 +114,19 @@ async def test_select_party_and_resolve_party_id_lookup_paths():
 
 
 async def test_count_parties_and_select_parties_page_filters_and_projection():
-    now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     pid = uuid4()
     session = _mock_session()
 
     # Empty categories short-circuits without DB queries
-    assert await count_parties(session=session, server_id=111, curr_time=now, categories=[]) == 0
+    assert await count_parties(session=session, server_id=111, curr_time=curr_time, categories=[]) == 0
     assert (
-        await select_parties_page(session=session, server_id=111, offset=0, limit=25, curr_time=now, categories=[])
+        await select_parties_page(
+            session=session, server_id=111, offset=0, limit=25, curr_time=curr_time, categories=[]
+        )
         == []
     )
-    assert await select_parties_page(session=session, server_id=111, offset=0, limit=0, curr_time=now) == []
+    assert await select_parties_page(session=session, server_id=111, offset=0, limit=0, curr_time=curr_time) == []
     session.scalar.assert_not_awaited()
     session.execute.assert_not_awaited()
 
@@ -133,7 +135,7 @@ async def test_count_parties_and_select_parties_page_filters_and_projection():
     total = await count_parties(
         session=session,
         server_id=111,
-        curr_time=now,
+        curr_time=curr_time,
         categories=[PartyCategory.BOSS, PartyCategory.BOSS, PartyCategory.QUEST],
         alias_prefix="a_b%\\c",
         exclude_alias="skip1",
@@ -157,13 +159,13 @@ async def test_count_parties_and_select_parties_page_filters_and_projection():
     # Member-only filter omits OR; leader-only omits party_members EXISTS
     session.scalar.reset_mock()
     session.scalar.return_value = 1
-    await count_parties(session=session, server_id=111, curr_time=now, member_user_id=222)
+    await count_parties(session=session, server_id=111, curr_time=curr_time, member_user_id=222)
     member_only_sql, _ = _compile_pg(session.scalar.await_args.args[0])
     assert "FROM party_members" in member_only_sql
     assert "FROM party_leaders" not in member_only_sql
 
     session.scalar.reset_mock()
-    await count_parties(session=session, server_id=111, curr_time=now, leader_user_id=333)
+    await count_parties(session=session, server_id=111, curr_time=curr_time, leader_user_id=333)
     leader_only_sql, _ = _compile_pg(session.scalar.await_args.args[0])
     assert "FROM party_leaders" in leader_only_sql
     assert "FROM party_members" not in leader_only_sql
@@ -198,7 +200,7 @@ async def test_count_parties_and_select_parties_page_filters_and_projection():
         server_id=111,
         offset=10,
         limit=25,
-        curr_time=now,
+        curr_time=curr_time,
     )
     assert entries[0] == PartyListEntry(
         party_id=pid,
@@ -225,7 +227,7 @@ async def test_count_parties_and_select_parties_page_filters_and_projection():
 
 
 async def test_select_party_summary_and_members_and_roles():
-    now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     pid = uuid4()
     session = _mock_session()
 
@@ -233,7 +235,7 @@ async def test_select_party_summary_and_members_and_roles():
     missing_summary_result = MagicMock()
     missing_summary_result.one_or_none.return_value = None
     session.execute.return_value = missing_summary_result
-    assert await select_party_summary(session=session, server_id=111, curr_time=now, alias="boss1") is None
+    assert await select_party_summary(session=session, server_id=111, curr_time=curr_time, alias="boss1") is None
 
     # select_party_summary matched
     summary_result = MagicMock()
@@ -250,7 +252,7 @@ async def test_select_party_summary_and_members_and_roles():
         leader_ids=[222],
     )
     session.execute.return_value = summary_result
-    summary = await select_party_summary(session=session, server_id=111, curr_time=now, party_id=pid)
+    summary = await select_party_summary(session=session, server_id=111, curr_time=curr_time, party_id=pid)
     assert summary == PartySummary(
         party_id=pid,
         server_id=111,
@@ -268,18 +270,18 @@ async def test_select_party_summary_and_members_and_roles():
 
     # count_party_members active vs include_expired
     session.scalar.return_value = 5
-    assert await count_party_members(session=session, party_id=pid, curr_time=now, include_expired=False) == 5
+    assert await count_party_members(session=session, party_id=pid, curr_time=curr_time, include_expired=False) == 5
     active_count_sql, _ = _compile_pg(session.scalar.await_args.args[0])
     assert "party_members.expires_at IS NULL OR party_members.expires_at >" in active_count_sql
 
     session.scalar.return_value = None
-    assert await count_party_members(session=session, party_id=pid, curr_time=now, include_expired=True) == 0
+    assert await count_party_members(session=session, party_id=pid, curr_time=curr_time, include_expired=True) == 0
     all_count_sql, _ = _compile_pg(session.scalar.await_args.args[0])
     assert "expires_at" not in all_count_sql
 
     # select_party_members_page leaders_first=True vs False and limit <= 0
-    assert await select_party_members_page(session=session, party_id=pid, offset=0, limit=0, curr_time=now) == []
-    member = PartyMember(party_id=pid, user_id=222, joined_at=now)
+    assert await select_party_members_page(session=session, party_id=pid, offset=0, limit=0, curr_time=curr_time) == []
+    member = PartyMember(party_id=pid, user_id=222, joined_at=curr_time)
     scalars_result = MagicMock()
     scalars_result.all.return_value = [member]
     session.scalars.return_value = scalars_result
@@ -289,7 +291,7 @@ async def test_select_party_summary_and_members_and_roles():
         party_id=pid,
         offset=0,
         limit=15,
-        curr_time=now,
+        curr_time=curr_time,
         include_expired=False,
         leaders_first=True,
     )
@@ -307,7 +309,7 @@ async def test_select_party_summary_and_members_and_roles():
         party_id=pid,
         offset=15,
         limit=15,
-        curr_time=now,
+        curr_time=curr_time,
         include_expired=True,
         leaders_first=False,
     )
@@ -321,13 +323,13 @@ async def test_select_party_summary_and_members_and_roles():
     snap_missing = MagicMock()
     snap_missing.one_or_none.return_value = None
     session.execute.return_value = snap_missing
-    assert await select_party_role_snapshot(session=session, party_id=pid, server_id=111, curr_time=now) is None
+    assert await select_party_role_snapshot(session=session, party_id=pid, server_id=111, curr_time=curr_time) is None
 
     snap_no_users = MagicMock()
     snap_no_users.one_or_none.return_value = SimpleNamespace(alias="boss1", role_id=9001)
     session.execute.return_value = snap_no_users
     snapshot_empty = await select_party_role_snapshot(
-        session=session, party_id=pid, server_id=111, curr_time=now, user_ids=None
+        session=session, party_id=pid, server_id=111, curr_time=curr_time, user_ids=None
     )
     assert snapshot_empty == PartyRoleSnapshot(alias="boss1", role_id=9001, active_member_ids=frozenset())
     assert "party_members" not in _compile_pg(session.execute.await_args.args[0])[0]
@@ -341,7 +343,7 @@ async def test_select_party_summary_and_members_and_roles():
         session=session,
         party_id=pid,
         server_id=111,
-        curr_time=now,
+        curr_time=curr_time,
         user_ids=[222, 333, 222, 444],
     )
     assert snapshot_users == PartyRoleSnapshot(alias="boss1", role_id=None, active_member_ids=frozenset({222, 444}))
@@ -371,7 +373,7 @@ async def test_select_party_summary_and_members_and_roles():
 
 
 async def test_locking_and_party_crud_executors():
-    now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     id_low = uuid4()
     id_high = uuid4()
     if id_low > id_high:
@@ -456,7 +458,7 @@ async def test_locking_and_party_crud_executors():
         session=session,
         party_id=id_low,
         server_id=111,
-        curr_time=now,
+        curr_time=curr_time,
         name="Renamed",
         alias=UNSET,
         description=None,
@@ -474,7 +476,7 @@ async def test_locking_and_party_crud_executors():
     assert upd_params["name"] == "Renamed"
     assert upd_params["description"] is None
     assert upd_params["role_id"] is None
-    assert upd_params["updated_at"] == now
+    assert upd_params["updated_at"] == curr_time
     assert upd_statement._execution_options.get("populate_existing") is True
     assert len(upd_statement._with_options) == 2
 
@@ -505,7 +507,7 @@ async def test_locking_and_party_crud_executors():
 
 
 async def test_delete_expired_party_member_rows_and_child_executors():
-    now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     pid1 = uuid4()
     pid2 = uuid4()
     if pid1 > pid2:
@@ -516,7 +518,7 @@ async def test_delete_expired_party_member_rows_and_child_executors():
     empty_lock_res = MagicMock()
     empty_lock_res.all.return_value = []
     session.execute.return_value = empty_lock_res
-    assert await delete_expired_party_member_rows(session=session, curr_time=now) == ()
+    assert await delete_expired_party_member_rows(session=session, curr_time=curr_time) == ()
     assert session.execute.await_count == 1
     lock_sql, _ = _compile_pg(session.execute.await_args.args[0])
     assert "ORDER BY parties.id ASC FOR UPDATE" in lock_sql
@@ -529,7 +531,9 @@ async def test_delete_expired_party_member_rows_and_child_executors():
     empty_del_res = MagicMock()
     empty_del_res.all.return_value = []
     session.execute.side_effect = [lock_res, empty_del_res]
-    assert await delete_expired_party_member_rows(session=session, curr_time=now, server_id=111, party_id=pid1) == ()
+    assert (
+        await delete_expired_party_member_rows(session=session, curr_time=curr_time, server_id=111, party_id=pid1) == ()
+    )
     assert session.execute.await_count == 2
     scoped_lock_sql, scoped_lock_params = _compile_pg(session.execute.await_args_list[0].args[0])
     assert "parties.server_id =" in scoped_lock_sql
@@ -551,7 +555,7 @@ async def test_delete_expired_party_member_rows_and_child_executors():
         SimpleNamespace(party_id=pid1, user_id=10),
     ]
     session.execute.side_effect = [lock_both_res, del_rows_res, MagicMock()]
-    expired = await delete_expired_party_member_rows(session=session, curr_time=now)
+    expired = await delete_expired_party_member_rows(session=session, curr_time=curr_time)
     assert expired == (
         ExpiredPartyMembers(server_id=111, party_id=pid1, alias="p1", role_id=9001, user_ids=(10, 20)),
         ExpiredPartyMembers(server_id=222, party_id=pid2, alias="p2", role_id=None, user_ids=(30,)),
@@ -564,7 +568,7 @@ async def test_delete_expired_party_member_rows_and_child_executors():
     upd_parties_sql, upd_parties_params = _compile_pg(upd_parties_statement)
     assert "UPDATE parties SET updated_at=" in upd_parties_sql
     assert upd_parties_statement._execution_options.get("synchronize_session") is False
-    assert upd_parties_params["updated_at"] == now
+    assert upd_parties_params["updated_at"] == curr_time
     assert upd_parties_params["id_1"] == [pid1, pid2]
 
     # 4. insert_party_member_rows, update_party_member_row, delete_party_member_row
@@ -578,8 +582,8 @@ async def test_delete_expired_party_member_rows_and_child_executors():
         user_id=222,
         membership_type=PartyMembershipType.TEMPORARY,
         bio="healer",
-        joined_at=now,
-        expires_at=now + timedelta(minutes=30),
+        joined_at=curr_time,
+        expires_at=curr_time + timedelta(minutes=30),
     )
     await insert_party_member_rows(session=session, members=[member_row])
     ins_mem_sql, ins_mem_params = _compile_pg(session.execute.await_args.args[0])
@@ -627,7 +631,7 @@ async def test_delete_expired_party_member_rows_and_child_executors():
 
     await insert_party_leader_rows(
         session=session,
-        leaders=[PartyLeader(party_id=pid1, user_id=222, promoted_at=now)],
+        leaders=[PartyLeader(party_id=pid1, user_id=222, promoted_at=curr_time)],
     )
     ins_lead_sql, ins_lead_params = _compile_pg(session.execute.await_args.args[0])
     assert "INSERT INTO party_leaders (party_id, user_id, promoted_at)" in ins_lead_sql
@@ -646,12 +650,12 @@ async def test_delete_expired_party_member_rows_and_child_executors():
     assert del_lead_statement._execution_options.get("synchronize_session") is False
 
     session.execute.reset_mock()
-    await touch_party_updated_at(session=session, party_id=pid1, curr_time=now)
+    await touch_party_updated_at(session=session, party_id=pid1, curr_time=curr_time)
     touch_statement = session.execute.await_args.args[0]
     touch_sql, touch_params = _compile_pg(touch_statement)
     assert "UPDATE parties SET updated_at=" in touch_sql
     assert touch_statement._execution_options.get("synchronize_session") is False
-    assert list(touch_params.values()) == [now, pid1]
+    assert list(touch_params.values()) == [curr_time, pid1]
 
 
 async def test_select_next_party_member_expiration():

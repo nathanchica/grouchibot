@@ -360,14 +360,14 @@ async def lookup_classicrank_character(
     world: str = CLASSICRANK_DEFAULT_WORLD,
     force_refresh: bool = False,
     max_age: timedelta | None = None,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
     client: ClassicRankClient | None = None,
 ) -> ClassicRankLookupResult:
     """Looks up a ClassicRank character using L1 cache -> PostgreSQL -> API with stale fallback."""
     normalized_name = normalize_classicrank_lookup_name(raw_name=name)
     normalized_world = normalize_classicrank_world(world=world)
     ttl = _resolve_ttl(max_age=max_age)
-    curr_time = resolve_now(now=now)
+    curr_time = resolve_now(curr_time=curr_time)
     active_client = client if client is not None else get_classicrank_client()
     lookup_key = normalize_classicrank_character_name_key(name=normalized_name)
     state = _cache_state
@@ -506,7 +506,7 @@ async def lookup_classicrank_characters(
     world: str = CLASSICRANK_DEFAULT_WORLD,
     force_refresh: bool = False,
     max_age: timedelta | None = None,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
     client: ClassicRankClient | None = None,
 ) -> ClassicRankBatchLookupResult:
     """Looks up multiple ClassicRank characters using L1/DB freshness and chunked batch API refreshes."""
@@ -515,7 +515,7 @@ async def lookup_classicrank_characters(
 
     normalized_world = normalize_classicrank_world(world=world)
     ttl = _resolve_ttl(max_age=max_age)
-    curr_time = resolve_now(now=now)
+    curr_time = resolve_now(curr_time=curr_time)
     active_client = client if client is not None else get_classicrank_client()
     state = _cache_state
 

@@ -47,10 +47,12 @@ def _make_context(*, guild_id: int | None = 111000000000000001, author_id: int =
 
 def test_get_expires_at_zeroes_microseconds_and_normalizes_utc():
     naive_now = datetime(2026, 12, 1, 10, 0, 5, 123456)
-    assert get_expires_at(duration=timedelta(minutes=5), now=naive_now) == datetime(2026, 12, 1, 10, 5, 5, tzinfo=UTC)
+    assert get_expires_at(duration=timedelta(minutes=5), curr_time=naive_now) == datetime(
+        2026, 12, 1, 10, 5, 5, tzinfo=UTC
+    )
 
     pst_now = datetime(2026, 12, 1, 2, 0, 5, 999999, tzinfo=timezone(timedelta(hours=-8)))
-    assert get_expires_at(duration=timedelta(hours=1), now=pst_now) == datetime(2026, 12, 1, 11, 0, 5, tzinfo=UTC)
+    assert get_expires_at(duration=timedelta(hours=1), curr_time=pst_now) == datetime(2026, 12, 1, 11, 0, 5, tzinfo=UTC)
 
     fixed_now = datetime(2026, 12, 1, 12, 0, 10, 500000, tzinfo=UTC)
     with patch("services.timeout.actions.resolve_now", return_value=fixed_now):
@@ -58,7 +60,7 @@ def test_get_expires_at_zeroes_microseconds_and_normalizes_utc():
 
 
 async def test_apply_user_timeout_validation_and_persistence():
-    ctx = GuildContext(guild_id=111, now=NOW)
+    ctx = GuildContext(guild_id=111, curr_time=NOW)
 
     with (
         patch("services.timeout.actions.update_user_timeout", new=AsyncMock()) as mock_set,
@@ -155,7 +157,7 @@ async def test_apply_user_timeout_validation_and_persistence():
     assert kwargs["expires_at"].microsecond == 0
 
     fixed_now = datetime(2026, 12, 2, 10, 0, 0, 500000, tzinfo=UTC)
-    now_ctx = GuildContext(guild_id=111, now=fixed_now)
+    now_ctx = GuildContext(guild_id=111, curr_time=fixed_now)
     with patch("services.timeout.actions.update_user_timeout", new=AsyncMock(return_value=saved)) as mock_set_now:
         await apply_user_timeout(
             ctx=now_ctx,
@@ -235,7 +237,7 @@ async def test_apply_mention_timeout_resolves_member_and_validates():
 
 
 async def test_cancel_timeout_for_user_and_cancel_mention_timeout():
-    service_ctx = GuildContext(guild_id=111, now=NOW)
+    service_ctx = GuildContext(guild_id=111, curr_time=NOW)
 
     with (
         patch("services.timeout.actions.delete_user_timeout", new=AsyncMock()) as mock_cancel,
@@ -304,7 +306,7 @@ async def test_cancel_timeout_for_user_and_cancel_mention_timeout():
 
 
 async def test_list_server_timeouts():
-    ctx = GuildContext(guild_id=111, now=NOW)
+    ctx = GuildContext(guild_id=111, curr_time=NOW)
 
     with (
         patch("services.timeout.actions.get_user_timeouts", new=AsyncMock()) as mock_list,

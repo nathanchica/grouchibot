@@ -135,8 +135,8 @@ async def test_resolve_fame_join_emoji_fallbacks_and_custom_emoji(caplog: pytest
 
 
 async def test_persist_fame_message_safely_success_and_error_fallback(caplog: pytest.LogCaptureFixture):
-    now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
-    ctx = GuildContext(guild_id=111, now=now)
+    curr_time = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+    ctx = GuildContext(guild_id=111, curr_time=curr_time)
 
     with patch("services.fame.common.create_fame_message", new=AsyncMock(return_value=MagicMock())) as mock_create:
         ok = await persist_fame_message_safely(
@@ -159,7 +159,7 @@ async def test_persist_fame_message_safely_success_and_error_fallback(caplog: py
         target_ids=[333, 444],
         reaction_emoji="👍",
         emoji_display="👍",
-        curr_time=now,
+        curr_time=curr_time,
         reply_message_id=1001,
     )
 
@@ -207,7 +207,7 @@ async def test_get_user_fame_summary_loads_profile_and_embed_color():
 
 
 async def test_load_server_fame_board_page_loads_from_data():
-    now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
     expected_page = UserFameTotalsPage(
         entries=(UserFameTotalEntry(user_id=333, total_fame=15, delta=3),),
         page=1,
@@ -220,22 +220,22 @@ async def test_load_server_fame_board_page_loads_from_data():
             server_id=111,
             page=1,
             page_size=25,
-            curr_time=now,
+            curr_time=curr_time,
         )
 
     assert board_page == expected_page
     mock_totals.assert_awaited_once()
     assert mock_totals.await_args.kwargs["server_id"] == 111
-    assert mock_totals.await_args.kwargs["curr_time"] == now
+    assert mock_totals.await_args.kwargs["curr_time"] == curr_time
     assert mock_totals.await_args.kwargs["page"] == 1
     assert mock_totals.await_args.kwargs["page_size"] == 25
 
 
 async def test_load_server_fame_board_validates_and_resolves_profiles():
-    now = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
     guild = MagicMock(spec=discord.Guild, id=111)
     bot = MagicMock(spec=discord.Client)
-    ctx = GuildContext(guild_id=111, guild=guild, bot=bot, now=now)
+    ctx = GuildContext(guild_id=111, guild=guild, bot=bot, curr_time=curr_time)
 
     with pytest.raises(ValueError, match="page_size must be positive"):
         await load_server_fame_board(ctx=ctx, page_size=0)
@@ -270,7 +270,7 @@ async def test_load_server_fame_board_validates_and_resolves_profiles():
         profiles=resolved_profiles,
         embed_color=EmbedColor.AQUA.hex_value,
     )
-    mock_page.assert_awaited_once_with(server_id=111, page=0, page_size=10, curr_time=now)
+    mock_page.assert_awaited_once_with(server_id=111, page=0, page_size=10, curr_time=curr_time)
     mock_clr.assert_awaited_once_with(guild_id=111)
     mock_prof.assert_awaited_once_with(guild=guild, bot=bot, user_ids=[333])
 

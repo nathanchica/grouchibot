@@ -471,14 +471,14 @@ class DiscordErrorAlertHandler(logging.Handler):
         if self._closed or self._queue is None:
             return
 
-        now = self._clock()
+        curr_time = self._clock()
         state = self._fingerprints.get(event.fingerprint)
-        if state is not None and now - state.last_alerted_at < self._cooldown_seconds:
+        if state is not None and curr_time - state.last_alerted_at < self._cooldown_seconds:
             state.suppressed_count += 1
             self._fingerprints.move_to_end(event.fingerprint)
             return
 
-        cutoff = now - self._burst_window_seconds
+        cutoff = curr_time - self._burst_window_seconds
         while self._recent_alert_timestamps and self._recent_alert_timestamps[0] <= cutoff:
             self._recent_alert_timestamps.popleft()
 
@@ -497,13 +497,13 @@ class DiscordErrorAlertHandler(logging.Handler):
             return
 
         self._fingerprints[event.fingerprint] = _FingerprintState(
-            last_alerted_at=now,
+            last_alerted_at=curr_time,
             suppressed_count=0,
         )
         self._fingerprints.move_to_end(event.fingerprint)
         while len(self._fingerprints) > self._max_tracked_fingerprints:
             self._fingerprints.popitem(last=False)
-        self._recent_alert_timestamps.append(now)
+        self._recent_alert_timestamps.append(curr_time)
 
     async def _worker(
         self,

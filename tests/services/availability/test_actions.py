@@ -103,7 +103,7 @@ def test_availability_error_constructors_and_dtos() -> None:
 
 
 async def test_load_user_availability_and_effective_view(monkeypatch: pytest.MonkeyPatch) -> None:
-    now = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)  # 10:00 AM PST
+    curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)  # 10:00 AM PST
     get_settings_mock = AsyncMock()
     get_avail_mock = AsyncMock()
     monkeypatch.setattr(actions, "get_user_settings", get_settings_mock)
@@ -112,7 +112,7 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
     # Unset timezone returns empty active overrides and None timezone_info
     get_settings_mock.return_value = UserSettings(user_id=222, timezone=None)
     get_avail_mock.return_value = UserAvailabilitySnapshot(user_id=222)
-    unset_state = await actions.load_user_availability(user=222, now=now)
+    unset_state = await actions.load_user_availability(user=222, curr_time=curr_time)
     assert unset_state.has_timezone is False
     assert unset_state.has_availability is False
 
@@ -127,11 +127,11 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
     get_settings_mock.return_value = UserSettings(user_id=222, timezone="America/Los_Angeles")
     get_avail_mock.return_value = UserAvailabilitySnapshot(
         user_id=222,
-        updated_at=now,
+        updated_at=curr_time,
         weekly_windows=weekly,
         overrides=(expired_ov, future_ov),
     )
-    state = await actions.load_user_availability(user=222, now=now)
+    state = await actions.load_user_availability(user=222, curr_time=curr_time)
     assert isinstance(state, UserAvailabilityState)
     assert state.has_timezone is True
     assert state.has_weekly_windows is True
@@ -142,18 +142,18 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
 
     # Boolean and bot targets rejected
     with pytest.raises(TypeError, match="not bool"):
-        await actions.load_availability_view(target_user=True, now=now)  # type: ignore[arg-type]
+        await actions.load_availability_view(target_user=True, curr_time=curr_time)  # type: ignore[arg-type]
 
     with pytest.raises(AvailabilityError) as bot_exc:
         await actions.load_availability_view(
             target_user=SimpleNamespace(id=999, bot=True, system=False),  # type: ignore[arg-type]
-            now=now,
+            curr_time=curr_time,
         )
     assert bot_exc.value.code is AvailabilityErrorCode.BOT_TARGET
 
     # Self view reuses target settings (single settings call) and renders in LA timezone
     get_settings_mock.reset_mock()
-    self_view = await actions.load_availability_view(target_user=222, viewer_user=222, now=now)
+    self_view = await actions.load_availability_view(target_user=222, viewer_user=222, curr_time=curr_time)
     assert get_settings_mock.await_count == 1
     assert self_view.is_self is True
     assert self_view.forced_utc is False
@@ -174,14 +174,16 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
         return UserSettings(user_id=user_id, timezone="America/Los_Angeles" if user_id == 222 else None)
 
     get_settings_mock.side_effect = _settings_by_user
-    other_no_tz = await actions.load_availability_view(target_user=222, viewer_user=333, now=now)
+    other_no_tz = await actions.load_availability_view(target_user=222, viewer_user=333, curr_time=curr_time)
     assert other_no_tz.is_self is False
     assert other_no_tz.forced_utc is False
     assert other_no_tz.display_timezone.iana == "UTC"
     assert other_no_tz.viewer_has_timezone is False
 
     # force_utc=True ignores viewer timezone and sets forced_utc=True
-    forced_utc = await actions.load_availability_view(target_user=222, viewer_user=222, force_utc=True, now=now)
+    forced_utc = await actions.load_availability_view(
+        target_user=222, viewer_user=222, force_utc=True, curr_time=curr_time
+    )
     assert forced_utc.forced_utc is True
     assert forced_utc.display_timezone.iana == "UTC"
     assert forced_utc.viewer_has_timezone is False
@@ -190,13 +192,13 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
     # Paused active profile short-circuits projection and marks target_is_paused=True
     get_avail_mock.return_value = UserAvailabilitySnapshot(
         user_id=222,
-        updated_at=now,
+        updated_at=curr_time,
         weekly_windows=weekly,
         is_paused=True,
     )
     proj_spy = MagicMock(wraps=actions.project_effective_display_days)
     monkeypatch.setattr(actions, "project_effective_display_days", proj_spy)
-    paused_view = await actions.load_availability_view(target_user=222, viewer_user=222, now=now)
+    paused_view = await actions.load_availability_view(target_user=222, viewer_user=222, curr_time=curr_time)
     assert paused_view.target_has_availability is True
     assert paused_view.target_is_paused is True
     assert paused_view.effective_days == ()
@@ -207,12 +209,12 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
     # (target_has_availability=False, target_is_paused=False)
     get_avail_mock.return_value = UserAvailabilitySnapshot(
         user_id=222,
-        updated_at=now,
+        updated_at=curr_time,
         weekly_windows=(),
         overrides=(expired_ov,),
         is_paused=True,
     )
-    expired_only_view = await actions.load_availability_view(target_user=222, viewer_user=333, now=now)
+    expired_only_view = await actions.load_availability_view(target_user=222, viewer_user=333, curr_time=curr_time)
     assert expired_only_view.target_has_availability is False
     assert expired_only_view.target_is_paused is False
 
@@ -233,10 +235,10 @@ async def test_prepare_and_save_prepared_weekly_and_special_actions(monkeypatch:
 
     # Missing timezone rejects before parsing or DB write
     with pytest.raises(AvailabilityError) as tz_weekly_exc:
-        await actions.prepare_replace_weekly_availability(user=222, raw_text="Mon 6-11pm", now=t0)
+        await actions.prepare_replace_weekly_availability(user=222, raw_text="Mon 6-11pm", curr_time=t0)
     assert tz_weekly_exc.value.code is AvailabilityErrorCode.TIMEZONE_REQUIRED
     with pytest.raises(AvailabilityError) as tz_special_exc:
-        await actions.prepare_replace_special_availability(user=222, raw_text="Dec 24 off", now=t0)
+        await actions.prepare_replace_special_availability(user=222, raw_text="Dec 24 off", curr_time=t0)
     assert tz_special_exc.value.code is AvailabilityErrorCode.TIMEZONE_REQUIRED
     replace_weekly_mock.assert_not_awaited()
     replace_special_mock.assert_not_awaited()
@@ -244,16 +246,16 @@ async def test_prepare_and_save_prepared_weekly_and_special_actions(monkeypatch:
     get_settings_mock.return_value = UserSettings(user_id=222, timezone="America/Los_Angeles")
     # Invalid syntax rejects without DB write
     with pytest.raises(AvailabilityError) as parse_weekly_exc:
-        await actions.prepare_replace_weekly_availability(user=222, raw_text="Funday 6-11pm", now=t0)
+        await actions.prepare_replace_weekly_availability(user=222, raw_text="Funday 6-11pm", curr_time=t0)
     assert parse_weekly_exc.value.code is AvailabilityErrorCode.INVALID_SCHEDULE
     with pytest.raises(AvailabilityError) as parse_special_exc:
-        await actions.prepare_replace_special_availability(user=222, raw_text="Dec 24", now=t0)
+        await actions.prepare_replace_special_availability(user=222, raw_text="Dec 24", curr_time=t0)
     assert parse_special_exc.value.code is AvailabilityErrorCode.INVALID_SCHEDULE
     replace_weekly_mock.assert_not_awaited()
     replace_special_mock.assert_not_awaited()
 
     # Prepare weekly (populated and blank clear) does not write DB or emit metrics
-    ctx = GuildContext(guild_id=111, now=t0)
+    ctx = GuildContext(guild_id=111, curr_time=t0)
     prepared_weekly = await actions.prepare_replace_weekly_availability(
         user=222,
         raw_text="Mon 6-11pm",
@@ -264,7 +266,7 @@ async def test_prepare_and_save_prepared_weekly_and_special_actions(monkeypatch:
     assert prepared_weekly.total_weekly_minutes == 300
     assert prepared_weekly.timezone_info.iana == "America/Los_Angeles"
 
-    prepared_weekly_clear = await actions.prepare_replace_weekly_availability(user=222, raw_text="   ", now=t0)
+    prepared_weekly_clear = await actions.prepare_replace_weekly_availability(user=222, raw_text="   ", curr_time=t0)
     assert prepared_weekly_clear.weekly_windows == ()
     assert prepared_weekly_clear.total_weekly_minutes == 0
 
@@ -272,7 +274,7 @@ async def test_prepare_and_save_prepared_weekly_and_special_actions(monkeypatch:
     prepared_special = await actions.prepare_replace_special_availability(
         user=222,
         raw_text="now for 2h",
-        now=t0,
+        curr_time=t0,
     )
     assert isinstance(prepared_special, PreparedSpecialAvailability)
     expected_ov = AvailabilityOverride(
@@ -282,7 +284,7 @@ async def test_prepare_and_save_prepared_weekly_and_special_actions(monkeypatch:
     )
     assert prepared_special.overrides == (expected_ov,)
 
-    prepared_special_clear = await actions.prepare_replace_special_availability(user=222, raw_text="", now=t0)
+    prepared_special_clear = await actions.prepare_replace_special_availability(user=222, raw_text="", curr_time=t0)
     assert prepared_special_clear.overrides == ()
     replace_weekly_mock.assert_not_awaited()
     replace_special_mock.assert_not_awaited()
@@ -310,7 +312,7 @@ async def test_prepare_and_save_prepared_weekly_and_special_actions(monkeypatch:
     weekly_unchanged = await actions.save_prepared_weekly_availability(user=222, prepared=prepared_weekly, ctx=ctx)
     assert weekly_unchanged.changed is False
 
-    # Save prepared special commits exact prepared overrides even if `now` advances past midnight
+    # Save prepared special commits exact prepared overrides even if `curr_time` advances past midnight
     replace_special_mock.return_value = ReplaceAvailabilityOverridesResult(
         availability=UserAvailabilitySnapshot(user_id=222, overrides=(expected_ov,)),
         changed=True,
@@ -318,7 +320,7 @@ async def test_prepare_and_save_prepared_weekly_and_special_actions(monkeypatch:
     special_res = await actions.save_prepared_special_availability(
         user=222,
         prepared=prepared_special,
-        now=t_later,
+        curr_time=t_later,
     )
     assert special_res.changed is True
     replace_special_mock.assert_awaited_once_with(
@@ -330,7 +332,7 @@ async def test_prepare_and_save_prepared_weekly_and_special_actions(monkeypatch:
     # Data-layer errors still translate on commit
     replace_weekly_mock.side_effect = UserTimezoneRequiredError(user_id=222)
     with pytest.raises(AvailabilityError) as commit_tz_exc:
-        await actions.save_prepared_weekly_availability(user=222, prepared=prepared_weekly, now=t0)
+        await actions.save_prepared_weekly_availability(user=222, prepared=prepared_weekly, curr_time=t0)
     assert commit_tz_exc.value.code is AvailabilityErrorCode.TIMEZONE_REQUIRED
 
     replace_special_mock.side_effect = UserAvailabilityOverrideCapacityError(
@@ -339,12 +341,12 @@ async def test_prepare_and_save_prepared_weekly_and_special_actions(monkeypatch:
         requested_count=61,
     )
     with pytest.raises(AvailabilityError) as commit_cap_exc:
-        await actions.save_prepared_special_availability(user=222, prepared=prepared_special, now=t0)
+        await actions.save_prepared_special_availability(user=222, prepared=prepared_special, curr_time=t0)
     assert commit_cap_exc.value.code is AvailabilityErrorCode.OVERRIDE_CAPACITY_REACHED
 
     replace_special_mock.side_effect = UserAvailabilityOverrideSpanError(override_date=date(2026, 12, 18), merged=True)
     with pytest.raises(AvailabilityError) as span_exc:
-        await actions.save_prepared_special_availability(user=222, prepared=prepared_special, now=t0)
+        await actions.save_prepared_special_availability(user=222, prepared=prepared_special, curr_time=t0)
     assert span_exc.value.code is AvailabilityErrorCode.INVALID_SCHEDULE
     assert span_exc.value.context.issues[0].code is AvailabilityParseIssueCode.OVERRIDE_SPAN_EXCEEDS_24H
     assert span_exc.value.context.issues[0].resolved_date == date(2026, 12, 18)
@@ -370,11 +372,11 @@ async def test_clear_and_sweep_actions(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(actions.data_mutations, "clear_user_availability", clear_mock)
     monkeypatch.setattr(actions.data_mutations, "delete_expired_availability_overrides", sweep_mock)
 
-    ctx = GuildContext(guild_id=111, now=t0)
+    ctx = GuildContext(guild_id=111, curr_time=t0)
 
     # Clear scope validation & happy path
     with pytest.raises(AvailabilityError) as bad_scope_exc:
-        await actions.clear_user_availability(user=222, scope="invalid", now=t0)
+        await actions.clear_user_availability(user=222, scope="invalid", curr_time=t0)
     assert bad_scope_exc.value.code is AvailabilityErrorCode.INVALID_CLEAR_SCOPE
 
     clear_mock.return_value = ClearUserAvailabilityResult(
@@ -394,7 +396,7 @@ async def test_clear_and_sweep_actions(monkeypatch: pytest.MonkeyPatch) -> None:
         profiles_deleted=1,
         affected_user_ids=(222,),
     )
-    sweep_res = await actions.sweep_expired_special_availability(now=t0)
+    sweep_res = await actions.sweep_expired_special_availability(curr_time=t0)
     assert sweep_res.overrides_deleted == 3
     sweep_mock.assert_awaited_once_with(cutoff_date=date(2026, 12, 8))
 
@@ -412,7 +414,7 @@ async def test_per_user_lock_serializes_concurrent_availability_mutations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     t0 = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
-    tz_info = get_timezone_info(iana="UTC", now=t0)
+    tz_info = get_timezone_info(iana="UTC", curr_time=t0)
     monkeypatch.setattr(
         actions,
         "get_user_settings",
@@ -445,8 +447,8 @@ async def test_per_user_lock_serializes_concurrent_availability_mutations(
     )
 
     await asyncio.gather(
-        actions.save_prepared_weekly_availability(user=222, prepared=prepared_mon, now=t0, locks=locks),
-        actions.save_prepared_weekly_availability(user=222, prepared=prepared_tue, now=t0, locks=locks),
+        actions.save_prepared_weekly_availability(user=222, prepared=prepared_mon, curr_time=t0, locks=locks),
+        actions.save_prepared_weekly_availability(user=222, prepared=prepared_tue, curr_time=t0, locks=locks),
     )
     assert max_concurrent == 1
 
@@ -483,7 +485,7 @@ async def test_pause_and_unpause_user_availability_self_admin_and_locks(
     monkeypatch.setattr(actions.data_mutations, "clear_user_availability", clear_mock)
 
     # Self without timezone or availability -> NO_AVAILABILITY without touching DB pause mutation
-    no_tz_res = await actions.pause_user_availability(user=222, now=t0)
+    no_tz_res = await actions.pause_user_availability(user=222, curr_time=t0)
     assert no_tz_res.outcome is AvailabilityPauseOutcome.NO_AVAILABILITY
     assert no_tz_res.changed is False
     assert no_tz_res.is_paused is False
@@ -498,7 +500,7 @@ async def test_pause_and_unpause_user_availability_self_admin_and_locks(
         overrides=(AvailabilityOverride(date(2026, 12, 9), AvailabilityOverrideMode.REPLACE, ()),),
         is_paused=True,
     )
-    expired_res = await actions.pause_user_availability(user=222, now=t0)
+    expired_res = await actions.pause_user_availability(user=222, curr_time=t0)
     assert expired_res.outcome is AvailabilityPauseOutcome.NO_AVAILABILITY
     clear_mock.assert_awaited_once_with(user_id=222, curr_time=t0, scope=AvailabilityClearScope.ALL)
     set_paused_mock.assert_not_awaited()
@@ -514,7 +516,7 @@ async def test_pause_and_unpause_user_availability_self_admin_and_locks(
         changed=True,
         has_profile=True,
     )
-    ctx = GuildContext(guild_id=111, now=t0)
+    ctx = GuildContext(guild_id=111, curr_time=t0)
     self_member = _make_guild_member(user_id=222, is_admin=False)
     # Passing user=actor skips admin check cleanly
     auth_spy = AsyncMock()
@@ -563,7 +565,7 @@ async def test_pause_and_unpause_user_availability_self_admin_and_locks(
         changed=False,
         has_profile=False,
     )
-    defensive_res = await actions.pause_user_availability(user=222, now=t0)
+    defensive_res = await actions.pause_user_availability(user=222, curr_time=t0)
     assert defensive_res.outcome is AvailabilityPauseOutcome.NO_AVAILABILITY
 
     # Admin moderation checks: missing ctx -> GUILD_ONLY, non-admin -> AdminPermissionError,
@@ -573,7 +575,7 @@ async def test_pause_and_unpause_user_availability_self_admin_and_locks(
     non_admin_member = _make_guild_member(user_id=888, guild_id=111, is_admin=False)
 
     with pytest.raises(AvailabilityError) as guild_exc:
-        await actions.pause_user_availability(user=target_member, actor=admin_member, ctx=None, now=t0)
+        await actions.pause_user_availability(user=target_member, actor=admin_member, ctx=None, curr_time=t0)
     assert guild_exc.value.code is CommonErrorCode.GUILD_ONLY
 
     # Use real authorize_server_admin backed by get_server_config
@@ -644,7 +646,7 @@ async def test_pause_and_unpause_user_availability_self_admin_and_locks(
     monkeypatch.setattr(actions.data_mutations, "set_user_availability_paused", _slow_set_paused)
     locks: KeyedAsyncLock[int] = KeyedAsyncLock()
     await asyncio.gather(
-        actions.pause_user_availability(user=222, now=t0, locks=locks),
-        actions.unpause_user_availability(user=222, now=t0, locks=locks),
+        actions.pause_user_availability(user=222, curr_time=t0, locks=locks),
+        actions.unpause_user_availability(user=222, curr_time=t0, locks=locks),
     )
     assert max_concurrent == 1

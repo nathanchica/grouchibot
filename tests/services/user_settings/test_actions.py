@@ -59,7 +59,7 @@ def test_user_settings_error_constructors_and_frozen_dtos() -> None:
     assert converted.context.max_length == 100
 
     settings = UserSettings(user_id=222, timezone="UTC")
-    tz_info = get_timezone_info(iana="UTC", now=datetime(2026, 1, 15, 12, 0, tzinfo=UTC))
+    tz_info = get_timezone_info(iana="UTC", curr_time=datetime(2026, 1, 15, 12, 0, tzinfo=UTC))
     snapshot = UserSettingsSnapshot(settings=settings, timezone_info=tz_info)
     result = UpdateTimezoneResult(
         settings=settings,
@@ -80,7 +80,7 @@ async def test_load_user_settings_unset_and_configured(monkeypatch: pytest.Monke
     get_mock = AsyncMock(return_value=UserSettings(user_id=222, timezone=None))
     monkeypatch.setattr(actions, "get_user_settings", get_mock)
 
-    unset_snap = await actions.load_user_settings(user=222, now=t0)
+    unset_snap = await actions.load_user_settings(user=222, curr_time=t0)
     assert unset_snap.settings.user_id == 222
     assert unset_snap.timezone_info is None
     get_mock.assert_awaited_once_with(user_id=222, use_cache=True)
@@ -88,7 +88,7 @@ async def test_load_user_settings_unset_and_configured(monkeypatch: pytest.Monke
     get_mock.reset_mock()
     get_mock.return_value = UserSettings(user_id=222, timezone="America/Los_Angeles")
     user_obj = SimpleNamespace(id=222)
-    set_snap = await actions.load_user_settings(user=user_obj, use_cache=False, now=t0)  # type: ignore[arg-type]
+    set_snap = await actions.load_user_settings(user=user_obj, use_cache=False, curr_time=t0)  # type: ignore[arg-type]
     assert set_snap.timezone_info is not None
     assert set_snap.timezone_info.iana == "America/Los_Angeles"
     assert set_snap.timezone_info.abbreviation == "PST"
@@ -108,7 +108,7 @@ async def test_set_user_timezone_resolves_persists_and_records_metrics(monkeypat
     monkeypatch.setattr(actions, "update_user_settings", update_mock)
     monkeypatch.setattr(actions, "get_user_availability", avail_mock)
 
-    ctx = GuildContext(guild_id=111, now=t0)
+    ctx = GuildContext(guild_id=111, curr_time=t0)
     user_obj = SimpleNamespace(id=222)
     res_changed = await actions.set_user_timezone(
         user=user_obj,  # type: ignore[arg-type]
@@ -127,7 +127,7 @@ async def test_set_user_timezone_resolves_persists_and_records_metrics(monkeypat
     res_unchanged = await actions.set_user_timezone(
         user=222,
         raw_timezone="America/Los_Angeles",
-        now=t0,
+        curr_time=t0,
     )
     assert res_unchanged.changed is False
     assert res_unchanged.previous_timezone == "America/Los_Angeles"
@@ -135,7 +135,7 @@ async def test_set_user_timezone_resolves_persists_and_records_metrics(monkeypat
     # Without GuildContext, a changed update records against GLOBAL_METRIC_SERVER_ID
     get_mock.return_value = UserSettings(user_id=222, timezone=None)
     update_mock.return_value = UserSettings(user_id=222, timezone="UTC")
-    res_global = await actions.set_user_timezone(user=222, raw_timezone="UTC", now=t0)
+    res_global = await actions.set_user_timezone(user=222, raw_timezone="UTC", curr_time=t0)
     assert res_global.changed is True
 
     await collector.flush_once()
@@ -174,7 +174,7 @@ async def test_clear_user_timezone_handles_unset_and_persists_clear(monkeypatch:
     monkeypatch.setattr(actions, "get_user_availability", avail_mock)
 
     # Clearing when already unset short-circuits with no DB write
-    no_op = await actions.clear_user_timezone(user=222, now=t0)
+    no_op = await actions.clear_user_timezone(user=222, curr_time=t0)
     assert no_op.changed is False
     assert no_op.previous_timezone is None
     assert no_op.timezone_info is None
@@ -184,7 +184,7 @@ async def test_clear_user_timezone_handles_unset_and_persists_clear(monkeypatch:
 
     # Clearing when previously set persists None and emits USER_SETTINGS_TIMEZONE_CLEARED
     get_mock.return_value = UserSettings(user_id=222, timezone="Asia/Tokyo")
-    ctx = GuildContext(guild_id=111, now=t0)
+    ctx = GuildContext(guild_id=111, curr_time=t0)
     cleared = await actions.clear_user_timezone(user=222, ctx=ctx)
     assert cleared.changed is True
     assert cleared.previous_timezone == "Asia/Tokyo"
@@ -243,7 +243,7 @@ async def test_inspect_timezone_clear_impact_and_set_has_saved_availability(
     monkeypatch.setattr(actions, "get_user_availability", avail_mock)
     monkeypatch.setattr(actions, "update_user_settings", update_mock)
 
-    impact = await actions.inspect_timezone_clear_impact(user=222, now=t0)
+    impact = await actions.inspect_timezone_clear_impact(user=222, curr_time=t0)
     assert isinstance(impact, TimezoneClearImpact)
     assert impact.current_timezone == "America/Los_Angeles"
     assert impact.has_weekly_windows is False
@@ -253,7 +253,7 @@ async def test_inspect_timezone_clear_impact_and_set_has_saved_availability(
 
     # Expired-only overrides mean has_saved_availability is False while has_any_availability_rows is True
     avail_mock.return_value = UserAvailabilitySnapshot(user_id=222, overrides=(expired_ov,))
-    expired_impact = await actions.inspect_timezone_clear_impact(user=222, now=t0)
+    expired_impact = await actions.inspect_timezone_clear_impact(user=222, curr_time=t0)
     assert expired_impact.has_saved_availability is False
     assert expired_impact.has_any_availability_rows is True
 
@@ -262,26 +262,26 @@ async def test_inspect_timezone_clear_impact_and_set_has_saved_availability(
         user_id=222,
         weekly_windows=(WeeklyAvailabilityWindow(0, 1080, 1380),),
     )
-    set_res = await actions.set_user_timezone(user=222, raw_timezone="America/New_York", now=t0)
+    set_res = await actions.set_user_timezone(user=222, raw_timezone="America/New_York", curr_time=t0)
     assert set_res.changed is True
     assert set_res.has_saved_availability is True
 
 
 def test_search_timezone_candidates_forwards_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
     t0 = datetime(2026, 1, 15, 18, 0, tzinfo=UTC)
-    expected = [get_timezone_info(iana="America/Los_Angeles", now=t0)]
+    expected = [get_timezone_info(iana="America/Los_Angeles", curr_time=t0)]
     captured: dict[str, object] = {}
 
-    def _fake_search(*, query: str, limit: int, now: datetime) -> list[object]:
+    def _fake_search(*, query: str, limit: int, curr_time: datetime) -> list[object]:
         captured["query"] = query
         captured["limit"] = limit
-        captured["now"] = now
+        captured["curr_time"] = curr_time
         return expected
 
     monkeypatch.setattr(actions, "search_timezones", _fake_search)
-    result = actions.search_timezone_candidates(query="pst", limit=10, now=t0)
+    result = actions.search_timezone_candidates(query="pst", limit=10, curr_time=t0)
     assert result == expected
-    assert captured == {"query": "pst", "limit": 10, "now": t0}
+    assert captured == {"query": "pst", "limit": 10, "curr_time": t0}
 
 
 async def test_timezone_and_availability_mutations_share_per_user_lock(
@@ -330,17 +330,17 @@ async def test_timezone_and_availability_mutations_share_per_user_lock(
 
     shared_locks: KeyedAsyncLock[int] = KeyedAsyncLock()
     prepared = PreparedWeeklyAvailability(
-        timezone_info=get_timezone_info(iana="America/New_York", now=t0),
+        timezone_info=get_timezone_info(iana="America/New_York", curr_time=t0),
         weekly_windows=(LocalAvailabilityWindow(0, 1080, 1140),),
         total_weekly_minutes=60,
     )
     await asyncio.gather(
-        actions.set_user_timezone(user=222, raw_timezone="America/New_York", now=t0, locks=shared_locks),
-        actions.clear_user_timezone(user=222, now=t0, locks=shared_locks),
+        actions.set_user_timezone(user=222, raw_timezone="America/New_York", curr_time=t0, locks=shared_locks),
+        actions.clear_user_timezone(user=222, curr_time=t0, locks=shared_locks),
         availability_actions.save_prepared_weekly_availability(
             user=222,
             prepared=prepared,
-            now=t0,
+            curr_time=t0,
             locks=shared_locks,
         ),
     )

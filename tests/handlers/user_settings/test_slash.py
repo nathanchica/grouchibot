@@ -77,8 +77,8 @@ async def test_handle_slash_settings_timezone_autocomplete_guild_fallback_clear_
     dm_interaction = _make_interaction(guild_id=None, raw_guild_id=None)
     assert await handle_slash_settings_timezone_autocomplete(interaction=dm_interaction, current="tok") == []
 
-    now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
-    tokyo = get_timezone_info(iana="Asia/Tokyo", now=now)
+    curr_time = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    tokyo = get_timezone_info(iana="Asia/Tokyo", curr_time=curr_time)
     guild_only_id_interaction = _make_interaction(guild_id=None, raw_guild_id=111)
     with patch(
         "handlers.user_settings.slash.search_timezone_candidates",
@@ -133,7 +133,7 @@ async def test_handle_slash_settings_view_rejects_dm_and_renders_ephemeral_read_
     interaction = _make_interaction(guild_id=111, actor_id=222)
     snapshot = UserSettingsSnapshot(
         settings=UserSettings(user_id=222, timezone="America/Los_Angeles"),
-        timezone_info=get_timezone_info(iana="America/Los_Angeles", now=datetime(2026, 6, 15, 12, 0, tzinfo=UTC)),
+        timezone_info=get_timezone_info(iana="America/Los_Angeles", curr_time=datetime(2026, 6, 15, 12, 0, tzinfo=UTC)),
     )
     with (
         patch("handlers.user_settings.slash.load_user_settings", new=AsyncMock(return_value=snapshot)) as mock_load,
@@ -183,7 +183,7 @@ async def test_handle_slash_settings_timezone_sets_clears_and_handles_errors():
     assert get_command_metric_outcome(target=dm_interaction) is MetricOutcome.REJECTED
 
     interaction = _make_interaction(guild_id=111, actor_id=222)
-    info = get_timezone_info(iana="America/Los_Angeles", now=datetime(2026, 6, 15, 12, 0, tzinfo=UTC))
+    info = get_timezone_info(iana="America/Los_Angeles", curr_time=datetime(2026, 6, 15, 12, 0, tzinfo=UTC))
     result = UpdateTimezoneResult(
         settings=UserSettings(user_id=222, timezone="America/Los_Angeles"),
         previous_timezone=None,
@@ -211,7 +211,7 @@ async def test_handle_slash_settings_timezone_clear_keyword_clears_timezone(clea
     no_avail_impact = TimezoneClearImpact(
         user_id=222,
         current_timezone="America/Los_Angeles",
-        timezone_info=get_timezone_info(iana="America/Los_Angeles", now=datetime(2026, 6, 15, 12, 0, tzinfo=UTC)),
+        timezone_info=get_timezone_info(iana="America/Los_Angeles", curr_time=datetime(2026, 6, 15, 12, 0, tzinfo=UTC)),
         has_weekly_windows=False,
         has_active_overrides=False,
         has_any_availability_rows=True,
@@ -250,7 +250,7 @@ async def test_handle_slash_settings_timezone_clear_prompts_confirmation_when_sa
     with_avail_impact = TimezoneClearImpact(
         user_id=222,
         current_timezone="America/Los_Angeles",
-        timezone_info=get_timezone_info(iana="America/Los_Angeles", now=datetime(2026, 6, 15, 12, 0, tzinfo=UTC)),
+        timezone_info=get_timezone_info(iana="America/Los_Angeles", curr_time=datetime(2026, 6, 15, 12, 0, tzinfo=UTC)),
         has_weekly_windows=True,
         has_active_overrides=False,
         has_any_availability_rows=True,

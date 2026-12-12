@@ -41,7 +41,7 @@ def test_user_settings_view_renders_unset_and_configured_read_only_states() -> N
     assert unset_view.content_length() < 4000
 
     winter = datetime(2026, 1, 15, 18, 0, tzinfo=UTC)
-    la_info = get_timezone_info(iana="America/Los_Angeles", now=winter)
+    la_info = get_timezone_info(iana="America/Los_Angeles", curr_time=winter)
     configured_snapshot = UserSettingsSnapshot(
         settings=UserSettings(user_id=100, timezone="America/Los_Angeles"),
         timezone_info=la_info,
@@ -89,7 +89,7 @@ async def _defer_auth_ok(*, interaction: object, **_kwargs: object) -> bool:
 
 
 async def test_timezone_clear_confirm_view_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
-    la_info = get_timezone_info(iana="America/Los_Angeles", now=datetime(2026, 1, 15, 18, 0, tzinfo=UTC))
+    la_info = get_timezone_info(iana="America/Los_Angeles", curr_time=datetime(2026, 1, 15, 18, 0, tzinfo=UTC))
     impact = TimezoneClearImpact(
         user_id=100,
         current_timezone="America/Los_Angeles",

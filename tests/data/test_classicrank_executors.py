@@ -55,7 +55,7 @@ def _make_validated_upsert(*, name: str = "Asianeu", world: str = "windia", leve
 
 async def test_select_classicrank_character_compiles_pg_sql():
     session = _mock_session()
-    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     expected = ClassicRankCharacterRecord(
         world="windia",
         normalized_name="asianeu",
@@ -63,9 +63,9 @@ async def test_select_classicrank_character_compiles_pg_sql():
         display_name="Asianeu",
         level=94,
         fame=220,
-        fetched_at=now,
-        created_at=now,
-        updated_at=now,
+        fetched_at=curr_time,
+        created_at=curr_time,
+        updated_at=curr_time,
     )
     session.scalar.return_value = expected
 
@@ -100,7 +100,7 @@ async def test_select_classicrank_characters_handles_empty_and_deduplicates():
 
 
 async def test_upsert_classicrank_character_row_compiles_pg_upsert_preserving_created_at():
-    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
     saved = ClassicRankCharacterRecord(
         world="windia",
@@ -109,9 +109,9 @@ async def test_upsert_classicrank_character_row_compiles_pg_upsert_preserving_cr
         display_name="Asianeu",
         level=94,
         fame=220,
-        fetched_at=now,
-        created_at=now,
-        updated_at=now,
+        fetched_at=curr_time,
+        created_at=curr_time,
+        updated_at=curr_time,
     )
     execute_result = MagicMock()
     execute_result.scalar_one.return_value = saved
@@ -120,8 +120,8 @@ async def test_upsert_classicrank_character_row_compiles_pg_upsert_preserving_cr
     result = await upsert_classicrank_character_row(
         session=session,
         character=_make_validated_upsert(),
-        curr_time=now,
-        source_as_of=now,
+        curr_time=curr_time,
+        source_as_of=curr_time,
     )
     assert result is saved
 
@@ -135,17 +135,17 @@ async def test_upsert_classicrank_character_row_compiles_pg_upsert_preserving_cr
     assert "RETURNING classicrank_characters.world, classicrank_characters.normalized_name" in sql
     assert params["world"] == "windia"
     assert params["normalized_name"] == "asianeu"
-    assert params["source_as_of"] == now
-    assert params["fetched_at"] == now
-    assert params["created_at"] == now
-    assert params["updated_at"] == now
+    assert params["source_as_of"] == curr_time
+    assert params["fetched_at"] == curr_time
+    assert params["created_at"] == curr_time
+    assert params["updated_at"] == curr_time
     assert statement._execution_options.get("populate_existing") is True
 
 
 async def test_upsert_classicrank_character_rows_sorts_and_chunks(monkeypatch):
-    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
-    assert await upsert_classicrank_character_rows(session=session, characters=[], curr_time=now) == []
+    assert await upsert_classicrank_character_rows(session=session, characters=[], curr_time=curr_time) == []
     session.scalars.assert_not_awaited()
 
     monkeypatch.setattr(cr_executors, "CLASSICRANK_UPSERT_BATCH_SIZE", 2)
@@ -163,9 +163,9 @@ async def test_upsert_classicrank_character_rows_sorts_and_chunks(monkeypatch):
             display_name="Alpha",
             level=94,
             fame=10,
-            fetched_at=now,
-            created_at=now,
-            updated_at=now,
+            fetched_at=curr_time,
+            created_at=curr_time,
+            updated_at=curr_time,
         ),
         ClassicRankCharacterRecord(
             world="windia",
@@ -174,9 +174,9 @@ async def test_upsert_classicrank_character_rows_sorts_and_chunks(monkeypatch):
             display_name="Beta",
             level=94,
             fame=0,
-            fetched_at=now,
-            created_at=now,
-            updated_at=now,
+            fetched_at=curr_time,
+            created_at=curr_time,
+            updated_at=curr_time,
         ),
     ]
     r2 = MagicMock()
@@ -188,9 +188,9 @@ async def test_upsert_classicrank_character_rows_sorts_and_chunks(monkeypatch):
             display_name="Charlie",
             level=94,
             fame=-5,
-            fetched_at=now,
-            created_at=now,
-            updated_at=now,
+            fetched_at=curr_time,
+            created_at=curr_time,
+            updated_at=curr_time,
         ),
     ]
     session.scalars.side_effect = [r1, r2]
@@ -198,8 +198,8 @@ async def test_upsert_classicrank_character_rows_sorts_and_chunks(monkeypatch):
     rows = await upsert_classicrank_character_rows(
         session=session,
         characters=[rec_c, rec_a, rec_b],
-        curr_time=now,
-        source_as_of=now,
+        curr_time=curr_time,
+        source_as_of=curr_time,
     )
     assert [row.normalized_name for row in rows] == ["alpha", "beta", "charlie"]
     assert session.scalars.await_count == 2
@@ -216,7 +216,7 @@ async def test_upsert_classicrank_character_rows_sorts_and_chunks(monkeypatch):
 
 
 async def test_delete_classicrank_character_row_compiles_pg_delete_returning():
-    now = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     session = _mock_session()
 
     miss_result = MagicMock()
@@ -249,13 +249,13 @@ async def test_delete_classicrank_character_row_compiles_pg_delete_returning():
         "fame_rank": 295,
         "photo_url": "https://classicrank.com/api/avatar/windia/Asianeu",
         "verified": True,
-        "last_checked": now,
-        "level_updated": now,
+        "last_checked": curr_time,
+        "level_updated": curr_time,
         "profile_url": "https://classicrank.com/user/windia/Asianeu",
-        "source_as_of": now,
-        "fetched_at": now,
-        "created_at": now,
-        "updated_at": now,
+        "source_as_of": curr_time,
+        "fetched_at": curr_time,
+        "created_at": curr_time,
+        "updated_at": curr_time,
     }
     hit_result = MagicMock()
     hit_result.one_or_none.return_value = row_obj
@@ -267,7 +267,7 @@ async def test_delete_classicrank_character_row_compiles_pg_delete_returning():
     assert deleted.normalized_name == "asianeu"
     assert deleted.level == 94
     assert deleted.fame == 220
-    assert deleted.fetched_at == now
+    assert deleted.fetched_at == curr_time
 
 
 async def test_delete_classicrank_character_rows_deduplicates_and_compiles_pg_delete():

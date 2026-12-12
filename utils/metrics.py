@@ -165,8 +165,8 @@ class MetricsCollector:
         ):
             return
 
-        now = self._resolve_now(curr_time)
-        key = (now.date(), server_id, normalized_key, user_type)
+        curr_time = self._resolve_now(curr_time)
+        key = (curr_time.date(), server_id, normalized_key, user_type)
         existing = self._counters.get(key)
         if existing is None:
             if len(self._counters) >= self._max_buffered_counters:
@@ -196,17 +196,17 @@ class MetricsCollector:
             or user_id <= 0
         ):
             return
-        now = self._resolve_now(curr_time)
-        key = (now.date(), server_id, user_id)
+        curr_time = self._resolve_now(curr_time)
+        key = (curr_time.date(), server_id, user_id)
         existing = self._actors.get(key)
         if existing is None:
             if len(self._actors) >= self._max_buffered_actors:
                 return
-            self._actors[key] = (user_type, now, now)
+            self._actors[key] = (user_type, curr_time, curr_time)
         else:
             merged_type = merge_actor_types(existing=existing[0], incoming=user_type)
-            merged_first = min(existing[1], now)
-            merged_last = max(existing[2], now)
+            merged_first = min(existing[1], curr_time)
+            merged_last = max(existing[2], curr_time)
             self._actors[key] = (merged_type, merged_first, merged_last)
         self._has_active_activity = True
 
@@ -314,9 +314,9 @@ class MetricsCollector:
                 )
                 for (day, server_id, user_id), (user_type, first_seen_at, last_seen_at) in pending_actors.items()
             ]
-            now = self._resolve_now()
+            curr_time = self._resolve_now()
             try:
-                return await self._flush_fn(counter_rows, actor_rows, now)
+                return await self._flush_fn(counter_rows, actor_rows, curr_time)
             except ValidationError:
                 logger.error("Dropping invalid buffered usage metrics batch", exc_info=True)
                 return FlushUsageMetricsResult(counters_upserted=0, actors_upserted=0)
@@ -343,13 +343,13 @@ class MetricsCollector:
 
         captured = False
         async with self._snapshot_lock:
-            now = self._resolve_now()
-            today = now.date()
+            curr_time = self._resolve_now()
+            today = curr_time.date()
             if not force and self._last_snapshot_day == today:
                 return False
             loop = asyncio.get_running_loop()
             try:
-                result = await self._snapshot_fn(today, now)
+                result = await self._snapshot_fn(today, curr_time)
             except Exception:
                 self._last_snapshot_failure_monotonic = loop.time()
                 logger.warning("Failed to capture daily guild metrics snapshot", exc_info=True)

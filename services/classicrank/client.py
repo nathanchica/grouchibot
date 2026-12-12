@@ -88,7 +88,7 @@ def normalize_classicrank_lookup_name(*, raw_name: object) -> str:
     return normalized
 
 
-def _parse_retry_after_seconds(*, value: str | None, now: datetime | None = None) -> float | None:
+def _parse_retry_after_seconds(*, value: str | None, curr_time: datetime | None = None) -> float | None:
     if value is None:
         return None
     stripped = value.strip()
@@ -109,7 +109,7 @@ def _parse_retry_after_seconds(*, value: str | None, now: datetime | None = None
     except (TypeError, ValueError, IndexError):
         return None
     target = target.replace(tzinfo=UTC) if target.tzinfo is None else target.astimezone(UTC)
-    reference = now.astimezone(UTC) if now is not None else datetime.now(UTC)
+    reference = curr_time.astimezone(UTC) if curr_time is not None else datetime.now(UTC)
     return max(0.0, (target - reference).total_seconds())
 
 

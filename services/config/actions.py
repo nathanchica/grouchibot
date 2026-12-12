@@ -85,7 +85,7 @@ async def update_embed_color(
     """Persists a new embed color for the server."""
     return await update_server_config(
         server_id=ctx.guild_id,
-        curr_time=resolve_now(now=ctx.now),
+        curr_time=resolve_now(curr_time=ctx.curr_time),
         embed_color=embed_color,
     )
 
@@ -109,7 +109,7 @@ async def update_admin_roles(
     try:
         return await update_server_config(
             server_id=ctx.guild_id,
-            curr_time=resolve_now(now=ctx.now),
+            curr_time=resolve_now(curr_time=ctx.curr_time),
             admin_role_ids=role_ids,
         )
     except RoleOverlapError as err:
@@ -150,7 +150,7 @@ async def update_blocked_roles(
     try:
         return await update_server_config(
             server_id=ctx.guild_id,
-            curr_time=resolve_now(now=ctx.now),
+            curr_time=resolve_now(curr_time=ctx.curr_time),
             blocked_role_ids=role_ids,
         )
     except RoleOverlapError as err:
@@ -173,7 +173,7 @@ async def update_party_divider_role(
     validated_role_id = validate_party_divider_role(role=role, guild=ctx.guild)
     return await update_server_config(
         server_id=ctx.guild_id,
-        curr_time=resolve_now(now=ctx.now),
+        curr_time=resolve_now(curr_time=ctx.curr_time),
         party_divider_role_id=validated_role_id,
     )
 
@@ -195,7 +195,7 @@ async def update_fame_emojis(
 
     return await update_server_config(
         server_id=ctx.guild_id,
-        curr_time=resolve_now(now=ctx.now),
+        curr_time=resolve_now(curr_time=ctx.curr_time),
         fame_emoji_id=normalized_fame,
         defame_emoji_id=normalized_defame,
     )
@@ -225,7 +225,7 @@ async def reset_server_config(
     ensure_not_self_lockout(user=actor, proposed_role_ids=[])
     return await update_server_config(
         server_id=ctx.guild_id,
-        curr_time=resolve_now(now=ctx.now),
+        curr_time=resolve_now(curr_time=ctx.curr_time),
         embed_color=DEFAULT_EMBED_COLOR,
         admin_role_ids=(),
         blocked_role_ids=(),

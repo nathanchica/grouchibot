@@ -67,7 +67,7 @@ async def load_server_parties_page(
     """
     list_page = await get_parties(
         server_id=ctx.guild_id,
-        curr_time=resolve_now(now=ctx.now),
+        curr_time=resolve_now(curr_time=ctx.curr_time),
         page=page,
         page_size=page_size,
         categories=categories,
@@ -88,7 +88,7 @@ async def load_party_info_card(
     normalized_oid, validated_alias = normalize_party_lookup_args(party=party)
 
     expired_out: list[ExpiredPartyMembers] = []
-    curr_time = resolve_now(now=party_ctx.now)
+    curr_time = resolve_now(curr_time=party_ctx.curr_time)
     summary = await get_party_summary(
         server_id=party_ctx.guild_id,
         curr_time=curr_time,
@@ -145,7 +145,7 @@ async def load_party_members_page(
     party_ctx = to_party_ctx(ctx=ctx)
     normalized_oid, validated_alias = normalize_party_lookup_args(party=party)
     expired_out: list[ExpiredPartyMembers] = []
-    curr_time = resolve_now(now=party_ctx.now)
+    curr_time = resolve_now(curr_time=party_ctx.curr_time)
     summary = await get_party_summary(
         server_id=party_ctx.guild_id,
         curr_time=curr_time,
@@ -225,7 +225,7 @@ async def load_party_autocomplete_candidates(
     target_user_id = member_user_id if member_user_id is not None else user.id
     list_page = await get_parties(
         server_id=ctx.guild_id,
-        curr_time=resolve_now(now=ctx.now),
+        curr_time=resolve_now(curr_time=ctx.curr_time),
         page=0,
         page_size=limit,
         alias_prefix=prefix,

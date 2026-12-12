@@ -30,31 +30,31 @@ def test_idempotency_cache_validates_params_and_enforces_ttl_lru_unmark_and_clea
 
     t0 = datetime(2026, 12, 4, 16, 0, 0, tzinfo=UTC)
     naive_t0 = datetime(2026, 12, 4, 16, 0, 0)
-    cache.mark(("1", "10"), now=naive_t0)
-    cache.mark(("1", "11"), now=t0 + timedelta(seconds=1))
+    cache.mark(("1", "10"), curr_time=naive_t0)
+    cache.mark(("1", "11"), curr_time=t0 + timedelta(seconds=1))
     assert len(cache) == 2
-    assert cache.contains(("1", "10"), now=t0 + timedelta(minutes=19)) is True
+    assert cache.contains(("1", "10"), curr_time=t0 + timedelta(minutes=19)) is True
 
     # Re-marking refreshes position in LRU order, so ("1", "11") is evicted before ("1", "10").
-    cache.mark(("1", "10"), now=t0 + timedelta(seconds=2))
-    cache.mark(("1", "12"), now=t0 + timedelta(seconds=3))
+    cache.mark(("1", "10"), curr_time=t0 + timedelta(seconds=2))
+    cache.mark(("1", "12"), curr_time=t0 + timedelta(seconds=3))
     assert len(cache) == 2
-    assert cache.contains(("1", "11"), now=t0 + timedelta(seconds=4)) is False
-    assert cache.contains(("1", "10"), now=t0 + timedelta(seconds=4)) is True
-    assert cache.contains(("1", "12"), now=t0 + timedelta(seconds=4)) is True
+    assert cache.contains(("1", "11"), curr_time=t0 + timedelta(seconds=4)) is False
+    assert cache.contains(("1", "10"), curr_time=t0 + timedelta(seconds=4)) is True
+    assert cache.contains(("1", "12"), curr_time=t0 + timedelta(seconds=4)) is True
 
-    # Expiry is evaluated at exact boundary (expires_at <= now).
-    assert cache.contains(("1", "10"), now=t0 + timedelta(seconds=2) + DEFAULT_IDEMPOTENCY_TTL) is False
-    assert cache.contains(("1", "12"), now=t0 + timedelta(seconds=3) + DEFAULT_IDEMPOTENCY_TTL) is False
+    # Expiry is evaluated at exact boundary (expires_at <= curr_time).
+    assert cache.contains(("1", "10"), curr_time=t0 + timedelta(seconds=2) + DEFAULT_IDEMPOTENCY_TTL) is False
+    assert cache.contains(("1", "12"), curr_time=t0 + timedelta(seconds=3) + DEFAULT_IDEMPOTENCY_TTL) is False
     assert len(cache) == 0
 
-    cache.mark(("1", "20"), now=t0)
+    cache.mark(("1", "20"), curr_time=t0)
     assert cache.unmark(("1", "20")) is True
     assert cache.unmark(("1", "20")) is False
     assert len(cache) == 0
 
-    cache.mark(("1", "30"), now=t0)
-    cache.mark(("1", "31"), now=t0)
+    cache.mark(("1", "30"), curr_time=t0)
+    cache.mark(("1", "31"), curr_time=t0)
     cache.clear()
     assert len(cache) == 0
 
@@ -63,19 +63,19 @@ def test_idempotency_cache_contains_refreshes_lru_order_without_extending_ttl() 
     cache: IdempotencyCache[tuple[str, str]] = IdempotencyCache(ttl=DEFAULT_IDEMPOTENCY_TTL, maxsize=2)
     t0 = datetime(2026, 12, 4, 16, 0, 0, tzinfo=UTC)
 
-    cache.mark(("1", "old"), now=t0)
-    cache.mark(("1", "mid"), now=t0 + timedelta(seconds=1))
+    cache.mark(("1", "old"), curr_time=t0)
+    cache.mark(("1", "mid"), curr_time=t0 + timedelta(seconds=1))
 
     # Accessing ("1", "old") via contains() moves it to MRU so ("1", "mid") is evicted instead.
-    assert cache.contains(("1", "old"), now=t0 + timedelta(minutes=5)) is True
-    cache.mark(("1", "new"), now=t0 + timedelta(minutes=6))
+    assert cache.contains(("1", "old"), curr_time=t0 + timedelta(minutes=5)) is True
+    cache.mark(("1", "new"), curr_time=t0 + timedelta(minutes=6))
 
-    assert cache.contains(("1", "mid"), now=t0 + timedelta(minutes=7)) is False
-    assert cache.contains(("1", "old"), now=t0 + timedelta(minutes=7)) is True
-    assert cache.contains(("1", "new"), now=t0 + timedelta(minutes=7)) is True
+    assert cache.contains(("1", "mid"), curr_time=t0 + timedelta(minutes=7)) is False
+    assert cache.contains(("1", "old"), curr_time=t0 + timedelta(minutes=7)) is True
+    assert cache.contains(("1", "new"), curr_time=t0 + timedelta(minutes=7)) is True
 
     # Refreshing LRU order does not extend ("1", "old")'s original TTL deadline.
-    assert cache.contains(("1", "old"), now=t0 + DEFAULT_IDEMPOTENCY_TTL) is False
+    assert cache.contains(("1", "old"), curr_time=t0 + DEFAULT_IDEMPOTENCY_TTL) is False
 
 
 def test_build_and_extract_message_idempotency_key() -> None:
@@ -128,12 +128,12 @@ async def test_idempotency_guard_methods_and_lock_serialization() -> None:
     async def worker() -> bool:
         nonlocal executions
         async with guard.acquire(key):
-            if guard.contains(key, now=t0):
+            if guard.contains(key, curr_time=t0):
                 return False
             first_entered.set()
             await release_first.wait()
             executions += 1
-            guard.mark(key, now=t0)
+            guard.mark(key, curr_time=t0)
             return True
 
     task1 = asyncio.create_task(worker())
@@ -146,10 +146,10 @@ async def test_idempotency_guard_methods_and_lock_serialization() -> None:
     assert sorted(results) == [False, True]
     assert executions == 1
     assert len(guard) == 1
-    assert guard.contains(key, now=t0 + timedelta(minutes=10)) is True
+    assert guard.contains(key, curr_time=t0 + timedelta(minutes=10)) is True
     assert guard.unmark(key) is True
     assert len(guard) == 0
 
-    guard.mark(key, now=t0)
+    guard.mark(key, curr_time=t0)
     guard.clear()
     assert len(guard) == 0

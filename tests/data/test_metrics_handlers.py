@@ -50,7 +50,7 @@ async def test_flush_usage_metrics_merges_duplicates_skips_empty_and_uses_non_id
     monkeypatch: pytest.MonkeyPatch,
     _fake_db_sessions: list[bool],
 ):
-    now = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
     day = date(2026, 12, 9)
 
     upsert_counters_mock = AsyncMock(return_value=1)
@@ -58,7 +58,7 @@ async def test_flush_usage_metrics_merges_duplicates_skips_empty_and_uses_non_id
     monkeypatch.setattr(executors, "upsert_daily_counter_rows", upsert_counters_mock)
     monkeypatch.setattr(executors, "upsert_daily_actor_rows", upsert_actors_mock)
 
-    empty_res = await flush_usage_metrics(counters=[], actors=[], curr_time=now)
+    empty_res = await flush_usage_metrics(counters=[], actors=[], curr_time=curr_time)
     assert empty_res.counters_upserted == 0
     assert empty_res.actors_upserted == 0
     assert _fake_db_sessions == []
@@ -87,17 +87,17 @@ async def test_flush_usage_metrics_merges_duplicates_skips_empty_and_uses_non_id
                 server_id=111,
                 user_id=222,
                 user_type=MetricActorType.REGULAR,
-                seen_at=now - timedelta(seconds=10),
+                seen_at=curr_time - timedelta(seconds=10),
             ),
             ActorActivityInput(
                 day=day,
                 server_id=111,
                 user_id=222,
                 user_type=MetricActorType.ADMIN,
-                seen_at=now,
+                seen_at=curr_time,
             ),
         ],
-        curr_time=now,
+        curr_time=curr_time,
     )
     assert res.counters_upserted == 1
     assert res.actors_upserted == 1
@@ -110,21 +110,21 @@ async def test_flush_usage_metrics_merges_duplicates_skips_empty_and_uses_non_id
     merged_actors = upsert_actors_mock.await_args.kwargs["rows"]
     assert len(merged_actors) == 1
     assert merged_actors[0].user_type is MetricActorType.ADMIN
-    assert merged_actors[0].seen_at == now
+    assert merged_actors[0].seen_at == curr_time
 
 
 async def test_flush_and_snapshot_validation_and_idempotency(
     monkeypatch: pytest.MonkeyPatch,
     _fake_db_sessions: list[bool],
 ):
-    now = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
     day = date(2026, 12, 9)
 
     with pytest.raises(ValidationError):
         await flush_usage_metrics(
             counters=[
                 CounterIncrementInput(
-                    day=now,  # type: ignore[arg-type]
+                    day=curr_time,  # type: ignore[arg-type]
                     server_id=111,
                     metric_key="cmd.slash.time.ok",
                     user_type=MetricUserType.REGULAR,
@@ -132,7 +132,7 @@ async def test_flush_and_snapshot_validation_and_idempotency(
                 )
             ],
             actors=[],
-            curr_time=now,
+            curr_time=curr_time,
         )
 
     with pytest.raises(ValidationError):
@@ -147,12 +147,12 @@ async def test_flush_and_snapshot_validation_and_idempotency(
                 )
             ],
             actors=[],
-            curr_time=now,
+            curr_time=curr_time,
         )
 
     snapshot_mock = AsyncMock(return_value=1)
     monkeypatch.setattr(executors, "upsert_daily_snapshot_rows", snapshot_mock)
-    assert await record_daily_guild_snapshots(day=day, guilds=[], curr_time=now) == 0
+    assert await record_daily_guild_snapshots(day=day, guilds=[], curr_time=curr_time) == 0
     assert (
         await record_daily_guild_snapshots(
             day=day,
@@ -160,7 +160,7 @@ async def test_flush_and_snapshot_validation_and_idempotency(
                 GuildSnapshotInput(server_id=111, member_count=10),
                 GuildSnapshotInput(server_id=111, member_count=15),
             ],
-            curr_time=now,
+            curr_time=curr_time,
         )
         == 1
     )
@@ -171,7 +171,7 @@ async def test_flush_and_snapshot_validation_and_idempotency(
 async def test_query_handlers_validate_ranges_and_delegate(monkeypatch: pytest.MonkeyPatch):
     start_day = date(2026, 12, 1)
     end_day = date(2026, 12, 9)
-    now = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
 
     monkeypatch.setattr(executors, "select_usage_counters", AsyncMock(return_value=[]))
     monkeypatch.setattr(executors, "select_usage_actors", AsyncMock(return_value=[]))
@@ -194,9 +194,9 @@ async def test_query_handlers_validate_ranges_and_delegate(monkeypatch: pytest.M
     assert await get_usage_snapshots(start_day=start_day, end_day=end_day) == []
     assert (
         await get_domain_usage_totals(
-            start_time=now - timedelta(days=1),
-            end_time=now,
-            curr_time=now,
+            start_time=curr_time - timedelta(days=1),
+            end_time=curr_time,
+            curr_time=curr_time,
         )
     ).unique_fame_givers == 0
 
@@ -210,7 +210,9 @@ async def test_query_handlers_validate_ranges_and_delegate(monkeypatch: pytest.M
         await get_usage_snapshots(start_day=end_day, end_day=start_day)
 
     with pytest.raises(ValidationError):
-        await get_domain_usage_totals(start_time=now, end_time=now - timedelta(hours=1), curr_time=now)
+        await get_domain_usage_totals(
+            start_time=curr_time, end_time=curr_time - timedelta(hours=1), curr_time=curr_time
+        )
 
 
 async def test_flush_preserves_earliest_first_seen_at_and_normalizes_metric_prefix(

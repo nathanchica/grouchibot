@@ -57,7 +57,7 @@ def _make_guild(*, emoji_ids: list[int] | None = None) -> MagicMock:
 
 
 async def test_update_embed_color_success_and_error_propagation():
-    ctx = GuildContext(guild_id=111, now=NOW)
+    ctx = GuildContext(guild_id=111, curr_time=NOW)
     expected = make_server_config(server_id=111, embed_color=EmbedColor.GOLD)
 
     with patch("services.config.actions.update_server_config", new=AsyncMock(return_value=expected)) as mock_update:
@@ -81,7 +81,7 @@ async def test_update_embed_color_success_and_error_propagation():
 
 
 async def test_update_admin_roles_enforces_lockout_disjointness_saves_and_propagates_errors():
-    ctx = GuildContext(guild_id=111, now=NOW)
+    ctx = GuildContext(guild_id=111, curr_time=NOW)
     non_mod_admin = _make_member(roles=[999], moderate_members=False)
     updated = make_server_config(server_id=111, admin_role_ids=[999, 888])
     clear_cfg = make_server_config(server_id=111, blocked_role_ids=[777])
@@ -159,7 +159,7 @@ async def test_update_admin_roles_enforces_lockout_disjointness_saves_and_propag
 
 
 async def test_update_blocked_roles_validates_everyone_self_overlap_party_roles_and_saves():
-    ctx = GuildContext(guild_id=111, now=NOW)
+    ctx = GuildContext(guild_id=111, curr_time=NOW)
     actor = _make_member(roles=[999], moderate_members=True)
     existing_cfg = make_server_config(server_id=111, admin_role_ids=[999, 555])
 
@@ -263,7 +263,7 @@ async def test_update_blocked_roles_validates_everyone_self_overlap_party_roles_
 
 async def test_update_party_divider_role_validates_saves_and_propagates_errors():
     guild = _make_guild()
-    ctx = GuildContext.from_guild(guild=guild, now=NOW)
+    ctx = GuildContext.from_guild(guild=guild, curr_time=NOW)
     bot_top = MagicMock(spec=discord.Role, id=777, position=5)
     bot_top.is_default = MagicMock(return_value=False)
     bot_top.__ge__ = lambda self, other: self.position >= other.position
@@ -308,7 +308,7 @@ async def test_update_party_divider_role_validates_saves_and_propagates_errors()
 
 
 async def test_update_and_clear_fame_emojis_and_reset_server_config():
-    ctx = GuildContext(guild_id=111, now=NOW)
+    ctx = GuildContext(guild_id=111, curr_time=NOW)
     emoji_cfg = make_server_config(server_id=111, fame_emoji_id="⭐", defame_emoji_id="👎")
     cleared_cfg = make_server_config(server_id=111, fame_emoji_id=None, defame_emoji_id="👎")
 
@@ -370,7 +370,7 @@ async def test_update_and_clear_fame_emojis_and_reset_server_config():
 
 async def test_process_emoji_picker_reaction_restriction_auth_and_load_errors():
     guild = _make_guild()
-    ctx = GuildContext.from_guild(guild=guild, now=NOW)
+    ctx = GuildContext.from_guild(guild=guild, curr_time=NOW)
     admin = _make_member(roles=[999])
     expires = datetime(2026, 12, 2, 12, 0, 0, tzinfo=UTC)
     timeout_restriction = UserRestriction.timeout(expires_at=expires)
@@ -450,7 +450,7 @@ async def test_process_emoji_picker_reaction_restriction_auth_and_load_errors():
 
 async def test_process_emoji_picker_reaction_retry_save_error_and_saved():
     guild = _make_guild(emoji_ids=[555001])
-    ctx = GuildContext.from_guild(guild=guild, now=NOW)
+    ctx = GuildContext.from_guild(guild=guild, curr_time=NOW)
     admin = _make_member(roles=[999])
     initial = make_server_config(server_id=111, admin_role_ids=[999], defame_emoji_id="👎")
     saved = make_server_config(server_id=111, admin_role_ids=[999], fame_emoji_id="555001", defame_emoji_id="👎")

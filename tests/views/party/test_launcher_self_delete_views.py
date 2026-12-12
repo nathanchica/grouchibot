@@ -117,10 +117,12 @@ def _assert_non_pinging_view_edit(mock_edit: AsyncMock, expected_view: object) -
 
 
 def _make_party(*, alias: str = "zak", is_temp: bool = False) -> Party:
-    now = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
     expires = datetime(2026, 5, 1, 13, 0, tzinfo=UTC) if is_temp else None
     mtype = PartyMembershipType.TEMPORARY if is_temp else PartyMembershipType.PERMANENT
-    member = make_party_member(user_id=100, membership_type=mtype, joined_at=now, expires_at=expires, bio="Bishop")
+    member = make_party_member(
+        user_id=100, membership_type=mtype, joined_at=curr_time, expires_at=expires, bio="Bishop"
+    )
     return make_party(
         id=uuid4(),
         server_id=1,
@@ -132,8 +134,8 @@ def _make_party(*, alias: str = "zak", is_temp: bool = False) -> Party:
         leader_ids=() if is_temp else (100,),
         members=(member,),
         created_by=100,
-        created_at=now,
-        updated_at=now,
+        created_at=curr_time,
+        updated_at=curr_time,
     )
 
 

@@ -36,16 +36,16 @@ async def test_sorted_info_members_pagination_and_autocomplete(monkeypatch: pyte
     leader = make_member(user_id=LEADER_ID)
     regular = make_member(user_id=USER_2_ID)
     admin = make_member(user_id=ADMIN_ID, role_ids=[ADMIN_ROLE_ID])
-    now = datetime(2026, 12, 4, 18, 0, 0, tzinfo=UTC)
+    curr_time = datetime(2026, 12, 4, 18, 0, 0, tzinfo=UTC)
 
     p_beta = await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=LEADER_ID,
         data=CreatePartyInput(name="Beta", alias="beta", category="boss"),
     )
     assert p_beta.party.id is not None
     await create_server_party(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         creator=USER_2_ID,
         data=CreatePartyInput(name="Alpha", alias="alpha", category="training"),
     )
@@ -54,32 +54,32 @@ async def test_sorted_info_members_pagination_and_autocomplete(monkeypatch: pyte
     u4 = make_member(user_id=USER_4_ID)
     extra_members = [make_member(user_id=700000000000000000 + i) for i in range(16)]
     await add_members_to_party(
-        ctx=make_party_ctx(now=now + timedelta(seconds=1)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=1)),
         actor=leader,
         party=PartyRef.by_id(p_beta.party.id),
         targets=[u3, u4, *extra_members],
     )
     await promote_members_to_leaders(
-        ctx=make_party_ctx(now=now + timedelta(seconds=2)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=2)),
         actor=leader,
         party=PartyRef.by_id(p_beta.party.id),
         targets=[u3],
     )
 
-    list_page = await load_server_parties_page(ctx=make_party_ctx(now=now), page=0, page_size=1)
+    list_page = await load_server_parties_page(ctx=make_party_ctx(curr_time=curr_time), page=0, page_size=1)
     assert list_page.page.total_count == 2
     assert list_page.page.total_pages == 2
     assert [e.alias for e in list_page.page.entries] == ["alpha"]
 
     filtered_cat_page = await load_server_parties_page(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         categories=[PartyCategory.TRAINING],
     )
     assert filtered_cat_page.page.total_count == 1
     assert [e.alias for e in filtered_cat_page.page.entries] == ["alpha"]
 
     filtered_member_page = await load_server_parties_page(
-        ctx=make_party_ctx(now=now),
+        ctx=make_party_ctx(curr_time=curr_time),
         member_user_id=USER_2_ID,
     )
     assert [e.alias for e in filtered_member_page.page.entries] == ["alpha"]
@@ -99,7 +99,7 @@ async def test_sorted_info_members_pagination_and_autocomplete(monkeypatch: pyte
         new=AsyncMock(side_effect=lambda *, user_ids, **_: {str(uid): beta_names[str(uid)] for uid in user_ids}),
     ) as mock_info_names:
         info_data = await load_party_info_card(
-            ctx=make_party_ctx(now=now + timedelta(seconds=3)),
+            ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=3)),
             party=PartyRef.by_alias("beta"),
         )
     assert len(store.get_party_calls) == get_party_before
@@ -118,13 +118,13 @@ async def test_sorted_info_members_pagination_and_autocomplete(monkeypatch: pyte
         new=AsyncMock(side_effect=lambda *, user_ids, **_: {str(uid): beta_names[str(uid)] for uid in user_ids}),
     ) as mock_member_names:
         page0 = await load_party_members_page(
-            ctx=make_party_ctx(now=now + timedelta(seconds=3)),
+            ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=3)),
             party=PartyRef.by_alias("beta"),
             page=0,
         )
         page0_user_ids = list(mock_member_names.await_args.kwargs["user_ids"])
         page1 = await load_party_members_page(
-            ctx=make_party_ctx(now=now + timedelta(seconds=3)),
+            ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=3)),
             party=PartyRef.by_id(p_beta.party.id),
             page=1,
         )
@@ -159,41 +159,41 @@ async def test_sorted_info_members_pagination_and_autocomplete(monkeypatch: pyte
 
     # Autocomplete scopes: all, member, leader_or_admin + expired temp member exclusion.
     await join_server_party(
-        ctx=make_party_ctx(now=now + timedelta(seconds=4)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=4)),
         actor=regular,
         party=PartyRef.by_alias("beta"),
         data=JoinPartyInput(membership_type="temporary", raw_duration="5m"),
     )
     member_candidates = await load_party_autocomplete_candidates(
-        ctx=make_party_ctx(now=now + timedelta(minutes=1)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=1)),
         user=regular,
         scope="member",
     )
     assert [c.alias for c in member_candidates] == ["alpha", "beta"]
 
     member_candidates_after = await load_party_autocomplete_candidates(
-        ctx=make_party_ctx(now=now + timedelta(minutes=6)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=6)),
         user=regular,
         scope="member",
     )
     assert [c.alias for c in member_candidates_after] == ["alpha"]
 
     leader_only = await load_party_autocomplete_candidates(
-        ctx=make_party_ctx(now=now + timedelta(minutes=1)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=1)),
         user=regular,
         scope="leader_or_admin",
     )
     assert [c.alias for c in leader_only] == ["alpha"]
 
     admin_all = await load_party_autocomplete_candidates(
-        ctx=make_party_ctx(now=now + timedelta(minutes=1)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=1)),
         user=admin,
         scope="leader_or_admin",
     )
     assert [c.alias for c in admin_all] == ["alpha", "beta"]
 
     admin_excluded = await load_party_autocomplete_candidates(
-        ctx=make_party_ctx(now=now + timedelta(minutes=1)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=1)),
         user=admin,
         scope="leader_or_admin",
         exclude_alias="  ALPHA ",
@@ -202,7 +202,7 @@ async def test_sorted_info_members_pagination_and_autocomplete(monkeypatch: pyte
 
     # member_user_id override filters to the specified target user's active memberships.
     target_before_exp = await load_party_autocomplete_candidates(
-        ctx=make_party_ctx(now=now + timedelta(minutes=1)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=1)),
         user=admin,
         scope="member",
         member_user_id=USER_2_ID,
@@ -210,7 +210,7 @@ async def test_sorted_info_members_pagination_and_autocomplete(monkeypatch: pyte
     assert [c.alias for c in target_before_exp] == ["alpha", "beta"]
 
     target_after_exp = await load_party_autocomplete_candidates(
-        ctx=make_party_ctx(now=now + timedelta(minutes=6)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=6)),
         user=admin,
         scope="member",
         member_user_id=USER_2_ID,
@@ -220,7 +220,7 @@ async def test_sorted_info_members_pagination_and_autocomplete(monkeypatch: pyte
     for unsupported_scope in ("all", "leader_or_admin"):
         with pytest.raises(ValueError, match="member_user_id"):
             await load_party_autocomplete_candidates(
-                ctx=make_party_ctx(now=now + timedelta(minutes=1)),
+                ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=1)),
                 user=admin,
                 scope=unsupported_scope,
                 member_user_id=USER_2_ID,
@@ -228,14 +228,14 @@ async def test_sorted_info_members_pagination_and_autocomplete(monkeypatch: pyte
 
     # load_server_parties_page member_user_id respects temporary expiration and category intersection.
     member_list_before_exp = await load_server_parties_page(
-        ctx=make_party_ctx(now=now + timedelta(minutes=1)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=1)),
         member_user_id=USER_2_ID,
         categories=[PartyCategory.BOSS],
     )
     assert [e.alias for e in member_list_before_exp.page.entries] == ["beta"]
 
     member_list_after_exp = await load_server_parties_page(
-        ctx=make_party_ctx(now=now + timedelta(minutes=6)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=6)),
         member_user_id=USER_2_ID,
         categories=[PartyCategory.BOSS],
     )
@@ -244,18 +244,18 @@ async def test_sorted_info_members_pagination_and_autocomplete(monkeypatch: pyte
 
     # Non-member leader coverage: leader_user_id filter, leader_or_admin autocomplete, info card vs members page.
     await leave_server_party(
-        ctx=make_party_ctx(now=now + timedelta(minutes=7)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=7)),
         actor=LEADER_ID,
         party=PartyRef.by_id(p_beta.party.id),
     )
     leader_page = await load_server_parties_page(
-        ctx=make_party_ctx(now=now + timedelta(minutes=8)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=8)),
         leader_user_id=LEADER_ID,
     )
     assert [e.alias for e in leader_page.page.entries] == ["beta"]
 
     non_member_leader_ac = await load_party_autocomplete_candidates(
-        ctx=make_party_ctx(now=now + timedelta(minutes=8)),
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=8)),
         user=leader,
         scope="leader_or_admin",
     )
@@ -266,7 +266,7 @@ async def test_sorted_info_members_pagination_and_autocomplete(monkeypatch: pyte
         new=AsyncMock(side_effect=lambda *, user_ids, **_: {str(uid): beta_names[str(uid)] for uid in user_ids}),
     ) as mock_non_member_info:
         non_member_info = await load_party_info_card(
-            ctx=make_party_ctx(now=now + timedelta(minutes=8)),
+            ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=8)),
             party=PartyRef.by_id(p_beta.party.id),
         )
     assert set(mock_non_member_info.await_args.kwargs["user_ids"]) == {LEADER_ID, USER_3_ID}
@@ -278,7 +278,7 @@ async def test_sorted_info_members_pagination_and_autocomplete(monkeypatch: pyte
         new=AsyncMock(side_effect=lambda *, user_ids, **_: {str(uid): beta_names[str(uid)] for uid in user_ids}),
     ):
         non_member_roster = await load_party_members_page(
-            ctx=make_party_ctx(now=now + timedelta(minutes=8)),
+            ctx=make_party_ctx(curr_time=curr_time + timedelta(minutes=8)),
             party=PartyRef.by_id(p_beta.party.id),
             page=0,
             page_size=25,

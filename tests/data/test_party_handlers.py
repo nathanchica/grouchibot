@@ -81,13 +81,13 @@ def _fake_client(monkeypatch: pytest.MonkeyPatch) -> _StatefulFakeSession:
 
 def _make_party(
     *,
-    now: datetime,
+    curr_time: datetime,
     alias: str = "boss1",
     leader_ids: list[int] | None = None,
     members: list[PartyMember] | None = None,
 ) -> Party:
     pid = uuid4()
-    leaders = [PartyLeader(party_id=pid, user_id=uid, promoted_at=now) for uid in (leader_ids or [222])]
+    leaders = [PartyLeader(party_id=pid, user_id=uid, promoted_at=curr_time) for uid in (leader_ids or [222])]
     return Party(
         id=pid,
         server_id=111,
@@ -96,8 +96,8 @@ def _make_party(
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
         created_by=222,
-        created_at=now,
-        updated_at=now,
+        created_at=curr_time,
+        updated_at=curr_time,
         leaders=leaders,
         members=members or [],
     )
@@ -105,7 +105,7 @@ def _make_party(
 
 async def test_party_query_handlers(monkeypatch: pytest.MonkeyPatch):
     t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
-    party = _make_party(now=t0)
+    party = _make_party(curr_time=t0)
     select_party_mock = AsyncMock(return_value=party)
     monkeypatch.setattr(executors, "select_party", select_party_mock)
 
@@ -210,7 +210,7 @@ async def test_create_and_update_party_translating_duplicates(monkeypatch: pytes
     with pytest.raises(DuplicateRecordError, match="alias 'boss1'"):
         await create_party(server_id=111, name="X", alias="boss1", category="boss", creator_id=222, curr_time=t0)
 
-    party = _make_party(now=t0)
+    party = _make_party(curr_time=t0)
     monkeypatch.setattr(executors, "lock_party_for_update", AsyncMock(return_value=party))
     prune_mock = AsyncMock(return_value=())
     update_row_mock = AsyncMock(return_value=party)
@@ -363,8 +363,8 @@ async def test_member_and_leader_mutations(monkeypatch: pytest.MonkeyPatch):
 
 async def test_move_party_member_and_delete_expired(monkeypatch: pytest.MonkeyPatch):
     t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
-    from_party = _make_party(now=t0, alias="from1")
-    to_party = _make_party(now=t0, alias="to1")
+    from_party = _make_party(curr_time=t0, alias="from1")
+    to_party = _make_party(curr_time=t0, alias="to1")
     from_party.members.append(PartyMember(party_id=from_party.id, user_id=555, joined_at=t0))
 
     with pytest.raises(ValueError, match="must be different"):
@@ -438,7 +438,7 @@ async def test_move_party_member_and_delete_expired(monkeypatch: pytest.MonkeyPa
 async def test_update_party_forwards_curr_time_consistently_across_executors(monkeypatch: pytest.MonkeyPatch):
     t1 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
     observed: list[datetime] = []
-    party = _make_party(now=t1)
+    party = _make_party(curr_time=t1)
 
     async def _fake_prune(*, session, curr_time, server_id=None, party_id=None):
         del session, server_id, party_id
@@ -543,8 +543,8 @@ async def test_party_mutations_surface_expired_entries_expire_session_skip_touch
     touch_mock.assert_not_awaited()
 
     # 4. move_party_member passes sorted party_ids to lock_parties_for_update
-    from_party = _make_party(now=t0, alias="from2")
-    to_party = _make_party(now=t0, alias="to2")
+    from_party = _make_party(curr_time=t0, alias="from2")
+    to_party = _make_party(curr_time=t0, alias="to2")
     # Ensure unsorted input order is sorted before locking
     unsorted_from, unsorted_to = (to_party, from_party) if from_party.id < to_party.id else (from_party, to_party)
     lock_many_mock = AsyncMock(return_value={unsorted_from.id: unsorted_from, unsorted_to.id: unsorted_to})
@@ -567,8 +567,8 @@ async def test_move_party_member_selective_expire_and_capacity_short_circuit(
     _fake_client: _StatefulFakeSession,
 ):
     t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
-    from_party = _make_party(now=t0, alias="from3")
-    to_party = _make_party(now=t0, alias="to3")
+    from_party = _make_party(curr_time=t0, alias="from3")
+    to_party = _make_party(curr_time=t0, alias="to3")
     from_party.members.append(PartyMember(party_id=from_party.id, user_id=555, joined_at=t0))
 
     monkeypatch.setattr(executors, "delete_expired_party_member_rows", AsyncMock(return_value=()))
@@ -587,7 +587,7 @@ async def test_move_party_member_selective_expire_and_capacity_short_circuit(
         "lock_parties_for_update",
         AsyncMock(return_value={from_party.id: from_party, to_party.id: to_party}),
     )
-    reloaded_to = _make_party(now=t0, alias="to3")
+    reloaded_to = _make_party(curr_time=t0, alias="to3")
     select_mock = AsyncMock(return_value=reloaded_to)
     monkeypatch.setattr(executors, "select_party", select_mock)
 
@@ -610,7 +610,7 @@ async def test_move_party_member_selective_expire_and_capacity_short_circuit(
     _fake_client.expired_all_calls = 0
     _fake_client.expired_object_ids.clear()
     to_party.members.append(PartyMember(party_id=to_party.id, user_id=555, joined_at=t0))
-    reloaded_from = _make_party(now=t0, alias="from3")
+    reloaded_from = _make_party(curr_time=t0, alias="from3")
     monkeypatch.setattr(executors, "select_party", AsyncMock(return_value=reloaded_from))
 
     res_remove_only = await move_party_member(
@@ -630,7 +630,7 @@ async def test_move_party_member_selective_expire_and_capacity_short_circuit(
 
     # 3. Destination at capacity raises PartyCapacityError BEFORE deleting from source
     full_to = _make_party(
-        now=t0,
+        curr_time=t0,
         alias="fullto",
         members=[
             PartyMember(party_id=to_party.id, user_id=uid, joined_at=t0) for uid in range(1, PARTY_MAX_MEMBERS + 1)
@@ -660,7 +660,7 @@ async def test_party_queries_validation_curr_time_and_edge_cases(monkeypatch: py
     naive = datetime(2026, 12, 7, 12, 0, 0)
     pst = datetime(2026, 12, 7, 4, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
     pid = uuid4()
-    party = _make_party(now=expected_utc, leader_ids=[222, 333])
+    party = _make_party(curr_time=expected_utc, leader_ids=[222, 333])
     party.members.append(PartyMember(party_id=party.id, user_id=222, joined_at=expected_utc))
 
     # Validation errors surface as ValidationError (not raw TypeError)

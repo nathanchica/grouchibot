@@ -126,6 +126,6 @@ def test_validate_party_duration_and_compute_expires_at():
 
     pst = timezone(timedelta(hours=-8))
     now_pst = datetime(2026, 12, 4, 2, 30, 15, 789000, tzinfo=pst)
-    assert compute_temp_member_expires_at(duration=timedelta(minutes=30), now=now_pst) == datetime(
+    assert compute_temp_member_expires_at(duration=timedelta(minutes=30), curr_time=now_pst) == datetime(
         2026, 12, 4, 11, 0, 15, tzinfo=UTC
     )

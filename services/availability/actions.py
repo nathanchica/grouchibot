@@ -149,7 +149,7 @@ async def _require_user_timezone_info(*, user_id: int, curr_time: datetime) -> T
     settings = await get_user_settings(user_id=user_id, use_cache=False)
     if settings.timezone is None:
         raise AvailabilityError.timezone_required(user_id=user_id)
-    return get_timezone_info(iana=settings.timezone, now=curr_time)
+    return get_timezone_info(iana=settings.timezone, curr_time=curr_time)
 
 
 def parse_clear_scope(*, raw_scope: AvailabilityClearScope | str) -> AvailabilityClearScope:
@@ -215,17 +215,17 @@ def _build_save_availability_result(
 async def load_user_availability(
     *,
     user: UserTarget,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
     use_cache: bool = True,
 ) -> UserAvailabilityState:
     """Loads a user's canonical weekly schedule, active special overrides, and timezone metadata."""
     user_id = resolve_user_target_id(target=user)
-    curr_time = resolve_now(now=now)
+    curr_time = resolve_now(curr_time=curr_time)
     settings, snapshot = await asyncio.gather(
         get_user_settings(user_id=user_id, use_cache=use_cache),
         get_user_availability(user_id=user_id, use_cache=use_cache),
     )
-    tz_info = get_timezone_info(iana=settings.timezone, now=curr_time) if settings.timezone is not None else None
+    tz_info = get_timezone_info(iana=settings.timezone, curr_time=curr_time) if settings.timezone is not None else None
     weekly_local = _weekly_to_local_windows(windows=snapshot.weekly_windows)
     active_overrides = (
         filter_active_overrides(overrides=snapshot.overrides, local_now=tz_info.local_time)
@@ -248,7 +248,7 @@ async def load_availability_view(
     viewer_user: UserTarget | None = None,
     force_utc: bool = False,
     days: int = DEFAULT_EFFECTIVE_VIEW_DAYS,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
     use_cache: bool = True,
 ) -> EffectiveAvailabilityView:
     """Projects a target user's effective availability into the viewer's timezone or UTC."""
@@ -259,7 +259,7 @@ async def load_availability_view(
 
     viewer_id = resolve_user_target_id(target=viewer_user) if viewer_user is not None else None
     is_self = viewer_id is not None and viewer_id == target_id
-    curr_time = resolve_now(now=now)
+    curr_time = resolve_now(curr_time=curr_time)
 
     if not force_utc and viewer_id is not None and not is_self:
         target_settings, target_snapshot, viewer_settings = await asyncio.gather(
@@ -275,16 +275,16 @@ async def load_availability_view(
         viewer_settings = target_settings if (is_self and not force_utc) else None
 
     target_tz_info = (
-        get_timezone_info(iana=target_settings.timezone, now=curr_time)
+        get_timezone_info(iana=target_settings.timezone, curr_time=curr_time)
         if target_settings.timezone is not None
         else None
     )
 
     if force_utc or viewer_settings is None or viewer_settings.timezone is None:
-        display_tz_info = get_timezone_info(iana="UTC", now=curr_time)
+        display_tz_info = get_timezone_info(iana="UTC", curr_time=curr_time)
         viewer_has_timezone = False
     else:
-        display_tz_info = get_timezone_info(iana=viewer_settings.timezone, now=curr_time)
+        display_tz_info = get_timezone_info(iana=viewer_settings.timezone, curr_time=curr_time)
         viewer_has_timezone = True
 
     active_overrides = (
@@ -418,11 +418,11 @@ async def prepare_replace_weekly_availability(
     user: UserTarget,
     raw_text: str,
     ctx: GuildContext | None = None,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
 ) -> PreparedWeeklyAvailability:
     """Validates and parses recurring weekly availability without persisting changes."""
     user_id = resolve_user_target_id(target=user)
-    curr_time = resolve_action_now(now=now, ctx=ctx)
+    curr_time = resolve_action_now(curr_time=curr_time, ctx=ctx)
     tz_info = await _require_user_timezone_info(user_id=user_id, curr_time=curr_time)
     local_windows = parse_availability_schedule(raw_text=raw_text)
     return PreparedWeeklyAvailability(
@@ -437,11 +437,11 @@ async def prepare_replace_special_availability(
     user: UserTarget,
     raw_text: str,
     ctx: GuildContext | None = None,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
 ) -> PreparedSpecialAvailability:
     """Validates and parses replacement special-date overrides without persisting changes."""
     user_id = resolve_user_target_id(target=user)
-    curr_time = resolve_action_now(now=now, ctx=ctx)
+    curr_time = resolve_action_now(curr_time=curr_time, ctx=ctx)
     tz_info = await _require_user_timezone_info(user_id=user_id, curr_time=curr_time)
     parsed_overrides = parse_special_availability_schedule(
         raw_text=raw_text,
@@ -459,12 +459,12 @@ async def save_prepared_weekly_availability(
     user: UserTarget,
     prepared: PreparedWeeklyAvailability,
     ctx: GuildContext | None = None,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
     locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
 ) -> SaveAvailabilityResult:
     """Atomically replaces a user's recurring weekly availability from a previously prepared edit."""
     user_id = resolve_user_target_id(target=user)
-    curr_time = resolve_action_now(now=now, ctx=ctx)
+    curr_time = resolve_action_now(curr_time=curr_time, ctx=ctx)
     return await _commit_weekly_windows(
         user=user,
         user_id=user_id,
@@ -480,12 +480,12 @@ async def save_prepared_special_availability(
     user: UserTarget,
     prepared: PreparedSpecialAvailability,
     ctx: GuildContext | None = None,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
     locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
 ) -> SaveAvailabilityResult:
     """Atomically replaces all special-date overrides for a user from a previously prepared edit."""
     user_id = resolve_user_target_id(target=user)
-    curr_time = resolve_action_now(now=now, ctx=ctx)
+    curr_time = resolve_action_now(curr_time=curr_time, ctx=ctx)
     return await _commit_special_overrides(
         user=user,
         user_id=user_id,
@@ -501,13 +501,13 @@ async def clear_user_availability(
     user: UserTarget,
     scope: AvailabilityClearScope | str = AvailabilityClearScope.ALL,
     ctx: GuildContext | None = None,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
     locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
 ) -> ClearUserAvailabilityResult:
     """Clears weekly, special, or all saved availability for a user."""
     resolved_scope = parse_clear_scope(raw_scope=scope)
     user_id = resolve_user_target_id(target=user)
-    curr_time = resolve_action_now(now=now, ctx=ctx)
+    curr_time = resolve_action_now(curr_time=curr_time, ctx=ctx)
 
     async with locks.acquire(user_id):
         result = await data_mutations.clear_user_availability(
@@ -528,10 +528,10 @@ async def clear_user_availability(
 
 async def sweep_expired_special_availability(
     *,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
 ) -> DeleteExpiredAvailabilityOverridesResult:
     """Sweeps expired special-date overrides older than the global grace window."""
-    curr_time = resolve_now(now=now)
+    curr_time = resolve_now(curr_time=curr_time)
     cutoff_date = curr_time.date() - timedelta(days=AVAILABILITY_OVERRIDE_SWEEP_GRACE_DAYS)
     result = await data_mutations.delete_expired_availability_overrides(cutoff_date=cutoff_date)
     if result.overrides_deleted > 0:
@@ -549,7 +549,7 @@ async def _update_availability_pause_state(
     user: UserTarget,
     is_paused: bool,
     ctx: GuildContext | None,
-    now: datetime | None,
+    curr_time: datetime | None,
     actor: discord.User | discord.Member | None,
     locks: KeyedAsyncLock[int],
 ) -> UpdateAvailabilityPauseResult:
@@ -560,14 +560,16 @@ async def _update_availability_pause_state(
         action="pause" if is_paused else "unpause",
     )
     user_id = resolved.owner_user_id
-    curr_time = resolve_action_now(now=now, ctx=ctx)
+    curr_time = resolve_action_now(curr_time=curr_time, ctx=ctx)
 
     async with locks.acquire(user_id):
         settings, snapshot = await asyncio.gather(
             get_user_settings(user_id=user_id, use_cache=False),
             get_user_availability(user_id=user_id, use_cache=False),
         )
-        tz_info = get_timezone_info(iana=settings.timezone, now=curr_time) if settings.timezone is not None else None
+        tz_info = (
+            get_timezone_info(iana=settings.timezone, curr_time=curr_time) if settings.timezone is not None else None
+        )
         active_overrides = (
             filter_active_overrides(overrides=snapshot.overrides, local_now=tz_info.local_time)
             if tz_info is not None
@@ -633,7 +635,7 @@ async def pause_user_availability(
     *,
     user: UserTarget,
     ctx: GuildContext | None = None,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
     actor: discord.User | discord.Member | None = None,
     locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
 ) -> UpdateAvailabilityPauseResult:
@@ -642,7 +644,7 @@ async def pause_user_availability(
         user=user,
         is_paused=True,
         ctx=ctx,
-        now=now,
+        curr_time=curr_time,
         actor=actor,
         locks=locks,
     )
@@ -652,7 +654,7 @@ async def unpause_user_availability(
     *,
     user: UserTarget,
     ctx: GuildContext | None = None,
-    now: datetime | None = None,
+    curr_time: datetime | None = None,
     actor: discord.User | discord.Member | None = None,
     locks: KeyedAsyncLock[int] = DEFAULT_AVAILABILITY_LOCKS,
 ) -> UpdateAvailabilityPauseResult:
@@ -661,7 +663,7 @@ async def unpause_user_availability(
         user=user,
         is_paused=False,
         ctx=ctx,
-        now=now,
+        curr_time=curr_time,
         actor=actor,
         locks=locks,
     )
