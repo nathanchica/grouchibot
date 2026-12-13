@@ -214,7 +214,7 @@ def test_alembic_script_directory_has_single_head():
     cfg = _make_alembic_config()
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0010_user_availability_paused"]
+    assert heads == ["0011_party_channel_id"]
 
 
 def test_alembic_revision_ids_fit_version_num_column():
@@ -265,6 +265,9 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert "mod(start_minute, 30) = 0 AND mod(end_minute, 30) = 0" in upgrade_sql
     assert "override_mode IN ('replace', 'add')" in upgrade_sql
     assert "ADD COLUMN is_paused BOOLEAN DEFAULT false NOT NULL;" in upgrade_sql
+    assert "ADD COLUMN channel_id BIGINT;" in upgrade_sql
+    assert "ck_parties_channel_id_positive" in upgrade_sql
+    assert "WHERE channel_id IS NOT NULL" in upgrade_sql
 
     migration_tables, migration_indexes = _extract_migration_ddl(upgrade_sql)
     dialect = postgresql.dialect()
@@ -307,6 +310,14 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert downgrade_sql.index("DROP TABLE user_availability_profiles;") < downgrade_sql.index(
         "DROP TABLE user_settings;"
     )
+
+    step_down_0011_buf = io.StringIO()
+    step_down_0011_cfg = _make_alembic_config(output_buffer=step_down_0011_buf)
+    command.downgrade(step_down_0011_cfg, "0011_party_channel_id:0010_user_availability_paused", sql=True)
+    step_down_0011_sql = step_down_0011_buf.getvalue()
+    assert "DROP INDEX uq_parties_server_channel_id;" in step_down_0011_sql
+    assert "DROP CONSTRAINT ck_parties_channel_id_positive;" in step_down_0011_sql
+    assert "ALTER TABLE parties DROP COLUMN channel_id;" in step_down_0011_sql
 
     step_down_0010_buf = io.StringIO()
     step_down_0010_cfg = _make_alembic_config(output_buffer=step_down_0010_buf)

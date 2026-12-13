@@ -289,8 +289,12 @@ def test_party_postgres_ddl():
     assert f"description VARCHAR({PARTY_DESCRIPTION_MAX_LENGTH})" in parties_sql
     assert "role_id BIGINT" in parties_sql
     assert "role_id BIGINT NOT NULL" not in parties_sql
+    assert "channel_id BIGINT" in parties_sql
+    assert "channel_id BIGINT NOT NULL" not in parties_sql
     assert "CONSTRAINT pk_parties PRIMARY KEY (id)" in parties_sql
     assert "CONSTRAINT uq_parties_server_id_alias UNIQUE (server_id, alias)" in parties_sql
+    assert "CONSTRAINT ck_parties_role_id_positive CHECK (role_id IS NULL OR role_id > 0)" in parties_sql
+    assert "CONSTRAINT ck_parties_channel_id_positive CHECK (channel_id IS NULL OR channel_id > 0)" in parties_sql
     assert "CONSTRAINT ck_parties_name_nonempty CHECK (name ~ '[^[:space:]]')" in parties_sql
     assert f"CONSTRAINT ck_parties_alias_format CHECK (alias ~ '{PARTY_ALIAS_PATTERN}')" in parties_sql
     assert (
@@ -304,6 +308,10 @@ def test_party_postgres_ddl():
     assert (
         party_indexes["uq_parties_server_role_id"]
         == "CREATE UNIQUE INDEX uq_parties_server_role_id ON parties (server_id, role_id) WHERE role_id IS NOT NULL"
+    )
+    assert (
+        party_indexes["uq_parties_server_channel_id"] == "CREATE UNIQUE INDEX uq_parties_server_channel_id "
+        "ON parties (server_id, channel_id) WHERE channel_id IS NOT NULL"
     )
 
     leaders_sql = _compile_table_ddl("party_leaders")
@@ -649,6 +657,7 @@ def test_orm_model_instantiation_repr_and_properties():
         created_by=222,
     )
     assert repr(transient_party) == "<Party (transient)>"
+    assert transient_party.channel_id is None
 
     party = Party(
         id=party_id,
