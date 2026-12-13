@@ -9,8 +9,8 @@ Each Discord user can maintain a personal recurring weekly availability schedule
 | Command | Visibility | What it does |
 | :--- | :--- | :--- |
 | `/availability view [user] [public]` | Ephemeral *(or public with `public: true`)* | Shows the effective **Next 7 Days** plus any upcoming special dates beyond day 7. Private views convert times to your configured timezone (or UTC if unset) and include **Edit Weekly**, **Edit Special**, and **Clear** buttons on your own card; public cards render in **UTC** with a **View in My Timezone** button for any viewer. |
-| `/availability edit` | Ephemeral modal | Opens a pre-filled multi-line editor for your recurring weekly schedule (leave blank to clear weekly hours). |
-| `/availability special` | Ephemeral modal | Opens a pre-filled multi-line editor for all of your active special hours and days off (leave blank to clear all special hours). |
+| `/availability edit` | Ephemeral launcher → modal | Defers ephemerally (`SlashDeferPolicy.EPHEMERAL`), loads your saved weekly schedule (`use_cache=True`), and displays an ephemeral `AvailabilityEditLauncherView` (**Edit Weekly** / **Cancel**) whose button opens the pre-filled multi-line editor without extra DB calls (leave blank to clear weekly hours). |
+| `/availability special` | Ephemeral launcher → modal | Defers ephemerally (`SlashDeferPolicy.EPHEMERAL`), loads your active special hours (`use_cache=True`), and displays an ephemeral `AvailabilityEditLauncherView` (**Edit Special Hours** / **Cancel**) whose button opens the pre-filled multi-line editor without extra DB calls (leave blank to clear all special hours). |
 | `/availability clear [scope]` | Ephemeral confirmation | Prompts before clearing `all` saved availability, `weekly` hours only, or `special` hours only. |
 | `/availability pause [user]` | Ephemeral status | Pauses your availability so you are hidden from `/party availability` searches (`user` is admin only). |
 | `/availability unpause [user]` | Ephemeral status | Resumes your paused availability so you appear in `/party availability` searches again (`user` is admin only). |
@@ -19,6 +19,11 @@ Each Discord user can maintain a personal recurring weekly availability schedule
 | `/party availability <alias> [when]` / `@grouchibot party <alias> availability [when]` *(alias: `avail`)* | Public paginated card | Finds active members of `<alias>` available at `<when>` (`now` by default; accepts e.g. `in 2hrs`, `6pm`, `tomorrow 6pm`, `fri 6pm`, `dec 12 3pm`; date-only inputs without a time are rejected). Requires your personal timezone to be set. See the [Party Guide](Party.md) for details. |
 
 > **Slash-only edits & expired sweeps:** `@grouchibot avail edit`, `special`, `clear`, `pause`, and `unpause` redirect to their `/availability` slash commands so personal schedule edits stay ephemeral. Expired special-date overrides older than 2 UTC days are automatically pruned in the background once per UTC day (and on bot startup) alongside the daily metrics snapshot.
+
+### Interactive Self-Card Modals & Read Caching
+
+- **Fast-path vs. launcher fallback in `AvailabilityView`:** When `load_availability_view` loads your own card (`is_self=True`), it attaches `owner_state: UserAvailabilityState` to `EffectiveAvailabilityView` (never populated when `is_self=False`, preserving target user timezone privacy). Clicking **Edit Weekly** or **Edit Special** on an ephemeral self-card uses that preloaded `owner_state` to open the pre-filled modal immediately with **zero DB calls**; if `owner_state` is `None`, the button falls back to deferring ephemerally (`EPHEMERAL_THINKING`), reading `load_user_availability(..., use_cache=True)`, and showing an ephemeral `AvailabilityEditLauncherView` whose button opens the modal and calls back to refresh the parent card on save.
+- **Cache-first read paths (`use_cache=True`):** Read and preview operations (`/availability view`, `@grouchibot avail`, **View in My Timezone**, `/availability edit`/`special`/`clear` pre-checks, **Clear** button pre-check, and post-mutation card refreshes) read through `AsyncTTLCache` (`use_cache=True`). Because availability and timezone mutations synchronously invalidate the affected user's cache entries on commit in `data/availability/` and `data/user_settings/`, cached reads stay consistent while authoritative write paths in `services/availability/` still re-read with `use_cache=False` under per-user async locks.
 
 ---
 

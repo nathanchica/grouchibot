@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -7,6 +8,7 @@ import pytest
 
 from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from services.common import (
+    AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS,
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS,
     DEFAULT_TIMEOUT_LOOKUP_SECONDS,
@@ -284,12 +286,13 @@ async def test_check_user_restriction_resolves_and_refreshes_member_roles_only_w
 async def test_restriction_timeout_defaults_and_warning_logging(caplog: pytest.LogCaptureFixture):
     assert DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS == 2.0
     assert DEFAULT_TIMEOUT_LOOKUP_SECONDS == 2.0
+    assert AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS == 0.75
     assert COLD_START_RESTRICTION_LOOKUP_SECONDS == 10.0
 
     member = _make_member(roles=[555], permissions=discord.Permissions.none())
     member.id = 222
 
-    # log_timeout_as_warning=True logs TimeoutError at WARNING (not ERROR) and raises ServerConfigLookupError
+    # log_timeout_as_warning=True logs TimeoutError at WARNING without traceback and raises LookupError
     with (
         caplog.at_level(logging.WARNING, logger="services.common"),
         patch("services.common.get_server_config", new=AsyncMock(side_effect=TimeoutError("cold"))),
@@ -303,6 +306,78 @@ async def test_restriction_timeout_defaults_and_warning_logging(caplog: pytest.L
             log_timeout_as_warning=True,
         )
     assert any(
-        rec.levelno == logging.WARNING and "Timed out loading server config" in rec.message for rec in caplog.records
+        rec.levelno == logging.WARNING and rec.exc_info is None and "Timed out loading server config" in rec.message
+        for rec in caplog.records
+    )
+    assert not any(rec.levelno >= logging.ERROR for rec in caplog.records)
+
+    caplog.clear()
+    with (
+        caplog.at_level(logging.WARNING, logger="services.common"),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=make_server_config(server_id=111))),
+        patch("services.common.get_user_timeout", new=AsyncMock(side_effect=TimeoutError("cold"))),
+        pytest.raises(TimeoutLookupError),
+    ):
+        await check_user_restriction(
+            guild_id=111,
+            user=member,
+            timeout=0.05,
+            log_timeout_as_warning=True,
+        )
+    assert any(
+        rec.levelno == logging.WARNING and rec.exc_info is None and "Timed out checking active timeout" in rec.message
+        for rec in caplog.records
+    )
+    assert not any(rec.levelno >= logging.ERROR for rec in caplog.records)
+
+    caplog.clear()
+    with (
+        caplog.at_level(logging.WARNING, logger="services.common"),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=make_server_config(server_id=111))),
+        patch("services.common.get_user_timeout", new=AsyncMock(side_effect=TimeoutError("cold"))),
+        pytest.raises(TimeoutLookupError),
+    ):
+        await check_user_restriction(
+            guild_id=111,
+            user=member,
+            timeout=0.05,
+            log_timeout_as_warning=True,
+        )
+    assert any(
+        rec.levelno == logging.WARNING and rec.exc_info is None and "Timed out checking active timeout" in rec.message
+        for rec in caplog.records
+    )
+    assert not any(rec.levelno >= logging.ERROR for rec in caplog.records)
+
+    # Slow guild.fetch_member fallback is also bounded by `timeout` and fails closed with RestrictionVerificationError
+    caplog.clear()
+    cfg_blocked = make_server_config(server_id=111, blocked_role_ids=[777])
+    plain_user = MagicMock(spec=discord.User)
+    plain_user.id = 222
+    slow_guild = MagicMock(spec=discord.Guild)
+    slow_guild.id = 111
+    blocker = asyncio.Event()
+
+    async def slow_fetch(_user_id: int) -> discord.Member:
+        await blocker.wait()
+        return member
+
+    slow_guild.fetch_member = slow_fetch
+    with (
+        caplog.at_level(logging.WARNING, logger="services.common"),
+        patch("services.common.get_server_config", new=AsyncMock(return_value=cfg_blocked)),
+        patch("services.common.get_user_timeout", new=AsyncMock(return_value=None)),
+        pytest.raises(RestrictionVerificationError),
+    ):
+        await check_user_restriction(
+            guild_id=111,
+            user=plain_user,
+            guild=slow_guild,
+            timeout=0.02,
+            log_timeout_as_warning=True,
+        )
+    assert any(
+        rec.levelno == logging.WARNING and rec.exc_info is None and "Failed to fetch guild member 222" in rec.message
+        for rec in caplog.records
     )
     assert not any(rec.levelno >= logging.ERROR for rec in caplog.records)

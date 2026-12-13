@@ -1,7 +1,10 @@
+import asyncio
+import logging
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
+import pytest
 from discord import app_commands
 
 from data.config.constants import EmbedColor
@@ -828,3 +831,50 @@ async def test_handle_slash_characters_remove_autocomplete_uses_namespace_user()
         denied = await handle_slash_characters_remove_autocomplete(interaction=interaction, current="he")
     assert denied == []
     assert get_command_metric_outcome(target=interaction) is not MetricOutcome.ERROR
+
+
+async def test_character_autocomplete_timeout_returns_empty_marks_db_error_and_warns(
+    caplog: pytest.LogCaptureFixture,
+):
+    for handler, expected_msg in (
+        (handle_slash_characters_remove_autocomplete, "Timed out loading character autocomplete candidates"),
+        (handle_slash_characters_view_autocomplete, "Timed out loading character view autocomplete candidates"),
+    ):
+        caplog.clear()
+        timeout_ix = _make_interaction(guild_id=111)
+        with (
+            caplog.at_level(logging.WARNING, logger="handlers.user_characters.slash"),
+            patch(
+                "handlers.user_characters.slash.search_user_character_candidates",
+                new=AsyncMock(side_effect=TimeoutError("cold start")),
+            ),
+        ):
+            choices = await handler(interaction=timeout_ix, current="he")
+        assert choices == []
+        assert get_command_metric_outcome(target=timeout_ix) is MetricOutcome.DB_ERROR
+        assert any(
+            rec.levelno == logging.WARNING and rec.exc_info is None and expected_msg in rec.message
+            for rec in caplog.records
+        )
+        assert not any(rec.levelno >= logging.ERROR for rec in caplog.records)
+
+        caplog.clear()
+        slow_ix = _make_interaction(guild_id=111)
+        blocker = asyncio.Event()
+
+        async def slow_search(*, _event: asyncio.Event = blocker, **_kwargs: object) -> list[UserCharacter]:
+            await _event.wait()
+            return []
+
+        with (
+            caplog.at_level(logging.WARNING, logger="handlers.user_characters.slash"),
+            patch("handlers.common.AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS", 0.01),
+            patch("handlers.user_characters.slash.search_user_character_candidates", new=slow_search),
+        ):
+            slow_choices = await handler(interaction=slow_ix, current="he")
+        assert slow_choices == []
+        assert get_command_metric_outcome(target=slow_ix) is MetricOutcome.DB_ERROR
+        assert any(
+            rec.levelno == logging.WARNING and rec.exc_info is None and expected_msg in rec.message
+            for rec in caplog.records
+        )

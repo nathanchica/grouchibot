@@ -25,6 +25,7 @@ from data.metrics.constants import (
 )
 from handlers.common import get_command_metric_outcome
 from services.common import (
+    AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS,
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     check_user_restriction,
 )
@@ -192,6 +193,7 @@ class GrouchiCommandTree(app_commands.CommandTree):
                     guild_id=guild_id,
                     user=interaction.user,
                     guild=getattr(interaction, "guild", None),
+                    timeout=AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS,
                     log_timeout_as_warning=True,
                 )
             except DatabaseUnavailableError:

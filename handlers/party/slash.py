@@ -8,6 +8,7 @@ from data.metrics.constants import MetricOutcome
 from handlers.common import (
     extract_namespace_user_id,
     mark_command_error_outcome,
+    run_autocomplete_lookup,
     set_command_metric_outcome,
     validate_interaction_guild,
 )
@@ -97,23 +98,20 @@ async def handle_slash_party_alias_autocomplete(
         return []
 
     normalized_exclude = exclude_alias.strip().lower() if exclude_alias is not None else ""
-    try:
-        entries = await load_party_autocomplete_candidates(
+    entries = await run_autocomplete_lookup(
+        interaction=interaction,
+        lookup=load_party_autocomplete_candidates(
             ctx=ctx,
             user=interaction.user,
             scope=scope,
             prefix=current,
             member_user_id=member_user_id,
             exclude_alias=normalized_exclude or None,
-        )
-    except Exception as err:
-        mark_command_error_outcome(target=interaction, exc=err)
-        logger.warning(
-            "Failed to load party autocomplete candidates (scope=%s, server=%s)",
-            scope,
-            ctx.guild_id,
-            exc_info=True,
-        )
+        ),
+        log=logger,
+        description=f"party autocomplete candidates (scope={scope}, server={ctx.guild_id})",
+    )
+    if entries is None:
         return []
 
     return build_party_autocomplete_choices(entries=entries)

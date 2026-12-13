@@ -13,7 +13,11 @@ from core.command_errors import (
     RestrictionVerificationCheckFailure,
     UserRestrictedCheckFailure,
 )
-from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, UserRestriction
+from services.common import (
+    AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS,
+    COLD_START_RESTRICTION_LOOKUP_SECONDS,
+    UserRestriction,
+)
 from services.errors import (
     RestrictionVerificationError,
     ServerConfigLookupError,
@@ -373,7 +377,7 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
     add_direct_ix.response.defer.assert_awaited_once_with()
     assert mock_chk.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
 
-    # 5. Autocomplete runs restriction check with warning logging on cold timeout
+    # 5. Autocomplete runs restriction check with bounded timeout and warning logging on cold timeout
     ac_ix = _make_policy_interaction(
         bot=bot,
         policy=SlashDeferPolicy.PUBLIC,
@@ -386,6 +390,7 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
         guild_id=111,
         user=ac_ix.user,
         guild=guild,
+        timeout=AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS,
         log_timeout_as_warning=True,
     )
 

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -10,17 +11,22 @@ from sqlalchemy.exc import OperationalError
 from command_docs.config import CONFIG_COMMAND_DOCS
 from data.config.constants import EmbedColor
 from data.config.models import ServerConfig
+from data.metrics.constants import MetricOutcome
 from handlers.common import (
+    AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS,
     authorize_guild_admin_config,
     extract_namespace_user_id,
+    get_command_metric_outcome,
     is_authorized_admin,
     is_mention_command_succeeded,
     mark_mention_command_succeeded,
     reply_admin_group_usage,
     reply_mention_usage,
+    run_autocomplete_lookup,
     validate_interaction_guild,
     validate_mention_guild,
 )
+from services.common import AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS
 from services.errors import AdminPermissionError, DatabaseUnavailableError
 from tests.factories import make_server_config
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GUILD_ONLY_ERROR
@@ -323,3 +329,80 @@ def test_extract_namespace_user_id():
     assert extract_namespace_user_id(interaction=SimpleNamespace()) is None  # type: ignore[arg-type]
     custom_ix = SimpleNamespace(namespace=SimpleNamespace(target=777))
     assert extract_namespace_user_id(interaction=custom_ix, param_name="target") == 777  # type: ignore[arg-type]
+
+
+async def test_run_autocomplete_lookup_timeout_error_and_ignored_exceptions(caplog: pytest.LogCaptureFixture):
+    assert AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS == 1.25
+    assert AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS + AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS <= 2.0
+    test_logger = logging.getLogger("tests.handlers.test_common")
+
+    def make_interaction() -> MagicMock:
+        return MagicMock(spec=discord.Interaction)
+
+    # 1. Success returns lookup result without recording an error outcome
+    ok_ix = make_interaction()
+    assert await run_autocomplete_lookup(
+        interaction=ok_ix,
+        lookup=asyncio.sleep(0, result=["a"]),
+        log=test_logger,
+        description="ok lookup",
+    ) == ["a"]
+    assert get_command_metric_outcome(target=ok_ix) is None
+
+    # 2. Hanging lookup exceeds timeout -> cancels task, marks DB_ERROR, logs WARNING without traceback
+    slow_ix = make_interaction()
+    blocker = asyncio.Event()
+    with caplog.at_level(logging.WARNING, logger="tests.handlers.test_common"):
+        slow_res = await run_autocomplete_lookup(
+            interaction=slow_ix,
+            lookup=blocker.wait(),
+            log=test_logger,
+            description="slow items",
+            timeout=0.01,
+        )
+    assert slow_res is None
+    assert get_command_metric_outcome(target=slow_ix) is MetricOutcome.DB_ERROR
+    timeout_records = [rec for rec in caplog.records if "Timed out loading slow items" in rec.message]
+    assert len(timeout_records) == 1
+    assert timeout_records[0].levelno == logging.WARNING
+    assert timeout_records[0].exc_info is None
+    assert not any(rec.levelno >= logging.ERROR for rec in caplog.records)
+
+    # 3. Ignored exceptions return None silently without marking an outcome
+    ignored_ix = make_interaction()
+    caplog.clear()
+
+    async def raise_admin_perm() -> list[str]:
+        raise AdminPermissionError()
+
+    with caplog.at_level(logging.WARNING, logger="tests.handlers.test_common"):
+        ignored_res = await run_autocomplete_lookup(
+            interaction=ignored_ix,
+            lookup=raise_admin_perm(),
+            log=test_logger,
+            description="ignored items",
+            ignored_exceptions=(AdminPermissionError,),
+        )
+    assert ignored_res is None
+    assert get_command_metric_outcome(target=ignored_ix) is None
+    assert caplog.records == []
+
+    # 4. Unexpected non-ignored exception marks ERROR and logs WARNING with traceback
+    err_ix = make_interaction()
+
+    async def raise_runtime() -> list[str]:
+        raise RuntimeError("boom")
+
+    with caplog.at_level(logging.WARNING, logger="tests.handlers.test_common"):
+        err_res = await run_autocomplete_lookup(
+            interaction=err_ix,
+            lookup=raise_runtime(),
+            log=test_logger,
+            description="failing items",
+        )
+    assert err_res is None
+    assert get_command_metric_outcome(target=err_ix) is MetricOutcome.ERROR
+    err_records = [rec for rec in caplog.records if "Failed to load failing items" in rec.message]
+    assert len(err_records) == 1
+    assert err_records[0].levelno == logging.WARNING
+    assert err_records[0].exc_info is not None
