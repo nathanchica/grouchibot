@@ -25,8 +25,6 @@ from services.party.members import (
     demote_leaders_from_party,
     get_party_self_info,
     leave_server_party,
-    prepare_party_add,
-    prepare_party_join,
     promote_members_to_leaders,
     remove_member_from_party,
 )
@@ -46,9 +44,11 @@ from services.party.types import (
     PartyCommandScope,
     PartyRef,
 )
+from services.party.validation import validate_party_alias
 from utils.constants import GENERIC_ERROR
 from utils.interactions import (
     edit_ephemeral_deferred_error,
+    edit_original_view,
     ensure_interaction_deferred,
     send_ephemeral_followup_error,
     send_ephemeral_notice,
@@ -74,8 +74,9 @@ from views.party.formatting import (
     format_party_role_warnings,
 )
 from views.party.info_view import PartyInfoView
+from views.party.launcher_view import PartyLauncherView
 from views.party.list_view import PartyListView
-from views.party.modals import AddPartyMembersModal, CreatePartyModal, EditPartyModal, JoinPartyModal
+from views.party.modals import AddPartyMembersModal, CreatePartyModal, JoinPartyModal
 from views.party.self_view import PartySelfView
 
 logger = logging.getLogger(__name__)
@@ -222,28 +223,18 @@ async def handle_slash_party_join(
     interaction: discord.Interaction,
     alias: str,
 ) -> None:
-    """Validates join eligibility, opens the Join Party modal, and posts a public confirmation."""
+    """Validates the party alias synchronously, opens the Join Party modal, and posts a public confirmation."""
     if not await validate_interaction_guild(interaction=interaction):
         return
 
-    ctx = GuildContext.from_interaction(interaction=interaction)
     try:
-        join_ctx = await prepare_party_join(
-            ctx=ctx,
-            actor=interaction.user,
-            party=PartyRef.by_alias(alias),
-        )
+        validated_alias = validate_party_alias(alias=alias)
     except PartyError as err:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_notice(
             interaction=interaction,
             message=format_party_error_message(error=err),
         )
-        return
-    except Exception as err:
-        mark_command_error_outcome(target=interaction, exc=err)
-        logger.exception("Failed to prepare /party join for %r in server %s", alias, ctx.guild_id)
-        await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
         return
 
     async def _on_joined(submit_interaction: discord.Interaction, result: JoinPartyResult) -> None:
@@ -254,12 +245,9 @@ async def handle_slash_party_join(
         )
         await send_modal_public_embed(interaction=submit_interaction, embed=embed)
 
-    if join_ctx.party.id is None:
-        raise RuntimeError(f"Party '{join_ctx.party.alias}' is missing id")
-
     modal = JoinPartyModal(
-        party_id=join_ctx.party.id,
-        party_alias=join_ctx.party.alias,
+        party=PartyRef.by_alias(validated_alias),
+        party_alias=validated_alias,
         author_id=interaction.user.id,
         on_success=_on_joined,
         response_mode="public_message",
@@ -272,20 +260,22 @@ async def handle_slash_party_edit(
     interaction: discord.Interaction,
     alias: str,
 ) -> None:
-    """Validates leader/admin permission, opens the pre-filled Edit Party modal, and posts an update summary."""
+    """Prompts ephemerally to open the pre-filled Edit Party modal and posts a public summary on submit."""
     if not await validate_interaction_guild(interaction=interaction):
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
+    await ensure_interaction_deferred(interaction=interaction, ephemeral=True)
     try:
         edit_ctx = await prepare_party_edit(
             ctx=ctx,
             actor=interaction.user,
             party=PartyRef.by_alias(alias),
         )
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except PartyError as err:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await send_ephemeral_notice(
+        await edit_ephemeral_deferred_error(
             interaction=interaction,
             message=format_party_error_message(error=err),
         )
@@ -293,24 +283,41 @@ async def handle_slash_party_edit(
     except Exception as err:
         mark_command_error_outcome(target=interaction, exc=err)
         logger.exception("Failed to prepare /party edit for %r in server %s", alias, ctx.guild_id)
-        await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
+        await edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
     async def _on_edited(submit_interaction: discord.Interaction, result: EditPartyResult) -> None:
-        embed_color = await get_embed_color(guild_id=submit_interaction.guild.id)
         embed = build_party_notice_embed(
             description=format_party_edited_message(result=result),
             embed_color=embed_color,
         )
-        await send_modal_public_embed(interaction=submit_interaction, embed=embed)
+        try:
+            await submit_interaction.followup.send(
+                embed=embed,
+                ephemeral=False,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.HTTPException:
+            logger.warning(
+                "Failed to post public party edit summary for %s in server %s",
+                result.party.alias,
+                getattr(submit_interaction.guild, "id", None),
+                exc_info=True,
+            )
 
-    modal = EditPartyModal(
-        party=edit_ctx.party,
-        author_id=interaction.user.id,
-        on_success=_on_edited,
-        response_mode="public_message",
+    view_ctx = ViewContext.from_interaction(
+        interaction=interaction,
+        embed_color=embed_color,
     )
-    await interaction.response.send_modal(modal)
+    view = PartyLauncherView.for_edit(
+        view_ctx=view_ctx,
+        party=edit_ctx.party,
+        is_ephemeral=True,
+        interaction=interaction,
+        show_delete_button=False,
+        on_edit_submitted=_on_edited,
+    )
+    await edit_original_view(interaction=interaction, view=view)
 
 
 async def handle_slash_party_list(
@@ -511,11 +518,7 @@ async def handle_slash_party_add(
     ctx = GuildContext.from_interaction(interaction=interaction)
     if user is None:
         try:
-            add_ctx = await prepare_party_add(
-                ctx=ctx,
-                actor=interaction.user,
-                party=PartyRef.by_alias(alias),
-            )
+            validated_alias = validate_party_alias(alias=alias)
         except PartyError as err:
             set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
             await send_ephemeral_notice(
@@ -523,14 +526,6 @@ async def handle_slash_party_add(
                 message=format_party_error_message(error=err),
             )
             return
-        except Exception as err:
-            mark_command_error_outcome(target=interaction, exc=err)
-            logger.exception("Failed to prepare /party add for %r in server %s", alias, ctx.guild_id)
-            await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
-            return
-
-        if add_ctx.party.id is None:
-            raise RuntimeError(f"Party '{add_ctx.party.alias}' is missing id")
 
         async def _on_added(submit_interaction: discord.Interaction, outcome: AddPartyMembersOutcome) -> None:
             embed_color = await get_embed_color(guild_id=submit_interaction.guild.id)
@@ -541,8 +536,8 @@ async def handle_slash_party_add(
             await send_modal_public_embed(interaction=submit_interaction, embed=embed)
 
         modal = AddPartyMembersModal(
-            party_id=add_ctx.party.id,
-            party_alias=add_ctx.party.alias,
+            party=PartyRef.by_alias(validated_alias),
+            party_alias=validated_alias,
             author_id=interaction.user.id,
             on_success=_on_added,
             response_mode="public_message",
