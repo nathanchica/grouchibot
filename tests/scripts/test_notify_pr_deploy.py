@@ -14,16 +14,25 @@ from scripts.notify_pr_deploy import (
     build_deploy_comment_body,
     escape_markdown_html,
     format_commit_subject,
+    format_migration_status_line,
     github_api_json,
     load_deploy_context_from_env,
     main,
     notify_merged_prs,
+    parse_revision_list,
     select_merged_pull_requests,
     upsert_pr_comment,
 )
 
 
-def _sample_context(*, commit_message: str = "Merge pull request #104 from nathanchica/feature") -> DeployContext:
+def _sample_context(
+    *,
+    commit_message: str = "Merge pull request #104 from nathanchica/feature",
+    migration_status: str = "",
+    migration_before: tuple[str, ...] = (),
+    migration_applied: tuple[str, ...] = (),
+    migration_after: tuple[str, ...] = (),
+) -> DeployContext:
     return DeployContext(
         repo="nathanchica/grouchibot",
         sha="92afe8a111111111111111111111111111111111",
@@ -35,6 +44,10 @@ def _sample_context(*, commit_message: str = "Merge pull request #104 from natha
         run_number="42",
         run_attempt="1",
         commit_message=commit_message,
+        migration_status=migration_status,
+        migration_before=migration_before,
+        migration_applied=migration_applied,
+        migration_after=migration_after,
     )
 
 
@@ -133,22 +146,33 @@ def test_select_merged_pull_requests_falls_back_when_no_exact_merge_commit_sha()
 
 
 def test_build_deploy_comment_body_variants():
-    ctx = _sample_context()
+    ctx = _sample_context(
+        migration_status="applied",
+        migration_before=("0010_user_availability_paused",),
+        migration_applied=("0011_party_channel_id",),
+        migration_after=("0011_party_channel_id",),
+    )
 
     latest_body = build_deploy_comment_body(ctx=ctx, latest_head_sha=ctx.sha)
     assert "### ✅ Production Deploy Succeeded" in latest_body
-    assert "prod is now on the latest `main` head" in latest_body
+    assert "Prod is now on the latest `main` head." in latest_body
+    assert "—" not in latest_body
     assert "[`92afe8a`](https://github.com/nathanchica/grouchibot/commit/92afe8a111111111111111111111111111111111)" in (
         latest_body
     )
-    assert "— Merge pull request #104 from nathanchica/feature" in latest_body
+    assert " - Merge pull request #104 from nathanchica/feature" in latest_body
+    assert (
+        "- **Database Migrations:** Succeeded (1 migration applied: "
+        "`0010_user_availability_paused` -> `0011_party_channel_id`)"
+    ) in latest_body
     assert "[Run #42](https://github.com/nathanchica/grouchibot/actions/runs/987654321)" in latest_body
     assert build_comment_marker(sha=ctx.sha) in latest_body
 
     advanced_sha = "abcdef1222222222222222222222222222222222"
     advanced_body = build_deploy_comment_body(ctx=ctx, latest_head_sha=advanced_sha)
     assert "`main` has since advanced to [`abcdef1`](https://github.com/nathanchica/grouchibot/commit/" in advanced_body
-    assert "prod is now on the latest" not in advanced_body
+    assert "Prod is now on the latest" not in advanced_body
+    assert "—" not in advanced_body
 
     fallback_body = build_deploy_comment_body(
         ctx=DeployContext(
@@ -165,7 +189,9 @@ def test_build_deploy_comment_body_variants():
     )
     assert "Deployed commit [`92afe8a`]" in fallback_body
     assert "Run #42 (attempt 2)" in fallback_body
-    assert " — " not in fallback_body
+    assert "—" not in fallback_body
+    assert " - " not in fallback_body
+    assert "Database Migrations" not in fallback_body
 
     malicious_body = build_deploy_comment_body(
         ctx=_sample_context(commit_message="[deployment details](https://example.com) <a href='x'>hi</a>"),
@@ -175,6 +201,83 @@ def test_build_deploy_comment_body_variants():
     assert r"\[deployment details\]\(https://example.com\)" in malicious_body
     assert "<a " not in malicious_body
     assert "&lt;a href='x'&gt;hi&lt;/a&gt;" in malicious_body
+
+
+def test_format_migration_status_line_variants():
+    assert parse_revision_list(" 0010_a , , 0011_b ") == ("0010_a", "0011_b")
+    assert parse_revision_list("") == ()
+
+    assert format_migration_status_line(ctx=_sample_context()) is None
+    assert format_migration_status_line(ctx=_sample_context(migration_status="unknown")) is None
+
+    assert (
+        format_migration_status_line(
+            ctx=_sample_context(
+                migration_status="applied",
+                migration_applied=("0001_init", "0002_next"),
+                migration_after=("0002_next",),
+            )
+        )
+        == "- **Database Migrations:** Succeeded (2 migrations applied: `base` -> `0002_next`)"
+    )
+    assert (
+        format_migration_status_line(
+            ctx=_sample_context(
+                migration_status="applied",
+                migration_applied=("0011_party_channel_id",),
+            )
+        )
+        == "- **Database Migrations:** Succeeded (1 migration applied: `base` -> `0011_party_channel_id`)"
+    )
+    assert (
+        format_migration_status_line(
+            ctx=_sample_context(
+                migration_status="applied",
+                migration_after=("0011_party_channel_id",),
+            )
+        )
+        == "- **Database Migrations:** Succeeded (at `0011_party_channel_id`)"
+    )
+    assert (
+        format_migration_status_line(ctx=_sample_context(migration_status="applied"))
+        == "- **Database Migrations:** Succeeded"
+    )
+    assert (
+        format_migration_status_line(
+            ctx=_sample_context(
+                migration_status="up_to_date",
+                migration_after=("0011_party_channel_id",),
+            )
+        )
+        == "- **Database Migrations:** No new migrations (already at `0011_party_channel_id`)"
+    )
+    assert (
+        format_migration_status_line(ctx=_sample_context(migration_status="up_to_date"))
+        == "- **Database Migrations:** No new migrations (already up to date)"
+    )
+    assert (
+        format_migration_status_line(
+            ctx=_sample_context(
+                migration_status="succeeded",
+                migration_after=("0011_party_channel_id",),
+            )
+        )
+        == "- **Database Migrations:** Succeeded (at `0011_party_channel_id`)"
+    )
+    assert (
+        format_migration_status_line(ctx=_sample_context(migration_status="succeeded"))
+        == "- **Database Migrations:** Succeeded (`alembic upgrade head`)"
+    )
+
+    sanitized_line = format_migration_status_line(
+        ctx=_sample_context(
+            migration_status="up_to_date",
+            migration_after=("rev`injected<tag>",),
+        )
+    )
+    assert sanitized_line is not None
+    assert "<tag>" not in sanitized_line
+    assert sanitized_line.count("`") == 2
 
 
 def test_notify_merged_prs_creates_new_comment():
@@ -208,7 +311,7 @@ def test_notify_merged_prs_creates_new_comment():
     assert calls[-1][0] == "POST"
     assert calls[-1][1].endswith("/issues/104/comments")
     assert calls[-1][2] is not None
-    assert "prod is now on the latest `main` head" in calls[-1][2]["body"]
+    assert "Prod is now on the latest `main` head." in calls[-1][2]["body"]
 
 
 def test_notify_merged_prs_updates_existing_marker_comment_across_pages():
@@ -500,6 +603,14 @@ def test_load_deploy_context_and_main_validation(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("GITHUB_SHA", "92afe8a111111111111111111111111111111111")
     monkeypatch.setenv("GITHUB_TOKEN", "ghs_test_token")
     monkeypatch.setenv("GITHUB_REF_NAME", "main")
+    monkeypatch.setenv("MIGRATION_STATUS", "applied")
+    monkeypatch.setenv("MIGRATION_BEFORE", "0010_user_availability_paused")
+    monkeypatch.setenv("MIGRATION_APPLIED", "0011_party_channel_id")
+    monkeypatch.setenv("MIGRATION_AFTER", "0011_party_channel_id")
     ctx = load_deploy_context_from_env()
     assert ctx.branch == "main"
     assert ctx.repo == "nathanchica/grouchibot"
+    assert ctx.migration_status == "applied"
+    assert ctx.migration_before == ("0010_user_availability_paused",)
+    assert ctx.migration_applied == ("0011_party_channel_id",)
+    assert ctx.migration_after == ("0011_party_channel_id",)

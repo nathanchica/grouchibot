@@ -75,9 +75,92 @@ run_database_migrations() {
     exit 1
   fi
 
+  local migration_report_file
+  migration_report_file="$(mktemp)"
+
   echo "Running database migrations (alembic upgrade head)..."
-  (cd "$APP_DIR" && "$APP_DIR/.venv/bin/python" -m alembic -c "$alembic_config" upgrade head)
-  echo "Database migrations are up to date."
+  local exit_code=0
+  (
+    cd "$APP_DIR" &&
+    ALEMBIC_MIGRATION_REPORT_FILE="$migration_report_file" \
+      "$APP_DIR/.venv/bin/python" -m alembic -c "$alembic_config" upgrade head
+  ) || exit_code=$?
+
+  if [ "$exit_code" -ne 0 ]; then
+    rm -f "$migration_report_file"
+    exit "$exit_code"
+  fi
+
+  local migration_metadata=""
+  if [ -s "$migration_report_file" ]; then
+    migration_metadata="$(
+      python3 - "$migration_report_file" << 'PY' || true
+import json
+import sys
+from pathlib import Path
+
+report_path = Path(sys.argv[1])
+try:
+    data = json.loads(report_path.read_text(encoding="utf-8"))
+except (OSError, ValueError) as exc:
+    print(f"Warning: Could not parse migration report ({exc}).", file=sys.stderr)
+    sys.exit(0)
+
+if not isinstance(data, dict):
+    sys.exit(0)
+
+status = data.get("status")
+if status not in {"applied", "up_to_date"}:
+    sys.exit(0)
+
+before_heads = [str(x) for x in (data.get("before_heads") or []) if x]
+applied = [str(x) for x in (data.get("applied_revisions") or []) if x]
+after_heads = [str(x) for x in (data.get("after_heads") or []) if x]
+
+payload = {
+    "status": status,
+    "before_heads": before_heads,
+    "applied_revisions": applied,
+    "after_heads": after_heads,
+}
+
+if status == "applied":
+    before_label = ", ".join(before_heads) if before_heads else "base"
+    after_label = ", ".join(after_heads) if after_heads else ", ".join(applied)
+    count = len(applied)
+    noun = "migration" if count == 1 else "migrations"
+    print(f"SUMMARY=Database migration succeeded: {count} {noun} applied ({before_label} -> {after_label}).")
+else:
+    head_label = ", ".join(after_heads)
+    suffix = f" Current revision: {head_label}." if head_label else ""
+    print(f"SUMMARY=Database migrations are up to date.{suffix}")
+
+print("JSON=" + json.dumps(payload, separators=(",", ":")))
+PY
+    )"
+  fi
+  rm -f "$migration_report_file"
+
+  local summary_line=""
+  local json_line=""
+  if [ -n "$migration_metadata" ]; then
+    summary_line="$(printf '%s\n' "$migration_metadata" | sed -n 's/^SUMMARY=//p' | head -n 1)"
+    json_line="$(printf '%s\n' "$migration_metadata" | sed -n 's/^JSON=//p' | head -n 1)"
+  fi
+
+  if [ -n "$summary_line" ]; then
+    echo "$summary_line"
+  else
+    echo "Database migrations are up to date."
+  fi
+
+  if [ "${DEPLOY_OUTPUT_JSON:-0}" = "1" ]; then
+    if [ -n "$json_line" ]; then
+      echo "DEPLOY_MIGRATION_JSON=$json_line"
+    else
+      echo 'DEPLOY_MIGRATION_JSON={"status":"succeeded","before_heads":[],"applied_revisions":[],"after_heads":[]}'
+    fi
+  fi
 }
 
 if [ ! -f "$APP_DIR/.env" ]; then

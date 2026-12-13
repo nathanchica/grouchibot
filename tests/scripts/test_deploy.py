@@ -95,7 +95,12 @@ if len(args) >= 2 and args[0] == "-m" and args[1] == "alembic":
         if err:
             sys.stderr.write(err)
         sys.stdout.write(os.environ.get("STUB_ALEMBIC_UPGRADE_OUT", ""))
-        sys.exit(int(os.environ.get("STUB_ALEMBIC_UPGRADE_EXIT", "0")))
+        exit_code = int(os.environ.get("STUB_ALEMBIC_UPGRADE_EXIT", "0"))
+        report_file = os.environ.get("ALEMBIC_MIGRATION_REPORT_FILE", "").strip()
+        report_json = os.environ.get("STUB_ALEMBIC_REPORT_JSON", "")
+        if exit_code == 0 and report_file and report_json:
+            Path(report_file).write_text(report_json, encoding="utf-8")
+        sys.exit(exit_code)
 """
     _write_executable(venv_dir / "bin" / "python", python_stub)
 
@@ -277,3 +282,68 @@ def test_deploy_execution_order_and_cwd_from_outside_repo_root(deploy_harness: D
         "sync",
         "systemctl_restart",
     ]
+
+
+def test_deploy_emits_migration_status_summary_and_json_metadata(deploy_harness: DeployHarness) -> None:
+    deploy_harness.env["DEPLOY_OUTPUT_JSON"] = "1"
+    deploy_harness.env["STUB_ALEMBIC_REPORT_JSON"] = json.dumps(
+        {
+            "status": "applied",
+            "before_heads": ["0010_user_availability_paused"],
+            "applied_revisions": ["0011_party_channel_id"],
+            "after_heads": ["0011_party_channel_id"],
+        }
+    )
+
+    applied_result = deploy_harness.run()
+    assert applied_result.returncode == 0, applied_result.stderr
+    assert (
+        "Database migration succeeded: 1 migration applied (0010_user_availability_paused -> 0011_party_channel_id)."
+    ) in applied_result.stdout
+    assert "Database migrations are up to date." not in applied_result.stdout
+    applied_marker = next(
+        line for line in applied_result.stdout.splitlines() if line.startswith("DEPLOY_MIGRATION_JSON=")
+    )
+    assert json.loads(applied_marker.removeprefix("DEPLOY_MIGRATION_JSON=")) == {
+        "status": "applied",
+        "before_heads": ["0010_user_availability_paused"],
+        "applied_revisions": ["0011_party_channel_id"],
+        "after_heads": ["0011_party_channel_id"],
+    }
+
+    deploy_harness.env["STUB_ALEMBIC_REPORT_JSON"] = json.dumps(
+        {
+            "status": "up_to_date",
+            "before_heads": ["0011_party_channel_id"],
+            "applied_revisions": [],
+            "after_heads": ["0011_party_channel_id"],
+        }
+    )
+    up_to_date_result = deploy_harness.run()
+    assert up_to_date_result.returncode == 0, up_to_date_result.stderr
+    assert "Database migrations are up to date. Current revision: 0011_party_channel_id." in up_to_date_result.stdout
+    up_to_date_marker = next(
+        line for line in up_to_date_result.stdout.splitlines() if line.startswith("DEPLOY_MIGRATION_JSON=")
+    )
+    assert json.loads(up_to_date_marker.removeprefix("DEPLOY_MIGRATION_JSON=")) == {
+        "status": "up_to_date",
+        "before_heads": ["0011_party_channel_id"],
+        "applied_revisions": [],
+        "after_heads": ["0011_party_channel_id"],
+    }
+
+    # Missing or invalid report falls back cleanly without breaking the deploy.
+    deploy_harness.env["STUB_ALEMBIC_REPORT_JSON"] = "{bad-json"
+    fallback_result = deploy_harness.run()
+    assert fallback_result.returncode == 0
+    assert "Warning: Could not parse migration report" in fallback_result.stderr
+    assert "Database migrations are up to date." in fallback_result.stdout
+    fallback_marker = next(
+        line for line in fallback_result.stdout.splitlines() if line.startswith("DEPLOY_MIGRATION_JSON=")
+    )
+    assert json.loads(fallback_marker.removeprefix("DEPLOY_MIGRATION_JSON=")) == {
+        "status": "succeeded",
+        "before_heads": [],
+        "applied_revisions": [],
+        "after_heads": [],
+    }

@@ -4,6 +4,7 @@ import argparse
 import html
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -27,6 +28,10 @@ MAX_COMMIT_SUBJECT_LEN: Final[int] = 180
 COMMENT_MARKER_PREFIX: Final[str] = "<!-- grouchibot-deploy-notify:sha="
 COMMENT_MARKER_SUFFIX: Final[str] = " -->"
 MARKDOWN_ESCAPE_CHARS: Final[frozenset[str]] = frozenset(r"\`*_[]()!~|")
+REVISION_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+MIGRATION_STATUS_APPLIED: Final[str] = "applied"
+MIGRATION_STATUS_UP_TO_DATE: Final[str] = "up_to_date"
+MIGRATION_STATUS_SUCCEEDED: Final[str] = "succeeded"
 
 
 class GitHubApiError(RuntimeError):
@@ -51,6 +56,10 @@ class DeployContext:
     run_number: str = ""
     run_attempt: str = ""
     commit_message: str = ""
+    migration_status: str = ""
+    migration_before: tuple[str, ...] = ()
+    migration_applied: tuple[str, ...] = ()
+    migration_after: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +94,57 @@ def format_commit_subject(raw_message: str) -> str:
     return escape_markdown_html(single_line)
 
 
+def parse_revision_list(raw: str) -> tuple[str, ...]:
+    """Splits a comma-separated list of Alembic revision IDs into clean tokens."""
+    return tuple(item.strip() for item in raw.split(",") if item.strip())
+
+
+def _format_revision_code(rev: str) -> str:
+    cleaned = rev.strip()
+    if REVISION_PATTERN.fullmatch(cleaned):
+        return f"`{cleaned}`"
+    # Strip backticks before wrapping in inline code so unexpected characters cannot break Markdown spans.
+    safe = escape_markdown_html(cleaned).replace(r"\`", "").replace("`", "")
+    return f"`{safe}`" if safe else "`unknown`"
+
+
+def format_migration_status_line(*, ctx: DeployContext) -> str | None:
+    """Formats the database migration status bullet line when migration metadata is present."""
+    status = ctx.migration_status.strip().lower()
+    if not status:
+        return None
+
+    def _join_revs(revs: Sequence[str]) -> str:
+        return ", ".join(_format_revision_code(rev) for rev in revs)
+
+    if status == MIGRATION_STATUS_APPLIED:
+        count = len(ctx.migration_applied)
+        before_text = _join_revs(ctx.migration_before) if ctx.migration_before else "`base`"
+        after_revs = ctx.migration_after or (ctx.migration_applied[-1:] if ctx.migration_applied else ())
+        after_text = _join_revs(after_revs) if after_revs else ""
+        if count > 0 and after_text:
+            noun = "migration" if count == 1 else "migrations"
+            return f"- **Database Migrations:** Succeeded ({count} {noun} applied: {before_text} -> {after_text})"
+        if count > 0:
+            noun = "migration" if count == 1 else "migrations"
+            return f"- **Database Migrations:** Succeeded ({count} {noun} applied)"
+        if after_text:
+            return f"- **Database Migrations:** Succeeded (at {after_text})"
+        return "- **Database Migrations:** Succeeded"
+
+    if status == MIGRATION_STATUS_UP_TO_DATE:
+        if ctx.migration_after:
+            return f"- **Database Migrations:** No new migrations (already at {_join_revs(ctx.migration_after)})"
+        return "- **Database Migrations:** No new migrations (already up to date)"
+
+    if status == MIGRATION_STATUS_SUCCEEDED:
+        if ctx.migration_after:
+            return f"- **Database Migrations:** Succeeded (at {_join_revs(ctx.migration_after)})"
+        return "- **Database Migrations:** Succeeded (`alembic upgrade head`)"
+
+    return None
+
+
 def build_deploy_comment_body(
     *,
     ctx: DeployContext,
@@ -96,7 +156,7 @@ def build_deploy_comment_body(
     commit_link = f"[`{short_sha}`]({commit_url})"
 
     if latest_head_sha and latest_head_sha == ctx.sha:
-        summary = f"Deployed commit {commit_link} to production — prod is now on the latest `{ctx.branch}` head."
+        summary = f"Deployed commit {commit_link} to production. Prod is now on the latest `{ctx.branch}` head."
     elif latest_head_sha and latest_head_sha != ctx.sha:
         head_short = latest_head_sha[:7]
         head_url = f"{ctx.server_url}/{ctx.repo}/commit/{latest_head_sha}"
@@ -108,7 +168,7 @@ def build_deploy_comment_body(
         summary = f"Deployed commit {commit_link} to production."
 
     subject = format_commit_subject(ctx.commit_message)
-    commit_line = f"- **Commit:** {commit_link}" + (f" — {subject}" if subject else "")
+    commit_line = f"- **Commit:** {commit_link}" + (f" - {subject}" if subject else "")
 
     lines = [
         "### ✅ Production Deploy Succeeded",
@@ -118,6 +178,10 @@ def build_deploy_comment_body(
         commit_line,
         f"- **Branch:** `{ctx.branch}`",
     ]
+
+    migration_line = format_migration_status_line(ctx=ctx)
+    if migration_line:
+        lines.append(migration_line)
 
     if ctx.run_id:
         run_url = f"{ctx.server_url}/{ctx.repo}/actions/runs/{ctx.run_id}"
@@ -379,6 +443,10 @@ def load_deploy_context_from_env() -> DeployContext:
         run_number=os.environ.get("GITHUB_RUN_NUMBER", "").strip(),
         run_attempt=os.environ.get("GITHUB_RUN_ATTEMPT", "").strip(),
         commit_message=os.environ.get("COMMIT_MESSAGE", ""),
+        migration_status=os.environ.get("MIGRATION_STATUS", "").strip(),
+        migration_before=parse_revision_list(os.environ.get("MIGRATION_BEFORE", "")),
+        migration_applied=parse_revision_list(os.environ.get("MIGRATION_APPLIED", "")),
+        migration_after=parse_revision_list(os.environ.get("MIGRATION_AFTER", "")),
     )
 
 
