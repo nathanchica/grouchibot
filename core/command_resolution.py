@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import discord
 from discord.ext import commands
 
@@ -171,3 +173,8 @@ def resolve_guild_id(interaction: discord.Interaction) -> int | None:
     if isinstance(raw_guild_id, int) and not isinstance(raw_guild_id, bool):
         return raw_guild_id
     return None
+
+
+def is_edited_message(context: commands.Context) -> bool:
+    """Returns whether the context's source message has been edited (used to force member refreshes)."""
+    return isinstance(getattr(getattr(context, "message", None), "edited_at", None), datetime)
