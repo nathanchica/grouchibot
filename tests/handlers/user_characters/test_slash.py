@@ -392,7 +392,7 @@ async def test_handle_slash_characters_list_cases():
     self_interaction.response.defer.assert_awaited_once_with()
     mock_load.assert_awaited_once()
     assert mock_load.await_args.kwargs["user"] is self_interaction.user
-    assert mock_load.await_args.kwargs["use_cache"] is False
+    assert mock_load.await_args.kwargs["use_cache"] is True
     assert mock_load.await_args.kwargs["include_classicrank"] is True
     assert isinstance(mock_load.await_args.kwargs["ctx"], GuildContext)
     assert mock_load.await_args.kwargs["ctx"].guild_id == 111
@@ -425,7 +425,7 @@ async def test_handle_slash_characters_list_cases():
 
     mock_other_load.assert_awaited_once()
     assert mock_other_load.await_args.kwargs["user"] is other_member
-    assert mock_other_load.await_args.kwargs["use_cache"] is False
+    assert mock_other_load.await_args.kwargs["use_cache"] is True
     assert mock_other_load.await_args.kwargs["include_classicrank"] is True
     assert isinstance(mock_other_load.await_args.kwargs["ctx"], GuildContext)
     assert mock_other_load.await_args.kwargs["ctx"].guild_id == 111

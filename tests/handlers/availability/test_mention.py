@@ -189,7 +189,7 @@ async def test_handle_mention_availability_view_renders_public_utc_card_and_hand
         target_user=target,
         viewer_user=context.author,
         force_utc=True,
-        use_cache=False,
+        use_cache=True,
     )
     kwargs = _assert_non_pinging_reply(context.reply)
     view = kwargs["view"]

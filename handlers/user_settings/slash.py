@@ -83,7 +83,7 @@ async def handle_slash_settings_view(*, interaction: discord.Interaction) -> Non
     ctx = GuildContext.from_interaction(interaction=interaction)
     await ensure_interaction_deferred(interaction=interaction, ephemeral=True)
     try:
-        snapshot = await load_user_settings(user=interaction.user, use_cache=False)
+        snapshot = await load_user_settings(user=interaction.user, use_cache=True)
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except Exception as err:
         mark_command_error_outcome(target=interaction, exc=err)

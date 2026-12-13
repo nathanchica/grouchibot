@@ -81,7 +81,7 @@ async def handle_slash_availability_view(
             target_user=target,
             viewer_user=interaction.user,
             force_utc=public,
-            use_cache=False,
+            use_cache=True,
         )
         should_render_card = not effective_view.target_is_paused and (
             effective_view.target_has_availability or (is_self and is_ephemeral)
@@ -158,7 +158,7 @@ async def _handle_slash_availability_modal(
 
     ctx = GuildContext.from_interaction(interaction=interaction)
     try:
-        state = await load_user_availability(user=interaction.user, use_cache=False)
+        state = await load_user_availability(user=interaction.user, use_cache=True)
     except AvailabilityError as err:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
         await send_ephemeral_notice(
@@ -231,7 +231,7 @@ async def handle_slash_availability_clear(
     has_active = False
     embed_color: int | None = None
     try:
-        state = await load_user_availability(user=interaction.user, use_cache=False)
+        state = await load_user_availability(user=interaction.user, use_cache=True)
         has_active = state.has_active_for_scope(scope=resolved_scope)
         if not has_active:
             if state.has_persisted_for_scope(scope=resolved_scope):

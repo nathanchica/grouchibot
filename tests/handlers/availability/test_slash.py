@@ -181,7 +181,7 @@ async def test_handle_slash_availability_view_ephemeral_public_and_errors() -> N
         target_user=self_ix.user,
         viewer_user=self_ix.user,
         force_utc=False,
-        use_cache=False,
+        use_cache=True,
     )
     card = _assert_allowed_mentions_none(self_ix.edit_original_response)["view"]
     assert isinstance(card, AvailabilityView)
@@ -320,13 +320,15 @@ async def test_handle_slash_availability_edit_and_special_modals() -> None:
     # Valid state opens WeeklyAvailabilityModal and SpecialAvailabilityModal.
     weekly_ix = _make_interaction()
     state = _make_state(with_tz=True, weekly=True, active_ov=True)
-    with patch("handlers.availability.slash.load_user_availability", new=AsyncMock(return_value=state)):
+    with patch("handlers.availability.slash.load_user_availability", new=AsyncMock(return_value=state)) as mock_load:
         await handle_slash_availability_edit(interaction=weekly_ix)
+    mock_load.assert_awaited_once_with(user=weekly_ix.user, use_cache=True)
     assert isinstance(weekly_ix.response.send_modal.await_args.args[0], WeeklyAvailabilityModal)
 
     special_ix = _make_interaction()
-    with patch("handlers.availability.slash.load_user_availability", new=AsyncMock(return_value=state)):
+    with patch("handlers.availability.slash.load_user_availability", new=AsyncMock(return_value=state)) as mock_load:
         await handle_slash_availability_special(interaction=special_ix)
+    mock_load.assert_awaited_once_with(user=special_ix.user, use_cache=True)
     assert isinstance(special_ix.response.send_modal.await_args.args[0], SpecialAvailabilityModal)
 
     # Unexpected error sends GENERIC_ERROR.
@@ -417,10 +419,13 @@ async def test_handle_slash_availability_clear_scopes_expired_pruning_and_errors
     confirm_ix = _make_interaction()
     active_state = _make_state(with_tz=True, weekly=True, active_ov=True)
     with (
-        patch("handlers.availability.slash.load_user_availability", new=AsyncMock(return_value=active_state)),
+        patch(
+            "handlers.availability.slash.load_user_availability", new=AsyncMock(return_value=active_state)
+        ) as mock_load,
         patch("handlers.availability.slash.get_embed_color", new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value)),
     ):
         await handle_slash_availability_clear(interaction=confirm_ix, scope="all")
+    mock_load.assert_awaited_once_with(user=confirm_ix.user, use_cache=True)
     confirm_view = _assert_allowed_mentions_none(confirm_ix.edit_original_response)["view"]
     assert isinstance(confirm_view, AvailabilityClearConfirmView)
     assert confirm_view.scope is AvailabilityClearScope.ALL
