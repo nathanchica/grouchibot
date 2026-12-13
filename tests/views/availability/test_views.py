@@ -254,7 +254,7 @@ async def test_public_availability_view_privacy_localized_button_and_timeout(
         viewer_user=viewer_ix.user,
         force_utc=False,
         days=7,
-        use_cache=False,
+        use_cache=True,
     )
     edit_kwargs = viewer_ix.edit_original_response.await_args.kwargs
     localized_card = edit_kwargs["view"]
@@ -391,6 +391,7 @@ async def test_self_availability_view_modals_clear_and_permissions(
     # Edit Weekly & Edit Special open pre-filled modals with matching embed color.
     weekly_ix = _make_interaction(guild_id=1, user_id=100)
     await self_view.edit_weekly_button.callback(weekly_ix)  # type: ignore[arg-type]
+    load_state_mock.assert_awaited_with(user=weekly_ix.user, use_cache=True)
     opened_weekly = weekly_ix.response.send_modal.await_args.args[0]
     assert isinstance(opened_weekly, WeeklyAvailabilityModal)
     assert opened_weekly.author_id == 100
@@ -434,6 +435,13 @@ async def test_self_availability_view_modals_clear_and_permissions(
         changed=True,
     )
     await self_view.handle_schedule_saved(confirm_ix, save_res)  # type: ignore[arg-type]
+    load_eff_mock.assert_awaited_once_with(
+        target_user=100,
+        viewer_user=confirm_ix.user,
+        force_utc=False,
+        days=7,
+        use_cache=True,
+    )
     assert "Updated your availability." in _collect_text(self_view.container)
     confirm_ix.response.edit_message.assert_not_awaited()
     _assert_non_pinging_view_edit(parent_ix.edit_original_response, self_view)
@@ -448,6 +456,7 @@ async def test_self_availability_view_modals_clear_and_permissions(
     load_state_mock.return_value = _make_user_state(with_data=True, with_tz=True)
     clear_click_ix = _make_interaction(guild_id=1, user_id=100)
     await self_view.clear_button.callback(clear_click_ix)  # type: ignore[arg-type]
+    load_state_mock.assert_awaited_with(user=clear_click_ix.user, use_cache=True)
     clear_click_ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
     confirm_card = clear_click_ix.edit_original_response.await_args.kwargs["view"]
     assert isinstance(confirm_card, AvailabilityClearConfirmView)

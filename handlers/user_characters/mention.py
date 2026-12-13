@@ -73,7 +73,7 @@ async def _dispatch_mention_characters_action(
         is_self = target.id == context.author.id
         snapshot = await load_user_characters(
             user=target,
-            use_cache=False,
+            use_cache=True,
             include_classicrank=True,
             ctx=ctx,
         )

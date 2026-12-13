@@ -291,7 +291,7 @@ async def handle_slash_characters_list(
     try:
         snapshot = await load_user_characters(
             user=target,
-            use_cache=False,
+            use_cache=True,
             include_classicrank=True,
             ctx=ctx,
         )

@@ -68,7 +68,7 @@ async def _open_self_edit_modal(
         return
 
     try:
-        state = await load_user_availability(user=interaction.user, use_cache=False)
+        state = await load_user_availability(user=interaction.user, use_cache=True)
     except AvailabilityError as err:
         await send_ephemeral_notice(
             interaction=interaction,
@@ -125,7 +125,7 @@ class _ViewInMyTimezoneButton(discord.ui.Button["AvailabilityView"]):
                 viewer_user=interaction.user,
                 force_utc=False,
                 days=view.days,
-                use_cache=False,
+                use_cache=True,
             )
         except AvailabilityError as err:
             await edit_ephemeral_deferred_error(
@@ -216,7 +216,7 @@ class _ClearAvailabilityButton(discord.ui.Button["AvailabilityView"]):
             return
 
         try:
-            state = await load_user_availability(user=interaction.user, use_cache=False)
+            state = await load_user_availability(user=interaction.user, use_cache=True)
         except AvailabilityError as err:
             await edit_ephemeral_deferred_error(
                 interaction=interaction,
@@ -419,7 +419,7 @@ class AvailabilityView(ViewContextMixin, discord.ui.LayoutView):
             viewer_user=viewer_user,
             force_utc=self.effective_view.forced_utc,
             days=self.days,
-            use_cache=False,
+            use_cache=True,
         )
         self.effective_view = fresh
         self.render_layout(note=note)

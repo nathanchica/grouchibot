@@ -61,7 +61,7 @@ async def _dispatch_mention_availability_action(
                 target_user=target,
                 viewer_user=context.author,
                 force_utc=True,
-                use_cache=False,
+                use_cache=True,
             )
             if effective_view.target_is_paused:
                 sent = await send_non_pinging_reply(

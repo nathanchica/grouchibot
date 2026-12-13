@@ -151,7 +151,7 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
         )
     assert bot_exc.value.code is AvailabilityErrorCode.BOT_TARGET
 
-    # Self view reuses target settings (single settings call) and renders in LA timezone
+    # Self view reuses target settings (single settings call), populates owner_state, and renders in LA timezone
     get_settings_mock.reset_mock()
     self_view = await actions.load_availability_view(target_user=222, viewer_user=222, curr_time=curr_time)
     assert get_settings_mock.await_count == 1
@@ -159,6 +159,7 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
     assert self_view.forced_utc is False
     assert self_view.display_timezone.iana == "America/Los_Angeles"
     assert self_view.viewer_has_timezone is True
+    assert self_view.owner_state == state
     assert len(self_view.effective_days) == 7
     assert self_view.further_special_days == (
         ProjectedDisplayDay(
@@ -168,7 +169,7 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
         ),
     )
 
-    # Other viewer without timezone falls back to UTC with viewer_has_timezone=False and forced_utc=False
+    # Other viewer without timezone falls back to UTC (viewer_has_timezone=False, forced_utc=False, owner_state=None)
     async def _settings_by_user(*, user_id: int, use_cache: bool = True) -> UserSettings:
         del use_cache
         return UserSettings(user_id=user_id, timezone="America/Los_Angeles" if user_id == 222 else None)
@@ -179,8 +180,9 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
     assert other_no_tz.forced_utc is False
     assert other_no_tz.display_timezone.iana == "UTC"
     assert other_no_tz.viewer_has_timezone is False
+    assert other_no_tz.owner_state is None
 
-    # force_utc=True ignores viewer timezone and sets forced_utc=True
+    # force_utc=True ignores viewer timezone, sets forced_utc=True, and still populates owner_state for self
     forced_utc = await actions.load_availability_view(
         target_user=222, viewer_user=222, force_utc=True, curr_time=curr_time
     )
@@ -188,8 +190,9 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
     assert forced_utc.display_timezone.iana == "UTC"
     assert forced_utc.viewer_has_timezone is False
     assert forced_utc.target_is_paused is False
+    assert forced_utc.owner_state == state
 
-    # Paused active profile short-circuits projection and marks target_is_paused=True
+    # Paused active profile short-circuits projection, marks target_is_paused=True, and populates owner_state for self
     get_avail_mock.return_value = UserAvailabilitySnapshot(
         user_id=222,
         updated_at=curr_time,
@@ -203,7 +206,17 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
     assert paused_view.target_is_paused is True
     assert paused_view.effective_days == ()
     assert paused_view.further_special_days == ()
+    assert paused_view.owner_state is not None
+    assert paused_view.owner_state.is_paused is True
+    assert paused_view.owner_state.timezone_info is not None
+    assert paused_view.owner_state.timezone_info.iana == "America/Los_Angeles"
     proj_spy.assert_not_called()
+
+    # Paused profile for another viewer leaves owner_state as None
+    paused_other_view = await actions.load_availability_view(target_user=222, viewer_user=333, curr_time=curr_time)
+    assert paused_other_view.is_self is False
+    assert paused_other_view.target_is_paused is True
+    assert paused_other_view.owner_state is None
 
     # Paused profile with only expired overrides is treated as not set
     # (target_has_availability=False, target_is_paused=False)
@@ -217,6 +230,17 @@ async def test_load_user_availability_and_effective_view(monkeypatch: pytest.Mon
     expired_only_view = await actions.load_availability_view(target_user=222, viewer_user=333, curr_time=curr_time)
     assert expired_only_view.target_has_availability is False
     assert expired_only_view.target_is_paused is False
+    assert expired_only_view.owner_state is None
+
+    # No-timezone/no-availability self branch still populates owner_state
+    get_settings_mock.side_effect = None
+    get_settings_mock.return_value = UserSettings(user_id=222, timezone=None)
+    get_avail_mock.return_value = UserAvailabilitySnapshot(user_id=222)
+    empty_self_view = await actions.load_availability_view(target_user=222, viewer_user=222, curr_time=curr_time)
+    assert empty_self_view.is_self is True
+    assert empty_self_view.target_has_timezone is False
+    assert empty_self_view.target_has_availability is False
+    assert empty_self_view.owner_state == unset_state
 
 
 async def test_prepare_and_save_prepared_weekly_and_special_actions(monkeypatch: pytest.MonkeyPatch) -> None:

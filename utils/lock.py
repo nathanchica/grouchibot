@@ -11,7 +11,11 @@ class _LockEntry:
 
 
 class KeyedAsyncLock[K: Hashable]:
-    """Manages per-key asyncio locks with automatic refcounted cleanup when unused."""
+    """Manages per-key asyncio locks with automatic refcounted cleanup when unused.
+
+    Serializes concurrent tasks on the same key without blocking other keys, and
+    deletes idle locks once no callers remain so memory does not grow forever.
+    """
 
     def __init__(self) -> None:
         self._entries: dict[K, _LockEntry] = {}

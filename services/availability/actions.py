@@ -212,6 +212,33 @@ def _build_save_availability_result(
     )
 
 
+def _build_user_availability_state(
+    *,
+    user_id: int,
+    tz_info: TimezoneInfo | None,
+    snapshot: UserAvailabilitySnapshot,
+    active_overrides: tuple[AvailabilityOverride, ...] | None = None,
+) -> UserAvailabilityState:
+    weekly_local = _weekly_to_local_windows(windows=snapshot.weekly_windows)
+    resolved_overrides = (
+        active_overrides
+        if active_overrides is not None
+        else (
+            filter_active_overrides(overrides=snapshot.overrides, local_now=tz_info.local_time)
+            if tz_info is not None
+            else ()
+        )
+    )
+    return UserAvailabilityState(
+        user_id=user_id,
+        timezone_info=tz_info,
+        snapshot=snapshot,
+        weekly_windows=weekly_local,
+        active_overrides=resolved_overrides,
+        total_weekly_minutes=total_weekly_minutes(windows=weekly_local),
+    )
+
+
 async def load_user_availability(
     *,
     user: UserTarget,
@@ -226,19 +253,10 @@ async def load_user_availability(
         get_user_availability(user_id=user_id, use_cache=use_cache),
     )
     tz_info = get_timezone_info(iana=settings.timezone, curr_time=curr_time) if settings.timezone is not None else None
-    weekly_local = _weekly_to_local_windows(windows=snapshot.weekly_windows)
-    active_overrides = (
-        filter_active_overrides(overrides=snapshot.overrides, local_now=tz_info.local_time)
-        if tz_info is not None
-        else ()
-    )
-    return UserAvailabilityState(
+    return _build_user_availability_state(
         user_id=user_id,
-        timezone_info=tz_info,
+        tz_info=tz_info,
         snapshot=snapshot,
-        weekly_windows=weekly_local,
-        active_overrides=active_overrides,
-        total_weekly_minutes=total_weekly_minutes(windows=weekly_local),
     )
 
 
@@ -293,6 +311,17 @@ async def load_availability_view(
         else ()
     )
     target_has_availability = bool(target_snapshot.weekly_windows or active_overrides)
+    # Only populate owner_state for self-views so target timezone metadata is never exposed to other viewers.
+    owner_state = (
+        _build_user_availability_state(
+            user_id=target_id,
+            tz_info=target_tz_info,
+            snapshot=target_snapshot,
+            active_overrides=active_overrides,
+        )
+        if is_self
+        else None
+    )
 
     if target_tz_info is None or not target_has_availability:
         return EffectiveAvailabilityView(
@@ -307,6 +336,7 @@ async def load_availability_view(
             further_special_days=(),
             forced_utc=force_utc,
             target_is_paused=False,
+            owner_state=owner_state,
         )
 
     if target_snapshot.is_paused:
@@ -322,6 +352,7 @@ async def load_availability_view(
             further_special_days=(),
             forced_utc=force_utc,
             target_is_paused=True,
+            owner_state=owner_state,
         )
 
     display_start_date = display_tz_info.local_time.date()
@@ -353,6 +384,7 @@ async def load_availability_view(
         further_special_days=further_special_days,
         forced_utc=force_utc,
         target_is_paused=False,
+        owner_state=owner_state,
     )
 
 
