@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import discord
 import pytest
 
 from data.party.constants import PartyCategory
@@ -10,14 +11,16 @@ from services.party.members import (
     leave_server_party,
     promote_members_to_leaders,
 )
-from services.party.mutations import create_server_party
+from services.party.mutations import create_server_party, update_party_channel
 from services.party.queries import (
+    build_party_summary,
     load_party_autocomplete_candidates,
     load_party_info_card,
     load_party_members_page,
     load_server_parties_page,
 )
 from services.party.types import CreatePartyInput, JoinPartyInput, PartyRef
+from tests.factories import make_party
 from tests.services.party.helpers import (
     ADMIN_ID,
     ADMIN_ROLE_ID,
@@ -285,3 +288,58 @@ async def test_sorted_info_members_pagination_and_autocomplete(monkeypatch: pyte
         )
     assert all(m.user_id != LEADER_ID for m in non_member_roster.page.members)
     assert non_member_roster.page.members[0].user_id == USER_3_ID
+
+
+async def test_build_party_summary_and_info_card_include_channel_id(monkeypatch: pytest.MonkeyPatch):
+    patch_party_data_store(monkeypatch)
+    curr_time = datetime(2026, 12, 4, 18, 0, 0, tzinfo=UTC)
+    leader = make_member(user_id=LEADER_ID)
+
+    created = await create_server_party(
+        ctx=make_party_ctx(curr_time=curr_time),
+        creator=leader,
+        data=CreatePartyInput(name="Channel Party", alias="chanp", category="boss"),
+    )
+    assert build_party_summary(party=created.party).channel_id is None
+
+    party_with_channel = make_party(
+        id=created.party.id,
+        server_id=created.party.server_id,
+        name=created.party.name,
+        alias=created.party.alias,
+        category=created.party.category,
+        access=created.party.access,
+        role_id=9001,
+        channel_id=777001,
+        leader_ids=created.party.leader_ids,
+        members=created.party.members,
+    )
+    built = build_party_summary(party=party_with_channel)
+    assert built.channel_id == 777001
+    assert built.role_id == 9001
+
+    channel_obj = MagicMock(spec=discord.TextChannel)
+    channel_obj.id = 777001
+    channel_obj.guild = MagicMock(spec=discord.Guild, id=created.party.server_id)
+    channel_obj.type = discord.ChannelType.text
+    await update_party_channel(
+        ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=1)),
+        actor=leader,
+        party=PartyRef.by_alias("chanp"),
+        channel=channel_obj,
+    )
+
+    with patch(
+        "services.party.queries.resolve_display_names",
+        new=AsyncMock(return_value={str(LEADER_ID): "Leader"}),
+    ):
+        info = await load_party_info_card(
+            ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=2)),
+            party=PartyRef.by_alias("chanp"),
+        )
+        members_view = await load_party_members_page(
+            ctx=make_party_ctx(curr_time=curr_time + timedelta(seconds=2)),
+            party=PartyRef.by_alias("chanp"),
+        )
+    assert info.summary.channel_id == 777001
+    assert members_view.summary.channel_id == 777001

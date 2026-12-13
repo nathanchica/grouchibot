@@ -1,9 +1,19 @@
+import dataclasses
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+import discord
 import pytest
 
-from services.party.types import DEFAULT_PARTY_LOCKS, PartyActionContext, PartyRef
+from services.party.types import (
+    ALLOWED_PARTY_CHANNEL_TYPES,
+    DEFAULT_PARTY_LOCKS,
+    PartyActionContext,
+    PartyChannelEditContext,
+    PartyRef,
+    UpdatePartyChannelResult,
+)
+from tests.factories import make_party
 from utils.lock import KeyedAsyncLock
 
 
@@ -52,3 +62,34 @@ def test_party_ref_and_action_context_validation() -> None:
     assert PartyRef.by_id(fixed_uuid).party_id == fixed_uuid
     assert PartyRef.by_id(str(fixed_uuid)).party_id == fixed_uuid
     assert PartyRef(party_id=str(fixed_uuid)).party_id == fixed_uuid  # type: ignore[arg-type]
+
+
+def test_party_channel_types_and_dtos() -> None:
+    expected_types = (
+        discord.ChannelType.text,
+        discord.ChannelType.public_thread,
+        discord.ChannelType.private_thread,
+    )
+    assert isinstance(ALLOWED_PARTY_CHANNEL_TYPES, tuple)
+    assert expected_types == ALLOWED_PARTY_CHANNEL_TYPES
+
+    party = make_party(alias="chan", channel_id=555)
+    edit_ctx = PartyChannelEditContext(party=party)
+    assert edit_ctx.party is party
+    assert edit_ctx.role_warnings == ()
+
+    result = UpdatePartyChannelResult(
+        party=party,
+        previous_channel_id=None,
+        changed=True,
+        role_warnings=("role_missing",),
+    )
+    assert result.party is party
+    assert result.previous_channel_id is None
+    assert result.changed is True
+    assert result.role_warnings == ("role_missing",)
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        edit_ctx.party = party  # type: ignore[misc]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        result.changed = False  # type: ignore[misc]

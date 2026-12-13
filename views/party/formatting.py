@@ -76,7 +76,7 @@ PARTY_SELF_PASSPORT_MIN_WIDTH_CHARS: Final[int] = 32
 PARTY_NO_LONGER_EXISTS_ERROR: Final[str] = "This party no longer exists."
 LEADERLESS_PARTY_NOTICE: Final[str] = "This party currently has no leaders."
 PARTY_BECAME_LEADERLESS_NOTICE: Final[str] = (
-    "This party now has no leaders — a server admin will need to promote a new leader."
+    "This party now has no leaders. A server admin will need to promote a new leader."
 )
 _PRIVATE_EMPTY_RECOVERY_SUFFIX: Final[str] = (
     "only a server admin can join, add members, promote a leader, edit, or delete it."
@@ -598,7 +598,7 @@ def format_party_edited_message(*, result: EditPartyResult) -> str:
     )
     return _append_role_warnings(
         text=(
-            f"Updated party **{escaped_name}** (`{party.alias}`){alias_note} — "
+            f"Updated party **{escaped_name}** (`{party.alias}`){alias_note}: "
             f"{category_label} • {access_label}.{desc_line}"
         ),
         warnings=result.role_warnings,
@@ -913,13 +913,23 @@ def format_party_error_message(*, error: PartyError) -> str:
             if ctx.action == "move":
                 if ctx.is_leaderless and ctx.alias is not None:
                     return (
-                        f"Party `{ctx.alias}` currently has no leaders — only a server admin can move members into it."
+                        f"Party `{ctx.alias}` currently has no leaders, so "
+                        "only a server admin can move members into it."
                     )
                 if ctx.alias is not None:
                     return f"Only a party leader or a server admin can move members into `{ctx.alias}`."
                 return "Only a party leader or a server admin can move members into this party."
+            if ctx.action == "channel":
+                if ctx.is_leaderless and ctx.alias is not None:
+                    return (
+                        f"Party `{ctx.alias}` currently has no leaders, so "
+                        "only a server admin can manage the channel for it."
+                    )
+                if ctx.alias is not None:
+                    return f"Only a party leader or a server admin can manage the channel for `{ctx.alias}`."
+                return "Only a party leader or a server admin can manage the channel for this party."
             if ctx.is_leaderless and ctx.alias is not None:
-                return f"Party `{ctx.alias}` currently has no leaders — only a server admin can {ctx.action} it."
+                return f"Party `{ctx.alias}` currently has no leaders, so only a server admin can {ctx.action} it."
             if ctx.alias is not None:
                 return f"Only a party leader or a server admin can {ctx.action} `{ctx.alias}`."
             return f"Only a party leader or a server admin can {ctx.action} this party."
@@ -945,5 +955,15 @@ def format_party_error_message(*, error: PartyError) -> str:
         case PartyErrorCode.LEADER_CAPACITY_REACHED:
             max_leaders = ctx.limit if ctx.limit is not None else PARTY_MAX_LEADERS
             return f"This party cannot exceed {max_leaders} leaders."
+        case PartyErrorCode.CHANNEL_INVALID_TYPE:
+            return "Only text channels, public threads, and private threads can be attached to a party."
+        case PartyErrorCode.CHANNEL_ALREADY_ATTACHED:
+            channel_label = f"<#{ctx.channel_id}>" if ctx.channel_id is not None else "That channel"
+            if ctx.conflict_alias is not None:
+                return (
+                    f"{channel_label} is already attached to party `{ctx.conflict_alias}`. "
+                    "Detach it there first or choose a different channel."
+                )
+            return f"{channel_label} is already attached to another party in this server."
         case _:
             assert_never(error.code)

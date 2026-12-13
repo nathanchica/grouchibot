@@ -986,6 +986,34 @@ _PARTY_ERROR_FORMAT_CASES: list[tuple[Any, str]] = [
     (PartyError.capacity_reached(alias="dst"), "Party `dst` cannot exceed 1000 members"),
     (PartyError.capacity_reached(), "cannot exceed 1000 members"),
     (PartyError.leader_capacity_reached(), "cannot exceed 25 leaders"),
+    (
+        PartyError.channel_invalid_type(channel_id=555),
+        "Only text channels, public threads, and private threads can be attached to a party.",
+    ),
+    (
+        PartyError.channel_invalid_type(),
+        "Only text channels, public threads, and private threads can be attached to a party.",
+    ),
+    (
+        PartyError.channel_already_attached(channel_id=555, conflict_alias="boss1"),
+        "<#555> is already attached to party `boss1`.",
+    ),
+    (
+        PartyError.channel_already_attached(channel_id=555),
+        "<#555> is already attached to another party in this server.",
+    ),
+    (
+        PartyError.permission_denied(action="channel", alias="zak"),
+        "Only a party leader or a server admin can manage the channel for `zak`.",
+    ),
+    (
+        PartyError.permission_denied(action="channel", alias="zak", is_leaderless=True),
+        "only a server admin can manage the channel for it.",
+    ),
+    (
+        PartyError.permission_denied(action="channel"),
+        "Only a party leader or a server admin can manage the channel for this party.",
+    ),
 ]
 
 
@@ -997,6 +1025,7 @@ def test_format_party_error_message_covers_all_domain_errors(
     rendered = format_party_error_message(error=error)
     assert expected_substring in rendered
     assert "\u26a0" not in rendered
+    assert "\u2014" not in rendered
 
 
 def test_format_party_error_message_covers_every_enum_code() -> None:
