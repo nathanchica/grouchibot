@@ -152,6 +152,7 @@ def _copy_party(party: Party, **updates: Any) -> Party:
         access=updates.pop("access", party.access),
         description=updates.pop("description", party.description),
         role_id=updates.pop("role_id", party.role_id),
+        channel_id=updates.pop("channel_id", party.channel_id),
         created_by=updates.pop("created_by", party.created_by),
         leader_ids=updates.pop("leader_ids", party.leader_ids),
         members=members,
@@ -175,6 +176,7 @@ def test_worst_case_party_info_members_and_list_views_stay_strictly_under_4000_c
         category=PartyCategory.TRAINING,
         access=PartyAccess.PRIVATE,
         description="*" * 50,
+        channel_id=999_999_999_999_999_999,
         leader_ids=leader_ids,
         member_count=1000,
     )
@@ -184,7 +186,9 @@ def test_worst_case_party_info_members_and_list_views_stay_strictly_under_4000_c
         display_names=leader_names,
     )
     assert info_view.content_length() < 4000
-    assert "### Leaders" in _collect_text(info_view.container)
+    rendered_info = _collect_text(info_view.container)
+    assert "### Channel\n<#999999999999999999>" in rendered_info
+    assert "### Leaders" in rendered_info
 
     # 2. Worst-case PartyInfoView in Members mode: 15 leader rows, masked links, temp timers, 50-char all-"*" bios.
     members = tuple(
@@ -1342,3 +1346,82 @@ async def test_party_info_view_handle_child_self_updated_refreshes_info_and_memb
     assert "Party Deleted" in _collect_text(view.container)
     _assert_non_pinging_view_edit(parent_msg.edit, view)
     child_ix.followup.send.assert_not_awaited()
+
+
+async def test_party_info_view_renders_channel_section_in_info_mode_only() -> None:
+    party_without_channel = _make_party()
+    party_with_channel = _copy_party(party_without_channel, channel_id=987654321012345678)
+    uncached_guild = SimpleNamespace(
+        id=1,
+        get_member=MagicMock(return_value=None),
+        get_role=MagicMock(return_value=None),
+        get_channel_or_thread=MagicMock(return_value=None),
+    )
+
+    # Without channel_id, the ### Channel section is omitted entirely.
+    unset_view = await PartyInfoView.from_party(
+        view_ctx=ViewContext(author_id=100, guild=uncached_guild),  # type: ignore[arg-type]
+        party=party_without_channel,
+        fallback_user=SimpleNamespace(id=100, display_name="Alice"),  # type: ignore[arg-type]
+    )
+    assert "### Channel" not in _collect_text(unset_view.container)
+    assert [type(child) for child in unset_view.container.children] == [
+        discord.ui.TextDisplay,
+        discord.ui.Separator,
+        discord.ui.TextDisplay,
+        discord.ui.Separator,
+        discord.ui.ActionRow,
+    ]
+
+    # With channel_id, ### Channel renders natively below the top separator and above ### Leaders.
+    set_view = await PartyInfoView.from_party(
+        view_ctx=ViewContext(author_id=100, guild=uncached_guild),  # type: ignore[arg-type]
+        party=party_with_channel,
+        fallback_user=SimpleNamespace(id=100, display_name="Alice"),  # type: ignore[arg-type]
+    )
+    uncached_guild.get_channel_or_thread.assert_not_called()
+    children = list(set_view.container.children)
+    assert [type(child) for child in children] == [
+        discord.ui.TextDisplay,
+        discord.ui.Separator,
+        discord.ui.TextDisplay,
+        discord.ui.TextDisplay,
+        discord.ui.Separator,
+        discord.ui.ActionRow,
+    ]
+    assert isinstance(children[2], discord.ui.TextDisplay)
+    assert children[2].content == "### Channel\n<#987654321012345678>"
+    assert isinstance(children[3], discord.ui.TextDisplay)
+    assert children[3].content.startswith("### Leaders\n")
+
+    # Switching to Members mode omits ### Channel so the 15-member roster remains compact.
+    members_page = PartyMembersPage(
+        members=tuple(party_with_channel.members),
+        page=0,
+        page_size=15,
+        total_count=1,
+        total_pages=1,
+    )
+    set_view.set_members_page_data(
+        summary=build_party_summary(party=party_with_channel),
+        members_page=members_page,
+    )
+    assert "### Channel" not in _collect_text(set_view.container)
+    assert "<#987654321012345678>" not in _collect_text(set_view.container)
+
+    # Returning to Info mode restores ### Channel when set and removes it when cleared.
+    set_view.set_summary_data(summary=build_party_summary(party=party_with_channel))
+    assert "### Channel\n<#987654321012345678>" in _collect_text(set_view.container)
+
+    # Timeout in Info mode preserves ### Channel while disabling action buttons.
+    card_msg = SimpleNamespace(id=955, edit=AsyncMock())
+    set_view.message = card_msg  # type: ignore[assignment]
+    await set_view.on_timeout()
+    assert "### Channel\n<#987654321012345678>" in _collect_text(set_view.container)
+    assert all(btn.disabled for btn in _collect_action_buttons(set_view.container))
+    _assert_non_pinging_view_edit(card_msg.edit, set_view)
+
+    set_view.set_summary_data(summary=build_party_summary(party=party_without_channel))
+    assert "### Channel" not in _collect_text(set_view.container)
+    unset_view.stop()
+    set_view.stop()

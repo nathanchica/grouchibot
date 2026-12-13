@@ -56,6 +56,7 @@ from views.party.formatting import (
     format_party_display_update_failed_message,
     format_party_edited_message,
     format_party_error_message,
+    format_party_info_channel,
     format_party_info_header,
     format_party_info_leaders,
     format_party_joined_message,
@@ -194,6 +195,8 @@ def test_member_row_header_leaders_roster_list_and_self_formatting() -> None:
         format_party_info_header(party=summary)
         == "## [zak] Zakum Run `Boss`\n-# 2 members *(Invite-only)*\n\nBring potions"
     )
+    assert format_party_info_channel(channel_id=None) is None
+    assert format_party_info_channel(channel_id=123456789) == "### Channel\n<#123456789>"
     assert (
         format_party_info_leaders(leader_ids=(100,), display_names={"100": "Alice"})
         == "### Leaders\n• [Alice](https://discord.com/users/100)"
@@ -999,11 +1002,19 @@ _PARTY_ERROR_FORMAT_CASES: list[tuple[Any, str]] = [
     ),
     (
         PartyError.channel_already_attached(channel_id=555, conflict_alias="boss1"),
-        "<#555> is already attached to party `boss1`.",
+        "<#555> is already attached to party `boss1`. Detach it there first or choose a different channel.",
     ),
     (
         PartyError.channel_already_attached(channel_id=555),
         "<#555> is already attached to another party in this server.",
+    ),
+    (
+        PartyError.channel_already_attached(channel_id=555, conflict_alias=""),
+        "<#555> is already attached to another party in this server.",
+    ),
+    (
+        PartyError(code=PartyErrorCode.CHANNEL_ALREADY_ATTACHED, context=PartyErrorContext()),
+        "That channel is already attached to another party in this server.",
     ),
     (
         PartyError.permission_denied(action="channel", alias="zak"),

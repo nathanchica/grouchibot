@@ -40,6 +40,7 @@ from views.party.formatting import (
     PARTY_VIEW_TIMEOUT_SECONDS,
     PRIVATE_EMPTY_PARTY_NOTICE,
     format_party_error_message,
+    format_party_info_channel,
     format_party_info_header,
     format_party_info_leaders,
     format_party_members_roster,
@@ -464,21 +465,32 @@ class PartyInfoView(ViewContextMixin, discord.ui.LayoutView):
         self.render_info_layout()
 
     def render_info_layout(self) -> None:
+        """Builds and mounts the Party Info Mode layout container."""
         header_text = format_party_info_header(
             party=self.summary,
             guild=self.guild,
             known_role_id=self._known_role_id,
         )
+        channel_text = format_party_info_channel(channel_id=self.summary.channel_id)
         leaders_text = format_party_info_leaders(
             leader_ids=self.summary.leader_ids,
             display_names=self.display_names,
         )
-        self.container = discord.ui.Container(
+        container_items: list[discord.ui.Item] = [
             discord.ui.TextDisplay(header_text),
             discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            discord.ui.TextDisplay(leaders_text),
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            self._build_active_action_row(),
+        ]
+        if channel_text is not None:
+            container_items.append(discord.ui.TextDisplay(channel_text))
+        container_items.extend(
+            (
+                discord.ui.TextDisplay(leaders_text),
+                discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+                self._build_active_action_row(),
+            )
+        )
+        self.container = discord.ui.Container(
+            *container_items,
             accent_color=self.embed_color,
         )
         self.clear_items()

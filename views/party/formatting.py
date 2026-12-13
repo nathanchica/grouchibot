@@ -305,6 +305,14 @@ def format_party_info_header(
     return "\n".join(lines)
 
 
+def format_party_info_channel(*, channel_id: int | None) -> str | None:
+    """Formats the attached channel section for `PartyInfoView`, or `None` when unset."""
+    if channel_id is None:
+        return None
+    # Always render `<#id>` directly so uncached private or archived threads still resolve for authorized users.
+    return f"### Channel\n<#{channel_id}>"
+
+
 def format_party_info_leaders(
     *,
     leader_ids: Sequence[int],
@@ -975,8 +983,8 @@ def format_party_error_message(*, error: PartyError) -> str:
         case PartyErrorCode.CHANNEL_INVALID_TYPE:
             return "Only text channels, public threads, and private threads can be attached to a party."
         case PartyErrorCode.CHANNEL_ALREADY_ATTACHED:
-            channel_label = f"<#{ctx.channel_id}>" if ctx.channel_id is not None else "That channel"
-            if ctx.conflict_alias is not None:
+            channel_label = f"<#{ctx.channel_id}>" if ctx.channel_id else "That channel"
+            if ctx.conflict_alias:
                 return (
                     f"{channel_label} is already attached to party `{ctx.conflict_alias}`. "
                     "Detach it there first or choose a different channel."
