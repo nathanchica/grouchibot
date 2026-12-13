@@ -43,7 +43,7 @@ from views.availability.formatting import (
     format_availability_cleared_message,
     format_availability_error_message,
 )
-from views.availability.modals import SpecialAvailabilityModal, WeeklyAvailabilityModal
+from views.availability.launcher_view import AvailabilityEditLauncherView
 
 
 def _make_interaction(
@@ -305,40 +305,80 @@ async def test_handle_slash_availability_edit_and_special_modals() -> None:
     await handle_slash_availability_edit(interaction=dm_ix)
     dm_ix.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
 
-    # Missing timezone -> TIMEZONE_REQUIRED notice without deferring.
+    # Missing timezone defers ephemerally and sends TIMEZONE_REQUIRED notice via edit_original_response.
     no_tz_ix = _make_interaction()
-    with patch(
-        "handlers.availability.slash.load_user_availability",
-        new=AsyncMock(return_value=_make_state(with_tz=False, weekly=False)),
+    with (
+        patch(
+            "handlers.availability.slash.load_user_availability",
+            new=AsyncMock(return_value=_make_state(with_tz=False, weekly=False)),
+        ) as mock_load,
+        patch("handlers.availability.slash.get_embed_color") as mock_color,
     ):
         await handle_slash_availability_edit(interaction=no_tz_ix)
-    no_tz_ix.response.defer.assert_not_awaited()
+    no_tz_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+    mock_load.assert_awaited_once_with(user=no_tz_ix.user, use_cache=True)
+    mock_color.assert_not_awaited()
     no_tz_ix.response.send_modal.assert_not_awaited()
-    assert "/settings timezone" in no_tz_ix.response.send_message.await_args.args[0]
+    no_tz_kwargs = _assert_allowed_mentions_none(no_tz_ix.edit_original_response)
+    assert "/settings timezone" in str(no_tz_kwargs["content"])
     assert get_command_metric_outcome(target=no_tz_ix) is MetricOutcome.REJECTED
 
-    # Valid state opens WeeklyAvailabilityModal and SpecialAvailabilityModal.
+    # Valid state defers ephemerally and renders AvailabilityEditLauncherView for weekly and special.
     weekly_ix = _make_interaction()
     state = _make_state(with_tz=True, weekly=True, active_ov=True)
-    with patch("handlers.availability.slash.load_user_availability", new=AsyncMock(return_value=state)) as mock_load:
+    with (
+        patch("handlers.availability.slash.load_user_availability", new=AsyncMock(return_value=state)) as mock_load,
+        patch("handlers.availability.slash.get_embed_color", new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value)),
+    ):
         await handle_slash_availability_edit(interaction=weekly_ix)
+    weekly_ix.response.defer.assert_awaited_once_with(ephemeral=True)
     mock_load.assert_awaited_once_with(user=weekly_ix.user, use_cache=True)
-    assert isinstance(weekly_ix.response.send_modal.await_args.args[0], WeeklyAvailabilityModal)
+    weekly_ix.response.send_modal.assert_not_awaited()
+    weekly_launcher = _assert_allowed_mentions_none(weekly_ix.edit_original_response)["view"]
+    assert isinstance(weekly_launcher, AvailabilityEditLauncherView)
+    assert weekly_launcher.kind == "weekly"
+    assert weekly_launcher.is_ephemeral is True
+    assert weekly_launcher.interaction is weekly_ix
+    assert weekly_launcher.embed_color == EmbedColor.BLURPLE.hex_value
+    weekly_launcher.stop()
 
     special_ix = _make_interaction()
-    with patch("handlers.availability.slash.load_user_availability", new=AsyncMock(return_value=state)) as mock_load:
+    with (
+        patch("handlers.availability.slash.load_user_availability", new=AsyncMock(return_value=state)) as mock_load,
+        patch("handlers.availability.slash.get_embed_color", new=AsyncMock(return_value=EmbedColor.GOLD.hex_value)),
+    ):
         await handle_slash_availability_special(interaction=special_ix)
+    special_ix.response.defer.assert_awaited_once_with(ephemeral=True)
     mock_load.assert_awaited_once_with(user=special_ix.user, use_cache=True)
-    assert isinstance(special_ix.response.send_modal.await_args.args[0], SpecialAvailabilityModal)
+    special_ix.response.send_modal.assert_not_awaited()
+    special_launcher = _assert_allowed_mentions_none(special_ix.edit_original_response)["view"]
+    assert isinstance(special_launcher, AvailabilityEditLauncherView)
+    assert special_launcher.kind == "special"
+    assert special_launcher.is_ephemeral is True
+    assert special_launcher.interaction is special_ix
+    assert special_launcher.embed_color == EmbedColor.GOLD.hex_value
+    special_launcher.stop()
 
-    # Unexpected error sends GENERIC_ERROR.
+    # AvailabilityError routes through edit_original_response with REJECTED outcome.
+    avail_err_ix = _make_interaction()
+    avail_err = AvailabilityError.timezone_required(user_id=avail_err_ix.user.id)
+    with patch("handlers.availability.slash.load_user_availability", new=AsyncMock(side_effect=avail_err)):
+        await handle_slash_availability_edit(interaction=avail_err_ix)
+    avail_err_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+    assert _assert_allowed_mentions_none(avail_err_ix.edit_original_response)[
+        "content"
+    ] == format_availability_error_message(error=avail_err)
+    assert get_command_metric_outcome(target=avail_err_ix) is MetricOutcome.REJECTED
+
+    # Unexpected error edits original response with GENERIC_ERROR.
     err_ix = _make_interaction()
     with patch(
         "handlers.availability.slash.load_user_availability",
         new=AsyncMock(side_effect=DatabaseUnavailableError("db down")),
     ):
         await handle_slash_availability_special(interaction=err_ix)
-    err_ix.response.send_message.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
+    err_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+    assert _assert_allowed_mentions_none(err_ix.edit_original_response)["content"] == GENERIC_ERROR
     assert get_command_metric_outcome(target=err_ix) is MetricOutcome.DB_ERROR
 
 
