@@ -3,6 +3,8 @@ from datetime import datetime, timedelta
 from typing import Final, Literal, Self
 from uuid import UUID
 
+import discord
+
 from data.classicrank.types import ClassicRankCharacter
 from data.common.types import UNSET, UnsetType
 from data.common.validators import ensure_utc_datetime
@@ -52,6 +54,13 @@ PartyRoleWarningCode = Literal[
 
 DEFAULT_PARTY_LOCKS: Final[KeyedAsyncLock[tuple[int, str]]] = KeyedAsyncLock()
 PARTY_AVAILABILITY_PAGE_SIZE: Final[int] = 10
+
+# Only standard text channels and threads can be attached to a party.
+ALLOWED_PARTY_CHANNEL_TYPES: Final[tuple[discord.ChannelType, ...]] = (
+    discord.ChannelType.text,
+    discord.ChannelType.public_thread,
+    discord.ChannelType.private_thread,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +161,24 @@ class EditPartyResult:
 
     previous: Party
     party: Party
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PartyChannelEditContext:
+    """Validated party snapshot loaded before opening the channel editor."""
+
+    party: Party
+    role_warnings: tuple[PartyRoleWarningCode, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class UpdatePartyChannelResult:
+    """Outcome of attaching, replacing, or clearing a party's channel."""
+
+    party: Party
+    previous_channel_id: int | None
+    changed: bool
     role_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
 

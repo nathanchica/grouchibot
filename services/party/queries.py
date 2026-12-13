@@ -48,6 +48,7 @@ def build_party_summary(*, party: Party) -> PartySummary:
         leader_ids=tuple(party.leader_ids),
         member_count=len(party.members),
         role_id=party.role_id,
+        channel_id=party.channel_id,
     )
 
 

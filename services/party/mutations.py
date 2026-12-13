@@ -2,7 +2,7 @@ import logging
 
 import discord
 
-from data.common.errors import DuplicateRecordError
+from data.common.errors import DuplicateRecordError, PartyChannelAlreadyAssignedError
 from data.common.types import UNSET, UnsetType
 from data.common.validators import ensure_utc_datetime
 from data.config.queries import get_server_config
@@ -35,17 +35,20 @@ from services.party.types import (
     DeletePartyResult,
     EditPartyInput,
     EditPartyResult,
+    PartyChannelEditContext,
     PartyDeleteContext,
     PartyEditContext,
     PartyId,
     PartyRef,
     PartyRoleWarningCode,
+    UpdatePartyChannelResult,
 )
 from services.party.validation import (
     validate_party_access,
     validate_party_alias,
     validate_party_bio,
     validate_party_category,
+    validate_party_channel,
     validate_party_description,
     validate_party_name,
 )
@@ -264,6 +267,78 @@ async def prepare_party_delete(
     loaded = await load_party(ctx=party_ctx, party=party)
     await ensure_leader_or_admin(ctx=party_ctx, party=loaded, actor=actor, action="delete")
     return PartyDeleteContext(party=loaded)
+
+
+async def prepare_party_channel_edit(
+    *,
+    ctx: GuildContext,
+    actor: discord.User | discord.Member,
+    party: PartyRef,
+) -> PartyChannelEditContext:
+    """Loads a party and checks leader/admin permission before opening the channel editor."""
+    party_ctx = to_party_ctx(ctx=ctx)
+    loaded = await load_party(ctx=party_ctx, party=party)
+    await ensure_leader_or_admin(ctx=party_ctx, party=loaded, actor=actor, action="channel")
+    return PartyChannelEditContext(party=loaded)
+
+
+async def update_party_channel(
+    *,
+    ctx: GuildContext,
+    actor: discord.User | discord.Member,
+    party: PartyRef,
+    channel: object | None,
+) -> UpdatePartyChannelResult:
+    """Validates a selected channel/thread, verifies leader/admin access, and saves or clears `channel_id`."""
+    target_channel_id = validate_party_channel(channel=channel, guild_id=ctx.guild_id)
+    party_ctx = to_party_ctx(ctx=ctx)
+    expired_warnings: list[PartyRoleWarningCode] = []
+    tx_expired_entries: tuple[ExpiredPartyMembers, ...] = ()
+    changed = False
+
+    async with acquire_locked_party(
+        ctx=party_ctx,
+        party=party,
+        expired_warnings_out=expired_warnings,
+    ) as (party_oid, expected_alias, previous, locked_now):
+        # Re-check inside the lock in case the caller lost leader/admin access while the editor was open.
+        await ensure_leader_or_admin(ctx=party_ctx, party=previous, actor=actor, action="channel")
+        if previous.channel_id == target_channel_id:
+            updated = previous
+        else:
+            try:
+                updated_res = await update_party(
+                    party_id=party_oid,
+                    server_id=party_ctx.guild_id,
+                    curr_time=locked_now,
+                    channel_id=target_channel_id,
+                )
+            except PartyChannelAlreadyAssignedError as err:
+                conflict_channel_id = target_channel_id if target_channel_id is not None else err.channel_id
+                raise PartyError.channel_already_attached(
+                    channel_id=conflict_channel_id,
+                    conflict_alias=err.owner_alias,
+                ) from err
+
+            if updated_res is None:
+                raise PartyError.not_found(alias=expected_alias, party_id=str(party_oid))
+            updated = updated_res.party
+            tx_expired_entries = updated_res.expired_entries
+            changed = updated.channel_id != previous.channel_id
+
+    # Reconcile any expired-member Discord role removals outside the party lock.
+    tx_expired_warnings = (
+        await unassign_expired_entries_reconciled(ctx=party_ctx, expired_entries=tx_expired_entries)
+        if tx_expired_entries
+        else ()
+    )
+
+    return UpdatePartyChannelResult(
+        party=updated,
+        previous_channel_id=previous.channel_id,
+        changed=changed,
+        role_warnings=merge_role_warnings(expired_warnings, tx_expired_warnings),
+    )
 
 
 async def delete_server_party(

@@ -7,7 +7,12 @@ from uuid import UUID, uuid4
 import discord
 import pytest
 
-from data.common.errors import DuplicateRecordError, PartyCapacityError, PartyLeaderCapacityError
+from data.common.errors import (
+    DuplicateRecordError,
+    PartyCapacityError,
+    PartyChannelAlreadyAssignedError,
+    PartyLeaderCapacityError,
+)
 from data.common.pagination import compute_page_bounds
 from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
 from data.config.constants import EmbedColor
@@ -88,6 +93,7 @@ def _clone_party(party: Party, *, include_expired: bool = True, curr_time: datet
         access=party.access,
         description=party.description,
         role_id=party.role_id,
+        channel_id=party.channel_id,
         created_by=party.created_by,
         leader_ids=tuple(party.leader_ids),
         members=tuple(
@@ -355,6 +361,7 @@ class InMemoryPartyDataStore:
             leader_ids=tuple(party.leader_ids),
             member_count=active_count,
             role_id=party.role_id,
+            channel_id=party.channel_id,
         )
 
     async def get_party_members(
@@ -435,6 +442,22 @@ class InMemoryPartyDataStore:
             active_member_ids=frozenset(active_ids),
         )
 
+    def _find_party_by_channel(
+        self,
+        *,
+        server_id: int,
+        channel_id: int,
+        exclude_party_id: UUID | None = None,
+    ) -> Party | None:
+        for party in self.parties.values():
+            if (
+                party.server_id == server_id
+                and party.channel_id == channel_id
+                and (exclude_party_id is None or party.id != exclude_party_id)
+            ):
+                return party
+        return None
+
     async def create_party(
         self,
         *,
@@ -448,12 +471,21 @@ class InMemoryPartyDataStore:
         description: str | None = None,
         creator_bio: str | None = None,
         role_id: SnowflakeInput | None = None,
+        channel_id: SnowflakeInput | None = None,
     ) -> Party:
         sid = _to_int(server_id)
         cid = _to_int(creator_id)
         normalized_alias = alias.strip().lower()
         if self._find_party(server_id=sid, party_id=None, alias=normalized_alias) is not None:
             raise DuplicateRecordError(f"Party alias {normalized_alias!r} already exists")
+        normalized_channel_id = _to_int(channel_id) if channel_id is not None else None
+        if normalized_channel_id is not None:
+            conflict = self._find_party_by_channel(server_id=sid, channel_id=normalized_channel_id)
+            if conflict is not None:
+                raise PartyChannelAlreadyAssignedError(
+                    channel_id=normalized_channel_id,
+                    owner_alias=conflict.alias,
+                )
         pid = uuid4()
         creator_member = make_party_member(
             party_id=pid,
@@ -471,6 +503,7 @@ class InMemoryPartyDataStore:
             access=PartyAccess(access),
             description=description,
             role_id=_to_int(role_id) if role_id is not None else None,
+            channel_id=normalized_channel_id,
             created_by=cid,
             leader_ids=(cid,),
             members=(creator_member,),
@@ -492,6 +525,7 @@ class InMemoryPartyDataStore:
         access: PartyAccess | str | UnsetType = UNSET,
         description: str | UnsetType | None = UNSET,
         role_id: SnowflakeInput | UnsetType | None = UNSET,
+        channel_id: SnowflakeInput | UnsetType | None = UNSET,
     ) -> UpdatePartyResult | None:
         sid = _to_int(server_id)
         pid = _to_uuid(party_id)
@@ -516,6 +550,20 @@ class InMemoryPartyDataStore:
             party.description = description
         if not isinstance(role_id, UnsetType):
             party.role_id = _to_int(role_id) if role_id is not None else None
+        if not isinstance(channel_id, UnsetType):
+            normalized_channel_id = _to_int(channel_id) if channel_id is not None else None
+            if normalized_channel_id is not None:
+                conflict = self._find_party_by_channel(
+                    server_id=sid,
+                    channel_id=normalized_channel_id,
+                    exclude_party_id=party.id,
+                )
+                if conflict is not None:
+                    raise PartyChannelAlreadyAssignedError(
+                        channel_id=normalized_channel_id,
+                        owner_alias=conflict.alias,
+                    )
+            party.channel_id = normalized_channel_id
         party.updated_at = curr_time
         return UpdatePartyResult(party=_clone_party(party), expired_entries=expired)
 
@@ -693,6 +741,7 @@ class InMemoryPartyDataStore:
                 access=party.access,
                 description=party.description,
                 role_id=party.role_id,
+                channel_id=party.channel_id,
                 created_by=party.created_by,
                 leader_ids=new_leader_ids,
                 members=party.members,
@@ -741,6 +790,7 @@ class InMemoryPartyDataStore:
                 access=party.access,
                 description=party.description,
                 role_id=party.role_id,
+                channel_id=party.channel_id,
                 created_by=party.created_by,
                 leader_ids=remaining_leaders,
                 members=party.members,

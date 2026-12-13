@@ -28,6 +28,7 @@ class PartyErrorCode(StrEnum):
     ALIAS_RESERVED = "party_alias_reserved"
     DESCRIPTION_TOO_LONG = "party_description_too_long"
     BIO_TOO_LONG = "party_bio_too_long"
+    CHANNEL_INVALID_TYPE = "party_channel_invalid_type"
 
     # Mention argument parsing
     PARSE_MISSING_ALIAS = "party_parse_missing_alias"
@@ -54,6 +55,7 @@ class PartyErrorCode(StrEnum):
     ALREADY_MEMBER = "party_already_member"
     CAPACITY_REACHED = "party_capacity_reached"
     LEADER_CAPACITY_REACHED = "party_leader_capacity_reached"
+    CHANNEL_ALREADY_ATTACHED = "party_channel_already_attached"
 
     # Domain rules
     BOT_TARGET = "party_bot_target"
@@ -90,6 +92,8 @@ class PartyErrorContext:
     limit: int | None = None
     current_count: int | None = None
     requested_count: int | None = None
+    channel_id: str | None = None
+    conflict_alias: str | None = None
     is_leaderless: bool = False
     is_system: bool = False
 
@@ -310,5 +314,29 @@ class PartyError(ServiceError[PartyCode, PartyContext]):
                 limit=max_leaders,
                 current_count=current_count,
                 requested_count=requested_count,
+            ),
+        )
+
+    @classmethod
+    def channel_invalid_type(cls, *, channel_id: int | str | None = None) -> Self:
+        """Builds an error when a selected channel is missing, from another server, or not text/thread."""
+        return cls(
+            code=PartyErrorCode.CHANNEL_INVALID_TYPE,
+            context=PartyErrorContext(channel_id=str(channel_id) if channel_id is not None else None),
+        )
+
+    @classmethod
+    def channel_already_attached(
+        cls,
+        *,
+        channel_id: int | str,
+        conflict_alias: str | None = None,
+    ) -> Self:
+        """Builds an error when another party in the same server already owns the channel."""
+        return cls(
+            code=PartyErrorCode.CHANNEL_ALREADY_ATTACHED,
+            context=PartyErrorContext(
+                channel_id=str(channel_id),
+                conflict_alias=conflict_alias,
             ),
         )
