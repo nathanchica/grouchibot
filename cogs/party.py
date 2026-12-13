@@ -11,6 +11,7 @@ from handlers.party.slash import (
     handle_slash_party_add,
     handle_slash_party_alias_autocomplete,
     handle_slash_party_availability,
+    handle_slash_party_channel,
     handle_slash_party_create,
     handle_slash_party_delete,
     handle_slash_party_demote,
@@ -295,6 +296,17 @@ class PartyCog(
     async def edit_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
         """Prompts ephemerally to open the pre-filled Edit Party modal for `<alias>`."""
         await handle_slash_party_edit(interaction=interaction, alias=alias)
+
+    @app_commands.command(
+        name="channel",
+        description="(Leader/Admin) Attach or clear a Discord channel or thread for a party",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
+    @app_commands.describe(alias="The party alias to configure a channel for")
+    @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
+    async def channel_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
+        """Opens an ephemeral editor to attach or detach a text channel or thread for `<alias>`."""
+        await handle_slash_party_channel(interaction=interaction, alias=alias)
 
     @app_commands.command(
         name="promote",

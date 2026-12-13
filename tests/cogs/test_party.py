@@ -29,7 +29,7 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
     assert isinstance(cog.expiration_scheduler, PartyExpirationScheduler)
     assert cog.expiration_scheduler.is_running is False
 
-    # Slash group & all 14 subcommands
+    # Slash group & all 15 subcommands
     slash_group = bot.tree.get_command("party")
     assert isinstance(slash_group, app_commands.Group)
     assert slash_group.guild_only is True
@@ -45,6 +45,7 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
         "remove",
         "move",
         "edit",
+        "channel",
         "promote",
         "demote",
         "delete",
@@ -65,6 +66,7 @@ async def test_setup_registers_party_cog_slash_group_autocomplete_and_mention_gr
         "add": cog._autocomplete_leader_or_admin_parties.__func__,
         "remove": cog._autocomplete_leader_or_admin_parties.__func__,
         "edit": cog._autocomplete_leader_or_admin_parties.__func__,
+        "channel": cog._autocomplete_leader_or_admin_parties.__func__,
         "promote": cog._autocomplete_leader_or_admin_parties.__func__,
         "demote": cog._autocomplete_leader_or_admin_parties.__func__,
         "delete": cog._autocomplete_leader_or_admin_parties.__func__,
@@ -252,6 +254,10 @@ async def test_slash_and_mention_callbacks_delegate_to_handlers():
 
     with patch("cogs.party.handle_slash_party_edit", new=AsyncMock()) as mock_h:
         await cog.edit_party_slash.callback(cog, interaction, alias="zak")
+    mock_h.assert_awaited_once_with(interaction=interaction, alias="zak")
+
+    with patch("cogs.party.handle_slash_party_channel", new=AsyncMock()) as mock_h:
+        await cog.channel_party_slash.callback(cog, interaction, alias="zak")
     mock_h.assert_awaited_once_with(interaction=interaction, alias="zak")
 
     with patch("cogs.party.handle_slash_party_promote", new=AsyncMock()) as mock_h:

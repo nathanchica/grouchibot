@@ -19,6 +19,7 @@ from handlers.party.slash import (
     handle_slash_party_add,
     handle_slash_party_alias_autocomplete,
     handle_slash_party_availability,
+    handle_slash_party_channel,
     handle_slash_party_create,
     handle_slash_party_delete,
     handle_slash_party_demote,
@@ -49,6 +50,7 @@ from services.party.types import (
     LeavePartyResult,
     MovePartyMemberOutcome,
     PartyAvailabilityResult,
+    PartyChannelEditContext,
     PartyDeleteContext,
     PartyEditContext,
     PartyInfoCardData,
@@ -61,6 +63,7 @@ from services.party.types import (
 from tests.factories import make_party, make_party_member
 from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
 from views.party.availability_view import PartyAvailabilityView
+from views.party.channel_view import PartyChannelEditView
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.info_view import PartyInfoView
 from views.party.launcher_view import PartyLauncherView
@@ -422,6 +425,7 @@ async def test_slash_handlers_reject_outside_guild():
             to_party="dst",
         ),
         handle_slash_party_edit(interaction=_make_interaction(guild_id=None), alias="zak"),
+        handle_slash_party_channel(interaction=_make_interaction(guild_id=None), alias="zak"),
         handle_slash_party_promote(interaction=_make_interaction(guild_id=None), alias="zak", user=member),
         handle_slash_party_demote(interaction=_make_interaction(guild_id=None), alias="zak", user=user),
         handle_slash_party_delete(interaction=_make_interaction(guild_id=None), alias="zak"),
@@ -956,6 +960,60 @@ async def test_slash_ephemeral_self_and_delete_handlers():
     err_del_allowed = err_del_ix.edit_original_response.await_args.kwargs["allowed_mentions"]
     assert not err_del_allowed.users and not err_del_allowed.roles and not err_del_allowed.everyone
     err_del_ix.followup.send.assert_not_awaited()
+
+
+async def test_slash_ephemeral_channel_handler():
+    party = _make_party()
+
+    # /party channel success
+    chan_ix = _make_interaction()
+    with (
+        patch(
+            "handlers.party.slash.prepare_party_channel_edit",
+            new=AsyncMock(return_value=PartyChannelEditContext(party=party)),
+        ),
+        patch("handlers.party.slash.get_embed_color", new=AsyncMock(return_value=0x445566)),
+    ):
+        await handle_slash_party_channel(interaction=chan_ix, alias="zak")
+
+    chan_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+    chan_view = chan_ix.edit_original_response.await_args.kwargs["view"]
+    assert isinstance(chan_view, PartyChannelEditView)
+    assert chan_view.is_ephemeral is True
+    assert chan_view.interaction is chan_ix
+    assert chan_view.party is party
+    assert chan_view.embed_color == 0x445566
+    chan_allowed = chan_ix.edit_original_response.await_args.kwargs["allowed_mentions"]
+    assert not chan_allowed.users and not chan_allowed.roles and not chan_allowed.everyone
+    chan_view.stop()
+
+    # /party channel PartyError marks REJECTED and edits deferred ephemeral response
+    perm_ix = _make_interaction(response_done=True)
+    with patch(
+        "handlers.party.slash.prepare_party_channel_edit",
+        new=AsyncMock(side_effect=PartyError.permission_denied(action="channel", alias="zak")),
+    ):
+        await handle_slash_party_channel(interaction=perm_ix, alias="zak")
+    perm_ix.response.defer.assert_not_awaited()
+    assert get_command_metric_outcome(target=perm_ix) == MetricOutcome.REJECTED
+    perm_ix.edit_original_response.assert_awaited_once()
+    assert "Only a party leader or a server admin can" in perm_ix.edit_original_response.await_args.kwargs["content"]
+    perm_allowed = perm_ix.edit_original_response.await_args.kwargs["allowed_mentions"]
+    assert not perm_allowed.users and not perm_allowed.roles and not perm_allowed.everyone
+    perm_ix.followup.send.assert_not_awaited()
+
+    # /party channel unexpected error marks error outcome and sends GENERIC_ERROR
+    err_ix = _make_interaction(response_done=False)
+    with patch(
+        "handlers.party.slash.prepare_party_channel_edit",
+        new=AsyncMock(side_effect=RuntimeError("db down")),
+    ):
+        await handle_slash_party_channel(interaction=err_ix, alias="zak")
+    err_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+    assert get_command_metric_outcome(target=err_ix) == MetricOutcome.ERROR
+    err_ix.edit_original_response.assert_awaited_once()
+    assert err_ix.edit_original_response.await_args.kwargs["content"] == GENERIC_ERROR
+    err_ix.followup.send.assert_not_awaited()
 
 
 async def test_handle_slash_party_availability_success_warnings_and_errors():

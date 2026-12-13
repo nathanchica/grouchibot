@@ -30,7 +30,7 @@ from services.party.members import (
     remove_member_from_party,
 )
 from services.party.move import move_member_between_parties
-from services.party.mutations import prepare_party_delete, prepare_party_edit
+from services.party.mutations import prepare_party_channel_edit, prepare_party_delete, prepare_party_edit
 from services.party.queries import (
     load_party_autocomplete_candidates,
     load_party_info_card,
@@ -58,6 +58,7 @@ from utils.interactions import (
 from views.availability.formatting import format_availability_error_message
 from views.common import ViewContext
 from views.party.availability_view import PartyAvailabilityView
+from views.party.channel_view import PartyChannelEditView
 from views.party.delete_view import PartyDeleteConfirmView
 from views.party.formatting import (
     PARTY_PAGE_SIZE,
@@ -846,3 +847,47 @@ async def handle_slash_party_delete(
         on_confirmed=_on_confirmed,
     )
     await interaction.edit_original_response(view=view)
+
+
+async def handle_slash_party_channel(
+    *,
+    interaction: discord.Interaction,
+    alias: str,
+) -> None:
+    """Sends an ephemeral channel editor view to attach or clear a channel or thread for `<alias>`."""
+    if not await validate_interaction_guild(interaction=interaction):
+        return
+
+    ctx = GuildContext.from_interaction(interaction=interaction)
+    await ensure_interaction_deferred(interaction=interaction, ephemeral=True)
+    try:
+        channel_ctx = await prepare_party_channel_edit(
+            ctx=ctx,
+            actor=interaction.user,
+            party=PartyRef.by_alias(alias),
+        )
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
+    except PartyError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+        await edit_ephemeral_deferred_error(
+            interaction=interaction,
+            message=format_party_error_message(error=err),
+        )
+        return
+    except Exception as err:
+        mark_command_error_outcome(target=interaction, exc=err)
+        logger.exception("Failed to prepare /party channel for %r in server %s", alias, ctx.guild_id)
+        await edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
+        return
+
+    view_ctx = ViewContext.from_interaction(
+        interaction=interaction,
+        embed_color=embed_color,
+    )
+    view = PartyChannelEditView(
+        view_ctx=view_ctx,
+        party=channel_ctx.party,
+        is_ephemeral=True,
+        interaction=interaction,
+    )
+    await edit_original_view(interaction=interaction, view=view)
