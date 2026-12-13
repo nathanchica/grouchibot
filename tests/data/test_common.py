@@ -23,6 +23,7 @@ from data.common.errors import (
     DatabaseUnavailableError,
     DuplicateRecordError,
     PartyCapacityError,
+    PartyChannelAlreadyAssignedError,
     PartyLeaderCapacityError,
     UserAvailabilityOverrideCapacityError,
     UserCharacterAlreadyRegisteredError,
@@ -196,6 +197,22 @@ def test_capacity_errors_record_metadata():
     assert str(reg_unknown) == "Character 'Hero' is already registered by another user"
     assert not is_database_error(exc=reg_unknown)
     assert not is_retryable_database_error(exc=reg_unknown)
+
+    chan_known = PartyChannelAlreadyAssignedError(channel_id=555, owner_alias="boss1")
+    assert isinstance(chan_known, DuplicateRecordError)
+    assert chan_known.channel_id == 555
+    assert chan_known.owner_alias == "boss1"
+    assert str(chan_known) == "Channel '555' is already assigned to party 'boss1'"
+    assert not is_database_error(exc=chan_known)
+    assert not is_retryable_database_error(exc=chan_known)
+
+    chan_unknown = PartyChannelAlreadyAssignedError(channel_id=555)
+    assert isinstance(chan_unknown, DuplicateRecordError)
+    assert chan_unknown.channel_id == 555
+    assert chan_unknown.owner_alias is None
+    assert str(chan_unknown) == "Channel '555' is already assigned to another party"
+    assert not is_database_error(exc=chan_unknown)
+    assert not is_retryable_database_error(exc=chan_unknown)
 
     tz_required = UserTimezoneRequiredError(user_id=222)
     assert isinstance(tz_required, ValueError)

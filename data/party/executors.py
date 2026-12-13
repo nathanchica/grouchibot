@@ -298,6 +298,7 @@ async def select_party_summary(
         Party.access,
         Party.description,
         Party.role_id,
+        Party.channel_id,
         _active_member_count_subquery(curr_time=curr_time).label("member_count"),
         _ordered_leader_ids_subquery().label("leader_ids"),
     ).where(*filters)
@@ -315,6 +316,7 @@ async def select_party_summary(
         leader_ids=tuple(int(uid) for uid in (row.leader_ids or ())),
         member_count=int(row.member_count or 0),
         role_id=int(row.role_id) if row.role_id is not None else None,
+        channel_id=int(row.channel_id) if row.channel_id is not None else None,
     )
 
 
@@ -338,6 +340,36 @@ async def resolve_party_id(
     """
     filters = _party_lookup_filters(server_id=server_id, party_id=party_id, alias=alias)
     statement = select(Party.id).where(*filters)
+    return await session.scalar(statement)
+
+
+async def select_party_alias_by_channel_id(
+    *,
+    session: AsyncSession,
+    server_id: int,
+    channel_id: int,
+    exclude_party_id: UUID | None = None,
+) -> str | None:
+    """Selects the alias of a party currently holding `(server_id, channel_id)`, if any.
+
+    Args:
+        session: Active SQLAlchemy async session.
+        server_id: Normalized server Discord snowflake ID.
+        channel_id: Normalized Discord channel or thread snowflake ID.
+        exclude_party_id: Optional party UUID to exclude when checking for a conflict.
+
+    Returns:
+        The owning party's lowercase alias, or `None` if no matching party holds `channel_id`.
+    """
+    filters: list[object] = [
+        Party.server_id == server_id,
+        Party.channel_id == channel_id,
+        # Include the partial-index predicate so PostgreSQL can plan against uq_parties_server_channel_id.
+        Party.channel_id.is_not(None),
+    ]
+    if exclude_party_id is not None:
+        filters.append(Party.id != exclude_party_id)
+    statement = select(Party.alias).where(*filters)
     return await session.scalar(statement)
 
 
@@ -621,6 +653,7 @@ async def update_party_row(
     access: PartyAccess | UnsetType = UNSET,
     description: str | UnsetType | None = UNSET,
     role_id: int | UnsetType | None = UNSET,
+    channel_id: int | UnsetType | None = UNSET,
 ) -> Party | None:
     """Applies partial column updates to a `parties` row and bumps `updated_at`.
 
@@ -635,6 +668,7 @@ async def update_party_row(
         access: Updated `PartyAccess`, or `UNSET` to leave unchanged.
         description: Updated description, `None` to clear, or `UNSET` to leave unchanged.
         role_id: Updated Discord role ID, `None` to clear, or `UNSET` to leave unchanged.
+        channel_id: Updated Discord channel or thread ID, `None` to clear, or `UNSET` to leave unchanged.
 
     Returns:
         The updated `Party`, or `None` if no matching party exists.
@@ -647,6 +681,7 @@ async def update_party_row(
         ("access", access),
         ("description", description),
         ("role_id", role_id),
+        ("channel_id", channel_id),
     ):
         if not isinstance(value, UnsetType):
             update_values[column_name] = value

@@ -25,6 +25,7 @@ from data.party.executors import (
     select_next_party_member_expiration,
     select_parties_page,
     select_party,
+    select_party_alias_by_channel_id,
     select_party_members_page,
     select_party_role_ids,
     select_party_role_snapshot,
@@ -111,6 +112,33 @@ async def test_select_party_and_resolve_party_id_lookup_paths():
     assert "parties.server_id =" in resolve_alias_sql
     assert "parties.alias =" in resolve_alias_sql
     assert list(resolve_alias_params.values()) == [111, "missing"]
+
+    # select_party_alias_by_channel_id without and with exclude_party_id
+    session.scalar.reset_mock()
+    session.scalar.return_value = None
+    assert await select_party_alias_by_channel_id(session=session, server_id=111, channel_id=555) is None
+    channel_sql, channel_params = _compile_pg(session.scalar.await_args.args[0])
+    assert "SELECT parties.alias FROM parties WHERE" in channel_sql
+    assert "parties.server_id =" in channel_sql
+    assert "parties.channel_id =" in channel_sql
+    assert "parties.channel_id IS NOT NULL" in channel_sql
+    assert "parties.id !=" not in channel_sql
+    assert list(channel_params.values()) == [111, 555]
+
+    session.scalar.return_value = "other"
+    assert (
+        await select_party_alias_by_channel_id(
+            session=session,
+            server_id=111,
+            channel_id=555,
+            exclude_party_id=pid,
+        )
+        == "other"
+    )
+    excl_sql, excl_params = _compile_pg(session.scalar.await_args.args[0])
+    assert "parties.channel_id IS NOT NULL" in excl_sql
+    assert "parties.id !=" in excl_sql
+    assert list(excl_params.values()) == [111, 555, pid]
 
 
 async def test_count_parties_and_select_parties_page_filters_and_projection():
@@ -237,7 +265,7 @@ async def test_select_party_summary_and_members_and_roles():
     session.execute.return_value = missing_summary_result
     assert await select_party_summary(session=session, server_id=111, curr_time=curr_time, alias="boss1") is None
 
-    # select_party_summary matched
+    # select_party_summary matched (with channel_id set and unset)
     summary_result = MagicMock()
     summary_result.one_or_none.return_value = SimpleNamespace(
         id=pid,
@@ -248,6 +276,7 @@ async def test_select_party_summary_and_members_and_roles():
         access=PartyAccess.PRIVATE,
         description="Daily run",
         role_id=9001,
+        channel_id=777,
         member_count=2,
         leader_ids=[222],
     )
@@ -264,9 +293,30 @@ async def test_select_party_summary_and_members_and_roles():
         leader_ids=(222,),
         member_count=2,
         role_id=9001,
+        channel_id=777,
     )
     summary_sql, _ = _compile_pg(session.execute.await_args.args[0])
+    assert "parties.channel_id" in summary_sql
     assert "array_agg(party_leaders.user_id ORDER BY" in summary_sql
+
+    none_channel_summary_result = MagicMock()
+    none_channel_summary_result.one_or_none.return_value = SimpleNamespace(
+        id=pid,
+        server_id=111,
+        name="Boss Run",
+        alias="boss1",
+        category=PartyCategory.BOSS,
+        access=PartyAccess.PRIVATE,
+        description=None,
+        role_id=None,
+        channel_id=None,
+        member_count=1,
+        leader_ids=[222],
+    )
+    session.execute.return_value = none_channel_summary_result
+    none_channel_summary = await select_party_summary(session=session, server_id=111, curr_time=curr_time, party_id=pid)
+    assert none_channel_summary is not None
+    assert none_channel_summary.channel_id is None
 
     # count_party_members active vs include_expired
     session.scalar.return_value = 5
@@ -451,7 +501,7 @@ async def test_locking_and_party_crud_executors():
     assert len(reload_statement._with_options) == 2
     session.execute.side_effect = None
 
-    # update_party_row: UNSET omitted, explicit None included
+    # update_party_row: UNSET omitted, explicit None and int included
     session.scalar.reset_mock()
     session.scalar.return_value = party_low
     updated = await update_party_row(
@@ -463,6 +513,7 @@ async def test_locking_and_party_crud_executors():
         alias=UNSET,
         description=None,
         role_id=None,
+        channel_id=555,
     )
     assert updated is party_low
     upd_statement = session.scalar.await_args.args[0]
@@ -471,14 +522,40 @@ async def test_locking_and_party_crud_executors():
     assert "name=%(name)s" in upd_sql
     assert "description=%(description)s" in upd_sql
     assert "role_id=%(role_id)s" in upd_sql
+    assert "channel_id=%(channel_id)s" in upd_sql
     assert "updated_at=%(updated_at)s" in upd_sql
     assert "alias=" not in upd_sql.split("RETURNING")[0]
     assert upd_params["name"] == "Renamed"
     assert upd_params["description"] is None
     assert upd_params["role_id"] is None
+    assert upd_params["channel_id"] == 555
     assert upd_params["updated_at"] == curr_time
     assert upd_statement._execution_options.get("populate_existing") is True
     assert len(upd_statement._with_options) == 2
+
+    # update_party_row with channel_id=UNSET omits channel_id, while channel_id=None clears it
+    session.scalar.reset_mock()
+    await update_party_row(
+        session=session,
+        party_id=id_low,
+        server_id=111,
+        curr_time=curr_time,
+        name="No Channel Change",
+    )
+    unset_upd_sql, _ = _compile_pg(session.scalar.await_args.args[0])
+    assert "channel_id=" not in unset_upd_sql.split("RETURNING")[0]
+
+    session.scalar.reset_mock()
+    await update_party_row(
+        session=session,
+        party_id=id_low,
+        server_id=111,
+        curr_time=curr_time,
+        channel_id=None,
+    )
+    clear_upd_sql, clear_upd_params = _compile_pg(session.scalar.await_args.args[0])
+    assert "channel_id=%(channel_id)s" in clear_upd_sql
+    assert clear_upd_params["channel_id"] is None
 
     # delete_party_row: missing vs present (expunge before DELETE)
     session.scalar.reset_mock()

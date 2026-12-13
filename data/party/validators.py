@@ -295,6 +295,7 @@ class CreatePartyInput(DataInputModel):
     description: PartyDescription | None = None
     creator_bio: PartyBio | None = None
     role_id: SnowflakeId | None = None
+    channel_id: SnowflakeId | None = None
 
 
 class UpdatePartyInput(DataInputModel):
@@ -309,6 +310,7 @@ class UpdatePartyInput(DataInputModel):
     access: PartyAccessField | UnsetType = UNSET
     description: PartyDescription | UnsetType | None = UNSET
     role_id: SnowflakeId | UnsetType | None = UNSET
+    channel_id: SnowflakeId | UnsetType | None = UNSET
 
     @property
     def has_metadata_changes(self) -> bool:
@@ -322,6 +324,7 @@ class UpdatePartyInput(DataInputModel):
                 self.access,
                 self.description,
                 self.role_id,
+                self.channel_id,
             )
         )
 
