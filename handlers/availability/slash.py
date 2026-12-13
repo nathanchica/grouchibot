@@ -41,7 +41,8 @@ from views.availability.formatting import (
     format_availability_pause_result_message,
     format_availability_paused_message,
 )
-from views.availability.modals import AvailabilityModalKind, build_availability_modal
+from views.availability.launcher_view import AvailabilityEditLauncherView
+from views.availability.modals import AvailabilityModalKind
 from views.common import ViewContext
 
 logger = logging.getLogger(__name__)
@@ -157,11 +158,22 @@ async def _handle_slash_availability_modal(
         return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
+    await ensure_interaction_deferred(interaction=interaction, ephemeral=True)
     try:
         state = await load_user_availability(user=interaction.user, use_cache=True)
+        if state.timezone_info is None:
+            set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+            await edit_ephemeral_deferred_error(
+                interaction=interaction,
+                message=format_availability_error_message(
+                    error=AvailabilityError.timezone_required(user_id=interaction.user.id),
+                ),
+            )
+            return
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except AvailabilityError as err:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await send_ephemeral_notice(
+        await edit_ephemeral_deferred_error(
             interaction=interaction,
             message=format_availability_error_message(error=err),
         )
@@ -169,35 +181,32 @@ async def _handle_slash_availability_modal(
     except Exception as err:
         mark_command_error_outcome(target=interaction, exc=err)
         logger.exception(
-            "Failed to open /availability %s modal for user %s in server %s",
+            "Failed to open /availability %s launcher for user %s in server %s",
             kind,
             interaction.user.id,
             ctx.guild_id,
         )
-        await send_ephemeral_notice(interaction=interaction, message=GENERIC_ERROR)
+        await edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
-    if state.timezone_info is None:
-        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await send_ephemeral_notice(
-            interaction=interaction,
-            message=format_availability_error_message(
-                error=AvailabilityError.timezone_required(user_id=interaction.user.id),
-            ),
-        )
-        return
-
-    modal = build_availability_modal(kind=kind, state=state, author_id=interaction.user.id)
-    await interaction.response.send_modal(modal)
+    view_ctx = ViewContext.from_interaction(interaction=interaction, embed_color=embed_color)
+    view = AvailabilityEditLauncherView(
+        view_ctx=view_ctx,
+        kind=kind,
+        state=state,
+        is_ephemeral=True,
+        interaction=interaction,
+    )
+    await edit_original_view(interaction=interaction, view=view)
 
 
 async def handle_slash_availability_edit(*, interaction: discord.Interaction) -> None:
-    """Opens a pre-filled recurring weekly availability modal via `/availability edit`."""
+    """Prompts ephemerally to open a recurring weekly availability modal via `/availability edit`."""
     await _handle_slash_availability_modal(interaction=interaction, kind="weekly")
 
 
 async def handle_slash_availability_special(*, interaction: discord.Interaction) -> None:
-    """Opens a pre-filled special-hours availability modal via `/availability special`."""
+    """Prompts ephemerally to open a special-hours availability modal via `/availability special`."""
     await _handle_slash_availability_modal(interaction=interaction, kind="special")
 
 

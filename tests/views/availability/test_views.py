@@ -27,8 +27,10 @@ from utils.interactions import DeferredNoticeMode
 from utils.timezone import get_timezone_info
 from views.availability import availability_view as avail_view_module
 from views.availability import clear_view as clear_view_module
+from views.availability import launcher_view as launcher_view_module
 from views.availability.availability_view import AvailabilityView
 from views.availability.clear_view import AvailabilityClearConfirmView
+from views.availability.launcher_view import AvailabilityEditLauncherView
 from views.availability.modals import SpecialAvailabilityModal, WeeklyAvailabilityModal
 from views.common import ViewContext
 
@@ -120,6 +122,7 @@ def _make_effective_view(
     display_iana: str = "UTC",
     viewer_has_timezone: bool = False,
     with_further_special: bool = False,
+    owner_state: UserAvailabilityState | None = None,
 ) -> EffectiveAvailabilityView:
     curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
     tz_info = get_timezone_info(iana=display_iana, curr_time=curr_time)
@@ -158,6 +161,7 @@ def _make_effective_view(
         further_special_days=further,
         forced_utc=forced_utc,
         target_is_paused=target_is_paused,
+        owner_state=owner_state,
     )
 
 
@@ -359,8 +363,9 @@ async def test_self_availability_view_modals_clear_and_permissions(
     assert empty_self.edit_special_button.disabled is False
     assert empty_self.clear_button.disabled is True
 
-    # Populated self view enables Clear and wires all three actions.
+    # Populated self view with owner_state enables Clear and opens modals with 0 DB calls.
     parent_ix = _make_interaction(guild_id=1, user_id=100)
+    preloaded_state = _make_user_state(with_data=True, with_tz=True)
     self_view = AvailabilityView(
         view_ctx=ViewContext(author_id=100, embed_color=0x654321),
         effective_view=_make_effective_view(
@@ -371,6 +376,7 @@ async def test_self_availability_view_modals_clear_and_permissions(
             forced_utc=False,
             display_iana="America/Los_Angeles",
             viewer_has_timezone=True,
+            owner_state=preloaded_state,
         ),
         is_ephemeral=True,
         show_edit_controls=True,
@@ -385,30 +391,105 @@ async def test_self_availability_view_modals_clear_and_permissions(
     denied_ix.response.send_modal.assert_not_awaited()
 
     monkeypatch.setattr(avail_view_module, "authorize_caller_interaction", AsyncMock(return_value=True))
-    load_state_mock = AsyncMock(return_value=_make_user_state(with_data=True, with_tz=True))
+    load_state_mock = AsyncMock(return_value=preloaded_state)
     monkeypatch.setattr(avail_view_module, "load_user_availability", load_state_mock)
 
-    # Edit Weekly & Edit Special open pre-filled modals with matching embed color.
+    # Fast path: Edit Weekly & Edit Special open pre-filled modals directly without calling load_user_availability.
     weekly_ix = _make_interaction(guild_id=1, user_id=100)
     await self_view.edit_weekly_button.callback(weekly_ix)  # type: ignore[arg-type]
-    load_state_mock.assert_awaited_with(user=weekly_ix.user, use_cache=True)
+    load_state_mock.assert_not_awaited()
     opened_weekly = weekly_ix.response.send_modal.await_args.args[0]
     assert isinstance(opened_weekly, WeeklyAvailabilityModal)
     assert opened_weekly.author_id == 100
     assert opened_weekly.embed_color == self_view.embed_color
+    assert opened_weekly.on_success == self_view.handle_schedule_saved
 
     special_ix = _make_interaction(guild_id=1, user_id=100)
     await self_view.edit_special_button.callback(special_ix)  # type: ignore[arg-type]
+    load_state_mock.assert_not_awaited()
     opened_special = special_ix.response.send_modal.await_args.args[0]
     assert isinstance(opened_special, SpecialAvailabilityModal)
     assert opened_special.embed_color == self_view.embed_color
 
-    # If user cleared timezone externally before clicking edit, send TIMEZONE_REQUIRED notice.
-    load_state_mock.return_value = _make_user_state(with_data=False, with_tz=False)
+    # Fast path with missing timezone sends TIMEZONE_REQUIRED notice with 0 DB calls.
+    no_tz_state_view = AvailabilityView(
+        view_ctx=ViewContext(author_id=100),
+        effective_view=_make_effective_view(
+            target_user_id=100,
+            is_self=True,
+            target_has_timezone=True,
+            target_has_availability=False,
+            forced_utc=False,
+            owner_state=_make_user_state(with_data=False, with_tz=False),
+        ),
+        is_ephemeral=True,
+        show_edit_controls=True,
+    )
     no_tz_ix = _make_interaction(guild_id=1, user_id=100)
-    await self_view.edit_weekly_button.callback(no_tz_ix)  # type: ignore[arg-type]
+    await no_tz_state_view.edit_weekly_button.callback(no_tz_ix)  # type: ignore[arg-type]
+    load_state_mock.assert_not_awaited()
     no_tz_ix.response.send_modal.assert_not_awaited()
     assert "/settings timezone" in no_tz_ix.response.send_message.await_args.args[0]
+    no_tz_state_view.stop()
+
+    # Fallback path (owner_state=None): defers ephemerally, loads state, and renders AvailabilityEditLauncherView.
+    fallback_view = AvailabilityView(
+        view_ctx=ViewContext(author_id=100, embed_color=0x654321),
+        effective_view=_make_effective_view(
+            target_user_id=100,
+            is_self=True,
+            target_has_timezone=True,
+            target_has_availability=True,
+            forced_utc=False,
+            display_iana="America/Los_Angeles",
+            viewer_has_timezone=True,
+            owner_state=None,
+        ),
+        is_ephemeral=True,
+        show_edit_controls=True,
+        interaction=parent_ix,
+    )
+    monkeypatch.setattr(
+        avail_view_module,
+        "defer_and_authorize_caller_interaction",
+        AsyncMock(return_value=False),
+    )
+    fallback_denied_ix = _make_interaction(guild_id=1, user_id=999)
+    await fallback_view.edit_weekly_button.callback(fallback_denied_ix)  # type: ignore[arg-type]
+    load_state_mock.assert_not_awaited()
+
+    monkeypatch.setattr(
+        avail_view_module,
+        "defer_and_authorize_caller_interaction",
+        AsyncMock(side_effect=_defer_auth_ok),
+    )
+    fallback_ix = _make_interaction(guild_id=1, user_id=100)
+    await fallback_view.edit_weekly_button.callback(fallback_ix)  # type: ignore[arg-type]
+    fallback_ix.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    load_state_mock.assert_awaited_with(user=fallback_ix.user, use_cache=True)
+    fallback_ix.response.send_modal.assert_not_awaited()
+    launcher_card = fallback_ix.edit_original_response.await_args.kwargs["view"]
+    assert isinstance(launcher_card, AvailabilityEditLauncherView)
+    assert launcher_card.kind == "weekly"
+    assert launcher_card.is_ephemeral is True
+    assert launcher_card.interaction is fallback_ix
+    assert launcher_card.on_saved == fallback_view.handle_schedule_saved
+    launcher_card.stop()
+
+    # Fallback path with missing timezone or DB error edits deferred ephemeral response safely.
+    load_state_mock.return_value = _make_user_state(with_data=False, with_tz=False)
+    fallback_no_tz_ix = _make_interaction(guild_id=1, user_id=100)
+    await fallback_view.edit_special_button.callback(fallback_no_tz_ix)  # type: ignore[arg-type]
+    fallback_no_tz_ix.response.send_modal.assert_not_awaited()
+    assert "/settings timezone" in fallback_no_tz_ix.edit_original_response.await_args.kwargs["content"]
+
+    load_state_mock.side_effect = DatabaseUnavailableError("db down")
+    fallback_err_ix = _make_interaction(guild_id=1, user_id=100)
+    await fallback_view.edit_weekly_button.callback(fallback_err_ix)  # type: ignore[arg-type]
+    assert fallback_err_ix.edit_original_response.await_args.kwargs["content"] == GENERIC_ERROR
+    load_state_mock.side_effect = None
+    load_state_mock.return_value = preloaded_state
+    fallback_view.stop()
 
     # handle_schedule_saved reloads fresh view and updates parent card rather than the confirm interaction.
     curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
@@ -568,4 +649,128 @@ async def test_availability_clear_confirm_view_lifecycle(monkeypatch: pytest.Mon
     assert timeout_view.confirm_button.disabled is True
     assert timeout_view.cancel_button.disabled is True
     assert "Clear Timed Out" in _collect_text(timeout_view.container)
+    _assert_non_pinging_view_edit(timeout_ix.edit_original_response, timeout_view)
+
+
+async def test_availability_edit_launcher_view_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
+    state = _make_user_state(with_data=True, with_tz=True)
+    assert state.timezone_info is not None
+
+    with pytest.raises(ValueError, match="Unsupported availability launcher kind"):
+        AvailabilityEditLauncherView(
+            view_ctx=ViewContext(author_id=100),
+            kind="bogus",  # type: ignore[arg-type]
+            state=state,
+        )
+
+    parent_ix = _make_interaction(guild_id=1, user_id=100)
+    on_saved = AsyncMock()
+    weekly_view = AvailabilityEditLauncherView(
+        view_ctx=ViewContext(author_id=100, embed_color=0x112233),
+        kind="weekly",
+        state=state,
+        is_ephemeral=True,
+        interaction=parent_ix,
+        on_saved=on_saved,
+    )
+    assert weekly_view.open_button.label == "Edit Weekly"
+    assert weekly_view.cancel_button.label == "Cancel"
+    weekly_text = _collect_text(weekly_view.container)
+    assert "## Edit Weekly Availability" in weekly_text
+    assert f"-# Times in `{state.timezone_info.iana}` (`{state.timezone_info.utc_offset}`)" in weekly_text
+
+    # Non-caller blocked from opening modal.
+    monkeypatch.setattr(launcher_view_module, "authorize_caller_interaction", AsyncMock(return_value=False))
+    denied_ix = _make_interaction(guild_id=1, user_id=999)
+    await weekly_view.open_button.callback(denied_ix)  # type: ignore[arg-type]
+    denied_ix.response.send_modal.assert_not_awaited()
+
+    # Caller opens WeeklyAvailabilityModal with 0 DB calls.
+    monkeypatch.setattr(launcher_view_module, "authorize_caller_interaction", AsyncMock(return_value=True))
+    open_ix = _make_interaction(guild_id=1, user_id=100)
+    await weekly_view.open_button.callback(open_ix)  # type: ignore[arg-type]
+    opened_modal = open_ix.response.send_modal.await_args.args[0]
+    assert isinstance(opened_modal, WeeklyAvailabilityModal)
+    assert opened_modal.author_id == 100
+    assert opened_modal.embed_color == 0x112233
+    assert opened_modal.on_success == weekly_view.handle_schedule_saved
+
+    # Saving schedule disables/stops launcher, edits original launcher interaction, and forwards to on_saved.
+    confirm_ix = _make_interaction(guild_id=1, user_id=100)
+    changed_result = SaveAvailabilityResult(
+        availability=UserAvailabilitySnapshot(user_id=100),
+        timezone_info=state.timezone_info,
+        weekly_windows=state.weekly_windows,
+        active_overrides=state.active_overrides,
+        total_weekly_minutes=state.total_weekly_minutes,
+        changed=True,
+    )
+    await weekly_view.handle_schedule_saved(confirm_ix, changed_result)
+    assert weekly_view.open_button.disabled is True
+    assert weekly_view.cancel_button.disabled is True
+    assert weekly_view.is_finished() is True
+    assert "Availability Updated" in _collect_text(weekly_view.container)
+    _assert_non_pinging_view_edit(parent_ix.edit_original_response, weekly_view)
+    on_saved.assert_awaited_once_with(confirm_ix, changed_result)
+
+    # No-op save renders "No Changes Made" and still invokes on_saved.
+    noop_parent_ix = _make_interaction(guild_id=1, user_id=100)
+    noop_on_saved = AsyncMock()
+    special_view = AvailabilityEditLauncherView(
+        view_ctx=ViewContext(author_id=100),
+        kind="special",
+        state=state,
+        is_ephemeral=True,
+        interaction=noop_parent_ix,
+        on_saved=noop_on_saved,
+    )
+    assert special_view.open_button.label == "Edit Special Hours"
+    assert "## Edit Special Hours" in _collect_text(special_view.container)
+
+    special_open_ix = _make_interaction(guild_id=1, user_id=100)
+    await special_view.open_button.callback(special_open_ix)  # type: ignore[arg-type]
+    assert isinstance(special_open_ix.response.send_modal.await_args.args[0], SpecialAvailabilityModal)
+
+    unchanged_result = SaveAvailabilityResult(
+        availability=UserAvailabilitySnapshot(user_id=100),
+        timezone_info=state.timezone_info,
+        weekly_windows=state.weekly_windows,
+        active_overrides=state.active_overrides,
+        total_weekly_minutes=state.total_weekly_minutes,
+        changed=False,
+    )
+    await special_view.handle_schedule_saved(confirm_ix, unchanged_result)
+    assert "No Changes Made" in _collect_text(special_view.container)
+    _assert_non_pinging_view_edit(noop_parent_ix.edit_original_response, special_view)
+    noop_on_saved.assert_awaited_once_with(confirm_ix, unchanged_result)
+
+    # Cancel disables/stops launcher and edits via edit_view_from_interaction.
+    no_tz_state = _make_user_state(with_data=False, with_tz=False)
+    cancel_view = AvailabilityEditLauncherView(
+        view_ctx=ViewContext(author_id=100),
+        kind="weekly",
+        state=no_tz_state,
+    )
+    assert "Times in" not in _collect_text(cancel_view.container)
+    cancel_ix = _make_interaction(guild_id=1, user_id=100)
+    await cancel_view.cancel_button.callback(cancel_ix)  # type: ignore[arg-type]
+    assert cancel_view.open_button.disabled is True
+    assert cancel_view.cancel_button.disabled is True
+    assert cancel_view.is_finished() is True
+    assert "Edit Cancelled" in _collect_text(cancel_view.container)
+    _assert_non_pinging_view_edit(cancel_ix.response.edit_message, cancel_view)
+
+    # Timeout disables controls and edits ephemeral interaction.
+    timeout_ix = _make_interaction(guild_id=1, user_id=100)
+    timeout_view = AvailabilityEditLauncherView(
+        view_ctx=ViewContext(author_id=100),
+        kind="special",
+        state=state,
+        is_ephemeral=True,
+        interaction=timeout_ix,
+    )
+    await timeout_view.on_timeout()
+    assert timeout_view.open_button.disabled is True
+    assert timeout_view.cancel_button.disabled is True
+    assert "Edit Timed Out" in _collect_text(timeout_view.container)
     _assert_non_pinging_view_edit(timeout_ix.edit_original_response, timeout_view)
