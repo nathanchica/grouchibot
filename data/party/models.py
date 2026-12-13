@@ -56,6 +56,8 @@ class Party(TimestampMixin, Base):
     )
     description: Mapped[str | None] = mapped_column(String(PARTY_DESCRIPTION_MAX_LENGTH), nullable=True, default=None)
     role_id: Mapped[OptionalSnowflake] = mapped_column(default=None)
+    # Optional 1:1 Discord text channel or thread link per server (metadata only).
+    channel_id: Mapped[OptionalSnowflake] = mapped_column(default=None)
     created_by: Mapped[Snowflake]
 
     leaders: Mapped[list["PartyLeader"]] = relationship(
@@ -78,6 +80,7 @@ class Party(TimestampMixin, Base):
         CheckConstraint("server_id > 0", name="server_id_positive"),
         CheckConstraint("created_by > 0", name="created_by_positive"),
         CheckConstraint("role_id IS NULL OR role_id > 0", name="role_id_positive"),
+        CheckConstraint("channel_id IS NULL OR channel_id > 0", name="channel_id_positive"),
         CheckConstraint("name ~ '[^[:space:]]'", name="name_nonempty"),
         CheckConstraint(f"alias ~ '{PARTY_ALIAS_PATTERN}'", name="alias_format"),
         CheckConstraint("description IS NULL OR description ~ '[^[:space:]]'", name="description_nonempty"),
@@ -87,6 +90,13 @@ class Party(TimestampMixin, Base):
             "role_id",
             unique=True,
             postgresql_where=text("role_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_parties_server_channel_id",
+            "server_id",
+            "channel_id",
+            unique=True,
+            postgresql_where=text("channel_id IS NOT NULL"),
         ),
     )
 
