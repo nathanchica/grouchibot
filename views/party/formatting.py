@@ -49,6 +49,7 @@ from services.party.types import (
     PartySelfInfoResult,
     PromotePartyLeadersOutcome,
     RemovePartyMemberResult,
+    UpdatePartyChannelResult,
     UpdatePartySelfResult,
 )
 from utils.constants import GUILD_ONLY_ERROR
@@ -253,6 +254,22 @@ def format_party_title(*, alias: str, name: str) -> str:
     escaped_alias = escape_discord_text(text=alias, escape_brackets=True)
     escaped_name = escape_discord_text(text=name, escape_brackets=True)
     return f"## [{escaped_alias}] {escaped_name}"
+
+
+def format_party_channel_display(*, channel_id: int | None) -> str:
+    """Formats a party's attached channel mention or `Not set` for display."""
+    if channel_id is None:
+        return "Not set"
+    return f"<#{channel_id}>"
+
+
+def format_party_channel_updated_note(*, result: UpdatePartyChannelResult) -> str:
+    """Formats the inline status note shown after updating or clearing a party's channel."""
+    if not result.changed:
+        return "No changes were made."
+    if result.party.channel_id is None:
+        return "Cleared the attached channel."
+    return f"Attached <#{result.party.channel_id}> to this party."
 
 
 def format_party_info_header(

@@ -30,6 +30,7 @@ from services.party.types import (
     PartySelfInfoResult,
     PromotePartyLeadersOutcome,
     RemovePartyMemberResult,
+    UpdatePartyChannelResult,
     UpdatePartySelfResult,
 )
 from tests.factories import make_party, make_party_member
@@ -48,6 +49,8 @@ from views.party.formatting import (
     format_party_availability_entry,
     format_party_availability_header,
     format_party_category_label,
+    format_party_channel_display,
+    format_party_channel_updated_note,
     format_party_created_message,
     format_party_deleted_message,
     format_party_display_update_failed_message,
@@ -1255,3 +1258,29 @@ def test_format_party_availability_header_entry_and_body() -> None:
 
     with pytest.raises(ValueError, match="positive"):
         format_party_availability_body(result=paginated_res, page_size=0)
+
+
+def test_party_channel_display_and_updated_note_formatting() -> None:
+    assert format_party_channel_display(channel_id=None) == "Not set"
+    assert format_party_channel_display(channel_id=123456789) == "<#123456789>"
+
+    attached_party = _make_party(channel_id=555)
+    cleared_party = _make_party(channel_id=None)
+    assert (
+        format_party_channel_updated_note(
+            result=UpdatePartyChannelResult(party=attached_party, previous_channel_id=None, changed=True),
+        )
+        == "Attached <#555> to this party."
+    )
+    assert (
+        format_party_channel_updated_note(
+            result=UpdatePartyChannelResult(party=cleared_party, previous_channel_id=555, changed=True),
+        )
+        == "Cleared the attached channel."
+    )
+    assert (
+        format_party_channel_updated_note(
+            result=UpdatePartyChannelResult(party=attached_party, previous_channel_id=555, changed=False),
+        )
+        == "No changes were made."
+    )
