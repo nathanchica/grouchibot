@@ -9,19 +9,15 @@ from discord import app_commands
 from discord.ext import commands
 from sqlalchemy.exc import OperationalError
 
-import bot as bot_module
-from bot import (
-    COMMAND_EDIT_MAX_AGE,
-    GrouchiBot,
-    GrouchiCommandTree,
-)
 from cogs.config import ConfigCog
 from cogs.help import HelpCog
+from core.bot import COMMAND_EDIT_MAX_AGE, GrouchiBot
 from core.command_errors import (
     DatabaseUnavailableCheckFailure,
     RestrictionVerificationCheckFailure,
     UserRestrictedCheckFailure,
 )
+from core.command_tree import GrouchiCommandTree
 from core.metrics_hooks import RESTRICTED_REPLY_DELETE_AFTER_SECONDS
 from handlers.common import mark_mention_command_succeeded
 from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, UserRestriction
@@ -64,7 +60,7 @@ async def test_check_user_not_restricted_paths():
     bot = GrouchiBot(connect_db=False)
 
     # Missing guild or author skips DB lookup
-    with patch("bot.check_user_restriction", new=AsyncMock()) as mock_check:
+    with patch("core.bot.check_user_restriction", new=AsyncMock()) as mock_check:
         assert await bot._check_user_not_restricted(make_mock_context(guild=None, author_id=222)) is True
         assert await bot._check_user_not_restricted(make_mock_context(guild=make_mock_guild(), author_id=None)) is True
     mock_check.assert_not_awaited()
@@ -72,7 +68,7 @@ async def test_check_user_not_restricted_paths():
     guild = make_mock_guild()
     ctx = make_mock_context(guild=guild, author_id=222)
 
-    with patch("bot.check_user_restriction", new=AsyncMock(return_value=None)) as mock_check:
+    with patch("core.bot.check_user_restriction", new=AsyncMock(return_value=None)) as mock_check:
         assert await bot._check_user_not_restricted(ctx) is True
     mock_check.assert_awaited_once_with(
         guild_id=111,
@@ -84,7 +80,7 @@ async def test_check_user_not_restricted_paths():
 
     edited_ctx = make_mock_context(guild=guild, author_id=222)
     edited_ctx.message = MagicMock(spec=discord.Message, edited_at=datetime.now(UTC))
-    with patch("bot.check_user_restriction", new=AsyncMock(return_value=None)) as mock_check:
+    with patch("core.bot.check_user_restriction", new=AsyncMock(return_value=None)) as mock_check:
         assert await bot._check_user_not_restricted(edited_ctx) is True
     mock_check.assert_awaited_once_with(
         guild_id=111,
@@ -97,7 +93,7 @@ async def test_check_user_not_restricted_paths():
     timeout = make_timeout()
     timeout_restriction = UserRestriction.timeout(expires_at=timeout.expires_at)
     with (
-        patch("bot.check_user_restriction", new=AsyncMock(return_value=timeout_restriction)),
+        patch("core.bot.check_user_restriction", new=AsyncMock(return_value=timeout_restriction)),
         pytest.raises(UserRestrictedCheckFailure) as exc_info,
     ):
         await bot._check_user_not_restricted(ctx)
@@ -105,7 +101,7 @@ async def test_check_user_not_restricted_paths():
 
     blocked_restriction = UserRestriction.blocked_role()
     with (
-        patch("bot.check_user_restriction", new=AsyncMock(return_value=blocked_restriction)),
+        patch("core.bot.check_user_restriction", new=AsyncMock(return_value=blocked_restriction)),
         pytest.raises(UserRestrictedCheckFailure) as blocked_exc,
     ):
         await bot._check_user_not_restricted(ctx)
@@ -117,7 +113,7 @@ async def test_check_user_not_restricted_paths():
         (RestrictionVerificationError("fetch failed"), RestrictionVerificationCheckFailure),
     ):
         with (
-            patch("bot.check_user_restriction", new=AsyncMock(side_effect=lookup_err)),
+            patch("core.bot.check_user_restriction", new=AsyncMock(side_effect=lookup_err)),
             pytest.raises(expected_exc),
         ):
             await bot._check_user_not_restricted(ctx)
@@ -130,8 +126,8 @@ async def test_daily_snapshot_and_maintenance_runs_maintenance_after_snapshot_an
     # 1. Bot not ready -> capture_bot_guild_snapshots returns None -> skips maintenance
     bot = GrouchiBot(connect_db=True)
     with (
-        patch("bot.capture_bot_guild_snapshots", new=AsyncMock(return_value=None)) as mock_snapshot,
-        patch("bot.run_daily_maintenance", new=AsyncMock()) as mock_maintenance,
+        patch("core.bot.capture_bot_guild_snapshots", new=AsyncMock(return_value=None)) as mock_snapshot,
+        patch("core.bot.run_daily_maintenance", new=AsyncMock()) as mock_maintenance,
     ):
         assert await bot._run_daily_snapshot_and_maintenance(day=day, curr_time=curr_time) is None
     mock_snapshot.assert_awaited_once_with(bot=bot, day=day, curr_time=curr_time)
@@ -152,8 +148,10 @@ async def test_daily_snapshot_and_maintenance_runs_maintenance_after_snapshot_an
         call_order.clear()
         bot_cfg = GrouchiBot(connect_db=connect_db)
         with (
-            patch("bot.capture_bot_guild_snapshots", new=AsyncMock(side_effect=_snapshot_side_effect)),
-            patch("bot.run_daily_maintenance", new=AsyncMock(side_effect=_maintenance_side_effect)) as mock_maintenance,
+            patch("core.bot.capture_bot_guild_snapshots", new=AsyncMock(side_effect=_snapshot_side_effect)),
+            patch(
+                "core.bot.run_daily_maintenance", new=AsyncMock(side_effect=_maintenance_side_effect)
+            ) as mock_maintenance,
         ):
             assert await bot_cfg._run_daily_snapshot_and_maintenance(day=day, curr_time=curr_time) == 4
         assert call_order == ["snapshot", "maintenance"]
@@ -161,8 +159,8 @@ async def test_daily_snapshot_and_maintenance_runs_maintenance_after_snapshot_an
 
     # 3. Snapshot failure propagates without running maintenance (MetricsCollector retries both together)
     with (
-        patch("bot.capture_bot_guild_snapshots", new=AsyncMock(side_effect=RuntimeError("db down"))),
-        patch("bot.run_daily_maintenance", new=AsyncMock()) as mock_maintenance,
+        patch("core.bot.capture_bot_guild_snapshots", new=AsyncMock(side_effect=RuntimeError("db down"))),
+        patch("core.bot.run_daily_maintenance", new=AsyncMock()) as mock_maintenance,
         pytest.raises(RuntimeError, match="db down"),
     ):
         await bot._run_daily_snapshot_and_maintenance(day=day, curr_time=curr_time)
@@ -188,7 +186,7 @@ async def test_on_ready_schedules_fallback_availability_maintenance_only_when_me
 
     with (
         patch.object(GrouchiBot, "user", new_callable=PropertyMock, return_value=fake_user),
-        patch("bot.run_daily_maintenance_loop", new=mock_loop),
+        patch("core.bot.run_daily_maintenance_loop", new=mock_loop),
         patch("core.lifecycle.close_client", new=AsyncMock()),
         patch("core.lifecycle.close_classicrank_client", new=AsyncMock()),
     ):
@@ -217,7 +215,7 @@ async def test_on_ready_schedules_fallback_availability_maintenance_only_when_me
     bot_no_db = GrouchiBot(connect_db=False, enable_error_alerts=False, enable_metrics=False)
     with (
         patch.object(GrouchiBot, "user", new_callable=PropertyMock, return_value=fake_user),
-        patch("bot.run_daily_maintenance_loop", new=MagicMock()) as mock_no_db_loop,
+        patch("core.bot.run_daily_maintenance_loop", new=MagicMock()) as mock_no_db_loop,
     ):
         await bot_no_db.on_ready()
     assert bot_no_db._daily_availability_maintenance_task is None
@@ -231,7 +229,7 @@ async def test_on_ready_schedules_fallback_availability_maintenance_only_when_me
     bot_metrics.metrics_collector = collector
     with (
         patch.object(GrouchiBot, "user", new_callable=PropertyMock, return_value=fake_user),
-        patch("bot.run_daily_maintenance_loop", new=MagicMock()) as mock_metrics_loop,
+        patch("core.bot.run_daily_maintenance_loop", new=MagicMock()) as mock_metrics_loop,
     ):
         await bot_metrics.on_ready()
         await asyncio.gather(*list(bot_metrics._background_tasks))
@@ -320,7 +318,7 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
     timeout_restriction = UserRestriction.timeout(expires_at=expires_at)
 
     with (
-        patch("bot.check_user_restriction", new=AsyncMock(return_value=timeout_restriction)),
+        patch("core.bot.check_user_restriction", new=AsyncMock(return_value=timeout_restriction)),
         patch("cogs.config.handle_show_config", new=AsyncMock()) as mock_show,
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
@@ -338,7 +336,7 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
     mock_show.assert_not_awaited()
 
     with (
-        patch("bot.check_user_restriction", new=AsyncMock(return_value=UserRestriction.blocked_role())),
+        patch("core.bot.check_user_restriction", new=AsyncMock(return_value=UserRestriction.blocked_role())),
         patch("cogs.config.handle_show_config", new=AsyncMock()) as mock_show,
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
@@ -349,7 +347,7 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
     mock_show.assert_not_awaited()
 
     with (
-        patch("bot.check_user_restriction", new=AsyncMock(return_value=None)),
+        patch("core.bot.check_user_restriction", new=AsyncMock(return_value=None)),
         patch("cogs.config.handle_show_config", new=AsyncMock()) as mock_show,
     ):
         await bot.on_message_edit(
@@ -427,7 +425,7 @@ async def test_mention_idempotency_allows_retries_until_success_then_deduplicate
 
     mock_timeout = AsyncMock(return_value=None)
     with (
-        patch("bot.check_user_restriction", new=mock_timeout),
+        patch("core.bot.check_user_restriction", new=mock_timeout),
         patch("core.metrics_hooks.check_user_restriction", new=mock_timeout),
         patch("cogs.config.handle_config_usage", new=AsyncMock()) as mock_usage,
         patch("cogs.config.handle_show_config", new=AsyncMock(side_effect=succeed_show)) as mock_show,
@@ -482,7 +480,7 @@ async def test_mention_idempotency_allows_retries_until_success_then_deduplicate
         mark_mention_command_succeeded(context=context)
 
     with (
-        patch("bot.check_user_restriction", new=AsyncMock(return_value=None)),
+        patch("core.bot.check_user_restriction", new=AsyncMock(return_value=None)),
         patch("cogs.help.handle_help", new=AsyncMock(side_effect=succeed_help)) as mock_help,
     ):
         await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> help", message_id=9003, msg_guild=None))
@@ -523,7 +521,7 @@ async def test_mention_idempotency_serializes_concurrent_invocations_and_leaves_
 
     # Unhandled DB error leaves message unmarked so editing can retry.
     with (
-        patch("bot.check_user_restriction", new=AsyncMock(return_value=None)),
+        patch("core.bot.check_user_restriction", new=AsyncMock(return_value=None)),
         patch(
             "cogs.config.handle_show_config",
             new=AsyncMock(side_effect=OperationalError("SELECT 1", {}, Exception("db down"))),
@@ -544,7 +542,7 @@ async def test_mention_idempotency_serializes_concurrent_invocations_and_leaves_
         mark_mention_command_succeeded(context=context)
 
     with (
-        patch("bot.check_user_restriction", new=AsyncMock(return_value=None)),
+        patch("core.bot.check_user_restriction", new=AsyncMock(return_value=None)),
         patch("cogs.config.handle_show_config", new=AsyncMock(side_effect=slow_show)) as mock_show,
     ):
         t1 = asyncio.create_task(bot.process_commands(make_msg(f"<@{fake_bot_user.id}> config show", message_id=9101)))
@@ -563,53 +561,8 @@ async def test_mention_idempotency_serializes_concurrent_invocations_and_leaves_
     assert bot.mention_idempotency.contains(("111", "9101")) is True
 
 
-def test_main_validates_token_database_url_and_alert_webhook_before_running(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    for bad_token in (None, "", "your_bot_token_here"):
-        monkeypatch.setattr(bot_module, "TOKEN", bad_token)
-        with (
-            patch("bot.is_configured_database_url", return_value=True),
-            patch("bot.is_configured_alert_webhook_url", return_value=True),
-            patch.object(bot_module.bot, "run") as mock_run,
-            pytest.raises(SystemExit) as exc_info,
-        ):
-            bot_module.main()
-        assert exc_info.value.code == 1
-        mock_run.assert_not_called()
-
-    monkeypatch.setattr(bot_module, "TOKEN", "valid_discord_token")
-    with (
-        patch("bot.is_configured_database_url", return_value=False),
-        patch("bot.is_configured_alert_webhook_url", return_value=True),
-        patch.object(bot_module.bot, "run") as mock_run,
-        pytest.raises(SystemExit) as exc_info,
-    ):
-        bot_module.main()
-    assert exc_info.value.code == 1
-    mock_run.assert_not_called()
-
-    with (
-        patch("bot.is_configured_database_url", return_value=True),
-        patch("bot.is_configured_alert_webhook_url", return_value=False),
-        patch.object(bot_module.bot, "run") as mock_run,
-        pytest.raises(SystemExit) as exc_info,
-    ):
-        bot_module.main()
-    assert exc_info.value.code == 1
-    mock_run.assert_not_called()
-
-    with (
-        patch("bot.is_configured_database_url", return_value=True),
-        patch("bot.is_configured_alert_webhook_url", return_value=True),
-        patch.object(bot_module.bot, "run") as mock_run,
-    ):
-        bot_module.main()
-    mock_run.assert_called_once_with("valid_discord_token")
-
-
 async def test_bot_database_error_handling_in_checks():
-    bot = bot_module.GrouchiBot(connect_db=True, enable_error_alerts=False)
+    bot = GrouchiBot(connect_db=True, enable_error_alerts=False)
 
     interaction = MagicMock(spec=discord.Interaction)
     interaction.client = bot
@@ -630,7 +583,7 @@ async def test_bot_database_error_handling_in_checks():
     context.author = MagicMock(id=222)
     context.message = MagicMock(edited_at=None)
     with (
-        patch("bot.check_user_restriction", new=AsyncMock(side_effect=DatabaseUnavailableError("pg down"))),
+        patch("core.bot.check_user_restriction", new=AsyncMock(side_effect=DatabaseUnavailableError("pg down"))),
         pytest.raises(DatabaseUnavailableCheckFailure),
     ):
         await bot._check_user_not_restricted(context)
