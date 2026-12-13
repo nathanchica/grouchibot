@@ -288,12 +288,12 @@ class PartyCog(
     @app_commands.command(
         name="edit",
         description="(Leader/Admin) Edit a party's settings",
-        extras=slash_defer_extras(SlashDeferPolicy.NONE),
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
     )
     @app_commands.describe(alias="The party alias to edit")
     @app_commands.autocomplete(alias=_autocomplete_leader_or_admin_parties)
     async def edit_party_slash(self, interaction: discord.Interaction, *, alias: str) -> None:
-        """Opens the pre-filled Edit Party modal for `<alias>`."""
+        """Prompts ephemerally to open the pre-filled Edit Party modal for `<alias>`."""
         await handle_slash_party_edit(interaction=interaction, alias=alias)
 
     @app_commands.command(

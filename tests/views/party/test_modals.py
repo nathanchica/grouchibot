@@ -969,3 +969,134 @@ async def test_modal_defer_edge_cases_abort_mutation_on_defer_failure_and_skip_d
     await failing_followup_modal.on_submit(broken_ix)  # type: ignore[arg-type]
     broken_ix.delete_original_response.assert_awaited_once_with()
     broken_ix.followup.send.assert_awaited_once()
+
+
+async def test_join_and_add_modals_support_party_ref_by_alias_and_self_modal_not_member_callback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    party = _make_party(alias="zak")
+    assert party.id is not None
+
+    # 1. Both JoinPartyModal and AddPartyMembersModal validate party / party_id arguments.
+    with pytest.raises(ValueError, match="Either party or party_id is required"):
+        JoinPartyModal(party_alias="zak")
+    with pytest.raises(ValueError, match="Pass either party or party_id, not both"):
+        JoinPartyModal(party_id=party.id, party=PartyRef.by_alias("zak"), party_alias="zak")
+    with pytest.raises(ValueError, match="Either party or party_id is required"):
+        AddPartyMembersModal(party_alias="zak")
+    with pytest.raises(ValueError, match="Pass either party or party_id, not both"):
+        AddPartyMembersModal(party_id=party.id, party=PartyRef.by_alias("zak"), party_alias="zak")
+
+    # 2. PartyRef.by_alias forwards alias-based PartyRef on submit (party_id stays None).
+    curr_time = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+    member = make_party_member(user_id=200, joined_at=curr_time)
+    join_mock = AsyncMock(return_value=JoinPartyResult(party=party, member=member))
+    monkeypatch.setattr(modals_module, "join_server_party", join_mock)
+    on_joined = AsyncMock()
+    alias_join_modal = JoinPartyModal(
+        party=PartyRef.by_alias("zak"),
+        party_alias="zak",
+        on_success=on_joined,
+        response_mode="public_message",
+    )
+    assert alias_join_modal.party_ref == PartyRef.by_alias("zak")
+    assert alias_join_modal.party_id is None
+    join_ix = _make_interaction(user_id=200)
+    await alias_join_modal.on_submit(join_ix)  # type: ignore[arg-type]
+    join_mock.assert_awaited_once_with(
+        ctx=GuildContext(guild_id=1, guild=join_ix.guild),
+        actor=join_ix.user,
+        party=PartyRef.by_alias("zak"),
+        data=JoinPartyInput(membership_type="permanent", raw_duration=None, bio=None),
+    )
+    on_joined.assert_awaited_once()
+
+    m1 = MagicMock(spec=discord.Member, id=201, bot=False, system=False)
+    add_outcome = AddPartyMembersOutcome(party=party, added_user_ids=(201,), skipped_user_ids=())
+    add_mock = AsyncMock(return_value=add_outcome)
+    monkeypatch.setattr(modals_module, "add_members_to_party", add_mock)
+    on_added = AsyncMock()
+    alias_add_modal = AddPartyMembersModal(
+        party=PartyRef.by_alias("zak"),
+        party_alias="zak",
+        on_success=on_added,
+        response_mode="public_message",
+    )
+    assert alias_add_modal.party_ref == PartyRef.by_alias("zak")
+    assert alias_add_modal.party_id is None
+    alias_add_modal.members_select._values = [m1]
+    add_ix = _make_interaction(user_id=100)
+    await alias_add_modal.on_submit(add_ix)  # type: ignore[arg-type]
+    add_mock.assert_awaited_once_with(
+        ctx=GuildContext(guild_id=1, guild=add_ix.guild),
+        actor=add_ix.user,
+        party=PartyRef.by_alias("zak"),
+        targets=[m1],
+        data=AddPartyMembersInput(membership_type="permanent", raw_duration=None),
+    )
+    on_added.assert_awaited_once()
+
+    # 3. PartySelfModal invokes on_not_member pre-commit (cleaning PUBLIC_THINKING if active),
+    #    and never invokes on_not_member when on_success raises NOT_MEMBER post-commit.
+    not_member_err = PartyError.not_member(alias="zak", user_id="100", action="self")
+    on_not_member = AsyncMock()
+    monkeypatch.setattr(modals_module, "update_party_self_info", AsyncMock(side_effect=not_member_err))
+
+    card_self_modal = PartySelfModal(
+        party_id=party.id,
+        party_alias="zak",
+        member=member,
+        on_success=AsyncMock(),
+        on_not_member=on_not_member,
+        response_mode="update_message",
+    )
+    card_ix = _make_interaction(user_id=100)
+    await card_self_modal.on_submit(card_ix)  # type: ignore[arg-type]
+    card_ix.delete_original_response.assert_not_awaited()
+    on_not_member.assert_awaited_once_with(card_ix, not_member_err)
+
+    on_not_member.reset_mock()
+    pub_self_modal = PartySelfModal(
+        party_id=party.id,
+        party_alias="zak",
+        member=member,
+        on_success=AsyncMock(),
+        on_not_member=on_not_member,
+        response_mode="public_message",
+    )
+    pub_ix = _make_interaction(user_id=100)
+    await pub_self_modal.on_submit(pub_ix)  # type: ignore[arg-type]
+    pub_ix.delete_original_response.assert_awaited_once_with()
+    on_not_member.assert_awaited_once_with(pub_ix, not_member_err)
+
+    # Post-commit NOT_MEMBER raised from on_success reports saved change instead of triggering on_not_member.
+    on_not_member.reset_mock()
+    monkeypatch.setattr(
+        modals_module,
+        "update_party_self_info",
+        AsyncMock(
+            return_value=UpdatePartySelfResult(
+                party=party,
+                member=member,
+                upgraded=False,
+                bio_changed=True,
+                changed=True,
+            )
+        ),
+    )
+    post_commit_modal = PartySelfModal(
+        party_id=party.id,
+        party_alias="zak",
+        member=member,
+        on_success=AsyncMock(side_effect=not_member_err),
+        on_not_member=on_not_member,
+        response_mode="update_message",
+    )
+    post_ix = _make_interaction(user_id=100)
+    await post_commit_modal.on_submit(post_ix)  # type: ignore[arg-type]
+    on_not_member.assert_not_awaited()
+    assert (
+        "Updated your bio.\nThe change succeeded, but the display could not be updated."
+        in (post_ix.followup.send.call_args.args[0])
+    )

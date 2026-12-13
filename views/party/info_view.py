@@ -7,16 +7,22 @@ import discord
 
 from data.party.models import Party
 from data.party.types import PartyMembersPage, PartySummary
+from services.context import GuildContext
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.members import (
     get_party_self_info,
     leave_server_party,
-    prepare_party_join,
 )
 from services.party.queries import build_party_summary, load_party_info_card, load_party_members_page
 from services.party.types import JoinPartyResult, PartyId, PartyRef, PartyRoleWarningCode, UpdatePartySelfResult
 from utils.constants import GENERIC_ERROR
-from utils.interactions import send_ephemeral_notice
+from utils.interactions import (
+    DeferredNoticeMode,
+    edit_ephemeral_deferred_error,
+    edit_original_view,
+    send_deferred_ephemeral_notice,
+    send_ephemeral_notice,
+)
 from utils.user import resolve_display_names
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
@@ -40,7 +46,8 @@ from views.party.formatting import (
     format_party_pagination_footer,
     format_party_role_warnings,
 )
-from views.party.modals import JoinPartyModal, PartySelfModal
+from views.party.modals import JoinPartyModal
+from views.party.self_view import PartySelfView
 
 logger = logging.getLogger(__name__)
 
@@ -60,33 +67,9 @@ class _PartyJoinButton(discord.ui.Button["PartyInfoView"]):
         if not await authorize_guild_user_interaction(interaction=interaction):
             return
 
-        ctx = view.sync_guild_context(interaction=interaction)
-        try:
-            join_ctx = await prepare_party_join(
-                ctx=ctx,
-                actor=interaction.user,
-                party=PartyRef.by_id(view.party_id),
-            )
-        except PartyError as err:
-            if err.code is PartyErrorCode.PARTY_NOT_FOUND:
-                await view.handle_party_missing(interaction)
-                return
-            await send_ephemeral_notice(
-                interaction=interaction,
-                message=format_party_error_message(error=err),
-            )
-            return
-        except Exception as err:
-            logger.exception("Failed to prepare party join on card %s", view.party_id)
-            await send_ephemeral_notice(
-                interaction=interaction,
-                message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
-            )
-            return
-
         modal = JoinPartyModal(
             party_id=view.party_id,
-            party_alias=join_ctx.party.alias,
+            party_alias=view.summary.alias,
             on_success=view.handle_modal_mutation_refresh,
             on_party_deleted=view.handle_party_missing,
             response_mode="update_message",
@@ -155,7 +138,10 @@ class _PartyMyInfoButton(discord.ui.Button["PartyInfoView"]):
             return
         view._capture_message(interaction=interaction)
 
-        if not await authorize_guild_user_interaction(interaction=interaction):
+        if not await defer_and_authorize_guild_user_interaction(
+            interaction=interaction,
+            deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+        ):
             return
 
         ctx = view.sync_guild_context(interaction=interaction)
@@ -167,30 +153,37 @@ class _PartyMyInfoButton(discord.ui.Button["PartyInfoView"]):
             )
         except PartyError as err:
             if err.code is PartyErrorCode.PARTY_NOT_FOUND:
-                await view.handle_party_missing(interaction)
+                await view.handle_party_missing(
+                    interaction,
+                    deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
+                )
                 return
-            await send_ephemeral_notice(
+            await edit_ephemeral_deferred_error(
                 interaction=interaction,
                 message=format_party_error_message(error=err),
             )
             return
         except Exception as err:
             logger.exception("Failed to load self info on card %s", view.party_id)
-            await send_ephemeral_notice(
+            await edit_ephemeral_deferred_error(
                 interaction=interaction,
                 message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
             )
             return
 
-        modal = PartySelfModal(
-            party_id=view.party_id,
-            party_alias=self_info.party.alias,
-            member=self_info.member,
-            on_success=view.handle_modal_mutation_refresh,
-            on_party_deleted=view.handle_party_missing,
-            response_mode="update_message",
+        self_view = PartySelfView(
+            view_ctx=ViewContext.from_interaction(
+                interaction=interaction,
+                embed_color=view.embed_color,
+                bot=view.bot,
+            ),
+            self_info=self_info,
+            user=interaction.user,
+            is_ephemeral=True,
+            interaction=interaction,
+            on_updated=view.handle_child_self_updated,
         )
-        await interaction.response.send_modal(modal)
+        await edit_original_view(interaction=interaction, view=self_view)
 
 
 class _PartyLeaveButton(discord.ui.Button["PartyInfoView"]):
@@ -537,6 +530,34 @@ class PartyInfoView(ViewContextMixin, discord.ui.LayoutView):
         self.clear_items()
         self.add_item(self.container)
 
+    async def _load_active_mode_data(
+        self,
+        *,
+        ctx: GuildContext,
+        target_page: int | None = None,
+    ) -> tuple[PartyRoleWarningCode, ...]:
+        if self.mode == "info" and target_page is None:
+            info_data = await load_party_info_card(
+                ctx=ctx,
+                party=PartyRef.by_id(self.party_id),
+                existing_display_names=self.display_names,
+            )
+            self.display_names.update(info_data.display_names)
+            self.set_summary_data(summary=info_data.summary)
+            return info_data.role_warnings
+
+        requested_page = self.page if target_page is None else target_page
+        members_data = await load_party_members_page(
+            ctx=ctx,
+            party=PartyRef.by_id(self.party_id),
+            page=requested_page,
+            page_size=self.page_size,
+            existing_display_names=self.display_names,
+        )
+        self.display_names.update(members_data.display_names)
+        self.set_members_page_data(summary=members_data.summary, members_page=members_data.page)
+        return members_data.role_warnings
+
     async def refresh_from_interaction(
         self,
         *,
@@ -550,27 +571,7 @@ class PartyInfoView(ViewContextMixin, discord.ui.LayoutView):
         loaded_warnings: tuple[PartyRoleWarningCode, ...] = ()
 
         try:
-            if self.mode == "info" and target_page is None:
-                info_data = await load_party_info_card(
-                    ctx=ctx,
-                    party=PartyRef.by_id(self.party_id),
-                    existing_display_names=self.display_names,
-                )
-                self.display_names.update(info_data.display_names)
-                self.set_summary_data(summary=info_data.summary)
-                loaded_warnings = info_data.role_warnings
-            else:
-                requested_page = self.page if target_page is None else target_page
-                members_data = await load_party_members_page(
-                    ctx=ctx,
-                    party=PartyRef.by_id(self.party_id),
-                    page=requested_page,
-                    page_size=self.page_size,
-                    existing_display_names=self.display_names,
-                )
-                self.display_names.update(members_data.display_names)
-                self.set_members_page_data(summary=members_data.summary, members_page=members_data.page)
-                loaded_warnings = members_data.role_warnings
+            loaded_warnings = await self._load_active_mode_data(ctx=ctx, target_page=target_page)
         except PartyError as err:
             if err.code is PartyErrorCode.PARTY_NOT_FOUND:
                 await self.handle_party_missing(interaction)
@@ -601,6 +602,39 @@ class PartyInfoView(ViewContextMixin, discord.ui.LayoutView):
                 await send_ephemeral_notice(interaction=interaction, message=warning_text)
         return True
 
+    async def handle_child_self_updated(
+        self,
+        interaction: discord.Interaction,
+        _result: UpdatePartySelfResult,
+    ) -> None:
+        """Silently refreshes and re-renders the parent party card after an ephemeral My info update."""
+        if self._deleted:
+            return
+        ctx = self.sync_guild_context(interaction=interaction)
+        try:
+            await self._load_active_mode_data(ctx=ctx)
+        except PartyError as err:
+            if err.code is PartyErrorCode.PARTY_NOT_FOUND:
+                self.stop()
+                self.render_deleted_layout()
+                await self._safe_edit_view()
+                return
+            logger.warning(
+                "Failed to refresh parent party card %s after self update: %s",
+                self.party_id,
+                err.code,
+            )
+            return
+        except Exception:
+            logger.warning(
+                "Failed to refresh parent party card %s after self update",
+                self.party_id,
+                exc_info=True,
+            )
+            return
+
+        await self._safe_edit_view()
+
     async def handle_modal_mutation_refresh(
         self,
         interaction: discord.Interaction,
@@ -620,13 +654,19 @@ class PartyInfoView(ViewContextMixin, discord.ui.LayoutView):
                     message=warning_text,
                 )
 
-    async def handle_party_missing(self, interaction: discord.Interaction) -> None:
+    async def handle_party_missing(
+        self,
+        interaction: discord.Interaction,
+        *,
+        deferred_mode: DeferredNoticeMode = DeferredNoticeMode.NONE,
+    ) -> None:
         self._capture_message(interaction=interaction)
         self.stop()
         self.render_deleted_layout()
-        await send_ephemeral_notice(
+        await send_deferred_ephemeral_notice(
             interaction=interaction,
             message=PARTY_NO_LONGER_EXISTS_ERROR,
+            deferred_mode=deferred_mode,
         )
         await self._safe_edit_view()
 

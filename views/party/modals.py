@@ -66,6 +66,18 @@ _MAX_USER_SELECT_VALUES: Final[int] = 25
 ModalResponseMode = Literal["public_message", "update_message", "ephemeral_notice"]
 
 PartyDeletedModalCallback = Callable[[discord.Interaction], Awaitable[None]]
+PartyNotMemberModalCallback = Callable[[discord.Interaction, PartyError], Awaitable[None]]
+
+
+def _resolve_modal_party_ref(*, party: PartyRef | None, party_id: PartyId | str | None) -> PartyRef:
+    """Builds a `PartyRef` from either `party` or `party_id`, rejecting missing or ambiguous targets."""
+    if party is not None and party_id is not None:
+        raise ValueError("Pass either party or party_id, not both")
+    if party is not None:
+        return party
+    if party_id is not None:
+        return PartyRef.by_id(party_id)
+    raise ValueError("Either party or party_id is required")
 
 
 def _resolve_modal_response_mode(
@@ -216,12 +228,14 @@ class _BasePartyModal(discord.ui.Modal):
         author_id: int | None = None,
         response_mode: ModalResponseMode = "ephemeral_notice",
         on_party_deleted: PartyDeletedModalCallback | None = None,
+        on_not_member: PartyNotMemberModalCallback | None = None,
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
         super().__init__(title=title, timeout=timeout)
         self.author_id = author_id
         self.response_mode: ModalResponseMode = response_mode
         self.on_party_deleted = on_party_deleted
+        self.on_not_member = on_not_member
         self._authorized_submission: tuple[discord.Interaction, DeferredNoticeMode] | None = None
 
     async def _prepare_and_authorize_submission(
@@ -341,6 +355,12 @@ class _BasePartyModal(discord.ui.Modal):
                     with contextlib.suppress(discord.HTTPException):
                         await interaction.delete_original_response()
                 await self.on_party_deleted(interaction)
+                return
+            if err.code is PartyErrorCode.NOT_MEMBER and self.on_not_member is not None:
+                if deferred_mode is DeferredNoticeMode.PUBLIC_THINKING:
+                    with contextlib.suppress(discord.HTTPException):
+                        await interaction.delete_original_response()
+                await self.on_not_member(interaction, err)
                 return
             await send_deferred_ephemeral_notice(
                 interaction=interaction,
@@ -576,7 +596,8 @@ class JoinPartyModal(_BasePartyModal):
     def __init__(
         self,
         *,
-        party_id: PartyId | str,
+        party_id: PartyId | str | None = None,
+        party: PartyRef | None = None,
         party_alias: str,
         author_id: int | None = None,
         on_success: Callable[[discord.Interaction, JoinPartyResult], Awaitable[None]] | None = None,
@@ -584,6 +605,7 @@ class JoinPartyModal(_BasePartyModal):
         response_mode: ModalResponseMode | None = None,
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
+        party_ref = _resolve_modal_party_ref(party=party, party_id=party_id)
         super().__init__(
             title=f"[{party_alias}] Join Party",
             author_id=author_id,
@@ -594,7 +616,8 @@ class JoinPartyModal(_BasePartyModal):
             on_party_deleted=on_party_deleted,
             timeout=timeout,
         )
-        self.party_id = party_id
+        self.party_ref: PartyRef = party_ref
+        self.party_id: PartyId | None = party_ref.party_id
         self.party_alias = party_alias
         self.on_success = on_success
 
@@ -630,7 +653,7 @@ class JoinPartyModal(_BasePartyModal):
         result = await join_server_party(
             ctx=ctx,
             actor=interaction.user,
-            party=PartyRef.by_id(self.party_id),
+            party=self.party_ref,
             data=JoinPartyInput(
                 membership_type=membership_value,
                 raw_duration=self.duration_input.value or None,
@@ -651,7 +674,8 @@ class AddPartyMembersModal(_BasePartyModal):
     def __init__(
         self,
         *,
-        party_id: PartyId | str,
+        party_id: PartyId | str | None = None,
+        party: PartyRef | None = None,
         party_alias: str,
         author_id: int | None = None,
         on_success: Callable[[discord.Interaction, AddPartyMembersOutcome], Awaitable[None]] | None = None,
@@ -659,6 +683,7 @@ class AddPartyMembersModal(_BasePartyModal):
         response_mode: ModalResponseMode | None = None,
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
     ) -> None:
+        party_ref = _resolve_modal_party_ref(party=party, party_id=party_id)
         super().__init__(
             title=f"[{party_alias}] Add members",
             author_id=author_id,
@@ -669,7 +694,8 @@ class AddPartyMembersModal(_BasePartyModal):
             on_party_deleted=on_party_deleted,
             timeout=timeout,
         )
-        self.party_id = party_id
+        self.party_ref: PartyRef = party_ref
+        self.party_id: PartyId | None = party_ref.party_id
         self.party_alias = party_alias
         self.on_success = on_success
 
@@ -717,7 +743,7 @@ class AddPartyMembersModal(_BasePartyModal):
         outcome = await add_members_to_party(
             ctx=ctx,
             actor=interaction.user,
-            party=PartyRef.by_id(self.party_id),
+            party=self.party_ref,
             targets=resolved_targets,
             data=AddPartyMembersInput(
                 membership_type=membership_value,
@@ -744,6 +770,7 @@ class PartySelfModal(_BasePartyModal):
         member: PartyMember,
         author_id: int | None = None,
         on_success: Callable[[discord.Interaction, UpdatePartySelfResult], Awaitable[None]] | None = None,
+        on_not_member: PartyNotMemberModalCallback | None = None,
         on_party_deleted: PartyDeletedModalCallback | None = None,
         response_mode: ModalResponseMode | None = None,
         timeout: float = PARTY_MODAL_TIMEOUT_SECONDS,
@@ -756,6 +783,7 @@ class PartySelfModal(_BasePartyModal):
                 has_on_success=(on_success is not None),
             ),
             on_party_deleted=on_party_deleted,
+            on_not_member=on_not_member,
             timeout=timeout,
         )
         self.party_id = party_id
