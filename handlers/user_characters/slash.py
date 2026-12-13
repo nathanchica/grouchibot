@@ -7,6 +7,7 @@ from data.metrics.constants import MetricOutcome
 from handlers.common import (
     extract_namespace_user_id,
     mark_command_error_outcome,
+    run_autocomplete_lookup,
     set_command_metric_outcome,
     validate_interaction_guild,
 )
@@ -79,24 +80,20 @@ async def handle_slash_characters_remove_autocomplete(
     search_user: int | discord.Member | discord.User = (
         target_id if target_id is not None and target_id != interaction.user.id else interaction.user
     )
-    try:
-        candidates = await search_user_character_candidates(
+    candidates = await run_autocomplete_lookup(
+        interaction=interaction,
+        lookup=search_user_character_candidates(
             user=search_user,
             actor=interaction.user,
             ctx=ctx,
             query=current,
             use_cache=True,
-        )
-    except AdminPermissionError:
-        return []
-    except Exception as err:
-        mark_command_error_outcome(target=interaction, exc=err)
-        logger.warning(
-            "Failed to load character autocomplete candidates for user %s in server %s",
-            interaction.user.id,
-            ctx.guild_id,
-            exc_info=True,
-        )
+        ),
+        log=logger,
+        description=f"character autocomplete candidates for user {interaction.user.id} in server {ctx.guild_id}",
+        ignored_exceptions=(AdminPermissionError,),
+    )
+    if candidates is None:
         return []
 
     return [
@@ -119,20 +116,17 @@ async def handle_slash_characters_view_autocomplete(
     except ValueError:
         return []
 
-    try:
-        candidates = await search_user_character_candidates(
+    candidates = await run_autocomplete_lookup(
+        interaction=interaction,
+        lookup=search_user_character_candidates(
             user=interaction.user,
             query=current,
             use_cache=True,
-        )
-    except Exception as err:
-        mark_command_error_outcome(target=interaction, exc=err)
-        logger.warning(
-            "Failed to load character view autocomplete candidates for user %s in server %s",
-            interaction.user.id,
-            ctx.guild_id,
-            exc_info=True,
-        )
+        ),
+        log=logger,
+        description=f"character view autocomplete candidates for user {interaction.user.id} in server {ctx.guild_id}",
+    )
+    if candidates is None:
         return []
 
     choices: list[app_commands.Choice[str]] = []

@@ -1,4 +1,6 @@
+import asyncio
 import logging
+from collections.abc import Awaitable
 from typing import Final
 
 import discord
@@ -22,6 +24,9 @@ logger = logging.getLogger(__name__)
 _MENTION_COMMAND_SUCCEEDED_ATTR: Final[str] = "_grouchibot_mention_succeeded"
 _MENTION_METRIC_COMMAND_ATTR: Final[str] = "_grouchibot_mention_metric_command"
 _COMMAND_METRIC_OUTCOME_KEY: Final[str] = "_grouchibot_command_metric_outcome"
+
+# Reserve 0.75s for interaction_check restriction lookups so the combined autocomplete budget stays at 2.0s.
+AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS: Final[float] = 1.25
 
 
 def mark_mention_command_succeeded(*, context: commands.Context) -> None:
@@ -71,6 +76,32 @@ def mark_command_error_outcome(
     """Marks `target` with `DB_ERROR` for database errors or `ERROR` otherwise."""
     outcome = MetricOutcome.DB_ERROR if is_database_error(exc=exc) else MetricOutcome.ERROR
     set_command_metric_outcome(target=target, outcome=outcome)
+
+
+async def run_autocomplete_lookup[T](
+    *,
+    interaction: discord.Interaction,
+    lookup: Awaitable[T],
+    log: logging.Logger,
+    description: str,
+    ignored_exceptions: tuple[type[BaseException], ...] = (),
+    timeout: float | None = None,
+) -> T | None:
+    """Runs an autocomplete lookup within the timeout budget, returning None on timeout or error."""
+    resolved_timeout = AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS if timeout is None else timeout
+    try:
+        return await asyncio.wait_for(lookup, timeout=resolved_timeout)
+    except TimeoutError as err:
+        mark_command_error_outcome(target=interaction, exc=err)
+        # Log as warning without traceback so DB cold-start timeouts avoid error webhook alerts.
+        log.warning("Timed out loading %s", description)
+        return None
+    except Exception as err:
+        if ignored_exceptions and isinstance(err, ignored_exceptions):
+            return None
+        mark_command_error_outcome(target=interaction, exc=err)
+        log.warning("Failed to load %s", description, exc_info=True)
+        return None
 
 
 def extract_namespace_user_id(*, interaction: discord.Interaction, param_name: str = "user") -> int | None:

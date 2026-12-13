@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -25,9 +26,11 @@ from utils.perms import has_member_role_data, is_role_blocked, is_server_admin
 logger = logging.getLogger(__name__)
 
 # Keep default lookups at 2s so undeferred Discord interactions fail fast inside the 3s response window;
+# autocomplete reserves 0.75s for restriction checks (paired with 1.25s handler lookup = 2.0s total);
 # deferred interactions and non-interaction Gateway events pass the 10s cold-start timeout.
 DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS: Final[float] = 2.0
 DEFAULT_TIMEOUT_LOOKUP_SECONDS: Final[float] = 2.0
+AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS: Final[float] = 0.75
 COLD_START_RESTRICTION_LOOKUP_SECONDS: Final[float] = 10.0
 
 
@@ -68,6 +71,7 @@ async def _resolve_guild_member_for_blocklist(
     *,
     guild: discord.Guild | None,
     user_id: int | str,
+    timeout: float | None = None,
 ) -> discord.Member:
     """Fetches a fresh guild member when checking a configured role blocklist."""
     if isinstance(user_id, bool):
@@ -87,14 +91,23 @@ async def _resolve_guild_member_for_blocklist(
         )
         raise RestrictionVerificationError("Failed to verify member roles for role blocklist.")
 
+    if timeout is not None and timeout <= 0:
+        logger.warning(
+            "Timed out before fetching guild member %s in guild %s for role blocklist verification",
+            fetch_id,
+            getattr(guild, "id", None),
+        )
+        raise RestrictionVerificationError("Failed to verify member roles for role blocklist.")
+
     try:
-        member = await fetch_member(fetch_id)
-    except (discord.NotFound, discord.HTTPException) as err:
+        fetch_coro = fetch_member(fetch_id)
+        member = await (asyncio.wait_for(fetch_coro, timeout=timeout) if timeout is not None else fetch_coro)
+    except (TimeoutError, discord.NotFound, discord.HTTPException) as err:
         logger.warning(
             "Failed to fetch guild member %s in guild %s for role blocklist verification",
             fetch_id,
             getattr(guild, "id", None),
-            exc_info=True,
+            exc_info=None if isinstance(err, TimeoutError) else True,
         )
         raise RestrictionVerificationError("Failed to verify member roles for role blocklist.") from err
 
@@ -123,7 +136,7 @@ async def _fetch_server_config_for_restriction(
         )
     except TimeoutError as err:
         if log_timeout_as_warning:
-            logger.warning("Timed out loading server config for server %s", guild_id, exc_info=True)
+            logger.warning("Timed out loading server config for server %s", guild_id)
         else:
             logger.exception("Failed to load server config for server %s", guild_id)
         raise ServerConfigLookupError("Failed to load server configuration.") from err
@@ -152,7 +165,6 @@ async def _fetch_active_timeout_for_restriction(
                 "Timed out checking active timeout for user %s in server %s",
                 user_id,
                 guild_id,
-                exc_info=True,
             )
         else:
             logger.exception(
@@ -198,18 +210,29 @@ async def check_user_restriction(
     user_id = _extract_restriction_user_id(user=user)
     config_timeout = DEFAULT_SERVER_CONFIG_LOOKUP_SECONDS if timeout is None else timeout
     timeout_lookup_timeout = DEFAULT_TIMEOUT_LOOKUP_SECONDS if timeout is None else timeout
+    started = time.monotonic() if timeout is not None else None
+
+    def _remaining_timeout() -> float | None:
+        if timeout is None or started is None:
+            return None
+        return max(0.0, timeout - (time.monotonic() - started))
 
     if config is not None:
         if config.blocked_role_ids:
             role_subject: object = user
             if refresh_member or not has_member_role_data(user=user):
-                role_subject = await _resolve_guild_member_for_blocklist(guild=guild, user_id=user_id)
+                role_subject = await _resolve_guild_member_for_blocklist(
+                    guild=guild,
+                    user_id=user_id,
+                    timeout=_remaining_timeout(),
+                )
             if is_role_blocked(user=role_subject, blocked_role_ids=config.blocked_role_ids):
                 return UserRestriction.blocked_role()
+        remaining = _remaining_timeout()
         active_timeout = await _fetch_active_timeout_for_restriction(
             guild_id=guild_id,
             user_id=user_id,
-            timeout=timeout_lookup_timeout,
+            timeout=timeout_lookup_timeout if remaining is None else remaining,
             log_timeout_as_warning=log_timeout_as_warning,
         )
     else:
@@ -229,7 +252,11 @@ async def check_user_restriction(
         if resolved_config is not None and resolved_config.blocked_role_ids:
             role_subject = user
             if refresh_member or not has_member_role_data(user=user):
-                role_subject = await _resolve_guild_member_for_blocklist(guild=guild, user_id=user_id)
+                role_subject = await _resolve_guild_member_for_blocklist(
+                    guild=guild,
+                    user_id=user_id,
+                    timeout=_remaining_timeout(),
+                )
             if is_role_blocked(user=role_subject, blocked_role_ids=resolved_config.blocked_role_ids):
                 return UserRestriction.blocked_role()
 

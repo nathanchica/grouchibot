@@ -1,9 +1,12 @@
+import asyncio
+import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import discord
+import pytest
 from discord import app_commands
 from discord.ext import commands
 
@@ -338,6 +341,62 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
         exclude_alias=None,
     )
     assert [c.value for c in to_choices_all] == ["priv1", "p00"]
+
+
+async def test_party_autocomplete_timeout_returns_empty_marks_db_error_and_warns(
+    caplog: pytest.LogCaptureFixture,
+):
+    # Direct TimeoutError from DB/pool
+    timeout_ix = _make_interaction()
+    with (
+        caplog.at_level(logging.WARNING, logger="handlers.party.slash"),
+        patch(
+            "handlers.party.slash.load_party_autocomplete_candidates",
+            new=AsyncMock(side_effect=TimeoutError("cold start")),
+        ),
+    ):
+        choices = await handle_slash_party_alias_autocomplete(
+            interaction=timeout_ix,
+            current="z",
+            scope="all",
+        )
+    assert choices == []
+    assert get_command_metric_outcome(target=timeout_ix) is MetricOutcome.DB_ERROR
+    assert any(
+        rec.levelno == logging.WARNING
+        and rec.exc_info is None
+        and "Timed out loading party autocomplete candidates" in rec.message
+        for rec in caplog.records
+    )
+    assert not any(rec.levelno >= logging.ERROR for rec in caplog.records)
+
+    # Slow lookup exceeding AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS is cancelled by asyncio.wait_for
+    caplog.clear()
+    slow_ix = _make_interaction()
+    blocker = asyncio.Event()
+
+    async def slow_load(**_kwargs: object) -> list[PartyListEntry]:
+        await blocker.wait()
+        return []
+
+    with (
+        caplog.at_level(logging.WARNING, logger="handlers.party.slash"),
+        patch("handlers.common.AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS", 0.01),
+        patch("handlers.party.slash.load_party_autocomplete_candidates", new=slow_load),
+    ):
+        slow_choices = await handle_slash_party_alias_autocomplete(
+            interaction=slow_ix,
+            current="z",
+            scope="member",
+        )
+    assert slow_choices == []
+    assert get_command_metric_outcome(target=slow_ix) is MetricOutcome.DB_ERROR
+    assert any(
+        rec.levelno == logging.WARNING
+        and rec.exc_info is None
+        and "Timed out loading party autocomplete candidates" in rec.message
+        for rec in caplog.records
+    )
 
 
 async def test_slash_handlers_reject_outside_guild():
