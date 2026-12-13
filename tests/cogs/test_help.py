@@ -7,9 +7,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 from discord.ext import commands
 
-from bot import GrouchiBot
 from cogs.help import HelpCog, setup
 from command_docs.help import HELP_COMMAND_DOCS
+from core.bot import GrouchiBot
 from data.config.constants import EmbedColor
 
 
@@ -86,7 +86,7 @@ async def test_process_commands_dispatches_help_for_non_admin_user():
     message._state = bot._connection
 
     with (
-        patch("bot.check_user_restriction", new=AsyncMock(return_value=None)),
+        patch("core.bot.check_user_restriction", new=AsyncMock(return_value=None)),
         patch("handlers.common.get_embed_color", new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value)),
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):

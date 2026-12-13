@@ -9,7 +9,7 @@ from discord import app_commands
 from discord.ext import commands
 from sqlalchemy.exc import OperationalError
 
-from bot import GrouchiBot
+from core.bot import GrouchiBot
 from core.command_errors import (
     DatabaseUnavailableCheckFailure,
     RestrictionVerificationCheckFailure,

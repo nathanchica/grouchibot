@@ -7,7 +7,7 @@ import sys
 import discord
 from dotenv import load_dotenv
 
-from bot import GrouchiBot
+from core.bot import GrouchiBot
 
 # Load environment variables
 load_dotenv()

@@ -32,7 +32,7 @@ from utils.alerting import DiscordErrorAlertHandler, require_alert_webhook_url
 from utils.metrics import MetricsCollector, SnapshotFn, get_metrics_collector, set_metrics_collector
 
 if TYPE_CHECKING:
-    from bot import GrouchiBot
+    from core.bot import GrouchiBot
 
 logger = logging.getLogger("grouchibot")
 

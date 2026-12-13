@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from bot import GrouchiBot
+from core.bot import GrouchiBot
 
 
 async def test_setup_hook_connect_db_false_loads_only_non_private_py_cogs():
@@ -223,7 +223,7 @@ async def test_setup_hook_daily_snapshot_flushes_swept_and_passive_metrics_in_si
         patch("core.lifecycle.close_client", new=AsyncMock()),
         patch("core.lifecycle.close_classicrank_client", new=AsyncMock()),
         patch("core.maintenance.is_client_initialized", return_value=True),
-        patch("bot.capture_bot_guild_snapshots", new=mock_snapshot),
+        patch("core.bot.capture_bot_guild_snapshots", new=mock_snapshot),
         patch("core.lifecycle.flush_usage_metrics", new=mock_flush),
         patch("core.maintenance.sweep_expired_special_availability", new=mock_sweep),
     ):
