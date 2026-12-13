@@ -1,5 +1,8 @@
+import json
 import logging
 import os
+from collections.abc import Sequence
+from pathlib import Path
 from typing import Any, Final, Literal
 
 from sqlalchemy.engine import URL
@@ -17,6 +20,7 @@ from data.common.models import UTCDateTime
 logger = logging.getLogger("grouchibot.data.migrations")
 
 DIRECT_DATABASE_URL_ENV_VAR: Final[str] = "DIRECT_DATABASE_URL"
+MIGRATION_REPORT_FILE_ENV_VAR: Final[str] = "ALEMBIC_MIGRATION_REPORT_FILE"
 
 
 def resolve_migration_database_url(
@@ -61,3 +65,47 @@ def render_migration_item(type_: str, obj: object, autogen_context: object) -> s
     if type_ == "type" and isinstance(obj, UTCDateTime):
         return "sa.DateTime(timezone=True)"
     return False
+
+
+def get_migration_report_path() -> Path | None:
+    """Returns the configured path for writing a JSON migration report, or None if unset."""
+    raw_path = os.getenv(MIGRATION_REPORT_FILE_ENV_VAR, "").strip()
+    return Path(raw_path) if raw_path else None
+
+
+def build_migration_report(
+    *,
+    before_heads: Sequence[str],
+    applied_revisions: Sequence[str],
+    after_heads: Sequence[str],
+) -> dict[str, Any]:
+    """Builds a structured summary of what an Alembic upgrade run changed."""
+    applied_list = [rev for rev in applied_revisions if rev]
+    return {
+        "status": "applied" if applied_list else "up_to_date",
+        "before_heads": [rev for rev in before_heads if rev],
+        "applied_revisions": applied_list,
+        "after_heads": [rev for rev in after_heads if rev],
+    }
+
+
+def write_migration_report(
+    *,
+    path: Path,
+    before_heads: Sequence[str],
+    applied_revisions: Sequence[str],
+    after_heads: Sequence[str],
+) -> bool:
+    """Writes the Alembic migration summary JSON file after commit, logging and ignoring I/O errors."""
+    report = build_migration_report(
+        before_heads=before_heads,
+        applied_revisions=applied_revisions,
+        after_heads=after_heads,
+    )
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(report) + "\n", encoding="utf-8")
+    except OSError as exc:
+        logger.warning("Could not write Alembic migration report to %s: %s", path, exc)
+        return False
+    return True

@@ -1,4 +1,5 @@
 import io
+import json
 import logging
 import re
 from pathlib import Path
@@ -19,9 +20,13 @@ from data.client import DATABASE_URL_ENV_VAR, DEFAULT_CONNECT_TIMEOUT_SECONDS
 from data.common.models import UTCDateTime
 from data.migrations.config import (
     DIRECT_DATABASE_URL_ENV_VAR,
+    MIGRATION_REPORT_FILE_ENV_VAR,
     build_migration_connect_args,
+    build_migration_report,
+    get_migration_report_path,
     render_migration_item,
     resolve_migration_database_url,
+    write_migration_report,
 )
 from data.models import Base
 
@@ -400,3 +405,146 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert "CREATE TABLE fame_cards (" in step_down_0002_sql
     assert "CREATE TABLE fame_card_targets (" in step_down_0002_sql
     assert "ck_fame_transactions_source" not in step_down_0002_sql
+
+
+def test_migration_report_helpers(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+):
+    monkeypatch.delenv(MIGRATION_REPORT_FILE_ENV_VAR, raising=False)
+    assert get_migration_report_path() is None
+
+    monkeypatch.setenv(MIGRATION_REPORT_FILE_ENV_VAR, "   ")
+    assert get_migration_report_path() is None
+
+    target_path = tmp_path / "nested" / "report.json"
+    monkeypatch.setenv(MIGRATION_REPORT_FILE_ENV_VAR, f"  {target_path}  ")
+    assert get_migration_report_path() == target_path
+
+    applied = build_migration_report(
+        before_heads=["0010_user_availability_paused"],
+        applied_revisions=["0011_party_channel_id"],
+        after_heads=["0011_party_channel_id"],
+    )
+    assert applied == {
+        "status": "applied",
+        "before_heads": ["0010_user_availability_paused"],
+        "applied_revisions": ["0011_party_channel_id"],
+        "after_heads": ["0011_party_channel_id"],
+    }
+
+    wrote = write_migration_report(
+        path=target_path,
+        before_heads=["0011_party_channel_id"],
+        applied_revisions=[],
+        after_heads=["0011_party_channel_id"],
+    )
+    assert wrote is True
+    assert json.loads(target_path.read_text(encoding="utf-8")) == {
+        "status": "up_to_date",
+        "before_heads": ["0011_party_channel_id"],
+        "applied_revisions": [],
+        "after_heads": ["0011_party_channel_id"],
+    }
+
+    # Unwritable path (parent is an existing file) warns and returns False instead of raising.
+    blocking_file = tmp_path / "not_a_dir"
+    blocking_file.write_text("x", encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="grouchibot.data.migrations"):
+        failed_write = write_migration_report(
+            path=blocking_file / "report.json",
+            before_heads=[],
+            applied_revisions=["0001_init"],
+            after_heads=["0001_init"],
+        )
+    assert failed_write is False
+    assert "Could not write Alembic migration report" in caplog.text
+
+
+def test_env_online_writes_migration_report_on_success_and_skips_on_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+):
+    import data.migrations.config as migration_config
+
+    versions_dir = tmp_path / "versions"
+    versions_dir.mkdir()
+    (versions_dir / "0001_init.py").write_text(
+        'revision = "0001_init"\n'
+        "down_revision = None\n"
+        "import sqlalchemy as sa\n"
+        "from alembic import op\n"
+        "def upgrade():\n"
+        '    op.create_table("sample", sa.Column("id", sa.Integer, primary_key=True))\n'
+        "def downgrade():\n"
+        '    op.drop_table("sample")\n',
+        encoding="utf-8",
+    )
+    (versions_dir / "0002_add_name.py").write_text(
+        "import os\n"
+        'revision = "0002_add_name"\n'
+        'down_revision = "0001_init"\n'
+        "import sqlalchemy as sa\n"
+        "from alembic import op\n"
+        "def upgrade():\n"
+        '    if os.environ.get("TEST_MIGRATION_FAIL") == "1":\n'
+        '        raise RuntimeError("migration failed")\n'
+        '    op.add_column("sample", sa.Column("name", sa.String(32)))\n'
+        "def downgrade():\n"
+        '    op.drop_column("sample", "name")\n',
+        encoding="utf-8",
+    )
+
+    sqlite_url = make_url(f"sqlite:///{tmp_path / 'test.db'}")
+    report_path = tmp_path / "migration_report.json"
+
+    monkeypatch.setattr(migration_config, "resolve_migration_database_url", lambda **_kwargs: sqlite_url)
+    monkeypatch.setattr(migration_config, "build_migration_connect_args", lambda _url: {})
+
+    def _make_cfg() -> Config:
+        cfg = _make_alembic_config()
+        cfg.set_main_option("version_locations", str(versions_dir))
+        return cfg
+
+    # Unset report env var writes nothing.
+    monkeypatch.delenv(MIGRATION_REPORT_FILE_ENV_VAR, raising=False)
+    monkeypatch.delenv("TEST_MIGRATION_FAIL", raising=False)
+    command.upgrade(_make_cfg(), "0001_init")
+    assert not report_path.exists()
+
+    # Failing upgrade rolls back and must not write a report.
+    monkeypatch.setenv(MIGRATION_REPORT_FILE_ENV_VAR, str(report_path))
+    monkeypatch.setenv("TEST_MIGRATION_FAIL", "1")
+    with pytest.raises(RuntimeError, match="migration failed"):
+        command.upgrade(_make_cfg(), "head")
+    assert not report_path.exists()
+
+    # Successful upgrade records applied revision and before/after heads.
+    monkeypatch.setenv("TEST_MIGRATION_FAIL", "0")
+    command.upgrade(_make_cfg(), "head")
+    assert json.loads(report_path.read_text(encoding="utf-8")) == {
+        "status": "applied",
+        "before_heads": ["0001_init"],
+        "applied_revisions": ["0002_add_name"],
+        "after_heads": ["0002_add_name"],
+    }
+
+    # Re-running at head records up_to_date with empty applied_revisions.
+    command.upgrade(_make_cfg(), "head")
+    assert json.loads(report_path.read_text(encoding="utf-8")) == {
+        "status": "up_to_date",
+        "before_heads": ["0002_add_name"],
+        "applied_revisions": [],
+        "after_heads": ["0002_add_name"],
+    }
+
+    # Unexpected report emission error after commit logs a warning without failing the upgrade.
+    def _raise_report_error(**_kwargs: object) -> bool:
+        raise RuntimeError("disk telemetry error")
+
+    monkeypatch.setattr(migration_config, "write_migration_report", _raise_report_error)
+    with caplog.at_level(logging.WARNING, logger="grouchibot.data.migrations"):
+        command.upgrade(_make_cfg(), "head")
+    assert "Could not emit Alembic migration report" in caplog.text

@@ -33,6 +33,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: production
+    outputs:
+      migration_status: ${{ steps.deploy_ssh.outputs.migration_status }}
+      migration_before: ${{ steps.deploy_ssh.outputs.migration_before }}
+      migration_applied: ${{ steps.deploy_ssh.outputs.migration_applied }}
+      migration_after: ${{ steps.deploy_ssh.outputs.migration_after }}
 
     steps:
       - name: Validate required deploy secrets
@@ -51,6 +56,7 @@ jobs:
           done
 
       - name: Deploy over SSH
+        id: deploy_ssh
         env:
           VM_HOST: ${{ secrets.VM_HOST }}
           VM_USER: ${{ secrets.VM_USER }}
@@ -67,8 +73,9 @@ jobs:
 
           KEY_FILE="$HOME/.ssh/deploy_key"
           KNOWN_HOSTS_FILE="$HOME/.ssh/known_hosts"
+          SSH_LOG_FILE="$(mktemp)"
           cleanup() {
-            rm -f "$KEY_FILE" "$KNOWN_HOSTS_FILE"
+            rm -f "$KEY_FILE" "$KNOWN_HOSTS_FILE" "$SSH_LOG_FILE"
           }
           trap cleanup EXIT
 
@@ -107,7 +114,7 @@ jobs:
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$KNOWN_HOSTS_FILE" \
             "${VM_USER}@${VM_HOST}" \
-            "$REMOTE_CMD" << 'REMOTE_SCRIPT'
+            "$REMOTE_CMD" << 'REMOTE_SCRIPT' | tee "$SSH_LOG_FILE"
           set -euo pipefail
 
           SYNC_MODE="${1:-none}"
@@ -139,8 +146,67 @@ jobs:
 
           git checkout -f -B main "$TARGET_SHA"
 
+          export DEPLOY_OUTPUT_JSON=1
           exec bash "$APP_DIR/scripts/deploy.sh" --sync "$SYNC_MODE"
           REMOTE_SCRIPT
+
+          python3 - "$SSH_LOG_FILE" << 'PY'
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          log_path = Path(sys.argv[1])
+          output_path = os.environ.get("GITHUB_OUTPUT", "").strip()
+          if not output_path:
+              sys.exit(0)
+
+          rev_re = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+          allowed_statuses = {"applied", "up_to_date", "succeeded"}
+
+          parsed = None
+          if log_path.exists():
+              for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                  if line.startswith("DEPLOY_MIGRATION_JSON="):
+                      raw_json = line.split("=", 1)[1].strip()
+                      try:
+                          candidate = json.loads(raw_json)
+                      except ValueError:
+                          candidate = None
+                      if isinstance(candidate, dict):
+                          parsed = candidate
+
+          status = "succeeded"
+          before_revs = []
+          applied_revs = []
+          after_revs = []
+
+          if isinstance(parsed, dict):
+              raw_status = parsed.get("status")
+              if isinstance(raw_status, str) and raw_status in allowed_statuses:
+                  status = raw_status
+
+              def _clean_revs(val):
+                  if not isinstance(val, list):
+                      return []
+                  return [item for item in val if isinstance(item, str) and rev_re.fullmatch(item)]
+
+              before_revs = _clean_revs(parsed.get("before_heads"))
+              applied_revs = _clean_revs(parsed.get("applied_revisions"))
+              after_revs = _clean_revs(parsed.get("after_heads"))
+
+          outputs = {
+              "migration_status": status,
+              "migration_before": ",".join(before_revs),
+              "migration_applied": ",".join(applied_revs),
+              "migration_after": ",".join(after_revs),
+          }
+
+          with Path(output_path).open("a", encoding="utf-8") as fp:
+              for key, val in outputs.items():
+                  fp.write(f"{key}={val}\n")
+          PY
 
   notify-pr:
     name: Comment on Merged PR
@@ -163,6 +229,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMIT_MESSAGE: ${{ github.event.head_commit.message || '' }}
+          MIGRATION_STATUS: ${{ needs.deploy.outputs.migration_status || '' }}
+          MIGRATION_BEFORE: ${{ needs.deploy.outputs.migration_before || '' }}
+          MIGRATION_APPLIED: ${{ needs.deploy.outputs.migration_applied || '' }}
+          MIGRATION_AFTER: ${{ needs.deploy.outputs.migration_after || '' }}
         run: python3 scripts/notify_pr_deploy.py
 
   notify-failure:
