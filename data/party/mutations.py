@@ -42,6 +42,7 @@ async def create_party(
     description: str | None = None,
     creator_bio: str | None = None,
     role_id: SnowflakeInput | None = None,
+    channel_id: SnowflakeInput | None = None,
 ) -> Party:
     """Creates a new server party with the creator as its initial leader and permanent member.
 
@@ -56,6 +57,7 @@ async def create_party(
         description: Optional single-line party description (up to 50 characters).
         creator_bio: Optional single-line member bio for the creator (up to 50 characters).
         role_id: Optional Discord role ID managed for this party.
+        channel_id: Optional Discord text channel or thread ID attached to this party.
 
     Returns:
         The persisted `Party` with its initial `leaders` and `members` loaded.
@@ -71,6 +73,7 @@ async def create_party(
         description=description,
         creator_bio=creator_bio,
         role_id=role_id,
+        channel_id=channel_id,
     )
 
 
@@ -85,6 +88,7 @@ async def update_party(
     access: PartyAccess | str | UnsetType = UNSET,
     description: str | UnsetType | None = UNSET,
     role_id: SnowflakeInput | UnsetType | None = UNSET,
+    channel_id: SnowflakeInput | UnsetType | None = UNSET,
 ) -> UpdatePartyResult | None:
     """Partially updates editable metadata on an existing party.
 
@@ -98,6 +102,7 @@ async def update_party(
         access: Updated join access mode, or `UNSET` to leave unchanged.
         description: Updated description, `None` to clear, or `UNSET` to leave unchanged.
         role_id: Updated Discord role ID, `None` to clear, or `UNSET` to leave unchanged.
+        channel_id: Updated Discord text channel or thread ID, `None` to clear, or `UNSET` to leave unchanged.
 
     Returns:
         An `UpdatePartyResult` with the updated `Party` and any `expired_entries`, or `None` if
@@ -113,6 +118,7 @@ async def update_party(
         access=access,
         description=description,
         role_id=role_id,
+        channel_id=channel_id,
     )
 
 

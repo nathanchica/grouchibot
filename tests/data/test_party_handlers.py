@@ -10,7 +10,13 @@ from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
 from data import client
-from data.common.errors import DuplicateRecordError, PartyCapacityError, PartyLeaderCapacityError
+from data.common.errors import (
+    DuplicateRecordError,
+    PartyCapacityError,
+    PartyChannelAlreadyAssignedError,
+    PartyLeaderCapacityError,
+)
+from data.common.types import UNSET
 from data.party import executors
 from data.party.constants import (
     PARTY_MAX_LEADERS,
@@ -85,6 +91,7 @@ def _make_party(
     alias: str = "boss1",
     leader_ids: list[int] | None = None,
     members: list[PartyMember] | None = None,
+    channel_id: int | None = None,
 ) -> Party:
     pid = uuid4()
     leaders = [PartyLeader(party_id=pid, user_id=uid, promoted_at=curr_time) for uid in (leader_ids or [222])]
@@ -95,6 +102,7 @@ def _make_party(
         alias=alias,
         category=PartyCategory.BOSS,
         access=PartyAccess.PUBLIC,
+        channel_id=channel_id,
         created_by=222,
         created_at=curr_time,
         updated_at=curr_time,
@@ -192,9 +200,11 @@ async def test_create_and_update_party_translating_duplicates(monkeypatch: pytes
         curr_time=t0,
         access="private",
         creator_bio="  tank  ",
+        channel_id="555",
     )
     assert created.name == "Boss Run"
     assert created.alias == "boss1"
+    assert created.channel_id == 555
     assert created.leader_ids == [222]
     assert created.created_at == t0
     assert created.updated_at == t0
@@ -209,6 +219,24 @@ async def test_create_and_update_party_translating_duplicates(monkeypatch: pytes
     insert_mock.side_effect = IntegrityError("stmt", {}, alias_dup)  # type: ignore[arg-type]
     with pytest.raises(DuplicateRecordError, match="alias 'boss1'"):
         await create_party(server_id=111, name="X", alias="boss1", category="boss", creator_id=222, curr_time=t0)
+
+    channel_dup = SimpleNamespace(
+        sqlstate="23505",
+        diag=SimpleNamespace(constraint_name="uq_parties_server_channel_id"),
+    )
+    insert_mock.side_effect = IntegrityError("stmt", {}, channel_dup)  # type: ignore[arg-type]
+    with pytest.raises(PartyChannelAlreadyAssignedError) as create_chan_exc:
+        await create_party(
+            server_id=111,
+            name="X",
+            alias="boss2",
+            category="boss",
+            creator_id=222,
+            curr_time=t0,
+            channel_id=555,
+        )
+    assert create_chan_exc.value.channel_id == 555
+    assert create_chan_exc.value.owner_alias is None
 
     party = _make_party(curr_time=t0)
     monkeypatch.setattr(executors, "lock_party_for_update", AsyncMock(return_value=party))
@@ -225,6 +253,96 @@ async def test_create_and_update_party_translating_duplicates(monkeypatch: pytes
     assert prune_mock.await_args.kwargs["curr_time"] == t0
     assert update_row_mock.await_args.kwargs["curr_time"] == t0
     assert select_mock.await_args.kwargs["curr_time"] == t0
+
+
+async def test_update_party_channel_id_assignment_clearing_and_conflicts(monkeypatch: pytest.MonkeyPatch):
+    t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    party = _make_party(curr_time=t0, channel_id=555)
+    lock_mock = AsyncMock(return_value=party)
+    prune_mock = AsyncMock(return_value=())
+    conflict_lookup_mock = AsyncMock(return_value=None)
+    update_row_mock = AsyncMock(return_value=party)
+    select_mock = AsyncMock(return_value=party)
+
+    monkeypatch.setattr(executors, "lock_party_for_update", lock_mock)
+    monkeypatch.setattr(executors, "delete_expired_party_member_rows", prune_mock)
+    monkeypatch.setattr(executors, "select_party_alias_by_channel_id", conflict_lookup_mock)
+    monkeypatch.setattr(executors, "update_party_row", update_row_mock)
+    monkeypatch.setattr(executors, "select_party", select_mock)
+
+    # 1. Invalid channel_id is rejected by Pydantic before hitting DB executors
+    for bad_channel_id in (0, -5, True, "abc"):
+        with pytest.raises(ValidationError):
+            await update_party(
+                party_id=party.id,
+                server_id=111,
+                curr_time=t0,
+                channel_id=bad_channel_id,  # type: ignore[arg-type]
+            )
+    lock_mock.assert_not_awaited()
+
+    # 2. Setting / replacing channel_id normalizes snowflake, checks conflict excluding self, and updates row
+    updated = await update_party(party_id=party.id, server_id=111, curr_time=t0, channel_id=" 777 ")
+    assert updated is not None and updated.party is party
+    conflict_lookup_mock.assert_awaited_once()
+    assert conflict_lookup_mock.await_args.kwargs["server_id"] == 111
+    assert conflict_lookup_mock.await_args.kwargs["channel_id"] == 777
+    assert conflict_lookup_mock.await_args.kwargs["exclude_party_id"] == party.id
+    assert update_row_mock.await_args.kwargs["channel_id"] == 777
+
+    # 3. Re-saving the same channel_id on the same party succeeds when conflict lookup excludes party.id
+    conflict_lookup_mock.reset_mock()
+    update_row_mock.reset_mock()
+    re_saved = await update_party(party_id=party.id, server_id=111, curr_time=t0, channel_id=555)
+    assert re_saved is not None and re_saved.party is party
+    conflict_lookup_mock.assert_awaited_once()
+    assert conflict_lookup_mock.await_args.kwargs["channel_id"] == 555
+    assert conflict_lookup_mock.await_args.kwargs["exclude_party_id"] == party.id
+    assert update_row_mock.await_args.kwargs["channel_id"] == 555
+
+    # 4. Clearing channel_id=None skips conflict lookup and forwards None to update_party_row
+    conflict_lookup_mock.reset_mock()
+    update_row_mock.reset_mock()
+    cleared = await update_party(party_id=party.id, server_id=111, curr_time=t0, channel_id=None)
+    assert cleared is not None and cleared.party is party
+    conflict_lookup_mock.assert_not_awaited()
+    assert update_row_mock.await_args.kwargs["channel_id"] is None
+
+    # 5. Leaving channel_id=UNSET skips conflict lookup and leaves channel_id UNSET
+    conflict_lookup_mock.reset_mock()
+    update_row_mock.reset_mock()
+    renamed = await update_party(party_id=party.id, server_id=111, curr_time=t0, name="Renamed")
+    assert renamed is not None
+    conflict_lookup_mock.assert_not_awaited()
+    assert update_row_mock.await_args.kwargs["channel_id"] is UNSET
+
+    # 6. No-op update with all fields UNSET and no expired members returns early without DB write
+    conflict_lookup_mock.reset_mock()
+    update_row_mock.reset_mock()
+    noop = await update_party(party_id=party.id, server_id=111, curr_time=t0)
+    assert noop is not None and noop.party is party and noop.expired_entries == ()
+    conflict_lookup_mock.assert_not_awaited()
+    update_row_mock.assert_not_awaited()
+
+    # 7. Conflict with another party in the same server raises PartyChannelAlreadyAssignedError with owner_alias
+    conflict_lookup_mock.return_value = "other"
+    with pytest.raises(PartyChannelAlreadyAssignedError) as conflict_exc:
+        await update_party(party_id=party.id, server_id=111, curr_time=t0, channel_id=888)
+    assert conflict_exc.value.channel_id == 888
+    assert conflict_exc.value.owner_alias == "other"
+    update_row_mock.assert_not_awaited()
+
+    # 8. Concurrent unique-index race translates uq_parties_server_channel_id with owner_alias=None
+    conflict_lookup_mock.return_value = None
+    channel_dup = SimpleNamespace(
+        sqlstate="23505",
+        diag=SimpleNamespace(constraint_name="uq_parties_server_channel_id"),
+    )
+    update_row_mock.side_effect = IntegrityError("stmt", {}, channel_dup)  # type: ignore[arg-type]
+    with pytest.raises(PartyChannelAlreadyAssignedError) as race_exc:
+        await update_party(party_id=party.id, server_id=111, curr_time=t0, channel_id=888)
+    assert race_exc.value.channel_id == 888
+    assert race_exc.value.owner_alias is None
 
 
 async def test_member_and_leader_mutations(monkeypatch: pytest.MonkeyPatch):
@@ -700,6 +818,7 @@ async def test_party_queries_validation_curr_time_and_edge_cases(monkeypatch: py
         description=None,
         leader_ids=(222, 333),
         member_count=1,
+        channel_id=777,
     )
     summary_mock = AsyncMock(return_value=summary)
     snapshot = PartyRoleSnapshot(alias="boss1", role_id=9001, active_member_ids=frozenset({222}))
@@ -709,7 +828,9 @@ async def test_party_queries_validation_curr_time_and_edge_cases(monkeypatch: py
     monkeypatch.setattr(executors, "select_party_role_snapshot", snapshot_mock)
     monkeypatch.setattr(executors, "delete_party_row", delete_party_mock)
 
-    assert await get_party_summary(server_id="111", curr_time=naive, alias=" BOSS1 ") is summary
+    loaded_summary = await get_party_summary(server_id="111", curr_time=naive, alias=" BOSS1 ")
+    assert loaded_summary is summary
+    assert loaded_summary is not None and loaded_summary.channel_id == 777
     assert summary_mock.await_args.kwargs["curr_time"] == expected_utc
 
     assert (

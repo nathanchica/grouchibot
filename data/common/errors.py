@@ -81,6 +81,19 @@ class UserCharacterAlreadyRegisteredError(DuplicateRecordError):
         super().__init__(message)
 
 
+class PartyChannelAlreadyAssignedError(DuplicateRecordError):
+    """Raised when a Discord channel or thread is already attached to another party in the server."""
+
+    def __init__(self, *, channel_id: int, owner_alias: str | None = None) -> None:
+        self.channel_id = channel_id
+        self.owner_alias = owner_alias
+        if owner_alias is not None:
+            message = f"Channel '{channel_id}' is already assigned to party '{owner_alias}'"
+        else:
+            message = f"Channel '{channel_id}' is already assigned to another party"
+        super().__init__(message)
+
+
 class RoleOverlapError(ValueError):
     """Raised when admin_role_ids and blocked_role_ids contain overlapping role IDs."""
 

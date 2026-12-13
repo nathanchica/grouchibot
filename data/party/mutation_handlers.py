@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data.common.errors import (
     DuplicateRecordError,
     PartyCapacityError,
+    PartyChannelAlreadyAssignedError,
     PartyLeaderCapacityError,
     is_check_violation,
     is_unique_violation,
@@ -57,6 +58,7 @@ def _translate_party_unique_error(
     server_id: int,
     alias: str | UnsetType = UNSET,
     role_id: int | UnsetType | None = UNSET,
+    channel_id: int | UnsetType | None = UNSET,
 ) -> DuplicateRecordError | None:
     if is_unique_violation(exc=err, constraint_name="uq_parties_server_id_alias"):
         alias_label = "" if isinstance(alias, UnsetType) else alias
@@ -64,6 +66,10 @@ def _translate_party_unique_error(
     if is_unique_violation(exc=err, constraint_name="uq_parties_server_role_id"):
         role_label = "" if isinstance(role_id, UnsetType) else role_id
         return DuplicateRecordError(f"Party role_id '{role_label}' is already assigned in server '{server_id}'")
+    if is_unique_violation(exc=err, constraint_name="uq_parties_server_channel_id"):
+        if isinstance(channel_id, int) and not isinstance(channel_id, bool):
+            return PartyChannelAlreadyAssignedError(channel_id=channel_id, owner_alias=None)
+        return DuplicateRecordError(f"Party channel_id is already assigned in server '{server_id}'")
     if is_unique_violation(exc=err):
         return DuplicateRecordError("Duplicate party record")
     return None
@@ -185,6 +191,7 @@ async def handle_create_party(
     description: str | None = None,
     creator_bio: str | None = None,
     role_id: SnowflakeInput | None = None,
+    channel_id: SnowflakeInput | None = None,
 ) -> Party:
     """Validates party inputs and inserts a new party with the creator as initial leader and member."""
     params = CreatePartyInput(
@@ -198,6 +205,7 @@ async def handle_create_party(
         description=description,
         creator_bio=creator_bio,
         role_id=role_id,
+        channel_id=channel_id,
     )
 
     party_id = uuid4()
@@ -212,6 +220,7 @@ async def handle_create_party(
             access=params.access,
             description=params.description,
             role_id=params.role_id,
+            channel_id=params.channel_id,
             created_by=params.creator_id,
             created_at=params.curr_time,
             updated_at=params.curr_time,
@@ -241,6 +250,7 @@ async def handle_create_party(
                 server_id=params.server_id,
                 alias=params.alias,
                 role_id=params.role_id,
+                channel_id=params.channel_id,
             )
             if translated is not None:
                 raise translated from err
@@ -260,6 +270,7 @@ async def handle_update_party(
     access: PartyAccess | str | UnsetType = UNSET,
     description: str | UnsetType | None = UNSET,
     role_id: SnowflakeInput | UnsetType | None = UNSET,
+    channel_id: SnowflakeInput | UnsetType | None = UNSET,
 ) -> UpdatePartyResult | None:
     """Validates partial party edits, prunes expired members, and updates the party transactionally."""
     params = UpdatePartyInput(
@@ -272,6 +283,7 @@ async def handle_update_party(
         access=access,
         description=description,
         role_id=role_id,
+        channel_id=channel_id,
     )
 
     async def _operation(ctx: _LockedPartyContext) -> UpdatePartyResult:
@@ -279,6 +291,19 @@ async def handle_update_party(
             return UpdatePartyResult(party=ctx.party, expired_entries=())
 
         if params.has_metadata_changes:
+            # Look up any existing party holding this channel so callers get its alias before hitting the unique index.
+            if not isinstance(params.channel_id, UnsetType) and params.channel_id is not None:
+                conflict_alias = await executors.select_party_alias_by_channel_id(
+                    session=ctx.session,
+                    server_id=params.server_id,
+                    channel_id=params.channel_id,
+                    exclude_party_id=params.party_id,
+                )
+                if conflict_alias is not None:
+                    raise PartyChannelAlreadyAssignedError(
+                        channel_id=params.channel_id,
+                        owner_alias=conflict_alias,
+                    )
             try:
                 await executors.update_party_row(
                     session=ctx.session,
@@ -291,6 +316,7 @@ async def handle_update_party(
                     access=params.access,
                     description=params.description,
                     role_id=params.role_id,
+                    channel_id=params.channel_id,
                 )
             except IntegrityError as err:
                 translated = _translate_party_unique_error(
@@ -298,6 +324,7 @@ async def handle_update_party(
                     server_id=params.server_id,
                     alias=params.alias,
                     role_id=params.role_id,
+                    channel_id=params.channel_id,
                 )
                 if translated is not None:
                     raise translated from err

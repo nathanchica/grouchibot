@@ -73,6 +73,7 @@ class PartySummary:
     leader_ids: tuple[int, ...]
     member_count: int
     role_id: int | None = None
+    channel_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
