@@ -609,6 +609,7 @@ async def test_all_registered_slash_commands_define_explicit_defer_policy():
             policies_by_name[cmd.qualified_name] = policy
 
         assert policies_by_name["party edit"] is SlashDeferPolicy.EPHEMERAL
+        assert policies_by_name["availability view"] is SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC
         assert policies_by_name["availability edit"] is SlashDeferPolicy.EPHEMERAL
         assert policies_by_name["availability special"] is SlashDeferPolicy.EPHEMERAL
         assert {name for name, policy in policies_by_name.items() if policy is SlashDeferPolicy.NONE} == {
@@ -616,7 +617,7 @@ async def test_all_registered_slash_commands_define_explicit_defer_policy():
             "party create",
             "party join",
         }
-        assert {name for name, policy in policies_by_name.items() if policy is SlashDeferPolicy.PARTY_ADD} == {
+        assert {name for name, policy in policies_by_name.items() if policy is SlashDeferPolicy.PUBLIC_IF_USER} == {
             "party add",
         }
     finally:

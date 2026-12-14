@@ -8,6 +8,7 @@ from core.command_resolution import (
     extract_interaction_option_value,
     interaction_timing_key,
     record_actor_if_guild_human,
+    resolve_channel_id,
     resolve_guild_id,
     resolve_interaction_command_name,
     resolve_mention_command_name,
@@ -129,3 +130,30 @@ def test_resolve_guild_id(guild_id_attr: int | None, raw_guild_id: object, expec
     interaction.guild_id = raw_guild_id
 
     assert resolve_guild_id(interaction) == expected
+
+
+@pytest.mark.parametrize(
+    ("channel_id_attr", "raw_channel_id", "expected"),
+    [
+        (456, 789, 456),
+        (None, 789, 789),
+        (True, 789, 789),
+        (0, 789, 789),
+        (-1, 789, 789),
+        (None, True, None),
+        (None, "789", None),
+        (None, 0, None),
+        (None, -5, None),
+        (None, None, None),
+    ],
+)
+def test_resolve_channel_id(channel_id_attr: object, raw_channel_id: object, expected: int | None):
+    interaction = MagicMock(spec=discord.Interaction)
+    if channel_id_attr is None:
+        interaction.channel = None
+    else:
+        interaction.channel = MagicMock(spec=discord.TextChannel)
+        interaction.channel.id = channel_id_attr
+    interaction.channel_id = raw_channel_id
+
+    assert resolve_channel_id(interaction) == expected

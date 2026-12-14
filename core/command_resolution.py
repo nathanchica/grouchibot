@@ -175,6 +175,19 @@ def resolve_guild_id(interaction: discord.Interaction) -> int | None:
     return None
 
 
+def resolve_channel_id(interaction: discord.Interaction) -> int | None:
+    """Returns the channel ID for `interaction`, preferring `interaction.channel.id` over `interaction.channel_id`."""
+    channel = getattr(interaction, "channel", None)
+    channel_id = getattr(channel, "id", None)
+    # Check for a positive non-bool int so mock channel objects do not mask an integer channel_id.
+    if isinstance(channel_id, int) and not isinstance(channel_id, bool) and channel_id > 0:
+        return channel_id
+    raw_channel_id = getattr(interaction, "channel_id", None)
+    if isinstance(raw_channel_id, int) and not isinstance(raw_channel_id, bool) and raw_channel_id > 0:
+        return raw_channel_id
+    return None
+
+
 def is_edited_message(context: commands.Context) -> bool:
     """Returns whether the context's source message has been edited (used to force member refreshes)."""
     return isinstance(getattr(getattr(context, "message", None), "edited_at", None), datetime)

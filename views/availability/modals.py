@@ -5,6 +5,7 @@ from typing import Final, Literal, assert_never
 
 import discord
 
+from data.rotation.constants import MAX_SHIFT_DURATION_HOURS
 from services.availability.actions import (
     prepare_replace_special_availability,
     prepare_replace_weekly_availability,
@@ -46,6 +47,13 @@ _MAX_LABEL_DESCRIPTION_LENGTH: Final[int] = 100
 _MAX_DISCORD_TEXT_INPUT_LENGTH: Final[int] = 4000
 
 AvailabilityModalKind = Literal["weekly", "special"]
+
+# Keep this notice free of backticks because modal tests parse every backtick span as a schedule example.
+ROTATION_CONTINUOUS_SHIFT_WARNING: Final[str] = (
+    "**Rotation notice:** Only list hours you can actively play continuously. "
+    "Active rotations can schedule shifts across your entire listed window "
+    f"(up to {MAX_SHIFT_DURATION_HOURS} hours per shift)."
+)
 
 _WEEKLY_EXAMPLES_TEXT: Final[str] = (
     "**Examples** *(30-min steps; omit unavailable days)*\n"
@@ -149,7 +157,8 @@ class _BaseAvailabilityModal(discord.ui.Modal):
             default=initial_text or None,
             placeholder=placeholder,
         )
-        self.examples_display = discord.ui.TextDisplay(examples_text)
+        instructions_text = f"{ROTATION_CONTINUOUS_SHIFT_WARNING}\n\n{examples_text}"
+        self.examples_display = discord.ui.TextDisplay(instructions_text)
         self.schedule_label = discord.ui.Label(
             text=label_text,
             description=_format_modal_tz_description(

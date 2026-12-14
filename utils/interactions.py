@@ -18,8 +18,11 @@ class SlashDeferPolicy(StrEnum):
     PUBLIC = "public"
     EPHEMERAL = "ephemeral"
     NONE = "none"
-    AVAILABILITY_VIEW = "availability_view"
-    PARTY_ADD = "party_add"
+    EPHEMERAL_UNLESS_PUBLIC = "ephemeral_unless_public"
+    PUBLIC_IF_USER = "public_if_user"
+    EPHEMERAL_IF_USER = "ephemeral_if_user"
+    PUBLIC_IN_BOUND_ROTATION = "public_in_bound_rotation"
+    PUBLIC_IN_RUNNING_ROTATION = "public_in_running_rotation"
 
 
 def slash_defer_extras(policy: SlashDeferPolicy) -> dict[str, SlashDeferPolicy]:
