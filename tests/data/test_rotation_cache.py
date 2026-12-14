@@ -445,6 +445,104 @@ async def test_write_through_mutations_and_sticky_state_lifecycle(monkeypatch: p
     assert peek_cached_channel_binding(server_id=111, channel_id=556) == moved
     assert peek_sticky_channel_state(channel_id=555) is None
 
+    # Updating the same running rotation on the same channel preserves its sticky state
+    moved_sticky = StickyChannelState(
+        server_id=111,
+        channel_id=556,
+        rotation_id=rot_id,
+        sticky_message_id=905,
+        last_seen_message_id=905,
+    )
+    assert put_sticky_channel_state(state=moved_sticky) is True
+    assert (
+        put_cached_channel_binding(
+            binding=CachedChannelBinding(
+                server_id=111,
+                channel_id=556,
+                party_id=rot_id,
+                party_kind=PartyKind.ROTATION,
+                alias="rot1_new",
+                rotation_status=RotationStatus.RUNNING,
+            )
+        )
+        is True
+    )
+    assert peek_sticky_channel_state(channel_id=556) == moved_sticky
+
+    # Rebinding the channel to a different running rotation clears the old rotation's sticky state
+    other_rot_id = uuid4()
+    assert (
+        put_cached_channel_binding(
+            binding=CachedChannelBinding(
+                server_id=111,
+                channel_id=556,
+                party_id=other_rot_id,
+                party_kind=PartyKind.ROTATION,
+                alias="rot2",
+                rotation_status=RotationStatus.RUNNING,
+            )
+        )
+        is True
+    )
+    assert peek_sticky_channel_state(channel_id=556) is None
+
+    # Rebinding from a running rotation to a stopped rotation or standard party clears sticky state
+    assert (
+        put_sticky_channel_state(
+            state=StickyChannelState(
+                server_id=111,
+                channel_id=556,
+                rotation_id=other_rot_id,
+                sticky_message_id=906,
+                last_seen_message_id=906,
+            )
+        )
+        is True
+    )
+    assert (
+        put_cached_channel_binding(
+            binding=CachedChannelBinding(
+                server_id=111,
+                channel_id=556,
+                party_id=uuid4(),
+                party_kind=PartyKind.ROTATION,
+                alias="rot3",
+                rotation_status=RotationStatus.STOPPED,
+            )
+        )
+        is True
+    )
+    assert peek_sticky_channel_state(channel_id=556) is None
+
+    assert (
+        put_sticky_channel_state(
+            state=StickyChannelState(
+                server_id=111,
+                channel_id=556,
+                rotation_id=other_rot_id,
+                sticky_message_id=907,
+                last_seen_message_id=907,
+            )
+        )
+        is True
+    )
+    assert (
+        put_cached_channel_binding(
+            binding=CachedChannelBinding(
+                server_id=111,
+                channel_id=556,
+                party_id=uuid4(),
+                party_kind=PartyKind.STANDARD,
+                alias="std1",
+            )
+        )
+        is True
+    )
+    assert peek_sticky_channel_state(channel_id=556) is None
+
+    # Restore rot_id on channel 556 for subsequent assertions
+    assert put_cached_channel_binding(binding=moved) is True
+
     # Stopping rotation updates cached status and clears sticky state
     assert (
         put_sticky_channel_state(

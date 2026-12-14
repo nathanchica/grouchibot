@@ -61,14 +61,14 @@ def _remove_sticky_states(
     if _sticky_scope != active_scope or not _sticky_states:
         return False
     to_remove = [
-        cid
-        for cid, state in _sticky_states.items()
-        if (channel_id is not None and cid == channel_id)
+        sticky_channel_id
+        for sticky_channel_id, state in _sticky_states.items()
+        if (channel_id is not None and sticky_channel_id == channel_id)
         or (rotation_id is not None and state.rotation_id == rotation_id)
         or (server_id is not None and state.server_id == server_id)
     ]
-    for cid in to_remove:
-        _sticky_states.pop(cid, None)
+    for sticky_channel_id in to_remove:
+        _sticky_states.pop(sticky_channel_id, None)
     return bool(to_remove)
 
 
@@ -178,29 +178,26 @@ def put_cached_channel_binding(
     if active_scope is None:
         return False
 
-    # Clear sticky state if a rotation moved channels, stopped, or was replaced by a standard party.
+    # Keep sticky state only if it belongs to this same running rotation on this same channel.
     if _sticky_scope == active_scope and _sticky_states:
-        stale_channels = [
-            cid
-            for cid, state in _sticky_states.items()
-            if (
-                state.rotation_id == binding.party_id
-                and (
-                    cid != binding.channel_id
-                    or binding.party_kind is PartyKind.STANDARD
-                    or binding.rotation_status is RotationStatus.STOPPED
-                )
+        stale_channel_ids = [
+            sticky_channel_id
+            for sticky_channel_id, state in _sticky_states.items()
+            if (state.rotation_id == binding.party_id or sticky_channel_id == binding.channel_id)
+            and not (
+                binding.is_running_rotation
+                and state.rotation_id == binding.party_id
+                and sticky_channel_id == binding.channel_id
             )
-            or (cid == binding.channel_id and binding.party_kind is PartyKind.STANDARD)
         ]
-        for cid in stale_channels:
-            _sticky_states.pop(cid, None)
+        for sticky_channel_id in stale_channel_ids:
+            _sticky_states.pop(sticky_channel_id, None)
 
     def _apply(current: Mapping[int, CachedChannelBinding]) -> Mapping[int, CachedChannelBinding]:
         updated = {
-            cid: existing
-            for cid, existing in current.items()
-            if existing.party_id != binding.party_id and cid != binding.channel_id
+            cached_channel_id: existing
+            for cached_channel_id, existing in current.items()
+            if existing.party_id != binding.party_id and cached_channel_id != binding.channel_id
         }
         updated[binding.channel_id] = binding
         return MappingProxyType(updated)
@@ -227,11 +224,11 @@ def delete_cached_channel_binding(
 
     def _apply(current: Mapping[int, CachedChannelBinding]) -> Mapping[int, CachedChannelBinding] | None:
         remaining = {
-            cid: existing
-            for cid, existing in current.items()
+            cached_channel_id: existing
+            for cached_channel_id, existing in current.items()
             if not (
                 (party_id is not None and existing.party_id == party_id)
-                or (channel_id is not None and cid == channel_id)
+                or (channel_id is not None and cached_channel_id == channel_id)
             )
         }
         if len(remaining) == len(current):
@@ -312,9 +309,9 @@ def set_cached_rotation_status(
     def _apply(current: Mapping[int, CachedChannelBinding]) -> Mapping[int, CachedChannelBinding] | None:
         updated = dict(current)
         changed = False
-        for cid, entry in current.items():
+        for cached_channel_id, entry in current.items():
             if entry.party_id == rotation_id and entry.party_kind is PartyKind.ROTATION:
-                updated[cid] = replace(entry, rotation_status=status)
+                updated[cached_channel_id] = replace(entry, rotation_status=status)
                 changed = True
                 break
         if not changed:
