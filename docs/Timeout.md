@@ -2,7 +2,7 @@
 
 Server admins can temporarily block specific members from using **grouchibot**'s commands, buttons, and reaction fame directly inside Discord.
 
-> **Note:** A **grouchibot timeout** only restricts interaction with **grouchibot**. It does **not** mute or time out the user in your Discord server itself — they can still chat in channels normally.
+> **Note:** A **grouchibot timeout** only restricts interaction with **grouchibot**. It does **not** mute or time out the user in your Discord server itself; they can still chat in channels normally.
 
 ---
 
@@ -81,7 +81,7 @@ While a user's timeout is active, **grouchibot** blocks them across every bot fe
 | **Slash commands** (`/time`, `/fame raise`, `/fame drop`, `/fame check`, `/fame board`, `/fame set`) | Blocked. The user sees a **private (ephemeral)** message visible only to them: *"You are timed out from using bot commands until \<localized timestamp\>."* |
 | **Mention commands** (`@grouchibot fame`, `@grouchibot defame`, `@grouchibot config`, `@grouchibot profile`, `@grouchibot timeout`, including message edits within 15 minutes) | Blocked. Because Discord does not support private ephemeral replies on regular chat messages, the bot sends a non-pinging reply that **auto-deletes after 10 seconds**. |
 | **Interactive buttons & controls** (such as controls on `fame board`, `party`, or open `config edit` / `config reset` panels) | Blocked. The user sees a **private (ephemeral)** timeout notice, and open config emoji pickers exit without saving changes. |
-| **Reaction-based fame** (reacting to `@grouchibot fame` messages or with the server's configured Fame/Defame emoji) | Silently ignored — no fame points are added or removed. |
+| **Reaction-based fame** (reacting to `@grouchibot fame` messages or with the server's configured Fame/Defame emoji) | Silently ignored; no fame points are added or removed. |
 
 ### Persistence & Expiration
 - **Survives bot restarts:** Timeouts are saved with their exact end time, so bot restarts do not clear them.
@@ -94,7 +94,7 @@ While a user's timeout is active, **grouchibot** blocks them across every bot fe
 
 - **Bots cannot be timed out:** You cannot apply a bot timeout to **grouchibot** or any other bot account.
 - **No self-timeout:** You cannot run `@grouchibot timeout` on yourself.
-- **Admins can time out other admins:** Server admins *are* allowed to time out other admins. While timed out, that admin is blocked from all bot commands just like any other member — including **not** being able to run `@grouchibot timeout cancel` on themselves. Another admin must cancel their timeout early, or they must wait for it to expire.
+- **Admins can time out other admins:** Server admins *are* allowed to time out other admins. While timed out, that admin is blocked from all bot commands just like any other member, including **not** being able to run `@grouchibot timeout cancel` on themselves. Another admin must cancel their timeout early, or they must wait for it to expire.
 
 ---
 

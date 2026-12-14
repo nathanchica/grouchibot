@@ -458,6 +458,7 @@ def test_format_availability_edit_confirmation_helpers() -> None:
     )
     empty_weekly_preview = formatting.format_availability_edit_preview_body(prepared=prepared_weekly_empty)
     assert "clear your weekly availability" in empty_weekly_preview
+    assert "\u2014" not in empty_weekly_preview
     assert "clear your recurring weekly availability" in formatting.format_availability_edit_confirm_prompt(
         prepared=prepared_weekly_empty
     )
@@ -599,9 +600,9 @@ def test_format_availability_edit_confirmation_helpers() -> None:
     assert "-# ...and 3 more entries." in truncated_special
 
     prepared_special_empty = PreparedSpecialAvailability(timezone_info=la_tz, overrides=())
-    assert "clear all your special hours" in formatting.format_availability_edit_preview_body(
-        prepared=prepared_special_empty
-    )
+    empty_special_preview = formatting.format_availability_edit_preview_body(prepared=prepared_special_empty)
+    assert "clear all your special hours" in empty_special_preview
+    assert "\u2014" not in empty_special_preview
     assert "clear all your special hours" in formatting.format_availability_edit_confirm_prompt(
         prepared=prepared_special_empty
     )
@@ -687,6 +688,7 @@ def test_format_availability_errors_exhaustive_and_safe() -> None:
         msg = formatting.format_availability_parse_issue(issue=issue)
         assert msg.startswith("Line 2: ")
         assert "@everyone" not in msg
+        assert "\u2014" not in msg
 
     many_issues = tuple(
         AvailabilityParseIssue(

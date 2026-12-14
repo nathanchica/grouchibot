@@ -141,7 +141,7 @@ async def test_autocomplete_callbacks_delegate_to_handler(method_name: str, expe
     bot = _make_bot()
     cog = PartyCog(bot)
     interaction = MagicMock(spec=discord.Interaction)
-    sentinel = [app_commands.Choice(name="zak — Zakum", value="zak")]
+    sentinel = [app_commands.Choice(name="zak - Zakum", value="zak")]
 
     with patch("cogs.party.handle_slash_party_alias_autocomplete", new=AsyncMock(return_value=sentinel)) as mock_ac:
         result = await getattr(cog, method_name)(interaction, "za")
@@ -158,7 +158,7 @@ async def test_move_from_autocomplete_callback_delegates_to_handler():
     bot = _make_bot()
     cog = PartyCog(bot)
     interaction = MagicMock(spec=discord.Interaction)
-    sentinel = [app_commands.Choice(name="zak — Zakum", value="zak")]
+    sentinel = [app_commands.Choice(name="zak - Zakum", value="zak")]
 
     with patch(
         "cogs.party.handle_slash_party_move_from_autocomplete",
@@ -177,7 +177,7 @@ async def test_move_to_autocomplete_callback_delegates_to_handler():
     bot = _make_bot()
     cog = PartyCog(bot)
     interaction = MagicMock(spec=discord.Interaction)
-    sentinel = [app_commands.Choice(name="ht — Horntail", value="ht")]
+    sentinel = [app_commands.Choice(name="ht - Horntail", value="ht")]
 
     with patch(
         "cogs.party.handle_slash_party_move_to_autocomplete",

@@ -56,7 +56,7 @@ Each Discord user can maintain a personal recurring weekly availability schedule
 
 - **Line-by-line or single-line:** Writing one day-group per line is recommended for readability, and multiple rules on the same line separated by `;`, `,`, `&`, or `and` are also accepted.
 - **Whitespace & blank input:** Blank lines, extra spaces/tabs, and trailing commas or semicolons are ignored. Submitting blank or whitespace-only text represents an empty schedule (clears saved availability).
-- **Additive rules:** Every rule adds available hours and merges with earlier rules. Negative/subtraction keywords (such as `off` or `none`) are not supported — simply omit days you are unavailable.
+- **Additive rules:** Every rule adds available hours and merges with earlier rules. Negative/subtraction keywords (such as `off` or `none`) are not supported; simply omit days you are unavailable.
 - **Limits:** Up to **1,000 characters** and **50 rules** per submission.
 
 ### Day Expressions
@@ -75,7 +75,7 @@ Day names are **case-insensitive** and accept an optional trailing colon (`Mon:`
 ### Time Ranges & All-Day Keywords
 
 - **All-day keywords:** `all day`, `allday`, `anytime`, `any time`, `24h`, `24hr`, `24hrs`, `24 hours`, or `24/7` after a day expression marks those days as available for the full 24 hours (`12:00 AM - 12:00 AM`). Standalone `24/7` marks all seven days (`Mon`–`Sun`) as all day.
-- **Multiple ranges per rule:** Separate multiple windows with `,`, `&`, or `and`. You can either omit the repeated day or repeat it explicitly — both parse identically:
+- **Multiple ranges per rule:** Separate multiple windows with `,`, `&`, or `and`. You can either omit the repeated day or repeat it explicitly; both parse identically:
   - `mon 11am-2pm, 5pm-8pm, tues 8am-5pm`
   - `mon 11am-2pm, mon 5pm-8pm, tues 8am-5pm`
 - **Range separators:** `-`, `–`, `—`, `−`, `~`, `to`, `thru`, or `through` (e.g. `6pm-11pm`, `6pm to 11pm`).
@@ -130,7 +130,7 @@ Sun 12:00 AM - 3:00 AM
 ## Normalization, Overnight Wrapping & Canonical Output
 
 - **Overnight splitting:** Ranges where the end time is earlier than the start time (such as `Fri 9pm-2am`) automatically split at midnight (`Fri 9:00 PM - 12:00 AM` and `Sat 12:00 AM - 2:00 AM`). Overnight hours on **Sunday** wrap cleanly into **Monday** (`12:00 AM` onward).
-- **Automatic coalescing:** Overlapping or touching intervals on the same day — including overnight spillover that meets the next day's hours (such as `Sun 10pm-2am` + `Mon 2am-5am`) — are merged automatically into sorted, non-overlapping windows.
+- **Automatic coalescing:** Overlapping or touching intervals on the same day (including overnight spillover that meets the next day's hours, such as `Sun 10pm-2am` + `Mon 2am-5am`) are merged automatically into sorted, non-overlapping windows.
 - **Canonical editor formatting:** When displaying or pre-filling your schedule for editing, weekdays with identical windows are grouped together (for example `Mon-Fri` or `Mon-Wed, Fri`), full 24-hour days render as `all day`, and each group appears on its own line in a format that parses back identically.
 
 ---
@@ -163,7 +163,7 @@ Special hours let you override specific calendar dates (from **today** up to **9
 
 ### Override Modes
 
-- **`replace` (Modify / Limit hours — default for timed entries):** Replaces your regular recurring hours on that date with the specified windows (e.g. `Dec 18 8-10pm`, `Dec 18 only 8-10pm`, `Dec 18 replace 8-10pm`).
+- **`replace` (Modify / Limit hours; default for timed entries):** Replaces your regular recurring hours on that date with the specified windows (e.g. `Dec 18 8-10pm`, `Dec 18 only 8-10pm`, `Dec 18 replace 8-10pm`).
 - **`add` (Extra hours):** Adds extra windows on top of your regular recurring hours for that date using `+`, `add`, or `extra` (e.g. `Dec 18 + 1-3pm`, `Dec 18 add 1pm-3pm`).
 - **Days off (`off` / `unavailable` / `none` / `busy` / `closed`):** Marks the date(s) as completely unavailable (`replace` with no windows), e.g. `Dec 24-26 off`.
 

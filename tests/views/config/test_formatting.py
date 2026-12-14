@@ -40,10 +40,10 @@ def test_format_emoji_display_handles_none_guild_emoji_missing_and_unicode() -> 
         "<:grouchy:123456789012345678> (`:grouchy:`)"
     )
     assert format_emoji_display(emoji_value="999999999999999999", guild=guild) == (
-        "Custom emoji (`999999999999999999`) — unavailable in this server"
+        "Custom emoji (`999999999999999999`, unavailable in this server)"
     )
     assert format_emoji_display(emoji_value="123456789012345678", guild=None) == (
-        "Custom emoji (`123456789012345678`) — unavailable in this server"
+        "Custom emoji (`123456789012345678`, unavailable in this server)"
     )
 
 
@@ -86,7 +86,9 @@ def test_format_config_error_message_covers_all_supported_errors() -> None:
 
     def _format(error: ConfigError) -> str:
         seen_codes.add(error.code)
-        return format_config_error_message(error=error)
+        rendered = format_config_error_message(error=error)
+        assert "\u2014" not in rendered
+        return rendered
 
     assert _format(ConfigError.self_lockout()) == SELF_LOCKOUT_ERROR
     assert _format(ConfigError.same_fame_emoji()) == "fame_emoji_id and defame_emoji_id must be different"
@@ -165,7 +167,7 @@ def test_build_config_and_reset_prompt_embeds() -> None:
         ("Blocked Roles", "<@&333>"),
         ("Party Divider Role", "<@&555>"),
         ("Fame Emoji (+1)", "⭐"),
-        ("Defame Emoji (-1)", "Custom emoji (`999`) — unavailable in this server"),
+        ("Defame Emoji (-1)", "Custom emoji (`999`, unavailable in this server)"),
     ]
 
     reset_embed = build_reset_prompt_embed(config=config, guild=guild)
@@ -173,9 +175,10 @@ def test_build_config_and_reset_prompt_embeds() -> None:
     assert reset_embed.color is not None
     assert reset_embed.color.value == EmbedColor.RED.hex_value
     assert reset_embed.description is not None
+    assert "\u2014" not in reset_embed.description
     assert f"`red` → `{EmbedColor.AQUA.value}`" in reset_embed.description
     assert "<@&111> → `None`" in reset_embed.description
     assert "<@&333> → `None`" in reset_embed.description
     assert "<@&555> → `Not set`" in reset_embed.description
     assert "⭐ → `Not set`" in reset_embed.description
-    assert "Custom emoji (`999`) — unavailable in this server → `Not set`" in reset_embed.description
+    assert "Custom emoji (`999`, unavailable in this server) → `Not set`" in reset_embed.description

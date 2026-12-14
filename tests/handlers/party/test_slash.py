@@ -200,11 +200,12 @@ async def test_autocomplete_returns_scoped_formatted_choices_and_handles_edge_ca
     )
     assert len(choices) == 25
     assert all(isinstance(c, app_commands.Choice) for c in choices)
+    assert all("\u2014" not in c.name for c in choices)
     assert choices[0].value == "priv1"
-    assert choices[0].name.startswith("priv1 🔒 — Private Long Name ")
+    assert choices[0].name.startswith("priv1 🔒 - Private Long Name ")
     assert choices[0].name.endswith("…")
     assert len(choices[0].name) == 100
-    assert choices[1].name == "p00 — Party 0"
+    assert choices[1].name == "p00 - Party 0"
     assert choices[1].value == "p00"
 
     # Exceptions fail safely with [].

@@ -27,7 +27,7 @@ def format_timezone_setting_display(*, timezone_info: TimezoneInfo | None) -> st
     if timezone_info is None:
         return "Not set"
 
-    summary = f"`{timezone_info.iana}` — {timezone_info.display_name} (`{timezone_info.utc_offset}`)"
+    summary = f"`{timezone_info.iana}` ({timezone_info.display_name}, `{timezone_info.utc_offset}`)"
     clock = format_local_clock_time(local_time=timezone_info.local_time)
     if timezone_info.abbreviation and not timezone_info.abbreviation.startswith(("+", "-")):
         clock_display = f"{clock} {timezone_info.abbreviation}"
@@ -46,11 +46,11 @@ def format_timezone_updated_message(*, result: UpdateTimezoneResult) -> str:
             return "Cleared your timezone setting."
         return "Your timezone is already unset."
     if result.changed:
-        base = f"Updated your timezone to `{info.iana}` — {info.display_name} (`{info.utc_offset}`)."
+        base = f"Updated your timezone to `{info.iana}` ({info.display_name}, `{info.utc_offset}`)."
         if result.has_saved_availability:
             return f"{base}\nYour saved availability hours and special dates will now be interpreted in this timezone."
         return base
-    return f"Your timezone is already set to `{info.iana}` — {info.display_name} (`{info.utc_offset}`)."
+    return f"Your timezone is already set to `{info.iana}` ({info.display_name}, `{info.utc_offset}`)."
 
 
 def format_timezone_clear_confirm_prompt(*, impact: TimezoneClearImpact) -> str:
@@ -73,7 +73,7 @@ def format_timezone_clear_confirm_prompt(*, impact: TimezoneClearImpact) -> str:
 
 def format_timezone_autocomplete_label(*, info: TimezoneInfo) -> str:
     """Formats a slash-command autocomplete label capped at Discord's 100-character limit."""
-    label = f"{info.iana} — {info.generic_name} ({info.utc_offset})"
+    label = f"{info.iana} - {info.generic_name} ({info.utc_offset})"
     if len(label) <= MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH:
         return label
     return label[: MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH - 3].rstrip() + "..."
