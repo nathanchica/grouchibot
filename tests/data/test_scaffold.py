@@ -40,6 +40,7 @@ from data.party.constants import (
     PARTY_MEMBERS_PAGE_SIZE,
     PartyAccess,
     PartyCategory,
+    PartyKind,
     PartyMembershipType,
 )
 from data.party.models import Party, PartyMember
@@ -63,6 +64,8 @@ from data.party.types import (
     UpdatePartyMemberResult,
     UpdatePartyResult,
 )
+from data.rotation.constants import RotationStatus
+from data.rotation.types import CachedChannelBinding, ClaimableGapDescriptor, StickyChannelState
 
 EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
     "data.availability.queries": {
@@ -267,6 +270,10 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "select_usage_actor_days",
         "select_usage_snapshots",
         "select_domain_usage_totals",
+    },
+    "data.rotation.executors": {
+        "select_all_channel_bindings",
+        "select_server_channel_bindings",
     },
 }
 
@@ -678,6 +685,44 @@ def test_availability_dataclasses_are_frozen():
         (clear_res, "profile_deleted", False),
         (sweep_res, "overrides_deleted", 0),
         (pause_res, "changed", False),
+    ):
+        assert dataclasses.is_dataclass(obj)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(obj, field_name, new_value)
+
+
+def test_rotation_cache_dataclasses_are_frozen():
+    curr_time = datetime.now(UTC)
+    party_id = uuid4()
+    slot_id = uuid4()
+    binding = CachedChannelBinding(
+        server_id=111,
+        channel_id=555,
+        party_id=party_id,
+        party_kind=PartyKind.ROTATION,
+        alias="rot1",
+        rotation_status=RotationStatus.RUNNING,
+    )
+    gap = ClaimableGapDescriptor(
+        slot_id=slot_id,
+        team_name="Team 1",
+        slot_name="Top",
+        gap_start_utc=curr_time,
+        gap_end_utc=curr_time + timedelta(hours=1),
+    )
+    sticky = StickyChannelState(
+        server_id=111,
+        channel_id=555,
+        rotation_id=party_id,
+        sticky_message_id=777,
+        last_seen_message_id=777,
+        claimable_gaps=(gap,),
+    )
+
+    for obj, field_name, new_value in (
+        (binding, "alias", "other"),
+        (gap, "slot_name", "Bottom"),
+        (sticky, "last_seen_message_id", 888),
     ):
         assert dataclasses.is_dataclass(obj)
         with pytest.raises(dataclasses.FrozenInstanceError):

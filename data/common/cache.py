@@ -327,6 +327,8 @@ class AuthoritativeCache[K: Hashable, V]:
         operation: Callable[[AsyncSession], Awaitable[R]],
         on_commit: Callable[[R, ClientCacheScope], None],
         idempotent: bool = False,
+        operation_name: str | None = None,
+        on_ambiguous_error: Callable[[ClientCacheScope], None] | None = None,
     ) -> R:
         """Serializes a transactional mutation under `key`'s lock and writes through or invalidates safely."""
         async with self._locks.acquire(key):
@@ -335,12 +337,18 @@ class AuthoritativeCache[K: Hashable, V]:
             self._record_mutation(key=key, scope=scope)
             try:
                 try:
-                    result = await run_transaction(operation, idempotent=idempotent)
+                    result = await run_transaction(
+                        operation,
+                        idempotent=idempotent,
+                        operation_name=operation_name,
+                    )
                 except BaseException as err:
                     # Clean rollbacks leave Postgres unchanged, so keep the cached state intact;
                     # ambiguous commits and cancellations mark only this key dirty for next-read reload.
                     if should_invalidate_cache_on_error(exc=err):
                         self.invalidate(key, scope=scope)
+                        if on_ambiguous_error is not None:
+                            on_ambiguous_error(scope)
                     raise
                 on_commit(result, scope)
                 return result

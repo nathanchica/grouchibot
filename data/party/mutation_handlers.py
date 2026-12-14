@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 from sqlalchemy.exc import IntegrityError, NoResultFound
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from data.client import ClientCacheScope
 from data.common.errors import (
     DuplicateRecordError,
     PartyCapacityError,
@@ -23,6 +24,7 @@ from data.party.constants import (
     PARTY_MAX_MEMBERS,
     PartyAccess,
     PartyCategory,
+    PartyKind,
     PartyMembershipType,
 )
 from data.party.models import Party, PartyLeader, PartyMember
@@ -49,6 +51,11 @@ from data.party.validators import (
     PartyLeadersInput,
     UpdatePartyInput,
     UpdatePartyMemberInput,
+)
+from data.rotation.cache import (
+    delete_cached_channel_binding,
+    run_rotation_channel_mutation,
+    sync_cached_party_channel_binding,
 )
 
 
@@ -126,6 +133,7 @@ async def _run_locked_party_tx[T](
     server_id: int,
     curr_time: datetime,
     operation: Callable[[_LockedPartyContext], Awaitable[T]],
+    channel_cache_on_commit: Callable[[T | None, ClientCacheScope], None] | None = None,
 ) -> T | None:
     async def _write(session: AsyncSession) -> T | None:
         locked = await executors.lock_party_for_update(
@@ -156,6 +164,13 @@ async def _run_locked_party_tx[T](
 
     op_qualname = getattr(operation, "__qualname__", "").split(".<locals>.", maxsplit=1)[0]
     op_name = f"{operation.__module__}.{op_qualname}" if op_qualname else None
+    if channel_cache_on_commit is not None:
+        return await run_rotation_channel_mutation(
+            server_id=server_id,
+            operation=_write,
+            on_commit=channel_cache_on_commit,
+            operation_name=op_name,
+        )
     return await run_transaction(_write, operation_name=op_name)
 
 
@@ -218,6 +233,7 @@ async def handle_create_party(
             alias=params.alias,
             category=params.category,
             access=params.access,
+            party_kind=PartyKind.STANDARD,
             description=params.description,
             role_id=params.role_id,
             channel_id=params.channel_id,
@@ -256,6 +272,12 @@ async def handle_create_party(
                 raise translated from err
             raise
 
+    if params.channel_id is not None:
+        return await run_rotation_channel_mutation(
+            server_id=params.server_id,
+            operation=_write,
+            on_commit=lambda created, scope: sync_cached_party_channel_binding(party=created, scope=scope),
+        )
     return await run_transaction(_write)
 
 
@@ -338,11 +360,18 @@ async def handle_update_party(
         )
         return UpdatePartyResult(party=refreshed, expired_entries=ctx.expired)
 
+    touches_channel_cache = not isinstance(params.channel_id, UnsetType) or not isinstance(params.alias, UnsetType)
+
+    def _sync_channel_cache(result: UpdatePartyResult | None, scope: ClientCacheScope) -> None:
+        if result is not None:
+            sync_cached_party_channel_binding(party=result.party, scope=scope)
+
     return await _run_locked_party_tx(
         party_id=params.party_id,
         server_id=params.server_id,
         curr_time=params.curr_time,
         operation=_operation,
+        channel_cache_on_commit=_sync_channel_cache if touches_channel_cache else None,
     )
 
 
@@ -361,7 +390,20 @@ async def handle_delete_party(
             server_id=params.server_id,
         )
 
-    return await run_transaction(_write)
+    def _on_commit(deleted: Party | None, scope: ClientCacheScope) -> None:
+        if deleted is not None and deleted.channel_id is not None:
+            delete_cached_channel_binding(
+                server_id=deleted.server_id,
+                party_id=deleted.id,
+                channel_id=deleted.channel_id,
+                scope=scope,
+            )
+
+    return await run_rotation_channel_mutation(
+        server_id=params.server_id,
+        operation=_write,
+        on_commit=_on_commit,
+    )
 
 
 async def handle_create_party_members(

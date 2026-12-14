@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator, Iterator
 import pytest
 
 from data.config.cache import clear_server_config_cache
+from data.rotation.cache import clear_rotation_channel_cache
 from data.timeout.cache import clear_user_timeout_cache
 from services.classicrank.actions import clear_classicrank_caches
 from services.classicrank.client import close_classicrank_client
@@ -49,9 +50,11 @@ def _reset_party_expiration_scheduler() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _reset_restriction_caches() -> Iterator[None]:
-    """Ensures cached server configs and timeouts never leak across tests."""
+    """Ensures startup-preloaded authoritative caches never leak across tests."""
     clear_server_config_cache()
     clear_user_timeout_cache()
+    clear_rotation_channel_cache()
     yield
     clear_server_config_cache()
     clear_user_timeout_cache()
+    clear_rotation_channel_cache()

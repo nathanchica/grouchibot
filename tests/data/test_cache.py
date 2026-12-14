@@ -532,3 +532,35 @@ async def test_authoritative_cache_run_global_mutation_coordinates_concurrent_mu
     with pytest.raises(ConnectionResetError):
         await failing_active_scope
     assert cache.is_loaded() is False
+
+
+async def test_authoritative_cache_run_mutation_invokes_on_ambiguous_error(
+    scoped_client: list[tuple[bool, int]],
+):
+    del scoped_client
+    cache: AuthoritativeCache[int, _Entry] = AuthoritativeCache(
+        default_factory=lambda _key: _Entry(version=0),
+    )
+    assert await cache.load_all(loader=AsyncMock(return_value={1: _Entry(version=1, items=(1,))})) is True
+
+    ambiguous_scopes: list[tuple[bool, int]] = []
+
+    with pytest.raises(RuntimeError, match="clean rollback"):
+        await cache.run_mutation(
+            1,
+            operation=AsyncMock(side_effect=RuntimeError("clean rollback")),
+            on_commit=lambda _res, _scope: None,
+            on_ambiguous_error=lambda scope: ambiguous_scopes.append(scope),
+        )
+    assert ambiguous_scopes == []
+    assert cache.peek(1) == (True, _Entry(version=1, items=(1,)))
+
+    with pytest.raises(ConnectionResetError, match="ack lost"):
+        await cache.run_mutation(
+            1,
+            operation=AsyncMock(side_effect=mark_commit_ambiguous(ConnectionResetError("ack lost"))),
+            on_commit=lambda _res, _scope: None,
+            on_ambiguous_error=lambda scope: ambiguous_scopes.append(scope),
+        )
+    assert ambiguous_scopes == [(True, 1)]
+    assert cache.peek(1) == (False, None)
