@@ -103,7 +103,7 @@ def build_timeout_list_embed(
     end = start + page_size
 
     lines = [
-        f"> **{index}.** <@{timeout.user_id}> — until {format_discord_timestamp(timestamp=timeout.expires_at)}"
+        f"> **{index}.** <@{timeout.user_id}> (until {format_discord_timestamp(timestamp=timeout.expires_at)})"
         for index, timeout in enumerate(timeouts[start:end], start=start + 1)
     ]
 

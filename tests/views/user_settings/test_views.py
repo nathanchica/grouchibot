@@ -52,7 +52,7 @@ def test_user_settings_view_renders_unset_and_configured_read_only_states() -> N
     assert configured_view.container.accent_color == 0xABCDEF
     assert _has_button(configured_view.container) is False
     configured_text = _collect_text(configured_view.container)
-    assert "`America/Los_Angeles` — Pacific Standard Time (`UTC-08:00`)" in configured_text
+    assert "`America/Los_Angeles` (Pacific Standard Time, `UTC-08:00`)" in configured_text
     assert "Current local time: **Thu, Jan 15, 10:00 AM PST**" in configured_text
     assert "Use `/settings timezone <timezone>` to edit, or `/settings timezone clear` to unset." in configured_text
     assert configured_view.content_length() < 4000

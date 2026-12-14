@@ -27,7 +27,7 @@ def format_emoji_display(*, emoji_value: str | None, guild: discord.Guild | None
         emoji = guild.get_emoji(int(emoji_value)) if guild is not None else None
         if emoji is not None:
             return f"{emoji} (`:{emoji.name}:`)"
-        return f"Custom emoji (`{emoji_value}`) — unavailable in this server"
+        return f"Custom emoji (`{emoji_value}`, unavailable in this server)"
     return emoji_value
 
 
@@ -138,7 +138,7 @@ def format_config_error_message(*, error: ConfigError) -> str:
             return "Could not read that reaction emoji. Please try another."
         case ConfigErrorCode.EMOJI_INVALID_FORMAT:
             hint = (
-                " Shortcodes like `:star:` are not supported — use the emoji picker or paste the emoji itself."
+                " Shortcodes like `:star:` are not supported; use the emoji picker or paste the emoji itself."
                 if ctx.is_shortcode
                 else ""
             )

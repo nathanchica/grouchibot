@@ -10,7 +10,7 @@ Grouchibot uses **GitHub Actions** to run checks on pull requests and automatica
   2. SSHs into the GCP VM, checks out/resets `main` to the exact tested commit SHA, and runs `scripts/deploy.sh`.
   3. Cleans up stale repo bytecode (`__pycache__` / `*.pyc` outside `.venv` and `.git`), `~/.cache/pip`, and user-owned `/tmp/pip-*` temp directories.
   4. Reinstalls `requirements.txt` (`--no-cache-dir`) only if `requirements.txt` changed.
-  5. Runs `alembic upgrade head` (using `DIRECT_DATABASE_URL` when configured in `.env`, otherwise falling back to `DATABASE_URL`)—a fast idempotent no-op when the database is already at `head`, or applies any pending migrations.
+  5. Runs `alembic upgrade head` (using `DIRECT_DATABASE_URL` when configured in `.env`, otherwise falling back to `DATABASE_URL`). This is a fast idempotent no-op when the database is already at `head`, or applies any pending migrations.
   6. Restarts `grouchibot.service` and verifies systemd reports `active (running)`.
   7. On `push` events (e.g., after merging a PR), posts or updates a confirmation comment on the merged pull request (`scripts/notify_pr_deploy.py`) showing the deployed commit, whether production is on the latest `main` head, and the database migration status.
   8. If `ci` or `deploy` fails on `main` (and `ALERT_WEBHOOK_URL` is configured), sends a failure alert embed to Discord.
@@ -28,7 +28,7 @@ If provisioning the VM from scratch in **Google Cloud Console → Compute Engine
 - **Firewall & Network:** Allow SSH (TCP port `22`, enabled via GCP's default `default-allow-ssh` firewall rule) and keep password SSH authentication disabled.
 - **External IP behavior:**
   - **Ephemeral (default):** Stays the same across normal Ubuntu OS reboots (`sudo reboot`) and service restarts, but **changes** if you Stop and Start the VM in GCP. If it changes, update `VM_HOST` in GitHub Secrets.
-  - **Static (optional):** Promote the VM's IP under **VPC network → IP addresses** so it survives Stop/Start cycles. The Always Free allowance covers **1 in-use external IPv4 address** attached to an active `e2-micro` VM in an eligible region—never leave a static IP reserved and unattached (or attached to a stopped VM you aren't running), as unattached static IPs are billed hourly.
+  - **Static (optional):** Promote the VM's IP under **VPC network → IP addresses** so it survives Stop/Start cycles. The Always Free allowance covers **1 in-use external IPv4 address** attached to an active `e2-micro` VM in an eligible region. Never leave a static IP reserved and unattached (or attached to a stopped VM you aren't running), as unattached static IPs are billed hourly.
 
 Install baseline packages on a fresh Ubuntu VM, then clone and configure the repo:
 
@@ -248,8 +248,8 @@ Or SSH into the VM and run `.venv/bin/python sync.py --global` manually.
 ### Rules of Thumb
 
 - **Additive migrations (default):** Let deploys apply new tables, nullable/defaulted columns, and new indexes automatically.
-- **Destructive or heavy migrations:** Because migrations run briefly before `systemctl restart`, avoid dropping or renaming actively used tables/columns in a single deploy if zero-error overlap matters—split them into two PRs (add new + switch code first, drop old in a follow-up) or take a Neon snapshot/branch before merging. For large backfills or long locks, run them manually ahead of time outside the 10-minute deploy job timeout (`alembic upgrade head` is idempotent if already applied).
-- **No automatic schema rollback:** If a migration succeeds but the new bot fails startup checks, the database stays upgraded—either fix forward or SSH in and run `.venv/bin/python -m alembic downgrade <rev>` manually.
+- **Destructive or heavy migrations:** Because migrations run briefly before `systemctl restart`, avoid dropping or renaming actively used tables/columns in a single deploy if zero-error overlap matters; split them into two PRs (add new + switch code first, drop old in a follow-up) or take a Neon snapshot/branch before merging. For large backfills or long locks, run them manually ahead of time outside the 10-minute deploy job timeout (`alembic upgrade head` is idempotent if already applied).
+- **No automatic schema rollback:** If a migration succeeds but the new bot fails startup checks, the database stays upgraded; either fix forward or SSH in and run `.venv/bin/python -m alembic downgrade <rev>` manually.
 
 ---
 

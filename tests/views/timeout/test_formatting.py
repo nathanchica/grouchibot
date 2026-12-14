@@ -100,7 +100,8 @@ def test_build_timeout_list_embed_empty_singular_and_paginated() -> None:
     single_embed = build_timeout_list_embed(timeouts=single, embed_color=0x112233, page=0, page_size=5)
     assert single_embed.footer.text == "1 active timeout"
     assert single_embed.description is not None
-    assert "> **1.** <@101>" in single_embed.description
+    assert "> **1.** <@101> (until " in single_embed.description
+    assert "\u2014" not in single_embed.description
 
     many = [
         make_user_timeout(server_id=1, user_id=100 + i, moderator_id=999, expires_at=base + timedelta(minutes=i + 1))
@@ -109,7 +110,8 @@ def test_build_timeout_list_embed_empty_singular_and_paginated() -> None:
     page2 = build_timeout_list_embed(timeouts=many, embed_color=0x112233, page=99, page_size=2)
     assert page2.footer.text == "Page 3 of 3 • 5 active timeouts"
     assert page2.description is not None
-    assert "> **5.** <@104>" in page2.description
+    assert "> **5.** <@104> (until " in page2.description
+    assert "\u2014" not in page2.description
 
     clamped_low = build_timeout_list_embed(timeouts=many, embed_color=0x112233, page=-5, page_size=2)
     assert clamped_low.footer.text == "Page 1 of 3 • 5 active timeouts"

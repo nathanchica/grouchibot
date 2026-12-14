@@ -33,18 +33,19 @@ def test_format_timezone_setting_display_unset_named_utc_and_numeric_abbr() -> N
     winter = datetime(2026, 1, 15, 18, 0, tzinfo=UTC)
     la_info = get_timezone_info(iana="America/Los_Angeles", curr_time=winter)
     la_display = format_timezone_setting_display(timezone_info=la_info)
-    assert "`America/Los_Angeles` — Pacific Standard Time (`UTC-08:00`)" in la_display
+    assert "`America/Los_Angeles` (Pacific Standard Time, `UTC-08:00`)" in la_display
+    assert "\u2014" not in la_display
     assert "Current local time: **Thu, Jan 15, 10:00 AM PST**" in la_display
 
     utc_info = get_timezone_info(iana="UTC", curr_time=winter)
     utc_display = format_timezone_setting_display(timezone_info=utc_info)
-    assert "`UTC` — Coordinated Universal Time (`UTC+00:00`)" in utc_display
+    assert "`UTC` (Coordinated Universal Time, `UTC+00:00`)" in utc_display
     assert "Current local time: **Thu, Jan 15, 6:00 PM UTC**" in utc_display
 
     sg_info = get_timezone_info(iana="Asia/Singapore", curr_time=winter)
     assert sg_info.abbreviation.startswith("+")
     sg_display = format_timezone_setting_display(timezone_info=sg_info)
-    assert "`Asia/Singapore` — Singapore Standard Time (`UTC+08:00`)" in sg_display
+    assert "`Asia/Singapore` (Singapore Standard Time, `UTC+08:00`)" in sg_display
     assert "Current local time: **Fri, Jan 16, 2:00 AM**" in sg_display
     assert "+08**" not in sg_display
 
@@ -77,7 +78,7 @@ def test_format_timezone_updated_message_all_four_outcomes() -> None:
     )
     assert (
         format_timezone_updated_message(result=set_changed)
-        == "Updated your timezone to `America/Los_Angeles` — Pacific Standard Time (`UTC-08:00`)."
+        == "Updated your timezone to `America/Los_Angeles` (Pacific Standard Time, `UTC-08:00`)."
     )
 
     set_unchanged = UpdateTimezoneResult(
@@ -88,7 +89,7 @@ def test_format_timezone_updated_message_all_four_outcomes() -> None:
     )
     assert (
         format_timezone_updated_message(result=set_unchanged)
-        == "Your timezone is already set to `America/Los_Angeles` — Pacific Standard Time (`UTC-08:00`)."
+        == "Your timezone is already set to `America/Los_Angeles` (Pacific Standard Time, `UTC-08:00`)."
     )
 
     cleared_with_active_avail = UpdateTimezoneResult(
@@ -156,7 +157,7 @@ def test_format_timezone_clear_confirm_prompt_variants() -> None:
 def test_format_timezone_autocomplete_label_normal_and_truncated() -> None:
     winter = datetime(2026, 1, 15, 18, 0, tzinfo=UTC)
     la_info = get_timezone_info(iana="America/Los_Angeles", curr_time=winter)
-    assert format_timezone_autocomplete_label(info=la_info) == "America/Los_Angeles — Pacific Time (UTC-08:00)"
+    assert format_timezone_autocomplete_label(info=la_info) == "America/Los_Angeles - Pacific Time (UTC-08:00)"
 
     long_info = TimezoneInfo(
         iana="America/Argentina/ComodRivadavia",

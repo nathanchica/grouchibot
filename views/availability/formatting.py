@@ -296,7 +296,7 @@ def format_availability_edit_preview_body(
         if not prepared.weekly_windows:
             return (
                 f"Times in `{tz.iana}` (`{tz.utc_offset}`)\n"
-                "*(No recurring weekly hours — this will clear your weekly availability.)*"
+                "*(No recurring weekly hours. This will clear your weekly availability.)*"
             )
         lines = [f"Times in `{tz.iana}` (`{tz.utc_offset}`)"]
         for group in group_identical_schedule_days(windows=prepared.weekly_windows):
@@ -313,7 +313,7 @@ def format_availability_edit_preview_body(
 
     if not prepared.overrides:
         return (
-            f"Times in `{tz.iana}` (`{tz.utc_offset}`)\n*(No special hours — this will clear all your special hours.)*"
+            f"Times in `{tz.iana}` (`{tz.utc_offset}`)\n*(No special hours. This will clear all your special hours.)*"
         )
 
     cap = require_positive_int(value=max_lines, name="max_lines")
@@ -534,8 +534,8 @@ def format_availability_parse_issue(*, issue: AvailabilityParseIssue) -> str:
             return f"{prefix}Specify hours, `all day`, or `off` after the date(s) (e.g. `Dec 18 6-11pm`)."
         case AvailabilityParseIssueCode.INCOMPLETE_TIME_RANGE:
             if token_preview is not None:
-                return f"{prefix}Incomplete time `{token_preview}` — include both a start and end time (e.g. `6-11pm`)."
-            return f"{prefix}Incomplete time range — include both a start and end time."
+                return f"{prefix}Incomplete time `{token_preview}`; include both a start and end time (e.g. `6-11pm`)."
+            return f"{prefix}Incomplete time range; include both a start and end time."
         case AvailabilityParseIssueCode.INVALID_TIME_VALUE:
             if token_preview is not None:
                 return f"{prefix}`{token_preview}` is not a valid clock time."
@@ -565,7 +565,7 @@ def format_availability_parse_issue(*, issue: AvailabilityParseIssue) -> str:
         case AvailabilityParseIssueCode.UNAVAILABLE_KEYWORD_NOT_SUPPORTED:
             keyword = f"`{token_preview}`" if token_preview is not None else "unavailable keywords"
             return (
-                f"{prefix}{keyword} is not supported in weekly schedules — simply omit days you are unavailable "
+                f"{prefix}{keyword} is not supported in weekly schedules; simply omit days you are unavailable "
                 "(or use `/availability special` for specific dates off)."
             )
         case AvailabilityParseIssueCode.WEEKDAY_NOT_ALLOWED_IN_SPECIAL:

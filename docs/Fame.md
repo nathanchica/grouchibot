@@ -46,8 +46,8 @@ You cannot fame yourself **alone**, **but** you can include yourself alongside o
 @grouchibot fame @Yourself @Bob @Carol cleared the raid!
 ```
 
-- **Initial command:** You do **not** give yourself fame initially — only `@Bob` and `@Carol` receive `+1` fame right away, and the bot's reply lists those initial recipients (`"@Yourself has raised @Bob and @Carol's level of fame. React to @Yourself's message with ..."`).
-- **When others react:** Both `@Bob`, `@Carol`, and bystanders can react to your `@grouchibot fame` message with the prompted emoji to support the party (skipping themselves if they are in the list — so `@Bob` gives `+1` to `@Yourself` and `@Carol`, and on a 2-person `@Yourself @Bob` command, `@Bob` gives `+1` to `@Yourself`).
+- **Initial command:** You do **not** give yourself fame initially; only `@Bob` and `@Carol` receive `+1` fame right away, and the bot's reply lists those initial recipients (`"@Yourself has raised @Bob and @Carol's level of fame. React to @Yourself's message with ..."`).
+- **When others react:** Both `@Bob`, `@Carol`, and bystanders can react to your `@grouchibot fame` message with the prompted emoji to support the party (skipping themselves if they are in the list, so `@Bob` gives `+1` to `@Yourself` and `@Carol`, and on a 2-person `@Yourself @Bob` command, `@Bob` gives `+1` to `@Yourself`).
 - **Not allowed on `defame`:** Including yourself in `@grouchibot defame` is always rejected (`You cannot drop your own fame!`).
 
 ### Message Edits
@@ -81,7 +81,7 @@ Every `@grouchibot fame @user...` command seeds the fame emoji on the author's m
 - **Configured emoji (`👍` default):** Uses the server's configured **Fame Emoji (+1)** if set (and available on the server), or defaults to `👍`. The bot automatically adds that emoji as an initial seed reaction on the author's `@grouchibot fame` message so others can click it to join in (the bot's reaction does not grant fame).
 - **Debounced live counter (no expiration):** Whenever an eligible server member reacts to the author's message with that emoji, they grant `+1` fame to the targets (not the author, unless included in a party command) and the bot updates its reply message (debounced to respect Discord edit limits) to `"@actor and 1 other member have raised ..."` / `"@actor and x other members have raised ..."`. Tracked fame messages do not expire and continue working across bot restarts.
 - **Changing the configured fame emoji:** Updating the server's **Fame Emoji (+1)** does not update or backfill older tracked messages; reactions with the previous emoji or the newly configured emoji on older messages are ignored.
-- **One fame per user per message (one-way):** Each member can grant fame once per tracked message. Unreacting and reacting again will not grant additional fame, and removing a reaction does not revoke fame or decrement `x` — so `x` tracks how many distinct users granted fame, even if Discord's reaction count badge differs.
+- **One fame per user per message (one-way):** Each member can grant fame once per tracked message. Unreacting and reacting again will not grant additional fame, and removing a reaction does not revoke fame or decrement `x`, so `x` tracks how many distinct users granted fame even if Discord's reaction count badge differs.
 - **Original actor, sole target & restricted users:** Fame-emoji reactions from the original `@actor`, the sole target on a single-user command, bots/system accounts, or users who hold a **Blocked Role** or have an active **bot timeout** are silently ignored and do not increment `x` or credit the author. (On multi-target or party commands, a target reacting automatically skips themselves and grants `+1` fame to the remaining targets.)
 - **Defame emoji on `@grouchibot fame` messages:** Reacting with the server's configured **Defame Emoji (-1)** on a `@grouchibot fame` message within 24 hours falls through to general reaction fame and drops the message author's fame by `-1`.
 

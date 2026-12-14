@@ -289,7 +289,7 @@ jobs:
               {"name": "Deploy Job", "value": f"`{deploy_result}`", "inline": True},
               {
                   "name": "Commit",
-                  "value": f"`{short_sha}`" + (f" — {first_line}" if first_line else ""),
+                  "value": f"`{short_sha}`" + (f" - {first_line}" if first_line else ""),
                   "inline": False,
               },
               {"name": "Workflow Logs", "value": f"[View failed run]({run_url})", "inline": False},
