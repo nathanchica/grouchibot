@@ -5,10 +5,12 @@ from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     ForeignKey,
+    ForeignKeyConstraint,
     Identity,
     Index,
     Integer,
     String,
+    UniqueConstraint,
     func,
     text,
 )
@@ -25,6 +27,7 @@ from data.common.models import (
     UTCDateTime,
     str_enum_column,
 )
+from data.party.constants import PartyKind
 from data.party.models import Party
 from data.rotation.constants import (
     MAX_SHIFT_DURATION_HOURS,
@@ -47,12 +50,15 @@ class Rotation(TimestampMixin, Base):
     __tablename__ = "rotations"
 
     # Shares primary key with `parties.id`, which stores server alias, channel, role, leaders, and roster members.
-    id: Mapped[UUID] = mapped_column(
-        PG_UUID(as_uuid=True),
-        ForeignKey("parties.id", ondelete="CASCADE"),
-        primary_key=True,
-    )
+    id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
     server_id: Mapped[Snowflake]
+    # Fixed to 'rotation' so the composite foreign key below prevents linking a rotation to a standard party.
+    party_kind: Mapped[PartyKind] = mapped_column(
+        str_enum_column(PartyKind, create_constraint=False),
+        nullable=False,
+        default=PartyKind.ROTATION,
+        server_default=text(f"'{PartyKind.ROTATION.value}'"),
+    )
     status: Mapped[RotationStatus] = mapped_column(
         str_enum_column(RotationStatus, constraint_name="status"),
         nullable=False,
@@ -74,6 +80,16 @@ class Rotation(TimestampMixin, Base):
     )
 
     __table_args__ = (
+        # Ties each rotation row to a matching party row with the same server_id and party_kind = 'rotation'.
+        ForeignKeyConstraint(
+            ["id", "server_id", "party_kind"],
+            ["parties.id", "parties.server_id", "parties.party_kind"],
+            name="fk_rotations_party_server_kind",
+            ondelete="CASCADE",
+        ),
+        # Lets child tables like rotation_shifts verify both rotation_id and server_id match this parent row.
+        UniqueConstraint("id", "server_id", name="uq_rotations_id_server_id"),
+        CheckConstraint(f"party_kind = '{PartyKind.ROTATION.value}'", name="party_kind"),
         CheckConstraint("server_id > 0", name="server_id_positive"),
         CheckConstraint("sticky_message_id IS NULL OR sticky_message_id > 0", name="sticky_message_id_positive"),
         # Stopped rotations must have no schedule horizon; running rotations must always have one.
@@ -114,6 +130,8 @@ class RotationTeam(TimestampMixin, Base):
     )
 
     __table_args__ = (
+        # Lets rotation_slots verify that a slot's rotation_id matches its team's rotation_id.
+        UniqueConstraint("rotation_id", "id", name="uq_rotation_teams_rotation_id_id"),
         CheckConstraint("name ~ '[^[:space:]]'", name="name_nonempty"),
         # Keep team names unique within a rotation regardless of upper/lower case.
         Index("uq_rotation_teams_rotation_name", "rotation_id", func.lower(name), unique=True),
@@ -127,11 +145,9 @@ class RotationSlot(TimestampMixin, Base):
     __tablename__ = "rotation_slots"
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
-    team_id: Mapped[UUID] = mapped_column(
-        PG_UUID(as_uuid=True),
-        ForeignKey("rotation_teams.id", ondelete="CASCADE"),
-        nullable=False,
-    )
+    # Stored on the slot and tied to the parent team so shifts and fill requests cannot mix rotations.
+    rotation_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    team_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
     name: Mapped[str] = mapped_column(String(ROTATION_SLOT_NAME_MAX_LENGTH), nullable=False)
     sort_order: Mapped[int] = mapped_column(BigInteger, Identity(always=True), nullable=False)
     # Optional pre-start player assignment applied when a stopped rotation starts.
@@ -148,6 +164,15 @@ class RotationSlot(TimestampMixin, Base):
     )
 
     __table_args__ = (
+        # Ensures rotation_id always matches the owning team's rotation_id.
+        ForeignKeyConstraint(
+            ["rotation_id", "team_id"],
+            ["rotation_teams.rotation_id", "rotation_teams.id"],
+            name="fk_rotation_slots_rotation_team",
+            ondelete="CASCADE",
+        ),
+        # Exposes (rotation_id, id) so shifts and fill requests can guarantee a slot belongs to the same rotation.
+        UniqueConstraint("rotation_id", "id", name="uq_rotation_slots_rotation_id_id"),
         CheckConstraint("name ~ '[^[:space:]]'", name="name_nonempty"),
         CheckConstraint("seeded_user_id IS NULL OR seeded_user_id > 0", name="seeded_user_id_positive"),
         # Pre-start seed duration requires a seeded user and must be a 30-minute multiple up to 18 hours.
@@ -197,16 +222,8 @@ class RotationShift(TimestampMixin, Base):
     __tablename__ = "rotation_shifts"
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
-    rotation_id: Mapped[UUID] = mapped_column(
-        PG_UUID(as_uuid=True),
-        ForeignKey("rotations.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    slot_id: Mapped[UUID] = mapped_column(
-        PG_UUID(as_uuid=True),
-        ForeignKey("rotation_slots.id", ondelete="CASCADE"),
-        nullable=False,
-    )
+    rotation_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    slot_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
     # Denormalized server ID lets PostgreSQL enforce server-wide non-overlap across all rotations.
     server_id: Mapped[Snowflake]
     user_id: Mapped[Snowflake]
@@ -224,6 +241,22 @@ class RotationShift(TimestampMixin, Base):
     checkin_pinged_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True, default=None)
 
     __table_args__ = (
+        # Keeps server_id locked to the parent rotation's server_id so server-wide overlap checks stay accurate.
+        ForeignKeyConstraint(
+            ["rotation_id", "server_id"],
+            ["rotations.id", "rotations.server_id"],
+            name="fk_rotation_shifts_rotation_server",
+            ondelete="CASCADE",
+        ),
+        # Prevents placing a slot from one rotation into another rotation's shift.
+        ForeignKeyConstraint(
+            ["rotation_id", "slot_id"],
+            ["rotation_slots.rotation_id", "rotation_slots.id"],
+            name="fk_rotation_shifts_rotation_slot",
+            ondelete="CASCADE",
+        ),
+        # Lets fill requests enforce that any linked shift belongs to the same rotation and slot.
+        UniqueConstraint("rotation_id", "slot_id", "id", name="uq_rotation_shifts_rotation_id_slot_id_id"),
         CheckConstraint("server_id > 0", name="server_id_positive"),
         CheckConstraint("user_id > 0", name="user_id_positive"),
         CheckConstraint(
@@ -278,22 +311,9 @@ class RotationFillRequest(TimestampMixin, Base):
     __tablename__ = "rotation_fill_requests"
 
     id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True, default=uuid4)
-    rotation_id: Mapped[UUID] = mapped_column(
-        PG_UUID(as_uuid=True),
-        ForeignKey("rotations.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    slot_id: Mapped[UUID] = mapped_column(
-        PG_UUID(as_uuid=True),
-        ForeignKey("rotation_slots.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    shift_id: Mapped[UUID | None] = mapped_column(
-        PG_UUID(as_uuid=True),
-        ForeignKey("rotation_shifts.id", ondelete="SET NULL"),
-        nullable=True,
-        default=None,
-    )
+    rotation_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    slot_id: Mapped[UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    shift_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True, default=None)
     requested_by_user_id: Mapped[OptionalSnowflake] = mapped_column(default=None)
     reason: Mapped[RotationFillReason] = mapped_column(
         str_enum_column(RotationFillReason, constraint_name="reason"),
@@ -315,6 +335,20 @@ class RotationFillRequest(TimestampMixin, Base):
     prompt_message_id: Mapped[OptionalSnowflake] = mapped_column(default=None)
 
     __table_args__ = (
+        # Guarantees the fill request's slot belongs to the same rotation.
+        ForeignKeyConstraint(
+            ["rotation_id", "slot_id"],
+            ["rotation_slots.rotation_id", "rotation_slots.id"],
+            name="fk_rotation_fill_requests_rotation_slot",
+            ondelete="CASCADE",
+        ),
+        # Ensures a linked shift belongs to this exact rotation and slot; only clears shift_id if the shift is deleted.
+        ForeignKeyConstraint(
+            ["rotation_id", "slot_id", "shift_id"],
+            ["rotation_shifts.rotation_id", "rotation_shifts.slot_id", "rotation_shifts.id"],
+            name="fk_rotation_fill_requests_shift",
+            ondelete="SET NULL (shift_id)",
+        ),
         CheckConstraint(
             "requested_by_user_id IS NULL OR requested_by_user_id > 0",
             name="requested_by_user_id_positive",

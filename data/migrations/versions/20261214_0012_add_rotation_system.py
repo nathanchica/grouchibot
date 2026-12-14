@@ -41,11 +41,18 @@ def upgrade() -> None:
         "parties",
         "party_kind != 'rotation' OR channel_id IS NOT NULL",
     )
+    # Expose (id, server_id, party_kind) so rotations can enforce matching server and rotation kind in PostgreSQL.
+    op.create_unique_constraint(
+        "uq_parties_id_server_id_party_kind",
+        "parties",
+        ["id", "server_id", "party_kind"],
+    )
 
     op.create_table(
         "rotations",
         sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("server_id", sa.BigInteger(), nullable=False),
+        sa.Column("party_kind", sa.String(length=32), server_default=sa.text("'rotation'"), nullable=False),
         sa.Column("status", sa.String(length=32), server_default=sa.text("'stopped'"), nullable=False),
         sa.Column("horizon_end_utc", sa.DateTime(timezone=True), nullable=True),
         sa.Column("sticky_message_id", sa.BigInteger(), nullable=True),
@@ -54,11 +61,13 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
         sa.PrimaryKeyConstraint("id", name="pk_rotations"),
         sa.ForeignKeyConstraint(
-            ["id"],
-            ["parties.id"],
-            name="fk_rotations_id_parties",
+            ["id", "server_id", "party_kind"],
+            ["parties.id", "parties.server_id", "parties.party_kind"],
+            name="fk_rotations_party_server_kind",
             ondelete="CASCADE",
         ),
+        sa.UniqueConstraint("id", "server_id", name="uq_rotations_id_server_id"),
+        sa.CheckConstraint("party_kind = 'rotation'", name=op.f("ck_rotations_party_kind")),
         sa.CheckConstraint("server_id > 0", name=op.f("ck_rotations_server_id_positive")),
         sa.CheckConstraint(
             "sticky_message_id IS NULL OR sticky_message_id > 0",
@@ -88,6 +97,7 @@ def upgrade() -> None:
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
         sa.PrimaryKeyConstraint("id", name="pk_rotation_teams"),
+        sa.UniqueConstraint("rotation_id", "id", name="uq_rotation_teams_rotation_id_id"),
         sa.ForeignKeyConstraint(
             ["rotation_id"],
             ["rotations.id"],
@@ -112,6 +122,7 @@ def upgrade() -> None:
     op.create_table(
         "rotation_slots",
         sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("rotation_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("team_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("name", sa.String(length=30), nullable=False),
         sa.Column("sort_order", sa.BigInteger(), sa.Identity(always=True), nullable=False),
@@ -121,11 +132,12 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
         sa.PrimaryKeyConstraint("id", name="pk_rotation_slots"),
         sa.ForeignKeyConstraint(
-            ["team_id"],
-            ["rotation_teams.id"],
-            name="fk_rotation_slots_team_id_rotation_teams",
+            ["rotation_id", "team_id"],
+            ["rotation_teams.rotation_id", "rotation_teams.id"],
+            name="fk_rotation_slots_rotation_team",
             ondelete="CASCADE",
         ),
+        sa.UniqueConstraint("rotation_id", "id", name="uq_rotation_slots_rotation_id_id"),
         sa.CheckConstraint("name ~ '[^[:space:]]'", name=op.f("ck_rotation_slots_name_nonempty")),
         sa.CheckConstraint(
             "seeded_user_id IS NULL OR seeded_user_id > 0",
@@ -183,17 +195,18 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
         sa.PrimaryKeyConstraint("id", name="pk_rotation_shifts"),
         sa.ForeignKeyConstraint(
-            ["rotation_id"],
-            ["rotations.id"],
-            name="fk_rotation_shifts_rotation_id_rotations",
+            ["rotation_id", "server_id"],
+            ["rotations.id", "rotations.server_id"],
+            name="fk_rotation_shifts_rotation_server",
             ondelete="CASCADE",
         ),
         sa.ForeignKeyConstraint(
-            ["slot_id"],
-            ["rotation_slots.id"],
-            name="fk_rotation_shifts_slot_id_rotation_slots",
+            ["rotation_id", "slot_id"],
+            ["rotation_slots.rotation_id", "rotation_slots.id"],
+            name="fk_rotation_shifts_rotation_slot",
             ondelete="CASCADE",
         ),
+        sa.UniqueConstraint("rotation_id", "slot_id", "id", name="uq_rotation_shifts_rotation_id_slot_id_id"),
         sa.CheckConstraint("server_id > 0", name=op.f("ck_rotation_shifts_server_id_positive")),
         sa.CheckConstraint("user_id > 0", name=op.f("ck_rotation_shifts_user_id_positive")),
         sa.CheckConstraint(
@@ -285,22 +298,16 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
         sa.PrimaryKeyConstraint("id", name="pk_rotation_fill_requests"),
         sa.ForeignKeyConstraint(
-            ["rotation_id"],
-            ["rotations.id"],
-            name="fk_rotation_fill_requests_rotation_id_rotations",
+            ["rotation_id", "slot_id"],
+            ["rotation_slots.rotation_id", "rotation_slots.id"],
+            name="fk_rotation_fill_requests_rotation_slot",
             ondelete="CASCADE",
         ),
         sa.ForeignKeyConstraint(
-            ["slot_id"],
-            ["rotation_slots.id"],
-            name="fk_rotation_fill_requests_slot_id_rotation_slots",
-            ondelete="CASCADE",
-        ),
-        sa.ForeignKeyConstraint(
-            ["shift_id"],
-            ["rotation_shifts.id"],
-            name="fk_rotation_fill_requests_shift_id_rotation_shifts",
-            ondelete="SET NULL",
+            ["rotation_id", "slot_id", "shift_id"],
+            ["rotation_shifts.rotation_id", "rotation_shifts.slot_id", "rotation_shifts.id"],
+            name="fk_rotation_fill_requests_shift",
+            ondelete="SET NULL (shift_id)",
         ),
         sa.CheckConstraint(
             "requested_by_user_id IS NULL OR requested_by_user_id > 0",
@@ -415,6 +422,7 @@ def downgrade() -> None:
     op.drop_index("ix_rotations_server_status", table_name="rotations")
     op.drop_table("rotations")
 
+    op.drop_constraint("uq_parties_id_server_id_party_kind", "parties", type_="unique")
     op.drop_constraint(op.f("ck_parties_rotation_channel_required"), "parties", type_="check")
     op.drop_constraint(op.f("ck_parties_party_kind"), "parties", type_="check")
     op.drop_column("parties", "party_kind")

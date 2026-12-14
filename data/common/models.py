@@ -48,17 +48,23 @@ OptionalSnowflake = Annotated[int | None, mapped_column(BigInteger, nullable=Tru
 def str_enum_column(
     enum_cls: type[StrEnum],
     *,
-    constraint_name: str,
+    constraint_name: str | None = None,
     length: int | None = None,
+    create_constraint: bool = True,
 ) -> SAEnum:
-    """Creates a non-native CHECK-constrained VARCHAR Enum column storing lowercase StrEnum `.value` strings."""
+    """Creates a non-native VARCHAR Enum column storing lowercase StrEnum `.value` strings.
+
+    When `create_constraint` is True, attaches a CHECK constraint using `constraint_name`.
+    """
+    if create_constraint and not constraint_name:
+        raise ValueError("constraint_name is required when create_constraint is True")
     max_value_len = max(len(member.value) for member in enum_cls)
     resolved_length = length if length is not None else max(32, max_value_len)
     return SAEnum(
         enum_cls,
         values_callable=lambda cls: [member.value for member in cls],
         native_enum=False,
-        create_constraint=True,
+        create_constraint=create_constraint,
         name=constraint_name,
         validate_strings=True,
         length=resolved_length,

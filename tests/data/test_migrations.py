@@ -282,7 +282,20 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert "ADD COLUMN party_kind VARCHAR(32) DEFAULT 'standard' NOT NULL;" in upgrade_sql
     assert "ck_parties_party_kind" in upgrade_sql
     assert "ck_parties_rotation_channel_required" in upgrade_sql
+    assert "uq_parties_id_server_id_party_kind" in upgrade_sql
+    assert "fk_rotations_party_server_kind" in upgrade_sql
+    assert "ck_rotations_party_kind" in upgrade_sql
     assert "ck_rotations_horizon_status" in upgrade_sql
+    assert "uq_rotations_id_server_id" in upgrade_sql
+    assert "uq_rotation_teams_rotation_id_id" in upgrade_sql
+    assert "fk_rotation_slots_rotation_team" in upgrade_sql
+    assert "uq_rotation_slots_rotation_id_id" in upgrade_sql
+    assert "fk_rotation_shifts_rotation_server" in upgrade_sql
+    assert "fk_rotation_shifts_rotation_slot" in upgrade_sql
+    assert "uq_rotation_shifts_rotation_id_slot_id_id" in upgrade_sql
+    assert "fk_rotation_fill_requests_rotation_slot" in upgrade_sql
+    assert "fk_rotation_fill_requests_shift" in upgrade_sql
+    assert "ON DELETE SET NULL (shift_id)" in upgrade_sql
     assert "ck_rotation_shifts_max_duration" in upgrade_sql
     assert "excl_rotation_shifts_slot_time" in upgrade_sql
     assert "excl_rotation_shifts_server_user_time" in upgrade_sql
@@ -342,6 +355,7 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert "DROP TABLE rotation_slots;" in step_down_0012_sql
     assert "DROP TABLE rotation_teams;" in step_down_0012_sql
     assert "DROP TABLE rotations;" in step_down_0012_sql
+    assert "DROP CONSTRAINT uq_parties_id_server_id_party_kind;" in step_down_0012_sql
     assert "DROP CONSTRAINT ck_parties_rotation_channel_required;" in step_down_0012_sql
     assert "DROP CONSTRAINT ck_parties_party_kind;" in step_down_0012_sql
     assert "ALTER TABLE parties DROP COLUMN party_kind;" in step_down_0012_sql

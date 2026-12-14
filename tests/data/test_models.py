@@ -329,6 +329,7 @@ def test_party_postgres_ddl():
     assert "channel_id BIGINT NOT NULL" not in parties_sql
     assert "CONSTRAINT pk_parties PRIMARY KEY (id)" in parties_sql
     assert "CONSTRAINT uq_parties_server_id_alias UNIQUE (server_id, alias)" in parties_sql
+    assert "CONSTRAINT uq_parties_id_server_id_party_kind UNIQUE (id, server_id, party_kind)" in parties_sql
     assert "CONSTRAINT ck_parties_role_id_positive CHECK (role_id IS NULL OR role_id > 0)" in parties_sql
     assert "CONSTRAINT ck_parties_channel_id_positive CHECK (channel_id IS NULL OR channel_id > 0)" in parties_sql
     assert "CONSTRAINT ck_parties_name_nonempty CHECK (name ~ '[^[:space:]]')" in parties_sql
@@ -402,12 +403,18 @@ def test_rotation_postgres_ddl():
     rotations_sql = _compile_table_ddl("rotations")
     assert "id UUID NOT NULL" in rotations_sql
     assert "server_id BIGINT NOT NULL" in rotations_sql
+    assert "party_kind VARCHAR(32) DEFAULT 'rotation' NOT NULL" in rotations_sql
     assert "status VARCHAR(32) DEFAULT 'stopped' NOT NULL" in rotations_sql
     assert "horizon_end_utc TIMESTAMP WITH TIME ZONE" in rotations_sql
     assert "sticky_message_id BIGINT" in rotations_sql
     assert "started_at TIMESTAMP WITH TIME ZONE" in rotations_sql
     assert "CONSTRAINT pk_rotations PRIMARY KEY (id)" in rotations_sql
-    assert "REFERENCES parties (id) ON DELETE CASCADE" in rotations_sql
+    assert (
+        "CONSTRAINT fk_rotations_party_server_kind FOREIGN KEY(id, server_id, party_kind) "
+        "REFERENCES parties (id, server_id, party_kind) ON DELETE CASCADE" in rotations_sql
+    )
+    assert "CONSTRAINT uq_rotations_id_server_id UNIQUE (id, server_id)" in rotations_sql
+    assert "CONSTRAINT ck_rotations_party_kind CHECK (party_kind = 'rotation')" in rotations_sql
     assert "CONSTRAINT ck_rotations_server_id_positive CHECK (server_id > 0)" in rotations_sql
     assert (
         "CONSTRAINT ck_rotations_sticky_message_id_positive "
@@ -434,6 +441,7 @@ def test_rotation_postgres_ddl():
     assert f"name VARCHAR({ROTATION_TEAM_NAME_MAX_LENGTH}) NOT NULL" in teams_sql
     assert "sort_order BIGINT GENERATED ALWAYS AS IDENTITY" in teams_sql
     assert "CONSTRAINT pk_rotation_teams PRIMARY KEY (id)" in teams_sql
+    assert "CONSTRAINT uq_rotation_teams_rotation_id_id UNIQUE (rotation_id, id)" in teams_sql
     assert "REFERENCES rotations (id) ON DELETE CASCADE" in teams_sql
     assert "CONSTRAINT ck_rotation_teams_name_nonempty CHECK (name ~ '[^[:space:]]')" in teams_sql
 
@@ -447,13 +455,18 @@ def test_rotation_postgres_ddl():
 
     slots_sql = _compile_table_ddl("rotation_slots")
     assert "id UUID NOT NULL" in slots_sql
+    assert "rotation_id UUID NOT NULL" in slots_sql
     assert "team_id UUID NOT NULL" in slots_sql
     assert f"name VARCHAR({ROTATION_SLOT_NAME_MAX_LENGTH}) NOT NULL" in slots_sql
     assert "sort_order BIGINT GENERATED ALWAYS AS IDENTITY" in slots_sql
     assert "seeded_user_id BIGINT" in slots_sql
     assert "seeded_duration_seconds INTEGER" in slots_sql
     assert "CONSTRAINT pk_rotation_slots PRIMARY KEY (id)" in slots_sql
-    assert "REFERENCES rotation_teams (id) ON DELETE CASCADE" in slots_sql
+    assert (
+        "CONSTRAINT fk_rotation_slots_rotation_team FOREIGN KEY(rotation_id, team_id) "
+        "REFERENCES rotation_teams (rotation_id, id) ON DELETE CASCADE" in slots_sql
+    )
+    assert "CONSTRAINT uq_rotation_slots_rotation_id_id UNIQUE (rotation_id, id)" in slots_sql
     assert "CONSTRAINT ck_rotation_slots_name_nonempty CHECK (name ~ '[^[:space:]]')" in slots_sql
     assert (
         "CONSTRAINT ck_rotation_slots_seeded_user_id_positive CHECK (seeded_user_id IS NULL OR seeded_user_id > 0)"
@@ -496,8 +509,15 @@ def test_rotation_postgres_ddl():
     assert "checkin_message_id BIGINT" in shifts_sql
     assert "checkin_pinged_at TIMESTAMP WITH TIME ZONE" in shifts_sql
     assert "CONSTRAINT pk_rotation_shifts PRIMARY KEY (id)" in shifts_sql
-    assert "REFERENCES rotations (id) ON DELETE CASCADE" in shifts_sql
-    assert "REFERENCES rotation_slots (id) ON DELETE CASCADE" in shifts_sql
+    assert (
+        "CONSTRAINT fk_rotation_shifts_rotation_server FOREIGN KEY(rotation_id, server_id) "
+        "REFERENCES rotations (id, server_id) ON DELETE CASCADE" in shifts_sql
+    )
+    assert (
+        "CONSTRAINT fk_rotation_shifts_rotation_slot FOREIGN KEY(rotation_id, slot_id) "
+        "REFERENCES rotation_slots (rotation_id, id) ON DELETE CASCADE" in shifts_sql
+    )
+    assert "CONSTRAINT uq_rotation_shifts_rotation_id_slot_id_id UNIQUE (rotation_id, slot_id, id)" in shifts_sql
     assert (
         f"CONSTRAINT ck_rotation_shifts_max_duration CHECK "
         f"(end_utc > start_utc AND end_utc <= start_utc + interval '{MAX_SHIFT_DURATION_HOURS} hours')" in shifts_sql
@@ -557,9 +577,14 @@ def test_rotation_postgres_ddl():
     assert "next_escalation_at TIMESTAMP WITH TIME ZONE" in fills_sql
     assert "prompt_message_id BIGINT" in fills_sql
     assert "CONSTRAINT pk_rotation_fill_requests PRIMARY KEY (id)" in fills_sql
-    assert "REFERENCES rotations (id) ON DELETE CASCADE" in fills_sql
-    assert "REFERENCES rotation_slots (id) ON DELETE CASCADE" in fills_sql
-    assert "REFERENCES rotation_shifts (id) ON DELETE SET NULL" in fills_sql
+    assert (
+        "CONSTRAINT fk_rotation_fill_requests_rotation_slot FOREIGN KEY(rotation_id, slot_id) "
+        "REFERENCES rotation_slots (rotation_id, id) ON DELETE CASCADE" in fills_sql
+    )
+    assert (
+        "CONSTRAINT fk_rotation_fill_requests_shift FOREIGN KEY(rotation_id, slot_id, shift_id) "
+        "REFERENCES rotation_shifts (rotation_id, slot_id, id) ON DELETE SET NULL (shift_id)" in fills_sql
+    )
     assert (
         "CONSTRAINT ck_rotation_fill_requests_requested_by_user_id_positive "
         "CHECK (requested_by_user_id IS NULL OR requested_by_user_id > 0)" in fills_sql
@@ -961,6 +986,7 @@ def test_orm_model_instantiation_repr_and_properties():
 
     rotation_slot = RotationSlot(
         id=slot_id,
+        rotation_id=party_id,
         team_id=team_id,
         name="Top Platform",
         priorities=[
@@ -968,6 +994,7 @@ def test_orm_model_instantiation_repr_and_properties():
             RotationSlotPriority(slot_id=slot_id, user_id=333, added_at=curr_time),
         ],
     )
+    assert rotation_slot.rotation_id == party_id
     assert rotation_slot.priority_user_ids == [222, 333]
     assert repr(rotation_slot) == f"<RotationSlot id={slot_id!r}>"
     assert repr(rotation_slot.priorities[0]) == f"<RotationSlotPriority slot_id={slot_id!r}, user_id=222>"

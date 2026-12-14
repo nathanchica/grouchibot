@@ -38,6 +38,7 @@ from data.common.errors import (
     is_retryable_database_error,
     is_unique_violation,
 )
+from data.common.models import str_enum_column
 from data.common.pagination import compute_page_bounds
 from data.common.validators import (
     MAX_BIGINT,
@@ -62,6 +63,7 @@ from data.common.validators import (
     strip_unsafe_chars,
 )
 from data.config.constants import EmbedColor
+from data.party.constants import PartyKind
 
 
 def test_pg_error_inspection_and_database_error_detection():
@@ -477,3 +479,16 @@ def test_compute_page_bounds_clamps_and_handles_empty():
 
     with pytest.raises(ValueError):
         compute_page_bounds(total_count=-1, page=0, page_size=25)
+
+
+def test_str_enum_column_constraint_option():
+    constrained = str_enum_column(PartyKind, constraint_name="party_kind")
+    assert constrained.create_constraint is True
+    assert constrained.name == "party_kind"
+
+    unconstrained = str_enum_column(PartyKind, create_constraint=False)
+    assert unconstrained.create_constraint is False
+    assert unconstrained.name is None
+
+    with pytest.raises(ValueError, match="constraint_name is required"):
+        str_enum_column(PartyKind, create_constraint=True)

@@ -85,6 +85,8 @@ class Party(TimestampMixin, Base):
 
     __table_args__ = (
         UniqueConstraint("server_id", "alias", name="uq_parties_server_id_alias"),
+        # Exposes (id, server_id, party_kind) so rotations can enforce matching server and rotation kind in the DB.
+        UniqueConstraint("id", "server_id", "party_kind", name="uq_parties_id_server_id_party_kind"),
         CheckConstraint("server_id > 0", name="server_id_positive"),
         CheckConstraint("created_by > 0", name="created_by_positive"),
         CheckConstraint("role_id IS NULL OR role_id > 0", name="role_id_positive"),
