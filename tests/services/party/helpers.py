@@ -448,6 +448,7 @@ class InMemoryPartyDataStore:
             alias=party.alias,
             role_id=party.role_id,
             active_member_ids=frozenset(active_ids),
+            party_kind=PartyKind(party.party_kind),
         )
 
     def _find_party_by_channel(

@@ -178,7 +178,7 @@ async def get_party_role_snapshot(
         user_ids: Optional subset of user IDs to check for active membership.
 
     Returns:
-        A `PartyRoleSnapshot` with the party's alias, `role_id`, and active subset of
+        A `PartyRoleSnapshot` with the party's alias, `role_id`, `party_kind`, and active subset of
         `user_ids` (empty when `user_ids` is `None`), or `None` if the party does not exist.
     """
     return await handle_get_party_role_snapshot(

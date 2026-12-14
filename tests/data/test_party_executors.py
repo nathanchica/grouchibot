@@ -410,17 +410,21 @@ async def test_select_party_summary_and_members_and_roles():
     assert await select_party_role_snapshot(session=session, party_id=pid, server_id=111, curr_time=curr_time) is None
 
     snap_no_users = MagicMock()
-    snap_no_users.one_or_none.return_value = SimpleNamespace(alias="boss1", role_id=9001)
+    snap_no_users.one_or_none.return_value = SimpleNamespace(alias="boss1", role_id=9001, party_kind=PartyKind.STANDARD)
     session.execute.return_value = snap_no_users
     snapshot_empty = await select_party_role_snapshot(
         session=session, party_id=pid, server_id=111, curr_time=curr_time, user_ids=None
     )
-    assert snapshot_empty == PartyRoleSnapshot(alias="boss1", role_id=9001, active_member_ids=frozenset())
-    assert "party_members" not in _compile_pg(session.execute.await_args.args[0])[0]
+    assert snapshot_empty == PartyRoleSnapshot(
+        alias="boss1", role_id=9001, active_member_ids=frozenset(), party_kind=PartyKind.STANDARD
+    )
+    empty_snap_sql, _ = _compile_pg(session.execute.await_args.args[0])
+    assert "party_members" not in empty_snap_sql
+    assert "parties.party_kind" in empty_snap_sql
 
     snap_with_users = MagicMock()
     snap_with_users.one_or_none.return_value = SimpleNamespace(
-        alias="boss1", role_id=None, active_member_ids=[222, 444]
+        alias="boss1", role_id=None, party_kind=PartyKind.ROTATION, active_member_ids=[222, 444]
     )
     session.execute.return_value = snap_with_users
     snapshot_users = await select_party_role_snapshot(
@@ -430,9 +434,12 @@ async def test_select_party_summary_and_members_and_roles():
         curr_time=curr_time,
         user_ids=[222, 333, 222, 444],
     )
-    assert snapshot_users == PartyRoleSnapshot(alias="boss1", role_id=None, active_member_ids=frozenset({222, 444}))
+    assert snapshot_users == PartyRoleSnapshot(
+        alias="boss1", role_id=None, active_member_ids=frozenset({222, 444}), party_kind=PartyKind.ROTATION
+    )
     snap_sql, snap_params = _compile_pg(session.execute.await_args.args[0])
     assert "array_agg(party_members.user_id)" in snap_sql
+    assert "parties.party_kind" in snap_sql
     assert snap_params["user_id_1"] == [222, 333, 444]
 
     # select_party_role_ids: empty list, ordered subset, all server role_ids
@@ -447,6 +454,7 @@ async def test_select_party_summary_and_members_and_roles():
     subset_sql, _ = _compile_pg(session.scalars.await_args.args[0])
     assert "parties.role_id IS NOT NULL" in subset_sql
     assert "parties.role_id IN" in subset_sql
+    assert "party_kind" not in subset_sql
 
     all_roles_result = MagicMock()
     all_roles_result.all.return_value = [10, 20]
@@ -454,6 +462,7 @@ async def test_select_party_summary_and_members_and_roles():
     assert await select_party_role_ids(session=session, server_id=111, role_ids=None) == [10, 20]
     all_roles_sql, _ = _compile_pg(session.scalars.await_args.args[0])
     assert "ORDER BY parties.role_id ASC" in all_roles_sql
+    assert "party_kind" not in all_roles_sql
 
 
 async def test_locking_and_party_crud_executors():

@@ -6,6 +6,7 @@ from typing import Final
 
 import discord
 
+from data.party.constants import PartyKind
 from data.party.types import ExpiredPartyMembers
 from services.common import is_role_at_or_above
 from services.party.types import PartyRoleWarningCode
@@ -13,6 +14,7 @@ from services.party.types import PartyRoleWarningCode
 logger = logging.getLogger(__name__)
 
 PARTY_ROLE_NAME_PREFIX: Final[str] = "Party-"
+ROTATION_ROLE_NAME_PREFIX: Final[str] = "Rotation-"
 PARTY_ROLE_SYNC_CONCURRENCY: Final[int] = 5
 _DISCORD_UNKNOWN_ROLE_CODE: Final[int] = 10011
 _DISCORD_UNKNOWN_MEMBER_CODES: Final[frozenset[int]] = frozenset({10007, 10013})
@@ -32,9 +34,20 @@ class PartyRoleCreateResult:
     warnings: tuple[PartyRoleWarningCode, ...] = ()
 
 
-def format_party_role_name(*, alias: str) -> str:
-    """Formats the Discord role name `Party-<alias>` for a party."""
-    return f"{PARTY_ROLE_NAME_PREFIX}{alias}"
+def role_prefix_for_party_kind(*, party_kind: PartyKind) -> str:
+    """Returns the Discord role name prefix for a party kind."""
+    if party_kind is PartyKind.ROTATION:
+        return ROTATION_ROLE_NAME_PREFIX
+    return PARTY_ROLE_NAME_PREFIX
+
+
+def format_party_role_name(
+    *,
+    alias: str,
+    role_prefix: str = PARTY_ROLE_NAME_PREFIX,
+) -> str:
+    """Formats the Discord role name `<role_prefix><alias>` for a party or rotation."""
+    return f"{role_prefix}{alias}"
 
 
 def _has_manage_roles_permission(*, guild: discord.Guild) -> bool:
@@ -124,13 +137,15 @@ async def create_party_role(
     guild: discord.Guild,
     alias: str,
     divider_role_id: int | None = None,
+    role_prefix: str = PARTY_ROLE_NAME_PREFIX,
+    mentionable: bool = True,
     reason: str | None = None,
 ) -> PartyRoleCreateResult:
-    """Creates a mentionable `Party-<alias>` role and optionally positions it below `divider_role_id`."""
+    """Creates a `<role_prefix><alias>` Discord role and optionally positions it below `divider_role_id`."""
     if not _has_manage_roles_permission(guild=guild):
         return PartyRoleCreateResult(role_id=None, warnings=("role_create_missing_permissions",))
 
-    role_name = format_party_role_name(alias=alias)
+    role_name = format_party_role_name(alias=alias, role_prefix=role_prefix)
     effective_reason = reason or f"Created party '{alias}'"
     try:
         role = await guild.create_role(
@@ -138,7 +153,7 @@ async def create_party_role(
             permissions=discord.Permissions.none(),
             colour=discord.Colour.default(),
             hoist=False,
-            mentionable=True,
+            mentionable=mentionable,
             reason=effective_reason,
         )
     except discord.Forbidden:
@@ -204,21 +219,33 @@ async def rename_party_role(
     guild: discord.Guild,
     role_id: int | None,
     new_alias: str,
+    role_prefix: str = PARTY_ROLE_NAME_PREFIX,
+    mentionable: bool | None = None,
     reason: str | None = None,
 ) -> tuple[PartyRoleWarningCode, ...]:
-    """Renames an existing party role to `Party-<new_alias>`."""
+    """Renames an existing Discord role to `<role_prefix><new_alias>` and optionally updates `mentionable`."""
     if role_id is None:
         return ()
-    target_name = format_party_role_name(alias=new_alias)
+    target_name = format_party_role_name(alias=new_alias, role_prefix=role_prefix)
     try:
         role = await _resolve_or_fetch_guild_role(guild=guild, role_id=role_id)
         if role is None:
             return ("role_missing",)
-        if getattr(role, "name", None) == target_name:
+        name_matches = getattr(role, "name", None) == target_name
+        current_mentionable = getattr(role, "mentionable", None)
+        # Guard with isinstance(bool) so MagicMock attributes do not count as matching.
+        mentionable_matches = mentionable is None or (
+            isinstance(current_mentionable, bool) and current_mentionable is mentionable
+        )
+        if name_matches and mentionable_matches:
             return ()
         if not _can_manage_role(guild=guild, role=role):
             return ("role_rename_missing_permissions",)
-        await role.edit(name=target_name, reason=reason or f"Party alias updated to '{new_alias}'")
+        edit_reason = reason or f"Party alias updated to '{new_alias}'"
+        if mentionable is None:
+            await role.edit(name=target_name, reason=edit_reason)
+        else:
+            await role.edit(name=target_name, mentionable=mentionable, reason=edit_reason)
     except discord.Forbidden:
         return ("role_rename_missing_permissions",)
     except discord.NotFound:

@@ -475,7 +475,9 @@ async def select_party_role_snapshot(
         A `PartyRoleSnapshot`, or `None` if the party does not exist.
     """
     if not user_ids:
-        statement = select(Party.alias, Party.role_id).where(Party.id == party_id, Party.server_id == server_id)
+        statement = select(Party.alias, Party.role_id, Party.party_kind).where(
+            Party.id == party_id, Party.server_id == server_id
+        )
         row = (await session.execute(statement)).one_or_none()
         if row is None:
             return None
@@ -483,6 +485,7 @@ async def select_party_role_snapshot(
             alias=row.alias,
             role_id=int(row.role_id) if row.role_id is not None else None,
             active_member_ids=frozenset(),
+            party_kind=PartyKind(row.party_kind),
         )
 
     target_user_ids = list(dict.fromkeys(user_ids))
@@ -499,6 +502,7 @@ async def select_party_role_snapshot(
     statement = select(
         Party.alias,
         Party.role_id,
+        Party.party_kind,
         active_members_subquery.label("active_member_ids"),
     ).where(Party.id == party_id, Party.server_id == server_id)
     row = (await session.execute(statement)).one_or_none()
@@ -508,6 +512,7 @@ async def select_party_role_snapshot(
         alias=row.alias,
         role_id=int(row.role_id) if row.role_id is not None else None,
         active_member_ids=frozenset(int(uid) for uid in (row.active_member_ids or ())),
+        party_kind=PartyKind(row.party_kind),
     )
 
 

@@ -41,6 +41,8 @@ class GrouchiBot(MetricsHooksMixin, commands.Bot):
         enable_metrics: bool | None = None,
     ):
         intents = discord.Intents.default()
+        # Server Members Intent must be enabled in the Discord Developer Portal for dev and prod apps.
+        intents.members = True
         super().__init__(
             command_prefix=commands.when_mentioned,
             help_command=None,

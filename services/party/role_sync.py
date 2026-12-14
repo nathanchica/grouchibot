@@ -6,6 +6,7 @@ from typing import Final
 
 import discord
 
+from data.party.constants import PartyKind
 from data.party.queries import get_party_role_snapshot
 from data.party.types import ExpiredPartyMembers
 from services.common import resolve_now
@@ -14,6 +15,7 @@ from services.party.roles import (
     assign_party_role_to_members,
     delete_party_role,
     rename_party_role,
+    role_prefix_for_party_kind,
     unassign_expired_party_roles,
     unassign_party_role_from_members,
 )
@@ -57,8 +59,11 @@ async def sync_party_role_rename(
     *,
     ctx: PartyActionContext,
     party_id: PartyId,
+    role_prefix: str | None = None,
+    mentionable: bool | None = None,
+    reason: str | None = None,
 ) -> tuple[PartyRoleWarningCode, ...]:
-    """Reconciles a party's Discord role name with its current DB alias under the role-meta lock."""
+    """Reconciles a party's or rotation's Discord role name and mentionable state under the role-meta lock."""
     if ctx.guild is None:
         return ()
     async with ctx.locks.acquire((ctx.guild_id, f"role-meta:{party_id}")):
@@ -69,10 +74,25 @@ async def sync_party_role_rename(
         )
         if snapshot is None or snapshot.role_id is None:
             return ()
+        resolved_prefix = (
+            role_prefix if role_prefix is not None else role_prefix_for_party_kind(party_kind=snapshot.party_kind)
+        )
+        resolved_mentionable = (
+            mentionable if mentionable is not None else (False if snapshot.party_kind is PartyKind.ROTATION else None)
+        )
+        if reason is not None:
+            resolved_reason = reason
+        elif snapshot.party_kind is PartyKind.ROTATION:
+            resolved_reason = f"Rotation alias updated to '{snapshot.alias}'"
+        else:
+            resolved_reason = None
         return await rename_party_role(
             guild=ctx.guild,
             role_id=snapshot.role_id,
             new_alias=snapshot.alias,
+            role_prefix=resolved_prefix,
+            mentionable=resolved_mentionable,
+            reason=resolved_reason,
         )
 
 
@@ -82,6 +102,7 @@ async def sync_party_role_delete(
     party_id: PartyId,
     role_id: int | None,
     alias: str,
+    reason: str | None = None,
 ) -> tuple[PartyRoleWarningCode, ...]:
     """Deletes a party's Discord role under the role-meta lock."""
     if ctx.guild is None or role_id is None:
@@ -90,7 +111,7 @@ async def sync_party_role_delete(
         return await delete_party_role(
             guild=ctx.guild,
             role_id=role_id,
-            reason=f"Deleted party '{alias}'",
+            reason=reason or f"Deleted party '{alias}'",
         )
 
 
