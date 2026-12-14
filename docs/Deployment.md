@@ -59,7 +59,7 @@ git status
 ```
 
 Make sure:
-- `.env` exists in `/home/your_username/grouchibot/.env` with valid `DISCORD_TOKEN`, `DATABASE_URL`, and `ALERT_WEBHOOK_URL` values (optionally set `DIRECT_DATABASE_URL` for DDL migrations on pooled Neon endpoints; otherwise Alembic falls back to `DATABASE_URL`).
+- `.env` exists in `/home/your_username/grouchibot/.env` with valid `DISCORD_TOKEN`, `DATABASE_URL` (pointing to a **PostgreSQL 15+** database), and `ALERT_WEBHOOK_URL` values (optionally set `DIRECT_DATABASE_URL` for DDL migrations on pooled Neon endpoints; otherwise Alembic falls back to `DATABASE_URL`).
 - `.venv` exists (`python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements.txt`).
 - The systemd unit is installed and enabled:
 
@@ -274,6 +274,8 @@ Hosting on Cloudflare Pages gives you a neutral `https://<project>.pages.dev` UR
 ---
 
 ## Database Migrations
+
+**Minimum PostgreSQL version:** `grouchibot` requires **PostgreSQL 15 or newer** (enforced during online Alembic migrations, metadata schema creation, and bot database startup checks because schema constraints such as `ON DELETE SET NULL (shift_id)` require PostgreSQL 15+).
 
 `scripts/deploy.sh` runs `.venv/bin/python -m alembic -c alembic.ini upgrade head` on every deploy before restarting `grouchibot.service` (preferring `DIRECT_DATABASE_URL` from `.env` if set, otherwise falling back to `DATABASE_URL`). Using the database's `alembic_version` table as the source of truth makes `alembic upgrade head` a fast idempotent no-op when the database is already at `head`, while automatically catching missing revisions if `.env` is pointed to a fresh/restored database or downgraded out of band. Failed migrations roll back transactionally in PostgreSQL and abort the deploy before restarting the service.
 

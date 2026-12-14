@@ -1,4 +1,5 @@
 import logging
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +19,9 @@ from data.client import (
     DEFAULT_POOL_RECYCLE_SECONDS,
     DEFAULT_POOL_SIZE,
     DEFAULT_POOL_TIMEOUT_SECONDS,
+    MIN_POSTGRESQL_MAJOR_VERSION,
     DatabaseNotInitializedError,
+    UnsupportedPostgreSQLVersionError,
     close_client,
     get_client_generation,
     get_engine,
@@ -32,6 +35,7 @@ from data.client import (
     is_neon_pooled_url,
     normalize_database_url,
     ping_database,
+    validate_postgresql_server_version,
 )
 from data.common import retry as data_retry
 
@@ -555,3 +559,72 @@ async def test_client_generation_increments_on_init_and_close():
     await close_client()
     assert get_client_generation() == after_init + 1
     assert data_client._engine is None
+
+
+def test_validate_postgresql_server_version():
+    assert MIN_POSTGRESQL_MAJOR_VERSION == 15
+
+    # Ignores non-PostgreSQL dialects, missing dialects, and unconnected dialects.
+    validate_postgresql_server_version(None)
+    validate_postgresql_server_version(SimpleNamespace(name="sqlite", server_version_info=(3, 45, 1)))
+    validate_postgresql_server_version(SimpleNamespace(name="postgresql", server_version_info=None))
+    validate_postgresql_server_version(SimpleNamespace(name="postgresql", server_version_info=()))
+    validate_postgresql_server_version(MagicMock())
+
+    # Accepts PostgreSQL 15 and newer (including 1-tuple major-only server_version_info).
+    validate_postgresql_server_version(SimpleNamespace(name="postgresql", server_version_info=(15,)))
+    validate_postgresql_server_version(SimpleNamespace(name="postgresql", server_version_info=(15, 0)))
+    validate_postgresql_server_version(SimpleNamespace(name="postgresql", server_version_info=(18, 1)))
+
+    # Rejects PostgreSQL 14 and older with a clear message.
+    with pytest.raises(
+        UnsupportedPostgreSQLVersionError,
+        match=re.escape("PostgreSQL 15 or newer is required; connected server reports 14.12."),
+    ):
+        validate_postgresql_server_version(SimpleNamespace(name="postgresql", server_version_info=(14, 12)))
+
+    with pytest.raises(
+        UnsupportedPostgreSQLVersionError,
+        match=re.escape("PostgreSQL 15 or newer is required; connected server reports 13."),
+    ):
+        validate_postgresql_server_version(SimpleNamespace(name="postgresql", server_version_info=(13,)))
+
+
+async def test_ping_database_enforces_minimum_postgresql_version():
+    class VersionedConn:
+        def __init__(self, *, server_version_info: tuple[int, ...] | None) -> None:
+            self.dialect = SimpleNamespace(name="postgresql", server_version_info=server_version_info)
+            self.execute = AsyncMock()
+
+    class VersionedEngine:
+        def __init__(
+            self,
+            *,
+            conn_version: tuple[int, ...] | None,
+            engine_version: tuple[int, ...] | None = None,
+        ) -> None:
+            self.connect_calls = 0
+            self.conn = VersionedConn(server_version_info=conn_version)
+            if conn_version is None and engine_version is not None:
+                self.conn.dialect = None  # type: ignore[assignment]
+            self.dialect = SimpleNamespace(name="postgresql", server_version_info=engine_version)
+
+        @asynccontextmanager
+        async def connect(self):
+            self.connect_calls += 1
+            yield self.conn
+
+    ok_engine = VersionedEngine(conn_version=(18, 1))
+    assert await ping_database(ok_engine) is True  # type: ignore[arg-type]
+    assert ok_engine.connect_calls == 1
+
+    # Unsupported version fails fast without retrying.
+    old_conn_engine = VersionedEngine(conn_version=(14, 12))
+    with pytest.raises(UnsupportedPostgreSQLVersionError, match="PostgreSQL 15 or newer is required"):
+        await ping_database(old_conn_engine)  # type: ignore[arg-type]
+    assert old_conn_engine.connect_calls == 1
+
+    old_engine_fallback = VersionedEngine(conn_version=None, engine_version=(14, 9))
+    with pytest.raises(UnsupportedPostgreSQLVersionError, match=re.escape("connected server reports 14.9")):
+        await ping_database(old_engine_fallback)  # type: ignore[arg-type]
+    assert old_engine_fallback.connect_calls == 1

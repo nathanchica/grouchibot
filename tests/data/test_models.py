@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import DateTime, insert, select
+from sqlalchemy import DateTime, create_mock_engine, insert, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import configure_mappers
 from sqlalchemy.schema import CreateIndex, CreateTable
@@ -35,6 +35,7 @@ from data.classicrank.constants import (
     CLASSICRANK_WORLD_PATTERN,
 )
 from data.classicrank.models import ClassicRankCharacterRecord
+from data.client import UnsupportedPostgreSQLVersionError
 from data.common.models import Base, UTCDateTime, ensure_utc_datetime
 from data.config.constants import (
     DEFAULT_EMBED_COLOR,
@@ -66,9 +67,37 @@ from data.party.constants import (
     PARTY_RESERVED_ALIASES,
     PartyAccess,
     PartyCategory,
+    PartyKind,
     PartyMembershipType,
 )
 from data.party.models import Party, PartyLeader, PartyMember
+from data.rotation.constants import (
+    MAX_ROTATION_TEAMS,
+    MAX_SHIFT_DURATION_HOURS,
+    MAX_SHIFT_DURATION_SECONDS,
+    MAX_SLOT_PRIORITIES,
+    MAX_TEAM_SLOTS,
+    ROTATION_DEFAULT_TEAM_NAME,
+    ROTATION_SLOT_NAME_MAX_LENGTH,
+    ROTATION_TEAM_NAME_MAX_LENGTH,
+    SHIFT_STEP_MINUTES,
+    SHIFT_STEP_SECONDS,
+    RotationCheckinStatus,
+    RotationFillReason,
+    RotationFillStatus,
+    RotationOptOutReason,
+    RotationShiftSource,
+    RotationStatus,
+)
+from data.rotation.models import (
+    Rotation,
+    RotationFillRequest,
+    RotationOptOut,
+    RotationShift,
+    RotationSlot,
+    RotationSlotPriority,
+    RotationTeam,
+)
 from data.timeout.models import UserTimeout
 from data.user_characters.constants import (
     USER_CHARACTER_NAME_MAX_LENGTH,
@@ -91,6 +120,13 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "parties",
         "party_leaders",
         "party_members",
+        "rotations",
+        "rotation_teams",
+        "rotation_slots",
+        "rotation_slot_priorities",
+        "rotation_shifts",
+        "rotation_fill_requests",
+        "rotation_opt_outs",
         "user_availability_profiles",
         "user_availability_windows",
         "user_availability_overrides",
@@ -152,6 +188,24 @@ def test_all_domain_models_registered_and_compile_to_postgres_ddl():
         for idx in table.indexes:
             index_sql = str(CreateIndex(idx).compile(dialect=dialect))
             assert f"INDEX {idx.name}" in index_sql
+
+
+def test_metadata_create_all_enforces_minimum_postgresql_version():
+    executed_ddl: list[str] = []
+
+    def _capture_ddl(sql, *_multiparams, **_params) -> None:
+        executed_ddl.append(str(sql.compile(dialect=postgresql.dialect())))
+
+    old_pg_engine = create_mock_engine("postgresql+psycopg://", _capture_ddl)
+    old_pg_engine.dialect.server_version_info = (14, 12)
+    with pytest.raises(UnsupportedPostgreSQLVersionError, match="PostgreSQL 15 or newer is required"):
+        Base.metadata.create_all(old_pg_engine, checkfirst=False)
+    assert executed_ddl == []
+
+    pg15_engine = create_mock_engine("postgresql+psycopg://", _capture_ddl)
+    pg15_engine.dialect.server_version_info = (15, 0)
+    Base.metadata.create_all(pg15_engine, checkfirst=False)
+    assert any("CREATE TABLE rotation_fill_requests" in ddl for ddl in executed_ddl)
 
 
 def test_server_configs_and_roles_postgres_ddl():
@@ -286,6 +340,7 @@ def test_party_postgres_ddl():
     assert "id UUID NOT NULL" in parties_sql
     assert f"name VARCHAR({PARTY_NAME_MAX_LENGTH}) NOT NULL" in parties_sql
     assert f'alias VARCHAR({PARTY_ALIAS_MAX_LENGTH}) COLLATE "C" NOT NULL' in parties_sql
+    assert "party_kind VARCHAR(32) DEFAULT 'standard' NOT NULL" in parties_sql
     assert f"description VARCHAR({PARTY_DESCRIPTION_MAX_LENGTH})" in parties_sql
     assert "role_id BIGINT" in parties_sql
     assert "role_id BIGINT NOT NULL" not in parties_sql
@@ -293,12 +348,18 @@ def test_party_postgres_ddl():
     assert "channel_id BIGINT NOT NULL" not in parties_sql
     assert "CONSTRAINT pk_parties PRIMARY KEY (id)" in parties_sql
     assert "CONSTRAINT uq_parties_server_id_alias UNIQUE (server_id, alias)" in parties_sql
+    assert "CONSTRAINT uq_parties_id_server_id_party_kind UNIQUE (id, server_id, party_kind)" in parties_sql
     assert "CONSTRAINT ck_parties_role_id_positive CHECK (role_id IS NULL OR role_id > 0)" in parties_sql
     assert "CONSTRAINT ck_parties_channel_id_positive CHECK (channel_id IS NULL OR channel_id > 0)" in parties_sql
     assert "CONSTRAINT ck_parties_name_nonempty CHECK (name ~ '[^[:space:]]')" in parties_sql
     assert f"CONSTRAINT ck_parties_alias_format CHECK (alias ~ '{PARTY_ALIAS_PATTERN}')" in parties_sql
     assert (
         "CONSTRAINT ck_parties_description_nonempty CHECK (description IS NULL OR description ~ '[^[:space:]]')"
+        in parties_sql
+    )
+    assert "CONSTRAINT ck_parties_party_kind CHECK (party_kind IN ('standard', 'rotation'))" in parties_sql
+    assert (
+        "CONSTRAINT ck_parties_rotation_channel_required CHECK (party_kind != 'rotation' OR channel_id IS NOT NULL)"
         in parties_sql
     )
     assert "btrim(" not in parties_sql
@@ -354,6 +415,254 @@ def test_party_postgres_ddl():
     assert (
         member_indexes["ix_party_members_expires_at"]
         == "CREATE INDEX ix_party_members_expires_at ON party_members (expires_at) WHERE expires_at IS NOT NULL"
+    )
+
+
+def test_rotation_postgres_ddl():
+    rotations_sql = _compile_table_ddl("rotations")
+    assert "id UUID NOT NULL" in rotations_sql
+    assert "server_id BIGINT NOT NULL" in rotations_sql
+    assert "party_kind VARCHAR(32) DEFAULT 'rotation' NOT NULL" in rotations_sql
+    assert "status VARCHAR(32) DEFAULT 'stopped' NOT NULL" in rotations_sql
+    assert "horizon_end_utc TIMESTAMP WITH TIME ZONE" in rotations_sql
+    assert "sticky_message_id BIGINT" in rotations_sql
+    assert "started_at TIMESTAMP WITH TIME ZONE" in rotations_sql
+    assert "CONSTRAINT pk_rotations PRIMARY KEY (id)" in rotations_sql
+    assert (
+        "CONSTRAINT fk_rotations_party_server_kind FOREIGN KEY(id, server_id, party_kind) "
+        "REFERENCES parties (id, server_id, party_kind) ON DELETE CASCADE" in rotations_sql
+    )
+    assert "CONSTRAINT uq_rotations_id_server_id UNIQUE (id, server_id)" in rotations_sql
+    assert "CONSTRAINT ck_rotations_party_kind CHECK (party_kind = 'rotation')" in rotations_sql
+    assert "CONSTRAINT ck_rotations_server_id_positive CHECK (server_id > 0)" in rotations_sql
+    assert (
+        "CONSTRAINT ck_rotations_sticky_message_id_positive "
+        "CHECK (sticky_message_id IS NULL OR sticky_message_id > 0)" in rotations_sql
+    )
+    assert "CONSTRAINT ck_rotations_status CHECK (status IN ('stopped', 'running'))" in rotations_sql
+    assert (
+        "CONSTRAINT ck_rotations_horizon_status CHECK "
+        "((status = 'stopped' AND horizon_end_utc IS NULL) OR "
+        "(status = 'running' AND horizon_end_utc IS NOT NULL))" in rotations_sql
+    )
+
+    rotation_indexes = _compile_index_ddls("rotations")
+    assert rotation_indexes["ix_rotations_server_status"] == (
+        "CREATE INDEX ix_rotations_server_status ON rotations (server_id, status)"
+    )
+    assert rotation_indexes["ix_rotations_running_horizon"] == (
+        "CREATE INDEX ix_rotations_running_horizon ON rotations (horizon_end_utc) WHERE status = 'running'"
+    )
+
+    teams_sql = _compile_table_ddl("rotation_teams")
+    assert "id UUID NOT NULL" in teams_sql
+    assert "rotation_id UUID NOT NULL" in teams_sql
+    assert f"name VARCHAR({ROTATION_TEAM_NAME_MAX_LENGTH}) NOT NULL" in teams_sql
+    assert "sort_order BIGINT GENERATED ALWAYS AS IDENTITY" in teams_sql
+    assert "CONSTRAINT pk_rotation_teams PRIMARY KEY (id)" in teams_sql
+    assert "CONSTRAINT uq_rotation_teams_rotation_id_id UNIQUE (rotation_id, id)" in teams_sql
+    assert "REFERENCES rotations (id) ON DELETE CASCADE" in teams_sql
+    assert "CONSTRAINT ck_rotation_teams_name_nonempty CHECK (name ~ '[^[:space:]]')" in teams_sql
+
+    team_indexes = _compile_index_ddls("rotation_teams")
+    assert team_indexes["uq_rotation_teams_rotation_name"] == (
+        "CREATE UNIQUE INDEX uq_rotation_teams_rotation_name ON rotation_teams (rotation_id, lower(name))"
+    )
+    assert team_indexes["ix_rotation_teams_rotation_order"] == (
+        "CREATE INDEX ix_rotation_teams_rotation_order ON rotation_teams (rotation_id, sort_order, id)"
+    )
+
+    slots_sql = _compile_table_ddl("rotation_slots")
+    assert "id UUID NOT NULL" in slots_sql
+    assert "rotation_id UUID NOT NULL" in slots_sql
+    assert "team_id UUID NOT NULL" in slots_sql
+    assert f"name VARCHAR({ROTATION_SLOT_NAME_MAX_LENGTH}) NOT NULL" in slots_sql
+    assert "sort_order BIGINT GENERATED ALWAYS AS IDENTITY" in slots_sql
+    assert "seeded_user_id BIGINT" in slots_sql
+    assert "seeded_duration_seconds INTEGER" in slots_sql
+    assert "CONSTRAINT pk_rotation_slots PRIMARY KEY (id)" in slots_sql
+    assert (
+        "CONSTRAINT fk_rotation_slots_rotation_team FOREIGN KEY(rotation_id, team_id) "
+        "REFERENCES rotation_teams (rotation_id, id) ON DELETE CASCADE" in slots_sql
+    )
+    assert "CONSTRAINT uq_rotation_slots_rotation_id_id UNIQUE (rotation_id, id)" in slots_sql
+    assert "CONSTRAINT ck_rotation_slots_name_nonempty CHECK (name ~ '[^[:space:]]')" in slots_sql
+    assert (
+        "CONSTRAINT ck_rotation_slots_seeded_user_id_positive CHECK (seeded_user_id IS NULL OR seeded_user_id > 0)"
+        in slots_sql
+    )
+    assert (
+        f"CONSTRAINT ck_rotation_slots_seeded_duration_valid CHECK "
+        f"(seeded_duration_seconds IS NULL OR (seeded_user_id IS NOT NULL "
+        f"AND seeded_duration_seconds > 0 AND seeded_duration_seconds <= {MAX_SHIFT_DURATION_SECONDS} "
+        f"AND mod(seeded_duration_seconds, {SHIFT_STEP_SECONDS}) = 0))" in slots_sql
+    )
+
+    slot_indexes = _compile_index_ddls("rotation_slots")
+    assert slot_indexes["uq_rotation_slots_team_name"] == (
+        "CREATE UNIQUE INDEX uq_rotation_slots_team_name ON rotation_slots (team_id, lower(name))"
+    )
+    assert slot_indexes["ix_rotation_slots_team_order"] == (
+        "CREATE INDEX ix_rotation_slots_team_order ON rotation_slots (team_id, sort_order, id)"
+    )
+
+    priorities_sql = _compile_table_ddl("rotation_slot_priorities")
+    assert "slot_id UUID NOT NULL" in priorities_sql
+    assert "user_id BIGINT NOT NULL" in priorities_sql
+    assert "added_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in priorities_sql
+    assert "CONSTRAINT pk_rotation_slot_priorities PRIMARY KEY (slot_id, user_id)" in priorities_sql
+    assert "REFERENCES rotation_slots (id) ON DELETE CASCADE" in priorities_sql
+    assert "CONSTRAINT ck_rotation_slot_priorities_user_id_positive CHECK (user_id > 0)" in priorities_sql
+    assert _compile_index_ddls("rotation_slot_priorities") == {}
+
+    shifts_sql = _compile_table_ddl("rotation_shifts")
+    assert "id UUID NOT NULL" in shifts_sql
+    assert "rotation_id UUID NOT NULL" in shifts_sql
+    assert "slot_id UUID NOT NULL" in shifts_sql
+    assert "server_id BIGINT NOT NULL" in shifts_sql
+    assert "user_id BIGINT NOT NULL" in shifts_sql
+    assert "start_utc TIMESTAMP WITH TIME ZONE NOT NULL" in shifts_sql
+    assert "end_utc TIMESTAMP WITH TIME ZONE NOT NULL" in shifts_sql
+    assert "source VARCHAR(32) NOT NULL" in shifts_sql
+    assert "checkin_status VARCHAR(32) NOT NULL" in shifts_sql
+    assert "checkin_message_id BIGINT" in shifts_sql
+    assert "checkin_pinged_at TIMESTAMP WITH TIME ZONE" in shifts_sql
+    assert "CONSTRAINT pk_rotation_shifts PRIMARY KEY (id)" in shifts_sql
+    assert (
+        "CONSTRAINT fk_rotation_shifts_rotation_server FOREIGN KEY(rotation_id, server_id) "
+        "REFERENCES rotations (id, server_id) ON DELETE CASCADE" in shifts_sql
+    )
+    assert (
+        "CONSTRAINT fk_rotation_shifts_rotation_slot FOREIGN KEY(rotation_id, slot_id) "
+        "REFERENCES rotation_slots (rotation_id, id) ON DELETE CASCADE" in shifts_sql
+    )
+    assert "CONSTRAINT uq_rotation_shifts_rotation_id_slot_id_id UNIQUE (rotation_id, slot_id, id)" in shifts_sql
+    assert (
+        f"CONSTRAINT ck_rotation_shifts_max_duration CHECK "
+        f"(end_utc > start_utc AND end_utc <= start_utc + interval '{MAX_SHIFT_DURATION_HOURS} hours')" in shifts_sql
+    )
+    assert "CONSTRAINT ck_rotation_shifts_source CHECK (source IN ('auto', 'manual', 'fill'))" in shifts_sql
+    assert (
+        "CONSTRAINT ck_rotation_shifts_checkin_status CHECK "
+        "(checkin_status IN ('not_required', 'pending', 'pinged', 'confirmed', 'seeking_fill'))" in shifts_sql
+    )
+    assert (
+        "CONSTRAINT ck_rotation_shifts_checkin_message_id_positive "
+        "CHECK (checkin_message_id IS NULL OR checkin_message_id > 0)" in shifts_sql
+    )
+    assert (
+        "CONSTRAINT excl_rotation_shifts_slot_time EXCLUDE USING gist "
+        "(slot_id WITH =, tstzrange(start_utc, end_utc, '[)') WITH &&) DEFERRABLE INITIALLY IMMEDIATE" in shifts_sql
+    )
+    assert (
+        "CONSTRAINT excl_rotation_shifts_server_user_time EXCLUDE USING gist "
+        "(server_id WITH =, user_id WITH =, tstzrange(start_utc, end_utc, '[)') WITH &&) "
+        "DEFERRABLE INITIALLY IMMEDIATE" in shifts_sql
+    )
+
+    shift_indexes = _compile_index_ddls("rotation_shifts")
+    assert shift_indexes["ix_rotation_shifts_slot_start_end"] == (
+        "CREATE INDEX ix_rotation_shifts_slot_start_end ON rotation_shifts (slot_id, start_utc, end_utc)"
+    )
+    assert shift_indexes["ix_rotation_shifts_rotation_end_start"] == (
+        "CREATE INDEX ix_rotation_shifts_rotation_end_start ON rotation_shifts (rotation_id, end_utc, start_utc)"
+    )
+    assert shift_indexes["ix_rotation_shifts_pending_start"] == (
+        "CREATE INDEX ix_rotation_shifts_pending_start ON rotation_shifts (start_utc) WHERE checkin_status = 'pending'"
+    )
+    assert shift_indexes["ix_rotation_shifts_pinged_start"] == (
+        "CREATE INDEX ix_rotation_shifts_pinged_start ON rotation_shifts (checkin_pinged_at, start_utc) "
+        "WHERE checkin_status = 'pinged'"
+    )
+    assert shift_indexes["ix_rotation_shifts_seeking_fill_start"] == (
+        "CREATE INDEX ix_rotation_shifts_seeking_fill_start "
+        "ON rotation_shifts (start_utc) WHERE checkin_status = 'seeking_fill'"
+    )
+    assert shift_indexes["ix_rotation_shifts_end_utc"] == (
+        "CREATE INDEX ix_rotation_shifts_end_utc ON rotation_shifts (end_utc)"
+    )
+
+    fills_sql = _compile_table_ddl("rotation_fill_requests")
+    assert "id UUID NOT NULL" in fills_sql
+    assert "rotation_id UUID NOT NULL" in fills_sql
+    assert "slot_id UUID NOT NULL" in fills_sql
+    assert "shift_id UUID" in fills_sql
+    assert "requested_by_user_id BIGINT" in fills_sql
+    assert "reason VARCHAR(32) NOT NULL" in fills_sql
+    assert "gap_start_utc TIMESTAMP WITH TIME ZONE NOT NULL" in fills_sql
+    assert "gap_end_utc TIMESTAMP WITH TIME ZONE NOT NULL" in fills_sql
+    assert "status VARCHAR(32) NOT NULL" in fills_sql
+    assert "pinged_user_ids BIGINT[] DEFAULT '{}' NOT NULL" in fills_sql
+    assert "next_escalation_at TIMESTAMP WITH TIME ZONE" in fills_sql
+    assert "prompt_message_id BIGINT" in fills_sql
+    assert "CONSTRAINT pk_rotation_fill_requests PRIMARY KEY (id)" in fills_sql
+    assert (
+        "CONSTRAINT fk_rotation_fill_requests_rotation_slot FOREIGN KEY(rotation_id, slot_id) "
+        "REFERENCES rotation_slots (rotation_id, id) ON DELETE CASCADE" in fills_sql
+    )
+    assert (
+        "CONSTRAINT fk_rotation_fill_requests_shift FOREIGN KEY(rotation_id, slot_id, shift_id) "
+        "REFERENCES rotation_shifts (rotation_id, slot_id, id) ON DELETE SET NULL (shift_id)" in fills_sql
+    )
+    assert (
+        "CONSTRAINT ck_rotation_fill_requests_requested_by_user_id_positive "
+        "CHECK (requested_by_user_id IS NULL OR requested_by_user_id > 0)" in fills_sql
+    )
+    assert "CONSTRAINT ck_rotation_fill_requests_gap_end_after_start CHECK (gap_end_utc > gap_start_utc)" in fills_sql
+    assert (
+        "CONSTRAINT ck_rotation_fill_requests_prompt_message_id_positive "
+        "CHECK (prompt_message_id IS NULL OR prompt_message_id > 0)" in fills_sql
+    )
+    assert (
+        "CONSTRAINT ck_rotation_fill_requests_reason CHECK "
+        "(reason IN ('cover_requested', 'checkin_unconfirmed', 'checkin_declined', 'slot_vacated'))" in fills_sql
+    )
+    assert (
+        "CONSTRAINT ck_rotation_fill_requests_status CHECK (status IN ('active', 'filled', 'expired', 'cancelled'))"
+        in fills_sql
+    )
+
+    fill_indexes = _compile_index_ddls("rotation_fill_requests")
+    assert fill_indexes["ix_rotation_fill_requests_next_escalation"] == (
+        "CREATE INDEX ix_rotation_fill_requests_next_escalation ON rotation_fill_requests (next_escalation_at) "
+        "WHERE status = 'active' AND next_escalation_at IS NOT NULL"
+    )
+    assert fill_indexes["ix_rotation_fill_requests_active_gap_end"] == (
+        "CREATE INDEX ix_rotation_fill_requests_active_gap_end ON rotation_fill_requests (gap_end_utc) "
+        "WHERE status = 'active'"
+    )
+    assert fill_indexes["uq_rotation_fill_requests_active_shift"] == (
+        "CREATE UNIQUE INDEX uq_rotation_fill_requests_active_shift ON rotation_fill_requests (shift_id) "
+        "WHERE status = 'active' AND shift_id IS NOT NULL"
+    )
+    assert fill_indexes["ix_rotation_fill_requests_rotation_status"] == (
+        "CREATE INDEX ix_rotation_fill_requests_rotation_status ON rotation_fill_requests (rotation_id, status)"
+    )
+
+    opt_outs_sql = _compile_table_ddl("rotation_opt_outs")
+    assert "id UUID NOT NULL" in opt_outs_sql
+    assert "rotation_id UUID NOT NULL" in opt_outs_sql
+    assert "user_id BIGINT NOT NULL" in opt_outs_sql
+    assert "start_utc TIMESTAMP WITH TIME ZONE NOT NULL" in opt_outs_sql
+    assert "end_utc TIMESTAMP WITH TIME ZONE NOT NULL" in opt_outs_sql
+    assert "reason VARCHAR(32) NOT NULL" in opt_outs_sql
+    assert "created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in opt_outs_sql
+    assert "CONSTRAINT pk_rotation_opt_outs PRIMARY KEY (id)" in opt_outs_sql
+    assert "REFERENCES rotations (id) ON DELETE CASCADE" in opt_outs_sql
+    assert "CONSTRAINT ck_rotation_opt_outs_user_id_positive CHECK (user_id > 0)" in opt_outs_sql
+    assert "CONSTRAINT ck_rotation_opt_outs_end_after_start CHECK (end_utc > start_utc)" in opt_outs_sql
+    assert (
+        "CONSTRAINT ck_rotation_opt_outs_reason CHECK "
+        "(reason IN ('cover_requested', 'checkin_declined', 'checkin_unconfirmed', "
+        "'slot_unassigned', 'shift_dropped'))" in opt_outs_sql
+    )
+
+    opt_out_indexes = _compile_index_ddls("rotation_opt_outs")
+    assert opt_out_indexes["ix_rotation_opt_outs_rotation_user_end"] == (
+        "CREATE INDEX ix_rotation_opt_outs_rotation_user_end ON rotation_opt_outs (rotation_id, user_id, end_utc)"
+    )
+    assert opt_out_indexes["ix_rotation_opt_outs_end_utc"] == (
+        "CREATE INDEX ix_rotation_opt_outs_end_utc ON rotation_opt_outs (end_utc)"
     )
 
 
@@ -685,6 +994,99 @@ def test_orm_model_instantiation_repr_and_properties():
     assert repr(party.leaders[0]) == f"<PartyLeader party_id={party_id!r}, user_id=222>"
     assert repr(party.members[0]) == f"<PartyMember party_id={party_id!r}, user_id=222>"
 
+    team_id = uuid4()
+    slot_id = uuid4()
+    shift_id = uuid4()
+    fill_id = uuid4()
+    opt_out_id = uuid4()
+
+    transient_rotation = Rotation(server_id=111, status=RotationStatus.STOPPED)
+    assert repr(transient_rotation) == "<Rotation (transient)>"
+
+    rotation_slot = RotationSlot(
+        id=slot_id,
+        rotation_id=party_id,
+        team_id=team_id,
+        name="Top Platform",
+        priorities=[
+            RotationSlotPriority(slot_id=slot_id, user_id=222, added_at=curr_time),
+            RotationSlotPriority(slot_id=slot_id, user_id=333, added_at=curr_time),
+        ],
+    )
+    assert rotation_slot.rotation_id == party_id
+    assert rotation_slot.priority_user_ids == [222, 333]
+    assert repr(rotation_slot) == f"<RotationSlot id={slot_id!r}>"
+    assert repr(rotation_slot.priorities[0]) == f"<RotationSlotPriority slot_id={slot_id!r}, user_id=222>"
+
+    rotation_team = RotationTeam(
+        id=team_id,
+        rotation_id=party_id,
+        name=ROTATION_DEFAULT_TEAM_NAME,
+        slots=[rotation_slot],
+    )
+    assert repr(rotation_team) == f"<RotationTeam id={team_id!r}>"
+
+    rotation_party = Party(
+        id=party_id,
+        server_id=111,
+        name="Ludi Rotation",
+        alias="ludi",
+        category=PartyCategory.TRAINING,
+        access=PartyAccess.PUBLIC,
+        party_kind=PartyKind.ROTATION,
+        channel_id=555,
+        created_by=222,
+    )
+    rotation = Rotation(
+        id=party_id,
+        server_id=111,
+        status=RotationStatus.RUNNING,
+        horizon_end_utc=curr_time + timedelta(hours=24),
+        started_at=curr_time,
+        party=rotation_party,
+        teams=[rotation_team],
+    )
+    assert repr(rotation) == f"<Rotation id={party_id!r}>"
+    assert rotation.party.party_kind == PartyKind.ROTATION
+
+    rotation_shift = RotationShift(
+        id=shift_id,
+        rotation_id=party_id,
+        slot_id=slot_id,
+        server_id=111,
+        user_id=222,
+        start_utc=curr_time,
+        end_utc=curr_time + timedelta(hours=2),
+        source=RotationShiftSource.AUTO,
+        checkin_status=RotationCheckinStatus.PENDING,
+    )
+    assert repr(rotation_shift) == f"<RotationShift id={shift_id!r}>"
+
+    rotation_fill = RotationFillRequest(
+        id=fill_id,
+        rotation_id=party_id,
+        slot_id=slot_id,
+        shift_id=shift_id,
+        requested_by_user_id=222,
+        reason=RotationFillReason.COVER_REQUESTED,
+        gap_start_utc=curr_time,
+        gap_end_utc=curr_time + timedelta(hours=2),
+        status=RotationFillStatus.ACTIVE,
+        pinged_user_ids=[333],
+    )
+    assert repr(rotation_fill) == f"<RotationFillRequest id={fill_id!r}>"
+
+    rotation_opt_out = RotationOptOut(
+        id=opt_out_id,
+        rotation_id=party_id,
+        user_id=222,
+        start_utc=curr_time,
+        end_utc=curr_time + timedelta(hours=2),
+        reason=RotationOptOutReason.COVER_REQUESTED,
+        created_at=curr_time,
+    )
+    assert repr(rotation_opt_out) == f"<RotationOptOut id={opt_out_id!r}>"
+
     total = UserFameTotal(server_id=111, user_id=222, total_fame=5, last_famed_at=curr_time)
     assert repr(total) == "<UserFameTotal server_id=111, user_id=222>"
 
@@ -915,6 +1317,40 @@ def test_domain_constants_and_enums():
     assert AVAILABILITY_OVERRIDE_SWEEP_GRACE_DAYS == 2
     assert [m.value for m in AvailabilityOverrideMode] == ["replace", "add"]
     assert [s.value for s in AvailabilityClearScope] == ["all", "weekly", "special"]
+    assert [k.value for k in PartyKind] == ["standard", "rotation"]
+    assert ROTATION_TEAM_NAME_MAX_LENGTH == 50
+    assert ROTATION_SLOT_NAME_MAX_LENGTH == 30
+    assert ROTATION_DEFAULT_TEAM_NAME == "Team 1"
+    assert MAX_ROTATION_TEAMS == 25
+    assert MAX_TEAM_SLOTS == 25
+    assert MAX_SLOT_PRIORITIES == 25
+    assert SHIFT_STEP_MINUTES == 30
+    assert SHIFT_STEP_SECONDS == 1800
+    assert MAX_SHIFT_DURATION_HOURS == 18
+    assert MAX_SHIFT_DURATION_SECONDS == 64800
+    assert [s.value for s in RotationStatus] == ["stopped", "running"]
+    assert [s.value for s in RotationShiftSource] == ["auto", "manual", "fill"]
+    assert [c.value for c in RotationCheckinStatus] == [
+        "not_required",
+        "pending",
+        "pinged",
+        "confirmed",
+        "seeking_fill",
+    ]
+    assert [r.value for r in RotationFillReason] == [
+        "cover_requested",
+        "checkin_unconfirmed",
+        "checkin_declined",
+        "slot_vacated",
+    ]
+    assert [s.value for s in RotationFillStatus] == ["active", "filled", "expired", "cancelled"]
+    assert [r.value for r in RotationOptOutReason] == [
+        "cover_requested",
+        "checkin_declined",
+        "checkin_unconfirmed",
+        "slot_unassigned",
+        "shift_dropped",
+    ]
 
 
 def test_all_relationships_use_lazy_raise():
@@ -922,7 +1358,7 @@ def test_all_relationships_use_lazy_raise():
     relationships = [
         (mapper.class_.__name__, rel.key, rel.lazy) for mapper in Base.registry.mappers for rel in mapper.relationships
     ]
-    assert len(relationships) == 14
+    assert len(relationships) == 21
     for model_name, rel_key, lazy_mode in relationships:
         assert lazy_mode == "raise", f"{model_name}.{rel_key} must use lazy='raise', got {lazy_mode!r}"
 
@@ -955,6 +1391,28 @@ def test_all_datetime_columns_use_utc_normalization():
         "party_leaders.promoted_at",
         "party_members.joined_at",
         "party_members.expires_at",
+        "rotations.horizon_end_utc",
+        "rotations.started_at",
+        "rotations.created_at",
+        "rotations.updated_at",
+        "rotation_teams.created_at",
+        "rotation_teams.updated_at",
+        "rotation_slots.created_at",
+        "rotation_slots.updated_at",
+        "rotation_slot_priorities.added_at",
+        "rotation_shifts.start_utc",
+        "rotation_shifts.end_utc",
+        "rotation_shifts.checkin_pinged_at",
+        "rotation_shifts.created_at",
+        "rotation_shifts.updated_at",
+        "rotation_fill_requests.gap_start_utc",
+        "rotation_fill_requests.gap_end_utc",
+        "rotation_fill_requests.next_escalation_at",
+        "rotation_fill_requests.created_at",
+        "rotation_fill_requests.updated_at",
+        "rotation_opt_outs.start_utc",
+        "rotation_opt_outs.end_utc",
+        "rotation_opt_outs.created_at",
         "user_timeouts.expires_at",
         "user_timeouts.created_at",
         "user_characters.created_at",

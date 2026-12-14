@@ -31,6 +31,7 @@ from data.party.constants import (
     PARTY_NAME_MAX_LENGTH,
     PartyAccess,
     PartyCategory,
+    PartyKind,
     PartyMembershipType,
 )
 
@@ -53,6 +54,13 @@ class Party(TimestampMixin, Base):
         nullable=False,
         default=PartyAccess.PUBLIC,
         server_default=text(f"'{PartyAccess.PUBLIC.value}'"),
+    )
+    # Distinguishes standard user parties from channel-bound player rotations.
+    party_kind: Mapped[PartyKind] = mapped_column(
+        str_enum_column(PartyKind, constraint_name="party_kind"),
+        nullable=False,
+        default=PartyKind.STANDARD,
+        server_default=text(f"'{PartyKind.STANDARD.value}'"),
     )
     description: Mapped[str | None] = mapped_column(String(PARTY_DESCRIPTION_MAX_LENGTH), nullable=True, default=None)
     role_id: Mapped[OptionalSnowflake] = mapped_column(default=None)
@@ -77,6 +85,8 @@ class Party(TimestampMixin, Base):
 
     __table_args__ = (
         UniqueConstraint("server_id", "alias", name="uq_parties_server_id_alias"),
+        # Exposes (id, server_id, party_kind) so rotations can enforce matching server and rotation kind in the DB.
+        UniqueConstraint("id", "server_id", "party_kind", name="uq_parties_id_server_id_party_kind"),
         CheckConstraint("server_id > 0", name="server_id_positive"),
         CheckConstraint("created_by > 0", name="created_by_positive"),
         CheckConstraint("role_id IS NULL OR role_id > 0", name="role_id_positive"),
@@ -84,6 +94,8 @@ class Party(TimestampMixin, Base):
         CheckConstraint("name ~ '[^[:space:]]'", name="name_nonempty"),
         CheckConstraint(f"alias ~ '{PARTY_ALIAS_PATTERN}'", name="alias_format"),
         CheckConstraint("description IS NULL OR description ~ '[^[:space:]]'", name="description_nonempty"),
+        # Every rotation row must stay linked to a Discord channel or thread.
+        CheckConstraint("party_kind != 'rotation' OR channel_id IS NOT NULL", name="rotation_channel_required"),
         Index(
             "uq_parties_server_role_id",
             "server_id",

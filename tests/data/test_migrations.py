@@ -1,10 +1,15 @@
+import importlib
 import io
 import json
 import logging
 import re
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
+import sqlalchemy as sa
 from alembic import command
 from alembic.autogenerate import render
 from alembic.autogenerate.api import AutogenContext
@@ -16,7 +21,11 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateIndex, CreateTable
 
-from data.client import DATABASE_URL_ENV_VAR, DEFAULT_CONNECT_TIMEOUT_SECONDS
+from data.client import (
+    DATABASE_URL_ENV_VAR,
+    DEFAULT_CONNECT_TIMEOUT_SECONDS,
+    UnsupportedPostgreSQLVersionError,
+)
 from data.common.models import UTCDateTime
 from data.migrations.config import (
     DIRECT_DATABASE_URL_ENV_VAR,
@@ -46,16 +55,21 @@ def _parse_create_table_ddl(stmt: str) -> tuple[str, list[str], list[str]]:
     table_name, body = match.group(1), match.group(2)
     parts: list[str] = []
     depth = 0
+    in_quotes = False
     current: list[str] = []
     for ch in body:
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-        elif ch == "," and depth == 0:
-            parts.append("".join(current).strip())
-            current = []
-            continue
+        # Ignore parens and commas inside SQL string literals like '[)' in tstzrange.
+        if ch == "'":
+            in_quotes = not in_quotes
+        elif not in_quotes:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            elif ch == "," and depth == 0:
+                parts.append("".join(current).strip())
+                current = []
+                continue
         current.append(ch)
     if current:
         parts.append("".join(current).strip())
@@ -208,7 +222,7 @@ def test_render_migration_item_renders_utc_datetime_as_sa_datetime():
         for column in table.columns
         if isinstance(column.type, UTCDateTime)
     ]
-    assert len(utc_columns) == 28
+    assert len(utc_columns) == 50
     for column in utc_columns:
         assert render._repr_type(column.type, autogen_ctx) == "sa.DateTime(timezone=True)"
 
@@ -219,7 +233,7 @@ def test_alembic_script_directory_has_single_head():
     cfg = _make_alembic_config()
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0011_party_channel_id"]
+    assert heads == ["0012_add_rotation_system"]
 
 
 def test_alembic_revision_ids_fit_version_num_column():
@@ -273,6 +287,28 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert "ADD COLUMN channel_id BIGINT;" in upgrade_sql
     assert "ck_parties_channel_id_positive" in upgrade_sql
     assert "WHERE channel_id IS NOT NULL" in upgrade_sql
+    assert "CREATE EXTENSION IF NOT EXISTS btree_gist;" in upgrade_sql
+    assert "ADD COLUMN party_kind VARCHAR(32) DEFAULT 'standard' NOT NULL;" in upgrade_sql
+    assert "ck_parties_party_kind" in upgrade_sql
+    assert "ck_parties_rotation_channel_required" in upgrade_sql
+    assert "uq_parties_id_server_id_party_kind" in upgrade_sql
+    assert "fk_rotations_party_server_kind" in upgrade_sql
+    assert "ck_rotations_party_kind" in upgrade_sql
+    assert "ck_rotations_horizon_status" in upgrade_sql
+    assert "uq_rotations_id_server_id" in upgrade_sql
+    assert "uq_rotation_teams_rotation_id_id" in upgrade_sql
+    assert "fk_rotation_slots_rotation_team" in upgrade_sql
+    assert "uq_rotation_slots_rotation_id_id" in upgrade_sql
+    assert "fk_rotation_shifts_rotation_server" in upgrade_sql
+    assert "fk_rotation_shifts_rotation_slot" in upgrade_sql
+    assert "uq_rotation_shifts_rotation_id_slot_id_id" in upgrade_sql
+    assert "fk_rotation_fill_requests_rotation_slot" in upgrade_sql
+    assert "fk_rotation_fill_requests_shift" in upgrade_sql
+    assert "ON DELETE SET NULL (shift_id)" in upgrade_sql
+    assert "ck_rotation_shifts_max_duration" in upgrade_sql
+    assert "excl_rotation_shifts_slot_time" in upgrade_sql
+    assert "excl_rotation_shifts_server_user_time" in upgrade_sql
+    assert "BIGINT[] DEFAULT '{}' NOT NULL" in upgrade_sql
 
     migration_tables, migration_indexes = _extract_migration_ddl(upgrade_sql)
     dialect = postgresql.dialect()
@@ -303,6 +339,35 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert downgrade_sql.index("DROP TABLE fame_card_targets;") < downgrade_sql.index("DROP TABLE fame_cards;")
     assert downgrade_sql.index("DROP TABLE party_members;") < downgrade_sql.index("DROP TABLE parties;")
     assert downgrade_sql.index("DROP TABLE party_leaders;") < downgrade_sql.index("DROP TABLE parties;")
+    assert downgrade_sql.index("DROP TABLE rotation_opt_outs;") < downgrade_sql.index("DROP TABLE rotations;")
+    assert downgrade_sql.index("DROP TABLE rotation_fill_requests;") < downgrade_sql.index(
+        "DROP TABLE rotation_shifts;"
+    )
+    assert downgrade_sql.index("DROP TABLE rotation_fill_requests;") < downgrade_sql.index("DROP TABLE rotation_slots;")
+    assert downgrade_sql.index("DROP TABLE rotation_shifts;") < downgrade_sql.index("DROP TABLE rotation_slots;")
+    assert downgrade_sql.index("DROP TABLE rotation_slot_priorities;") < downgrade_sql.index(
+        "DROP TABLE rotation_slots;"
+    )
+    assert downgrade_sql.index("DROP TABLE rotation_slots;") < downgrade_sql.index("DROP TABLE rotation_teams;")
+    assert downgrade_sql.index("DROP TABLE rotation_teams;") < downgrade_sql.index("DROP TABLE rotations;")
+    assert downgrade_sql.index("DROP TABLE rotations;") < downgrade_sql.index("DROP TABLE parties;")
+
+    step_down_0012_buf = io.StringIO()
+    step_down_0012_cfg = _make_alembic_config(output_buffer=step_down_0012_buf)
+    command.downgrade(step_down_0012_cfg, "0012_add_rotation_system:0011_party_channel_id", sql=True)
+    step_down_0012_sql = step_down_0012_buf.getvalue()
+    assert "DROP EXTENSION" not in step_down_0012_sql
+    assert "DROP TABLE rotation_opt_outs;" in step_down_0012_sql
+    assert "DROP TABLE rotation_fill_requests;" in step_down_0012_sql
+    assert "DROP TABLE rotation_shifts;" in step_down_0012_sql
+    assert "DROP TABLE rotation_slot_priorities;" in step_down_0012_sql
+    assert "DROP TABLE rotation_slots;" in step_down_0012_sql
+    assert "DROP TABLE rotation_teams;" in step_down_0012_sql
+    assert "DROP TABLE rotations;" in step_down_0012_sql
+    assert "DROP CONSTRAINT uq_parties_id_server_id_party_kind;" in step_down_0012_sql
+    assert "DROP CONSTRAINT ck_parties_rotation_channel_required;" in step_down_0012_sql
+    assert "DROP CONSTRAINT ck_parties_party_kind;" in step_down_0012_sql
+    assert "ALTER TABLE parties DROP COLUMN party_kind;" in step_down_0012_sql
     assert downgrade_sql.index("DROP TABLE user_availability_override_windows;") < downgrade_sql.index(
         "DROP TABLE user_availability_overrides;"
     )
@@ -548,3 +613,57 @@ def test_env_online_writes_migration_report_on_success_and_skips_on_failure(
     with caplog.at_level(logging.WARNING, logger="grouchibot.data.migrations"):
         command.upgrade(_make_cfg(), "head")
     assert "Could not emit Alembic migration report" in caplog.text
+
+
+def test_env_online_and_rotation_migration_reject_postgresql_below_15(monkeypatch: pytest.MonkeyPatch):
+    import data.migrations.config as migration_config
+
+    pg_url = make_url("postgresql+psycopg://user:pw@localhost:5432/grouchibot")
+    monkeypatch.setattr(migration_config, "resolve_migration_database_url", lambda **_kwargs: pg_url)
+    monkeypatch.setattr(migration_config, "build_migration_connect_args", lambda _url: {})
+
+    disposed = False
+
+    class FakeOlderPgConnectable:
+        @contextmanager
+        def connect(self):
+            yield SimpleNamespace(dialect=SimpleNamespace(name="postgresql", server_version_info=(14, 12)))
+
+        def dispose(self) -> None:
+            nonlocal disposed
+            disposed = True
+
+    monkeypatch.setattr(sa, "create_engine", lambda *_args, **_kwargs: FakeOlderPgConnectable())
+    with pytest.raises(UnsupportedPostgreSQLVersionError, match="PostgreSQL 15 or newer is required"):
+        command.upgrade(_make_alembic_config(), "head")
+    assert disposed is True
+
+    # Also verify migration 0012 enforces PostgreSQL 15+ before executing any DDL if invoked directly.
+    rev_0012 = importlib.import_module("data.migrations.versions.20261214_0012_add_rotation_system")
+    execute_mock = MagicMock()
+    monkeypatch.setattr(rev_0012.context, "is_offline_mode", lambda: False)
+    monkeypatch.setattr(
+        rev_0012.op,
+        "get_bind",
+        lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql", server_version_info=(14, 12))),
+    )
+    monkeypatch.setattr(rev_0012.op, "execute", execute_mock)
+
+    with pytest.raises(UnsupportedPostgreSQLVersionError, match="PostgreSQL 15 or newer is required"):
+        rev_0012.upgrade()
+    execute_mock.assert_not_called()
+
+    # PostgreSQL 15+ passes the migration version guard and proceeds to DDL execution.
+    monkeypatch.setattr(
+        rev_0012.op,
+        "get_bind",
+        lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql", server_version_info=(18, 1))),
+    )
+    monkeypatch.setattr(rev_0012.op, "f", lambda name: name)
+    monkeypatch.setattr(rev_0012.op, "add_column", MagicMock())
+    monkeypatch.setattr(rev_0012.op, "create_check_constraint", MagicMock())
+    monkeypatch.setattr(rev_0012.op, "create_unique_constraint", MagicMock())
+    monkeypatch.setattr(rev_0012.op, "create_table", MagicMock())
+    monkeypatch.setattr(rev_0012.op, "create_index", MagicMock())
+    rev_0012.upgrade()
+    execute_mock.assert_called_once_with("CREATE EXTENSION IF NOT EXISTS btree_gist")

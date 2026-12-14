@@ -29,7 +29,7 @@ Commands are available as slash commands (`/`) and `@grouchibot` mention command
 
 ### Technical Features
 
-- **Modular Cog & View Architecture**: Slash and mention commands are organized in `cogs/`, interactive Discord Views in `views/`, and database persistence in `data/` (PostgreSQL + SQLAlchemy + Alembic).
+- **Modular Cog & View Architecture**: Slash and mention commands are organized in `cogs/`, interactive Discord Views in `views/`, and database persistence in `data/` (PostgreSQL 15+ + SQLAlchemy + Alembic).
 - **Atomic PostgreSQL Persistence & Debounced Edits**: Uses SQLAlchemy async transactions (`data/`), Alembic migrations (`data/migrations/`), persistent `fame_messages` tracking, partial unique indexing on `fame_transactions` (`(server_id, source, source_id, giver_id, receiver_id)` and `idempotency_key`) to enforce one-time per-user fame actions, and per-message async debouncing for live reaction-count message edits.
 - **Pillow Fame Board & Group Avatar Graphics**: Concurrently downloads, caches, and renders circular RGBA avatars (`utils/avatars.py`) and paginated fame board table graphics (`views/fame/board_image.py`) in worker threads.
 - **In-Memory Caching**: Preloads authoritative server configurations and active user timeouts into memory at startup (with per-server locked write-through on mutations and fallback single-server reload on ambiguous commits), uses `AsyncTTLCache` in `data/` and `utils/avatars.py` for personal user settings, user availability, user characters, ClassicRank, and avatar PNGs, and uses `async-lru` in `utils/` for Discord user/webhook bot checks and display names (alongside `bot.cached_messages` lookups to minimize REST calls).
@@ -67,7 +67,7 @@ cp .env.example .env
 DISCORD_TOKEN=your_bot_token_here
 DISCORD_GUILD_ID=your_testing_server_id
 
-# PostgreSQL
+# PostgreSQL 15+
 DATABASE_URL=postgresql://<username>:<password>@<host>:5432/<database>
 # Optional direct connection string for migrations (defaults to DATABASE_URL when unset)
 # DIRECT_DATABASE_URL=postgresql://<username>:<password>@<host>:5432/<database>
@@ -78,7 +78,7 @@ ALERT_WEBHOOK_URL=https://discord.com/api/webhooks/<webhook_id>/<webhook_token>
 
 ### 3. Run Database Migrations
 
-To apply the PostgreSQL schema and indexes via Alembic:
+Requires **PostgreSQL 15 or newer**. To apply the PostgreSQL schema and indexes via Alembic:
 
 ```bash
 alembic upgrade head
