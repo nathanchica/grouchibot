@@ -1028,6 +1028,58 @@ _PARTY_ERROR_FORMAT_CASES: list[tuple[Any, str]] = [
         PartyError.permission_denied(action="channel"),
         "Only a party leader or a server admin can manage the channel for this party.",
     ),
+    (
+        PartyError.rotation_party(alias="grind", action="view", channel_id=555),
+        "`grind` is a rotation, not a standard party. Use `/rotation view grind` instead.",
+    ),
+    (
+        PartyError.rotation_party(alias="grind", action="availability", channel_id=555),
+        "Use `/rotation availability` in <#555> instead.",
+    ),
+    (
+        PartyError.rotation_party(alias="grind", action="join", channel_id=555),
+        "Use `/rotation join` in <#555> instead.",
+    ),
+    (
+        PartyError.rotation_party(alias="grind", action="leave"),
+        "Use `/rotation leave` in its bound channel instead.",
+    ),
+    (
+        PartyError.rotation_party(alias="grind", action="add", channel_id=555),
+        "Use `/rotation member add` in <#555> instead.",
+    ),
+    (
+        PartyError.rotation_party(alias="grind", action="remove", channel_id=555),
+        "Use `/rotation member remove` in <#555> instead.",
+    ),
+    (
+        PartyError.rotation_party(alias="grind", action="edit", channel_id=555),
+        "Use `/rotation edit` in <#555> instead.",
+    ),
+    (
+        PartyError.rotation_party(alias="grind", action="promote", channel_id=555),
+        "Use `/rotation promote` in <#555> instead.",
+    ),
+    (
+        PartyError.rotation_party(alias="grind", action="demote", channel_id=555),
+        "Use `/rotation demote` in <#555> instead.",
+    ),
+    (
+        PartyError.rotation_party(alias="grind", action="channel", channel_id=555),
+        "Use `/rotation channel` with `grind` instead.",
+    ),
+    (
+        PartyError.rotation_party(alias="grind", action="delete", channel_id=555),
+        "Use `/rotation delete grind` instead.",
+    ),
+    (
+        PartyError.rotation_party(alias="grind", action="self", channel_id=555),
+        "Manage it with `/rotation` commands (for example `/rotation view grind`).",
+    ),
+    (
+        PartyError.rotation_party(alias="grind"),
+        "Manage it with `/rotation` commands (for example `/rotation view grind`).",
+    ),
 ]
 
 

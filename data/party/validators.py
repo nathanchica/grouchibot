@@ -29,6 +29,7 @@ from data.party.constants import (
     PARTY_RESERVED_ALIASES,
     PartyAccess,
     PartyCategory,
+    PartyKind,
     PartyMembershipType,
 )
 from data.party.types import (
@@ -127,6 +128,7 @@ def _coerce_party_bio(value: object) -> str | None:
 
 PartyCategoryField = Annotated[PartyCategory, str_enum_validator(PartyCategory)]
 PartyAccessField = Annotated[PartyAccess, str_enum_validator(PartyAccess)]
+PartyKindField = Annotated[PartyKind, str_enum_validator(PartyKind)]
 PartyMembershipTypeField = Annotated[PartyMembershipType, str_enum_validator(PartyMembershipType)]
 PartyName = Annotated[str, BeforeValidator(_coerce_party_name)]
 PartyAlias = Annotated[str, BeforeValidator(_coerce_party_alias)]
@@ -242,6 +244,7 @@ class GetPartiesInput(DataInputModel):
     exclude_alias: PartyExcludeAlias = None
     member_user_id: SnowflakeId | None = None
     leader_user_id: SnowflakeId | None = None
+    party_kind: PartyKindField | None = PartyKind.STANDARD
 
 
 class GetPartySummaryInput(_PartyLookupMixin):

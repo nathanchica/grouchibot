@@ -972,6 +972,39 @@ def format_party_error_message(*, error: PartyError) -> str:
             if ctx.alias is not None:
                 return f"Source and destination parties must be different (`{ctx.alias}`)."
             return "Source and destination parties must be different."
+        case PartyErrorCode.ROTATION_PARTY:
+            safe_alias = format_code_preview(text=ctx.alias or "")
+            channel_hint = f" in <#{ctx.channel_id}>" if ctx.channel_id else " in its bound channel"
+            if ctx.action == "view":
+                return f"`{safe_alias}` is a rotation, not a standard party. Use `/rotation view {safe_alias}` instead."
+            if ctx.action == "availability":
+                return (
+                    f"`{safe_alias}` is a rotation, not a standard party. "
+                    f"Use `/rotation availability`{channel_hint} instead."
+                )
+            if ctx.action in {"join", "leave", "edit", "promote", "demote"}:
+                return (
+                    f"`{safe_alias}` is a rotation, not a standard party. "
+                    f"Use `/rotation {ctx.action}`{channel_hint} instead."
+                )
+            if ctx.action in {"add", "remove"}:
+                return (
+                    f"`{safe_alias}` is a rotation, not a standard party. "
+                    f"Use `/rotation member {ctx.action}`{channel_hint} instead."
+                )
+            if ctx.action == "channel":
+                return (
+                    f"`{safe_alias}` is a rotation, not a standard party. "
+                    f"Use `/rotation channel` with `{safe_alias}` instead."
+                )
+            if ctx.action == "delete":
+                return (
+                    f"`{safe_alias}` is a rotation, not a standard party. Use `/rotation delete {safe_alias}` instead."
+                )
+            return (
+                f"`{safe_alias}` is a rotation, not a standard party. "
+                f"Manage it with `/rotation` commands (for example `/rotation view {safe_alias}`)."
+            )
         case PartyErrorCode.CAPACITY_REACHED:
             max_members = ctx.limit if ctx.limit is not None else PARTY_MAX_MEMBERS
             if ctx.alias is not None:

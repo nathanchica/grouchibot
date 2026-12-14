@@ -886,3 +886,51 @@ async def test_move_invalidates_scheduler_only_when_removing_temp_member(monkeyp
         target=u5,
     )
     mock_scheduler.invalidate_expiry.assert_not_called()
+
+
+async def test_move_member_rejects_rotation_parties(monkeypatch: pytest.MonkeyPatch):
+    from data.party.constants import PartyKind
+    from tests.factories import make_party, make_party_member
+    from tests.services.party.helpers import GUILD_ID
+
+    store = patch_party_data_store(monkeypatch)
+    curr_time = datetime(2026, 12, 4, 18, 0, 0, tzinfo=UTC)
+    leader = make_member(user_id=LEADER_ID)
+    target = make_member(user_id=USER_2_ID)
+
+    std_party = make_party(
+        server_id=GUILD_ID,
+        name="Standard",
+        alias="std",
+        party_kind=PartyKind.STANDARD,
+        leader_ids=(LEADER_ID,),
+        members=(make_party_member(user_id=USER_2_ID),),
+    )
+    rot_party = make_party(
+        server_id=GUILD_ID,
+        name="Grind",
+        alias="grind",
+        party_kind=PartyKind.ROTATION,
+        channel_id=888004,
+        leader_ids=(LEADER_ID,),
+        members=(make_party_member(user_id=USER_2_ID),),
+    )
+    store.parties[std_party.id] = std_party
+    store.parties[rot_party.id] = rot_party
+
+    for from_ref, to_ref in (
+        (PartyRef.by_alias("grind"), PartyRef.by_alias("std")),
+        (PartyRef.by_alias("std"), PartyRef.by_alias("grind")),
+        (PartyRef.by_id(rot_party.id), PartyRef.by_id(std_party.id)),
+        (PartyRef.by_id(std_party.id), PartyRef.by_id(rot_party.id)),
+    ):
+        with pytest.raises(PartyError) as exc:
+            await move_member_between_parties(
+                ctx=make_party_ctx(curr_time=curr_time),
+                actor=leader,
+                from_party=from_ref,
+                to_party=to_ref,
+                target=target,
+            )
+        assert exc.value.code is PartyErrorCode.ROTATION_PARTY
+        assert exc.value.context.action == "move"

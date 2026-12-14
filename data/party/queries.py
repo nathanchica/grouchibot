@@ -6,6 +6,7 @@ from data.party.constants import (
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     DEFAULT_PARTY_PAGE_SIZE,
     PartyCategory,
+    PartyKind,
 )
 from data.party.models import Party
 from data.party.query_handlers import (
@@ -61,6 +62,7 @@ async def get_parties(
     exclude_alias: str | None = None,
     member_user_id: SnowflakeInput | None = None,
     leader_user_id: SnowflakeInput | None = None,
+    party_kind: PartyKind | str | None = PartyKind.STANDARD,
 ) -> PartyListPage:
     """Loads a paginated, filtered list of parties for a server sorted by alias.
 
@@ -76,6 +78,7 @@ async def get_parties(
             via union with `leader_user_id` when both are provided).
         leader_user_id: Optional user ID filtering to parties where the user is a leader
             (combined via union with `member_user_id` when both are provided).
+        party_kind: Optional `PartyKind` filter (defaults to standard parties; `None` includes all kinds).
 
     Returns:
         A `PartyListPage` ordered by `alias` ascending.
@@ -90,6 +93,7 @@ async def get_parties(
         exclude_alias=exclude_alias,
         member_user_id=member_user_id,
         leader_user_id=leader_user_id,
+        party_kind=party_kind,
     )
 
 

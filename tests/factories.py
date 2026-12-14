@@ -8,7 +8,7 @@ from discord.ext import commands
 
 from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
 from data.config.models import ServerConfig, ServerConfigRole
-from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
+from data.party.constants import PartyAccess, PartyCategory, PartyKind, PartyMembershipType
 from data.party.models import Party, PartyLeader, PartyMember
 from data.timeout.models import UserTimeout
 
@@ -117,6 +117,7 @@ def make_party(
     alias: str = "tp",
     category: PartyCategory = PartyCategory.TRAINING,
     access: PartyAccess = PartyAccess.PUBLIC,
+    party_kind: PartyKind = PartyKind.STANDARD,
     description: str | None = None,
     role_id: int | None = None,
     channel_id: int | None = None,
@@ -155,6 +156,7 @@ def make_party(
         alias=alias,
         category=category,
         access=access,
+        party_kind=party_kind,
         description=description,
         role_id=role_id,
         channel_id=channel_id,

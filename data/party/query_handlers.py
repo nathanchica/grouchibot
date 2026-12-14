@@ -7,7 +7,7 @@ from data.common.pagination import compute_page_bounds
 from data.common.retry import run_read
 from data.common.types import SnowflakeInput, UUIDInput
 from data.party import executors
-from data.party.constants import DEFAULT_PARTY_MEMBERS_PAGE_SIZE, DEFAULT_PARTY_PAGE_SIZE, PartyCategory
+from data.party.constants import DEFAULT_PARTY_MEMBERS_PAGE_SIZE, DEFAULT_PARTY_PAGE_SIZE, PartyCategory, PartyKind
 from data.party.models import Party
 from data.party.types import PartyListPage, PartyMembersPage, PartyRoleSnapshot, PartySummary
 from data.party.validators import (
@@ -61,6 +61,7 @@ async def handle_get_parties(
     exclude_alias: str | None = None,
     member_user_id: SnowflakeInput | None = None,
     leader_user_id: SnowflakeInput | None = None,
+    party_kind: PartyKind | str | None = PartyKind.STANDARD,
 ) -> PartyListPage:
     """Validates list filters and loads a paginated slice of parties ordered by `alias`."""
     params = GetPartiesInput(
@@ -73,6 +74,7 @@ async def handle_get_parties(
         exclude_alias=exclude_alias,
         member_user_id=member_user_id,
         leader_user_id=leader_user_id,
+        party_kind=party_kind,
     )
 
     if params.alias_prefix is None or params.categories == []:
@@ -94,6 +96,7 @@ async def handle_get_parties(
             exclude_alias=params.exclude_alias,
             member_user_id=params.member_user_id,
             leader_user_id=params.leader_user_id,
+            party_kind=params.party_kind,
         )
         bounds = compute_page_bounds(
             total_count=total_count,
@@ -120,6 +123,7 @@ async def handle_get_parties(
             exclude_alias=params.exclude_alias,
             member_user_id=params.member_user_id,
             leader_user_id=params.leader_user_id,
+            party_kind=params.party_kind,
         )
         return PartyListPage(
             entries=tuple(entries),

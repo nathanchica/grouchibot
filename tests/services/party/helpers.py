@@ -24,6 +24,7 @@ from data.party.constants import (
     PARTY_MAX_MEMBERS,
     PartyAccess,
     PartyCategory,
+    PartyKind,
     PartyMembershipType,
 )
 from data.party.models import Party, PartyMember
@@ -91,6 +92,7 @@ def _clone_party(party: Party, *, include_expired: bool = True, curr_time: datet
         alias=party.alias,
         category=party.category,
         access=party.access,
+        party_kind=party.party_kind,
         description=party.description,
         role_id=party.role_id,
         channel_id=party.channel_id,
@@ -266,6 +268,7 @@ class InMemoryPartyDataStore:
         exclude_alias: str | None = None,
         member_user_id: SnowflakeInput | None = None,
         leader_user_id: SnowflakeInput | None = None,
+        party_kind: PartyKind | str | None = PartyKind.STANDARD,
     ) -> PartyListPage:
         self.get_parties_calls.append(
             {
@@ -277,12 +280,14 @@ class InMemoryPartyDataStore:
                 "exclude_alias": exclude_alias,
                 "member_user_id": member_user_id,
                 "leader_user_id": leader_user_id,
+                "party_kind": party_kind,
             }
         )
         sid = _to_int(server_id)
         if categories == []:
             return PartyListPage(entries=(), page=0, page_size=page_size, total_count=0, total_pages=1)
         category_set = {PartyCategory(c) for c in categories} if categories is not None else None
+        kind_filter = PartyKind(party_kind) if party_kind is not None else None
         prefix_lower = alias_prefix.strip().lower()
         exclude_lower = exclude_alias.strip().lower() if exclude_alias is not None else None
         member_uid = _to_int(member_user_id) if member_user_id is not None else None
@@ -291,6 +296,8 @@ class InMemoryPartyDataStore:
         matching: list[Party] = []
         for party in self.parties.values():
             if party.server_id != sid:
+                continue
+            if kind_filter is not None and party.party_kind != kind_filter:
                 continue
             if category_set is not None and party.category not in category_set:
                 continue
@@ -362,6 +369,7 @@ class InMemoryPartyDataStore:
             member_count=active_count,
             role_id=party.role_id,
             channel_id=party.channel_id,
+            party_kind=party.party_kind,
         )
 
     async def get_party_members(

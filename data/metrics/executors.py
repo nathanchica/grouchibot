@@ -18,6 +18,7 @@ from data.metrics.types import (
     DomainUsageTotals,
     GuildSnapshotInput,
 )
+from data.party.constants import PartyKind
 from data.party.models import Party, PartyMember
 
 UPSERT_BATCH_SIZE: Final[int] = 1000
@@ -164,8 +165,14 @@ async def upsert_daily_snapshot_rows(
     sorted_guilds = sorted(guilds, key=lambda item: item.server_id)
     server_ids = [item.server_id for item in sorted_guilds]
 
+    # Exclude rotation rows so rotation rosters do not inflate standard party counts.
     party_count_rows = await session.execute(
-        select(Party.server_id, func.count(Party.id)).where(Party.server_id.in_(server_ids)).group_by(Party.server_id)
+        select(Party.server_id, func.count(Party.id))
+        .where(
+            Party.server_id.in_(server_ids),
+            Party.party_kind == PartyKind.STANDARD,
+        )
+        .group_by(Party.server_id)
     )
     parties_by_server: dict[int, int] = {int(sid): int(cnt) for sid, cnt in party_count_rows.all()}
 
@@ -174,6 +181,7 @@ async def upsert_daily_snapshot_rows(
         .join(PartyMember, PartyMember.party_id == Party.id)
         .where(
             Party.server_id.in_(server_ids),
+            Party.party_kind == PartyKind.STANDARD,
             or_(PartyMember.expires_at.is_(None), PartyMember.expires_at > curr_time),
         )
         .group_by(Party.server_id)
@@ -451,7 +459,8 @@ async def select_domain_usage_totals(
     """
     tx_filters = [FameTransaction.timestamp >= start_time, FameTransaction.timestamp < end_time]
     msg_filters = [FameMessage.created_at >= start_time, FameMessage.created_at < end_time]
-    party_filters = []
+    # Only standard parties count toward standard party domain totals.
+    party_filters = [Party.party_kind == PartyKind.STANDARD]
     if server_id is not None:
         tx_filters.append(FameTransaction.server_id == server_id)
         msg_filters.append(FameMessage.server_id == server_id)
@@ -497,7 +506,10 @@ async def select_domain_usage_totals(
         (str(cat.value if hasattr(cat, "value") else cat), int(cnt)) for cat, cnt in party_cat_rows
     )
 
-    member_filters = [or_(PartyMember.expires_at.is_(None), PartyMember.expires_at > curr_time)]
+    member_filters = [
+        Party.party_kind == PartyKind.STANDARD,
+        or_(PartyMember.expires_at.is_(None), PartyMember.expires_at > curr_time),
+    ]
     if server_id is not None:
         member_filters.append(Party.server_id == server_id)
     active_party_members = int(

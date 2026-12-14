@@ -799,3 +799,23 @@ async def test_handle_mention_party_availability_success_warnings_and_errors():
     assert "Please include a time" in bad_when_ctx.reply.await_args.args[0]
     assert get_command_metric_outcome(target=bad_when_ctx) is MetricOutcome.REJECTED
     assert is_mention_command_succeeded(context=bad_when_ctx) is False
+
+    rot_view_ctx = _make_context()
+    with patch(
+        "handlers.party.mention.load_party_info_card",
+        new=AsyncMock(side_effect=PartyError.rotation_party(alias="grind", action="view", channel_id=555)),
+    ):
+        await handle_mention_party(bot=bot, context=rot_view_ctx, args="grind")
+    assert "Use `/rotation view grind` instead." in rot_view_ctx.reply.await_args.args[0]
+    assert get_command_metric_outcome(target=rot_view_ctx) is MetricOutcome.REJECTED
+    assert is_mention_command_succeeded(context=rot_view_ctx) is False
+
+    rot_avail_ctx = _make_context()
+    with patch(
+        "handlers.party.mention.load_party_availability",
+        new=AsyncMock(side_effect=PartyError.rotation_party(alias="grind", action="availability", channel_id=555)),
+    ):
+        await handle_mention_party(bot=bot, context=rot_avail_ctx, args="grind avail")
+    assert "Use `/rotation availability` in <#555> instead." in rot_avail_ctx.reply.await_args.args[0]
+    assert get_command_metric_outcome(target=rot_avail_ctx) is MetricOutcome.REJECTED
+    assert is_mention_command_succeeded(context=rot_avail_ctx) is False

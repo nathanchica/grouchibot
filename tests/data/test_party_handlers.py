@@ -1048,3 +1048,26 @@ async def test_standard_party_channel_mutations_sync_rotation_channel_cache(
     with pytest.raises(ConnectionResetError, match="ack lost"):
         await delete_party(party_id=with_chan.id, server_id=111)
     assert lookup_cached_channel_binding(server_id=111, channel_id=556) == (False, None)
+
+
+async def test_get_parties_party_kind_validation_and_forwarding(monkeypatch: pytest.MonkeyPatch):
+    from data.party.constants import PartyKind
+
+    t0 = datetime(2026, 12, 7, 12, 0, 0, tzinfo=UTC)
+    count_mock = AsyncMock(return_value=0)
+    monkeypatch.setattr(executors, "count_parties", count_mock)
+
+    await get_parties(server_id=111, curr_time=t0)
+    assert count_mock.await_args.kwargs["party_kind"] is PartyKind.STANDARD
+
+    await get_parties(server_id=111, curr_time=t0, party_kind="rotation")
+    assert count_mock.await_args.kwargs["party_kind"] is PartyKind.ROTATION
+
+    await get_parties(server_id=111, curr_time=t0, party_kind=PartyKind.ROTATION)
+    assert count_mock.await_args.kwargs["party_kind"] is PartyKind.ROTATION
+
+    await get_parties(server_id=111, curr_time=t0, party_kind=None)
+    assert count_mock.await_args.kwargs["party_kind"] is None
+
+    with pytest.raises(ValidationError):
+        await get_parties(server_id=111, curr_time=t0, party_kind="invalid")

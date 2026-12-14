@@ -1220,3 +1220,27 @@ async def test_slash_create_modal_on_submit_defers_before_mutation_and_cleans_up
     assert "Created party **Zakum Run** (`zak`)." in fallback_call.args[0]
     assert "The change succeeded, but the display could not be updated." in fallback_call.args[0]
     assert fallback_call.kwargs["ephemeral"] is True
+
+
+async def test_slash_party_view_and_availability_reject_rotation_party():
+    bot = _make_bot()
+
+    view_ix = _make_interaction()
+    with patch(
+        "handlers.party.slash.load_party_info_card",
+        new=AsyncMock(side_effect=PartyError.rotation_party(alias="grind", action="view", channel_id=555)),
+    ):
+        await handle_slash_party_view(bot=bot, interaction=view_ix, alias="grind")
+    assert get_command_metric_outcome(target=view_ix) is MetricOutcome.REJECTED
+    assert "Use `/rotation view grind` instead." in view_ix.followup.send.await_args.args[0]
+    assert view_ix.followup.send.await_args.kwargs["ephemeral"] is True
+
+    avail_ix = _make_interaction()
+    with patch(
+        "handlers.party.slash.load_party_availability",
+        new=AsyncMock(side_effect=PartyError.rotation_party(alias="grind", action="availability", channel_id=555)),
+    ):
+        await handle_slash_party_availability(bot=bot, interaction=avail_ix, alias="grind")
+    assert get_command_metric_outcome(target=avail_ix) is MetricOutcome.REJECTED
+    assert "Use `/rotation availability` in <#555> instead." in avail_ix.followup.send.await_args.args[0]
+    assert avail_ix.followup.send.await_args.kwargs["ephemeral"] is True

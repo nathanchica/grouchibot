@@ -1233,3 +1233,75 @@ async def test_temp_party_upgrades_leaves_and_removals_invalidate_scheduler(monk
         target=u4,
     )
     mock_scheduler.invalidate_expiry.assert_called_once_with(cleared_expires_at=curr_time + timedelta(minutes=30))
+
+
+async def test_party_member_operations_reject_rotation_parties(monkeypatch: pytest.MonkeyPatch):
+    from data.party.constants import PartyKind
+    from tests.factories import make_party, make_party_member
+    from tests.services.party.helpers import GUILD_ID
+
+    store = patch_party_data_store(monkeypatch)
+    curr_time = datetime(2026, 12, 4, 18, 0, 0, tzinfo=UTC)
+    leader = make_member(user_id=LEADER_ID)
+    u2 = make_member(user_id=USER_2_ID)
+
+    rot_party = make_party(
+        server_id=GUILD_ID,
+        name="Grind Rotation",
+        alias="grind",
+        party_kind=PartyKind.ROTATION,
+        channel_id=888002,
+        leader_ids=(LEADER_ID,),
+        members=(make_party_member(user_id=LEADER_ID),),
+    )
+    store.parties[rot_party.id] = rot_party
+
+    for ref in (PartyRef.by_alias("grind"), PartyRef.by_id(rot_party.id)):
+        for action, coro_fn in (
+            ("join", lambda r=ref: prepare_party_join(ctx=make_party_ctx(curr_time=curr_time), actor=u2, party=r)),
+            ("join", lambda r=ref: join_server_party(ctx=make_party_ctx(curr_time=curr_time), actor=u2, party=r)),
+            ("self", lambda r=ref: get_party_self_info(ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=r)),
+            ("leave", lambda r=ref: leave_server_party(ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=r)),
+            ("add", lambda r=ref: prepare_party_add(ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=r)),
+            (
+                "add",
+                lambda r=ref: add_members_to_party(
+                    ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=r, targets=[u2]
+                ),
+            ),
+            (
+                "remove",
+                lambda r=ref: remove_member_from_party(
+                    ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=r, target=leader
+                ),
+            ),
+            (
+                "promote",
+                lambda r=ref: promote_members_to_leaders(
+                    ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=r, targets=[u2]
+                ),
+            ),
+            (
+                "demote",
+                lambda r=ref: demote_leaders_from_party(
+                    ctx=make_party_ctx(curr_time=curr_time), actor=leader, party=r, targets=[leader]
+                ),
+            ),
+        ):
+            with pytest.raises(PartyError) as exc:
+                await coro_fn()
+            assert exc.value.code is PartyErrorCode.ROTATION_PARTY
+            assert exc.value.context.action == action
+            assert exc.value.context.channel_id == "888002"
+
+    with pytest.raises(PartyError) as self_update_exc:
+        await update_party_self_info(
+            ctx=make_party_ctx(curr_time=curr_time),
+            actor=leader,
+            party_id=rot_party.id,
+            bio="hi",
+        )
+    assert self_update_exc.value.code is PartyErrorCode.ROTATION_PARTY
+    assert self_update_exc.value.context.action == "self"
+    assert [m.user_id for m in store.parties[rot_party.id].members] == [LEADER_ID]
+    assert list(store.parties[rot_party.id].leader_ids) == [LEADER_ID]

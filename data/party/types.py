@@ -3,7 +3,7 @@ from datetime import datetime
 from uuid import UUID
 
 from data.common.types import SnowflakeInput
-from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
+from data.party.constants import PartyAccess, PartyCategory, PartyKind, PartyMembershipType
 from data.party.models import Party, PartyMember
 
 
@@ -74,6 +74,7 @@ class PartySummary:
     member_count: int
     role_id: int | None = None
     channel_id: int | None = None
+    party_kind: PartyKind = PartyKind.STANDARD
 
 
 @dataclass(frozen=True, slots=True)
