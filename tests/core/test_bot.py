@@ -45,6 +45,9 @@ def test_grouchibot_initialization_configures_tree_and_global_check():
     assert bot.help_command is None
     assert bot.strip_after_prefix is True
     assert bot.case_insensitive is True
+    assert bot.intents.members is True
+    assert bot.intents.guilds is True
+    assert bot.intents.message_content is False
     assert bot.connect_db is False
     assert bot.enable_error_alerts is False
     assert bot.error_alert_handler is None

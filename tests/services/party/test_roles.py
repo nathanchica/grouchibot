@@ -4,13 +4,17 @@ from uuid import uuid4
 
 import discord
 
+from data.party.constants import PartyKind
 from data.party.types import ExpiredPartyMembers
 from services.party.roles import (
+    PARTY_ROLE_NAME_PREFIX,
+    ROTATION_ROLE_NAME_PREFIX,
     assign_party_role_to_members,
     create_party_role,
     delete_party_role,
     format_party_role_name,
     rename_party_role,
+    role_prefix_for_party_kind,
     unassign_expired_party_roles,
     unassign_expired_party_roles_for_bot,
     unassign_party_role_from_members,
@@ -32,11 +36,19 @@ def _not_found(code: int = 0) -> discord.NotFound:
     )
 
 
-def _make_role(*, role_id: int, name: str = "Role", position: int = 1, is_default: bool = False) -> MagicMock:
+def _make_role(
+    *,
+    role_id: int,
+    name: str = "Role",
+    position: int = 1,
+    is_default: bool = False,
+    mentionable: bool = True,
+) -> MagicMock:
     role = MagicMock(spec=discord.Role)
     role.id = role_id
     role.name = name
     role.position = position
+    role.mentionable = mentionable
     role.is_default = MagicMock(return_value=is_default)
     role.__ge__ = lambda self, other: self.position >= other.position
     role.edit = AsyncMock()
@@ -436,3 +448,88 @@ async def test_role_operations_fallback_to_fetch_role_on_cache_miss():
     pos_warn_res = await create_party_role(guild=sync_guild, alias="div2", divider_role_id=500)
     assert pos_warn_res.role_id == 888001
     assert pos_warn_res.warnings == ("role_position_failed",)
+
+
+async def test_rotation_role_prefix_and_non_mentionable_create_and_rename():
+    assert role_prefix_for_party_kind(party_kind=PartyKind.STANDARD) == PARTY_ROLE_NAME_PREFIX
+    assert role_prefix_for_party_kind(party_kind=PartyKind.ROTATION) == ROTATION_ROLE_NAME_PREFIX
+    assert format_party_role_name(alias="zak", role_prefix="Rotation-") == "Rotation-zak"
+
+    divider = _make_role(role_id=500, name="--- Parties ---", position=6)
+    guild = _make_guild(bot_top_position=10, roles=[divider])
+    created = await create_party_role(
+        guild=guild,
+        alias="zak",
+        divider_role_id=500,
+        role_prefix="Rotation-",
+        mentionable=False,
+        reason="Created rotation 'zak'",
+    )
+    assert created.role_id == 888001
+    assert created.warnings == ()
+    guild.create_role.assert_awaited_once_with(
+        name="Rotation-zak",
+        permissions=discord.Permissions.none(),
+        colour=discord.Colour.default(),
+        hoist=False,
+        mentionable=False,
+        reason="Created rotation 'zak'",
+    )
+    guild.edit_role_positions.assert_awaited_once_with(
+        positions={guild.create_role.return_value: 5},
+        reason="Position Rotation-zak under party divider role",
+    )
+
+    # Rename updates name while preserving mentionable=False
+    role = _make_role(role_id=700, name="Rotation-zak", position=3, mentionable=False)
+    rename_guild = _make_guild(bot_top_position=10, roles=[role])
+
+    # No-op when both name and mentionable already match
+    assert (
+        await rename_party_role(
+            guild=rename_guild,
+            role_id=700,
+            new_alias="zak",
+            role_prefix="Rotation-",
+            mentionable=False,
+        )
+        == ()
+    )
+    role.edit.assert_not_awaited()
+
+    assert (
+        await rename_party_role(
+            guild=rename_guild,
+            role_id=700,
+            new_alias="chaos",
+            role_prefix="Rotation-",
+            mentionable=False,
+            reason="Rotation alias updated to 'chaos'",
+        )
+        == ()
+    )
+    role.edit.assert_awaited_once_with(
+        name="Rotation-chaos",
+        mentionable=False,
+        reason="Rotation alias updated to 'chaos'",
+    )
+
+    # If mentionable drifted to True, rename_party_role still edits even when name already matches
+    drifted_role = _make_role(role_id=701, name="Rotation-zak", position=3, mentionable=True)
+    drifted_guild = _make_guild(bot_top_position=10, roles=[drifted_role])
+    assert (
+        await rename_party_role(
+            guild=drifted_guild,
+            role_id=701,
+            new_alias="zak",
+            role_prefix="Rotation-",
+            mentionable=False,
+            reason="Rotation alias updated to 'zak'",
+        )
+        == ()
+    )
+    drifted_role.edit.assert_awaited_once_with(
+        name="Rotation-zak",
+        mentionable=False,
+        reason="Rotation alias updated to 'zak'",
+    )

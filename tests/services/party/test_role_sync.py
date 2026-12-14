@@ -3,10 +3,13 @@ import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import discord
 import pytest
 
+from data.party.constants import PartyKind
+from data.party.types import PartyRoleSnapshot
 from services.party import queries as party_queries
 from services.party import role_sync
 from services.party.errors import PartyError, PartyErrorCode
@@ -730,3 +733,72 @@ async def test_party_roles_stay_attached_to_membership_across_non_member_leaders
         party=PartyRef.by_id(party_id),
     )
     assert USER_3_ID in info.summary.leader_ids
+
+
+async def test_sync_party_role_rename_and_delete_support_rotation_defaults_and_overrides():
+    t0 = datetime(2026, 12, 5, 15, 0, 0, tzinfo=UTC)
+    rotation_id = uuid4()
+    bot_top = make_role_obj(role_id=888000000000000099, name="GrouchiBot", position=10)
+    rotation_role = make_role_obj(role_id=888000000000000030, name="Rotation-old", position=2)
+    rotation_role.mentionable = True
+
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = GUILD_ID
+    guild.me = MagicMock(
+        spec=discord.Member,
+        top_role=bot_top,
+        guild_permissions=discord.Permissions(manage_roles=True),
+    )
+    guild.get_role = MagicMock(side_effect=lambda rid: rotation_role if rid == rotation_role.id else None)
+
+    ctx = make_party_ctx(guild=guild, locks=KeyedAsyncLock(), curr_time=t0)
+    rotation_snapshot = PartyRoleSnapshot(
+        alias="chaos",
+        role_id=rotation_role.id,
+        party_kind=PartyKind.ROTATION,
+    )
+
+    with patch("services.party.role_sync.get_party_role_snapshot", new=AsyncMock(return_value=rotation_snapshot)):
+        warnings = await role_sync.sync_party_role_rename(ctx=ctx, party_id=rotation_id)
+    assert warnings == ()
+    rotation_role.edit.assert_awaited_once_with(
+        name="Rotation-chaos",
+        mentionable=False,
+        reason="Rotation alias updated to 'chaos'",
+    )
+
+    # No-op when name and mentionable already match rotation defaults
+    rotation_role.edit.reset_mock()
+    rotation_role.name = "Rotation-chaos"
+    rotation_role.mentionable = False
+    with patch("services.party.role_sync.get_party_role_snapshot", new=AsyncMock(return_value=rotation_snapshot)):
+        warnings = await role_sync.sync_party_role_rename(ctx=ctx, party_id=rotation_id)
+    assert warnings == ()
+    rotation_role.edit.assert_not_awaited()
+
+    # Explicit overrides take precedence over snapshot defaults
+    with patch("services.party.role_sync.get_party_role_snapshot", new=AsyncMock(return_value=rotation_snapshot)):
+        warnings = await role_sync.sync_party_role_rename(
+            ctx=ctx,
+            party_id=rotation_id,
+            role_prefix="Custom-",
+            mentionable=True,
+            reason="Custom rename reason",
+        )
+    assert warnings == ()
+    rotation_role.edit.assert_awaited_once_with(
+        name="Custom-chaos",
+        mentionable=True,
+        reason="Custom rename reason",
+    )
+
+    # sync_party_role_delete forwards custom reason
+    delete_warnings = await role_sync.sync_party_role_delete(
+        ctx=ctx,
+        party_id=rotation_id,
+        role_id=rotation_role.id,
+        alias="chaos",
+        reason="Deleted rotation 'chaos'",
+    )
+    assert delete_warnings == ()
+    rotation_role.delete.assert_awaited_once_with(reason="Deleted rotation 'chaos'")
