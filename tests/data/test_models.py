@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import DateTime, insert, select
+from sqlalchemy import DateTime, create_mock_engine, insert, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import configure_mappers
 from sqlalchemy.schema import CreateIndex, CreateTable
@@ -35,6 +35,7 @@ from data.classicrank.constants import (
     CLASSICRANK_WORLD_PATTERN,
 )
 from data.classicrank.models import ClassicRankCharacterRecord
+from data.client import UnsupportedPostgreSQLVersionError
 from data.common.models import Base, UTCDateTime, ensure_utc_datetime
 from data.config.constants import (
     DEFAULT_EMBED_COLOR,
@@ -187,6 +188,24 @@ def test_all_domain_models_registered_and_compile_to_postgres_ddl():
         for idx in table.indexes:
             index_sql = str(CreateIndex(idx).compile(dialect=dialect))
             assert f"INDEX {idx.name}" in index_sql
+
+
+def test_metadata_create_all_enforces_minimum_postgresql_version():
+    executed_ddl: list[str] = []
+
+    def _capture_ddl(sql, *_multiparams, **_params) -> None:
+        executed_ddl.append(str(sql.compile(dialect=postgresql.dialect())))
+
+    old_pg_engine = create_mock_engine("postgresql+psycopg://", _capture_ddl)
+    old_pg_engine.dialect.server_version_info = (14, 12)
+    with pytest.raises(UnsupportedPostgreSQLVersionError, match="PostgreSQL 15 or newer is required"):
+        Base.metadata.create_all(old_pg_engine, checkfirst=False)
+    assert executed_ddl == []
+
+    pg15_engine = create_mock_engine("postgresql+psycopg://", _capture_ddl)
+    pg15_engine.dialect.server_version_info = (15, 0)
+    Base.metadata.create_all(pg15_engine, checkfirst=False)
+    assert any("CREATE TABLE rotation_fill_requests" in ddl for ddl in executed_ddl)
 
 
 def test_server_configs_and_roles_postgres_ddl():

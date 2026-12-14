@@ -342,7 +342,8 @@ class RotationFillRequest(TimestampMixin, Base):
             name="fk_rotation_fill_requests_rotation_slot",
             ondelete="CASCADE",
         ),
-        # Ensures a linked shift belongs to this exact rotation and slot; only clears shift_id if the shift is deleted.
+        # Ensures a linked shift belongs to this exact rotation and slot.
+        # Column-scoped SET NULL (shift_id) requires PostgreSQL 15+ so deleting a shift clears only shift_id.
         ForeignKeyConstraint(
             ["rotation_id", "slot_id", "shift_id"],
             ["rotation_shifts.rotation_id", "rotation_shifts.slot_id", "rotation_shifts.id"],

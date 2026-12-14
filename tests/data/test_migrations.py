@@ -1,10 +1,15 @@
+import importlib
 import io
 import json
 import logging
 import re
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
+import sqlalchemy as sa
 from alembic import command
 from alembic.autogenerate import render
 from alembic.autogenerate.api import AutogenContext
@@ -16,7 +21,11 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateIndex, CreateTable
 
-from data.client import DATABASE_URL_ENV_VAR, DEFAULT_CONNECT_TIMEOUT_SECONDS
+from data.client import (
+    DATABASE_URL_ENV_VAR,
+    DEFAULT_CONNECT_TIMEOUT_SECONDS,
+    UnsupportedPostgreSQLVersionError,
+)
 from data.common.models import UTCDateTime
 from data.migrations.config import (
     DIRECT_DATABASE_URL_ENV_VAR,
@@ -604,3 +613,57 @@ def test_env_online_writes_migration_report_on_success_and_skips_on_failure(
     with caplog.at_level(logging.WARNING, logger="grouchibot.data.migrations"):
         command.upgrade(_make_cfg(), "head")
     assert "Could not emit Alembic migration report" in caplog.text
+
+
+def test_env_online_and_rotation_migration_reject_postgresql_below_15(monkeypatch: pytest.MonkeyPatch):
+    import data.migrations.config as migration_config
+
+    pg_url = make_url("postgresql+psycopg://user:pw@localhost:5432/grouchibot")
+    monkeypatch.setattr(migration_config, "resolve_migration_database_url", lambda **_kwargs: pg_url)
+    monkeypatch.setattr(migration_config, "build_migration_connect_args", lambda _url: {})
+
+    disposed = False
+
+    class FakeOlderPgConnectable:
+        @contextmanager
+        def connect(self):
+            yield SimpleNamespace(dialect=SimpleNamespace(name="postgresql", server_version_info=(14, 12)))
+
+        def dispose(self) -> None:
+            nonlocal disposed
+            disposed = True
+
+    monkeypatch.setattr(sa, "create_engine", lambda *_args, **_kwargs: FakeOlderPgConnectable())
+    with pytest.raises(UnsupportedPostgreSQLVersionError, match="PostgreSQL 15 or newer is required"):
+        command.upgrade(_make_alembic_config(), "head")
+    assert disposed is True
+
+    # Also verify migration 0012 enforces PostgreSQL 15+ before executing any DDL if invoked directly.
+    rev_0012 = importlib.import_module("data.migrations.versions.20261214_0012_add_rotation_system")
+    execute_mock = MagicMock()
+    monkeypatch.setattr(rev_0012.context, "is_offline_mode", lambda: False)
+    monkeypatch.setattr(
+        rev_0012.op,
+        "get_bind",
+        lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql", server_version_info=(14, 12))),
+    )
+    monkeypatch.setattr(rev_0012.op, "execute", execute_mock)
+
+    with pytest.raises(UnsupportedPostgreSQLVersionError, match="PostgreSQL 15 or newer is required"):
+        rev_0012.upgrade()
+    execute_mock.assert_not_called()
+
+    # PostgreSQL 15+ passes the migration version guard and proceeds to DDL execution.
+    monkeypatch.setattr(
+        rev_0012.op,
+        "get_bind",
+        lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql", server_version_info=(18, 1))),
+    )
+    monkeypatch.setattr(rev_0012.op, "f", lambda name: name)
+    monkeypatch.setattr(rev_0012.op, "add_column", MagicMock())
+    monkeypatch.setattr(rev_0012.op, "create_check_constraint", MagicMock())
+    monkeypatch.setattr(rev_0012.op, "create_unique_constraint", MagicMock())
+    monkeypatch.setattr(rev_0012.op, "create_table", MagicMock())
+    monkeypatch.setattr(rev_0012.op, "create_index", MagicMock())
+    rev_0012.upgrade()
+    execute_mock.assert_called_once_with("CREATE EXTENSION IF NOT EXISTS btree_gist")

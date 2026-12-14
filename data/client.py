@@ -24,6 +24,7 @@ _client_generation: int = 0
 type ClientCacheScope = tuple[bool, int]
 
 DATABASE_URL_ENV_VAR: Final[str] = "DATABASE_URL"
+MIN_POSTGRESQL_MAJOR_VERSION: Final[int] = 15
 DEFAULT_POOL_SIZE: Final[int] = 5
 DEFAULT_MAX_OVERFLOW: Final[int] = 5
 DEFAULT_POOL_TIMEOUT_SECONDS: Final[float] = 10.0
@@ -48,6 +49,35 @@ DATABASE_URL_PLACEHOLDERS: Final[frozenset[str]] = frozenset(
 
 class DatabaseNotInitializedError(RuntimeError):
     """Raised when accessing the PostgreSQL engine or session factory before `init_client()` runs."""
+
+
+class UnsupportedPostgreSQLVersionError(RuntimeError):
+    """Raised when the connected PostgreSQL server is older than the required minimum version."""
+
+
+def validate_postgresql_server_version(
+    dialect: object | None,
+    *,
+    minimum_major: int = MIN_POSTGRESQL_MAJOR_VERSION,
+) -> None:
+    """Checks that a connected PostgreSQL dialect meets the minimum required major version."""
+    if dialect is None or getattr(dialect, "name", None) != "postgresql":
+        return
+
+    server_version_info = getattr(dialect, "server_version_info", None)
+    # Skip offline dialects or test stubs that do not expose a live server version tuple.
+    if not isinstance(server_version_info, tuple) or not server_version_info:
+        return
+
+    major = server_version_info[0]
+    if not isinstance(major, int) or isinstance(major, bool):
+        return
+
+    if major < minimum_major:
+        detected = ".".join(str(part) for part in server_version_info)
+        raise UnsupportedPostgreSQLVersionError(
+            f"PostgreSQL {minimum_major} or newer is required; connected server reports {detected}."
+        )
 
 
 def is_configured_database_url(url: str | None = None) -> bool:
@@ -250,6 +280,10 @@ async def ping_database(
     async def _ping() -> None:
         async with active_engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
+            dialect = getattr(conn, "dialect", None)
+            if dialect is None:
+                dialect = getattr(active_engine, "dialect", None)
+            validate_postgresql_server_version(dialect)
 
     try:
         await run_with_retry(

@@ -7,6 +7,7 @@ from alembic import context
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, pool
 
+from data.client import validate_postgresql_server_version
 from data.migrations.config import (
     build_migration_connect_args,
     get_migration_report_path,
@@ -78,6 +79,8 @@ def run_migrations_online() -> None:
 
     try:
         with connectable.connect() as connection:
+            # Verify PostgreSQL 15+ before running migrations or autogenerate against a live server.
+            validate_postgresql_server_version(connection.dialect)
             configure_kwargs: dict[str, Any] = {
                 "connection": connection,
                 "target_metadata": target_metadata,

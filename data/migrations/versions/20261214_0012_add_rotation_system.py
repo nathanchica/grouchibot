@@ -1,5 +1,8 @@
 """Add rotation system tables and party_kind discriminator.
 
+Requires PostgreSQL 15 or newer because `rotation_fill_requests` uses
+column-scoped `ON DELETE SET NULL (shift_id)`.
+
 Revision ID: 0012_add_rotation_system
 Revises: 0011_party_channel_id
 Create Date: 2026-12-14
@@ -8,8 +11,10 @@ Create Date: 2026-12-14
 from collections.abc import Sequence
 
 import sqlalchemy as sa
-from alembic import op
+from alembic import context, op
 from sqlalchemy.dialects import postgresql
+
+from data.client import validate_postgresql_server_version
 
 revision: str = "0012_add_rotation_system"
 down_revision: str | Sequence[str] | None = "0011_party_channel_id"
@@ -18,7 +23,11 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    """Apply schema changes for revision 0012_add_rotation_system."""
+    """Apply schema changes for revision 0012_add_rotation_system (requires PostgreSQL 15+)."""
+    # Check server version before running DDL when connected to a live database.
+    if not context.is_offline_mode():
+        validate_postgresql_server_version(op.get_bind().dialect)
+
     # Enable btree_gist so PostgreSQL can enforce time-range overlap rules with equality keys.
     op.execute("CREATE EXTENSION IF NOT EXISTS btree_gist")
 
@@ -303,6 +312,8 @@ def upgrade() -> None:
             name="fk_rotation_fill_requests_rotation_slot",
             ondelete="CASCADE",
         ),
+        # Column-scoped SET NULL (shift_id) requires PostgreSQL 15+ so deleting a shift leaves
+        # rotation_id and slot_id intact.
         sa.ForeignKeyConstraint(
             ["rotation_id", "slot_id", "shift_id"],
             ["rotation_shifts.rotation_id", "rotation_shifts.slot_id", "rotation_shifts.id"],

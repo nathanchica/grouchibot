@@ -3,12 +3,13 @@ from enum import StrEnum
 from typing import Annotated, ClassVar, Final
 from uuid import UUID
 
-from sqlalchemy import BigInteger, DateTime, Dialect, MetaData, TypeDecorator, func
+from sqlalchemy import BigInteger, Connection, DateTime, Dialect, MetaData, TypeDecorator, event, func
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from data.client import validate_postgresql_server_version
 from data.common.validators import ensure_utc_datetime
 
 POSTGRES_NAMING_CONVENTION: Final[dict[str, str]] = {
@@ -91,6 +92,17 @@ class Base(DeclarativeBase):
         if not pk_parts:
             return f"<{type(self).__name__} (transient)>"
         return f"<{type(self).__name__} {', '.join(pk_parts)}>"
+
+
+@event.listens_for(Base.metadata, "before_create")
+def _validate_postgresql_version_before_create(
+    target: MetaData,
+    connection: Connection,
+    **kwargs: object,
+) -> None:
+    """Blocks metadata-driven table creation on PostgreSQL servers older than version 15."""
+    # Column-scoped actions like ON DELETE SET NULL (shift_id) require PostgreSQL 15 or newer.
+    validate_postgresql_server_version(connection.dialect)
 
 
 class CreatedAtMixin:
