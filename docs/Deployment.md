@@ -1,3 +1,4 @@
+<!-- public-docs: ignore -->
 # Deployment Guide (GCP `e2-micro` + GitHub Actions)
 
 Grouchibot uses **GitHub Actions** to run checks on pull requests and automatically deploy to the GCP Ubuntu VM over SSH whenever code is merged to `main`. Keeping CI on GitHub's runners avoids running a heavy CI server inside the `e2-micro` VM's 1 GB RAM budget.
@@ -238,6 +239,37 @@ Normal merges to `main` skip `sync.py` so deploys stay fast and avoid Discord co
    - `global`: Runs `.venv/bin/python sync.py --global` (syncs globally to all servers; takes up to 1 hour to propagate).
 
 Or SSH into the VM and run `.venv/bin/python sync.py --global` manually.
+
+---
+
+## Public Documentation Publishing (Cloudflare Pages)
+
+`scripts/build_public_docs.py` automatically builds a static user-facing documentation bundle into `site/` (`llms-full.txt`, `llms.txt`, `index.html`, `_headers`, and cleaned copies under `site/docs/`).
+
+- **No script edits needed for new features:** Any new `.md` file added under `docs/` is automatically discovered and included. Live slash commands are extracted from `cogs/` and live mention commands from `command_docs/help.py`.
+- **Excluding internal docs/sections:** Put internal docs inside `docs/internal/` or `docs/dev/`, or add `<!-- public-docs: ignore -->` to skip an entire file. Use `<!-- public-docs: ignore-start -->` and `<!-- public-docs: ignore-end -->` around internal sections inside mixed docs (such as database tables or codebase layout).
+- **Optional directives:** `<!-- public-docs: title: Custom Title -->` overrides the display title in `llms.txt` and `index.html`, and `<!-- public-docs: order: 10 -->` controls guide ordering.
+
+### One-Time Cloudflare Pages Setup (Free Tier, No GitHub Profile Exposure)
+
+Hosting on Cloudflare Pages gives you a neutral `https://<project>.pages.dev` URL with zero reference to your GitHub profile or repo. `.github/workflows/docs.yml` skips cleanly until configured:
+
+1. In the **Cloudflare Dashboard**, go to **Workers & Pages -> Create -> Pages -> Direct Upload** (or create an empty project named e.g. `grouchibot-docs`) so Cloudflare does not connect directly to your GitHub account.
+2. Create an API Token under **My Profile -> API Tokens -> Create Token** (Custom token with **Account -> Cloudflare Pages -> Edit**).
+3. Copy your **Account ID** from the Cloudflare dashboard sidebar.
+4. In your GitHub repo under **Settings -> Secrets and variables -> Actions**, add:
+   - Secret `CLOUDFLARE_API_TOKEN`: your Cloudflare API token
+   - Secret `CLOUDFLARE_ACCOUNT_ID`: your Cloudflare Account ID
+   - Variable `CLOUDFLARE_PAGES_PROJECT`: your Cloudflare Pages project name (e.g. `grouchibot-docs`)
+   - *(Optional)* Variable `DOCS_BASE_URL`: defaults to `https://<CLOUDFLARE_PAGES_PROJECT>.pages.dev`
+5. Run **Actions -> Publish Public Docs -> Run workflow** from `main` (or push changes under `docs/`, `command_docs/`, or `cogs/` to `main`). The workflow queries the project's configured `production_branch` (Dashboard Direct Upload projects default to `production`) so deploys publish directly to `https://<CLOUDFLARE_PAGES_PROJECT>.pages.dev` instead of a branch preview URL.
+6. Verify automated fetchers (such as ChatGPT) can read the published file without bot-protection blocks:
+
+   ```bash
+   curl -I -A "ChatGPT-User" https://<CLOUDFLARE_PAGES_PROJECT>.pages.dev/llms-full.txt
+   ```
+
+   You should see `HTTP/2 200` with `content-type: text/plain; charset=utf-8`.
 
 ---
 

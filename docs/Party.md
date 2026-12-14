@@ -1,3 +1,4 @@
+<!-- public-docs: title: Party Guide -->
 # Party Management System: Design Specification
 
 > **Status:** Finalized Design Plan (implemented)
@@ -13,6 +14,7 @@ This document defines the complete specification, Discord UI architecture, lifec
 
 ---
 
+<!-- public-docs: ignore-start -->
 ## 2. Data Model & PostgreSQL Design
 
 ### `parties` Table
@@ -59,6 +61,7 @@ This document defines the complete specification, Discord UI architecture, lifec
 - Partial unique index: `uq_parties_server_channel_id` on `(server_id, channel_id) WHERE channel_id IS NOT NULL`: prevents two parties in a server from attaching the same Discord channel or thread.
 - Membership & expiration indexes: `ix_party_members_user_party` (including `expires_at`), `ix_party_members_party_joined_at`, and partial index `ix_party_members_expires_at` (`WHERE expires_at IS NOT NULL`) for fast background expiration sweeps.
 - Leader indexes: `ix_party_leaders_user_party` and `ix_party_leaders_party_order` (`party_id, promoted_at, sort_order, user_id`).
+<!-- public-docs: ignore-end -->
   - Required display name of the party, **1–50 characters** (trimmed, single-line spaces allowed, newlines rejected/normalized; does **not** need to be unique).
 - **Alias rules:**
   - Required short identifier, **1–8 characters**, no whitespace, alphanumeric plus hyphens and underscores.
@@ -85,6 +88,7 @@ This document defines the complete specification, Discord UI architecture, lifec
 
 ---
 
+<!-- public-docs: ignore-start -->
 ## 2. Data Model & PostgreSQL Design
 
 ### Party Table (`parties`)
@@ -116,6 +120,7 @@ This document defines the complete specification, Discord UI architecture, lifec
 - Partial unique index: `(server_id, channel_id)` (`uq_parties_server_channel_id`, `WHERE channel_id IS NOT NULL`): ensures at most one party per Discord channel or thread within a server.
 - Expiration sweep partial index: `party_members(expires_at)` (`ix_party_members_expires_at`, `WHERE expires_at IS NOT NULL`): indexes only temporary memberships with a non-null `expires_at`.
 - Ordered leader index: `party_leaders(party_id, promoted_at, sort_order, user_id)` (`ix_party_leaders_party_order`) and member roster index `party_members(party_id, joined_at, user_id)` (`ix_party_members_party_joined_at`).
+<!-- public-docs: ignore-end -->
 
 ---
 
@@ -303,6 +308,7 @@ Each newly created party provisions a companion Discord role so members can ment
 
 ---
 
+<!-- public-docs: ignore-start -->
 ## 7. Codebase Layout
 
 Following `docs/Architecture.md`:
@@ -317,3 +323,4 @@ Following `docs/Architecture.md`:
 | **`handlers/`** | `handlers/party/` (`mention.py`, `slash.py`, `common.py`) | Context/guild checks, `<alias>` vs. static subcommand routing, slash autocomplete, modal public embed delivery. |
 | **`cogs/`** | `cogs/party.py` | `@commands.group(name="party")` + `@app_commands` `/party` commands + `PartyExpirationScheduler` silent event-driven expiration sweep. |
 | **`tests/`** | `tests/data/`, `tests/services/party/`, `tests/views/party/`, `tests/handlers/party/`, `tests/cogs/test_party.py` | Full unit/async test coverage across persistence, services, views, handlers, and cogs. |
+<!-- public-docs: ignore-end -->
