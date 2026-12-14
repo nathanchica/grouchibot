@@ -1,5 +1,6 @@
 import logging
 import time
+from typing import assert_never
 
 import discord
 from cachetools import LRUCache
@@ -14,6 +15,7 @@ from core.command_resolution import (
     extract_interaction_option_value,
     interaction_timing_key,
     record_actor_if_guild_human,
+    resolve_channel_id,
     resolve_guild_id,
     resolve_interaction_command_name,
 )
@@ -23,6 +25,8 @@ from data.metrics.constants import (
     autocomplete_metric_key,
     slash_command_metric_key,
 )
+from data.rotation.cache import peek_cached_channel_binding
+from data.rotation.types import CachedChannelBinding
 from handlers.common import get_command_metric_outcome
 from services.common import (
     AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS,
@@ -106,20 +110,52 @@ class GrouchiCommandTree(app_commands.CommandTree):
         )
 
     @staticmethod
+    def _peek_interaction_channel_binding(*, interaction: discord.Interaction) -> CachedChannelBinding | None:
+        """Looks up the interaction's channel binding in memory with zero database queries."""
+        guild_id = resolve_guild_id(interaction)
+        channel_id = resolve_channel_id(interaction)
+        if guild_id is None or channel_id is None:
+            return None
+        return peek_cached_channel_binding(server_id=guild_id, channel_id=channel_id)
+
+    @staticmethod
     def _resolve_defer_policy(*, interaction: discord.Interaction) -> SlashDeferPolicy:
         command = getattr(interaction, "command", None)
         extras = getattr(command, "extras", None)
-        if isinstance(extras, dict):
-            raw = extras.get(SLASH_DEFER_POLICY_EXTRA_KEY)
-            if isinstance(raw, SlashDeferPolicy):
-                if raw is SlashDeferPolicy.AVAILABILITY_VIEW:
-                    is_public = extract_interaction_option_value(interaction=interaction, option_name="public") is True
-                    return SlashDeferPolicy.PUBLIC if is_public else SlashDeferPolicy.EPHEMERAL
-                if raw is SlashDeferPolicy.PARTY_ADD:
-                    user_opt = extract_interaction_option_value(interaction=interaction, option_name="user")
-                    return SlashDeferPolicy.PUBLIC if user_opt is not None else SlashDeferPolicy.NONE
+        if not isinstance(extras, dict):
+            return SlashDeferPolicy.NONE
+        raw = extras.get(SLASH_DEFER_POLICY_EXTRA_KEY)
+        if not isinstance(raw, SlashDeferPolicy):
+            return SlashDeferPolicy.NONE
+
+        match raw:
+            case SlashDeferPolicy.PUBLIC | SlashDeferPolicy.EPHEMERAL | SlashDeferPolicy.NONE:
                 return raw
-        return SlashDeferPolicy.NONE
+            case SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC:
+                is_public = extract_interaction_option_value(interaction=interaction, option_name="public") is True
+                return SlashDeferPolicy.PUBLIC if is_public else SlashDeferPolicy.EPHEMERAL
+            case SlashDeferPolicy.PUBLIC_IF_USER:
+                user_opt = extract_interaction_option_value(interaction=interaction, option_name="user")
+                return SlashDeferPolicy.PUBLIC if user_opt is not None else SlashDeferPolicy.NONE
+            case SlashDeferPolicy.EPHEMERAL_IF_USER:
+                user_opt = extract_interaction_option_value(interaction=interaction, option_name="user")
+                return SlashDeferPolicy.EPHEMERAL if user_opt is not None else SlashDeferPolicy.NONE
+            case SlashDeferPolicy.PUBLIC_IN_BOUND_ROTATION:
+                binding = GrouchiCommandTree._peek_interaction_channel_binding(interaction=interaction)
+                return (
+                    SlashDeferPolicy.PUBLIC
+                    if binding is not None and binding.is_rotation
+                    else SlashDeferPolicy.EPHEMERAL
+                )
+            case SlashDeferPolicy.PUBLIC_IN_RUNNING_ROTATION:
+                binding = GrouchiCommandTree._peek_interaction_channel_binding(interaction=interaction)
+                return (
+                    SlashDeferPolicy.PUBLIC
+                    if binding is not None and binding.is_running_rotation
+                    else SlashDeferPolicy.EPHEMERAL
+                )
+            case _:
+                assert_never(raw)
 
     @staticmethod
     async def _defer_before_restriction_check(

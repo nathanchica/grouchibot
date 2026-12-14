@@ -222,7 +222,7 @@ class PartyCog(
     @app_commands.command(
         name="add",
         description="(Leader/Admin) Add server members to a party",
-        extras=slash_defer_extras(SlashDeferPolicy.PARTY_ADD),
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC_IF_USER),
     )
     @app_commands.describe(
         alias="The party alias",

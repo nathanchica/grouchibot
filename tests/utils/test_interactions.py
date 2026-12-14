@@ -243,6 +243,16 @@ async def test_edit_original_view_and_send_followup_view_stop_view_on_error():
 
 
 async def test_slash_defer_extras_deferred_mode_tracking_and_ensure_interaction_deferred():
+    assert {policy.name for policy in SlashDeferPolicy} == {
+        "PUBLIC",
+        "EPHEMERAL",
+        "NONE",
+        "EPHEMERAL_UNLESS_PUBLIC",
+        "PUBLIC_IF_USER",
+        "EPHEMERAL_IF_USER",
+        "PUBLIC_IN_BOUND_ROTATION",
+        "PUBLIC_IN_RUNNING_ROTATION",
+    }
     assert slash_defer_extras(SlashDeferPolicy.PUBLIC) == {
         SLASH_DEFER_POLICY_EXTRA_KEY: SlashDeferPolicy.PUBLIC,
     }

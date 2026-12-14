@@ -1,6 +1,7 @@
 import logging
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import discord
 import pytest
@@ -256,6 +257,7 @@ def _make_policy_interaction(
     bot: GrouchiBot,
     policy: object,
     guild: MagicMock | None = None,
+    channel_id: int | None = None,
     data: dict[str, object] | None = None,
     interaction_type: discord.InteractionType = discord.InteractionType.application_command,
 ) -> MagicMock:
@@ -272,6 +274,8 @@ def _make_policy_interaction(
         interaction_type=interaction_type,
         command=cmd,
     )
+    ix.channel = None
+    ix.channel_id = channel_id
     ix.extras = {}
     ix.data = data or {"name": "test", "type": 1, "options": []}
     ix.response.defer = AsyncMock(side_effect=lambda **_k: ix.response.is_done.configure_mock(return_value=True))
@@ -325,10 +329,10 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
     eph_ix.edit_original_response.assert_awaited_once()
     assert eph_ix.edit_original_response.await_args.kwargs["content"] == GENERIC_ERROR
 
-    # 3. AVAILABILITY_VIEW branches on `public` option
+    # 3. EPHEMERAL_UNLESS_PUBLIC branches on `public` option
     avail_priv_ix = _make_policy_interaction(
         bot=bot,
-        policy=SlashDeferPolicy.AVAILABILITY_VIEW,
+        policy=SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC,
         guild=guild,
         data={"name": "availability", "type": 1, "options": [{"name": "view", "type": 1, "options": []}]},
     )
@@ -338,7 +342,7 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
 
     avail_pub_ix = _make_policy_interaction(
         bot=bot,
-        policy=SlashDeferPolicy.AVAILABILITY_VIEW,
+        policy=SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC,
         guild=guild,
         data={
             "name": "availability",
@@ -350,10 +354,10 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
         assert await bot.tree.interaction_check(avail_pub_ix) is True
     avail_pub_ix.response.defer.assert_awaited_once_with()
 
-    # 4. PARTY_ADD branches on `user` option
+    # 4. PUBLIC_IF_USER branches on `user` option
     add_modal_ix = _make_policy_interaction(
         bot=bot,
-        policy=SlashDeferPolicy.PARTY_ADD,
+        policy=SlashDeferPolicy.PUBLIC_IF_USER,
         guild=guild,
         data={"name": "party", "type": 1, "options": [{"name": "add", "type": 1, "options": []}]},
     )
@@ -364,7 +368,7 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
 
     add_direct_ix = _make_policy_interaction(
         bot=bot,
-        policy=SlashDeferPolicy.PARTY_ADD,
+        policy=SlashDeferPolicy.PUBLIC_IF_USER,
         guild=guild,
         data={
             "name": "party",
@@ -375,6 +379,44 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
     with patch("core.command_tree.check_user_restriction", new=AsyncMock(return_value=None)) as mock_chk:
         assert await bot.tree.interaction_check(add_direct_ix) is True
     add_direct_ix.response.defer.assert_awaited_once_with()
+    assert mock_chk.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
+
+    # 5. EPHEMERAL_IF_USER branches on `user` option
+    eph_modal_ix = _make_policy_interaction(
+        bot=bot,
+        policy=SlashDeferPolicy.EPHEMERAL_IF_USER,
+        guild=guild,
+        data={
+            "name": "rotation",
+            "type": 1,
+            "options": [{"name": "member", "type": 2, "options": [{"name": "add", "type": 1, "options": []}]}],
+        },
+    )
+    with patch("core.command_tree.check_user_restriction", new=AsyncMock(return_value=None)) as mock_chk:
+        assert await bot.tree.interaction_check(eph_modal_ix) is True
+    eph_modal_ix.response.defer.assert_not_awaited()
+    assert "timeout" not in mock_chk.await_args.kwargs
+
+    eph_direct_ix = _make_policy_interaction(
+        bot=bot,
+        policy=SlashDeferPolicy.EPHEMERAL_IF_USER,
+        guild=guild,
+        data={
+            "name": "rotation",
+            "type": 1,
+            "options": [
+                {
+                    "name": "member",
+                    "type": 2,
+                    "options": [{"name": "add", "type": 1, "options": [{"name": "user", "type": 6, "value": "333"}]}],
+                }
+            ],
+        },
+    )
+    with patch("core.command_tree.check_user_restriction", new=AsyncMock(return_value=None)) as mock_chk:
+        assert await bot.tree.interaction_check(eph_direct_ix) is True
+    eph_direct_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+    assert get_interaction_deferred_mode(interaction=eph_direct_ix) is DeferredNoticeMode.EPHEMERAL_THINKING
     assert mock_chk.await_args.kwargs["timeout"] == COLD_START_RESTRICTION_LOOKUP_SECONDS
 
     # 5. Autocomplete runs restriction check with bounded timeout and warning logging on cold timeout
@@ -406,3 +448,105 @@ async def test_command_tree_interaction_check_early_defer_policies_and_deferred_
         assert await bot.tree.interaction_check(fail_defer_ix) is False
     mock_chk.assert_not_awaited()
     assert any("Failed to defer app command" in rec.message for rec in caplog.records)
+
+
+async def test_command_tree_rotation_channel_defer_policies_use_cache_with_zero_db_calls():
+    from data.party.constants import PartyKind
+    from data.rotation.cache import (
+        clear_rotation_channel_cache,
+        load_rotation_channel_cache,
+        put_cached_channel_binding,
+    )
+    from data.rotation.constants import RotationStatus
+    from data.rotation.types import CachedChannelBinding
+    from utils.interactions import DeferredNoticeMode, SlashDeferPolicy, get_interaction_deferred_mode
+
+    bot = GrouchiBot(connect_db=False)
+    guild = make_mock_guild(guild_id=111)
+
+    clear_rotation_channel_cache()
+    try:
+        # Unloaded cache -> both bound and running rotation policies defer ephemerally.
+        for policy in (SlashDeferPolicy.PUBLIC_IN_BOUND_ROTATION, SlashDeferPolicy.PUBLIC_IN_RUNNING_ROTATION):
+            unloaded_ix = _make_policy_interaction(bot=bot, policy=policy, guild=guild, channel_id=501)
+            with patch("core.command_tree.check_user_restriction", new=AsyncMock(return_value=None)):
+                assert await bot.tree.interaction_check(unloaded_ix) is True
+            unloaded_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+            assert get_interaction_deferred_mode(interaction=unloaded_ix) is DeferredNoticeMode.EPHEMERAL_THINKING
+
+        # Preload empty authoritative cache, then populate standard party, stopped rotation, and running rotation.
+        with patch("data.rotation.cache.run_read", new=AsyncMock(return_value=[])):
+            await load_rotation_channel_cache()
+
+        put_cached_channel_binding(
+            binding=CachedChannelBinding(
+                server_id=111,
+                channel_id=500,
+                party_id=uuid4(),
+                party_kind=PartyKind.STANDARD,
+                alias="std",
+                rotation_status=None,
+            )
+        )
+        put_cached_channel_binding(
+            binding=CachedChannelBinding(
+                server_id=111,
+                channel_id=501,
+                party_id=uuid4(),
+                party_kind=PartyKind.ROTATION,
+                alias="stopped",
+                rotation_status=RotationStatus.STOPPED,
+            )
+        )
+        put_cached_channel_binding(
+            binding=CachedChannelBinding(
+                server_id=111,
+                channel_id=502,
+                party_id=uuid4(),
+                party_kind=PartyKind.ROTATION,
+                alias="running",
+                rotation_status=RotationStatus.RUNNING,
+            )
+        )
+
+        # Standard party or unbound channel or missing channel_id -> ephemeral for both policies.
+        for cid in (500, 999, None):
+            for policy in (SlashDeferPolicy.PUBLIC_IN_BOUND_ROTATION, SlashDeferPolicy.PUBLIC_IN_RUNNING_ROTATION):
+                ix = _make_policy_interaction(bot=bot, policy=policy, guild=guild, channel_id=cid)
+                with patch("core.command_tree.check_user_restriction", new=AsyncMock(return_value=None)):
+                    assert await bot.tree.interaction_check(ix) is True
+                ix.response.defer.assert_awaited_once_with(ephemeral=True)
+                assert get_interaction_deferred_mode(interaction=ix) is DeferredNoticeMode.EPHEMERAL_THINKING
+
+        # Stopped rotation -> PUBLIC_IN_BOUND_ROTATION defers publicly, PUBLIC_IN_RUNNING_ROTATION defers ephemerally.
+        stopped_bound_ix = _make_policy_interaction(
+            bot=bot,
+            policy=SlashDeferPolicy.PUBLIC_IN_BOUND_ROTATION,
+            guild=guild,
+            channel_id=501,
+        )
+        with patch("core.command_tree.check_user_restriction", new=AsyncMock(return_value=None)):
+            assert await bot.tree.interaction_check(stopped_bound_ix) is True
+        stopped_bound_ix.response.defer.assert_awaited_once_with()
+        assert get_interaction_deferred_mode(interaction=stopped_bound_ix) is DeferredNoticeMode.PUBLIC_THINKING
+
+        stopped_running_ix = _make_policy_interaction(
+            bot=bot,
+            policy=SlashDeferPolicy.PUBLIC_IN_RUNNING_ROTATION,
+            guild=guild,
+            channel_id=501,
+        )
+        with patch("core.command_tree.check_user_restriction", new=AsyncMock(return_value=None)):
+            assert await bot.tree.interaction_check(stopped_running_ix) is True
+        stopped_running_ix.response.defer.assert_awaited_once_with(ephemeral=True)
+        assert get_interaction_deferred_mode(interaction=stopped_running_ix) is DeferredNoticeMode.EPHEMERAL_THINKING
+
+        # Running rotation -> both policies defer publicly.
+        for policy in (SlashDeferPolicy.PUBLIC_IN_BOUND_ROTATION, SlashDeferPolicy.PUBLIC_IN_RUNNING_ROTATION):
+            running_ix = _make_policy_interaction(bot=bot, policy=policy, guild=guild, channel_id=502)
+            with patch("core.command_tree.check_user_restriction", new=AsyncMock(return_value=None)):
+                assert await bot.tree.interaction_check(running_ix) is True
+            running_ix.response.defer.assert_awaited_once_with()
+            assert get_interaction_deferred_mode(interaction=running_ix) is DeferredNoticeMode.PUBLIC_THINKING
+    finally:
+        clear_rotation_channel_cache()

@@ -29,7 +29,7 @@ class AvailabilityCog(
     @app_commands.command(
         name="view",
         description="View your availability (or another member's)",
-        extras=slash_defer_extras(SlashDeferPolicy.AVAILABILITY_VIEW),
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC),
     )
     @app_commands.describe(
         user="Server member to inspect (defaults to yourself)",

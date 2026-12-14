@@ -30,7 +30,12 @@ from utils.timezone import get_timezone_info
 from views import common as common_views
 from views.availability import modals as modals_module
 from views.availability.confirm_view import AvailabilityEditConfirmView
-from views.availability.modals import SpecialAvailabilityModal, WeeklyAvailabilityModal, build_availability_modal
+from views.availability.modals import (
+    ROTATION_CONTINUOUS_SHIFT_WARNING,
+    SpecialAvailabilityModal,
+    WeeklyAvailabilityModal,
+    build_availability_modal,
+)
 from views.common import CALLER_ONLY_USER_CONTROL_ERROR, format_timeout_notice
 
 
@@ -90,6 +95,9 @@ def test_availability_modals_prefill_and_respect_discord_limits() -> None:
     assert len(empty_weekly.schedule_label.description) <= 100
     assert empty_weekly.children == [empty_weekly.schedule_label, empty_weekly.examples_display]
     assert isinstance(empty_weekly.examples_display, discord.ui.TextDisplay)
+    assert ROTATION_CONTINUOUS_SHIFT_WARNING in empty_weekly.examples_display.content
+    assert "18 hours" in empty_weekly.examples_display.content
+    assert "—" not in empty_weekly.examples_display.content
     assert len(empty_weekly.examples_display.content) <= 4000
     assert len(empty_weekly.to_components()) <= 5
 
@@ -126,6 +134,9 @@ def test_availability_modals_prefill_and_respect_discord_limits() -> None:
     assert len(special_modal.schedule_label.description) <= 100
     assert special_modal.children == [special_modal.schedule_label, special_modal.examples_display]
     assert isinstance(special_modal.examples_display, discord.ui.TextDisplay)
+    assert ROTATION_CONTINUOUS_SHIFT_WARNING in special_modal.examples_display.content
+    assert "18 hours" in special_modal.examples_display.content
+    assert "—" not in special_modal.examples_display.content
     assert len(special_modal.examples_display.content) <= 4000
     assert len(special_modal.to_components()) <= 5
 
