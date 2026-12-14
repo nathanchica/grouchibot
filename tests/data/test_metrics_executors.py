@@ -5,7 +5,14 @@ from unittest.mock import AsyncMock, MagicMock
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.metrics.constants import MetricActorType, MetricUserType
+from data.metrics.constants import (
+    METRIC_KEY_MAX_LENGTH,
+    METRIC_KEY_PATTERN,
+    PASSIVE_METRIC_KEYS,
+    MetricActorType,
+    MetricName,
+    MetricUserType,
+)
 from data.metrics.executors import (
     select_domain_usage_totals,
     select_usage_actor_days,
@@ -19,6 +26,7 @@ from data.metrics.executors import (
 )
 from data.metrics.models import UsageDailyActor, UsageDailyCounter, UsageDailySnapshot
 from data.metrics.types import ActorActivityInput, ActorDayRecord, CounterIncrementInput, GuildSnapshotInput
+from data.party.constants import PartyKind
 
 
 def _compile_pg(statement: object) -> tuple[str, dict[str, object]]:
@@ -118,6 +126,12 @@ async def test_upsert_daily_snapshot_rows_aggregates_party_and_config_state():
         curr_time=curr_time,
     )
     assert inserted == 2
+    party_count_sql, party_count_params = _compile_pg(session.execute.await_args_list[0].args[0])
+    assert "parties.party_kind =" in party_count_sql
+    assert PartyKind.STANDARD in party_count_params.values()
+    member_count_sql, member_count_params = _compile_pg(session.execute.await_args_list[1].args[0])
+    assert "parties.party_kind =" in member_count_sql
+    assert PartyKind.STANDARD in member_count_params.values()
     upsert_sql, upsert_params = _compile_pg(session.execute.await_args_list[2].args[0])
     assert "INSERT INTO usage_daily_snapshots" in upsert_sql
     assert "ON CONFLICT (day, server_id) DO UPDATE" in upsert_sql
@@ -221,6 +235,12 @@ async def test_select_usage_counters_actors_snapshots_and_domain_totals():
     assert domain_totals.avg_fame_message_joins == 1.5
     assert domain_totals.active_parties_by_category == (("boss", 2),)
     assert domain_totals.active_party_members == 9
+    party_cat_sql, party_cat_params = _compile_pg(session.execute.await_args_list[3].args[0])
+    assert "parties.party_kind =" in party_cat_sql
+    assert PartyKind.STANDARD in party_cat_params.values()
+    member_totals_sql, member_totals_params = _compile_pg(session.scalar.await_args.args[0])
+    assert "parties.party_kind =" in member_totals_sql
+    assert PartyKind.STANDARD in member_totals_params.values()
 
 
 async def test_upsert_daily_actor_rows_preserves_first_seen_at_and_chunks_large_batches():
@@ -312,3 +332,33 @@ async def test_select_usage_counter_totals_and_actor_days_compile_sql_aggregatio
     ]
     a_sql, _ = _compile_pg(session.execute.await_args_list[1].args[0])
     assert "GROUP BY usage_daily_actors.day, usage_daily_actors.user_id" in a_sql
+
+
+def test_rotation_metric_names_follow_key_contract_and_are_active():
+    import re
+
+    pattern = re.compile(METRIC_KEY_PATTERN)
+    for key in MetricName:
+        assert len(key.value) <= METRIC_KEY_MAX_LENGTH
+        assert pattern.fullmatch(key.value) is not None
+
+    expected_rotation_keys = {
+        MetricName.ROTATION_CREATED,
+        MetricName.ROTATION_DELETED,
+        MetricName.ROTATION_STARTED,
+        MetricName.ROTATION_STOPPED,
+        MetricName.ROTATION_AUTO_STOPPED,
+        MetricName.ROTATION_MEMBER_JOINED,
+        MetricName.ROTATION_MEMBER_LEFT,
+        MetricName.ROTATION_MEMBER_ADDED,
+        MetricName.ROTATION_MEMBER_REMOVED,
+        MetricName.ROTATION_SHIFT_CLAIMED,
+        MetricName.ROTATION_SHIFT_CONFIRMED,
+        MetricName.ROTATION_SHIFT_DECLINED,
+        MetricName.ROTATION_SHIFT_COVER_REQUESTED,
+        MetricName.ROTATION_SHIFT_AUTO_VACATED,
+        MetricName.ROTATION_FILL_ESCALATED,
+        MetricName.ROTATION_STICKY_REPOSTED,
+    }
+    assert expected_rotation_keys <= set(MetricName)
+    assert expected_rotation_keys.isdisjoint(PASSIVE_METRIC_KEYS)

@@ -52,6 +52,7 @@ async def move_member_between_parties(
         from_party=from_party,
         to_party=to_party,
         expired_warnings_out=expired_warnings,
+        action="move",
     ) as (loaded_from, loaded_to, locked_now):
         await ensure_leader_or_admin(ctx=party_ctx, party=loaded_to, actor=actor, action="move")
         if loaded_from.id is None:

@@ -62,6 +62,7 @@ class PartyErrorCode(StrEnum):
     NOT_MEMBER = "party_not_member"
     TARGET_NOT_MEMBER = "party_target_not_member"
     SAME_PARTY = "party_same_party"
+    ROTATION_PARTY = "party_rotation_party"
 
 
 _PARTY_PARSE_ERROR_CODES: Final[frozenset[PartyErrorCode]] = frozenset(
@@ -280,6 +281,24 @@ class PartyError(ServiceError[PartyCode, PartyContext]):
     @classmethod
     def same_party(cls, *, alias: str | None = None) -> Self:
         return cls(code=PartyErrorCode.SAME_PARTY, context=PartyErrorContext(alias=alias))
+
+    @classmethod
+    def rotation_party(
+        cls,
+        *,
+        alias: str,
+        action: str | None = None,
+        channel_id: int | str | None = None,
+    ) -> Self:
+        """Builds an error when a `/party` command targets a rotation instead of a standard party."""
+        return cls(
+            code=PartyErrorCode.ROTATION_PARTY,
+            context=PartyErrorContext(
+                alias=alias,
+                action=action,
+                channel_id=str(channel_id) if channel_id is not None else None,
+            ),
+        )
 
     @classmethod
     def capacity_reached(
