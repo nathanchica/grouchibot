@@ -224,8 +224,10 @@ async def test_select_rotation_summary_with_and_without_member_check():
     assert summary.team_count == 1
     assert summary.slot_count == 3
 
-    summary_sql, _ = _compile_pg(session.execute.await_args_list[0].args[0])
+    summary_sql, summary_params = _compile_pg(session.execute.await_args_list[0].args[0])
     assert "EXISTS (SELECT" in summary_sql
+    assert summary_sql.count("party_members.membership_type =") == 2
+    assert list(summary_params.values()).count(PartyMembershipType.PERMANENT) == 2
     teams_sql, teams_params = _compile_pg(session.execute.await_args_list[1].args[0])
     assert "FROM rotation_teams WHERE rotation_teams.rotation_id =" in teams_sql
     assert "ORDER BY rotation_teams.sort_order ASC, rotation_teams.id ASC" in teams_sql
@@ -289,8 +291,10 @@ async def test_count_and_select_rotations_page():
             leader_ids=(222,),
         )
     ]
-    page_sql, _ = _compile_pg(session.execute.await_args.args[0])
+    page_sql, page_params = _compile_pg(session.execute.await_args.args[0])
     assert "ORDER BY parties.alias ASC" in page_sql
+    assert "party_members.membership_type =" in page_sql
+    assert PartyMembershipType.PERMANENT in page_params.values()
 
 
 async def test_count_and_select_rotation_members_page():
@@ -302,8 +306,10 @@ async def test_count_and_select_rotation_members_page():
 
     session.scalar.return_value = 3
     assert await count_rotation_members(session=session, rotation_id=rid) == 3
-    count_sql, _ = _compile_pg(session.scalar.await_args.args[0])
+    count_sql, count_params = _compile_pg(session.scalar.await_args.args[0])
     assert "FROM party_members WHERE party_members.party_id =" in count_sql
+    assert "party_members.membership_type =" in count_sql
+    assert list(count_params.values()) == [rid, PartyMembershipType.PERMANENT]
 
     member = PartyMember(
         party_id=rid,
@@ -322,8 +328,10 @@ async def test_count_and_select_rotation_members_page():
         leaders_first=True,
     )
     assert leaders_first_rows == [member]
-    lf_sql, _ = _compile_pg(session.scalars.await_args.args[0])
+    lf_sql, lf_params = _compile_pg(session.scalars.await_args.args[0])
     assert "LEFT OUTER JOIN party_leaders" in lf_sql
+    assert "party_members.membership_type =" in lf_sql
+    assert PartyMembershipType.PERMANENT in lf_params.values()
     assert "ORDER BY CASE WHEN (party_leaders.user_id IS NOT NULL)" in lf_sql
 
     session.scalars.reset_mock()

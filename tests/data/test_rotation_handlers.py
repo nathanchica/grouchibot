@@ -292,6 +292,24 @@ async def test_create_rotation_provisions_defaults_and_syncs_cache(monkeypatch: 
             curr_time=t0,
         )
 
+    monkeypatch.setattr(
+        executors,
+        "insert_rotation",
+        AsyncMock(side_effect=_integrity_error(sqlstate="23505", constraint_name="uq_parties_server_channel_id")),
+    )
+    with pytest.raises(PartyChannelAlreadyAssignedError) as race_exc:
+        await create_rotation(
+            server_id=111,
+            name="Henesys",
+            alias="hene",
+            creator_id=222,
+            channel_id=555,
+            curr_time=t0,
+        )
+    assert race_exc.value.channel_id == 555
+    assert race_exc.value.owner_alias is None
+    assert race_exc.value.owner_party_kind is None
+
 
 async def test_update_and_delete_rotation_cache_and_validation(monkeypatch: pytest.MonkeyPatch):
     t0 = datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC)

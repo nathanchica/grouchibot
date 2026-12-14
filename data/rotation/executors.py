@@ -112,7 +112,10 @@ def _rotation_member_count_subquery() -> object:
     return (
         select(func.count())
         .select_from(PartyMember)
-        .where(PartyMember.party_id == Rotation.id)
+        .where(
+            PartyMember.party_id == Rotation.id,
+            PartyMember.membership_type == PartyMembershipType.PERMANENT,
+        )
         .correlate(Rotation)
         .scalar_subquery()
     )
@@ -371,6 +374,7 @@ async def select_rotation_summary(
         .where(
             PartyMember.party_id == Rotation.id,
             PartyMember.user_id == member_user_id,
+            PartyMember.membership_type == PartyMembershipType.PERMANENT,
         )
         .label("is_member")
         if member_user_id is not None
@@ -551,7 +555,14 @@ async def count_rotation_members(
     Returns:
         Number of `PartyMember` rows belonging to `rotation_id`.
     """
-    statement = select(func.count()).select_from(PartyMember).where(PartyMember.party_id == rotation_id)
+    statement = (
+        select(func.count())
+        .select_from(PartyMember)
+        .where(
+            PartyMember.party_id == rotation_id,
+            PartyMember.membership_type == PartyMembershipType.PERMANENT,
+        )
+    )
     count = await session.scalar(statement)
     return int(count or 0)
 
@@ -578,7 +589,14 @@ async def select_rotation_members_page(
     """
     if limit <= 0:
         return []
-    statement = select(PartyMember).where(PartyMember.party_id == rotation_id).execution_options(populate_existing=True)
+    statement = (
+        select(PartyMember)
+        .where(
+            PartyMember.party_id == rotation_id,
+            PartyMember.membership_type == PartyMembershipType.PERMANENT,
+        )
+        .execution_options(populate_existing=True)
+    )
     if leaders_first:
         statement = statement.outerjoin(
             PartyLeader,

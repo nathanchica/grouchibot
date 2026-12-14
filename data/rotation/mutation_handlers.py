@@ -66,7 +66,13 @@ def _translate_rotation_unique_error(
         return DuplicateRecordError(f"Rotation role_id '{role_label}' is already assigned in server '{server_id}'")
     if is_unique_violation(exc=err, constraint_name="uq_parties_server_channel_id"):
         if isinstance(channel_id, int) and not isinstance(channel_id, bool):
-            return PartyChannelAlreadyAssignedError(channel_id=channel_id, owner_alias=None)
+            # uq_parties_server_channel_id spans both standard parties and rotations,
+            # so the winning owner's kind is unknown when a concurrent insert/update races.
+            return PartyChannelAlreadyAssignedError(
+                channel_id=channel_id,
+                owner_alias=None,
+                owner_party_kind=None,
+            )
         return DuplicateRecordError(f"Channel is already assigned in server '{server_id}'")
     if is_unique_violation(exc=err):
         return DuplicateRecordError("Duplicate rotation record")
