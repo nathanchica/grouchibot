@@ -204,6 +204,7 @@ def test_capacity_errors_record_metadata():
     assert isinstance(chan_known, DuplicateRecordError)
     assert chan_known.channel_id == 555
     assert chan_known.owner_alias == "boss1"
+    assert chan_known.owner_party_kind is None
     assert str(chan_known) == "Channel '555' is already assigned to party 'boss1'"
     assert not is_database_error(exc=chan_known)
     assert not is_retryable_database_error(exc=chan_known)
@@ -212,9 +213,26 @@ def test_capacity_errors_record_metadata():
     assert isinstance(chan_unknown, DuplicateRecordError)
     assert chan_unknown.channel_id == 555
     assert chan_unknown.owner_alias is None
+    assert chan_unknown.owner_party_kind is None
     assert str(chan_unknown) == "Channel '555' is already assigned to another party"
     assert not is_database_error(exc=chan_unknown)
     assert not is_retryable_database_error(exc=chan_unknown)
+
+    rot_known = PartyChannelAlreadyAssignedError(
+        channel_id=555,
+        owner_alias="rot1",
+        owner_party_kind="rotation",
+    )
+    assert isinstance(rot_known, DuplicateRecordError)
+    assert rot_known.owner_alias == "rot1"
+    assert rot_known.owner_party_kind == "rotation"
+    assert str(rot_known) == "Channel '555' is already assigned to rotation 'rot1'"
+
+    rot_unknown = PartyChannelAlreadyAssignedError(channel_id=555, owner_party_kind="rotation")
+    assert isinstance(rot_unknown, DuplicateRecordError)
+    assert rot_unknown.owner_alias is None
+    assert rot_unknown.owner_party_kind == "rotation"
+    assert str(rot_unknown) == "Channel '555' is already assigned to another rotation"
 
     tz_required = UserTimezoneRequiredError(user_id=222)
     assert isinstance(tz_required, ValueError)

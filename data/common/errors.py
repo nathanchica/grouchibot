@@ -82,15 +82,23 @@ class UserCharacterAlreadyRegisteredError(DuplicateRecordError):
 
 
 class PartyChannelAlreadyAssignedError(DuplicateRecordError):
-    """Raised when a Discord channel or thread is already attached to another party in the server."""
+    """Raised when a Discord channel or thread is already attached to another party or rotation in the server."""
 
-    def __init__(self, *, channel_id: int, owner_alias: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        channel_id: int,
+        owner_alias: str | None = None,
+        owner_party_kind: str | None = None,
+    ) -> None:
         self.channel_id = channel_id
         self.owner_alias = owner_alias
+        self.owner_party_kind = owner_party_kind
+        owner_label = "rotation" if owner_party_kind == "rotation" else "party"
         if owner_alias is not None:
-            message = f"Channel '{channel_id}' is already assigned to party '{owner_alias}'"
+            message = f"Channel '{channel_id}' is already assigned to {owner_label} '{owner_alias}'"
         else:
-            message = f"Channel '{channel_id}' is already assigned to another party"
+            message = f"Channel '{channel_id}' is already assigned to another {owner_label}"
         super().__init__(message)
 
 

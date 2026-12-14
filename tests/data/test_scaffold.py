@@ -64,8 +64,29 @@ from data.party.types import (
     UpdatePartyMemberResult,
     UpdatePartyResult,
 )
-from data.rotation.constants import RotationStatus
-from data.rotation.types import CachedChannelBinding, ClaimableGapDescriptor, StickyChannelState
+from data.rotation.constants import (
+    DEFAULT_ROTATION_MEMBERS_PAGE_SIZE,
+    DEFAULT_ROTATION_PAGE_SIZE,
+    ROTATION_MEMBERS_PAGE_SIZE,
+    RotationCheckinStatus,
+    RotationStatus,
+)
+from data.rotation.models import Rotation
+from data.rotation.types import (
+    CachedChannelBinding,
+    ClaimableGapDescriptor,
+    CreateRotationLeadersResult,
+    CreateRotationMembersResult,
+    DeleteRotationLeadersResult,
+    RemoveRotationMemberResult,
+    RotationListEntry,
+    RotationListPage,
+    RotationMembersPage,
+    RotationSummary,
+    RotationTeamSummary,
+    StickyChannelState,
+    VacatedRotationShift,
+)
 
 EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
     "data.availability.queries": {
@@ -166,6 +187,21 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
     "data.metrics.mutations": {
         "flush_usage_metrics",
         "record_daily_guild_snapshots",
+    },
+    "data.rotation.queries": {
+        "get_rotation",
+        "get_rotations",
+        "get_rotation_summary",
+        "get_rotation_members",
+    },
+    "data.rotation.mutations": {
+        "create_rotation",
+        "update_rotation",
+        "delete_rotation",
+        "create_rotation_members",
+        "remove_rotation_member",
+        "create_rotation_leaders",
+        "delete_rotation_leaders",
     },
 }
 
@@ -274,6 +310,26 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
     "data.rotation.executors": {
         "select_all_channel_bindings",
         "select_server_channel_bindings",
+        "select_channel_binding_by_channel_id",
+        "select_rotation",
+        "resolve_rotation_id",
+        "select_rotation_summary",
+        "count_rotations",
+        "select_rotations_page",
+        "count_rotation_members",
+        "select_rotation_members_page",
+        "lock_rotation_for_update",
+        "insert_rotation",
+        "update_rotation_party_row",
+        "touch_rotation_updated_at",
+        "delete_rotation_row",
+        "insert_rotation_member_rows",
+        "delete_rotation_member_row",
+        "delete_rotation_slot_priorities_for_user",
+        "clear_rotation_slot_seeds_for_user",
+        "vacate_rotation_shifts_for_user",
+        "insert_rotation_leader_rows",
+        "delete_rotation_leader_rows",
     },
 }
 
@@ -386,6 +442,8 @@ def test_scaffold_constants_and_common_types():
     assert DEFAULT_FAME_BOARD_PAGE_SIZE == 10
     assert DEFAULT_PARTY_PAGE_SIZE == 25
     assert DEFAULT_PARTY_MEMBERS_PAGE_SIZE == PARTY_MEMBERS_PAGE_SIZE == 15
+    assert DEFAULT_ROTATION_PAGE_SIZE == 25
+    assert DEFAULT_ROTATION_MEMBERS_PAGE_SIZE == ROTATION_MEMBERS_PAGE_SIZE == 15
     assert PartyMembershipUpdate == (PermanentMembership | TemporaryMembership)
 
 
@@ -723,6 +781,126 @@ def test_rotation_cache_dataclasses_are_frozen():
         (binding, "alias", "other"),
         (gap, "slot_name", "Bottom"),
         (sticky, "last_seen_message_id", 888),
+    ):
+        assert dataclasses.is_dataclass(obj)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(obj, field_name, new_value)
+
+
+def test_rotation_result_dataclasses_are_frozen():
+    curr_time = datetime.now(UTC)
+    rotation_id = uuid4()
+    team_id = uuid4()
+    slot_id = uuid4()
+    shift_id = uuid4()
+
+    rotation = Rotation(
+        id=rotation_id,
+        server_id=111,
+        party_kind=PartyKind.ROTATION,
+        status=RotationStatus.STOPPED,
+    )
+    member = PartyMember(
+        party_id=rotation_id,
+        user_id=222,
+        membership_type=PartyMembershipType.PERMANENT,
+        joined_at=curr_time,
+    )
+    team_summary = RotationTeamSummary(team_id=team_id, name="Team 1", sort_order=1, slot_count=2)
+    list_entry = RotationListEntry(
+        rotation_id=rotation_id,
+        server_id=111,
+        name="Henesys",
+        alias="hene",
+        access=PartyAccess.PUBLIC,
+        channel_id=555,
+        status=RotationStatus.STOPPED,
+        team_count=1,
+        slot_count=2,
+        member_count=3,
+        leader_ids=(222,),
+    )
+    list_page = RotationListPage(
+        entries=(list_entry,),
+        page=0,
+        page_size=25,
+        total_count=1,
+        total_pages=1,
+    )
+    summary = RotationSummary(
+        rotation_id=rotation_id,
+        server_id=111,
+        name="Henesys",
+        alias="hene",
+        access=PartyAccess.PUBLIC,
+        description=None,
+        role_id=None,
+        channel_id=555,
+        status=RotationStatus.STOPPED,
+        horizon_end_utc=None,
+        sticky_message_id=None,
+        started_at=None,
+        leader_ids=(222,),
+        member_count=3,
+        teams=(team_summary,),
+        is_member=True,
+    )
+    assert summary.team_count == 1
+    assert summary.slot_count == 2
+
+    members_page = RotationMembersPage(
+        members=(member,),
+        page=0,
+        page_size=15,
+        total_count=1,
+        total_pages=1,
+    )
+    vacated_shift = VacatedRotationShift(
+        shift_id=shift_id,
+        slot_id=slot_id,
+        user_id=222,
+        original_start_utc=curr_time - timedelta(hours=1),
+        original_end_utc=curr_time + timedelta(hours=1),
+        vacated_start_utc=curr_time,
+        vacated_end_utc=curr_time + timedelta(hours=1),
+        was_active=True,
+        checkin_status=RotationCheckinStatus.CONFIRMED,
+        checkin_message_id=999,
+    )
+
+    for obj, field_name, new_value in (
+        (team_summary, "slot_count", 5),
+        (list_entry, "member_count", 9),
+        (list_page, "total_count", 9),
+        (summary, "member_count", 9),
+        (members_page, "total_count", 9),
+        (
+            CreateRotationMembersResult(rotation=rotation, created_user_ids=(222,), skipped_user_ids=()),
+            "created_user_ids",
+            (),
+        ),
+        (vacated_shift, "was_active", False),
+        (
+            RemoveRotationMemberResult(
+                rotation=rotation,
+                removed=True,
+                priorities_deleted=1,
+                cleared_seed_slot_ids=(slot_id,),
+                vacated_shifts=(vacated_shift,),
+            ),
+            "removed",
+            False,
+        ),
+        (
+            CreateRotationLeadersResult(rotation=rotation, created_user_ids=(222,), skipped_user_ids=()),
+            "created_user_ids",
+            (),
+        ),
+        (
+            DeleteRotationLeadersResult(rotation=rotation, deleted_user_ids=(222,), skipped_user_ids=()),
+            "deleted_user_ids",
+            (),
+        ),
     ):
         assert dataclasses.is_dataclass(obj)
         with pytest.raises(dataclasses.FrozenInstanceError):
