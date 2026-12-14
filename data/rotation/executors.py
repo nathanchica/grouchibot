@@ -5,6 +5,7 @@ from uuid import UUID
 
 from sqlalchemy import case, delete, exists, func, insert, literal, select, update
 from sqlalchemy.dialects.postgresql import aggregate_order_by
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -12,8 +13,15 @@ from data.common.types import UNSET, UnsetType
 from data.common.validators import ensure_utc_datetime
 from data.party.constants import PartyAccess, PartyKind, PartyMembershipType
 from data.party.models import Party, PartyLeader, PartyMember
-from data.rotation.constants import RotationCheckinStatus, RotationStatus
-from data.rotation.models import Rotation, RotationShift, RotationSlot, RotationSlotPriority, RotationTeam
+from data.rotation.constants import RotationCheckinStatus, RotationFillStatus, RotationStatus
+from data.rotation.models import (
+    Rotation,
+    RotationFillRequest,
+    RotationShift,
+    RotationSlot,
+    RotationSlotPriority,
+    RotationTeam,
+)
 from data.rotation.types import (
     CachedChannelBinding,
     RotationListEntry,
@@ -827,7 +835,17 @@ async def insert_rotation_member_rows(
         }
         for member in members
     ]
-    await session.execute(insert(PartyMember).values(rows))
+    statement = pg_insert(PartyMember).values(rows)
+    statement = statement.on_conflict_do_update(
+        index_elements=[PartyMember.party_id, PartyMember.user_id],
+        set_={
+            "membership_type": statement.excluded.membership_type,
+            "bio": statement.excluded.bio,
+            "joined_at": statement.excluded.joined_at,
+            "expires_at": statement.excluded.expires_at,
+        },
+    )
+    await session.execute(statement)
 
 
 async def delete_rotation_member_row(
@@ -927,7 +945,7 @@ async def vacate_rotation_shifts_for_user(
     user_id: int,
     curr_time: datetime,
 ) -> list[VacatedRotationShift]:
-    """Truncates active shifts at `curr_time` and deletes upcoming shifts for `user_id` in `rotation_id`.
+    """Truncates active shifts at `curr_time`, deletes upcoming shifts, and cancels linked active fill requests.
 
     Completed historical shifts (`end_utc <= curr_time`) are left untouched.
 
@@ -940,9 +958,7 @@ async def vacate_rotation_shifts_for_user(
     Returns:
         List of `VacatedRotationShift` summaries ordered by `vacated_start_utc`, `slot_id`, and `shift_id`.
     """
-    vacated: list[VacatedRotationShift] = []
-
-    active_statement = (
+    shifts_statement = (
         select(
             RotationShift.id,
             RotationShift.slot_id,
@@ -955,12 +971,36 @@ async def vacate_rotation_shifts_for_user(
         .where(
             RotationShift.rotation_id == rotation_id,
             RotationShift.user_id == user_id,
-            RotationShift.start_utc < curr_time,
             RotationShift.end_utc > curr_time,
         )
         .order_by(RotationShift.start_utc.asc(), RotationShift.id.asc())
     )
-    active_rows = (await session.execute(active_statement)).all()
+    shift_rows = (await session.execute(shifts_statement)).all()
+    if not shift_rows:
+        return []
+
+    active_rows = [row for row in shift_rows if ensure_utc_datetime(row.start_utc) < curr_time]
+    future_rows = [row for row in shift_rows if ensure_utc_datetime(row.start_utc) >= curr_time]
+    affected_ids = [row.id for row in shift_rows]
+
+    # Cancel active fill requests before updating/deleting shifts so ON DELETE SET NULL(shift_id)
+    # cannot orphan a future shift's request and active shifts do not keep stale gap_end_utc prompts.
+    await session.execute(
+        update(RotationFillRequest)
+        .where(
+            RotationFillRequest.shift_id.in_(affected_ids),
+            RotationFillRequest.status == RotationFillStatus.ACTIVE,
+        )
+        .values(
+            status=RotationFillStatus.CANCELLED,
+            shift_id=None,
+            next_escalation_at=None,
+            updated_at=curr_time,
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+    vacated: list[VacatedRotationShift] = []
     if active_rows:
         active_ids = [row.id for row in active_rows]
         # Reset checkin_status to not_required so truncated historical shifts drop out of partial wake indexes.
@@ -990,40 +1030,26 @@ async def vacate_rotation_shifts_for_user(
                 )
             )
 
-    future_statement = (
-        delete(RotationShift)
-        .where(
-            RotationShift.rotation_id == rotation_id,
-            RotationShift.user_id == user_id,
-            RotationShift.start_utc >= curr_time,
+    if future_rows:
+        future_ids = [row.id for row in future_rows]
+        await session.execute(
+            delete(RotationShift).where(RotationShift.id.in_(future_ids)).execution_options(synchronize_session=False)
         )
-        .returning(
-            RotationShift.id,
-            RotationShift.slot_id,
-            RotationShift.user_id,
-            RotationShift.start_utc,
-            RotationShift.end_utc,
-            RotationShift.checkin_status,
-            RotationShift.checkin_message_id,
-        )
-        .execution_options(synchronize_session=False)
-    )
-    future_rows = (await session.execute(future_statement)).all()
-    for row in future_rows:
-        vacated.append(
-            VacatedRotationShift(
-                shift_id=row.id,
-                slot_id=row.slot_id,
-                user_id=int(row.user_id),
-                original_start_utc=row.start_utc,
-                original_end_utc=row.end_utc,
-                vacated_start_utc=row.start_utc,
-                vacated_end_utc=row.end_utc,
-                was_active=False,
-                checkin_status=row.checkin_status,
-                checkin_message_id=(int(row.checkin_message_id) if row.checkin_message_id is not None else None),
+        for row in future_rows:
+            vacated.append(
+                VacatedRotationShift(
+                    shift_id=row.id,
+                    slot_id=row.slot_id,
+                    user_id=int(row.user_id),
+                    original_start_utc=row.start_utc,
+                    original_end_utc=row.end_utc,
+                    vacated_start_utc=row.start_utc,
+                    vacated_end_utc=row.end_utc,
+                    was_active=False,
+                    checkin_status=row.checkin_status,
+                    checkin_message_id=(int(row.checkin_message_id) if row.checkin_message_id is not None else None),
+                )
             )
-        )
 
     vacated.sort(key=lambda item: (item.vacated_start_utc, item.slot_id, item.shift_id))
     return vacated

@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data.common.types import UNSET
 from data.party.constants import PartyAccess, PartyCategory, PartyKind, PartyMembershipType
 from data.party.models import Party, PartyLeader, PartyMember
-from data.rotation.constants import RotationCheckinStatus, RotationStatus
+from data.rotation.constants import RotationCheckinStatus, RotationFillStatus, RotationStatus
 from data.rotation.executors import (
     clear_rotation_slot_seeds_for_user,
     count_rotation_members,
@@ -453,6 +453,7 @@ async def test_rotation_write_and_cleanup_executors():
     )
     ins_mem_sql, _ = _compile_pg(session.execute.await_args.args[0])
     assert "INSERT INTO party_members" in ins_mem_sql
+    assert "ON CONFLICT (party_id, user_id) DO UPDATE SET" in ins_mem_sql
 
     del_mem_res = MagicMock()
     del_mem_res.rowcount = 1
@@ -495,10 +496,18 @@ async def test_rotation_write_and_cleanup_executors():
     assert seed_params["seeded_user_id"] is None
     assert seed_params["seeded_duration_seconds"] is None
 
-    # vacate_rotation_shifts_for_user: active truncation + future deletion
+    # vacate_rotation_shifts_for_user: empty result skips fill-request/shift writes
     session.execute.reset_mock()
-    active_select_res = MagicMock()
-    active_select_res.all.return_value = [
+    empty_select_res = MagicMock()
+    empty_select_res.all.return_value = []
+    session.execute.return_value = empty_select_res
+    assert await vacate_rotation_shifts_for_user(session=session, rotation_id=rid, user_id=333, curr_time=t0) == []
+    assert session.execute.await_count == 1
+
+    # vacate_rotation_shifts_for_user: cancels active fill requests, truncates active shift, deletes future shift
+    session.execute.reset_mock()
+    shifts_select_res = MagicMock()
+    shifts_select_res.all.return_value = [
         SimpleNamespace(
             id=shift_id_active,
             slot_id=slot_id_1,
@@ -507,11 +516,7 @@ async def test_rotation_write_and_cleanup_executors():
             end_utc=t0 + timedelta(hours=2),
             checkin_status=RotationCheckinStatus.CONFIRMED,
             checkin_message_id=9001,
-        )
-    ]
-    active_update_res = MagicMock()
-    future_delete_res = MagicMock()
-    future_delete_res.all.return_value = [
+        ),
         SimpleNamespace(
             id=shift_id_future,
             slot_id=slot_id_2,
@@ -520,9 +525,12 @@ async def test_rotation_write_and_cleanup_executors():
             end_utc=t0 + timedelta(hours=6),
             checkin_status=RotationCheckinStatus.PENDING,
             checkin_message_id=None,
-        )
+        ),
     ]
-    session.execute.side_effect = [active_select_res, active_update_res, future_delete_res]
+    fill_cancel_res = MagicMock()
+    active_update_res = MagicMock()
+    future_delete_res = MagicMock()
+    session.execute.side_effect = [shifts_select_res, fill_cancel_res, active_update_res, future_delete_res]
     vacated = await vacate_rotation_shifts_for_user(
         session=session,
         rotation_id=rid,
@@ -540,9 +548,20 @@ async def test_rotation_write_and_cleanup_executors():
     assert vacated[1].was_active is False
     assert vacated[1].vacated_start_utc == t0 + timedelta(hours=4)
 
-    upd_shift_sql, upd_shift_params = _compile_pg(session.execute.await_args_list[1].args[0])
+    cancel_fill_sql, cancel_fill_params = _compile_pg(session.execute.await_args_list[1].args[0])
+    assert "UPDATE rotation_fill_requests SET" in cancel_fill_sql
+    assert cancel_fill_params["status"] == RotationFillStatus.CANCELLED
+    assert cancel_fill_params["shift_id"] is None
+    assert cancel_fill_params["next_escalation_at"] is None
+    assert cancel_fill_params["updated_at"] == t0
+    assert cancel_fill_params["status_1"] == RotationFillStatus.ACTIVE
+    assert set(cancel_fill_params["shift_id_1"]) == {shift_id_active, shift_id_future}
+
+    upd_shift_sql, upd_shift_params = _compile_pg(session.execute.await_args_list[2].args[0])
     assert "UPDATE rotation_shifts SET" in upd_shift_sql
     assert upd_shift_params["end_utc"] == t0
     assert upd_shift_params["checkin_status"] == RotationCheckinStatus.NOT_REQUIRED
-    del_shift_sql, _ = _compile_pg(session.execute.await_args_list[2].args[0])
+
+    del_shift_sql, del_shift_params = _compile_pg(session.execute.await_args_list[3].args[0])
     assert "DELETE FROM rotation_shifts WHERE" in del_shift_sql
+    assert del_shift_params["id_1"] == [shift_id_future]

@@ -410,7 +410,13 @@ async def handle_create_rotation_members(
     )
 
     async def _operation(ctx: _LockedRotationContext) -> CreateRotationMembersResult:
-        existing_member_ids = {member.user_id for member in ctx.rotation.party.members}
+        # Only permanent rows belong to the rotation roster; stray temporary rows are excluded from
+        # skip/capacity checks and converted to permanent if re-added below.
+        existing_member_ids = {
+            member.user_id
+            for member in ctx.rotation.party.members
+            if member.membership_type == PartyMembershipType.PERMANENT
+        }
         to_create = [uid for uid in params.user_ids if uid not in existing_member_ids]
         skipped_ids = tuple(uid for uid in params.user_ids if uid in existing_member_ids)
 

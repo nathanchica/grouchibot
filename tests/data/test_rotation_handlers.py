@@ -423,6 +423,30 @@ async def test_rotation_members_and_shared_removal_cleanup(monkeypatch: pytest.M
             curr_time=t0,
         )
 
+    # Stray temporary rows are not counted toward capacity and are converted when re-added
+    near_full_rotation = _make_rotation(curr_time=t0, member_ids=list(range(1, PARTY_MAX_MEMBERS)))
+    near_full_rotation.party.members.append(
+        PartyMember(
+            party_id=near_full_rotation.id,
+            user_id=888888,
+            membership_type=PartyMembershipType.TEMPORARY,
+            joined_at=t0 - timedelta(hours=1),
+            expires_at=t0 + timedelta(hours=1),
+        )
+    )
+    monkeypatch.setattr(executors, "lock_rotation_for_update", AsyncMock(return_value=near_full_rotation))
+    ins_members_mock.reset_mock()
+    conv_res = await create_rotation_members(
+        rotation_id=near_full_rotation.id,
+        server_id=111,
+        user_ids=[888888],
+        curr_time=t0,
+    )
+    assert conv_res is not None
+    assert conv_res.created_user_ids == (888888,)
+    assert conv_res.skipped_user_ids == ()
+    assert [row.user_id for row in ins_members_mock.await_args.kwargs["members"]] == [888888]
+
     # Shared removal helper: no-op skips touch & reload
     monkeypatch.setattr(executors, "lock_rotation_for_update", AsyncMock(return_value=rotation))
     monkeypatch.setattr(executors, "delete_rotation_member_row", AsyncMock(return_value=False))
