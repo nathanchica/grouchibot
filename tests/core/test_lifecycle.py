@@ -79,6 +79,7 @@ async def test_setup_hook_connect_db_true_validates_database_and_propagates_cog_
         patch("core.lifecycle.ping_database", new=AsyncMock()),
         patch("core.lifecycle.load_server_config_cache", new=AsyncMock(return_value=1)),
         patch("core.lifecycle.load_user_timeout_cache", new=AsyncMock(return_value=0)),
+        patch("core.lifecycle.load_rotation_channel_cache", new=AsyncMock(return_value=0)),
         patch("core.lifecycle.os.listdir", return_value=["config.py"]),
         patch.object(bot, "load_extension", new=AsyncMock(side_effect=RuntimeError("bad cog"))),
         pytest.raises(RuntimeError, match="bad cog"),
@@ -94,8 +95,28 @@ async def test_setup_hook_connect_db_true_validates_database_and_propagates_cog_
         patch("core.lifecycle.ping_database", new=AsyncMock()),
         patch("core.lifecycle.load_server_config_cache", new=AsyncMock(side_effect=RuntimeError("cache load failed"))),
         patch("core.lifecycle.load_user_timeout_cache", new=AsyncMock(return_value=0)),
+        patch("core.lifecycle.load_rotation_channel_cache", new=AsyncMock(return_value=0)),
         patch.object(bot, "load_extension", new=AsyncMock()) as mock_load_ext,
         pytest.raises(RuntimeError, match="cache load failed"),
+    ):
+        await bot.setup_hook()
+    mock_load_ext.assert_not_awaited()
+    assert bot.error_alert_handler is None
+
+    # Rotation channel cache preload failure aborts cog loading without starting error alerter
+    with (
+        patch("core.lifecycle.require_alert_webhook_url", return_value=webhook_url),
+        patch("core.lifecycle.is_configured_database_url", return_value=True),
+        patch("core.lifecycle.init_client"),
+        patch("core.lifecycle.ping_database", new=AsyncMock()),
+        patch("core.lifecycle.load_server_config_cache", new=AsyncMock(return_value=1)),
+        patch("core.lifecycle.load_user_timeout_cache", new=AsyncMock(return_value=0)),
+        patch(
+            "core.lifecycle.load_rotation_channel_cache",
+            new=AsyncMock(side_effect=RuntimeError("rotation cache load failed")),
+        ),
+        patch.object(bot, "load_extension", new=AsyncMock()) as mock_load_ext,
+        pytest.raises(RuntimeError, match="rotation cache load failed"),
     ):
         await bot.setup_hook()
     mock_load_ext.assert_not_awaited()
@@ -119,6 +140,7 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
         patch("core.lifecycle._utc_now", return_value=startup_time),
         patch("core.lifecycle.load_server_config_cache", new=AsyncMock(return_value=2)) as mock_load_configs,
         patch("core.lifecycle.load_user_timeout_cache", new=AsyncMock(return_value=1)) as mock_load_timeouts,
+        patch("core.lifecycle.load_rotation_channel_cache", new=AsyncMock(return_value=3)) as mock_load_channels,
         patch("core.lifecycle.os.listdir", return_value=["time.py"]),
         patch.object(bot_with_db, "load_extension", new=AsyncMock()) as mock_load_ext,
     ):
@@ -130,6 +152,7 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
     mock_ping.assert_awaited_once_with()
     mock_load_configs.assert_awaited_once_with()
     mock_load_timeouts.assert_awaited_once_with(curr_time=startup_time)
+    mock_load_channels.assert_awaited_once_with()
     mock_load_ext.assert_awaited_once_with("cogs.time")
     assert bot_with_db.error_alert_handler is mock_handler
 
@@ -138,6 +161,7 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
         patch("core.lifecycle.close_classicrank_client", new=AsyncMock()) as mock_close_classicrank,
         patch("core.lifecycle.clear_server_config_cache") as mock_clear_configs,
         patch("core.lifecycle.clear_user_timeout_cache") as mock_clear_timeouts,
+        patch("core.lifecycle.clear_rotation_channel_cache") as mock_clear_channels,
     ):
         await bot_with_db.close()
     mock_handler.aclose.assert_awaited_once_with()
@@ -145,6 +169,7 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
     mock_close_client.assert_awaited_once_with()
     mock_clear_configs.assert_called_once_with()
     mock_clear_timeouts.assert_called_once_with()
+    mock_clear_channels.assert_called_once_with()
     assert bot_with_db.error_alert_handler is None
 
     bot_no_db = GrouchiBot(connect_db=False)
@@ -153,12 +178,14 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
         patch("core.lifecycle.close_classicrank_client", new=AsyncMock()) as mock_close_classicrank,
         patch("core.lifecycle.clear_server_config_cache") as mock_clear_configs,
         patch("core.lifecycle.clear_user_timeout_cache") as mock_clear_timeouts,
+        patch("core.lifecycle.clear_rotation_channel_cache") as mock_clear_channels,
     ):
         await bot_no_db.close()
     mock_close_classicrank.assert_awaited_once_with()
     mock_close_client.assert_not_awaited()
     mock_clear_configs.assert_not_called()
     mock_clear_timeouts.assert_not_called()
+    mock_clear_channels.assert_not_called()
 
     # close() still clears caches if close_client() raises
     bot_close_err = GrouchiBot(connect_db=True)
@@ -167,11 +194,13 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
         patch("core.lifecycle.close_classicrank_client", new=AsyncMock()),
         patch("core.lifecycle.clear_server_config_cache") as mock_err_clear_configs,
         patch("core.lifecycle.clear_user_timeout_cache") as mock_err_clear_timeouts,
+        patch("core.lifecycle.clear_rotation_channel_cache") as mock_err_clear_channels,
         pytest.raises(RuntimeError, match="dispose failed"),
     ):
         await bot_close_err.close()
     mock_err_clear_configs.assert_called_once_with()
     mock_err_clear_timeouts.assert_called_once_with()
+    mock_err_clear_channels.assert_called_once_with()
 
 
 async def test_close_still_closes_client_and_clears_state_when_alert_handler_aclose_raises():
@@ -219,6 +248,7 @@ async def test_setup_hook_daily_snapshot_flushes_swept_and_passive_metrics_in_si
         patch("core.lifecycle.ping_database", new=AsyncMock()),
         patch("core.lifecycle.load_server_config_cache", new=AsyncMock(return_value=0)),
         patch("core.lifecycle.load_user_timeout_cache", new=AsyncMock(return_value=0)),
+        patch("core.lifecycle.load_rotation_channel_cache", new=AsyncMock(return_value=0)),
         patch("core.lifecycle.os.listdir", return_value=[]),
         patch("core.lifecycle.close_client", new=AsyncMock()),
         patch("core.lifecycle.close_classicrank_client", new=AsyncMock()),

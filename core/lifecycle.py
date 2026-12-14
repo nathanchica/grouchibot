@@ -23,6 +23,10 @@ from data.client import (
 )
 from data.config.cache import clear_server_config_cache, load_server_config_cache
 from data.metrics.mutations import flush_usage_metrics
+from data.rotation.cache import (
+    clear_rotation_channel_cache,
+    load_rotation_channel_cache,
+)
 from data.timeout.cache import (
     clear_user_timeout_cache,
     load_user_timeout_cache,
@@ -54,14 +58,16 @@ async def init_database() -> None:
         init_client()
         await ping_database()
         logger.info("PostgreSQL connected and initialized.")
-        config_count, timeout_count = await asyncio.gather(
+        config_count, timeout_count, channel_binding_count = await asyncio.gather(
             load_server_config_cache(),
             load_user_timeout_cache(curr_time=_utc_now()),
+            load_rotation_channel_cache(),
         )
         logger.info(
-            "Preloaded authoritative caches (%d server configs, %d active user timeouts).",
+            "Preloaded authoritative caches (%d server configs, %d active user timeouts, %d channel bindings).",
             config_count,
             timeout_count,
+            channel_binding_count,
         )
     except Exception as e:
         logger.error("Failed to connect/initialize PostgreSQL: %s", e, exc_info=True)
@@ -172,6 +178,7 @@ async def run_shutdown(bot: "GrouchiBot") -> None:
     async with AsyncExitStack() as stack:
         # Callbacks run in reverse registration order (LIFO), so register the last step first.
         if bot.connect_db:
+            stack.callback(clear_rotation_channel_cache)
             stack.callback(clear_user_timeout_cache)
             stack.callback(clear_server_config_cache)
             stack.push_async_callback(close_client)

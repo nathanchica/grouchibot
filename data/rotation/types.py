@@ -1,0 +1,120 @@
+from dataclasses import dataclass
+from datetime import datetime
+from uuid import UUID
+
+from data.common.validators import ensure_utc_datetime
+from data.party.constants import PartyKind
+from data.rotation.constants import MAX_STICKY_CLAIMABLE_GAPS, RotationStatus
+
+
+def _validate_positive_snowflake(value: int, *, field_name: str) -> None:
+    """Checks that a Discord ID is a whole number greater than zero."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{field_name} must be a positive integer")
+
+
+@dataclass(frozen=True, slots=True)
+class CachedChannelBinding:
+    """In-memory snapshot linking one Discord channel to a party or rotation.
+
+    Attributes:
+        server_id: Discord server ID that owns the channel.
+        channel_id: Bound Discord text channel or thread ID.
+        party_id: Shared UUID primary key in `parties` (and `rotations` when kind is rotation).
+        party_kind: Whether the row is a standard party or a rotation.
+        alias: Lowercase alias of the party or rotation.
+        rotation_status: Current status (`stopped` or `running`) for rotations, or `None` for standard parties.
+    """
+
+    server_id: int
+    channel_id: int
+    party_id: UUID
+    party_kind: PartyKind
+    alias: str
+    rotation_status: RotationStatus | None = None
+
+    def __post_init__(self) -> None:
+        _validate_positive_snowflake(self.server_id, field_name="server_id")
+        _validate_positive_snowflake(self.channel_id, field_name="channel_id")
+        if not isinstance(self.alias, str) or not self.alias:
+            raise ValueError("alias must be a non-empty string")
+        if not isinstance(self.party_kind, PartyKind):
+            raise ValueError("party_kind must be a PartyKind value")
+        if self.party_kind is PartyKind.STANDARD:
+            if self.rotation_status is not None:
+                raise ValueError("rotation_status must be None for standard parties")
+        elif not isinstance(self.rotation_status, RotationStatus):
+            raise ValueError("rotation_status must be set to a RotationStatus value for rotations")
+
+    @property
+    def is_rotation(self) -> bool:
+        """Returns True when this channel is bound to a rotation rather than a standard party."""
+        return self.party_kind is PartyKind.ROTATION
+
+    @property
+    def is_running_rotation(self) -> bool:
+        """Returns True when this channel is bound to a rotation that is currently running."""
+        return self.party_kind is PartyKind.ROTATION and self.rotation_status is RotationStatus.RUNNING
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimableGapDescriptor:
+    """Summary of one open or cover-seeking shift gap shown on a sticky claim board.
+
+    Attributes:
+        slot_id: UUID of the rotation slot that needs coverage.
+        team_name: Display name of the team owning the slot.
+        slot_name: Display name of the slot.
+        gap_start_utc: Start time of the claimable gap in UTC.
+        gap_end_utc: End time of the claimable gap in UTC.
+        is_seeking_fill: True when an assigned player requested cover or missed check-in.
+        fill_request_id: UUID of the active fill request if one exists, otherwise `None`.
+    """
+
+    slot_id: UUID
+    team_name: str
+    slot_name: str
+    gap_start_utc: datetime
+    gap_end_utc: datetime
+    is_seeking_fill: bool = False
+    fill_request_id: UUID | None = None
+
+    def __post_init__(self) -> None:
+        start_utc = ensure_utc_datetime(self.gap_start_utc)
+        end_utc = ensure_utc_datetime(self.gap_end_utc)
+        if end_utc <= start_utc:
+            raise ValueError("gap_end_utc must be after gap_start_utc")
+        # Frozen dataclasses block normal assignment, so update normalized UTC timestamps via object.__setattr__.
+        object.__setattr__(self, "gap_start_utc", start_utc)
+        object.__setattr__(self, "gap_end_utc", end_utc)
+
+
+@dataclass(frozen=True, slots=True)
+class StickyChannelState:
+    """In-memory state for a running rotation channel's bottom sticky claim message.
+
+    Attributes:
+        server_id: Discord server ID that owns the channel.
+        channel_id: Bound Discord channel or thread ID where the sticky message lives.
+        rotation_id: UUID of the running rotation.
+        sticky_message_id: Discord message ID of the current sticky claim board.
+        last_seen_message_id: Highest Discord message ID seen in the channel so far.
+        claimable_gaps: Up to 25 prioritized active or imminent gaps shown on the board.
+        has_multiple_teams: True when the rotation has more than one team (used to label options).
+    """
+
+    server_id: int
+    channel_id: int
+    rotation_id: UUID
+    sticky_message_id: int
+    last_seen_message_id: int
+    claimable_gaps: tuple[ClaimableGapDescriptor, ...] = ()
+    has_multiple_teams: bool = False
+
+    def __post_init__(self) -> None:
+        _validate_positive_snowflake(self.server_id, field_name="server_id")
+        _validate_positive_snowflake(self.channel_id, field_name="channel_id")
+        _validate_positive_snowflake(self.sticky_message_id, field_name="sticky_message_id")
+        _validate_positive_snowflake(self.last_seen_message_id, field_name="last_seen_message_id")
+        if len(self.claimable_gaps) > MAX_STICKY_CLAIMABLE_GAPS:
+            raise ValueError(f"claimable_gaps cannot exceed {MAX_STICKY_CLAIMABLE_GAPS} entries")

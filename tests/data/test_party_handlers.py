@@ -908,3 +908,143 @@ async def test_get_next_party_member_expiration_delegates_to_executor(monkeypatc
     next_mock.return_value = None
     assert await get_next_party_member_expiration() is None
     next_mock.assert_awaited_once()
+
+
+async def test_standard_party_channel_mutations_sync_rotation_channel_cache(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from data.common.errors import mark_commit_ambiguous
+    from data.party.constants import PartyKind
+    from data.rotation import executors as rotation_executors
+    from data.rotation.cache import (
+        clear_rotation_channel_cache,
+        get_cached_channel_binding,
+        load_rotation_channel_cache,
+        lookup_cached_channel_binding,
+        peek_cached_channel_binding,
+    )
+
+    clear_rotation_channel_cache()
+    t0 = datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr(rotation_executors, "select_all_channel_bindings", AsyncMock(return_value=[]))
+    assert await load_rotation_channel_cache() == 0
+
+    monkeypatch.setattr(executors, "insert_party", AsyncMock(side_effect=lambda *, session, party: party))
+
+    # Creating a party without a channel_id does not add a channel binding
+    no_chan = await create_party(
+        server_id=111,
+        name="No Channel",
+        alias="nochan",
+        category=PartyCategory.BOSS,
+        creator_id=222,
+        curr_time=t0,
+    )
+    assert no_chan.party_kind is PartyKind.STANDARD
+    assert lookup_cached_channel_binding(server_id=111, channel_id=555) == (True, None)
+
+    # Creating a party with channel_id writes through to the channel cache
+    with_chan = await create_party(
+        server_id=111,
+        name="With Channel",
+        alias="chan1",
+        category=PartyCategory.BOSS,
+        creator_id=222,
+        curr_time=t0,
+        channel_id=555,
+    )
+    created_binding = peek_cached_channel_binding(server_id=111, channel_id=555)
+    assert created_binding is not None
+    assert created_binding.party_id == with_chan.id
+    assert created_binding.party_kind is PartyKind.STANDARD
+    assert created_binding.alias == "chan1"
+
+    # Moving channel and renaming alias on update_party writes through
+    moved_party = Party(
+        id=with_chan.id,
+        server_id=111,
+        name="With Channel",
+        alias="chan2",
+        category=PartyCategory.BOSS,
+        access=PartyAccess.PUBLIC,
+        party_kind=PartyKind.STANDARD,
+        channel_id=556,
+        created_by=222,
+        created_at=t0,
+        updated_at=t0,
+        leaders=[],
+        members=[],
+    )
+    monkeypatch.setattr(executors, "lock_party_for_update", AsyncMock(return_value=with_chan))
+    monkeypatch.setattr(executors, "delete_expired_party_member_rows", AsyncMock(return_value=()))
+    monkeypatch.setattr(executors, "select_party_alias_by_channel_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(executors, "update_party_row", AsyncMock(return_value=moved_party))
+    monkeypatch.setattr(executors, "select_party", AsyncMock(return_value=moved_party))
+
+    await update_party(party_id=with_chan.id, server_id=111, curr_time=t0, alias="chan2", channel_id=556)
+    assert peek_cached_channel_binding(server_id=111, channel_id=555) is None
+    moved_binding = peek_cached_channel_binding(server_id=111, channel_id=556)
+    assert moved_binding is not None
+    assert moved_binding.alias == "chan2"
+    assert moved_binding.party_id == with_chan.id
+
+    # Clean rollback preserves cached binding
+    monkeypatch.setattr(executors, "update_party_row", AsyncMock(side_effect=RuntimeError("clean rollback")))
+    with pytest.raises(RuntimeError, match="clean rollback"):
+        await update_party(party_id=with_chan.id, server_id=111, curr_time=t0, channel_id=557)
+    assert peek_cached_channel_binding(server_id=111, channel_id=556) == moved_binding
+
+    # Ambiguous commit error invalidates server so next async read reloads from DB
+    monkeypatch.setattr(
+        executors,
+        "update_party_row",
+        AsyncMock(side_effect=mark_commit_ambiguous(ConnectionResetError("ack lost"))),
+    )
+    with pytest.raises(ConnectionResetError, match="ack lost"):
+        await update_party(party_id=with_chan.id, server_id=111, curr_time=t0, channel_id=557)
+    assert lookup_cached_channel_binding(server_id=111, channel_id=556) == (False, None)
+
+    select_srv_mock = AsyncMock(return_value=[moved_binding])
+    monkeypatch.setattr(rotation_executors, "select_server_channel_bindings", select_srv_mock)
+    assert await get_cached_channel_binding(server_id=111, channel_id=556) == moved_binding
+    assert select_srv_mock.await_count == 1
+
+    # Detaching channel (channel_id=None) removes binding from cache
+    detached_party = Party(
+        id=with_chan.id,
+        server_id=111,
+        name="With Channel",
+        alias="chan2",
+        category=PartyCategory.BOSS,
+        access=PartyAccess.PUBLIC,
+        party_kind=PartyKind.STANDARD,
+        channel_id=None,
+        created_by=222,
+        created_at=t0,
+        updated_at=t0,
+        leaders=[],
+        members=[],
+    )
+    monkeypatch.setattr(executors, "update_party_row", AsyncMock(return_value=detached_party))
+    monkeypatch.setattr(executors, "select_party", AsyncMock(return_value=detached_party))
+    await update_party(party_id=with_chan.id, server_id=111, curr_time=t0, channel_id=None)
+    assert lookup_cached_channel_binding(server_id=111, channel_id=556) == (True, None)
+
+    # Deleting a channel-attached party removes binding; ambiguous delete invalidates server
+    monkeypatch.setattr(executors, "update_party_row", AsyncMock(return_value=moved_party))
+    monkeypatch.setattr(executors, "select_party", AsyncMock(return_value=moved_party))
+    await update_party(party_id=with_chan.id, server_id=111, curr_time=t0, channel_id=556)
+    assert peek_cached_channel_binding(server_id=111, channel_id=556) == moved_binding
+
+    monkeypatch.setattr(executors, "delete_party_row", AsyncMock(return_value=moved_party))
+    await delete_party(party_id=with_chan.id, server_id=111)
+    assert lookup_cached_channel_binding(server_id=111, channel_id=556) == (True, None)
+
+    monkeypatch.setattr(
+        executors,
+        "delete_party_row",
+        AsyncMock(side_effect=mark_commit_ambiguous(ConnectionResetError("ack lost"))),
+    )
+    with pytest.raises(ConnectionResetError, match="ack lost"):
+        await delete_party(party_id=with_chan.id, server_id=111)
+    assert lookup_cached_channel_binding(server_id=111, channel_id=556) == (False, None)
