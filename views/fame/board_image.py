@@ -9,12 +9,43 @@ from pathlib import Path
 from typing import Final
 
 import discord
-from PIL import Image, ImageChops, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
 from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
 from utils.avatars import extract_asset_url, fetch_circular_avatars
 from utils.text import normalize_single_line
 from utils.user import ResolvedUserProfile
+from views.card_image import (
+    BOLD_FONT_CANDIDATES as _BOLD_FONT_CANDIDATES,
+)
+from views.card_image import (
+    BUNDLED_FONT_PATH,
+    CARD_AVATAR_RING_PADDING,
+    COLOR_CARD_AVATAR_RING_DEFAULT,
+    COLOR_CARD_HEADER_BG,
+    COLOR_CARD_HEADER_BORDER,
+    COLOR_CARD_ROW_DIVIDER,
+    COLOR_CARD_ROW_EVEN,
+    COLOR_CARD_ROW_ODD,
+    COLOR_CARD_TEXT_MUTED,
+    COLOR_CARD_TEXT_PRIMARY,
+    COLOR_CARD_TITLE_DIVIDER,
+    FontType,
+    accent_rgba,
+    apply_rounded_card_frame,
+    build_fallback_initials_avatar,
+    encode_png_bytes,
+    extract_fallback_initial,
+    get_circle_ring,
+    load_font,
+    normalize_circle_sprite,
+)
+from views.card_image import (
+    REGULAR_FONT_CANDIDATES as _REGULAR_FONT_CANDIDATES,
+)
+from views.card_image import (
+    truncate_text_to_width as _truncate_text_to_width,
+)
 from views.fame.formatting import (
     FAME_BOARD_PAGE_SIZE,
     FAME_EMBED_COLOR,
@@ -34,9 +65,7 @@ FAME_BOARD_BOTTOM_PADDING: Final[int] = 10
 FAME_BOARD_IMAGE_FILENAME_PREFIX: Final[str] = "fame_board"
 
 _GUILD_ICON_KEY: Final[str] = "__guild_icon__"
-_SUPERSAMPLE: Final[int] = 4
-_AVATAR_RING_PADDING: Final[int] = 2
-_AVATAR_RING_SIZE: Final[int] = FAME_BOARD_AVATAR_SIZE + _AVATAR_RING_PADDING * 2
+_AVATAR_RING_PADDING: Final[int] = CARD_AVATAR_RING_PADDING
 _TITLE_LEFT_X: Final[int] = 22
 _TITLE_TEXT_NO_ICON_X: Final[int] = 24
 _RANK_CENTER_X: Final[int] = 42
@@ -48,21 +77,20 @@ _FAME_MAX_WIDTH: Final[int] = 116
 _DELTA_RIGHT_X: Final[int] = 696
 _DELTA_MAX_TEXT_WIDTH: Final[int] = 124
 
-_COLOR_HEADER_BG: Final[tuple[int, int, int, int]] = (16, 22, 34, 255)
-_COLOR_TITLE_DIVIDER: Final[tuple[int, int, int, int]] = (36, 48, 70, 255)
-_COLOR_HEADER_TEXT: Final[tuple[int, int, int, int]] = (140, 159, 188, 255)
-_COLOR_HEADER_BORDER: Final[tuple[int, int, int, int]] = (44, 59, 86, 255)
-_COLOR_ROW_EVEN: Final[tuple[int, int, int, int]] = (26, 35, 52, 255)
-_COLOR_ROW_ODD: Final[tuple[int, int, int, int]] = (20, 27, 41, 255)
-_COLOR_ROW_DIVIDER: Final[tuple[int, int, int, int]] = (34, 45, 66, 255)
-_COLOR_CARD_BORDER: Final[tuple[int, int, int, int]] = (48, 64, 92, 255)
-_COLOR_NAME_TEXT: Final[tuple[int, int, int, int]] = (237, 242, 250, 255)
+_COLOR_HEADER_BG: Final[tuple[int, int, int, int]] = COLOR_CARD_HEADER_BG
+_COLOR_TITLE_DIVIDER: Final[tuple[int, int, int, int]] = COLOR_CARD_TITLE_DIVIDER
+_COLOR_HEADER_TEXT: Final[tuple[int, int, int, int]] = COLOR_CARD_TEXT_MUTED
+_COLOR_HEADER_BORDER: Final[tuple[int, int, int, int]] = COLOR_CARD_HEADER_BORDER
+_COLOR_ROW_EVEN: Final[tuple[int, int, int, int]] = COLOR_CARD_ROW_EVEN
+_COLOR_ROW_ODD: Final[tuple[int, int, int, int]] = COLOR_CARD_ROW_ODD
+_COLOR_ROW_DIVIDER: Final[tuple[int, int, int, int]] = COLOR_CARD_ROW_DIVIDER
+_COLOR_NAME_TEXT: Final[tuple[int, int, int, int]] = COLOR_CARD_TEXT_PRIMARY
 _COLOR_FAME_NEGATIVE: Final[tuple[int, int, int, int]] = (242, 139, 148, 255)
-_COLOR_MUTED_RANK: Final[tuple[int, int, int, int]] = (140, 159, 188, 255)
-_COLOR_AVATAR_RING_DEFAULT: Final[tuple[int, int, int, int]] = (58, 76, 108, 255)
+_COLOR_MUTED_RANK: Final[tuple[int, int, int, int]] = COLOR_CARD_TEXT_MUTED
+_COLOR_AVATAR_RING_DEFAULT: Final[tuple[int, int, int, int]] = COLOR_CARD_AVATAR_RING_DEFAULT
 _COLOR_DELTA_POS: Final[tuple[int, int, int, int]] = (87, 227, 137, 255)
 _COLOR_DELTA_NEG: Final[tuple[int, int, int, int]] = (245, 115, 123, 255)
-_COLOR_DELTA_ZERO: Final[tuple[int, int, int, int]] = (140, 159, 188, 255)
+_COLOR_DELTA_ZERO: Final[tuple[int, int, int, int]] = COLOR_CARD_TEXT_MUTED
 
 _MEDAL_COLORS: Final[dict[int, tuple[int, int, int]]] = {
     1: (245, 198, 92),
@@ -70,39 +98,7 @@ _MEDAL_COLORS: Final[dict[int, tuple[int, int, int]]] = {
     3: (224, 148, 96),
 }
 
-_FALLBACK_AVATAR_PALETTE: Final[tuple[tuple[int, int, int, int], ...]] = (
-    (88, 101, 242, 255),
-    (59, 165, 93, 255),
-    (235, 69, 158, 255),
-    (230, 126, 34, 255),
-    (26, 188, 156, 255),
-    (155, 89, 182, 255),
-)
-
-_BUNDLED_FONT_PATH: Final[Path] = Path(__file__).resolve().parents[2] / "assets" / "fonts" / "Rubik.ttf"
-
-_BOLD_FONT_CANDIDATES: Final[tuple[str, ...]] = (
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
-    "DejaVuSans-Bold.ttf",
-    "LiberationSans-Bold.ttf",
-    "Arial Bold.ttf",
-    "arialbd.ttf",
-)
-_REGULAR_FONT_CANDIDATES: Final[tuple[str, ...]] = (
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-    "DejaVuSans.ttf",
-    "LiberationSans-Regular.ttf",
-    "Arial.ttf",
-    "arial.ttf",
-)
-
-FontType = ImageFont.FreeTypeFont | ImageFont.ImageFont
+_BUNDLED_FONT_PATH: Final[Path] = BUNDLED_FONT_PATH
 
 
 @dataclass(slots=True)
@@ -113,120 +109,21 @@ class FameBoardPayload:
     file: discord.File | None = None
 
 
-def _apply_variable_weight(*, font: ImageFont.FreeTypeFont, size: int, bold: bool) -> None:
-    """Sets variable font Weight/Optical-size axes when supported by the loaded FreeType font."""
-    try:
-        axes = font.get_variation_axes()
-    except (AttributeError, OSError, ValueError):
-        return
-    if not axes:
-        return
-    target_weight = 700 if bold else 500
-    axis_values: list[int | float] = []
-    for axis in axes:
-        name = axis.get("name")
-        minimum = axis["minimum"]
-        maximum = axis["maximum"]
-        if name == b"Weight":
-            axis_values.append(max(minimum, min(maximum, target_weight)))
-        elif name == b"Optical size":
-            axis_values.append(max(minimum, min(maximum, size)))
-        else:
-            axis_values.append(axis["default"])
-    try:
-        font.set_variation_by_axes(axis_values)
-    except (AttributeError, OSError, ValueError):
-        return
-
-
 @lru_cache(maxsize=32)
 def _load_font(*, size: int, bold: bool = False) -> FontType:
     """Loads the bundled Rubik variable font at `size`, falling back to system/Pillow fonts."""
-    if _BUNDLED_FONT_PATH.is_file():
-        try:
-            bundled = ImageFont.truetype(str(_BUNDLED_FONT_PATH), size=size)
-            _apply_variable_weight(font=bundled, size=size, bold=bold)
-            return bundled
-        except OSError:
-            pass
-
-    candidates = _BOLD_FONT_CANDIDATES if bold else _REGULAR_FONT_CANDIDATES
-    for candidate in candidates:
-        try:
-            font = ImageFont.truetype(candidate, size=size)
-            _apply_variable_weight(font=font, size=size, bold=bold)
-            return font
-        except OSError:
-            continue
-    return ImageFont.load_default(size=size)
+    return load_font(
+        size=size,
+        bold=bold,
+        bundled_font_path=_BUNDLED_FONT_PATH,
+        bold_candidates=_BOLD_FONT_CANDIDATES,
+        regular_candidates=_REGULAR_FONT_CANDIDATES,
+    )
 
 
-def _accent_rgba(*, embed_color: int) -> tuple[int, int, int, int]:
-    """Converts a 24-bit RGB integer into an opaque RGBA tuple."""
-    clamped = embed_color & 0xFFFFFF
-    return ((clamped >> 16) & 0xFF, (clamped >> 8) & 0xFF, clamped & 0xFF, 255)
-
-
-@lru_cache(maxsize=16)
-def _get_circle_badge_mask(*, size: int) -> Image.Image:
-    """Returns a cached anti-aliased circular alpha mask of `(size, size)`."""
-    scaled = size * _SUPERSAMPLE
-    mask = Image.new("L", (scaled, scaled), 0)
-    ImageDraw.Draw(mask).ellipse((0, 0, scaled - 1, scaled - 1), fill=255)
-    return mask.resize((size, size), Image.Resampling.LANCZOS)
-
-
-@lru_cache(maxsize=8)
 def _get_avatar_ring(*, color: tuple[int, int, int, int]) -> Image.Image:
     """Builds a smooth 4x-supersampled circular ring image for avatar and icon borders."""
-    scaled = _AVATAR_RING_SIZE * _SUPERSAMPLE
-    ring = Image.new("RGBA", (scaled, scaled), (0, 0, 0, 0))
-    ImageDraw.Draw(ring).ellipse((0, 0, scaled - 1, scaled - 1), fill=color)
-    return ring.resize((_AVATAR_RING_SIZE, _AVATAR_RING_SIZE), Image.Resampling.LANCZOS)
-
-
-@lru_cache(maxsize=8)
-def _get_card_corner_mask(*, width: int, height: int, radius: int) -> Image.Image:
-    """Builds a 4x-supersampled rounded-rectangle alpha mask for the outer card."""
-    sw = width * _SUPERSAMPLE
-    sh = height * _SUPERSAMPLE
-    mask = Image.new("L", (sw, sh), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, sw - 1, sh - 1), radius=radius * _SUPERSAMPLE, fill=255)
-    return mask.resize((width, height), Image.Resampling.LANCZOS)
-
-
-@lru_cache(maxsize=8)
-def _get_card_border_overlay(*, width: int, height: int, radius: int) -> Image.Image:
-    """Builds a 4x-supersampled 1px rounded card border overlay."""
-    sw = width * _SUPERSAMPLE
-    sh = height * _SUPERSAMPLE
-    overlay = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
-    ImageDraw.Draw(overlay).rounded_rectangle(
-        (0, 0, sw - 1, sh - 1),
-        radius=radius * _SUPERSAMPLE,
-        outline=_COLOR_CARD_BORDER,
-        width=_SUPERSAMPLE,
-    )
-    return overlay.resize((width, height), Image.Resampling.LANCZOS)
-
-
-def _truncate_text_to_width(*, text: str, font: FontType, max_width: int) -> str:
-    """Truncates `text` with a trailing ellipsis so its pixel width does not exceed `max_width`."""
-    if font.getlength(text) <= max_width:
-        return text
-    ellipsis = "…"
-    if font.getlength(ellipsis) > max_width:
-        return ""
-    low = 0
-    high = len(text)
-    while low < high:
-        mid = (low + high + 1) // 2
-        candidate = f"{text[:mid]}{ellipsis}"
-        if font.getlength(candidate) <= max_width:
-            low = mid
-        else:
-            high = mid - 1
-    return f"{text[:low]}{ellipsis}" if low > 0 else ellipsis
+    return get_circle_ring(size=FAME_BOARD_AVATAR_SIZE, color=color)
 
 
 def _fit_text_font(
@@ -247,42 +144,22 @@ def _fit_text_font(
 
 def _extract_fallback_initial(*, display_name: str) -> str:
     """Extracts the uppercase first ASCII alphanumeric character from `display_name`, or `?`."""
-    for ch in display_name:
-        if ch.isascii() and ch.isalnum():
-            return ch.upper()
-    return "?"
+    return extract_fallback_initial(display_name=display_name)
 
 
 def _build_fallback_avatar(*, user_id: int, display_name: str) -> Image.Image:
     """Renders a crisp circular initials badge when a user's avatar image is unavailable."""
-    size = FAME_BOARD_AVATAR_SIZE
-    scaled = size * _SUPERSAMPLE
-    bg_color = _FALLBACK_AVATAR_PALETTE[user_id % len(_FALLBACK_AVATAR_PALETTE)]
-    badge = Image.new("RGBA", (scaled, scaled), (0, 0, 0, 0))
-    ImageDraw.Draw(badge).ellipse((0, 0, scaled - 1, scaled - 1), fill=bg_color)
-    resized = badge.resize((size, size), Image.Resampling.LANCZOS)
-
-    initial = _extract_fallback_initial(display_name=display_name)
-    font = _load_font(size=19, bold=True)
-    ImageDraw.Draw(resized).text(
-        (size / 2, size / 2),
-        initial,
-        font=font,
-        fill=(255, 255, 255, 255),
-        anchor="mm",
+    return build_fallback_initials_avatar(
+        user_id=user_id,
+        display_name=display_name,
+        size=FAME_BOARD_AVATAR_SIZE,
+        font=_load_font(size=19, bold=True),
     )
-    return resized
 
 
 def _normalize_circle_sprite(*, image: Image.Image) -> Image.Image:
     """Converts `image` to a circular `(40, 40)` RGBA sprite."""
-    rgba = image.convert("RGBA") if image.mode != "RGBA" else image.copy()
-    if rgba.size != (FAME_BOARD_AVATAR_SIZE, FAME_BOARD_AVATAR_SIZE):
-        rgba = rgba.resize((FAME_BOARD_AVATAR_SIZE, FAME_BOARD_AVATAR_SIZE), Image.Resampling.LANCZOS)
-    mask = _get_circle_badge_mask(size=FAME_BOARD_AVATAR_SIZE)
-    alpha = ImageChops.darker(rgba.getchannel("A"), mask)
-    rgba.putalpha(alpha)
-    return rgba
+    return normalize_circle_sprite(image=image, size=FAME_BOARD_AVATAR_SIZE)
 
 
 def _prepare_avatar_sprite(
@@ -455,7 +332,7 @@ def render_fame_board_png(
     draw = ImageDraw.Draw(canvas)
 
     # Top accent bar
-    draw.rectangle((0, 0, width - 1, FAME_BOARD_TOP_ACCENT_HEIGHT - 1), fill=_accent_rgba(embed_color=embed_color))
+    draw.rectangle((0, 0, width - 1, FAME_BOARD_TOP_ACCENT_HEIGHT - 1), fill=accent_rgba(embed_color=embed_color))
 
     # Title banner (server icon, title, optional Page X of Y)
     _draw_board_title(
@@ -493,16 +370,9 @@ def render_fame_board_png(
     draw.rectangle((0, bottom_top, width - 1, height - 1), fill=_COLOR_HEADER_BG)
 
     # Outer rounded card mask & subtle border
-    corner_mask = _get_card_corner_mask(width=width, height=height, radius=FAME_BOARD_CARD_RADIUS)
-    alpha = ImageChops.darker(canvas.getchannel("A"), corner_mask)
-    canvas.putalpha(alpha)
+    apply_rounded_card_frame(canvas=canvas, width=width, height=height, radius=FAME_BOARD_CARD_RADIUS)
 
-    border_overlay = _get_card_border_overlay(width=width, height=height, radius=FAME_BOARD_CARD_RADIUS)
-    canvas.alpha_composite(border_overlay)
-
-    output = io.BytesIO()
-    canvas.save(output, format="PNG", compress_level=6)
-    return output.getvalue()
+    return encode_png_bytes(image=canvas)
 
 
 def build_fame_board_filename(*, page: int, render_seq: int = 0) -> str:
