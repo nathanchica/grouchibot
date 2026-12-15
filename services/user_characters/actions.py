@@ -1,10 +1,12 @@
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Final
 
 import discord
 
+from data.classicrank.cache import peek_cached_classicrank_character
+from data.classicrank.mutations import create_classicrank_daily_history
 from data.common.errors import (
     DuplicateRecordError,
     UserCharacterAlreadyRegisteredError,
@@ -20,9 +22,10 @@ from data.user_characters.models import UserCharacter
 from data.user_characters.mutations import create_user_character, delete_user_character
 from data.user_characters.queries import get_user_character_by_name, get_user_characters
 from data.user_characters.validators import normalize_character_name, normalize_character_name_key
-from services.classicrank.actions import lookup_classicrank_character, lookup_classicrank_characters
+from services.classicrank.actions import is_snapshot_fresh, lookup_classicrank_character, lookup_classicrank_characters
+from services.classicrank.constants import CLASSICRANK_DEFAULT_WORLD, CLASSICRANK_SNAPSHOT_TTL_SECONDS
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
-from services.classicrank.types import ClassicRankBatchLookupResult, ClassicRankLookupResult
+from services.classicrank.types import ClassicRankBatchLookupResult, ClassicRankCharacter, ClassicRankLookupResult
 from services.common import authorize_server_admin, resolve_action_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.metrics import record_user_scoped_metric
@@ -281,6 +284,60 @@ async def prepare_add_user_character(
     )
 
 
+def _resolve_registration_seed_snapshot(
+    *,
+    classicrank_snapshot: ClassicRankCharacter | None,
+    normalized_name: str,
+    curr_time: datetime,
+) -> ClassicRankCharacter | None:
+    """Selects a fresh ClassicRank snapshot matching `normalized_name` for day-one history seeding."""
+    if classicrank_snapshot is not None:
+        cleaned_name = normalize_character_name(name=classicrank_snapshot.name)
+        if cleaned_name is None or normalize_character_name_key(name=cleaned_name) != normalized_name:
+            logger.warning(
+                "Skipping day-one history seed due to snapshot name mismatch: expected=%r, got=%r",
+                normalized_name,
+                classicrank_snapshot.name,
+            )
+            return None
+        return classicrank_snapshot
+
+    # Fall back to the L1 ClassicRank cache when a caller did not pass the prepare-step snapshot directly.
+    found, cached = peek_cached_classicrank_character(
+        world=CLASSICRANK_DEFAULT_WORLD,
+        normalized_name=normalized_name,
+    )
+    if not found or cached is None:
+        return None
+    ttl = timedelta(seconds=CLASSICRANK_SNAPSHOT_TTL_SECONDS)
+    if not is_snapshot_fresh(fetched_at=cached.fetched_at, curr_time=curr_time, ttl=ttl):
+        return None
+    return cached.to_character()
+
+
+async def _seed_registration_daily_history(
+    *,
+    snapshot: ClassicRankCharacter,
+    user_id: int,
+    character_name: str,
+    curr_time: datetime,
+) -> None:
+    """Best-effort inserts an initial daily history row without failing registration on seed errors."""
+    try:
+        await create_classicrank_daily_history(
+            snapshot=snapshot,
+            utc_day=curr_time.date(),
+            recorded_at=curr_time,
+        )
+    except Exception:
+        logger.warning(
+            "Failed to seed ClassicRank daily history on registration for character %r (user %s)",
+            character_name,
+            user_id,
+            exc_info=True,
+        )
+
+
 async def add_user_character(
     *,
     user: UserTarget,
@@ -289,6 +346,7 @@ async def add_user_character(
     curr_time: datetime | None = None,
     actor: discord.User | discord.Member | None = None,
     verify_target_member: bool = False,
+    classicrank_snapshot: ClassicRankCharacter | None = None,
 ) -> AddUserCharacterResult:
     """Validates and registers a new character for a user."""
     resolved = await _resolve_character_action_target(
@@ -317,6 +375,20 @@ async def add_user_character(
             max_characters=err.max_characters,
             current_count=err.current_count,
         ) from err
+
+    # Seed today's baseline snapshot with ON CONFLICT DO NOTHING so same-day level-ups are detected at 00:00 UTC.
+    seed_snapshot = _resolve_registration_seed_snapshot(
+        classicrank_snapshot=classicrank_snapshot,
+        normalized_name=saved.normalized_name,
+        curr_time=curr_time,
+    )
+    if seed_snapshot is not None:
+        await _seed_registration_daily_history(
+            snapshot=seed_snapshot,
+            user_id=user_id,
+            character_name=saved.name,
+            curr_time=curr_time,
+        )
 
     record_user_scoped_metric(
         metric_key=MetricName.USER_CHARACTER_ADDED,

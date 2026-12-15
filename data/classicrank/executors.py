@@ -287,28 +287,36 @@ def _build_daily_history_values(
     }
 
 
-def _build_daily_history_upsert_statement(
+def _build_daily_history_write_statement(
     *,
-    values: list[dict[str, object]],
+    values: dict[str, object] | list[dict[str, object]],
+    update_on_conflict: bool,
 ) -> Select[tuple[ClassicRankDailyHistoryRecord]]:
-    # Insert or overwrite the snapshot for (world, normalized_name, utc_day) and return the saved rows.
+    # Target the composite primary key so each character can have at most one row per UTC day and world.
     insert_statement = pg_insert(ClassicRankDailyHistoryRecord).values(values)
-    excluded = insert_statement.excluded
-    upsert_statement = insert_statement.on_conflict_do_update(
-        index_elements=[
-            ClassicRankDailyHistoryRecord.world,
-            ClassicRankDailyHistoryRecord.normalized_name,
-            ClassicRankDailyHistoryRecord.utc_day,
-        ],
-        set_={
-            "level": excluded.level,
-            "fame": excluded.fame,
-            "overall_rank": excluded.overall_rank,
-            "recorded_at": excluded.recorded_at,
-        },
-    ).returning(ClassicRankDailyHistoryRecord)
+    conflict_columns = [
+        ClassicRankDailyHistoryRecord.world,
+        ClassicRankDailyHistoryRecord.normalized_name,
+        ClassicRankDailyHistoryRecord.utc_day,
+    ]
+    if update_on_conflict:
+        excluded = insert_statement.excluded
+        write_statement = insert_statement.on_conflict_do_update(
+            index_elements=conflict_columns,
+            set_={
+                "level": excluded.level,
+                "fame": excluded.fame,
+                "overall_rank": excluded.overall_rank,
+                "recorded_at": excluded.recorded_at,
+            },
+        )
+    else:
+        write_statement = insert_statement.on_conflict_do_nothing(index_elements=conflict_columns)
+
     return (
-        select(ClassicRankDailyHistoryRecord).from_statement(upsert_statement).execution_options(populate_existing=True)
+        select(ClassicRankDailyHistoryRecord)
+        .from_statement(write_statement.returning(ClassicRankDailyHistoryRecord))
+        .execution_options(populate_existing=True)
     )
 
 
@@ -408,6 +416,31 @@ async def select_daily_levelup_post_server_ids(
     return set(rows)
 
 
+async def _write_classicrank_daily_history_batches(
+    *,
+    session: AsyncSession,
+    snapshots: Sequence[ValidatedClassicRankCharacterUpsert],
+    utc_day: date,
+    recorded_at: datetime,
+    update_on_conflict: bool,
+) -> list[ClassicRankDailyHistoryRecord]:
+    if not snapshots:
+        return []
+
+    # Sort by primary key before batching so concurrent writes acquire row locks in one order.
+    sorted_snapshots = sorted(snapshots, key=lambda item: (item.world, item.normalized_name))
+    persisted: list[ClassicRankDailyHistoryRecord] = []
+    for start in range(0, len(sorted_snapshots), CLASSICRANK_UPSERT_BATCH_SIZE):
+        chunk = sorted_snapshots[start : start + CLASSICRANK_UPSERT_BATCH_SIZE]
+        values = [
+            _build_daily_history_values(snapshot=item, utc_day=utc_day, recorded_at=recorded_at) for item in chunk
+        ]
+        statement = _build_daily_history_write_statement(values=values, update_on_conflict=update_on_conflict)
+        result = await session.scalars(statement)
+        persisted.extend(result.all())
+    return persisted
+
+
 async def upsert_classicrank_daily_history_rows(
     *,
     session: AsyncSession,
@@ -426,21 +459,40 @@ async def upsert_classicrank_daily_history_rows(
     Returns:
         List of persisted `ClassicRankDailyHistoryRecord` rows.
     """
-    if not snapshots:
-        return []
+    return await _write_classicrank_daily_history_batches(
+        session=session,
+        snapshots=snapshots,
+        utc_day=utc_day,
+        recorded_at=recorded_at,
+        update_on_conflict=True,
+    )
 
-    # Sort by primary key before batching so concurrent writes acquire row locks in one order.
-    sorted_snapshots = sorted(snapshots, key=lambda item: (item.world, item.normalized_name))
-    persisted: list[ClassicRankDailyHistoryRecord] = []
-    for start in range(0, len(sorted_snapshots), CLASSICRANK_UPSERT_BATCH_SIZE):
-        chunk = sorted_snapshots[start : start + CLASSICRANK_UPSERT_BATCH_SIZE]
-        values = [
-            _build_daily_history_values(snapshot=item, utc_day=utc_day, recorded_at=recorded_at) for item in chunk
-        ]
-        statement = _build_daily_history_upsert_statement(values=values)
-        result = await session.scalars(statement)
-        persisted.extend(result.all())
-    return persisted
+
+async def insert_classicrank_daily_history_rows(
+    *,
+    session: AsyncSession,
+    snapshots: Sequence[ValidatedClassicRankCharacterUpsert],
+    utc_day: date,
+    recorded_at: datetime,
+) -> list[ClassicRankDailyHistoryRecord]:
+    """Atomically inserts daily character history rows for `utc_day`, skipping any already recorded.
+
+    Args:
+        session: Active SQLAlchemy async session inside a transaction.
+        snapshots: Validated and deduplicated character snapshot payloads.
+        utc_day: Target UTC calendar date for all rows in the batch.
+        recorded_at: UTC timestamp recording when the snapshots were captured.
+
+    Returns:
+        List of newly inserted `ClassicRankDailyHistoryRecord` rows.
+    """
+    return await _write_classicrank_daily_history_batches(
+        session=session,
+        snapshots=snapshots,
+        utc_day=utc_day,
+        recorded_at=recorded_at,
+        update_on_conflict=False,
+    )
 
 
 async def insert_classicrank_daily_history_row(
@@ -462,20 +514,9 @@ async def insert_classicrank_daily_history_row(
         The newly inserted `ClassicRankDailyHistoryRecord`, or `None` if a row already existed.
     """
     # Use ON CONFLICT DO NOTHING so character registration never overwrites an existing day's baseline.
-    insert_statement = (
-        pg_insert(ClassicRankDailyHistoryRecord)
-        .values(_build_daily_history_values(snapshot=snapshot, utc_day=utc_day, recorded_at=recorded_at))
-        .on_conflict_do_nothing(
-            index_elements=[
-                ClassicRankDailyHistoryRecord.world,
-                ClassicRankDailyHistoryRecord.normalized_name,
-                ClassicRankDailyHistoryRecord.utc_day,
-            ]
-        )
-        .returning(ClassicRankDailyHistoryRecord)
-    )
-    statement = (
-        select(ClassicRankDailyHistoryRecord).from_statement(insert_statement).execution_options(populate_existing=True)
+    statement = _build_daily_history_write_statement(
+        values=_build_daily_history_values(snapshot=snapshot, utc_day=utc_day, recorded_at=recorded_at),
+        update_on_conflict=False,
     )
     return await session.scalar(statement)
 

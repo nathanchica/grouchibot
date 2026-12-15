@@ -68,6 +68,10 @@ class _ConfirmRegisterButton(discord.ui.Button["CharacterRegisterConfirmView"]):
         view._is_busy = True
         try:
             ctx = view.sync_guild_context(interaction=interaction)
+            lookup_result = view.prepared.lookup_result
+            classicrank_snapshot = (
+                lookup_result.character if lookup_result is not None and not lookup_result.is_stale else None
+            )
             try:
                 result = await add_user_character(
                     user=view.target_user if view.target_user is not None else interaction.user,
@@ -75,6 +79,7 @@ class _ConfirmRegisterButton(discord.ui.Button["CharacterRegisterConfirmView"]):
                     raw_name=view.character_name,
                     ctx=ctx,
                     verify_target_member=view.target_user is not None,
+                    classicrank_snapshot=classicrank_snapshot,
                 )
             except AdminPermissionError:
                 await send_ephemeral_notice(interaction=interaction, message=ADMIN_PERMISSION_ERROR)

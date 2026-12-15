@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 from datetime import date, datetime
+from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +18,7 @@ from data.classicrank.models import (
 )
 from data.classicrank.types import ClassicRankCharacter
 from data.classicrank.validators import (
+    CreateClassicRankDailyHistoriesInput,
     CreateClassicRankDailyHistoryInput,
     CreateDailyLevelupPostInput,
     DeleteClassicRankCharacterInput,
@@ -161,6 +163,36 @@ async def handle_delete_classicrank_characters(
             )
 
 
+class _DailyHistoryBatchExecutor(Protocol):
+    async def __call__(
+        self,
+        *,
+        session: AsyncSession,
+        snapshots: Sequence[ValidatedClassicRankCharacterUpsert],
+        utc_day: date,
+        recorded_at: datetime,
+    ) -> list[ClassicRankDailyHistoryRecord]: ...
+
+
+async def _run_daily_history_batch_write(
+    *,
+    params: UpsertClassicRankDailyHistoryInput | CreateClassicRankDailyHistoriesInput,
+    executor: _DailyHistoryBatchExecutor,
+) -> list[ClassicRankDailyHistoryRecord]:
+    if not params.snapshots:
+        return []
+
+    async def _write(session: AsyncSession) -> list[ClassicRankDailyHistoryRecord]:
+        return await executor(
+            session=session,
+            snapshots=params.snapshots,
+            utc_day=params.utc_day,
+            recorded_at=params.recorded_at,
+        )
+
+    return await run_transaction(_write, idempotent=True)
+
+
 async def handle_upsert_classicrank_daily_history(
     *,
     snapshots: Sequence[ClassicRankCharacter],
@@ -173,18 +205,28 @@ async def handle_upsert_classicrank_daily_history(
         utc_day=utc_day,
         recorded_at=recorded_at,
     )
-    if not params.snapshots:
-        return []
+    return await _run_daily_history_batch_write(
+        params=params,
+        executor=executors.upsert_classicrank_daily_history_rows,
+    )
 
-    async def _write(session: AsyncSession) -> list[ClassicRankDailyHistoryRecord]:
-        return await executors.upsert_classicrank_daily_history_rows(
-            session=session,
-            snapshots=params.snapshots,
-            utc_day=params.utc_day,
-            recorded_at=params.recorded_at,
-        )
 
-    return await run_transaction(_write, idempotent=True)
+async def handle_create_classicrank_daily_histories(
+    *,
+    snapshots: Sequence[ClassicRankCharacter],
+    utc_day: date,
+    recorded_at: datetime,
+) -> list[ClassicRankDailyHistoryRecord]:
+    """Validates, deduplicates, and bulk-inserts missing daily character history rows for `utc_day`."""
+    params = CreateClassicRankDailyHistoriesInput(
+        snapshots=snapshots,  # type: ignore[arg-type]
+        utc_day=utc_day,
+        recorded_at=recorded_at,
+    )
+    return await _run_daily_history_batch_write(
+        params=params,
+        executor=executors.insert_classicrank_daily_history_rows,
+    )
 
 
 async def handle_create_classicrank_daily_history(

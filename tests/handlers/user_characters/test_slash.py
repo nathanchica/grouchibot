@@ -507,7 +507,7 @@ async def test_handle_slash_characters_view_cases(caplog):
         (ClassicRankLookupSource.API, f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-09 12:00 UTC)"),
         (
             ClassicRankLookupSource.STALE_FALLBACK,
-            f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (cached; 2026-12-09 12:00 UTC)",
+            f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-09 12:00 UTC)",
         ),
     ):
         lookup_res = ClassicRankLookupResult(
