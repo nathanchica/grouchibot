@@ -1,5 +1,5 @@
 from datetime import date
-from typing import Final
+from typing import Final, Literal
 
 from psycopg import errors as psycopg_errors
 from sqlalchemy.exc import (
@@ -193,6 +193,71 @@ class UserAvailabilityOverrideSpanError(ValueError):
         self.merged = merged
         label = "merged override window duration" if merged else "override window duration"
         super().__init__(f"{label} cannot exceed {max_minutes} minutes")
+
+
+class RotationTeamCapacityError(ValueError):
+    """Raised when adding a team would exceed the maximum number of teams per rotation."""
+
+    def __init__(
+        self,
+        *,
+        max_teams: int,
+        current_count: int | None = None,
+    ) -> None:
+        self.max_teams = max_teams
+        self.current_count = current_count
+        super().__init__(f"Rotation cannot exceed {max_teams} teams")
+
+
+class RotationSlotCapacityError(ValueError):
+    """Raised when adding a slot would exceed the maximum number of slots per team."""
+
+    def __init__(
+        self,
+        *,
+        max_slots: int,
+        current_count: int | None = None,
+        team_name: str | None = None,
+    ) -> None:
+        self.max_slots = max_slots
+        self.current_count = current_count
+        self.team_name = team_name
+        if team_name is not None:
+            message = f"Team '{team_name}' cannot exceed {max_slots} slots"
+        else:
+            message = f"Team cannot exceed {max_slots} slots"
+        super().__init__(message)
+
+
+class RotationSlotPriorityCapacityError(ValueError):
+    """Raised when setting a slot priority pool would exceed the maximum number of priority members."""
+
+    def __init__(
+        self,
+        *,
+        max_priorities: int,
+        requested_count: int | None = None,
+    ) -> None:
+        self.max_priorities = max_priorities
+        self.requested_count = requested_count
+        super().__init__(f"Slot priority pool cannot exceed {max_priorities} members")
+
+
+class RotationLastSlotGuardError(ValueError):
+    """Raised when deleting the last slot or last slotted team while a rotation is running."""
+
+    def __init__(self, *, target_kind: Literal["team", "slot"]) -> None:
+        self.target_kind = target_kind
+        label = "last slotted team" if target_kind == "team" else "last remaining slot"
+        super().__init__(f"Cannot remove the {label} while the rotation is running")
+
+
+class RotationPriorityNonMemberError(ValueError):
+    """Raised when one or more requested priority users are not permanent members of the rotation roster."""
+
+    def __init__(self, *, non_member_user_ids: tuple[int, ...]) -> None:
+        self.non_member_user_ids = tuple(non_member_user_ids)
+        super().__init__("All slot priority members must belong to the rotation roster")
 
 
 def get_pg_sqlstate(*, exc: BaseException) -> str | None:
