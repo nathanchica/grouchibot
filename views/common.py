@@ -6,9 +6,9 @@ from typing import Final, Self, assert_never
 import discord
 from discord.ext import commands
 
-from data.config.constants import DEFAULT_EMBED_COLOR
-from data.config.models import ServerConfig
 from data.metrics.constants import MetricName
+from data.server_config.constants import DEFAULT_EMBED_COLOR
+from data.server_config.models import ServerConfig
 from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     UserRestriction,

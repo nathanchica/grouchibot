@@ -7,7 +7,6 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from data.common.types import UNSET
-from data.config.cache import put_cached_server_config
 from data.party.constants import (
     PARTY_ALIAS_MAX_LENGTH,
     PARTY_DESCRIPTION_MAX_LENGTH,
@@ -19,6 +18,7 @@ from data.party.validators import PartyBio
 from data.rotation import cache as rotation_cache
 from data.rotation.cache import CachedChannelBinding, load_rotation_channel_cache, put_cached_channel_binding
 from data.rotation.constants import RotationStatus
+from data.server_config.cache import put_cached_server_config
 from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.rotation.errors import RotationError, RotationErrorCode

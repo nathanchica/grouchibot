@@ -7,7 +7,6 @@ from typing import Final, assert_never
 import discord
 
 from data.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH
-from data.config.constants import DEFAULT_EMBED_COLOR
 from data.party.constants import (
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     DEFAULT_PARTY_PAGE_SIZE,
@@ -28,6 +27,7 @@ from data.party.types import (
     PartyMembersPage,
     PartySummary,
 )
+from data.server_config.constants import DEFAULT_EMBED_COLOR
 from services.availability.types import (
     AVAILABILITY_FIND_LOOKAHEAD_DAYS,
     MINUTES_PER_DAY,

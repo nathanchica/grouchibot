@@ -2,7 +2,7 @@ from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Identity, Index,
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from data.common.models import Base, CreatedAtMixin, OptionalSnowflake, TimestampMixin, str_enum_column
-from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
+from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
 
 
 class ServerConfig(TimestampMixin, Base):

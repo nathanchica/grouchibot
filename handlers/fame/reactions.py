@@ -6,8 +6,8 @@ from enum import StrEnum
 import discord
 from cachetools import LRUCache
 
-from data.config.models import ServerConfig
 from data.metrics.constants import MetricName, MetricUserType
+from data.server_config.models import ServerConfig
 from services.fame.reactions import (
     REACTION_FAME_MAX_AGE,
     FameReplyReactionUpdate,

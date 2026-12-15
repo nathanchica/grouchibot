@@ -5,12 +5,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
-from data.config.cache import clear_server_config_cache, get_cached_server_config, peek_cached_server_config
-from data.config.constants import EmbedColor, ServerConfigRoleType
-from data.config.models import ServerConfig, ServerConfigRole
 from data.metrics.constants import MetricActorType, MetricName, MetricUserType
 from data.metrics.models import UsageDailySnapshot
 from data.metrics.types import ActorDayRecord, DomainUsageTotals, GuildSnapshotInput
+from data.server_config.cache import clear_server_config_cache, get_cached_server_config, peek_cached_server_config
+from data.server_config.constants import EmbedColor, ServerConfigRoleType
+from data.server_config.models import ServerConfig, ServerConfigRole
 from services.metrics import (
     ReportUserTypeFilter,
     build_usage_report,
@@ -98,8 +98,8 @@ async def test_resolve_metric_user_type_reads_populated_peek_cache(monkeypatch: 
             roles=[ServerConfigRole(server_id=111, role_id=777, role_type=ServerConfigRoleType.ADMIN)],
         )
         select_mock = AsyncMock(return_value=cfg)
-        monkeypatch.setattr("data.config.cache.executors.select_server_config", select_mock)
-        monkeypatch.setattr("data.config.cache.run_read", lambda fn: fn(MagicMock()))
+        monkeypatch.setattr("data.server_config.cache.executors.select_server_config", select_mock)
+        monkeypatch.setattr("data.server_config.cache.run_read", lambda fn: fn(MagicMock()))
 
         await get_cached_server_config(server_id=111)
         assert select_mock.await_count == 1

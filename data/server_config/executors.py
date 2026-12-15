@@ -7,8 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from data.common.types import UNSET, UnsetType
-from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
-from data.config.models import ServerConfig, ServerConfigRole
+from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
+from data.server_config.models import ServerConfig, ServerConfigRole
 
 
 async def select_server_config(

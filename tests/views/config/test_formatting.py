@@ -3,7 +3,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from data.config.constants import EmbedColor
+from data.server_config.constants import EmbedColor
 from services.config.errors import ConfigError, ConfigErrorCode
 from services.errors import AdminPermissionError
 from tests.factories import make_server_config

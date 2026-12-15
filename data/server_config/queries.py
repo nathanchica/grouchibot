@@ -1,6 +1,6 @@
 from data.common.types import SnowflakeInput
-from data.config.models import ServerConfig
-from data.config.query_handlers import handle_get_server_config
+from data.server_config.models import ServerConfig
+from data.server_config.query_handlers import handle_get_server_config
 
 
 async def get_server_config(

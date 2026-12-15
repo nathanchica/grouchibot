@@ -8,9 +8,9 @@ from discord.ext import commands
 from sqlalchemy.exc import OperationalError
 
 from data.common.errors import DuplicateRecordError
-from data.config.constants import EmbedColor
 from data.fame.constants import FameSource
 from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
+from data.server_config.constants import EmbedColor
 from services.context import GuildContext
 from services.errors import CommonErrorCode
 from services.fame.common import (

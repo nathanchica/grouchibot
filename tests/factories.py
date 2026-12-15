@@ -6,12 +6,12 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
-from data.config.models import ServerConfig, ServerConfigRole
 from data.party.constants import PartyAccess, PartyCategory, PartyKind, PartyMembershipType
 from data.party.models import Party, PartyLeader, PartyMember
 from data.rotation.constants import ROTATION_DEFAULT_TEAM_NAME, RotationStatus
 from data.rotation.models import Rotation, RotationSlot, RotationTeam
+from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
+from data.server_config.models import ServerConfig, ServerConfigRole
 from data.timeout.models import UserTimeout
 
 _DEFAULT_CREATED_AT = datetime(2026, 1, 1, tzinfo=UTC)

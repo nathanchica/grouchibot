@@ -5,7 +5,7 @@ import discord
 import pytest
 from sqlalchemy.exc import OperationalError
 
-from data.config.constants import EmbedColor
+from data.server_config.constants import EmbedColor
 from services.config.errors import ConfigError
 from services.context import GuildContext
 from tests.factories import make_server_config

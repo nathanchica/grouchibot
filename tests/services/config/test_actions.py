@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy.exc import OperationalError
 
 from data.common.errors import RoleOverlapError
-from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor
+from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, UserRestriction
 from services.config.actions import (
     clear_fame_emoji,

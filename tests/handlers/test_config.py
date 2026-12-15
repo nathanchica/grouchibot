@@ -4,7 +4,7 @@ import discord
 from discord.ext import commands
 
 from command_docs.config import CONFIG_COMMAND_DOCS
-from data.config.constants import EmbedColor
+from data.server_config.constants import EmbedColor
 from handlers.common import is_mention_command_succeeded
 from handlers.config import (
     handle_config_usage,

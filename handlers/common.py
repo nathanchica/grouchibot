@@ -6,8 +6,8 @@ from typing import Final
 import discord
 from discord.ext import commands
 
-from data.config.models import ServerConfig
 from data.metrics.constants import MetricOutcome
+from data.server_config.models import ServerConfig
 from services.common import authorize_server_admin, get_embed_color
 from services.errors import AdminPermissionError, is_database_error
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GUILD_ONLY_ERROR

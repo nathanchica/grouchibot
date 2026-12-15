@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from data.config.constants import DEFAULT_EMBED_COLOR
+from data.server_config.constants import DEFAULT_EMBED_COLOR
 from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, UserRestriction
 from services.errors import (
     AdminPermissionError,

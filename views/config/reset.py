@@ -3,7 +3,7 @@ from collections.abc import Awaitable, Callable
 
 import discord
 
-from data.config.models import ServerConfig
+from data.server_config.models import ServerConfig
 from services.config.actions import reset_server_config
 from services.config.errors import ConfigError
 from utils.interactions import send_ephemeral_notice

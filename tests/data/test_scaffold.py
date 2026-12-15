@@ -110,10 +110,10 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "upsert_classicrank_character",
         "upsert_classicrank_characters",
     },
-    "data.config.queries": {
+    "data.server_config.queries": {
         "get_server_config",
     },
-    "data.config.mutations": {
+    "data.server_config.mutations": {
         "update_server_config",
         "delete_server_config",
     },
@@ -228,7 +228,7 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "upsert_classicrank_character_row",
         "upsert_classicrank_character_rows",
     },
-    "data.config.executors": {
+    "data.server_config.executors": {
         "select_server_config",
         "select_all_server_configs",
         "upsert_server_config_row",

@@ -4,9 +4,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
-from data.config.constants import EmbedColor
 from data.fame.constants import FameSource
 from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
+from data.server_config.constants import EmbedColor
 from handlers.fame.slash import (
     handle_slash_adjust_fame,
     handle_slash_check_fame,

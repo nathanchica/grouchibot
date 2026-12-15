@@ -6,8 +6,8 @@ import pytest
 from discord.ext import commands
 
 from command_docs.fame import DEFAME_COMMAND_DOCS, FAME_COMMAND_DOCS
-from data.config.constants import EmbedColor
 from data.fame.types import UserFameTotalEntry, UserFameTotalsPage
+from data.server_config.constants import EmbedColor
 from handlers.common import is_mention_command_succeeded
 from handlers.fame.mention import (
     handle_mention_fame,

@@ -4,9 +4,9 @@ from typing import Final, assert_never
 
 import discord
 
-from data.config.constants import DEFAULT_EMBED_COLOR
 from data.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
 from data.fame.types import UserFameTotalEntry
+from data.server_config.constants import DEFAULT_EMBED_COLOR
 from services.errors import CommonErrorCode, EmptyErrorContext
 from services.fame.errors import FameError, FameErrorCode, FameErrorContext
 from utils.constants import GUILD_ONLY_ERROR

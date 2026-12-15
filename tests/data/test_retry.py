@@ -12,12 +12,6 @@ from sqlalchemy.exc import IntegrityError, NoResultFound, OperationalError, Prog
 from data import client
 from data.common import retry
 from data.common.errors import is_database_error
-from data.config import executors as config_executors
-from data.config.cache import clear_server_config_cache
-from data.config.constants import DEFAULT_EMBED_COLOR
-from data.config.models import ServerConfig
-from data.config.mutation_handlers import handle_delete_server_config, handle_update_server_config
-from data.config.query_handlers import handle_get_server_config
 from data.fame import executors as fame_executors
 from data.fame.constants import FameSource
 from data.fame.mutation_handlers import handle_adjust_users_fame, handle_create_fame_message
@@ -29,6 +23,12 @@ from data.party.mutation_handlers import (
     handle_move_party_member,
     handle_update_party,
 )
+from data.server_config import executors as config_executors
+from data.server_config.cache import clear_server_config_cache
+from data.server_config.constants import DEFAULT_EMBED_COLOR
+from data.server_config.models import ServerConfig
+from data.server_config.mutation_handlers import handle_delete_server_config, handle_update_server_config
+from data.server_config.query_handlers import handle_get_server_config
 from data.timeout import executors as timeout_executors
 from data.timeout.cache import clear_user_timeout_cache
 from data.timeout.models import UserTimeout

@@ -4,7 +4,7 @@ import discord
 from discord.ext import commands
 
 from command_docs.help import HELP_COMMAND_DOCS
-from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor
+from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from handlers.common import is_mention_command_succeeded
 from handlers.help import handle_help
 

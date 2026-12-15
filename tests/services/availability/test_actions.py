@@ -25,9 +25,9 @@ from data.common.errors import (
     UserAvailabilityOverrideSpanError,
     UserTimezoneRequiredError,
 )
-from data.config.models import ServerConfig
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from data.metrics.types import FlushUsageMetricsResult
+from data.server_config.models import ServerConfig
 from data.user_settings.models import UserSettings
 from services.availability import actions
 from services.availability.errors import (

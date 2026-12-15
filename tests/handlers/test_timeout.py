@@ -6,7 +6,7 @@ import pytest
 from discord.ext import commands
 from sqlalchemy.exc import OperationalError
 
-from data.config.constants import EmbedColor
+from data.server_config.constants import EmbedColor
 from handlers.common import is_mention_command_succeeded
 from handlers.timeout import handle_cancel_timeout, handle_list_timeouts, handle_timeout
 from services.context import GuildContext

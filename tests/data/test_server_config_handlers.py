@@ -11,13 +11,13 @@ from sqlalchemy.exc import IntegrityError
 
 from data import client
 from data.common.errors import RoleOverlapError, mark_commit_ambiguous
-from data.config import cache as config_cache
-from data.config import executors
-from data.config.cache import clear_server_config_cache, load_server_config_cache
-from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
-from data.config.models import ServerConfig, ServerConfigRole
-from data.config.mutations import delete_server_config, update_server_config
-from data.config.queries import get_server_config
+from data.server_config import cache as config_cache
+from data.server_config import executors
+from data.server_config.cache import clear_server_config_cache, load_server_config_cache
+from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
+from data.server_config.models import ServerConfig, ServerConfigRole
+from data.server_config.mutations import delete_server_config, update_server_config
+from data.server_config.queries import get_server_config
 
 
 @pytest.fixture(autouse=True)

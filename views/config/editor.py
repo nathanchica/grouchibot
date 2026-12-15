@@ -5,7 +5,7 @@ from typing import Literal
 
 import discord
 
-from data.config.models import ServerConfig
+from data.server_config.models import ServerConfig
 from services.config.actions import process_emoji_picker_reaction
 from services.context import GuildContext
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR

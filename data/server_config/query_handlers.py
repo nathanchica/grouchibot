@@ -2,10 +2,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.retry import run_read
 from data.common.types import SnowflakeInput
-from data.config import executors
-from data.config.cache import default_server_config, get_cached_server_config
-from data.config.models import ServerConfig
-from data.config.validators import GetServerConfigInput
+from data.server_config import executors
+from data.server_config.cache import default_server_config, get_cached_server_config
+from data.server_config.models import ServerConfig
+from data.server_config.validators import GetServerConfigInput
 
 
 async def handle_get_server_config(

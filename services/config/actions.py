@@ -6,11 +6,11 @@ from typing import Final, Literal, NoReturn
 import discord
 
 from data.common.errors import RoleOverlapError
-from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor
-from data.config.models import ServerConfig
-from data.config.mutations import update_server_config
-from data.config.queries import get_server_config
 from data.party.queries import get_party_role_ids
+from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor
+from data.server_config.models import ServerConfig
+from data.server_config.mutations import update_server_config
+from data.server_config.queries import get_server_config
 from services.common import (
     COLD_START_RESTRICTION_LOOKUP_SECONDS,
     UserRestriction,

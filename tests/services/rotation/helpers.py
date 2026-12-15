@@ -24,8 +24,6 @@ from data.common.errors import (
 )
 from data.common.pagination import compute_page_bounds
 from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
-from data.config.constants import EmbedColor
-from data.config.models import ServerConfig
 from data.party.constants import (
     PARTY_MAX_LEADERS,
     PARTY_MAX_MEMBERS,
@@ -55,6 +53,8 @@ from data.rotation.types import (
     RotationTeamSummary,
     VacatedRotationShift,
 )
+from data.server_config.constants import EmbedColor
+from data.server_config.models import ServerConfig
 from data.user_characters.models import UserCharacter
 from services import common as services_common
 from services.classicrank import snapshots as classicrank_snapshots

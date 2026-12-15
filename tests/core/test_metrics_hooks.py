@@ -365,11 +365,11 @@ async def _run_slash_with_timing(
 
 
 async def test_bot_cold_cache_classifies_custom_admin_after_restriction_check_and_awaits_background_tasks():
-    from data.config.cache import clear_server_config_cache, get_cached_server_config
-    from data.config.constants import EmbedColor, ServerConfigRoleType
-    from data.config.models import ServerConfig, ServerConfigRole
     from data.metrics.constants import MetricUserType
     from data.metrics.types import FlushUsageMetricsResult
+    from data.server_config.cache import clear_server_config_cache, get_cached_server_config
+    from data.server_config.constants import EmbedColor, ServerConfigRoleType
+    from data.server_config.models import ServerConfig, ServerConfigRole
     from utils.metrics import MetricsCollector, set_metrics_collector
 
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
@@ -385,7 +385,7 @@ async def test_bot_cold_cache_classifies_custom_admin_after_restriction_check_an
 
     async def _populate_cache_and_return(*args, **kwargs):
         del args, kwargs
-        with patch("data.config.cache.run_read", new=AsyncMock(return_value=custom_cfg)):
+        with patch("data.server_config.cache.run_read", new=AsyncMock(return_value=custom_cfg)):
             await get_cached_server_config(server_id=111)
         return None
 

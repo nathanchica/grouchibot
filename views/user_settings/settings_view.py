@@ -1,6 +1,6 @@
 import discord
 
-from data.config.constants import DEFAULT_EMBED_COLOR
+from data.server_config.constants import DEFAULT_EMBED_COLOR
 from services.user_settings.types import UserSettingsSnapshot
 from views.user_settings.formatting import format_timezone_setting_display
 

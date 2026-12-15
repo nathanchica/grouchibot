@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Literal
 
 import discord
 
-from data.config.constants import EmbedColor
+from data.server_config.constants import EmbedColor
 from services.config.actions import (
     clear_fame_emoji,
     update_admin_roles,

@@ -3,8 +3,8 @@ from typing import Final, assert_never
 
 import discord
 
-from data.config.constants import DEFAULT_EMBED_COLOR
-from data.config.models import ServerConfig
+from data.server_config.constants import DEFAULT_EMBED_COLOR
+from data.server_config.models import ServerConfig
 from services.config.errors import ConfigError, ConfigErrorCode, ConfigErrorContext
 
 CONFIG_EDIT_TIMEOUT_SECONDS: Final[int] = 300

@@ -6,7 +6,7 @@ import discord
 from data.classicrank.constants import CLASSICRANK_URL_MAX_LENGTH
 from data.classicrank.types import ClassicRankCharacter
 from data.common.validators import ensure_utc_datetime, normalize_http_url
-from data.config.constants import DEFAULT_EMBED_COLOR
+from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
 from services.classicrank.constants import (
