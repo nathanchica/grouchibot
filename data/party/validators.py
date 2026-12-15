@@ -1,9 +1,11 @@
 import re
 from collections.abc import Sequence
 from datetime import datetime
+from enum import StrEnum
 from typing import Annotated
 
 from pydantic import BeforeValidator, Field, TypeAdapter, model_validator
+from pydantic_core import PydanticCustomError
 
 from data.common.types import UNSET, UnsetType
 from data.common.validators import (
@@ -17,6 +19,7 @@ from data.common.validators import (
     ensure_utc_datetime,
     normalize_single_line,
     str_enum_validator,
+    unset_aware_before_validator,
 )
 from data.party.constants import (
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
@@ -42,14 +45,34 @@ from data.party.types import (
 _PARTY_ALIAS_RE = re.compile(PARTY_ALIAS_PATTERN)
 
 
+class PartyFieldErrorType(StrEnum):
+    """Structured `PydanticCustomError` error types for shared party and rotation metadata fields."""
+
+    NAME_MISSING = "party_name_missing"
+    NAME_TOO_LONG = "party_name_too_long"
+    ALIAS_MISSING = "party_alias_missing"
+    ALIAS_INVALID_FORMAT = "party_alias_invalid_format"
+    ALIAS_RESERVED = "party_alias_reserved"
+    DESCRIPTION_TOO_LONG = "party_description_too_long"
+    BIO_TOO_LONG = "party_bio_too_long"
+
+
 def _coerce_party_name(value: object) -> str:
     if not isinstance(value, str):
         raise ValueError("name must be a string")
     normalized = normalize_single_line(text=value)
     if normalized is None:
-        raise ValueError(f"name must be between 1 and {PARTY_NAME_MAX_LENGTH} characters")
+        raise PydanticCustomError(
+            PartyFieldErrorType.NAME_MISSING,
+            "name must be between 1 and {max_length} characters",
+            {"max_length": PARTY_NAME_MAX_LENGTH},
+        )
     if len(normalized) > PARTY_NAME_MAX_LENGTH:
-        raise ValueError(f"name must be at most {PARTY_NAME_MAX_LENGTH} characters")
+        raise PydanticCustomError(
+            PartyFieldErrorType.NAME_TOO_LONG,
+            "name must be at most {max_length} characters",
+            {"max_length": PARTY_NAME_MAX_LENGTH},
+        )
     return normalized
 
 
@@ -57,13 +80,24 @@ def _coerce_party_alias_value(value: object, *, allow_reserved: bool) -> str:
     if not isinstance(value, str):
         raise ValueError("alias must be a string")
     normalized = value.strip().lower()
+    if not normalized:
+        raise PydanticCustomError(
+            PartyFieldErrorType.ALIAS_MISSING,
+            "alias must be 1 to {max_length} characters using only letters, numbers, hyphens, and underscores",
+            {"max_length": PARTY_ALIAS_MAX_LENGTH},
+        )
     if not _PARTY_ALIAS_RE.fullmatch(normalized):
-        raise ValueError(
-            f"alias must be 1 to {PARTY_ALIAS_MAX_LENGTH} characters "
-            "using only letters, numbers, hyphens, and underscores"
+        raise PydanticCustomError(
+            PartyFieldErrorType.ALIAS_INVALID_FORMAT,
+            "alias must be 1 to {max_length} characters using only letters, numbers, hyphens, and underscores",
+            {"alias": normalized, "max_length": PARTY_ALIAS_MAX_LENGTH},
         )
     if not allow_reserved and normalized in PARTY_RESERVED_ALIASES:
-        raise ValueError(f"alias {normalized!r} is reserved and cannot be used")
+        raise PydanticCustomError(
+            PartyFieldErrorType.ALIAS_RESERVED,
+            "alias '{alias}' is reserved and cannot be used",
+            {"alias": normalized},
+        )
     return normalized
 
 
@@ -97,7 +131,13 @@ def _coerce_party_exclude_alias(value: object) -> str | None:
     return normalized
 
 
-def _coerce_optional_party_text(value: object, *, field_name: str, max_length: int) -> str | None:
+def _coerce_optional_party_text(
+    value: object,
+    *,
+    field_name: str,
+    max_length: int,
+    too_long_error_type: PartyFieldErrorType,
+) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
@@ -106,7 +146,11 @@ def _coerce_optional_party_text(value: object, *, field_name: str, max_length: i
     if normalized is None:
         return None
     if len(normalized) > max_length:
-        raise ValueError(f"{field_name} must be at most {max_length} characters")
+        raise PydanticCustomError(
+            too_long_error_type,
+            "{field_name} must be at most {max_length} characters",
+            {"field_name": field_name, "max_length": max_length},
+        )
     return normalized
 
 
@@ -115,6 +159,7 @@ def _coerce_party_description(value: object) -> str | None:
         value,
         field_name="description",
         max_length=PARTY_DESCRIPTION_MAX_LENGTH,
+        too_long_error_type=PartyFieldErrorType.DESCRIPTION_TOO_LONG,
     )
 
 
@@ -123,6 +168,7 @@ def _coerce_party_bio(value: object) -> str | None:
         value,
         field_name="bio",
         max_length=PARTY_BIO_MAX_LENGTH,
+        too_long_error_type=PartyFieldErrorType.BIO_TOO_LONG,
     )
 
 
@@ -137,6 +183,14 @@ PartyAliasPrefix = Annotated[str | None, BeforeValidator(_coerce_party_alias_pre
 PartyExcludeAlias = Annotated[str | None, BeforeValidator(_coerce_party_exclude_alias)]
 PartyDescription = Annotated[str | None, BeforeValidator(_coerce_party_description)]
 PartyBio = Annotated[str | None, BeforeValidator(_coerce_party_bio)]
+
+UnsetOrPartyName = Annotated[str | UnsetType, unset_aware_before_validator(_coerce_party_name)]
+UnsetOrPartyAlias = Annotated[str | UnsetType, unset_aware_before_validator(_coerce_party_alias)]
+UnsetOrPartyAccess = Annotated[PartyAccess | UnsetType, str_enum_validator(PartyAccess, allow_unset=True)]
+UnsetOrPartyDescription = Annotated[
+    str | UnsetType | None,
+    unset_aware_before_validator(_coerce_party_description),
+]
 
 _PARTY_CATEGORY_ADAPTER = TypeAdapter(PartyCategoryField)
 
