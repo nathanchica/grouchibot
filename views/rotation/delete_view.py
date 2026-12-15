@@ -6,13 +6,16 @@ from uuid import UUID
 import discord
 
 from data.party.constants import PartyMembershipType
-from data.rotation.models import Rotation, RotationTeam
+from data.rotation.models import Rotation, RotationSlot, RotationTeam
+from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.rotation.errors import RotationError, RotationErrorCode
 from services.rotation.rotations import delete_server_rotation
+from services.rotation.slots import delete_rotation_slot
 from services.rotation.teams import delete_rotation_team
 from services.rotation.types import (
     DeleteRotationResult,
+    DeleteRotationSlotOutcome,
     DeleteRotationTeamOutcome,
     RotationId,
     RotationRef,
@@ -38,6 +41,7 @@ from views.rotation.formatting.common import (
 from views.rotation.formatting.errors import format_rotation_error_message
 from views.rotation.formatting.notices import (
     format_rotation_deleted_message,
+    format_rotation_slot_deleted_message,
     format_rotation_team_deleted_message,
 )
 
@@ -259,7 +263,18 @@ class RotationDeleteConfirmView(_BaseRotationDeleteConfirmView):
         )
 
 
-class _ConfirmDeleteTeamButton(discord.ui.Button["TeamDeleteConfirmView"]):
+def _resolve_non_negative_count(*, value: int | None, fallback: int, field_name: str) -> int:
+    """Validates an optional non-negative integer count, rejecting booleans and negative numbers."""
+    if value is None:
+        return fallback
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{field_name} must be a non-negative integer")
+    return value
+
+
+class _ConfirmDeleteEntityButton(discord.ui.Button["_BaseGuardedDeleteConfirmView[Any]"]):
+    """Danger confirmation button shared by team and slot deletion prompts."""
+
     def __init__(self) -> None:
         super().__init__(label="Confirm Delete", style=discord.ButtonStyle.danger)
 
@@ -280,7 +295,9 @@ class _ConfirmDeleteTeamButton(discord.ui.Button["TeamDeleteConfirmView"]):
         await view.confirm_delete(interaction=interaction)
 
 
-class _CancelDeleteTeamButton(discord.ui.Button["TeamDeleteConfirmView"]):
+class _CancelDeleteEntityButton(discord.ui.Button["_BaseGuardedDeleteConfirmView[Any]"]):
+    """Secondary cancel button shared by team and slot deletion prompts."""
+
     def __init__(self) -> None:
         super().__init__(label="Cancel", style=discord.ButtonStyle.secondary)
 
@@ -300,30 +317,26 @@ class _CancelDeleteTeamButton(discord.ui.Button["TeamDeleteConfirmView"]):
         await view.cancel_delete(interaction=interaction)
 
 
-class TeamDeleteConfirmView(_BaseRotationDeleteConfirmView):
-    """Caller-only confirmation card with Confirm Delete and Cancel controls for `/rotation team remove`."""
+class _BaseGuardedDeleteConfirmView[OutcomeT](_BaseRotationDeleteConfirmView):
+    """Shared busy-lock, race-safe timeout, and error-routing lifecycle for team and slot delete prompts."""
+
+    _context_label: str
+    _deleted_title: str
+    _unavailable_title: str
 
     def __init__(
         self,
         *,
         view_ctx: ViewContext,
         rotation: Rotation,
-        team: RotationTeam,
-        slot_count: int | None = None,
-        is_ephemeral: bool = True,
-        interaction: discord.Interaction | None = None,
-        on_confirmed: Callable[[discord.Interaction, DeleteRotationTeamOutcome], Awaitable[None]] | None = None,
-        on_unavailable: Callable[[discord.Interaction], Awaitable[None]] | None = None,
-        timeout: float = ROTATION_DELETE_TIMEOUT_SECONDS,
+        is_ephemeral: bool,
+        interaction: discord.Interaction | None,
+        on_confirmed: Callable[[discord.Interaction, OutcomeT], Awaitable[None]] | None,
+        on_unavailable: Callable[[discord.Interaction], Awaitable[None]] | None,
+        timeout: float,
     ) -> None:
         if rotation.id is None:
-            raise ValueError("rotation.id is required for TeamDeleteConfirmView")
-        if team.id is None:
-            raise ValueError("team.id is required for TeamDeleteConfirmView")
-        if isinstance(slot_count, bool) or (
-            slot_count is not None and (not isinstance(slot_count, int) or slot_count < 0)
-        ):
-            raise ValueError("slot_count must be a non-negative integer")
+            raise ValueError(f"rotation.id is required for {type(self).__name__}")
         super().__init__(
             view_ctx=view_ctx,
             is_ephemeral=is_ephemeral,
@@ -332,36 +345,52 @@ class TeamDeleteConfirmView(_BaseRotationDeleteConfirmView):
         )
         self.rotation = rotation
         self.rotation_id: RotationId = rotation.id
-        self.team = team
-        self.team_id: UUID = team.id
-        self.slot_count: int = len(team.slots) if slot_count is None else slot_count
         self.on_confirmed = on_confirmed
         self.on_unavailable = on_unavailable
         self._is_busy = False
         self._resolved = False
         self._timeout_pending = False
 
-        self.confirm_button = _ConfirmDeleteTeamButton()
-        self.cancel_button = _CancelDeleteTeamButton()
-        self.render_prompt_layout()
+        self.confirm_button = _ConfirmDeleteEntityButton()
+        self.cancel_button = _CancelDeleteEntityButton()
 
     def _mark_resolved(self) -> None:
+        # Clear any pending timeout once a terminal state (deleted, cancelled, unavailable, denied) completes.
         self._resolved = True
         self._timeout_pending = False
 
     def render_prompt_layout(self) -> None:
-        """Builds and mounts the confirmation prompt listing team name, slot count, and cascade warning."""
-        escaped_team = escape_discord_text(text=self.team.name, escape_brackets=True)
-        escaped_rotation = escape_discord_text(text=self.rotation.party.name, escape_brackets=True)
-        slot_noun = "slot" if self.slot_count == 1 else "slots"
-        prompt = (
-            f"## Delete Team {escaped_team}?\n"
-            f"Are you sure you want to permanently remove **{escaped_team}** "
-            f"({self.slot_count} {slot_noun}) from **{escaped_rotation}** (`{self.rotation.party.alias}`)?\n"
-            "This will permanently delete this team's slots, priority lists, shifts, and fill requests "
-            "and cannot be undone."
-        )
-        self._mount_text_layout(content=prompt)
+        """Builds and mounts the entity-specific deletion confirmation prompt."""
+        raise NotImplementedError
+
+    async def _perform_delete(
+        self,
+        *,
+        ctx: GuildContext,
+        actor: discord.User | discord.Member,
+    ) -> OutcomeT:
+        """Executes the underlying service deletion call for this prompt's target entity."""
+        raise NotImplementedError
+
+    def _apply_deleted_outcome(self, *, outcome: OutcomeT) -> str:
+        """Updates cached model state after successful deletion and returns the status body text."""
+        raise NotImplementedError
+
+    def _unavailable_error_body(self, *, error: RotationError) -> str | None:
+        """Returns terminal unavailable body text when the target disappeared, or None for recoverable errors."""
+        raise NotImplementedError
+
+    def _cancelled_body(self) -> str:
+        """Returns body copy shown when the caller cancels deletion."""
+        raise NotImplementedError
+
+    def _timed_out_body(self) -> str:
+        """Returns body copy shown when the confirmation window expires."""
+        raise NotImplementedError
+
+    def _log_delete_failure(self, *, guild_id: int) -> None:
+        """Logs unexpected exceptions with target-specific identifiers."""
+        raise NotImplementedError
 
     async def _close_permission_denied(
         self,
@@ -382,16 +411,11 @@ class TeamDeleteConfirmView(_BaseRotationDeleteConfirmView):
         error: RotationError,
     ) -> None:
         """Routes domain errors into terminal unavailable/permission states or transient ephemeral notices."""
-        if error.code in (RotationErrorCode.ROTATION_NOT_FOUND, RotationErrorCode.TEAM_NOT_FOUND):
-            # Target rotation or team disappeared concurrently: show a terminal unavailable card.
+        unavailable_body = self._unavailable_error_body(error=error)
+        if unavailable_body is not None:
+            # Target rotation, team, or slot disappeared concurrently: close with a terminal unavailable card.
             self._mark_resolved()
-            escaped_team = escape_discord_text(text=self.team.name, escape_brackets=True)
-            unavailable_body = (
-                ROTATION_NO_LONGER_EXISTS_ERROR
-                if error.code is RotationErrorCode.ROTATION_NOT_FOUND
-                else f"Team **{escaped_team}** no longer exists in this rotation."
-            )
-            self._finish_with_status(title="Team Unavailable", body=unavailable_body)
+            self._finish_with_status(title=self._unavailable_title, body=unavailable_body)
             await edit_view_from_interaction(interaction=interaction, view=self)
             if self.on_unavailable is not None:
                 await self.on_unavailable(interaction)
@@ -404,15 +428,15 @@ class TeamDeleteConfirmView(_BaseRotationDeleteConfirmView):
             )
             return
 
-        # Keep controls enabled for recoverable errors like the running last-slotted-team guard.
+        # Keep controls enabled for recoverable errors like running last-slot / last-slotted-team guards.
         await send_ephemeral_notice(
             interaction=interaction,
             message=format_rotation_error_message(error=error),
         )
 
     async def confirm_delete(self, *, interaction: discord.Interaction) -> None:
-        """Executes the team deletion after authorization and updates the confirmation card."""
-        # Ignore duplicate clicks once this prompt has resolved or while another delete call is running.
+        """Executes the target deletion after authorization and updates the confirmation card."""
+        # Ignore duplicate clicks once this prompt has resolved or while another delete request is running.
         if self._resolved or self._is_busy:
             return
 
@@ -420,12 +444,7 @@ class TeamDeleteConfirmView(_BaseRotationDeleteConfirmView):
         try:
             ctx = self.sync_guild_context(interaction=interaction)
             try:
-                outcome = await delete_rotation_team(
-                    ctx=ctx,
-                    actor=interaction.user,
-                    rotation=RotationRef.by_id(self.rotation_id),
-                    team_id=self.team_id,
-                )
+                outcome = await self._perform_delete(ctx=ctx, actor=interaction.user)
             except AdminPermissionError:
                 await self._close_permission_denied(
                     interaction=interaction,
@@ -436,12 +455,7 @@ class TeamDeleteConfirmView(_BaseRotationDeleteConfirmView):
                 await self._handle_delete_error(interaction=interaction, error=err)
                 return
             except Exception as err:
-                logger.exception(
-                    "Failed to delete team %s in rotation %s (server %s)",
-                    self.team_id,
-                    self.rotation_id,
-                    ctx.guild_id,
-                )
+                self._log_delete_failure(guild_id=ctx.guild_id)
                 await send_ephemeral_notice(
                     interaction=interaction,
                     message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
@@ -449,25 +463,20 @@ class TeamDeleteConfirmView(_BaseRotationDeleteConfirmView):
                 return
 
             # Update cached model references, lock controls, and display the deletion summary.
-            self.rotation = outcome.rotation
-            self.team = outcome.deleted_team
-            self.slot_count = outcome.deleted_slot_count
+            deleted_body = self._apply_deleted_outcome(outcome=outcome)
             self._mark_resolved()
-            self._finish_with_status(
-                title="Team Deleted",
-                body=format_rotation_team_deleted_message(outcome=outcome),
-            )
+            self._finish_with_status(title=self._deleted_title, body=deleted_body)
             await edit_view_from_interaction(interaction=interaction, view=self)
             if self.on_confirmed is not None:
                 await self.on_confirmed(interaction, outcome)
         finally:
             self._is_busy = False
-            # If the 60s timer fired during a transient failure, apply the timeout state now.
+            # If the timeout timer fired while a transient failure was in flight, finalize timeout now.
             if self._timeout_pending and not self._resolved:
                 await self._apply_timeout()
 
     async def cancel_delete(self, *, interaction: discord.Interaction) -> None:
-        """Cancels team deletion, disables controls, and renders the cancelled notice."""
+        """Cancels deletion, disables controls, and renders the cancelled notice."""
         # Acknowledge cleanly if the prompt already finished or a delete request is mid-flight.
         if self._resolved or self._is_busy:
             if interaction.response.is_done() is not True:
@@ -475,14 +484,7 @@ class TeamDeleteConfirmView(_BaseRotationDeleteConfirmView):
             return
 
         self._mark_resolved()
-        escaped_team = escape_discord_text(text=self.team.name, escape_brackets=True)
-        escaped_rotation = escape_discord_text(text=self.rotation.party.name, escape_brackets=True)
-        self._finish_with_status(
-            title="Deletion Cancelled",
-            body=(
-                f"Team **{escaped_team}** in **{escaped_rotation}** (`{self.rotation.party.alias}`) was not deleted."
-            ),
-        )
+        self._finish_with_status(title="Deletion Cancelled", body=self._cancelled_body())
         await edit_view_from_interaction(interaction=interaction, view=self)
 
     async def _apply_timeout(self) -> None:
@@ -491,25 +493,17 @@ class TeamDeleteConfirmView(_BaseRotationDeleteConfirmView):
             return
         self._mark_resolved()
         self.disable_all()
-        escaped_team = escape_discord_text(text=self.team.name, escape_brackets=True)
-        escaped_rotation = escape_discord_text(text=self.rotation.party.name, escape_brackets=True)
-        self.render_status_layout(
-            title="Deletion Timed Out",
-            body=(
-                f"Delete confirmation timed out. Team **{escaped_team}** in "
-                f"**{escaped_rotation}** (`{self.rotation.party.alias}`) was not deleted."
-            ),
-        )
+        self.render_status_layout(title="Deletion Timed Out", body=self._timed_out_body())
         await safe_edit_layout_view(
             view=self,
             is_ephemeral=self.is_ephemeral,
             message=self.message,
             interaction=self.interaction,
-            context_label="team delete confirmation",
+            context_label=self._context_label,
         )
 
     async def on_timeout(self) -> None:
-        """Disables controls and marks the team delete prompt as timed out."""
+        """Disables controls and marks the delete prompt as timed out."""
         if self._resolved:
             return
         # Defer timeout finalization until an in-flight delete request finishes so states do not race.
@@ -517,3 +511,230 @@ class TeamDeleteConfirmView(_BaseRotationDeleteConfirmView):
             self._timeout_pending = True
             return
         await self._apply_timeout()
+
+
+class TeamDeleteConfirmView(_BaseGuardedDeleteConfirmView[DeleteRotationTeamOutcome]):
+    """Caller-only confirmation card with Confirm Delete and Cancel controls for `/rotation team remove`."""
+
+    _context_label = "team delete confirmation"
+    _deleted_title = "Team Deleted"
+    _unavailable_title = "Team Unavailable"
+
+    def __init__(
+        self,
+        *,
+        view_ctx: ViewContext,
+        rotation: Rotation,
+        team: RotationTeam,
+        slot_count: int | None = None,
+        is_ephemeral: bool = True,
+        interaction: discord.Interaction | None = None,
+        on_confirmed: Callable[[discord.Interaction, DeleteRotationTeamOutcome], Awaitable[None]] | None = None,
+        on_unavailable: Callable[[discord.Interaction], Awaitable[None]] | None = None,
+        timeout: float = ROTATION_DELETE_TIMEOUT_SECONDS,
+    ) -> None:
+        if team.id is None:
+            raise ValueError("team.id is required for TeamDeleteConfirmView")
+        resolved_slot_count = _resolve_non_negative_count(
+            value=slot_count,
+            fallback=len(team.slots),
+            field_name="slot_count",
+        )
+        super().__init__(
+            view_ctx=view_ctx,
+            rotation=rotation,
+            is_ephemeral=is_ephemeral,
+            interaction=interaction,
+            on_confirmed=on_confirmed,
+            on_unavailable=on_unavailable,
+            timeout=timeout,
+        )
+        self.team = team
+        self.team_id: UUID = team.id
+        self.slot_count = resolved_slot_count
+        self.render_prompt_layout()
+
+    def render_prompt_layout(self) -> None:
+        """Builds and mounts the confirmation prompt listing team name, slot count, and cascade warning."""
+        escaped_team = escape_discord_text(text=self.team.name, escape_brackets=True)
+        escaped_rotation = escape_discord_text(text=self.rotation.party.name, escape_brackets=True)
+        slot_noun = "slot" if self.slot_count == 1 else "slots"
+        prompt = (
+            f"## Delete Team {escaped_team}?\n"
+            f"Are you sure you want to permanently remove **{escaped_team}** "
+            f"({self.slot_count} {slot_noun}) from **{escaped_rotation}** (`{self.rotation.party.alias}`)?\n"
+            "This will permanently delete this team's slots, priority lists, shifts, and fill requests "
+            "and cannot be undone."
+        )
+        self._mount_text_layout(content=prompt)
+
+    async def _perform_delete(
+        self,
+        *,
+        ctx: GuildContext,
+        actor: discord.User | discord.Member,
+    ) -> DeleteRotationTeamOutcome:
+        return await delete_rotation_team(
+            ctx=ctx,
+            actor=actor,
+            rotation=RotationRef.by_id(self.rotation_id),
+            team_id=self.team_id,
+        )
+
+    def _apply_deleted_outcome(self, *, outcome: DeleteRotationTeamOutcome) -> str:
+        self.rotation = outcome.rotation
+        self.team = outcome.deleted_team
+        self.slot_count = outcome.deleted_slot_count
+        return format_rotation_team_deleted_message(outcome=outcome)
+
+    def _unavailable_error_body(self, *, error: RotationError) -> str | None:
+        if error.code is RotationErrorCode.ROTATION_NOT_FOUND:
+            return ROTATION_NO_LONGER_EXISTS_ERROR
+        if error.code is RotationErrorCode.TEAM_NOT_FOUND:
+            # Render the known team name instead of formatting the raw UUID captured by TeamRef.by_id.
+            escaped_team = escape_discord_text(text=self.team.name, escape_brackets=True)
+            return f"Team **{escaped_team}** no longer exists in this rotation."
+        return None
+
+    def _cancelled_body(self) -> str:
+        escaped_team = escape_discord_text(text=self.team.name, escape_brackets=True)
+        escaped_rotation = escape_discord_text(text=self.rotation.party.name, escape_brackets=True)
+        return f"Team **{escaped_team}** in **{escaped_rotation}** (`{self.rotation.party.alias}`) was not deleted."
+
+    def _timed_out_body(self) -> str:
+        escaped_team = escape_discord_text(text=self.team.name, escape_brackets=True)
+        escaped_rotation = escape_discord_text(text=self.rotation.party.name, escape_brackets=True)
+        return (
+            f"Delete confirmation timed out. Team **{escaped_team}** in "
+            f"**{escaped_rotation}** (`{self.rotation.party.alias}`) was not deleted."
+        )
+
+    def _log_delete_failure(self, *, guild_id: int) -> None:
+        logger.exception(
+            "Failed to delete team %s in rotation %s (server %s)",
+            self.team_id,
+            self.rotation_id,
+            guild_id,
+        )
+
+
+class SlotDeleteConfirmView(_BaseGuardedDeleteConfirmView[DeleteRotationSlotOutcome]):
+    """Caller-only confirmation card with Confirm Delete and Cancel controls for `/rotation slot remove`."""
+
+    _context_label = "slot delete confirmation"
+    _deleted_title = "Slot Deleted"
+    _unavailable_title = "Slot Unavailable"
+
+    def __init__(
+        self,
+        *,
+        view_ctx: ViewContext,
+        rotation: Rotation,
+        team: RotationTeam,
+        slot: RotationSlot,
+        priority_count: int | None = None,
+        is_ephemeral: bool = True,
+        interaction: discord.Interaction | None = None,
+        on_confirmed: Callable[[discord.Interaction, DeleteRotationSlotOutcome], Awaitable[None]] | None = None,
+        on_unavailable: Callable[[discord.Interaction], Awaitable[None]] | None = None,
+        timeout: float = ROTATION_DELETE_TIMEOUT_SECONDS,
+    ) -> None:
+        if team.id is None:
+            raise ValueError("team.id is required for SlotDeleteConfirmView")
+        if slot.id is None:
+            raise ValueError("slot.id is required for SlotDeleteConfirmView")
+        resolved_priority_count = _resolve_non_negative_count(
+            value=priority_count,
+            fallback=len(slot.priorities),
+            field_name="priority_count",
+        )
+        super().__init__(
+            view_ctx=view_ctx,
+            rotation=rotation,
+            is_ephemeral=is_ephemeral,
+            interaction=interaction,
+            on_confirmed=on_confirmed,
+            on_unavailable=on_unavailable,
+            timeout=timeout,
+        )
+        self.team = team
+        self.team_id: UUID = team.id
+        self.slot = slot
+        self.slot_id: UUID = slot.id
+        self.priority_count = resolved_priority_count
+        self.render_prompt_layout()
+
+    def render_prompt_layout(self) -> None:
+        """Builds and mounts the confirmation prompt listing slot, team, priority count, and cascade warning."""
+        escaped_slot = escape_discord_text(text=self.slot.name, escape_brackets=True)
+        escaped_team = escape_discord_text(text=self.team.name, escape_brackets=True)
+        escaped_rotation = escape_discord_text(text=self.rotation.party.name, escape_brackets=True)
+        priority_noun = "priority member" if self.priority_count == 1 else "priority members"
+        prompt = (
+            f"## Delete Slot {escaped_slot}?\n"
+            f"Are you sure you want to permanently remove slot **{escaped_slot}** "
+            f"({self.priority_count} {priority_noun}) from team **{escaped_team}** in "
+            f"**{escaped_rotation}** (`{self.rotation.party.alias}`)?\n"
+            "This will permanently delete this slot's priority list, shifts, and fill requests "
+            "and cannot be undone."
+        )
+        self._mount_text_layout(content=prompt)
+
+    async def _perform_delete(
+        self,
+        *,
+        ctx: GuildContext,
+        actor: discord.User | discord.Member,
+    ) -> DeleteRotationSlotOutcome:
+        return await delete_rotation_slot(
+            ctx=ctx,
+            actor=actor,
+            rotation=RotationRef.by_id(self.rotation_id),
+            slot_id=self.slot_id,
+        )
+
+    def _apply_deleted_outcome(self, *, outcome: DeleteRotationSlotOutcome) -> str:
+        self.rotation = outcome.rotation
+        self.team = outcome.team
+        self.slot = outcome.deleted_slot
+        self.priority_count = outcome.deleted_priority_count
+        return format_rotation_slot_deleted_message(outcome=outcome)
+
+    def _unavailable_error_body(self, *, error: RotationError) -> str | None:
+        if error.code is RotationErrorCode.ROTATION_NOT_FOUND:
+            return ROTATION_NO_LONGER_EXISTS_ERROR
+        if error.code is RotationErrorCode.TEAM_NOT_FOUND:
+            escaped_team = escape_discord_text(text=self.team.name, escape_brackets=True)
+            return f"Team **{escaped_team}** no longer exists in this rotation."
+        if error.code is RotationErrorCode.SLOT_NOT_FOUND:
+            # Render known slot and team names instead of formatting the raw UUID captured by SlotRef.by_id.
+            escaped_slot = escape_discord_text(text=self.slot.name, escape_brackets=True)
+            escaped_team = escape_discord_text(text=self.team.name, escape_brackets=True)
+            return f"Slot **{escaped_slot}** in team **{escaped_team}** no longer exists in this rotation."
+        return None
+
+    def _cancelled_body(self) -> str:
+        escaped_slot = escape_discord_text(text=self.slot.name, escape_brackets=True)
+        escaped_team = escape_discord_text(text=self.team.name, escape_brackets=True)
+        escaped_rotation = escape_discord_text(text=self.rotation.party.name, escape_brackets=True)
+        return (
+            f"Slot **{escaped_slot}** in team **{escaped_team}** "
+            f"(**{escaped_rotation}**, `{self.rotation.party.alias}`) was not deleted."
+        )
+
+    def _timed_out_body(self) -> str:
+        escaped_slot = escape_discord_text(text=self.slot.name, escape_brackets=True)
+        escaped_team = escape_discord_text(text=self.team.name, escape_brackets=True)
+        escaped_rotation = escape_discord_text(text=self.rotation.party.name, escape_brackets=True)
+        return (
+            f"Delete confirmation timed out. Slot **{escaped_slot}** in team **{escaped_team}** "
+            f"(**{escaped_rotation}**, `{self.rotation.party.alias}`) was not deleted."
+        )
+
+    def _log_delete_failure(self, *, guild_id: int) -> None:
+        logger.exception(
+            "Failed to delete slot %s in rotation %s (server %s)",
+            self.slot_id,
+            self.rotation_id,
+            guild_id,
+        )
