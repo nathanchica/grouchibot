@@ -24,7 +24,7 @@ from utils.interactions import DeferredNoticeMode
 from views import common as common_views
 from views.common import CALLER_ONLY_USER_CONTROL_ERROR, ViewContext
 from views.rotation import info_view as info_module
-from views.rotation.formatting import ROTATION_NO_LONGER_EXISTS_ERROR
+from views.rotation.formatting.common import ROTATION_NO_LONGER_EXISTS_ERROR
 from views.rotation.info_view import RotationInfoView
 
 

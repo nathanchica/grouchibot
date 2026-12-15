@@ -1,5 +1,6 @@
 from collections.abc import Mapping, Sequence
 from typing import Final, assert_never
+from uuid import UUID
 
 import discord
 from pydantic import TypeAdapter, ValidationError
@@ -20,11 +21,15 @@ from data.party.validators import (
     PartyName,
 )
 from data.rotation.cache import CachedChannelBinding, lookup_cached_channel_binding
+from data.rotation.constants import ROTATION_SLOT_NAME_MAX_LENGTH, ROTATION_TEAM_NAME_MAX_LENGTH
+from data.rotation.models import RotationSlot, RotationTeam
+from data.rotation.validators import RotationFieldErrorType, RotationSlotName, RotationTeamName
 from data.server_config.cache import peek_cached_server_config
 from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES
 from services.rotation.errors import RotationError
+from services.rotation.types import SlotRef, TeamRef
 from utils.perms import is_server_admin
 from utils.user import is_bot_or_system_user
 
@@ -38,6 +43,8 @@ _ROTATION_ALIAS_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(PartyAlias)
 _ROTATION_LOOKUP_ALIAS_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(PartyLookupAlias)
 _ROTATION_ACCESS_ADAPTER: Final[TypeAdapter[PartyAccess]] = TypeAdapter(PartyAccessField)
 _ROTATION_DESCRIPTION_ADAPTER: Final[TypeAdapter[str | None]] = TypeAdapter(PartyDescription)
+_ROTATION_TEAM_NAME_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(RotationTeamName)
+_ROTATION_SLOT_NAME_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(RotationSlotName)
 
 
 def _extract_int_ctx(*, ctx: Mapping[str, object], key: str, default: int) -> int:
@@ -83,6 +90,29 @@ def _map_party_field_error(
             assert_never(error_type)
 
 
+def _map_rotation_field_error(
+    *,
+    error_type: RotationFieldErrorType,
+    ctx: Mapping[str, object],
+) -> RotationError:
+    """Maps one structured rotation team/slot field error type into a `RotationError`."""
+    match error_type:
+        case RotationFieldErrorType.TEAM_NAME_MISSING:
+            return RotationError.team_name_missing()
+        case RotationFieldErrorType.TEAM_NAME_TOO_LONG:
+            return RotationError.team_name_too_long(
+                max_length=_extract_int_ctx(ctx=ctx, key="max_length", default=ROTATION_TEAM_NAME_MAX_LENGTH)
+            )
+        case RotationFieldErrorType.SLOT_NAME_MISSING:
+            return RotationError.slot_name_missing()
+        case RotationFieldErrorType.SLOT_NAME_TOO_LONG:
+            return RotationError.slot_name_too_long(
+                max_length=_extract_int_ctx(ctx=ctx, key="max_length", default=ROTATION_SLOT_NAME_MAX_LENGTH)
+            )
+        case _:
+            assert_never(error_type)
+
+
 def map_rotation_validation_error(*, error: ValidationError) -> tuple[RotationError, ...] | None:
     """Translates user-facing `ValidationError` entries into `RotationError`s, or returns `None` on caller bugs."""
     # Step 1: Read all collected Pydantic errors; return None if there are none.
@@ -90,21 +120,28 @@ def map_rotation_validation_error(*, error: ValidationError) -> tuple[RotationEr
     if not errors:
         return None
 
-    # Step 2: Map each structured PartyFieldErrorType to a RotationError.
+    # Step 2: Map each structured PartyFieldErrorType or RotationFieldErrorType to a RotationError.
     # If any entry is an unexpected type (like missing field, extra field, or wrong Python type),
     # return None so the caller re-raises the ValidationError instead of masking a programmer bug.
     mapped: list[RotationError] = []
     seen_keys: set[tuple[object, object]] = set()
     for entry in errors:
         raw_type = entry.get("type")
-        try:
-            field_error_type = PartyFieldErrorType(raw_type)
-        except ValueError:
-            return None
-
         raw_ctx = entry.get("ctx")
         ctx = raw_ctx if isinstance(raw_ctx, Mapping) else {}
-        domain_error = _map_party_field_error(error_type=field_error_type, ctx=ctx)
+
+        domain_error: RotationError | None = None
+        try:
+            party_error_type = PartyFieldErrorType(raw_type)
+        except ValueError:
+            try:
+                rotation_error_type = RotationFieldErrorType(raw_type)
+            except ValueError:
+                return None
+            domain_error = _map_rotation_field_error(error_type=rotation_error_type, ctx=ctx)
+        else:
+            domain_error = _map_party_field_error(error_type=party_error_type, ctx=ctx)
+
         if domain_error is None:
             return None
 
@@ -147,6 +184,164 @@ def validate_rotation_access(*, access: object) -> PartyAccess:
 def validate_rotation_description(*, description: object) -> str | None:
     """Validates and single-line normalizes an optional rotation description (max 50 chars)."""
     return _validate_rotation_field(adapter=_ROTATION_DESCRIPTION_ADAPTER, value=description)
+
+
+def validate_rotation_team_name(*, name: object) -> str:
+    """Validates and single-line normalizes a required rotation team name (1-50 chars)."""
+    return _validate_rotation_field(adapter=_ROTATION_TEAM_NAME_ADAPTER, value=name)
+
+
+def validate_rotation_slot_name(*, name: object) -> str:
+    """Validates and single-line normalizes a required rotation slot name (1-30 chars)."""
+    return _validate_rotation_field(adapter=_ROTATION_SLOT_NAME_ADAPTER, value=name)
+
+
+def _try_parse_uuid(*, value: str) -> UUID | None:
+    """Parses `value` as a UUID if valid, otherwise returns `None`."""
+    try:
+        return UUID(value)
+    except ValueError:
+        return None
+
+
+def resolve_rotation_team(
+    *,
+    teams: Sequence[RotationTeam],
+    raw_team: TeamRef | str,
+) -> RotationTeam:
+    """Resolves a team by UUID first, then case-insensitive exact name match."""
+    if isinstance(raw_team, TeamRef):
+        if raw_team.team_id is not None:
+            for team in teams:
+                if team.id == raw_team.team_id:
+                    return team
+            raise RotationError.team_not_found(team_name=str(raw_team.team_id))
+        raw_name = raw_team.name or ""
+    else:
+        raw_name = raw_team
+
+    candidate = raw_name.strip()
+    if not candidate:
+        raise RotationError.team_not_found()
+
+    # Step 1: Check UUID match on team.id before falling back to case-insensitive name matching.
+    parsed_uuid = _try_parse_uuid(value=candidate)
+    if parsed_uuid is not None:
+        for team in teams:
+            if team.id == parsed_uuid:
+                return team
+
+    # Step 2: Fall back to case-insensitive exact match on team.name.
+    lowered = candidate.lower()
+    for team in teams:
+        if team.name.strip().lower() == lowered:
+            return team
+
+    raise RotationError.team_not_found(team_name=candidate)
+
+
+def resolve_rotation_slot(
+    *,
+    teams: Sequence[RotationTeam],
+    raw_slot: SlotRef | str,
+    raw_team: TeamRef | str | None = None,
+) -> tuple[RotationTeam, RotationSlot]:
+    """Resolves a rotation slot using UUID, explicit team, unique bare name, and `<team>:<slot>` split."""
+    if isinstance(raw_slot, SlotRef):
+        if raw_slot.slot_id is not None:
+            for team in teams:
+                for slot in team.slots:
+                    if slot.id == raw_slot.slot_id:
+                        if raw_team is not None:
+                            expected_team = resolve_rotation_team(teams=teams, raw_team=raw_team)
+                            if slot.team_id != expected_team.id:
+                                raise RotationError.slot_team_mismatch(
+                                    slot_name=slot.name,
+                                    team_name=expected_team.name,
+                                )
+                        return team, slot
+            raise RotationError.slot_not_found(slot_name=str(raw_slot.slot_id))
+        raw_slot_str = raw_slot.name or ""
+    else:
+        raw_slot_str = raw_slot
+
+    trimmed_slot = raw_slot_str.strip()
+
+    # Step 1: Exact UUID match on slot.id within the rotation (verifying optional team filter).
+    if trimmed_slot:
+        parsed_uuid = _try_parse_uuid(value=trimmed_slot)
+        if parsed_uuid is not None:
+            for team in teams:
+                for slot in team.slots:
+                    if slot.id == parsed_uuid:
+                        if raw_team is not None:
+                            expected_team = resolve_rotation_team(teams=teams, raw_team=raw_team)
+                            if slot.team_id != expected_team.id:
+                                raise RotationError.slot_team_mismatch(
+                                    slot_name=slot.name,
+                                    team_name=expected_team.name,
+                                )
+                        return team, slot
+
+    # Step 2: Explicit team filter + case-insensitive slot name match within that team.
+    if raw_team is not None:
+        target_team = resolve_rotation_team(teams=teams, raw_team=raw_team)
+        if trimmed_slot:
+            lowered_slot = trimmed_slot.lower()
+            for slot in target_team.slots:
+                if slot.name.strip().lower() == lowered_slot:
+                    return target_team, slot
+        raise RotationError.slot_not_found(
+            slot_name=trimmed_slot or None,
+            team_name=target_team.name,
+        )
+
+    if not trimmed_slot:
+        raise RotationError.slot_not_found()
+
+    # Step 3: Unique bare case-insensitive slot name match across all teams in the rotation.
+    lowered_slot = trimmed_slot.lower()
+    bare_matches: list[tuple[RotationTeam, RotationSlot]] = [
+        (team, slot) for team in teams for slot in team.slots if slot.name.strip().lower() == lowered_slot
+    ]
+    if len(bare_matches) == 1:
+        return bare_matches[0]
+    if len(bare_matches) >= 2:
+        raise RotationError.slot_ambiguous(
+            slot_name=bare_matches[0][1].name,
+            matching_team_names=tuple(team.name for team, _ in bare_matches),
+        )
+
+    # Step 4: Scan every `:` split index in raw_slot_str for `<team_name>:<slot_name>` matches.
+    if ":" in raw_slot_str:
+        split_matches: list[tuple[RotationTeam, RotationSlot]] = []
+        seen_slot_ids: set[UUID] = set()
+        for idx, ch in enumerate(raw_slot_str):
+            if ch != ":":
+                continue
+            left = raw_slot_str[:idx].strip()
+            right = raw_slot_str[idx + 1 :].strip()
+            if not left or not right:
+                continue
+            left_lower = left.lower()
+            right_lower = right.lower()
+            for team in teams:
+                if team.name.strip().lower() != left_lower:
+                    continue
+                for slot in team.slots:
+                    if slot.name.strip().lower() == right_lower and slot.id not in seen_slot_ids:
+                        seen_slot_ids.add(slot.id)
+                        split_matches.append((team, slot))
+
+        if len(split_matches) == 1:
+            return split_matches[0]
+        if len(split_matches) >= 2:
+            raise RotationError.slot_ambiguous(
+                slot_name=trimmed_slot,
+                matching_team_names=tuple(team.name for team, _ in split_matches),
+            )
+
+    raise RotationError.slot_not_found(slot_name=trimmed_slot)
 
 
 def _validate_guild_id(*, guild_id: int) -> None:

@@ -18,7 +18,7 @@ from views.common import CALLER_ONLY_CONTROL_ERROR, CALLER_ONLY_USER_CONTROL_ERR
 from views.rotation import delete_view as delete_module
 from views.rotation import list_view as list_module
 from views.rotation.delete_view import RotationDeleteConfirmView
-from views.rotation.formatting import ROTATION_NO_LONGER_EXISTS_ERROR
+from views.rotation.formatting.common import ROTATION_NO_LONGER_EXISTS_ERROR
 from views.rotation.list_view import RotationListView
 
 

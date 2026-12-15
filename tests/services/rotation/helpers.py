@@ -354,6 +354,7 @@ class InMemoryRotationDataStore:
         alias: str | None = None,
         channel_id: SnowflakeInput | None = None,
         member_user_id: SnowflakeInput | None = None,
+        as_of_utc: datetime | None = None,
     ) -> RotationSummary | None:
         sid = _to_int(server_id)
         rid = _to_uuid(rotation_id) if rotation_id is not None else None

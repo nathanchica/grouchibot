@@ -45,12 +45,12 @@ from views.common import ViewContext
 from views.party.availability_view import PartyAvailabilityView
 from views.party.formatting import format_party_error_message
 from views.rotation.delete_view import RotationDeleteConfirmView
-from views.rotation.formatting import (
-    ROTATION_PAGE_SIZE,
-    format_rotation_channel_updated_message,
+from views.rotation.formatting.common import ROTATION_PAGE_SIZE
+from views.rotation.formatting.errors import (
     format_rotation_error_message,
     format_rotation_role_warnings,
 )
+from views.rotation.formatting.notices import format_rotation_channel_updated_message
 from views.rotation.info_view import RotationInfoView
 from views.rotation.launcher_view import RotationEditLauncherView
 from views.rotation.list_view import RotationListView

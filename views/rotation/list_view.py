@@ -15,9 +15,9 @@ from views.common import (
     safe_edit_layout_view,
     sanitize_db_error_message,
 )
-from views.rotation.formatting import (
+from views.rotation.formatting.cards import format_rotation_list_body
+from views.rotation.formatting.common import (
     ROTATION_VIEW_TIMEOUT_SECONDS,
-    format_rotation_list_body,
     format_rotation_pagination_footer,
 )
 

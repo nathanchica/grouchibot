@@ -1,6 +1,13 @@
 import pytest
 
 from data.party.constants import PARTY_MAX_LEADERS, PARTY_MAX_MEMBERS, PartyKind
+from data.rotation.constants import (
+    MAX_ROTATION_TEAMS,
+    MAX_SLOT_PRIORITIES,
+    MAX_TEAM_SLOTS,
+    ROTATION_SLOT_NAME_MAX_LENGTH,
+    ROTATION_TEAM_NAME_MAX_LENGTH,
+)
 from services.errors import CommonErrorCode
 from services.rotation.errors import RotationError, RotationErrorCode
 from services.rotation.types import RotationPrerequisiteFailure
@@ -93,3 +100,62 @@ def test_rotation_error_value_error_guards() -> None:
 
     with pytest.raises(ValueError, match="at least one failure"):
         RotationError.prerequisites_not_met(alias="hene", user_id=222, missing_prerequisites=[])
+
+    with pytest.raises(ValueError, match="at least one team name"):
+        RotationError.slot_ambiguous(slot_name="Top", matching_team_names=[])
+
+    with pytest.raises(ValueError, match="at least one user ID"):
+        RotationError.priority_not_roster_member(user_ids=[])
+
+
+def test_rotation_team_and_slot_error_constructors() -> None:
+    assert RotationError.team_name_missing().code == RotationErrorCode.TEAM_NAME_MISSING
+    assert RotationError.team_name_too_long().context.limit == ROTATION_TEAM_NAME_MAX_LENGTH
+    assert RotationError.slot_name_missing().code == RotationErrorCode.SLOT_NAME_MISSING
+    assert RotationError.slot_name_too_long().context.limit == ROTATION_SLOT_NAME_MAX_LENGTH
+
+    team_nf = RotationError.team_not_found(team_name="ch19", alias="hene")
+    assert team_nf.code == RotationErrorCode.TEAM_NOT_FOUND
+    assert team_nf.context.team_name == "ch19"
+
+    slot_nf = RotationError.slot_not_found(slot_name="Top", team_name="ch19", alias="hene")
+    assert slot_nf.code == RotationErrorCode.SLOT_NOT_FOUND
+    assert slot_nf.context.slot_name == "Top"
+    assert slot_nf.context.team_name == "ch19"
+
+    ambig = RotationError.slot_ambiguous(slot_name="Top", matching_team_names=["ch1", "ch1", "ch2"], alias="hene")
+    assert ambig.code == RotationErrorCode.SLOT_AMBIGUOUS
+    assert ambig.context.matching_team_names == ("ch1", "ch2")
+
+    mismatch = RotationError.slot_team_mismatch(slot_name="Top", team_name="ch2")
+    assert mismatch.code == RotationErrorCode.SLOT_TEAM_MISMATCH
+
+    assert RotationError.no_teams_configured(alias="hene").code == RotationErrorCode.NO_TEAMS_CONFIGURED
+
+    req_team = RotationError.team_required_multi_team(available_team_names=["ch1", "ch1", "ch2"], alias="hene")
+    assert req_team.code == RotationErrorCode.TEAM_REQUIRED_MULTI_TEAM
+    assert req_team.context.available_team_names == ("ch1", "ch2")
+
+    assert RotationError.team_already_exists(team_name="ch19").code == RotationErrorCode.TEAM_ALREADY_EXISTS
+    assert RotationError.team_capacity_reached(current_count=25).context.limit == MAX_ROTATION_TEAMS
+    assert (
+        RotationError.slot_already_exists(slot_name="Top", team_name="ch19").code
+        == RotationErrorCode.SLOT_ALREADY_EXISTS
+    )
+    assert RotationError.slot_capacity_reached(team_name="ch19", current_count=25).context.limit == MAX_TEAM_SLOTS
+    assert (
+        RotationError.priority_capacity_reached(slot_name="Top", requested_count=26).context.limit
+        == MAX_SLOT_PRIORITIES
+    )
+    assert RotationError.last_slotted_team_running(team_name="ch19").code == RotationErrorCode.LAST_SLOTTED_TEAM_RUNNING
+    assert (
+        RotationError.last_slot_running(slot_name="Top", team_name="ch19").code == RotationErrorCode.LAST_SLOT_RUNNING
+    )
+
+    prio_err = RotationError.priority_not_roster_member(
+        user_ids=[222, "222", 333],
+        slot_name="Top",
+        team_name="ch19",
+    )
+    assert prio_err.code == RotationErrorCode.PRIORITY_NOT_ROSTER_MEMBER
+    assert prio_err.context.user_ids == ("222", "333")
