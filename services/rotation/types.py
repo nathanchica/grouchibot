@@ -19,11 +19,14 @@ from data.party.validators import (
     UnsetOrPartyDescription,
     UnsetOrPartyName,
 )
-from data.rotation.models import Rotation
+from data.rotation.models import Rotation, RotationSlot, RotationTeam
 from data.rotation.types import (
     RotationListPage,
     RotationMembersPage,
+    RotationSlotAutocompleteEntry,
+    RotationSlotSummary,
     RotationSummary,
+    RotationTeamSummary,
     VacatedRotationShift,
 )
 from services.context import GuildContext
@@ -33,8 +36,8 @@ from utils.lock import KeyedAsyncLock
 type RotationId = UUID
 
 
-def normalize_rotation_id(value: object) -> RotationId:
-    """Normalizes a rotation identifier into a `UUID`."""
+def _normalize_uuid(value: object, *, field_name: str) -> UUID:
+    """Normalizes a UUID or UUID string into a `UUID` instance."""
     if isinstance(value, UUID):
         return value
     if isinstance(value, str):
@@ -43,7 +46,12 @@ def normalize_rotation_id(value: object) -> RotationId:
             return UUID(stripped)
         except ValueError:
             pass
-    raise ValueError(f"rotation_id must be a valid UUID, got {value!r}")
+    raise ValueError(f"{field_name} must be a valid UUID, got {value!r}")
+
+
+def normalize_rotation_id(value: object) -> RotationId:
+    """Normalizes a rotation identifier into a `UUID`."""
+    return _normalize_uuid(value, field_name="rotation_id")
 
 
 # Per-server lock keyed by guild_id so cross-rotation exclusivity and mutations serialize safely.
@@ -93,6 +101,56 @@ class RotationRef:
     def by_channel(cls, channel_id: int) -> Self:
         """Creates a RotationRef targeting a bound Discord channel or thread ID."""
         return cls(channel_id=channel_id)
+
+
+@dataclass(frozen=True, slots=True)
+class TeamRef:
+    """Unambiguous team lookup target: `team_id` or `name`."""
+
+    team_id: UUID | None = None
+    name: str | None = None
+
+    def __post_init__(self) -> None:
+        provided_count = sum(value is not None for value in (self.team_id, self.name))
+        if provided_count != 1:
+            raise ValueError("Exactly one of team_id or name must be provided")
+        if self.team_id is not None and not isinstance(self.team_id, UUID):
+            object.__setattr__(self, "team_id", _normalize_uuid(self.team_id, field_name="team_id"))
+
+    @classmethod
+    def by_id(cls, team_id: UUID | str) -> Self:
+        """Creates a TeamRef targeting an immutable team UUID."""
+        return cls(team_id=_normalize_uuid(team_id, field_name="team_id"))
+
+    @classmethod
+    def by_name(cls, name: str) -> Self:
+        """Creates a TeamRef targeting a user-supplied team name."""
+        return cls(name=name)
+
+
+@dataclass(frozen=True, slots=True)
+class SlotRef:
+    """Unambiguous slot lookup target: `slot_id` or `name`."""
+
+    slot_id: UUID | None = None
+    name: str | None = None
+
+    def __post_init__(self) -> None:
+        provided_count = sum(value is not None for value in (self.slot_id, self.name))
+        if provided_count != 1:
+            raise ValueError("Exactly one of slot_id or name must be provided")
+        if self.slot_id is not None and not isinstance(self.slot_id, UUID):
+            object.__setattr__(self, "slot_id", _normalize_uuid(self.slot_id, field_name="slot_id"))
+
+    @classmethod
+    def by_id(cls, slot_id: UUID | str) -> Self:
+        """Creates a SlotRef targeting an immutable slot UUID."""
+        return cls(slot_id=_normalize_uuid(slot_id, field_name="slot_id"))
+
+    @classmethod
+    def by_name(cls, name: str) -> Self:
+        """Creates a SlotRef targeting a user-supplied slot name."""
+        return cls(name=name)
 
 
 class RotationPrerequisiteFailure(StrEnum):
@@ -305,3 +363,129 @@ class DemoteRotationLeadersOutcome:
     demoted_user_ids: tuple[int, ...]
     skipped_non_leader_ids: tuple[int, ...] = ()
     became_leaderless: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class TeamDeleteContext:
+    """Validated confirmation prompt context prior to deleting a rotation team."""
+
+    rotation: Rotation
+    team: RotationTeam
+    slot_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class SlotDeleteContext:
+    """Validated confirmation prompt context prior to deleting a rotation slot."""
+
+    rotation: Rotation
+    team: RotationTeam
+    slot: RotationSlot
+    priority_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class CreateRotationTeamOutcome:
+    """Outcome of adding a new team to a rotation."""
+
+    rotation: Rotation
+    team: RotationTeam
+
+
+@dataclass(frozen=True, slots=True)
+class RenameRotationTeamOutcome:
+    """Outcome of renaming an existing rotation team."""
+
+    rotation: Rotation
+    team: RotationTeam
+    previous_name: str
+    changed: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteRotationTeamOutcome:
+    """Outcome of deleting a rotation team and its cascading slots."""
+
+    rotation: Rotation
+    deleted_team: RotationTeam
+    deleted_slot_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class CreateRotationSlotOutcome:
+    """Outcome of adding a new slot to a rotation team."""
+
+    rotation: Rotation
+    team: RotationTeam
+    slot: RotationSlot
+
+
+@dataclass(frozen=True, slots=True)
+class RenameRotationSlotOutcome:
+    """Outcome of renaming an existing rotation slot."""
+
+    rotation: Rotation
+    team: RotationTeam
+    slot: RotationSlot
+    previous_name: str
+    changed: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteRotationSlotOutcome:
+    """Outcome of deleting a rotation slot."""
+
+    rotation: Rotation
+    team: RotationTeam
+    deleted_slot: RotationSlot
+    deleted_priority_count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class SlotPriorityEditorData:
+    """Loaded slot priority editor state and resolved display names."""
+
+    rotation: Rotation
+    team: RotationTeam
+    slot: RotationSlot
+    priority_user_ids: tuple[int, ...]
+    display_names: dict[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateSlotPrioritiesOutcome:
+    """Outcome of replacing a slot's priority member list."""
+
+    rotation: Rotation
+    team: RotationTeam
+    slot: RotationSlot
+    priority_user_ids: tuple[int, ...]
+    previous_priority_user_ids: tuple[int, ...]
+    display_names: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class RotationTeamInspectorData:
+    """Loaded rotation summary and single-team slots for `RotationInfoView` team inspector mode."""
+
+    summary: RotationSummary
+    team: RotationTeamSummary
+    slots: tuple[RotationSlotSummary, ...]
+    display_names: dict[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class TeamAutocompleteCandidate:
+    """Autocomplete candidate representing a team in the bound channel's rotation."""
+
+    team_id: UUID
+    name: str
+    sort_order: int
+
+
+@dataclass(frozen=True, slots=True)
+class SlotAutocompleteResult:
+    """Autocomplete candidates for slots in the bound channel's rotation."""
+
+    is_multi_team: bool
+    entries: tuple[RotationSlotAutocompleteEntry, ...]

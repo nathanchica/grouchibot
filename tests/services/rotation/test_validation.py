@@ -18,15 +18,18 @@ from data.party.validators import PartyBio
 from data.rotation import cache as rotation_cache
 from data.rotation.cache import CachedChannelBinding, load_rotation_channel_cache, put_cached_channel_binding
 from data.rotation.constants import RotationStatus
+from data.rotation.models import RotationSlot
 from data.server_config.cache import put_cached_server_config
 from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.rotation.errors import RotationError, RotationErrorCode
-from services.rotation.types import CreateRotationInput, EditRotationInput
+from services.rotation.types import CreateRotationInput, EditRotationInput, SlotRef, TeamRef
 from services.rotation.validation import (
     map_rotation_validation_error,
     resolve_rotation_channel,
     resolve_rotation_guild_member_targets,
+    resolve_rotation_slot,
+    resolve_rotation_team,
     validate_or_resolve_rotation_channel,
     validate_rotation_access,
     validate_rotation_alias,
@@ -35,8 +38,10 @@ from services.rotation.validation import (
     validate_rotation_create_precheck,
     validate_rotation_description,
     validate_rotation_name,
+    validate_rotation_slot_name,
+    validate_rotation_team_name,
 )
-from tests.factories import make_server_config
+from tests.factories import make_rotation_team, make_server_config
 from tests.services.rotation.helpers import (
     ADMIN_ID,
     ADMIN_ROLE_ID,
@@ -365,3 +370,87 @@ def test_resolve_rotation_guild_member_targets() -> None:
     with pytest.raises(RotationError) as other_err:
         resolve_rotation_guild_member_targets(targets=[other_member], guild_id=GUILD_ID, action="promote")
     assert other_err.value.code == RotationErrorCode.MEMBER_NOT_FOUND
+
+
+def test_rotation_team_and_slot_name_validators() -> None:
+    assert validate_rotation_team_name(name="  Channel   19  ") == "Channel 19"
+    with pytest.raises(RotationError) as missing_team:
+        validate_rotation_team_name(name="   ")
+    assert missing_team.value.code == RotationErrorCode.TEAM_NAME_MISSING
+
+    with pytest.raises(RotationError) as long_team:
+        validate_rotation_team_name(name="t" * 51)
+    assert long_team.value.code == RotationErrorCode.TEAM_NAME_TOO_LONG
+
+    assert validate_rotation_slot_name(name="  Top   Left  ") == "Top Left"
+    with pytest.raises(RotationError) as missing_slot:
+        validate_rotation_slot_name(name="   ")
+    assert missing_slot.value.code == RotationErrorCode.SLOT_NAME_MISSING
+
+    with pytest.raises(RotationError) as long_slot:
+        validate_rotation_slot_name(name="s" * 31)
+    assert long_slot.value.code == RotationErrorCode.SLOT_NAME_TOO_LONG
+
+    with pytest.raises(ValidationError):
+        validate_rotation_team_name(name=123)
+    with pytest.raises(ValidationError):
+        validate_rotation_slot_name(name=123)
+
+
+def test_resolve_rotation_team_and_slot_matrix() -> None:
+    rot_id = uuid4()
+    t1_id = uuid4()
+    t2_id = uuid4()
+    t3_id = uuid4()
+
+    s_t1_top = RotationSlot(id=uuid4(), rotation_id=rot_id, team_id=t1_id, name="Top", sort_order=1)
+    s_t1_bot = RotationSlot(id=uuid4(), rotation_id=rot_id, team_id=t1_id, name="Bot", sort_order=2)
+    s_t2_top = RotationSlot(id=uuid4(), rotation_id=rot_id, team_id=t2_id, name="Top", sort_order=1)
+    s_t2_mid = RotationSlot(id=uuid4(), rotation_id=rot_id, team_id=t2_id, name="Mid:Lane", sort_order=2)
+    s_t3_colon = RotationSlot(id=uuid4(), rotation_id=rot_id, team_id=t3_id, name="Boss:Main", sort_order=1)
+
+    t1 = make_rotation_team(id=t1_id, rotation_id=rot_id, name="CH1", sort_order=1, slots=(s_t1_top, s_t1_bot))
+    t2 = make_rotation_team(id=t2_id, rotation_id=rot_id, name="CH2", sort_order=2, slots=(s_t2_top, s_t2_mid))
+    t3 = make_rotation_team(id=t3_id, rotation_id=rot_id, name="Party:Alpha", sort_order=3, slots=(s_t3_colon,))
+    teams = (t1, t2, t3)
+
+    # Team resolution: UUID, TeamRef, and case-insensitive name.
+    assert resolve_rotation_team(teams=teams, raw_team=str(t1_id)) is t1
+    assert resolve_rotation_team(teams=teams, raw_team=TeamRef.by_id(t2_id)) is t2
+    assert resolve_rotation_team(teams=teams, raw_team=" ch1 ") is t1
+    assert resolve_rotation_team(teams=teams, raw_team=TeamRef.by_name("party:alpha")) is t3
+
+    with pytest.raises(RotationError) as team_miss:
+        resolve_rotation_team(teams=teams, raw_team="CH99")
+    assert team_miss.value.code == RotationErrorCode.TEAM_NOT_FOUND
+
+    # Step 1: UUID match on slot.id (with matching and mismatching team).
+    assert resolve_rotation_slot(teams=teams, raw_slot=str(s_t1_top.id)) == (t1, s_t1_top)
+    assert resolve_rotation_slot(teams=teams, raw_slot=SlotRef.by_id(s_t2_top.id), raw_team="ch2") == (t2, s_t2_top)
+    with pytest.raises(RotationError) as mismatch:
+        resolve_rotation_slot(teams=teams, raw_slot=str(s_t1_top.id), raw_team="ch2")
+    assert mismatch.value.code == RotationErrorCode.SLOT_TEAM_MISMATCH
+
+    # Step 2: Explicit team + case-insensitive slot name.
+    assert resolve_rotation_slot(teams=teams, raw_slot=" top ", raw_team="ch2") == (t2, s_t2_top)
+    with pytest.raises(RotationError) as team_slot_miss:
+        resolve_rotation_slot(teams=teams, raw_slot="Bot", raw_team="ch2")
+    assert team_slot_miss.value.code == RotationErrorCode.SLOT_NOT_FOUND
+    assert team_slot_miss.value.context.team_name == "CH2"
+
+    # Step 3: Unique bare name across teams (including slot names containing `:`) and ambiguity error.
+    assert resolve_rotation_slot(teams=teams, raw_slot="bot") == (t1, s_t1_bot)
+    assert resolve_rotation_slot(teams=teams, raw_slot="mid:lane") == (t2, s_t2_mid)
+    with pytest.raises(RotationError) as ambig:
+        resolve_rotation_slot(teams=teams, raw_slot="top")
+    assert ambig.value.code == RotationErrorCode.SLOT_AMBIGUOUS
+    assert ambig.value.context.matching_team_names == ("CH1", "CH2")
+
+    # Step 4: `<team>:<slot>` split, including team and slot names that contain `:`.
+    assert resolve_rotation_slot(teams=teams, raw_slot="ch1:top") == (t1, s_t1_top)
+    assert resolve_rotation_slot(teams=teams, raw_slot=" ch2 : top ") == (t2, s_t2_top)
+    assert resolve_rotation_slot(teams=teams, raw_slot="party:alpha:boss:main") == (t3, s_t3_colon)
+
+    with pytest.raises(RotationError) as slot_miss:
+        resolve_rotation_slot(teams=teams, raw_slot="ch1:missing")
+    assert slot_miss.value.code == RotationErrorCode.SLOT_NOT_FOUND

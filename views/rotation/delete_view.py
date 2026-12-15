@@ -22,12 +22,12 @@ from views.common import (
     safe_edit_layout_view,
     sanitize_db_error_message,
 )
-from views.rotation.formatting import (
+from views.rotation.formatting.common import (
     ROTATION_DELETE_TIMEOUT_SECONDS,
     ROTATION_NO_LONGER_EXISTS_ERROR,
-    format_rotation_deleted_message,
-    format_rotation_error_message,
 )
+from views.rotation.formatting.errors import format_rotation_error_message
+from views.rotation.formatting.notices import format_rotation_deleted_message
 
 logger = logging.getLogger(__name__)
 

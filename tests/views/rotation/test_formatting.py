@@ -7,7 +7,8 @@ import pytest
 
 from data.classicrank.types import ClassicRankCharacter
 from data.party.constants import PartyAccess, PartyKind
-from data.rotation.constants import RotationStatus
+from data.rotation.constants import MAX_SLOT_PRIORITIES, RotationStatus
+from data.rotation.models import RotationSlot
 from data.rotation.types import (
     RotationListEntry,
     RotationListPage,
@@ -22,6 +23,10 @@ from services.party.types import PartyRoleWarningCode
 from services.rotation.errors import RotationError, RotationErrorCode
 from services.rotation.types import (
     AddRotationMembersOutcome,
+    CreateRotationSlotOutcome,
+    CreateRotationTeamOutcome,
+    DeleteRotationSlotOutcome,
+    DeleteRotationTeamOutcome,
     DemoteRotationLeadersOutcome,
     EditRotationResult,
     IneligibleRotationMember,
@@ -29,41 +34,57 @@ from services.rotation.types import (
     LeaveRotationResult,
     PromoteRotationLeadersOutcome,
     RemoveRotationMemberOutcome,
+    RenameRotationSlotOutcome,
+    RenameRotationTeamOutcome,
     RotationPrerequisiteFailure,
     RotationRosterMemberEntry,
     UpdateRotationChannelResult,
+    UpdateSlotPrioritiesOutcome,
 )
 from tests.factories import make_party_member, make_rotation, make_rotation_team
 from utils.constants import GUILD_ONLY_ERROR
-from views.rotation.formatting import (
+from views.rotation.formatting.cards import (
+    format_rotation_info_channel,
+    format_rotation_info_header,
+    format_rotation_info_leaders,
+    format_rotation_info_teams,
+    format_rotation_list_body,
+    format_rotation_members_roster,
+)
+from views.rotation.formatting.common import (
     LEADERLESS_ROTATION_NOTICE,
     ROTATION_BECAME_LEADERLESS_NOTICE,
     ROTATION_NO_LONGER_EXISTS_ERROR,
-    build_rotation_notice_embed,
     format_rotation_access_label,
+    format_rotation_status_label,
+)
+from views.rotation.formatting.errors import (
+    format_rotation_error_message,
+    format_rotation_missing_permissions,
+    format_rotation_prerequisite_failure,
+    format_rotation_role_warnings,
+    format_rotation_validation_errors,
+)
+from views.rotation.formatting.notices import (
+    build_rotation_notice_embed,
     format_rotation_channel_updated_message,
     format_rotation_created_message,
     format_rotation_deleted_message,
     format_rotation_display_update_failed_message,
     format_rotation_edited_message,
-    format_rotation_error_message,
-    format_rotation_info_channel,
-    format_rotation_info_header,
-    format_rotation_info_leaders,
-    format_rotation_info_teams,
     format_rotation_joined_message,
     format_rotation_leaders_demoted_message,
     format_rotation_leaders_promoted_message,
     format_rotation_left_message,
-    format_rotation_list_body,
     format_rotation_member_removed_message,
     format_rotation_members_added_message,
-    format_rotation_members_roster,
-    format_rotation_missing_permissions,
-    format_rotation_prerequisite_failure,
-    format_rotation_role_warnings,
-    format_rotation_status_label,
-    format_rotation_validation_errors,
+    format_rotation_slot_added_message,
+    format_rotation_slot_deleted_message,
+    format_rotation_slot_priorities_updated_message,
+    format_rotation_slot_renamed_message,
+    format_rotation_team_added_message,
+    format_rotation_team_deleted_message,
+    format_rotation_team_renamed_message,
 )
 
 
@@ -153,6 +174,33 @@ def test_format_rotation_error_message_covers_all_codes_and_guards() -> None:
                 "/availability pause",
                 "/availability edit",
             ),
+        ),
+        (RotationError.team_name_missing(), ("Team name cannot be empty",)),
+        (RotationError.team_name_too_long(max_length=50), ("Team name must be 50 characters or fewer",)),
+        (RotationError.slot_name_missing(), ("Slot name cannot be empty",)),
+        (RotationError.slot_name_too_long(max_length=30), ("Slot name must be 30 characters or fewer",)),
+        (RotationError.team_not_found(team_name="ch19"), ("Could not find team", "ch19")),
+        (RotationError.slot_not_found(slot_name="Top", team_name="ch19"), ("Top", "ch19")),
+        (
+            RotationError.slot_ambiguous(slot_name="Top", matching_team_names=("ch1", "ch2")),
+            ("Top", "ch1", "ch2", "autocomplete", "<team>:<slot>"),
+        ),
+        (RotationError.slot_team_mismatch(slot_name="Top", team_name="ch2"), ("Top", "does not belong to team", "ch2")),
+        (RotationError.no_teams_configured(), ("/rotation team add",)),
+        (
+            RotationError.team_required_multi_team(available_team_names=("ch1", "ch2")),
+            ("multiple teams", "ch1", "ch2", "autocomplete"),
+        ),
+        (RotationError.team_already_exists(team_name="ch19"), ("ch19", "already exists")),
+        (RotationError.team_capacity_reached(max_teams=25), ("25 teams",)),
+        (RotationError.slot_already_exists(slot_name="Top", team_name="ch19"), ("Top", "ch19", "already exists")),
+        (RotationError.slot_capacity_reached(team_name="ch19", max_slots=25), ("ch19", "25 slots")),
+        (RotationError.priority_capacity_reached(slot_name="Top", max_priorities=25), ("Top", "25 priority members")),
+        (RotationError.last_slotted_team_running(), ("last team with slots", "/rotation stop")),
+        (RotationError.last_slot_running(), ("last slot", "/rotation stop")),
+        (
+            RotationError.priority_not_roster_member(user_ids=(222, 333)),
+            ("<@222>", "<@333>", "/rotation member add"),
         ),
     ]
 
@@ -519,5 +567,86 @@ def test_format_rotation_reply_messages() -> None:
         promoted_none,
         demoted,
         demoted_none,
+    ):
+        _assert_no_em_dash(text)
+
+
+def test_format_rotation_team_and_slot_confirmation_messages() -> None:
+    rot = make_rotation(name="Henesys", alias="hene")
+    team = make_rotation_team(rotation_id=rot.id, name="ch19")
+    slot = RotationSlot(id=uuid4(), rotation_id=rot.id, team_id=team.id, name="Top", sort_order=1)
+
+    team_added = format_rotation_team_added_message(outcome=CreateRotationTeamOutcome(rotation=rot, team=team))
+    assert team_added == "Added team **ch19** to **Henesys** (`hene`)."
+
+    team_renamed = format_rotation_team_renamed_message(
+        outcome=RenameRotationTeamOutcome(rotation=rot, team=team, previous_name="ch18", changed=True)
+    )
+    assert "Renamed team **ch18** to **ch19**" in team_renamed
+
+    team_unchanged = format_rotation_team_renamed_message(
+        outcome=RenameRotationTeamOutcome(rotation=rot, team=team, previous_name="ch19", changed=False)
+    )
+    assert "already has that name" in team_unchanged
+
+    team_deleted = format_rotation_team_deleted_message(
+        outcome=DeleteRotationTeamOutcome(rotation=rot, deleted_team=team, deleted_slot_count=2)
+    )
+    assert "Removed team **ch19** (2 slots)" in team_deleted
+
+    slot_added = format_rotation_slot_added_message(
+        outcome=CreateRotationSlotOutcome(rotation=rot, team=team, slot=slot)
+    )
+    assert "Added slot **Top** to team **ch19**" in slot_added
+
+    slot_renamed = format_rotation_slot_renamed_message(
+        outcome=RenameRotationSlotOutcome(rotation=rot, team=team, slot=slot, previous_name="Left", changed=True)
+    )
+    assert slot_renamed == "Renamed slot **Left** to **Top** in team **ch19**."
+
+    slot_unchanged = format_rotation_slot_renamed_message(
+        outcome=RenameRotationSlotOutcome(rotation=rot, team=team, slot=slot, previous_name="Top", changed=False)
+    )
+    assert "already has that name" in slot_unchanged
+
+    slot_deleted = format_rotation_slot_deleted_message(
+        outcome=DeleteRotationSlotOutcome(rotation=rot, team=team, deleted_slot=slot, deleted_priority_count=1)
+    )
+    assert "Removed slot **Top** from team **ch19**" in slot_deleted
+
+    prio_updated = format_rotation_slot_priorities_updated_message(
+        outcome=UpdateSlotPrioritiesOutcome(
+            rotation=rot,
+            team=team,
+            slot=slot,
+            priority_user_ids=(100, 200),
+            previous_priority_user_ids=(),
+        )
+    )
+    assert f"(2/{MAX_SLOT_PRIORITIES})" in prio_updated
+    assert "<@100> and <@200>" in prio_updated
+
+    prio_cleared = format_rotation_slot_priorities_updated_message(
+        outcome=UpdateSlotPrioritiesOutcome(
+            rotation=rot,
+            team=team,
+            slot=slot,
+            priority_user_ids=(),
+            previous_priority_user_ids=(100,),
+        )
+    )
+    assert prio_cleared == "Cleared priority members for slot **Top** in team **ch19**."
+
+    for text in (
+        team_added,
+        team_renamed,
+        team_unchanged,
+        team_deleted,
+        slot_added,
+        slot_renamed,
+        slot_unchanged,
+        slot_deleted,
+        prio_updated,
+        prio_cleared,
     ):
         _assert_no_em_dash(text)

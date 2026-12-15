@@ -16,7 +16,7 @@ from services.rotation.rotations import (
 )
 from services.rotation.types import RotationAutocompleteScope, RotationRef
 from utils.interactions import edit_ephemeral_deferred_error, send_ephemeral_followup_error
-from views.rotation.formatting import build_rotation_notice_embed
+from views.rotation.formatting.notices import build_rotation_notice_embed
 
 logger = logging.getLogger(__name__)
 

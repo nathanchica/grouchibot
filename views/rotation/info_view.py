@@ -37,19 +37,23 @@ from views.common import (
     safe_edit_layout_view,
     sanitize_db_error_message,
 )
-from views.rotation.formatting import (
-    ROTATION_MEMBERS_PAGE_SIZE,
-    ROTATION_NO_LONGER_EXISTS_ERROR,
-    ROTATION_VIEW_TIMEOUT_SECONDS,
-    format_rotation_error_message,
+from views.rotation.formatting.cards import (
     format_rotation_info_channel,
     format_rotation_info_header,
     format_rotation_info_leaders,
     format_rotation_info_teams,
+    format_rotation_members_roster,
+)
+from views.rotation.formatting.common import (
+    ROTATION_MEMBERS_PAGE_SIZE,
+    ROTATION_NO_LONGER_EXISTS_ERROR,
+    ROTATION_VIEW_TIMEOUT_SECONDS,
+    format_rotation_pagination_footer,
+)
+from views.rotation.formatting.errors import format_rotation_error_message
+from views.rotation.formatting.notices import (
     format_rotation_joined_message,
     format_rotation_left_message,
-    format_rotation_members_roster,
-    format_rotation_pagination_footer,
 )
 
 logger = logging.getLogger(__name__)

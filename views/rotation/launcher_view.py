@@ -14,11 +14,11 @@ from views.common import (
     safe_edit_layout_view,
     send_deferred_ephemeral_notice,
 )
-from views.rotation.formatting import (
+from views.rotation.formatting.common import (
     ROTATION_NO_LONGER_EXISTS_ERROR,
     ROTATION_VIEW_TIMEOUT_SECONDS,
-    format_rotation_edited_message,
 )
+from views.rotation.formatting.notices import format_rotation_edited_message
 from views.rotation.modals import EditRotationModal
 
 

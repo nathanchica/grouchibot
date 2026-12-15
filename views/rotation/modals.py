@@ -39,14 +39,16 @@ from views.common import (
     sanitize_db_error_message,
     send_deferred_ephemeral_notice,
 )
-from views.rotation.formatting import (
-    ROTATION_MODAL_TIMEOUT_SECONDS,
+from views.rotation.formatting.common import ROTATION_MODAL_TIMEOUT_SECONDS
+from views.rotation.formatting.errors import (
+    format_rotation_error_message,
+    format_rotation_validation_errors,
+)
+from views.rotation.formatting.notices import (
     format_rotation_created_message,
     format_rotation_display_update_failed_message,
     format_rotation_edited_message,
-    format_rotation_error_message,
     format_rotation_members_added_message,
-    format_rotation_validation_errors,
 )
 
 logger = logging.getLogger(__name__)

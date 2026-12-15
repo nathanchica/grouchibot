@@ -31,8 +31,8 @@ from utils.interactions import (
     ensure_interaction_deferred,
     send_ephemeral_notice,
 )
-from views.rotation.formatting import (
-    format_rotation_error_message,
+from views.rotation.formatting.errors import format_rotation_error_message
+from views.rotation.formatting.notices import (
     format_rotation_joined_message,
     format_rotation_leaders_demoted_message,
     format_rotation_leaders_promoted_message,

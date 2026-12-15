@@ -11,6 +11,13 @@ from data.party.constants import (
     PARTY_NAME_MAX_LENGTH,
     PartyKind,
 )
+from data.rotation.constants import (
+    MAX_ROTATION_TEAMS,
+    MAX_SLOT_PRIORITIES,
+    MAX_TEAM_SLOTS,
+    ROTATION_SLOT_NAME_MAX_LENGTH,
+    ROTATION_TEAM_NAME_MAX_LENGTH,
+)
 from services.errors import EMPTY_ERROR_CONTEXT, CommonErrorCode, EmptyErrorContext, ServiceError
 from services.rotation.types import RotationPrerequisiteFailure
 
@@ -25,6 +32,10 @@ class RotationErrorCode(StrEnum):
     ALIAS_INVALID_FORMAT = "rotation_alias_invalid_format"
     ALIAS_RESERVED = "rotation_alias_reserved"
     DESCRIPTION_TOO_LONG = "rotation_description_too_long"
+    TEAM_NAME_MISSING = "rotation_team_name_missing"
+    TEAM_NAME_TOO_LONG = "rotation_team_name_too_long"
+    SLOT_NAME_MISSING = "rotation_slot_name_missing"
+    SLOT_NAME_TOO_LONG = "rotation_slot_name_too_long"
 
     # Channel / thread
     CHANNEL_INVALID_TYPE = "rotation_channel_invalid_type"
@@ -37,6 +48,12 @@ class RotationErrorCode(StrEnum):
     # Lookup
     ROTATION_NOT_FOUND = "rotation_not_found"
     MEMBER_NOT_FOUND = "rotation_member_not_found"
+    TEAM_NOT_FOUND = "rotation_team_not_found"
+    SLOT_NOT_FOUND = "rotation_slot_not_found"
+    SLOT_AMBIGUOUS = "rotation_slot_ambiguous"
+    SLOT_TEAM_MISMATCH = "rotation_slot_team_mismatch"
+    NO_TEAMS_CONFIGURED = "rotation_no_teams_configured"
+    TEAM_REQUIRED_MULTI_TEAM = "rotation_team_required_multi_team"
 
     # Authorization
     PERMISSION_DENIED = "rotation_permission_denied"
@@ -47,12 +64,20 @@ class RotationErrorCode(StrEnum):
     ALREADY_MEMBER = "rotation_already_member"
     CAPACITY_REACHED = "rotation_capacity_reached"
     LEADER_CAPACITY_REACHED = "rotation_leader_capacity_reached"
+    TEAM_ALREADY_EXISTS = "rotation_team_already_exists"
+    TEAM_CAPACITY_REACHED = "rotation_team_capacity_reached"
+    SLOT_ALREADY_EXISTS = "rotation_slot_already_exists"
+    SLOT_CAPACITY_REACHED = "rotation_slot_capacity_reached"
+    PRIORITY_CAPACITY_REACHED = "rotation_priority_capacity_reached"
 
     # Domain rules
     BOT_TARGET = "rotation_bot_target"
     NOT_MEMBER = "rotation_not_member"
     TARGET_NOT_MEMBER = "rotation_target_not_member"
     PREREQUISITES_NOT_MET = "rotation_prerequisites_not_met"
+    LAST_SLOTTED_TEAM_RUNNING = "rotation_last_slotted_team_running"
+    LAST_SLOT_RUNNING = "rotation_last_slot_running"
+    PRIORITY_NOT_ROSTER_MEMBER = "rotation_priority_not_roster_member"
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +98,10 @@ class RotationErrorContext:
     missing_prerequisites: tuple[RotationPrerequisiteFailure, ...] = ()
     is_leaderless: bool = False
     is_system: bool = False
+    team_name: str | None = None
+    slot_name: str | None = None
+    matching_team_names: tuple[str, ...] = ()
+    available_team_names: tuple[str, ...] = ()
 
     @property
     def user_id(self) -> str | None:
@@ -340,5 +369,220 @@ class RotationError(ServiceError[RotationCode, RotationContext]):
                 alias=alias,
                 user_ids=(str(user_id),),
                 missing_prerequisites=resolved_failures,
+            ),
+        )
+
+    @classmethod
+    def team_name_missing(cls) -> Self:
+        return cls(code=RotationErrorCode.TEAM_NAME_MISSING, context=RotationErrorContext())
+
+    @classmethod
+    def team_name_too_long(cls, *, max_length: int = ROTATION_TEAM_NAME_MAX_LENGTH) -> Self:
+        return cls(code=RotationErrorCode.TEAM_NAME_TOO_LONG, context=RotationErrorContext(limit=max_length))
+
+    @classmethod
+    def slot_name_missing(cls) -> Self:
+        return cls(code=RotationErrorCode.SLOT_NAME_MISSING, context=RotationErrorContext())
+
+    @classmethod
+    def slot_name_too_long(cls, *, max_length: int = ROTATION_SLOT_NAME_MAX_LENGTH) -> Self:
+        return cls(code=RotationErrorCode.SLOT_NAME_TOO_LONG, context=RotationErrorContext(limit=max_length))
+
+    @classmethod
+    def team_not_found(cls, *, team_name: str | None = None, alias: str | None = None) -> Self:
+        return cls(
+            code=RotationErrorCode.TEAM_NOT_FOUND,
+            context=RotationErrorContext(team_name=team_name, alias=alias),
+        )
+
+    @classmethod
+    def slot_not_found(
+        cls,
+        *,
+        slot_name: str | None = None,
+        team_name: str | None = None,
+        alias: str | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationErrorCode.SLOT_NOT_FOUND,
+            context=RotationErrorContext(slot_name=slot_name, team_name=team_name, alias=alias),
+        )
+
+    @classmethod
+    def slot_ambiguous(
+        cls,
+        *,
+        slot_name: str,
+        matching_team_names: Sequence[str],
+        alias: str | None = None,
+    ) -> Self:
+        resolved_teams = tuple(dict.fromkeys(matching_team_names))
+        if not resolved_teams:
+            raise ValueError("matching_team_names must contain at least one team name")
+        return cls(
+            code=RotationErrorCode.SLOT_AMBIGUOUS,
+            context=RotationErrorContext(
+                slot_name=slot_name,
+                matching_team_names=resolved_teams,
+                alias=alias,
+            ),
+        )
+
+    @classmethod
+    def slot_team_mismatch(
+        cls,
+        *,
+        slot_name: str | None = None,
+        team_name: str | None = None,
+        alias: str | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationErrorCode.SLOT_TEAM_MISMATCH,
+            context=RotationErrorContext(slot_name=slot_name, team_name=team_name, alias=alias),
+        )
+
+    @classmethod
+    def no_teams_configured(cls, *, alias: str | None = None) -> Self:
+        return cls(
+            code=RotationErrorCode.NO_TEAMS_CONFIGURED,
+            context=RotationErrorContext(alias=alias),
+        )
+
+    @classmethod
+    def team_required_multi_team(
+        cls,
+        *,
+        available_team_names: Sequence[str] = (),
+        alias: str | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationErrorCode.TEAM_REQUIRED_MULTI_TEAM,
+            context=RotationErrorContext(
+                available_team_names=tuple(dict.fromkeys(available_team_names)),
+                alias=alias,
+            ),
+        )
+
+    @classmethod
+    def team_already_exists(cls, *, team_name: str, alias: str | None = None) -> Self:
+        return cls(
+            code=RotationErrorCode.TEAM_ALREADY_EXISTS,
+            context=RotationErrorContext(team_name=team_name, alias=alias),
+        )
+
+    @classmethod
+    def team_capacity_reached(
+        cls,
+        *,
+        alias: str | None = None,
+        max_teams: int = MAX_ROTATION_TEAMS,
+        current_count: int | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationErrorCode.TEAM_CAPACITY_REACHED,
+            context=RotationErrorContext(
+                alias=alias,
+                limit=max_teams,
+                current_count=current_count,
+            ),
+        )
+
+    @classmethod
+    def slot_already_exists(
+        cls,
+        *,
+        slot_name: str,
+        team_name: str | None = None,
+        alias: str | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationErrorCode.SLOT_ALREADY_EXISTS,
+            context=RotationErrorContext(slot_name=slot_name, team_name=team_name, alias=alias),
+        )
+
+    @classmethod
+    def slot_capacity_reached(
+        cls,
+        *,
+        team_name: str | None = None,
+        alias: str | None = None,
+        max_slots: int = MAX_TEAM_SLOTS,
+        current_count: int | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationErrorCode.SLOT_CAPACITY_REACHED,
+            context=RotationErrorContext(
+                team_name=team_name,
+                alias=alias,
+                limit=max_slots,
+                current_count=current_count,
+            ),
+        )
+
+    @classmethod
+    def priority_capacity_reached(
+        cls,
+        *,
+        slot_name: str | None = None,
+        team_name: str | None = None,
+        alias: str | None = None,
+        max_priorities: int = MAX_SLOT_PRIORITIES,
+        requested_count: int | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationErrorCode.PRIORITY_CAPACITY_REACHED,
+            context=RotationErrorContext(
+                slot_name=slot_name,
+                team_name=team_name,
+                alias=alias,
+                limit=max_priorities,
+                requested_count=requested_count,
+            ),
+        )
+
+    @classmethod
+    def last_slotted_team_running(
+        cls,
+        *,
+        team_name: str | None = None,
+        alias: str | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationErrorCode.LAST_SLOTTED_TEAM_RUNNING,
+            context=RotationErrorContext(team_name=team_name, alias=alias),
+        )
+
+    @classmethod
+    def last_slot_running(
+        cls,
+        *,
+        slot_name: str | None = None,
+        team_name: str | None = None,
+        alias: str | None = None,
+    ) -> Self:
+        return cls(
+            code=RotationErrorCode.LAST_SLOT_RUNNING,
+            context=RotationErrorContext(slot_name=slot_name, team_name=team_name, alias=alias),
+        )
+
+    @classmethod
+    def priority_not_roster_member(
+        cls,
+        *,
+        user_ids: Sequence[int | str],
+        slot_name: str | None = None,
+        team_name: str | None = None,
+        alias: str | None = None,
+    ) -> Self:
+        resolved_ids = tuple(dict.fromkeys(str(uid) for uid in user_ids))
+        if not resolved_ids:
+            raise ValueError("user_ids must contain at least one user ID")
+        return cls(
+            code=RotationErrorCode.PRIORITY_NOT_ROSTER_MEMBER,
+            context=RotationErrorContext(
+                user_ids=resolved_ids,
+                slot_name=slot_name,
+                team_name=team_name,
+                alias=alias,
             ),
         )

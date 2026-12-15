@@ -1,0 +1,68 @@
+from typing import Final, assert_never
+
+from data.party.constants import PartyAccess
+from data.rotation.constants import (
+    DEFAULT_ROTATION_MEMBERS_PAGE_SIZE,
+    DEFAULT_ROTATION_PAGE_SIZE,
+    RotationStatus,
+)
+from data.server_config.constants import DEFAULT_EMBED_COLOR
+from views.party.formatting import format_party_pagination_footer, format_party_title
+
+ROTATION_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
+ROTATION_VIEW_TIMEOUT_SECONDS: Final[float] = 300.0
+ROTATION_DELETE_TIMEOUT_SECONDS: Final[float] = 60.0
+ROTATION_MODAL_TIMEOUT_SECONDS: Final[float] = 300.0
+ROTATION_PAGE_SIZE: Final[int] = DEFAULT_ROTATION_PAGE_SIZE
+ROTATION_MEMBERS_PAGE_SIZE: Final[int] = DEFAULT_ROTATION_MEMBERS_PAGE_SIZE
+
+ROTATION_NO_LONGER_EXISTS_ERROR: Final[str] = "This rotation no longer exists."
+LEADERLESS_ROTATION_NOTICE: Final[str] = "This rotation currently has no leaders."
+ROTATION_BECAME_LEADERLESS_NOTICE: Final[str] = (
+    "This rotation now has no leaders. Server admins retain full management permissions and can promote a new leader."
+)
+
+
+def format_rotation_status_label(*, status: RotationStatus) -> str:
+    """Returns the human-readable status badge (`Running` or `Stopped`) for a rotation."""
+    match status:
+        case RotationStatus.RUNNING:
+            return "Running"
+        case RotationStatus.STOPPED:
+            return "Stopped"
+        case _:
+            assert_never(status)
+
+
+def format_rotation_access_label(*, access: PartyAccess) -> str:
+    """Returns the human-readable access mode label (`Public` or `Invite-only`)."""
+    match access:
+        case PartyAccess.PUBLIC:
+            return "Public"
+        case PartyAccess.PRIVATE:
+            return "Invite-only"
+        case _:
+            assert_never(access)
+
+
+def format_rotation_title(*, alias: str, name: str) -> str:
+    """Formats the shared `## [alias] Name` heading for rotation cards."""
+    return format_party_title(alias=alias, name=name)
+
+
+def format_rotation_pagination_footer(
+    *,
+    page: int,
+    total_pages: int,
+    total_count: int,
+    singular: str,
+    plural: str,
+) -> str:
+    """Formats the compact `-# Page X of Y` footer line for paginated rotation LayoutViews."""
+    return format_party_pagination_footer(
+        page=page,
+        total_pages=total_pages,
+        total_count=total_count,
+        singular=singular,
+        plural=plural,
+    )
