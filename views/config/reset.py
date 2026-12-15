@@ -4,8 +4,8 @@ from collections.abc import Awaitable, Callable
 import discord
 
 from data.server_config.models import ServerConfig
-from services.config.actions import reset_server_config
-from services.config.errors import ConfigError
+from services.server_config.actions import reset_server_config
+from services.server_config.errors import ServerConfigError
 from utils.interactions import send_ephemeral_notice
 from views.common import (
     ViewContext,
@@ -44,7 +44,7 @@ class _ConfirmResetButton(discord.ui.Button["ConfigResetConfirmView"]):
                 ctx=ctx,
                 actor=interaction.user,
             )
-        except ConfigError as err:
+        except ServerConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_config_error_message(error=err),

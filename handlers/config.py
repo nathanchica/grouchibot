@@ -8,8 +8,8 @@ from handlers.common import (
     reply_admin_group_usage,
     set_command_metric_outcome,
 )
-from services.config.common import ensure_not_self_lockout
-from services.config.errors import ConfigError
+from services.server_config.common import ensure_not_self_lockout
+from services.server_config.errors import ServerConfigError
 from utils.interactions import send_non_pinging_reply
 from views.common import ViewContext
 from views.config.editor import ConfigEditView
@@ -77,7 +77,7 @@ async def handle_reset_config(
 
     try:
         ensure_not_self_lockout(user=context.author, proposed_role_ids=[])
-    except ConfigError as err:
+    except ServerConfigError as err:
         set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
         await send_non_pinging_reply(
             context=context,

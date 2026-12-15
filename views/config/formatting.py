@@ -5,7 +5,7 @@ import discord
 
 from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.server_config.models import ServerConfig
-from services.config.errors import ConfigError, ConfigErrorCode, ConfigErrorContext
+from services.server_config.errors import ServerConfigError, ServerConfigErrorCode, ServerConfigErrorContext
 
 CONFIG_EDIT_TIMEOUT_SECONDS: Final[int] = 300
 CONFIG_RESET_TIMEOUT_SECONDS: Final[int] = 60
@@ -92,20 +92,20 @@ def format_party_divider_role_display(*, role_id: int | str | None, guild: disco
     return f"<@&{role_id}>"
 
 
-def format_config_error_message(*, error: ConfigError) -> str:
+def format_config_error_message(*, error: ServerConfigError) -> str:
     """Formats a user-facing error message for expected server configuration rejections."""
     if (
-        not isinstance(error, ConfigError)
-        or not isinstance(error.code, ConfigErrorCode)
-        or not isinstance(error.context, ConfigErrorContext)
+        not isinstance(error, ServerConfigError)
+        or not isinstance(error.code, ServerConfigErrorCode)
+        or not isinstance(error.context, ServerConfigErrorContext)
     ):
         raise TypeError(f"Unsupported config error: {type(error).__name__} ({getattr(error, 'code', None)!r})")
 
     ctx = error.context
     match error.code:
-        case ConfigErrorCode.SELF_LOCKOUT:
+        case ServerConfigErrorCode.SELF_LOCKOUT:
             return SELF_LOCKOUT_ERROR
-        case ConfigErrorCode.ADMIN_BLOCKED_ROLE_OVERLAP:
+        case ServerConfigErrorCode.ADMIN_BLOCKED_ROLE_OVERLAP:
             mentions = _format_role_mentions(role_ids=ctx.role_ids)
             is_single = len(ctx.role_ids) == 1
             if ctx.overlap_target == "admin":
@@ -118,25 +118,25 @@ def format_config_error_message(*, error: ConfigError) -> str:
                 f"configured as {'an admin role' if is_single else 'admin roles'}. "
                 f"Remove {'it' if is_single else 'them'} from Admin Roles first."
             )
-        case ConfigErrorCode.BLOCKED_EVERYONE_ROLE:
+        case ServerConfigErrorCode.BLOCKED_EVERYONE_ROLE:
             return "Cannot add `@everyone` to blocked roles. Please select custom roles instead."
-        case ConfigErrorCode.BLOCKED_SELF_ROLE:
+        case ServerConfigErrorCode.BLOCKED_SELF_ROLE:
             mentions = _format_role_mentions(role_ids=ctx.role_ids)
             pronoun = "it" if len(ctx.role_ids) == 1 else "them"
             return (
                 f"Cannot add {mentions} to blocked roles because you currently hold {pronoun}, "
                 "which would block your own access to the bot."
             )
-        case ConfigErrorCode.BLOCKED_PARTY_ROLE:
+        case ServerConfigErrorCode.BLOCKED_PARTY_ROLE:
             mentions = _format_role_mentions(role_ids=ctx.role_ids)
             is_single = len(ctx.role_ids) == 1
             return (
                 f"Cannot add {mentions} to blocked roles because {'it is' if is_single else 'they are'} "
                 f"managed by {'a server party' if is_single else 'server parties'}."
             )
-        case ConfigErrorCode.EMOJI_UNREADABLE:
+        case ServerConfigErrorCode.EMOJI_UNREADABLE:
             return "Could not read that reaction emoji. Please try another."
-        case ConfigErrorCode.EMOJI_INVALID_FORMAT:
+        case ServerConfigErrorCode.EMOJI_INVALID_FORMAT:
             hint = (
                 " Shortcodes like `:star:` are not supported; use the emoji picker or paste the emoji itself."
                 if ctx.is_shortcode
@@ -146,18 +146,18 @@ def format_config_error_message(*, error: ConfigError) -> str:
                 f"Invalid emoji `{ctx.raw_value}`. Enter a standard Unicode emoji (e.g. ⭐), "
                 f"a custom server emoji, or its numeric ID.{hint}"
             )
-        case ConfigErrorCode.EMOJI_EXTERNAL:
+        case ServerConfigErrorCode.EMOJI_EXTERNAL:
             return (
                 f"Custom emoji `{ctx.raw_value}` is not from this server. "
                 "Please use a standard Unicode emoji or a custom emoji from this server."
             )
-        case ConfigErrorCode.SAME_FAME_EMOJI:
+        case ServerConfigErrorCode.SAME_FAME_EMOJI:
             return "fame_emoji_id and defame_emoji_id must be different"
-        case ConfigErrorCode.DIVIDER_EVERYONE_ROLE:
+        case ServerConfigErrorCode.DIVIDER_EVERYONE_ROLE:
             return "Cannot use `@everyone` as the party divider role. Please select a custom role instead."
-        case ConfigErrorCode.DIVIDER_BOT_MEMBER_MISSING:
+        case ServerConfigErrorCode.DIVIDER_BOT_MEMBER_MISSING:
             return "Could not verify my role hierarchy in this server. Please try again."
-        case ConfigErrorCode.DIVIDER_ABOVE_BOT_ROLE:
+        case ServerConfigErrorCode.DIVIDER_ABOVE_BOT_ROLE:
             if ctx.bot_top_role_is_default:
                 return (
                     f"Cannot set <@&{ctx.role_id}> as the party divider role because my highest role is `@everyone`. "

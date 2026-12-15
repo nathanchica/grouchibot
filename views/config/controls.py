@@ -8,19 +8,19 @@ from typing import TYPE_CHECKING, Literal
 import discord
 
 from data.server_config.constants import EmbedColor
-from services.config.actions import (
+from services.server_config.actions import (
     clear_fame_emoji,
     update_admin_roles,
     update_blocked_roles,
     update_embed_color,
     update_party_divider_role,
 )
-from services.config.common import (
+from services.server_config.common import (
     ensure_not_self_lockout,
     extract_blocked_role_ids,
     extract_custom_admin_role_ids,
 )
-from services.config.errors import ConfigError
+from services.server_config.errors import ServerConfigError
 from utils.interactions import send_ephemeral_notice
 from views.common import (
     authorize_admin_config,
@@ -157,7 +157,7 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
                 actor=interaction.user,
                 proposed_role_ids=proposed_role_ids,
             )
-        except ConfigError as err:
+        except ServerConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_config_error_message(error=err),
@@ -214,7 +214,7 @@ class BlockedRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
                 actor=interaction.user,
                 proposed_role_ids=proposed_role_ids,
             )
-        except ConfigError as err:
+        except ServerConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_config_error_message(error=err),
@@ -268,7 +268,7 @@ class PartyDividerRoleSelect(discord.ui.RoleSelect["ConfigEditView"]):
                 ctx=ctx,
                 role=selected_role,
             )
-        except ConfigError as err:
+        except ServerConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_config_error_message(error=err),
@@ -346,7 +346,7 @@ class ClearPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
                 config=latest_config,
                 field=field,
             )
-        except ConfigError as err:
+        except ServerConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_config_error_message(error=err),
@@ -408,7 +408,7 @@ class ResetAllButton(discord.ui.Button["ConfigEditView"]):
 
         try:
             ensure_not_self_lockout(user=interaction.user, proposed_role_ids=[])
-        except ConfigError as err:
+        except ServerConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
                 message=format_config_error_message(error=err),

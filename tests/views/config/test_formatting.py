@@ -4,8 +4,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from data.server_config.constants import EmbedColor
-from services.config.errors import ConfigError, ConfigErrorCode
 from services.errors import AdminPermissionError
+from services.server_config.errors import ServerConfigError, ServerConfigErrorCode
 from tests.factories import make_server_config
 from views.config.formatting import (
     SELF_LOCKOUT_ERROR,
@@ -82,63 +82,65 @@ def test_format_party_divider_role_display() -> None:
 
 
 def test_format_config_error_message_covers_all_supported_errors() -> None:
-    seen_codes: set[ConfigErrorCode] = set()
+    seen_codes: set[ServerConfigErrorCode] = set()
 
-    def _format(error: ConfigError) -> str:
+    def _format(error: ServerConfigError) -> str:
         seen_codes.add(error.code)
         rendered = format_config_error_message(error=error)
         assert "\u2014" not in rendered
         return rendered
 
-    assert _format(ConfigError.self_lockout()) == SELF_LOCKOUT_ERROR
-    assert _format(ConfigError.same_fame_emoji()) == "fame_emoji_id and defame_emoji_id must be different"
+    assert _format(ServerConfigError.self_lockout()) == SELF_LOCKOUT_ERROR
+    assert _format(ServerConfigError.same_fame_emoji()) == "fame_emoji_id and defame_emoji_id must be different"
 
-    assert "Could not read that reaction emoji" in _format(ConfigError.emoji_unreadable())
-    shortcode_msg = _format(ConfigError.emoji_invalid_format(raw_value=":star:", is_shortcode=True))
+    assert "Could not read that reaction emoji" in _format(ServerConfigError.emoji_unreadable())
+    shortcode_msg = _format(ServerConfigError.emoji_invalid_format(raw_value=":star:", is_shortcode=True))
     assert "Shortcodes like `:star:` are not supported" in shortcode_msg
-    plain_invalid_msg = _format(ConfigError.emoji_invalid_format(raw_value="abc", is_shortcode=False))
+    plain_invalid_msg = _format(ServerConfigError.emoji_invalid_format(raw_value="abc", is_shortcode=False))
     assert "Invalid emoji `abc`" in plain_invalid_msg
     assert "Shortcodes" not in plain_invalid_msg
-    assert "not from this server" in _format(ConfigError.emoji_external(raw_value="999"))
-    assert "Cannot use `@everyone`" in _format(ConfigError.divider_everyone_role(role_id="1"))
-    assert "Could not verify my role hierarchy" in _format(ConfigError.divider_bot_member_missing(role_id="555"))
+    assert "not from this server" in _format(ServerConfigError.emoji_external(raw_value="999"))
+    assert "Cannot use `@everyone`" in _format(ServerConfigError.divider_everyone_role(role_id="1"))
+    assert "Could not verify my role hierarchy" in _format(ServerConfigError.divider_bot_member_missing(role_id="555"))
     assert "highest role is `@everyone`" in _format(
-        ConfigError.divider_above_bot_role(
+        ServerConfigError.divider_above_bot_role(
             role_id="555",
             bot_top_role_id="1",
             bot_top_role_is_default=True,
         )
     )
     above_msg = _format(
-        ConfigError.divider_above_bot_role(
+        ServerConfigError.divider_above_bot_role(
             role_id="555",
             bot_top_role_id="777",
             bot_top_role_is_default=False,
         )
     )
     assert "<@&555>" in above_msg and "<@&777>" in above_msg
-    assert "Cannot add `@everyone` to blocked roles" in _format(ConfigError.blocked_everyone_role(role_id="1"))
-    self_single = _format(ConfigError.blocked_self_role(role_ids=("777",)))
+    assert "Cannot add `@everyone` to blocked roles" in _format(ServerConfigError.blocked_everyone_role(role_id="1"))
+    self_single = _format(ServerConfigError.blocked_self_role(role_ids=("777",)))
     assert "<@&777>" in self_single and "hold it" in self_single
-    self_multi = _format(ConfigError.blocked_self_role(role_ids=("777", "888")))
+    self_multi = _format(ServerConfigError.blocked_self_role(role_ids=("777", "888")))
     assert "<@&777>, <@&888>" in self_multi and "hold them" in self_multi
 
-    overlap_admin = _format(ConfigError.admin_blocked_role_overlap(role_ids=("777",), overlap_target="admin"))
+    overlap_admin = _format(ServerConfigError.admin_blocked_role_overlap(role_ids=("777",), overlap_target="admin"))
     assert "to admin roles" in overlap_admin and "Blocked Roles" in overlap_admin
-    overlap_blocked = _format(ConfigError.admin_blocked_role_overlap(role_ids=("111", "222"), overlap_target="blocked"))
+    overlap_blocked = _format(
+        ServerConfigError.admin_blocked_role_overlap(role_ids=("111", "222"), overlap_target="blocked")
+    )
     assert "to blocked roles" in overlap_blocked and "Admin Roles" in overlap_blocked
 
-    party_single = _format(ConfigError.blocked_party_role(role_ids=("555",)))
+    party_single = _format(ServerConfigError.blocked_party_role(role_ids=("555",)))
     assert "managed by a server party" in party_single
-    party_multi = _format(ConfigError.blocked_party_role(role_ids=("555", "666")))
+    party_multi = _format(ServerConfigError.blocked_party_role(role_ids=("555", "666")))
     assert "managed by server parties" in party_multi
-    assert seen_codes == set(ConfigErrorCode)
+    assert seen_codes == set(ServerConfigErrorCode)
 
     with pytest.raises(TypeError, match="Unsupported config error"):
         format_config_error_message(error=AdminPermissionError())  # type: ignore[arg-type]
 
     with pytest.raises(TypeError, match="Unsupported config error"):
-        format_config_error_message(error=ConfigError(code="other", context=None))  # type: ignore[arg-type]
+        format_config_error_message(error=ServerConfigError(code="other", context=None))  # type: ignore[arg-type]
 
 
 def test_build_config_and_reset_prompt_embeds() -> None:

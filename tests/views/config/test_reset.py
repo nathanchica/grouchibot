@@ -6,8 +6,8 @@ import pytest
 from sqlalchemy.exc import OperationalError
 
 from data.server_config.constants import EmbedColor
-from services.config.errors import ConfigError
 from services.context import GuildContext
+from services.server_config.errors import ServerConfigError
 from tests.factories import make_server_config
 from utils.constants import GENERIC_ERROR
 from views.common import ViewContext
@@ -68,7 +68,7 @@ async def test_confirm_reset_button_handles_unauthorized_and_config_errors(
     monkeypatch.setattr(
         reset_module,
         "reset_server_config",
-        AsyncMock(side_effect=ConfigError.self_lockout()),
+        AsyncMock(side_effect=ServerConfigError.self_lockout()),
     )
     notice_mock = AsyncMock()
     monkeypatch.setattr(reset_module, "send_ephemeral_notice", notice_mock)

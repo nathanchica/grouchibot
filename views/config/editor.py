@@ -6,8 +6,8 @@ from typing import Literal
 import discord
 
 from data.server_config.models import ServerConfig
-from services.config.actions import process_emoji_picker_reaction
 from services.context import GuildContext
+from services.server_config.actions import process_emoji_picker_reaction
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
 from utils.emoji import extract_reaction_emoji
 from views.common import ViewContext, ViewContextMixin, format_user_restriction_notice

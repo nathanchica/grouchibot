@@ -6,25 +6,25 @@ from typing import Literal, Self
 from services.errors import ServiceError
 
 
-class ConfigErrorCode(StrEnum):
+class ServerConfigErrorCode(StrEnum):
     """Domain-specific error codes for server configuration."""
 
-    SELF_LOCKOUT = "config_self_lockout"
-    ADMIN_BLOCKED_ROLE_OVERLAP = "config_admin_blocked_role_overlap"
-    BLOCKED_EVERYONE_ROLE = "config_blocked_everyone_role"
-    BLOCKED_SELF_ROLE = "config_blocked_self_role"
-    BLOCKED_PARTY_ROLE = "config_blocked_party_role"
-    EMOJI_UNREADABLE = "config_emoji_unreadable"
-    EMOJI_INVALID_FORMAT = "config_emoji_invalid_format"
-    EMOJI_EXTERNAL = "config_emoji_external"
-    SAME_FAME_EMOJI = "config_same_fame_emoji"
-    DIVIDER_EVERYONE_ROLE = "config_divider_everyone_role"
-    DIVIDER_BOT_MEMBER_MISSING = "config_divider_bot_member_missing"
-    DIVIDER_ABOVE_BOT_ROLE = "config_divider_above_bot_role"
+    SELF_LOCKOUT = "server_config_self_lockout"
+    ADMIN_BLOCKED_ROLE_OVERLAP = "server_config_admin_blocked_role_overlap"
+    BLOCKED_EVERYONE_ROLE = "server_config_blocked_everyone_role"
+    BLOCKED_SELF_ROLE = "server_config_blocked_self_role"
+    BLOCKED_PARTY_ROLE = "server_config_blocked_party_role"
+    EMOJI_UNREADABLE = "server_config_emoji_unreadable"
+    EMOJI_INVALID_FORMAT = "server_config_emoji_invalid_format"
+    EMOJI_EXTERNAL = "server_config_emoji_external"
+    SAME_FAME_EMOJI = "server_config_same_fame_emoji"
+    DIVIDER_EVERYONE_ROLE = "server_config_divider_everyone_role"
+    DIVIDER_BOT_MEMBER_MISSING = "server_config_divider_bot_member_missing"
+    DIVIDER_ABOVE_BOT_ROLE = "server_config_divider_above_bot_role"
 
 
 @dataclass(frozen=True, slots=True)
-class ConfigErrorContext:
+class ServerConfigErrorContext:
     """Structured metadata attached to server configuration errors."""
 
     raw_value: str | None = None
@@ -36,12 +36,12 @@ class ConfigErrorContext:
     bot_top_role_is_default: bool = False
 
 
-class ConfigError(ServiceError[ConfigErrorCode, ConfigErrorContext]):
+class ServerConfigError(ServiceError[ServerConfigErrorCode, ServerConfigErrorContext]):
     """Domain and validation exception for expected server configuration rejections."""
 
     @classmethod
     def self_lockout(cls) -> Self:
-        return cls(code=ConfigErrorCode.SELF_LOCKOUT, context=ConfigErrorContext())
+        return cls(code=ServerConfigErrorCode.SELF_LOCKOUT, context=ServerConfigErrorContext())
 
     @classmethod
     def admin_blocked_role_overlap(
@@ -51,8 +51,8 @@ class ConfigError(ServiceError[ConfigErrorCode, ConfigErrorContext]):
         overlap_target: Literal["admin", "blocked"],
     ) -> Self:
         return cls(
-            code=ConfigErrorCode.ADMIN_BLOCKED_ROLE_OVERLAP,
-            context=ConfigErrorContext(
+            code=ServerConfigErrorCode.ADMIN_BLOCKED_ROLE_OVERLAP,
+            context=ServerConfigErrorContext(
                 role_ids=tuple(str(rid) for rid in role_ids),
                 overlap_target=overlap_target,
             ),
@@ -61,58 +61,58 @@ class ConfigError(ServiceError[ConfigErrorCode, ConfigErrorContext]):
     @classmethod
     def blocked_everyone_role(cls, *, role_id: int | str) -> Self:
         return cls(
-            code=ConfigErrorCode.BLOCKED_EVERYONE_ROLE,
-            context=ConfigErrorContext(role_id=str(role_id)),
+            code=ServerConfigErrorCode.BLOCKED_EVERYONE_ROLE,
+            context=ServerConfigErrorContext(role_id=str(role_id)),
         )
 
     @classmethod
     def blocked_self_role(cls, *, role_ids: Iterable[int | str]) -> Self:
         return cls(
-            code=ConfigErrorCode.BLOCKED_SELF_ROLE,
-            context=ConfigErrorContext(role_ids=tuple(str(rid) for rid in role_ids)),
+            code=ServerConfigErrorCode.BLOCKED_SELF_ROLE,
+            context=ServerConfigErrorContext(role_ids=tuple(str(rid) for rid in role_ids)),
         )
 
     @classmethod
     def blocked_party_role(cls, *, role_ids: Iterable[int | str]) -> Self:
         return cls(
-            code=ConfigErrorCode.BLOCKED_PARTY_ROLE,
-            context=ConfigErrorContext(role_ids=tuple(str(rid) for rid in role_ids)),
+            code=ServerConfigErrorCode.BLOCKED_PARTY_ROLE,
+            context=ServerConfigErrorContext(role_ids=tuple(str(rid) for rid in role_ids)),
         )
 
     @classmethod
     def emoji_unreadable(cls) -> Self:
-        return cls(code=ConfigErrorCode.EMOJI_UNREADABLE, context=ConfigErrorContext())
+        return cls(code=ServerConfigErrorCode.EMOJI_UNREADABLE, context=ServerConfigErrorContext())
 
     @classmethod
     def emoji_invalid_format(cls, *, raw_value: str, is_shortcode: bool = False) -> Self:
         return cls(
-            code=ConfigErrorCode.EMOJI_INVALID_FORMAT,
-            context=ConfigErrorContext(raw_value=raw_value, is_shortcode=is_shortcode),
+            code=ServerConfigErrorCode.EMOJI_INVALID_FORMAT,
+            context=ServerConfigErrorContext(raw_value=raw_value, is_shortcode=is_shortcode),
         )
 
     @classmethod
     def emoji_external(cls, *, raw_value: str) -> Self:
         return cls(
-            code=ConfigErrorCode.EMOJI_EXTERNAL,
-            context=ConfigErrorContext(raw_value=raw_value),
+            code=ServerConfigErrorCode.EMOJI_EXTERNAL,
+            context=ServerConfigErrorContext(raw_value=raw_value),
         )
 
     @classmethod
     def same_fame_emoji(cls) -> Self:
-        return cls(code=ConfigErrorCode.SAME_FAME_EMOJI, context=ConfigErrorContext())
+        return cls(code=ServerConfigErrorCode.SAME_FAME_EMOJI, context=ServerConfigErrorContext())
 
     @classmethod
     def divider_everyone_role(cls, *, role_id: int | str) -> Self:
         return cls(
-            code=ConfigErrorCode.DIVIDER_EVERYONE_ROLE,
-            context=ConfigErrorContext(role_id=str(role_id)),
+            code=ServerConfigErrorCode.DIVIDER_EVERYONE_ROLE,
+            context=ServerConfigErrorContext(role_id=str(role_id)),
         )
 
     @classmethod
     def divider_bot_member_missing(cls, *, role_id: int | str) -> Self:
         return cls(
-            code=ConfigErrorCode.DIVIDER_BOT_MEMBER_MISSING,
-            context=ConfigErrorContext(role_id=str(role_id)),
+            code=ServerConfigErrorCode.DIVIDER_BOT_MEMBER_MISSING,
+            context=ServerConfigErrorContext(role_id=str(role_id)),
         )
 
     @classmethod
@@ -124,8 +124,8 @@ class ConfigError(ServiceError[ConfigErrorCode, ConfigErrorContext]):
         bot_top_role_is_default: bool = False,
     ) -> Self:
         return cls(
-            code=ConfigErrorCode.DIVIDER_ABOVE_BOT_ROLE,
-            context=ConfigErrorContext(
+            code=ServerConfigErrorCode.DIVIDER_ABOVE_BOT_ROLE,
+            context=ServerConfigErrorContext(
                 role_id=str(role_id),
                 bot_top_role_id=str(bot_top_role_id),
                 bot_top_role_is_default=bot_top_role_is_default,

@@ -5,7 +5,6 @@ import pytest
 from sqlalchemy.exc import OperationalError
 
 from data.common.errors import DatabaseUnavailableError as DataDatabaseUnavailableError
-from services.config.errors import ConfigError
 from services.errors import (
     EMPTY_ERROR_CONTEXT,
     AdminPermissionError,
@@ -18,6 +17,7 @@ from services.errors import (
 from services.fame.errors import FameError
 from services.party.errors import PartyError
 from services.profile.errors import ProfileError
+from services.server_config.errors import ServerConfigError
 from services.timeout.errors import TimeoutServiceError
 from services.user_characters.errors import UserCharactersError
 from services.user_settings.errors import UserSettingsError
@@ -70,7 +70,7 @@ def test_domain_error_classes_inherit_service_error_and_are_disjoint() -> None:
         PartyError,
         FameError,
         TimeoutServiceError,
-        ConfigError,
+        ServerConfigError,
         ProfileError,
         UserCharactersError,
         UserSettingsError,
@@ -83,7 +83,7 @@ def test_domain_error_classes_inherit_service_error_and_are_disjoint() -> None:
     for other_cls in (
         FameError,
         TimeoutServiceError,
-        ConfigError,
+        ServerConfigError,
         ProfileError,
         UserCharactersError,
         UserSettingsError,

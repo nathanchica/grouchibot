@@ -18,7 +18,14 @@ from services.common import (
     check_user_restriction,
     resolve_now,
 )
-from services.config.common import (
+from services.context import GuildContext
+from services.errors import (
+    AdminPermissionError,
+    DatabaseUnavailableError,
+    RestrictionVerificationError,
+    is_database_error,
+)
+from services.server_config.common import (
     build_updated_fame_emojis,
     ensure_not_blocking_self,
     ensure_not_self_lockout,
@@ -27,23 +34,16 @@ from services.config.common import (
     validate_fame_emoji_ids,
     validate_party_divider_role,
 )
-from services.config.errors import ConfigError, ConfigErrorCode
-from services.context import GuildContext
-from services.errors import (
-    AdminPermissionError,
-    DatabaseUnavailableError,
-    RestrictionVerificationError,
-    is_database_error,
-)
+from services.server_config.errors import ServerConfigError, ServerConfigErrorCode
 
 logger = logging.getLogger(__name__)
 
-_EMOJI_RETRY_ERROR_CODES: Final[frozenset[ConfigErrorCode]] = frozenset(
+_EMOJI_RETRY_ERROR_CODES: Final[frozenset[ServerConfigErrorCode]] = frozenset(
     {
-        ConfigErrorCode.EMOJI_UNREADABLE,
-        ConfigErrorCode.EMOJI_INVALID_FORMAT,
-        ConfigErrorCode.EMOJI_EXTERNAL,
-        ConfigErrorCode.SAME_FAME_EMOJI,
+        ServerConfigErrorCode.EMOJI_UNREADABLE,
+        ServerConfigErrorCode.EMOJI_INVALID_FORMAT,
+        ServerConfigErrorCode.EMOJI_EXTERNAL,
+        ServerConfigErrorCode.SAME_FAME_EMOJI,
     }
 )
 
@@ -55,7 +55,7 @@ class EmojiPickerReactionOutcome:
     status: Literal["saved", "retry", "restricted", "unauthorized", "load_error", "save_error"]
     config: ServerConfig | None = None
     restriction: UserRestriction | None = None
-    error: ConfigError | None = None
+    error: ServerConfigError | None = None
     is_db_error: bool = False
 
 
@@ -71,7 +71,7 @@ async def _raise_overlap_from_latest_config(
     overlap = [rid for rid in proposed_role_ids if rid in existing_ids]
     if not overlap and not proposed_role_ids:
         raise err
-    raise ConfigError.admin_blocked_role_overlap(
+    raise ServerConfigError.admin_blocked_role_overlap(
         role_ids=overlap or proposed_role_ids,
         overlap_target=overlap_target,
     ) from err
@@ -104,7 +104,7 @@ async def update_admin_roles(
         blocked_set = set(current_config.blocked_role_ids)
         overlap = [rid for rid in role_ids if rid in blocked_set]
         if overlap:
-            raise ConfigError.admin_blocked_role_overlap(role_ids=overlap, overlap_target="admin")
+            raise ServerConfigError.admin_blocked_role_overlap(role_ids=overlap, overlap_target="admin")
 
     try:
         return await update_server_config(
@@ -130,7 +130,7 @@ async def update_blocked_roles(
     """Validates role blocklist constraints and persists updated blocked role IDs for the server."""
     role_ids = normalize_role_ids(role_ids=proposed_role_ids)
     if ctx.guild_id in role_ids:
-        raise ConfigError.blocked_everyone_role(role_id=ctx.guild_id)
+        raise ServerConfigError.blocked_everyone_role(role_id=ctx.guild_id)
 
     ensure_not_blocking_self(user=actor, proposed_role_ids=role_ids)
     if role_ids:
@@ -138,14 +138,14 @@ async def update_blocked_roles(
         admin_set = set(current_config.admin_role_ids)
         overlap = [rid for rid in role_ids if rid in admin_set]
         if overlap:
-            raise ConfigError.admin_blocked_role_overlap(role_ids=overlap, overlap_target="blocked")
+            raise ServerConfigError.admin_blocked_role_overlap(role_ids=overlap, overlap_target="blocked")
 
         party_role_ids = await get_party_role_ids(
             server_id=ctx.guild_id,
             role_ids=role_ids,
         )
         if party_role_ids:
-            raise ConfigError.blocked_party_role(role_ids=party_role_ids)
+            raise ServerConfigError.blocked_party_role(role_ids=party_role_ids)
 
     try:
         return await update_server_config(
@@ -191,7 +191,7 @@ async def update_fame_emojis(
             defame_emoji_id=defame_emoji_id,
         )
     except ValueError as err:
-        raise ConfigError.same_fame_emoji() from err
+        raise ServerConfigError.same_fame_emoji() from err
 
     return await update_server_config(
         server_id=ctx.guild_id,
@@ -284,13 +284,13 @@ async def process_emoji_picker_reaction(
             field_name=field_name,
         )
         if parsed_emoji is None:
-            raise ConfigError.emoji_unreadable()
+            raise ServerConfigError.emoji_unreadable()
         new_fame, new_defame = build_updated_fame_emojis(
             config=latest_config,
             field=field,
             emoji_value=parsed_emoji,
         )
-    except ConfigError as err:
+    except ServerConfigError as err:
         if err.code in _EMOJI_RETRY_ERROR_CODES:
             return EmojiPickerReactionOutcome(
                 status="retry",
@@ -305,7 +305,7 @@ async def process_emoji_picker_reaction(
             fame_emoji_id=new_fame,
             defame_emoji_id=new_defame,
         )
-    except ConfigError:
+    except ServerConfigError:
         raise
     except Exception as err:
         logger.exception("Failed to save fame emojis for server %s", ctx.guild_id)
