@@ -3,8 +3,10 @@ from datetime import datetime
 from uuid import UUID
 
 from data.common.validators import ensure_utc_datetime
-from data.party.constants import PartyKind
-from data.rotation.constants import MAX_STICKY_CLAIMABLE_GAPS, RotationStatus
+from data.party.constants import PartyAccess, PartyKind
+from data.party.models import PartyMember
+from data.rotation.constants import MAX_STICKY_CLAIMABLE_GAPS, RotationCheckinStatus, RotationStatus
+from data.rotation.models import Rotation
 
 
 def _validate_positive_snowflake(value: int, *, field_name: str) -> None:
@@ -118,3 +120,156 @@ class StickyChannelState:
         _validate_positive_snowflake(self.last_seen_message_id, field_name="last_seen_message_id")
         if len(self.claimable_gaps) > MAX_STICKY_CLAIMABLE_GAPS:
             raise ValueError(f"claimable_gaps cannot exceed {MAX_STICKY_CLAIMABLE_GAPS} entries")
+
+
+@dataclass(frozen=True, slots=True)
+class RotationTeamSummary:
+    """Compact summary of one configured team inside a rotation."""
+
+    team_id: UUID
+    name: str
+    sort_order: int
+    slot_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class RotationListEntry:
+    """Compact rotation summary row used for paginated server lists."""
+
+    rotation_id: UUID
+    server_id: int
+    name: str
+    alias: str
+    access: PartyAccess
+    channel_id: int
+    status: RotationStatus
+    team_count: int
+    slot_count: int
+    member_count: int
+    leader_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RotationListPage:
+    """Paginated slice of rotations for a server sorted alphabetically by alias."""
+
+    entries: tuple[RotationListEntry, ...]
+    page: int
+    page_size: int
+    total_count: int
+    total_pages: int
+
+
+@dataclass(frozen=True, slots=True)
+class RotationSummary:
+    """Metadata, status, leaders, roster count, and team summaries for a rotation."""
+
+    rotation_id: UUID
+    server_id: int
+    name: str
+    alias: str
+    access: PartyAccess
+    description: str | None
+    role_id: int | None
+    channel_id: int
+    status: RotationStatus
+    horizon_end_utc: datetime | None
+    sticky_message_id: int | None
+    started_at: datetime | None
+    leader_ids: tuple[int, ...]
+    member_count: int
+    teams: tuple[RotationTeamSummary, ...] = ()
+    is_member: bool = False
+
+    @property
+    def team_count(self) -> int:
+        """Returns the number of configured teams in this rotation."""
+        return len(self.teams)
+
+    @property
+    def slot_count(self) -> int:
+        """Returns the total number of configured slots across all teams."""
+        return sum(team.slot_count for team in self.teams)
+
+
+@dataclass(frozen=True, slots=True)
+class RotationMembersPage:
+    """Paginated slice of roster members for a rotation."""
+
+    members: tuple[PartyMember, ...]
+    page: int
+    page_size: int
+    total_count: int
+    total_pages: int
+
+
+@dataclass(frozen=True, slots=True)
+class CreateRotationMembersResult:
+    """Outcome of adding one or more members to a rotation roster."""
+
+    rotation: Rotation
+    created_user_ids: tuple[int, ...]
+    skipped_user_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class VacatedRotationShift:
+    """Details of an active or upcoming shift truncated or deleted during roster removal."""
+
+    shift_id: UUID
+    slot_id: UUID
+    user_id: int
+    original_start_utc: datetime
+    original_end_utc: datetime
+    vacated_start_utc: datetime
+    vacated_end_utc: datetime
+    was_active: bool
+    checkin_status: RotationCheckinStatus
+    checkin_message_id: int | None = None
+
+    def __post_init__(self) -> None:
+        _validate_positive_snowflake(self.user_id, field_name="user_id")
+        if self.checkin_message_id is not None:
+            _validate_positive_snowflake(self.checkin_message_id, field_name="checkin_message_id")
+        orig_start = ensure_utc_datetime(self.original_start_utc)
+        orig_end = ensure_utc_datetime(self.original_end_utc)
+        vac_start = ensure_utc_datetime(self.vacated_start_utc)
+        vac_end = ensure_utc_datetime(self.vacated_end_utc)
+        if orig_end <= orig_start:
+            raise ValueError("original_end_utc must be after original_start_utc")
+        if vac_end <= vac_start:
+            raise ValueError("vacated_end_utc must be after vacated_start_utc")
+        # Frozen dataclasses block normal assignment, so update normalized UTC timestamps via object.__setattr__.
+        object.__setattr__(self, "original_start_utc", orig_start)
+        object.__setattr__(self, "original_end_utc", orig_end)
+        object.__setattr__(self, "vacated_start_utc", vac_start)
+        object.__setattr__(self, "vacated_end_utc", vac_end)
+
+
+@dataclass(frozen=True, slots=True)
+class RemoveRotationMemberResult:
+    """Outcome of removing a member from a rotation roster and cleaning up related state."""
+
+    rotation: Rotation
+    removed: bool
+    priorities_deleted: int = 0
+    cleared_seed_slot_ids: tuple[UUID, ...] = ()
+    vacated_shifts: tuple[VacatedRotationShift, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class CreateRotationLeadersResult:
+    """Outcome of promoting one or more users to rotation leader."""
+
+    rotation: Rotation
+    created_user_ids: tuple[int, ...]
+    skipped_user_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteRotationLeadersResult:
+    """Outcome of demoting one or more rotation leaders."""
+
+    rotation: Rotation
+    deleted_user_ids: tuple[int, ...]
+    skipped_user_ids: tuple[int, ...]
