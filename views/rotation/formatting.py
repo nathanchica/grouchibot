@@ -3,7 +3,6 @@ from typing import Final, assert_never
 
 import discord
 
-from data.config.constants import DEFAULT_EMBED_COLOR
 from data.party.constants import (
     PARTY_ALIAS_MAX_LENGTH,
     PARTY_DESCRIPTION_MAX_LENGTH,
@@ -26,6 +25,7 @@ from data.rotation.types import (
     RotationSummary,
     RotationTeamSummary,
 )
+from data.server_config.constants import DEFAULT_EMBED_COLOR
 from services.errors import CommonErrorCode, EmptyErrorContext
 from services.party.types import PartyRoleWarningCode
 from services.rotation.errors import RotationError, RotationErrorCode, RotationErrorContext

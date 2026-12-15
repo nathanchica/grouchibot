@@ -1,0 +1,288 @@
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from handlers.rotation.common import handle_slash_rotation_alias_autocomplete
+from handlers.rotation.roster import (
+    handle_slash_rotation_demote,
+    handle_slash_rotation_join,
+    handle_slash_rotation_leave,
+    handle_slash_rotation_member_add,
+    handle_slash_rotation_member_remove,
+    handle_slash_rotation_promote,
+)
+from handlers.rotation.rotations import (
+    handle_slash_rotation_availability,
+    handle_slash_rotation_channel,
+    handle_slash_rotation_create,
+    handle_slash_rotation_delete,
+    handle_slash_rotation_edit,
+    handle_slash_rotation_list,
+    handle_slash_rotation_view,
+)
+from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES
+from utils.interactions import SlashDeferPolicy, slash_defer_extras
+
+
+class _RotationChannelTransformer(app_commands.Transformer):
+    """Restricts Discord's channel picker to text/thread types while preserving uncached archived threads."""
+
+    @property
+    def type(self) -> discord.AppCommandOptionType:
+        return discord.AppCommandOptionType.channel
+
+    @property
+    def channel_types(self) -> list[discord.ChannelType]:
+        return list(ALLOWED_PARTY_CHANNEL_TYPES)
+
+    async def transform(
+        self,
+        interaction: discord.Interaction,
+        value: app_commands.AppCommandChannel | app_commands.AppCommandThread,
+        /,
+    ) -> app_commands.AppCommandChannel | app_commands.AppCommandThread:
+        # Return the raw wrapper so the service layer can fall back to REST fetch_channel on cache miss.
+        return value
+
+
+@app_commands.guild_only()
+class RotationCog(
+    commands.GroupCog,
+    group_name="rotation",
+    group_description="Create, view, and manage channel-bound player rotations",
+):
+    """Slash commands for channel-bound player rotations and rosters."""
+
+    member = app_commands.Group(
+        name="member",
+        description="(Leader/Admin) Manage rotation roster members",
+    )
+
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+
+    async def _autocomplete_all_rotations(
+        self,
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[str]]:
+        return await handle_slash_rotation_alias_autocomplete(
+            interaction=interaction,
+            current=current,
+            scope="all",
+        )
+
+    async def _autocomplete_admin_rotations(
+        self,
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[str]]:
+        return await handle_slash_rotation_alias_autocomplete(
+            interaction=interaction,
+            current=current,
+            scope="admin",
+        )
+
+    @app_commands.command(
+        name="create",
+        description="(Admin) Create a rotation bound to this channel",
+        extras=slash_defer_extras(SlashDeferPolicy.NONE),
+    )
+    async def create_rotation_slash(self, interaction: discord.Interaction) -> None:
+        """Opens the Create Rotation modal and posts a public rotation card on submit."""
+        await handle_slash_rotation_create(bot=self.bot, interaction=interaction)
+
+    @app_commands.command(
+        name="list",
+        description="List all rotations in this server",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
+    async def list_rotations_slash(self, interaction: discord.Interaction) -> None:
+        """Displays an ephemeral paginated list of all server rotations sorted by alias."""
+        await handle_slash_rotation_list(interaction=interaction)
+
+    @app_commands.command(
+        name="view",
+        description="View a rotation's details, teams, and roster",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC),
+    )
+    @app_commands.describe(
+        alias="Rotation alias to view (defaults to this channel's rotation)",
+        public="Post the rotation card publicly in this channel instead of privately",
+    )
+    @app_commands.autocomplete(alias=_autocomplete_all_rotations)
+    async def view_rotation_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        alias: str | None = None,
+        public: bool = False,
+    ) -> None:
+        """Displays the rotation info card ephemerally by default or publicly when `public=True`."""
+        await handle_slash_rotation_view(
+            bot=self.bot,
+            interaction=interaction,
+            alias=alias,
+            public=public,
+        )
+
+    @app_commands.command(
+        name="availability",
+        description="Find rotation roster members available now or at a specific time",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC),
+    )
+    @app_commands.describe(
+        when="Optional time to check (e.g. now, in 2hrs, tomorrow 6pm, dec 12 3pm; defaults to now)",
+        public="Post the availability list publicly in this channel instead of privately",
+    )
+    async def rotation_availability_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        when: str | None = None,
+        public: bool = False,
+    ) -> None:
+        """Displays active roster members of this channel's rotation available at `when`."""
+        await handle_slash_rotation_availability(
+            bot=self.bot,
+            interaction=interaction,
+            when=when,
+            public=public,
+        )
+
+    @app_commands.command(
+        name="edit",
+        description="(Leader/Admin) Edit this channel's rotation settings",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
+    async def edit_rotation_slash(self, interaction: discord.Interaction) -> None:
+        """Prompts ephemerally to open the pre-filled Edit Rotation modal."""
+        await handle_slash_rotation_edit(interaction=interaction)
+
+    @app_commands.command(
+        name="channel",
+        description="(Admin) Move a rotation to another text channel or thread",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
+    @app_commands.describe(
+        channel="Target text channel or unlocked thread to bind this rotation to",
+        alias="Rotation alias to move (defaults to this channel's rotation)",
+    )
+    @app_commands.autocomplete(alias=_autocomplete_admin_rotations)
+    async def channel_rotation_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        channel: app_commands.Transform[
+            app_commands.AppCommandChannel | app_commands.AppCommandThread,
+            _RotationChannelTransformer,
+        ],
+        alias: str | None = None,
+    ) -> None:
+        """Moves a rotation's channel binding to `<channel>`."""
+        await handle_slash_rotation_channel(
+            bot=self.bot,
+            interaction=interaction,
+            channel=channel,
+            alias=alias,
+        )
+
+    @app_commands.command(
+        name="delete",
+        description="(Admin) Delete a rotation",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
+    @app_commands.describe(alias="Rotation alias to delete (defaults to this channel's rotation)")
+    @app_commands.autocomplete(alias=_autocomplete_admin_rotations)
+    async def delete_rotation_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        alias: str | None = None,
+    ) -> None:
+        """Prompts ephemerally to confirm deleting a rotation."""
+        await handle_slash_rotation_delete(interaction=interaction, alias=alias)
+
+    @app_commands.command(
+        name="join",
+        description="Join this channel's rotation roster",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
+    async def join_rotation_slash(self, interaction: discord.Interaction) -> None:
+        """Joins this channel's rotation roster after checking prerequisites."""
+        await handle_slash_rotation_join(interaction=interaction)
+
+    @app_commands.command(
+        name="leave",
+        description="Leave this channel's rotation roster",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
+    async def leave_rotation_slash(self, interaction: discord.Interaction) -> None:
+        """Removes you from this channel's rotation roster."""
+        await handle_slash_rotation_leave(interaction=interaction)
+
+    @app_commands.command(
+        name="promote",
+        description="(Leader/Admin) Promote a server member to rotation leader",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
+    @app_commands.describe(user="Server member to promote to rotation leader")
+    async def promote_rotation_leader_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        user: discord.Member,
+    ) -> None:
+        """Promotes `user` to leader of this channel's rotation."""
+        await handle_slash_rotation_promote(interaction=interaction, user=user)
+
+    @app_commands.command(
+        name="demote",
+        description="(Leader/Admin) Remove rotation leader status from a user",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
+    @app_commands.describe(user="Rotation leader to demote")
+    async def demote_rotation_leader_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        user: discord.User,
+    ) -> None:
+        """Removes rotation leader status from `user` in this channel's rotation."""
+        await handle_slash_rotation_demote(interaction=interaction, user=user)
+
+    @member.command(
+        name="add",
+        description="(Leader/Admin) Add server members to this rotation roster",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL_IF_USER),
+    )
+    @app_commands.describe(
+        user="Optional server member to add immediately (omit to open the multi-user form)",
+    )
+    async def add_rotation_member_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        user: discord.Member | None = None,
+    ) -> None:
+        """Opens the Add Roster Members modal when `user` is omitted, or immediately adds `user`."""
+        await handle_slash_rotation_member_add(interaction=interaction, user=user)
+
+    @member.command(
+        name="remove",
+        description="(Leader/Admin) Remove a member from this rotation roster",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
+    @app_commands.describe(user="Roster member to remove")
+    async def remove_rotation_member_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        user: discord.User,
+    ) -> None:
+        """Removes `user` from this channel's rotation roster."""
+        await handle_slash_rotation_member_remove(interaction=interaction, user=user)
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(RotationCog(bot))
