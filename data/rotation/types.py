@@ -6,7 +6,7 @@ from data.common.validators import ensure_utc_datetime
 from data.party.constants import PartyAccess, PartyKind
 from data.party.models import PartyMember
 from data.rotation.constants import MAX_STICKY_CLAIMABLE_GAPS, RotationCheckinStatus, RotationStatus
-from data.rotation.models import Rotation
+from data.rotation.models import Rotation, RotationSlot, RotationTeam
 
 
 def _validate_positive_snowflake(value: int, *, field_name: str) -> None:
@@ -123,6 +123,21 @@ class StickyChannelState:
 
 
 @dataclass(frozen=True, slots=True)
+class RotationSlotSummary:
+    """Compact summary of one configured map slot inside a rotation team."""
+
+    slot_id: UUID
+    team_id: UUID
+    name: str
+    sort_order: int
+    seeded_user_id: int | None = None
+    seeded_duration_seconds: int | None = None
+    priority_count: int = 0
+    active_user_id: int | None = None
+    active_checkin_status: RotationCheckinStatus | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RotationTeamSummary:
     """Compact summary of one configured team inside a rotation."""
 
@@ -130,6 +145,30 @@ class RotationTeamSummary:
     name: str
     sort_order: int
     slot_count: int
+    slots: tuple[RotationSlotSummary, ...] = ()
+    seeded_slot_count: int = 0
+    active_slot_count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class RotationTeamAutocompleteEntry:
+    """Lightweight team projection returned by channel-scoped autocomplete queries."""
+
+    team_id: UUID
+    name: str
+    sort_order: int
+
+
+@dataclass(frozen=True, slots=True)
+class RotationSlotAutocompleteEntry:
+    """Lightweight slot projection returned by channel-scoped autocomplete queries."""
+
+    slot_id: UUID
+    team_id: UUID
+    team_name: str
+    slot_name: str
+    team_sort_order: int
+    slot_sort_order: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,3 +312,67 @@ class DeleteRotationLeadersResult:
     rotation: Rotation
     deleted_user_ids: tuple[int, ...]
     skipped_user_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CreateRotationTeamResult:
+    """Outcome of adding a new team to a rotation."""
+
+    rotation: Rotation
+    team: RotationTeam
+
+
+@dataclass(frozen=True, slots=True)
+class RenameRotationTeamResult:
+    """Outcome of renaming an existing rotation team."""
+
+    rotation: Rotation
+    team: RotationTeam
+    previous_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteRotationTeamResult:
+    """Outcome of deleting a rotation team and its cascading slots."""
+
+    rotation: Rotation
+    deleted_team: RotationTeam
+    deleted_slot_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class CreateRotationSlotResult:
+    """Outcome of adding a new slot to a rotation team."""
+
+    rotation: Rotation
+    team: RotationTeam
+    slot: RotationSlot
+
+
+@dataclass(frozen=True, slots=True)
+class RenameRotationSlotResult:
+    """Outcome of renaming an existing rotation slot."""
+
+    rotation: Rotation
+    team: RotationTeam
+    slot: RotationSlot
+    previous_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteRotationSlotResult:
+    """Outcome of deleting a rotation slot."""
+
+    rotation: Rotation
+    team: RotationTeam
+    deleted_slot: RotationSlot
+
+
+@dataclass(frozen=True, slots=True)
+class SetRotationSlotPrioritiesResult:
+    """Outcome of atomically replacing a slot's priority member list."""
+
+    rotation: Rotation
+    slot: RotationSlot
+    priority_user_ids: tuple[int, ...]
+    previous_priority_user_ids: tuple[int, ...]

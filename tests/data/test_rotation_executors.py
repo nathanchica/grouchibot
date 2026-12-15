@@ -195,7 +195,9 @@ async def test_select_rotation_summary_with_and_without_member_check():
     teams_res.all.return_value = [
         SimpleNamespace(id=tid, name="Team 1", sort_order=1, slot_count=3),
     ]
-    session.execute.side_effect = [summary_res, teams_res]
+    slots_res = MagicMock()
+    slots_res.all.return_value = []
+    session.execute.side_effect = [summary_res, teams_res, slots_res]
 
     summary = await select_rotation_summary(
         session=session,

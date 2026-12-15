@@ -193,6 +193,12 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "get_rotations",
         "get_rotation_summary",
         "get_rotation_members",
+        "get_rotation_teams",
+        "get_rotation_team_slots",
+        "get_rotation_slots",
+        "get_rotation_slot",
+        "search_rotation_teams_autocomplete",
+        "search_rotation_slots_autocomplete",
     },
     "data.rotation.mutations": {
         "create_rotation",
@@ -202,6 +208,13 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "remove_rotation_member",
         "create_rotation_leaders",
         "delete_rotation_leaders",
+        "create_rotation_team",
+        "rename_rotation_team",
+        "delete_rotation_team",
+        "create_rotation_slot",
+        "rename_rotation_slot",
+        "delete_rotation_slot",
+        "set_rotation_slot_priorities",
     },
 }
 
@@ -330,6 +343,20 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "vacate_rotation_shifts_for_user",
         "insert_rotation_leader_rows",
         "delete_rotation_leader_rows",
+        "select_rotation_teams",
+        "select_rotation_team_slots",
+        "select_rotation_slots",
+        "select_rotation_slot",
+        "select_rotation_teams_autocomplete",
+        "select_rotation_slots_autocomplete",
+        "insert_rotation_team",
+        "update_rotation_team_name",
+        "delete_rotation_team_row",
+        "insert_rotation_slot",
+        "update_rotation_slot_name",
+        "delete_rotation_slot_row",
+        "select_permanent_member_ids_in_set",
+        "replace_rotation_slot_priorities",
     },
 }
 
@@ -398,7 +425,7 @@ def test_executor_modules_export_expected_public_functions(module_path: str):
     public_functions = {
         name
         for name, obj in inspect.getmembers(module, inspect.isfunction)
-        if obj.__module__ == module_path and not name.startswith("_")
+        if (obj.__module__ == module_path or obj.__module__.startswith(f"{module_path}.")) and not name.startswith("_")
     }
     assert public_functions == EXPECTED_EXECUTOR_FUNCTIONS[module_path]
 

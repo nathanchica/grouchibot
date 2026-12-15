@@ -1,13 +1,34 @@
+from datetime import datetime
+
 from data.common.types import SnowflakeInput, UUIDInput
-from data.rotation.constants import DEFAULT_ROTATION_MEMBERS_PAGE_SIZE, DEFAULT_ROTATION_PAGE_SIZE, RotationStatus
-from data.rotation.models import Rotation
+from data.rotation.constants import (
+    DEFAULT_ROTATION_MEMBERS_PAGE_SIZE,
+    DEFAULT_ROTATION_PAGE_SIZE,
+    MAX_ROTATION_TEAMS,
+    MAX_TEAM_SLOTS,
+    RotationStatus,
+)
+from data.rotation.models import Rotation, RotationSlot, RotationTeam
 from data.rotation.query_handlers import (
     handle_get_rotation,
     handle_get_rotation_members,
+    handle_get_rotation_slot,
+    handle_get_rotation_slots,
     handle_get_rotation_summary,
+    handle_get_rotation_team_slots,
+    handle_get_rotation_teams,
     handle_get_rotations,
+    handle_search_rotation_slots_autocomplete,
+    handle_search_rotation_teams_autocomplete,
 )
-from data.rotation.types import RotationListPage, RotationMembersPage, RotationSummary
+from data.rotation.types import (
+    RotationListPage,
+    RotationMembersPage,
+    RotationSlotAutocompleteEntry,
+    RotationSlotSummary,
+    RotationSummary,
+    RotationTeamAutocompleteEntry,
+)
 
 
 async def get_rotation(
@@ -74,6 +95,7 @@ async def get_rotation_summary(
     alias: str | None = None,
     channel_id: SnowflakeInput | None = None,
     member_user_id: SnowflakeInput | None = None,
+    as_of_utc: datetime | None = None,
 ) -> RotationSummary | None:
     """Loads compact metadata, leader IDs, roster count, and team summaries for a rotation.
 
@@ -83,6 +105,7 @@ async def get_rotation_summary(
         alias: Rotation alias within `server_id`.
         channel_id: Bound Discord text channel or thread ID within `server_id`.
         member_user_id: Optional user ID to check for active roster membership (`is_member`).
+        as_of_utc: Optional UTC timestamp used to compute active shift holders when running.
 
     Returns:
         A `RotationSummary` for the matching rotation, or `None` if no matching rotation exists.
@@ -93,6 +116,7 @@ async def get_rotation_summary(
         alias=alias,
         channel_id=channel_id,
         member_user_id=member_user_id,
+        as_of_utc=as_of_utc,
     )
 
 
@@ -129,4 +153,145 @@ async def get_rotation_members(
         page=page,
         page_size=page_size,
         leaders_first=leaders_first,
+    )
+
+
+async def get_rotation_teams(
+    *,
+    rotation_id: UUIDInput,
+    server_id: SnowflakeInput,
+) -> list[RotationTeam] | None:
+    """Loads all ordered teams belonging to a rotation.
+
+    Args:
+        rotation_id: Rotation UUID primary key.
+        server_id: Server Discord snowflake ID.
+
+    Returns:
+        Ordered list of `RotationTeam` rows, or `None` if the rotation does not exist.
+    """
+    return await handle_get_rotation_teams(
+        rotation_id=rotation_id,
+        server_id=server_id,
+    )
+
+
+async def get_rotation_team_slots(
+    *,
+    rotation_id: UUIDInput,
+    server_id: SnowflakeInput,
+    team_id: UUIDInput,
+    as_of_utc: datetime | None = None,
+) -> list[RotationSlotSummary] | None:
+    """Loads ordered `RotationSlotSummary` rows for a single team.
+
+    Args:
+        rotation_id: Rotation UUID primary key.
+        server_id: Server Discord snowflake ID.
+        team_id: Target team UUID primary key.
+        as_of_utc: Optional UTC timestamp used to compute active shift holders when running.
+
+    Returns:
+        Ordered list of `RotationSlotSummary` rows, or `None` if the rotation does not exist.
+    """
+    return await handle_get_rotation_team_slots(
+        rotation_id=rotation_id,
+        server_id=server_id,
+        team_id=team_id,
+        as_of_utc=as_of_utc,
+    )
+
+
+async def get_rotation_slots(
+    *,
+    rotation_id: UUIDInput,
+    server_id: SnowflakeInput,
+) -> list[RotationTeam] | None:
+    """Loads all teams with eager-loaded slots and priorities for a rotation.
+
+    Args:
+        rotation_id: Rotation UUID primary key.
+        server_id: Server Discord snowflake ID.
+
+    Returns:
+        Ordered list of `RotationTeam` rows with `slots` and `priorities` loaded, or `None` if missing.
+    """
+    return await handle_get_rotation_slots(
+        rotation_id=rotation_id,
+        server_id=server_id,
+    )
+
+
+async def get_rotation_slot(
+    *,
+    rotation_id: UUIDInput,
+    server_id: SnowflakeInput,
+    slot_id: UUIDInput,
+) -> RotationSlot | None:
+    """Loads a single `RotationSlot` with its `team` and `priorities`.
+
+    Args:
+        rotation_id: Rotation UUID primary key.
+        server_id: Server Discord snowflake ID.
+        slot_id: Target slot UUID primary key.
+
+    Returns:
+        The matching `RotationSlot` with `team` and `priorities` loaded, or `None` if missing.
+    """
+    return await handle_get_rotation_slot(
+        rotation_id=rotation_id,
+        server_id=server_id,
+        slot_id=slot_id,
+    )
+
+
+async def search_rotation_teams_autocomplete(
+    *,
+    server_id: SnowflakeInput,
+    channel_id: SnowflakeInput,
+    query: str = "",
+    limit: int = MAX_ROTATION_TEAMS,
+) -> list[RotationTeamAutocompleteEntry]:
+    """Searches teams in the rotation bound to `(server_id, channel_id)` for slash autocomplete.
+
+    Args:
+        server_id: Server Discord snowflake ID.
+        channel_id: Bound Discord text channel or thread ID.
+        query: Optional case-insensitive substring filter matched against team names.
+        limit: Maximum number of entries to return.
+
+    Returns:
+        List of `RotationTeamAutocompleteEntry` records ordered by `sort_order` ascending.
+    """
+    return await handle_search_rotation_teams_autocomplete(
+        server_id=server_id,
+        channel_id=channel_id,
+        query=query,
+        limit=limit,
+    )
+
+
+async def search_rotation_slots_autocomplete(
+    *,
+    server_id: SnowflakeInput,
+    channel_id: SnowflakeInput,
+    query: str = "",
+    limit: int = MAX_TEAM_SLOTS,
+) -> tuple[int, list[RotationSlotAutocompleteEntry]]:
+    """Searches slots in the rotation bound to `(server_id, channel_id)` for slash autocomplete.
+
+    Args:
+        server_id: Server Discord snowflake ID.
+        channel_id: Bound Discord text channel or thread ID.
+        query: Optional case-insensitive substring filter matched against team and slot names.
+        limit: Maximum number of entries to return.
+
+    Returns:
+        Tuple of `(total_team_count, entries)` ordered by team and slot `sort_order` ascending.
+    """
+    return await handle_search_rotation_slots_autocomplete(
+        server_id=server_id,
+        channel_id=channel_id,
+        query=query,
+        limit=limit,
     )
