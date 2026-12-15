@@ -1,5 +1,5 @@
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from typing import Annotated, Final
@@ -7,6 +7,7 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
+from data.common.types import UnsetType
 from utils.emoji import normalize_emoji
 
 
@@ -117,11 +118,25 @@ def _coerce_utc_datetime(value: object) -> datetime:
     return ensure_utc_datetime(value)
 
 
-def str_enum_validator[E: StrEnum](enum_cls: type[E]) -> BeforeValidator:
+def unset_aware_before_validator[T](func: Callable[[object], T]) -> BeforeValidator:
+    """Wraps a `BeforeValidator` callable so `UNSET` passes through unchanged without union error noise."""
+
+    def _validate(value: object) -> T | UnsetType:
+        # Return UNSET directly so partial-update models do not emit extra union-branch errors.
+        if isinstance(value, UnsetType):
+            return value
+        return func(value)
+
+    return BeforeValidator(_validate)
+
+
+def str_enum_validator[E: StrEnum](enum_cls: type[E], *, allow_unset: bool = False) -> BeforeValidator:
     """Builds a Pydantic `BeforeValidator` accepting an `enum_cls` member or case-insensitive string."""
     valid = ", ".join(member.value for member in enum_cls)
 
-    def _validate(value: object) -> E:
+    def _validate(value: object) -> E | UnsetType:
+        if allow_unset and isinstance(value, UnsetType):
+            return value
         if isinstance(value, enum_cls):
             return value
         if isinstance(value, str):

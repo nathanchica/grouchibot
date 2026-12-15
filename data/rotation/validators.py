@@ -21,6 +21,10 @@ from data.party.validators import (
     PartyDescription,
     PartyLookupAlias,
     PartyName,
+    UnsetOrPartyAccess,
+    UnsetOrPartyAlias,
+    UnsetOrPartyDescription,
+    UnsetOrPartyName,
 )
 from data.rotation.constants import (
     DEFAULT_ROTATION_MEMBERS_PAGE_SIZE,
@@ -102,7 +106,7 @@ class CreateRotationInput(DataInputModel):
     channel_id: SnowflakeId
     curr_time: UtcDatetime
     access: PartyAccessField = PartyAccess.PUBLIC
-    description: PartyDescription | None = None
+    description: PartyDescription = None
     role_id: SnowflakeId | None = None
 
 
@@ -112,10 +116,10 @@ class UpdateRotationInput(DataInputModel):
     rotation_id: NormalizedUUID
     server_id: SnowflakeId
     curr_time: UtcDatetime
-    name: PartyName | UnsetType = UNSET
-    alias: PartyAlias | UnsetType = UNSET
-    access: PartyAccessField | UnsetType = UNSET
-    description: PartyDescription | UnsetType | None = UNSET
+    name: UnsetOrPartyName = UNSET
+    alias: UnsetOrPartyAlias = UNSET
+    access: UnsetOrPartyAccess = UNSET
+    description: UnsetOrPartyDescription = UNSET
     role_id: SnowflakeId | UnsetType | None = UNSET
     channel_id: SnowflakeId | UnsetType = UNSET
 

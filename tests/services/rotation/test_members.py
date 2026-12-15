@@ -23,7 +23,7 @@ from services.rotation.members import (
     remove_member_from_rotation,
 )
 from services.rotation.rotations import create_server_rotation
-from services.rotation.types import CreateRotationInput, RotationRef
+from services.rotation.types import RotationRef
 from tests.services.rotation.helpers import (
     ADMIN_ID,
     ADMIN_ROLE_ID,
@@ -64,7 +64,9 @@ async def test_join_leave_and_classicrank_warmup(monkeypatch: pytest.MonkeyPatch
             ctx=ctx,
             creator=admin,
             channel=ch1,
-            data=CreateRotationInput(name="Henesys", alias="hene", access=PartyAccess.PUBLIC),
+            name="Henesys",
+            alias="hene",
+            access=PartyAccess.PUBLIC,
         )
     ).rotation
 
@@ -139,7 +141,8 @@ async def test_add_and_remove_rotation_members_batch_and_cleanup(monkeypatch: py
         ctx=ctx,
         creator=admin,
         channel=ch1,
-        data=CreateRotationInput(name="Henesys", alias="hene"),
+        name="Henesys",
+        alias="hene",
     )
 
     seed_eligible_user(store=store, user_id=USER_2_ID, character_name="CharTwo", curr_time=NOW)
@@ -229,7 +232,8 @@ async def test_load_rotation_members_page_uses_cached_classicrank(monkeypatch: p
         ctx=ctx,
         creator=admin,
         channel=ch1,
-        data=CreateRotationInput(name="Henesys", alias="hene"),
+        name="Henesys",
+        alias="hene",
     )
     seed_eligible_user(store=store, user_id=USER_2_ID, character_name="NightLord", curr_time=NOW)
     store.classicrank_by_key["nightlord"] = ClassicRankCharacterRecord(

@@ -16,14 +16,18 @@ from data.common.errors import (
     PartyLeaderCapacityError,
 )
 from data.party.constants import (
+    PARTY_ALIAS_MAX_LENGTH,
+    PARTY_DESCRIPTION_MAX_LENGTH,
     PARTY_MAX_LEADERS,
     PARTY_MAX_MEMBERS,
+    PARTY_NAME_MAX_LENGTH,
     PartyAccess,
     PartyCategory,
     PartyKind,
     PartyMembershipType,
 )
 from data.party.models import Party, PartyLeader, PartyMember
+from data.party.validators import PartyFieldErrorType
 from data.rotation import cache as rotation_cache
 from data.rotation import executors
 from data.rotation.constants import ROTATION_DEFAULT_TEAM_NAME, RotationCheckinStatus, RotationStatus
@@ -50,6 +54,7 @@ from data.rotation.types import (
     RotationTeamSummary,
     VacatedRotationShift,
 )
+from data.rotation.validators import CreateRotationInput, UpdateRotationInput
 
 
 class _StatefulFakeSession:
@@ -538,3 +543,59 @@ async def test_rotation_leaders_create_and_delete(monkeypatch: pytest.MonkeyPatc
     assert demote_res is not None
     assert demote_res.deleted_user_ids == (222,)
     assert demote_res.skipped_user_ids == (999,)
+
+
+def test_rotation_data_validators_emit_structured_custom_errors() -> None:
+    t0 = datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC)
+    rid = uuid4()
+
+    with pytest.raises(ValidationError) as create_exc:
+        CreateRotationInput(
+            server_id=111,
+            name="   ",
+            alias="create",
+            creator_id=222,
+            channel_id=555,
+            curr_time=t0,
+            description="x" * (PARTY_DESCRIPTION_MAX_LENGTH + 1),
+        )
+    create_errors = create_exc.value.errors()
+    assert [(err["type"], err["loc"], err.get("ctx")) for err in create_errors] == [
+        (PartyFieldErrorType.NAME_MISSING, ("name",), {"max_length": PARTY_NAME_MAX_LENGTH}),
+        (PartyFieldErrorType.ALIAS_RESERVED, ("alias",), {"alias": "create"}),
+        (PartyFieldErrorType.DESCRIPTION_TOO_LONG, ("description",), {"field_name": "description", "max_length": 50}),
+    ]
+
+    with pytest.raises(ValidationError) as missing_alias_exc:
+        CreateRotationInput(
+            server_id=111,
+            name="Henesys",
+            alias="   ",
+            creator_id=222,
+            channel_id=555,
+            curr_time=t0,
+        )
+    assert [(err["type"], err["loc"], err.get("ctx")) for err in missing_alias_exc.value.errors()] == [
+        (PartyFieldErrorType.ALIAS_MISSING, ("alias",), {"max_length": PARTY_ALIAS_MAX_LENGTH}),
+    ]
+
+    # UpdateRotationInput should emit clean PartyFieldErrorType entries with zero UnsetType union noise.
+    with pytest.raises(ValidationError) as update_exc:
+        UpdateRotationInput(
+            rotation_id=rid,
+            server_id=111,
+            curr_time=t0,
+            name="n" * (PARTY_NAME_MAX_LENGTH + 1),
+            alias="bad alias!",
+            description="d" * (PARTY_DESCRIPTION_MAX_LENGTH + 1),
+        )
+    update_errors = update_exc.value.errors()
+    assert [(err["type"], err["loc"], err.get("ctx")) for err in update_errors] == [
+        (PartyFieldErrorType.NAME_TOO_LONG, ("name",), {"max_length": PARTY_NAME_MAX_LENGTH}),
+        (
+            PartyFieldErrorType.ALIAS_INVALID_FORMAT,
+            ("alias",),
+            {"alias": "bad alias!", "max_length": PARTY_ALIAS_MAX_LENGTH},
+        ),
+        (PartyFieldErrorType.DESCRIPTION_TOO_LONG, ("description",), {"field_name": "description", "max_length": 50}),
+    ]

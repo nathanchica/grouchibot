@@ -6,7 +6,7 @@ from services.context import GuildContext
 from services.rotation.errors import RotationError, RotationErrorCode
 from services.rotation.leaders import demote_rotation_leaders, promote_rotation_leaders
 from services.rotation.rotations import create_server_rotation
-from services.rotation.types import CreateRotationInput, RotationRef
+from services.rotation.types import RotationRef
 from tests.services.rotation.helpers import (
     ADMIN_ID,
     ADMIN_ROLE_ID,
@@ -39,7 +39,8 @@ async def test_promote_and_demote_rotation_leaders(monkeypatch: pytest.MonkeyPat
         ctx=ctx,
         creator=admin,
         channel=ch1,
-        data=CreateRotationInput(name="Henesys", alias="hene"),
+        name="Henesys",
+        alias="hene",
     )
 
     # Promote u2 without requiring roster membership.

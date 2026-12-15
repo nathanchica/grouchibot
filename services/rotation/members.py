@@ -159,6 +159,7 @@ async def join_server_rotation(
     rotation_ctx = to_rotation_ctx(ctx=ctx)
     actor_id = actor.id
 
+    # Validate membership, access, prerequisites, and persist the join under the server lock.
     async with rotation_ctx.locks.acquire(rotation_ctx.guild_id):
         loaded = await load_rotation(ctx=rotation_ctx, rotation=rotation, action="join")
         if _find_permanent_member(rotation=loaded, user_id=actor_id) is not None:
@@ -197,9 +198,9 @@ async def join_server_rotation(
 
         if res is None:
             raise_rotation_not_found(rotation=rotation, action="join")
-        if not res.created_user_ids:
-            raise RotationError.already_member(alias=res.rotation.party.alias, user_id=actor_id)
         updated = res.rotation
+
+    # Assign the Discord role, warm ClassicRank, and record metrics outside the server lock.
 
     joined_member = _find_permanent_member(rotation=updated, user_id=actor_id)
     if joined_member is None:
@@ -249,6 +250,7 @@ async def leave_server_rotation(
     rotation_ctx = to_rotation_ctx(ctx=ctx)
     actor_id = resolve_user_target_id(target=actor)
 
+    # Verify membership and run transactional roster/priority/shift cleanup under the server lock.
     async with rotation_ctx.locks.acquire(rotation_ctx.guild_id):
         loaded = await load_rotation(ctx=rotation_ctx, rotation=rotation, action="leave")
         if _find_permanent_member(rotation=loaded, user_id=actor_id) is None:
@@ -262,9 +264,9 @@ async def leave_server_rotation(
         )
         if res is None:
             raise_rotation_not_found(rotation=rotation, action="leave")
-        if not res.removed:
-            raise RotationError.not_member(alias=res.rotation.party.alias, user_id=actor_id, action="leave")
         updated = res.rotation
+
+    # Unassign the Discord role outside the server lock.
 
     unassign_warnings: tuple[PartyRoleWarningCode, ...] = ()
     if rotation_ctx.guild is not None and updated.party.role_id is not None:
@@ -309,6 +311,7 @@ async def add_members_to_rotation(
     )
     rotation_ctx = to_rotation_ctx(ctx=ctx)
 
+    # Check permissions, partition existing vs eligible targets, and insert new members under the server lock.
     async with rotation_ctx.locks.acquire(rotation_ctx.guild_id):
         loaded = await load_rotation(ctx=rotation_ctx, rotation=rotation, action="member_add")
         await ensure_rotation_leader_or_admin(ctx=rotation_ctx, rotation=loaded, actor=actor, action="member_add")
@@ -362,8 +365,8 @@ async def add_members_to_rotation(
                 raise_rotation_not_found(rotation=rotation, action="member_add")
             updated = res.rotation
             added_user_ids = res.created_user_ids
-            if res.skipped_user_ids:
-                already_member_ids = tuple(dict.fromkeys((*already_member_ids, *res.skipped_user_ids)))
+
+    # Sync Discord roles, warm ClassicRank, and record metrics outside the server lock.
 
     added_character_names = {
         uid: active_character_names[uid] for uid in added_user_ids if uid in active_character_names
@@ -420,6 +423,7 @@ async def remove_member_from_rotation(
         raise RotationError.bot_target(user=target, action="member_remove")
 
     rotation_ctx = to_rotation_ctx(ctx=ctx)
+    # Verify permissions and membership, then run transactional cleanup under the server lock.
     async with rotation_ctx.locks.acquire(rotation_ctx.guild_id):
         loaded = await load_rotation(ctx=rotation_ctx, rotation=rotation, action="member_remove")
         await ensure_rotation_leader_or_admin(ctx=rotation_ctx, rotation=loaded, actor=actor, action="member_remove")
@@ -438,13 +442,9 @@ async def remove_member_from_rotation(
         )
         if res is None:
             raise_rotation_not_found(rotation=rotation, action="member_remove")
-        if not res.removed:
-            raise RotationError.target_not_member(
-                alias=res.rotation.party.alias,
-                action="member_remove",
-                user_ids=(target_id,),
-            )
         updated = res.rotation
+
+    # Unassign the Discord role outside the server lock.
 
     unassign_warnings: tuple[PartyRoleWarningCode, ...] = ()
     if rotation_ctx.guild is not None and updated.party.role_id is not None:

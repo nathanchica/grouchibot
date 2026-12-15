@@ -1,12 +1,20 @@
+import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
+from pydantic import ValidationError
 
 from data.metrics.constants import MetricName
-from data.party.constants import PartyAccess, PartyKind
+from data.party.constants import (
+    PARTY_ALIAS_MAX_LENGTH,
+    PARTY_DESCRIPTION_MAX_LENGTH,
+    PARTY_NAME_MAX_LENGTH,
+    PartyAccess,
+    PartyKind,
+)
 from data.party.models import PartyLeader
 from data.rotation.constants import ROTATION_DEFAULT_TEAM_NAME
 from services.context import GuildContext
@@ -14,6 +22,7 @@ from services.errors import AdminPermissionError
 from services.rotation import rotations as rotation_rotations
 from services.rotation.errors import RotationError, RotationErrorCode
 from services.rotation.rotations import (
+    MAX_ROTATION_AUTOCOMPLETE_RESULTS,
     build_rotation_summary,
     create_server_rotation,
     delete_server_rotation,
@@ -25,7 +34,8 @@ from services.rotation.rotations import (
     prepare_rotation_edit,
     update_rotation_channel,
 )
-from services.rotation.types import CreateRotationInput, EditRotationInput, RotationRef
+from services.rotation.types import RotationActionContext, RotationRef
+from services.rotation.validation import map_rotation_validation_error
 from tests.services.rotation.helpers import (
     ADMIN_ID,
     ADMIN_ROLE_ID,
@@ -43,6 +53,7 @@ from tests.services.rotation.helpers import (
     make_thread_channel,
     patch_rotation_data_layer,
 )
+from utils.lock import KeyedAsyncLock
 
 NOW = datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
 
@@ -59,24 +70,42 @@ async def test_create_server_rotation_lifecycle_and_non_mentionable_role(monkeyp
     guild = make_guild_with_roles(members=[admin, non_admin], channels=[channel])
     ctx = GuildContext(guild_id=GUILD_ID, guild=guild, curr_time=NOW)
 
+    # Auth runs before CreateRotationInput construction, so non-admins still get AdminPermissionError.
     with pytest.raises(AdminPermissionError):
         await create_server_rotation(
             ctx=ctx,
             creator=non_admin,
             channel=channel,
-            data=CreateRotationInput(name="Henesys", alias="hene"),
+            name="   ",
+            alias="create",
         )
+
+    # Admin passing multiple invalid fields gets a ValidationError with all field errors mapped.
+    with pytest.raises(ValidationError) as create_val_err:
+        await create_server_rotation(
+            ctx=ctx,
+            creator=admin,
+            channel=channel,
+            name="   ",
+            alias="create",
+            description="x" * (PARTY_DESCRIPTION_MAX_LENGTH + 1),
+        )
+    mapped_create = map_rotation_validation_error(error=create_val_err.value)
+    assert mapped_create is not None
+    assert [(err.code, err.context.alias, err.context.limit) for err in mapped_create] == [
+        (RotationErrorCode.NAME_MISSING, None, None),
+        (RotationErrorCode.ALIAS_RESERVED, "create", None),
+        (RotationErrorCode.DESCRIPTION_TOO_LONG, None, PARTY_DESCRIPTION_MAX_LENGTH),
+    ]
 
     result = await create_server_rotation(
         ctx=ctx,
         creator=admin,
         channel=channel,
-        data=CreateRotationInput(
-            name="  Henesys   Map ",
-            alias=" HENE ",
-            access=PartyAccess.PUBLIC,
-            description="  24/7 map hold ",
-        ),
+        name="  Henesys   Map ",
+        alias=" HENE ",
+        access=PartyAccess.PUBLIC,
+        description="  24/7 map hold ",
     )
 
     rot = result.rotation
@@ -106,7 +135,8 @@ async def test_create_server_rotation_lifecycle_and_non_mentionable_role(monkeyp
             ctx=ctx,
             creator=admin,
             channel=channel_2,
-            data=CreateRotationInput(name="Other", alias="hene"),
+            name="Other",
+            alias="hene",
         )
     assert dup_err.value.code == RotationErrorCode.ALREADY_EXISTS
 
@@ -116,7 +146,8 @@ async def test_create_server_rotation_lifecycle_and_non_mentionable_role(monkeyp
             ctx=ctx,
             creator=admin,
             channel=channel,
-            data=CreateRotationInput(name="Other", alias="other"),
+            name="Other",
+            alias="other",
         )
     assert bound_err.value.code == RotationErrorCode.CHANNEL_ALREADY_BOUND
     assert bound_err.value.context.conflict_alias == "hene"
@@ -129,7 +160,8 @@ async def test_create_server_rotation_lifecycle_and_non_mentionable_role(monkeyp
             ctx=ctx,
             creator=admin,
             channel=channel_3,
-            data=CreateRotationInput(name="Third", alias="third"),
+            name="Third",
+            alias="third",
         )
     assert std_err.value.code == RotationErrorCode.CHANNEL_ALREADY_BOUND
     assert std_err.value.context.conflict_alias == "std1"
@@ -137,27 +169,99 @@ async def test_create_server_rotation_lifecycle_and_non_mentionable_role(monkeyp
 
 
 async def test_create_server_rotation_rolls_back_discord_role_on_save_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    store = InMemoryRotationDataStore()
+    store = InMemoryRotationDataStore(party_divider_role_id=DIVIDER_ROLE_ID)
+    patch_rotation_data_layer(monkeypatch=monkeypatch, store=store)
+    metric_mock = MagicMock()
+    monkeypatch.setattr(rotation_rotations, "increment_metric", metric_mock)
+
+    admin = make_member(user_id=ADMIN_ID, role_ids=(ADMIN_ROLE_ID,))
+    channel = make_text_channel(channel_id=CHANNEL_ID_1, guild_id=GUILD_ID)
+    # Missing divider role initially emits a positioning warning, which should be replaced on rollback.
+    guild = make_guild_with_roles(members=[admin], channels=[channel], divider_role_id=None)
+    ctx = GuildContext(guild_id=GUILD_ID, guild=guild, curr_time=NOW)
+
+    monkeypatch.setattr(rotation_rotations, "update_rotation", AsyncMock(side_effect=RuntimeError("db fail")))
+
+    result = await create_server_rotation(
+        ctx=ctx,
+        creator=admin,
+        channel=channel,
+        name="Henesys",
+        alias="hene",
+    )
+
+    created_role = guild.get_role(777000000000000001)
+    assert created_role is not None
+    created_role.delete.assert_awaited_once()
+    assert result.rotation.party.role_id is None
+    assert result.role_warnings == ("role_create_failed",)
+    assert metric_mock.call_args.kwargs["metric_key"] == MetricName.ROTATION_CREATED
+
+
+async def test_create_server_rotation_holds_lock_across_role_creation(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = InMemoryRotationDataStore(party_divider_role_id=DIVIDER_ROLE_ID)
     patch_rotation_data_layer(monkeypatch=monkeypatch, store=store)
 
     admin = make_member(user_id=ADMIN_ID, role_ids=(ADMIN_ROLE_ID,))
     channel = make_text_channel(channel_id=CHANNEL_ID_1, guild_id=GUILD_ID)
     guild = make_guild_with_roles(members=[admin], channels=[channel])
-    ctx = GuildContext(guild_id=GUILD_ID, guild=guild, curr_time=NOW)
+    locks: KeyedAsyncLock[int] = KeyedAsyncLock()
+    ctx = RotationActionContext(guild_id=GUILD_ID, guild=guild, curr_time=NOW, locks=locks)
 
-    monkeypatch.setattr(rotation_rotations, "update_rotation", AsyncMock(side_effect=RuntimeError("db fail")))
+    events: list[str] = []
+    original_create_role = guild.create_role
+    competing_task: asyncio.Task[None] | None = None
 
-    with pytest.raises(RuntimeError, match="db fail"):
-        await create_server_rotation(
-            ctx=ctx,
-            creator=admin,
-            channel=channel,
-            data=CreateRotationInput(name="Henesys", alias="hene"),
-        )
+    async def _competing_writer() -> None:
+        async with locks.acquire(GUILD_ID):
+            events.append("competing_acquired")
 
-    created_role = guild.get_role(777000000000000001)
-    assert created_role is not None
-    created_role.delete.assert_awaited_once()
+    async def _create_role_with_probe(**kwargs: object) -> object:
+        nonlocal competing_task
+        events.append("create_role_start")
+        competing_task = asyncio.create_task(_competing_writer())
+        await asyncio.sleep(0)
+        assert "competing_acquired" not in events
+        role = await original_create_role(**kwargs)
+        events.append("create_role_end")
+        return role
+
+    guild.create_role = AsyncMock(side_effect=_create_role_with_probe)
+
+    await create_server_rotation(
+        ctx=ctx,
+        creator=admin,
+        channel=channel,
+        name="Henesys",
+        alias="hene",
+    )
+    assert competing_task is not None
+    await competing_task
+    assert events == ["create_role_start", "create_role_end", "competing_acquired"]
+
+
+async def test_load_rotation_autocomplete_candidates_validates_and_clamps_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = InMemoryRotationDataStore()
+    patch_rotation_data_layer(monkeypatch=monkeypatch, store=store)
+    get_rotations_spy = AsyncMock(wraps=store.get_rotations)
+    monkeypatch.setattr(rotation_rotations, "get_rotations", get_rotations_spy)
+
+    user = make_member(user_id=USER_2_ID, role_ids=())
+    ctx = GuildContext(guild_id=GUILD_ID, curr_time=NOW)
+
+    for bad_limit in (0, -5, True, False):
+        with pytest.raises(ValueError, match="limit must be positive"):
+            await load_rotation_autocomplete_candidates(ctx=ctx, user=user, limit=bad_limit)
+
+    get_rotations_spy.assert_not_awaited()
+
+    await load_rotation_autocomplete_candidates(ctx=ctx, user=user, limit=100)
+    assert get_rotations_spy.await_args.kwargs["page_size"] == MAX_ROTATION_AUTOCOMPLETE_RESULTS
+
+    await load_rotation_autocomplete_candidates(ctx=ctx, user=user, limit=5)
+    assert get_rotations_spy.await_args.kwargs["page_size"] == 5
 
 
 async def test_edit_server_rotation_permissions_and_role_rename(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -176,7 +280,8 @@ async def test_edit_server_rotation_permissions_and_role_rename(monkeypatch: pyt
             ctx=ctx,
             creator=admin,
             channel=channel,
-            data=CreateRotationInput(name="Henesys", alias="hene"),
+            name="Henesys",
+            alias="hene",
         )
     ).rotation
     created.party.leaders.clear()
@@ -194,15 +299,70 @@ async def test_edit_server_rotation_permissions_and_role_rename(monkeypatch: pyt
     edit_ctx = await prepare_rotation_edit(ctx=ctx, actor=leader, rotation=RotationRef.by_channel(CHANNEL_ID_1))
     assert edit_ctx.rotation.id == created.id
 
+    with pytest.raises(ValidationError) as edit_val_err:
+        await edit_server_rotation(
+            ctx=ctx,
+            actor=leader,
+            rotation_id=created.id,
+            name="n" * (PARTY_NAME_MAX_LENGTH + 1),
+            alias="bad alias!",
+            description="d" * (PARTY_DESCRIPTION_MAX_LENGTH + 1),
+        )
+    mapped_edit = map_rotation_validation_error(error=edit_val_err.value)
+    assert mapped_edit is not None
+    assert [(err.code, err.context.alias, err.context.limit) for err in mapped_edit] == [
+        (RotationErrorCode.NAME_TOO_LONG, None, PARTY_NAME_MAX_LENGTH),
+        (RotationErrorCode.ALIAS_INVALID_FORMAT, "bad alias!", PARTY_ALIAS_MAX_LENGTH),
+        (RotationErrorCode.DESCRIPTION_TOO_LONG, None, PARTY_DESCRIPTION_MAX_LENGTH),
+    ]
+
     edited = await edit_server_rotation(
         ctx=ctx,
         actor=leader,
         rotation_id=created.id,
-        changes=EditRotationInput(name="Leafre", alias="leafre", access=PartyAccess.PRIVATE),
+        name="Leafre",
+        alias="leafre",
+        access=PartyAccess.PRIVATE,
+        description="  Keep me  ",
     )
     assert edited.previous.party.alias == "hene"
     assert edited.rotation.party.alias == "leafre"
     assert edited.rotation.party.access == PartyAccess.PRIVATE
+    assert edited.rotation.party.description == "Keep me"
+
+    # Partial edit preserves omitted fields (UNSET) and clears description when blank or None.
+    preserved = await edit_server_rotation(
+        ctx=ctx,
+        actor=leader,
+        rotation_id=created.id,
+        name="Leafre 2",
+    )
+    assert preserved.rotation.party.name == "Leafre 2"
+    assert preserved.rotation.party.alias == "leafre"
+    assert preserved.rotation.party.access == PartyAccess.PRIVATE
+    assert preserved.rotation.party.description == "Keep me"
+
+    cleared_blank = await edit_server_rotation(
+        ctx=ctx,
+        actor=leader,
+        rotation_id=created.id,
+        description="   ",
+    )
+    assert cleared_blank.rotation.party.description is None
+
+    await edit_server_rotation(
+        ctx=ctx,
+        actor=leader,
+        rotation_id=created.id,
+        description="Restored",
+    )
+    cleared_none = await edit_server_rotation(
+        ctx=ctx,
+        actor=leader,
+        rotation_id=created.id,
+        description=None,
+    )
+    assert cleared_none.rotation.party.description is None
 
     role = guild.get_role(created.party.role_id)
     assert role is not None
@@ -235,7 +395,8 @@ async def test_update_rotation_channel_admin_only_and_archived_thread(monkeypatc
             ctx=ctx,
             creator=admin,
             channel=ch1,
-            data=CreateRotationInput(name="Henesys", alias="hene"),
+            name="Henesys",
+            alias="hene",
         )
     ).rotation
     store.rotations[created.id].party.leaders.append(
@@ -293,7 +454,8 @@ async def test_delete_server_rotation_and_read_loaders(monkeypatch: pytest.Monke
             ctx=ctx,
             creator=admin,
             channel=ch1,
-            data=CreateRotationInput(name="Henesys", alias="hene"),
+            name="Henesys",
+            alias="hene",
         )
     ).rotation
 

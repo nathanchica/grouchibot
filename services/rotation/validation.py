@@ -1,79 +1,152 @@
-import re
-from collections.abc import Sequence
-from typing import Final
+from collections.abc import Mapping, Sequence
+from typing import Final, assert_never
 
 import discord
+from pydantic import TypeAdapter, ValidationError
 
 from data.common.validators import MAX_BIGINT
 from data.config.cache import peek_cached_server_config
 from data.party.constants import (
     PARTY_ALIAS_MAX_LENGTH,
-    PARTY_ALIAS_PATTERN,
     PARTY_DESCRIPTION_MAX_LENGTH,
     PARTY_NAME_MAX_LENGTH,
-    PARTY_RESERVED_ALIASES,
     PartyAccess,
+)
+from data.party.validators import (
+    PartyAccessField,
+    PartyAlias,
+    PartyDescription,
+    PartyFieldErrorType,
+    PartyLookupAlias,
+    PartyName,
 )
 from data.rotation.cache import CachedChannelBinding, lookup_cached_channel_binding
 from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES
-from services.party.validation import validate_party_access
 from services.rotation.errors import RotationError
 from utils.perms import is_server_admin
-from utils.text import normalize_single_line
 from utils.user import is_bot_or_system_user
 
-_ROTATION_ALIAS_RE: Final[re.Pattern[str]] = re.compile(PARTY_ALIAS_PATTERN)
 _DISCORD_UNKNOWN_CHANNEL_CODE: Final[int] = 10003
 _DISCORD_MISSING_ACCESS_CODE: Final[int] = 50001
 _DISCORD_MISSING_PERMISSIONS_CODE: Final[int] = 50013
 _DISCORD_THREAD_LOCKED_CODE: Final[int] = 50083
 
+_ROTATION_NAME_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(PartyName)
+_ROTATION_ALIAS_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(PartyAlias)
+_ROTATION_LOOKUP_ALIAS_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(PartyLookupAlias)
+_ROTATION_ACCESS_ADAPTER: Final[TypeAdapter[PartyAccess]] = TypeAdapter(PartyAccessField)
+_ROTATION_DESCRIPTION_ADAPTER: Final[TypeAdapter[str | None]] = TypeAdapter(PartyDescription)
+
+
+def _extract_int_ctx(*, ctx: Mapping[str, object], key: str, default: int) -> int:
+    raw = ctx.get(key)
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    return default
+
+
+def _map_party_field_error(
+    *,
+    error_type: PartyFieldErrorType,
+    ctx: Mapping[str, object],
+) -> RotationError | None:
+    """Maps one structured data-layer field error type into a `RotationError`, or `None` if unsupported."""
+    match error_type:
+        case PartyFieldErrorType.NAME_MISSING:
+            return RotationError.name_missing()
+        case PartyFieldErrorType.NAME_TOO_LONG:
+            return RotationError.name_too_long(
+                max_length=_extract_int_ctx(ctx=ctx, key="max_length", default=PARTY_NAME_MAX_LENGTH)
+            )
+        case PartyFieldErrorType.ALIAS_MISSING:
+            return RotationError.alias_missing(
+                max_length=_extract_int_ctx(ctx=ctx, key="max_length", default=PARTY_ALIAS_MAX_LENGTH)
+            )
+        case PartyFieldErrorType.ALIAS_INVALID_FORMAT:
+            raw_alias = ctx.get("alias")
+            return RotationError.alias_invalid_format(
+                alias=raw_alias if isinstance(raw_alias, str) else "",
+                max_length=_extract_int_ctx(ctx=ctx, key="max_length", default=PARTY_ALIAS_MAX_LENGTH),
+            )
+        case PartyFieldErrorType.ALIAS_RESERVED:
+            raw_alias = ctx.get("alias")
+            return RotationError.alias_reserved(alias=raw_alias if isinstance(raw_alias, str) else "")
+        case PartyFieldErrorType.DESCRIPTION_TOO_LONG:
+            return RotationError.description_too_long(
+                max_length=_extract_int_ctx(ctx=ctx, key="max_length", default=PARTY_DESCRIPTION_MAX_LENGTH)
+            )
+        case PartyFieldErrorType.BIO_TOO_LONG:
+            return None
+        case _:
+            assert_never(error_type)
+
+
+def map_rotation_validation_error(*, error: ValidationError) -> tuple[RotationError, ...] | None:
+    """Translates user-facing `ValidationError` entries into `RotationError`s, or returns `None` on caller bugs."""
+    # Step 1: Read all collected Pydantic errors; return None if there are none.
+    errors = error.errors()
+    if not errors:
+        return None
+
+    # Step 2: Map each structured PartyFieldErrorType to a RotationError.
+    # If any entry is an unexpected type (like missing field, extra field, or wrong Python type),
+    # return None so the caller re-raises the ValidationError instead of masking a programmer bug.
+    mapped: list[RotationError] = []
+    seen_keys: set[tuple[object, object]] = set()
+    for entry in errors:
+        raw_type = entry.get("type")
+        try:
+            field_error_type = PartyFieldErrorType(raw_type)
+        except ValueError:
+            return None
+
+        raw_ctx = entry.get("ctx")
+        ctx = raw_ctx if isinstance(raw_ctx, Mapping) else {}
+        domain_error = _map_party_field_error(error_type=field_error_type, ctx=ctx)
+        if domain_error is None:
+            return None
+
+        # Step 3: Deduplicate identical domain errors while preserving field order.
+        dedupe_key = (domain_error.code, domain_error.context)
+        if dedupe_key not in seen_keys:
+            seen_keys.add(dedupe_key)
+            mapped.append(domain_error)
+
+    return tuple(mapped)
+
+
+def _validate_rotation_field[T](*, adapter: TypeAdapter[T], value: object) -> T:
+    """Validates a single field with `adapter`, translating user-input failures to `RotationError`."""
+    try:
+        return adapter.validate_python(value)
+    except ValidationError as err:
+        mapped = map_rotation_validation_error(error=err)
+        if mapped is not None:
+            raise mapped[0] from err
+        raise
+
 
 def validate_rotation_name(*, name: object) -> str:
     """Validates and single-line normalizes a required rotation display name (1-50 chars)."""
-    if not isinstance(name, str):
-        raise RotationError.name_missing()
-    normalized = normalize_single_line(text=name)
-    if normalized is None:
-        raise RotationError.name_missing()
-    if len(normalized) > PARTY_NAME_MAX_LENGTH:
-        raise RotationError.name_too_long(max_length=PARTY_NAME_MAX_LENGTH)
-    return normalized
+    return _validate_rotation_field(adapter=_ROTATION_NAME_ADAPTER, value=name)
 
 
 def validate_rotation_alias(*, alias: object, allow_reserved: bool = False) -> str:
     """Validates and lowercases a rotation alias (`^[a-z0-9_-]{1,8}$`), rejecting reserved keywords by default."""
-    if not isinstance(alias, str):
-        raise RotationError.alias_missing(max_length=PARTY_ALIAS_MAX_LENGTH)
-    normalized = alias.strip().lower()
-    if not normalized:
-        raise RotationError.alias_missing(max_length=PARTY_ALIAS_MAX_LENGTH)
-    if not _ROTATION_ALIAS_RE.fullmatch(normalized):
-        raise RotationError.alias_invalid_format(alias=normalized, max_length=PARTY_ALIAS_MAX_LENGTH)
-    if not allow_reserved and normalized in PARTY_RESERVED_ALIASES:
-        raise RotationError.alias_reserved(alias=normalized)
-    return normalized
+    adapter = _ROTATION_LOOKUP_ALIAS_ADAPTER if allow_reserved else _ROTATION_ALIAS_ADAPTER
+    return _validate_rotation_field(adapter=adapter, value=alias)
 
 
 def validate_rotation_access(*, access: object) -> PartyAccess:
     """Validates and normalizes a rotation access mode string or enum."""
-    return validate_party_access(access=access)
+    return _validate_rotation_field(adapter=_ROTATION_ACCESS_ADAPTER, value=access)
 
 
 def validate_rotation_description(*, description: object) -> str | None:
     """Validates and single-line normalizes an optional rotation description (max 50 chars)."""
-    if description is None:
-        return None
-    if not isinstance(description, str):
-        raise ValueError("description must be a string or None")
-    normalized = normalize_single_line(text=description)
-    if normalized is None:
-        return None
-    if len(normalized) > PARTY_DESCRIPTION_MAX_LENGTH:
-        raise RotationError.description_too_long(max_length=PARTY_DESCRIPTION_MAX_LENGTH)
-    return normalized
+    return _validate_rotation_field(adapter=_ROTATION_DESCRIPTION_ADAPTER, value=description)
 
 
 def _validate_guild_id(*, guild_id: int) -> None:

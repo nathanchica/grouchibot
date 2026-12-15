@@ -11,7 +11,6 @@ from services.rotation import availability as rotation_availability
 from services.rotation.availability import load_rotation_availability
 from services.rotation.errors import RotationError, RotationErrorCode
 from services.rotation.rotations import create_server_rotation
-from services.rotation.types import CreateRotationInput
 from tests.services.rotation.helpers import (
     ADMIN_ID,
     ADMIN_ROLE_ID,
@@ -44,7 +43,8 @@ async def test_load_rotation_availability_delegates_and_translates_errors(monkey
             ctx=ctx,
             creator=admin,
             channel=ch1,
-            data=CreateRotationInput(name="Henesys", alias="hene"),
+            name="Henesys",
+            alias="hene",
         )
     ).rotation
 

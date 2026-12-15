@@ -3,10 +3,22 @@ from enum import StrEnum
 from typing import Final, Literal, Self
 from uuid import UUID
 
+from pydantic import BaseModel, ConfigDict
+
 from data.classicrank.types import ClassicRankCharacter
-from data.common.types import UNSET, UnsetType
+from data.common.types import UNSET
 from data.party.constants import PartyAccess
 from data.party.models import PartyMember
+from data.party.validators import (
+    PartyAccessField,
+    PartyAlias,
+    PartyDescription,
+    PartyName,
+    UnsetOrPartyAccess,
+    UnsetOrPartyAlias,
+    UnsetOrPartyDescription,
+    UnsetOrPartyName,
+)
 from data.rotation.models import Rotation
 from data.rotation.types import (
     RotationListPage,
@@ -115,24 +127,34 @@ class IneligibleRotationMember:
     missing_prerequisites: tuple[RotationPrerequisiteFailure, ...]
 
 
-@dataclass(frozen=True, slots=True)
-class CreateRotationInput:
-    """Validated-on-service-entry payload for creating a new channel-bound rotation."""
-
-    name: str
-    alias: str
-    access: PartyAccess | str = PartyAccess.PUBLIC
-    description: str | None = None
+_ROTATION_INPUT_CONFIG: Final[ConfigDict] = ConfigDict(
+    strict=True,
+    arbitrary_types_allowed=True,
+    extra="forbid",
+    frozen=True,
+)
 
 
-@dataclass(frozen=True, slots=True)
-class EditRotationInput:
-    """Partial update payload for editing rotation metadata (omitted fields stay UNSET)."""
+class CreateRotationInput(BaseModel):
+    """Pydantic-validated payload for creating a new channel-bound rotation."""
 
-    name: str | UnsetType = UNSET
-    alias: str | UnsetType = UNSET
-    access: PartyAccess | str | UnsetType = UNSET
-    description: str | UnsetType | None = UNSET
+    model_config = _ROTATION_INPUT_CONFIG
+
+    name: PartyName
+    alias: PartyAlias
+    access: PartyAccessField = PartyAccess.PUBLIC
+    description: PartyDescription = None
+
+
+class EditRotationInput(BaseModel):
+    """Pydantic-validated partial update payload for editing rotation metadata (omitted fields stay UNSET)."""
+
+    model_config = _ROTATION_INPUT_CONFIG
+
+    name: UnsetOrPartyName = UNSET
+    alias: UnsetOrPartyAlias = UNSET
+    access: UnsetOrPartyAccess = UNSET
+    description: UnsetOrPartyDescription = UNSET
 
 
 @dataclass(frozen=True, slots=True)

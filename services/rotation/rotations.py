@@ -1,3 +1,10 @@
+"""Shared rotation helpers, read loaders, and rotation lifecycle actions (create, edit, move channel, delete).
+
+Key locking rule: the per-server lock serializes rotation DB writes and stays held across role creation in
+`create_server_rotation`, while slower role renames, deletes, and member syncs run outside it under `role_locks`.
+"""
+
+import logging
 from collections.abc import Mapping
 from typing import Final, NoReturn
 
@@ -6,7 +13,7 @@ import discord
 from data.common.errors import DuplicateRecordError, PartyChannelAlreadyAssignedError
 from data.common.types import UNSET, UnsetType
 from data.metrics.constants import MetricName
-from data.party.constants import PartyMembershipType
+from data.party.constants import PartyAccess, PartyMembershipType
 from data.rotation.constants import DEFAULT_ROTATION_PAGE_SIZE, RotationStatus
 from data.rotation.models import Rotation
 from data.rotation.mutations import create_rotation, delete_rotation, update_rotation
@@ -47,15 +54,14 @@ from services.rotation.types import (
 )
 from services.rotation.validation import (
     validate_or_resolve_rotation_channel,
-    validate_rotation_access,
     validate_rotation_alias,
-    validate_rotation_description,
-    validate_rotation_name,
 )
 from utils.metrics import increment_metric
 from utils.user import resolve_display_names
 
 MAX_ROTATION_AUTOCOMPLETE_RESULTS: Final[int] = 25
+
+logger = logging.getLogger(__name__)
 
 
 def to_rotation_ctx(*, ctx: GuildContext) -> RotationActionContext:
@@ -72,6 +78,7 @@ def to_rotation_ctx(*, ctx: GuildContext) -> RotationActionContext:
 
 def to_role_sync_ctx(*, ctx: RotationActionContext) -> PartyActionContext:
     """Adapts a `RotationActionContext` into a `PartyActionContext` for shared Discord role sync helpers."""
+    # Use role_locks instead of the main rotation lock so slow Discord role calls do not block DB writes.
     return PartyActionContext(
         guild_id=ctx.guild_id,
         guild=ctx.guild,
@@ -98,6 +105,7 @@ def raise_rotation_not_found(
     action: str | None = None,
 ) -> NoReturn:
     """Raises `RotationError.channel_not_bound` or `RotationError.not_found` matching `rotation`."""
+    # Channel-based commands expect a different error ("this channel has no rotation") than alias/ID lookups.
     if rotation.channel_id is not None:
         raise RotationError.channel_not_bound(channel_id=rotation.channel_id, action=action)
     resolved_alias = normalized_alias if normalized_alias is not None else rotation.alias
@@ -113,10 +121,12 @@ async def ensure_rotation_leader_or_admin(
     action: str,
 ) -> None:
     """Raises `RotationError.permission_denied` unless `actor` is a rotation leader or server admin."""
+    # Check rotation leaders in memory first so we skip the server-admin check when possible.
     if actor.id in rotation.party.leader_ids:
         return
     if await is_actor_server_admin(ctx=ctx, actor=actor):
         return
+    # Pass is_leaderless so the error message can explain when a rotation currently has no leaders.
     raise RotationError.permission_denied(
         action=action,
         alias=rotation.party.alias,
@@ -153,6 +163,7 @@ def build_rotation_summary(
     member_user_id: int | None = None,
 ) -> RotationSummary:
     """Builds a `RotationSummary` directly from an in-memory `Rotation` ORM model."""
+    # Rotation rosters only include permanent members; ignore any other membership type.
     permanent_member_ids = [
         member.user_id for member in rotation.party.members if member.membership_type == PartyMembershipType.PERMANENT
     ]
@@ -228,6 +239,7 @@ async def load_rotation_info_card(
             action="view",
         )
 
+    # Fall back to bot.get_guild when ctx.guild is None, and only fetch names for leaders shown on the card.
     resolved_guild = ctx.guild if ctx.guild is not None else (ctx.bot.get_guild(ctx.guild_id) if ctx.bot else None)
     display_names = await resolve_display_names(
         guild=resolved_guild,
@@ -253,13 +265,19 @@ async def load_rotation_autocomplete_candidates(
     """Returns up to 25 matching rotations filtered by command permission scope."""
     if scope not in ("all", "admin"):
         raise ValueError(f"Unsupported rotation autocomplete scope {scope!r}")
+    # Hide all autocomplete suggestions from non-admins on admin-only commands like /rotation channel or delete.
     if scope == "admin" and not await is_actor_server_admin(ctx=ctx, actor=user):
         return []
+
+    # Discord rejects autocomplete responses with more than 25 choices, so cap limit here.
+    if isinstance(limit, bool) or limit <= 0:
+        raise ValueError("limit must be positive")
+    effective_limit = min(limit, MAX_ROTATION_AUTOCOMPLETE_RESULTS)
 
     list_page = await get_rotations(
         server_id=ctx.guild_id,
         page=0,
-        page_size=limit,
+        page_size=effective_limit,
         alias_prefix=prefix,
         status=status,
     )
@@ -271,29 +289,38 @@ async def create_server_rotation(
     ctx: GuildContext,
     creator: discord.User | discord.Member,
     channel: object,
-    data: CreateRotationInput,
+    name: str,
+    alias: str,
+    access: PartyAccess | str = PartyAccess.PUBLIC,
+    description: str | None = None,
 ) -> CreateRotationResult:
-    """Validates admin permissions, channel binding, and metadata, then creates a rotation and its Discord role."""
+    """Verifies admin permissions, validates metadata and channel binding, and creates a rotation and role."""
     rotation_ctx = to_rotation_ctx(ctx=ctx)
+    # Step 1: Verify server admin permissions first, then construct CreateRotationInput to validate
+    # and normalize all metadata fields, and finally resolve the target channel before locking.
     config = await authorize_server_admin(guild_id=rotation_ctx.guild_id, user=creator)
-
-    validated_name = validate_rotation_name(name=data.name)
-    validated_alias = validate_rotation_alias(alias=data.alias)
-    validated_access = validate_rotation_access(access=data.access)
-    validated_description = validate_rotation_description(description=data.description)
+    params = CreateRotationInput(
+        name=name,
+        alias=alias,
+        access=access,
+        description=description,
+    )
     target_channel_id = await validate_or_resolve_rotation_channel(ctx=rotation_ctx, channel=channel)
 
+    # Step 2: Hold the per-server lock across rotation creation, Discord role creation, and saving role_id
+    # so no other request can join, rename, or delete the rotation before role_id is persisted.
+    warnings: list[PartyRoleWarningCode] = []
     async with rotation_ctx.locks.acquire(rotation_ctx.guild_id):
         try:
             rotation = await create_rotation(
                 server_id=rotation_ctx.guild_id,
-                name=validated_name,
-                alias=validated_alias,
+                name=params.name,
+                alias=params.alias,
                 creator_id=creator.id,
                 channel_id=target_channel_id,
                 curr_time=resolve_now(curr_time=rotation_ctx.curr_time),
-                access=validated_access,
-                description=validated_description,
+                access=params.access,
+                description=params.description,
             )
         except PartyChannelAlreadyAssignedError as err:
             raise RotationError.channel_already_bound(
@@ -302,57 +329,62 @@ async def create_server_rotation(
                 conflict_party_kind=err.owner_party_kind,
             ) from err
         except DuplicateRecordError as err:
-            raise RotationError.already_exists(alias=validated_alias) from err
+            raise RotationError.already_exists(alias=params.alias) from err
 
-    warnings: list[PartyRoleWarningCode] = []
-    if rotation_ctx.guild is not None:
-        role_result = await create_party_role(
-            guild=rotation_ctx.guild,
-            alias=rotation.party.alias,
-            divider_role_id=config.party_divider_role_id,
-            role_prefix=ROTATION_ROLE_NAME_PREFIX,
-            mentionable=False,
-            reason=f"Created rotation '{rotation.party.alias}'",
-        )
-        warnings.extend(role_result.warnings)
-        if role_result.role_id is not None:
-            try:
-                async with rotation_ctx.locks.acquire(rotation_ctx.guild_id):
+        # Step 3: Create the non-mentionable Rotation-<alias> Discord role and save its role_id.
+        # Role creation is best-effort: failures produce warnings instead of blocking rotation creation.
+        # The creator is set as initial leader (not a roster member), so the role is not assigned to them.
+        if rotation_ctx.guild is not None:
+            role_result = await create_party_role(
+                guild=rotation_ctx.guild,
+                alias=rotation.party.alias,
+                divider_role_id=config.party_divider_role_id,
+                role_prefix=ROTATION_ROLE_NAME_PREFIX,
+                mentionable=False,
+                reason=f"Created rotation '{rotation.party.alias}'",
+            )
+            warnings.extend(role_result.warnings)
+            if role_result.role_id is not None:
+                try:
                     updated = await update_rotation(
                         rotation_id=rotation.id,
                         server_id=rotation_ctx.guild_id,
                         curr_time=rotation.updated_at,
                         role_id=role_result.role_id,
                     )
-            except Exception:
-                await delete_party_role(
-                    guild=rotation_ctx.guild,
-                    role_id=role_result.role_id,
-                    role=role_result.role,
-                    reason=f"Rollback after failed role_id save for rotation '{rotation.party.alias}'",
-                )
-                raise
+                    if updated is None:
+                        raise RuntimeError(f"Newly created rotation '{rotation.id}' missing during role_id save")
+                except Exception:
+                    # If saving role_id fails, delete the Discord role and return a warning instead of failing.
+                    # Replace any positioning warnings from that deleted role with "role_create_failed".
+                    logger.warning(
+                        "Failed to persist role_id %s for rotation '%s' (%s) in server %s; rolling back Discord role",
+                        role_result.role_id,
+                        rotation.party.alias,
+                        rotation.id,
+                        rotation_ctx.guild_id,
+                        exc_info=True,
+                    )
+                    try:
+                        await delete_party_role(
+                            guild=rotation_ctx.guild,
+                            role_id=role_result.role_id,
+                            role=role_result.role,
+                            reason=f"Rollback after failed role_id save for rotation '{rotation.party.alias}'",
+                        )
+                    except Exception:
+                        logger.warning(
+                            "Failed to roll back Discord role %s for rotation '%s' in server %s",
+                            role_result.role_id,
+                            rotation.party.alias,
+                            rotation_ctx.guild_id,
+                            exc_info=True,
+                        )
+                    warnings = ["role_create_failed"]
+                else:
+                    rotation = updated
 
-            if updated is None:
-                await delete_party_role(
-                    guild=rotation_ctx.guild,
-                    role_id=role_result.role_id,
-                    role=role_result.role,
-                    reason=f"Cleanup role for deleted rotation '{rotation.party.alias}'",
-                )
-                raise RotationError.not_found(rotation_id=str(rotation.id))
-
-            initial_alias = rotation.party.alias
-            rotation = updated
-            if rotation.party.alias != initial_alias:
-                rename_warnings = await sync_party_role_rename(
-                    ctx=to_role_sync_ctx(ctx=rotation_ctx),
-                    party_id=rotation.id,
-                    role_prefix=ROTATION_ROLE_NAME_PREFIX,
-                    mentionable=False,
-                )
-                warnings.extend(rename_warnings)
-
+    # Step 4: Record creation metrics outside the lock and return deduplicated warnings.
     increment_metric(
         server_id=rotation_ctx.guild_id,
         metric_key=MetricName.ROTATION_CREATED,
@@ -382,22 +414,23 @@ async def edit_server_rotation(
     ctx: GuildContext,
     actor: discord.User | discord.Member,
     rotation_id: RotationId | str,
-    changes: EditRotationInput,
+    name: str | UnsetType = UNSET,
+    alias: str | UnsetType = UNSET,
+    access: PartyAccess | str | UnsetType = UNSET,
+    description: str | UnsetType | None = UNSET,
 ) -> EditRotationResult:
     """Validates metadata edits, enforces leader/admin access, updates the rotation, and renames its role."""
-    validated_name = UNSET if isinstance(changes.name, UnsetType) else validate_rotation_name(name=changes.name)
-    validated_alias = UNSET if isinstance(changes.alias, UnsetType) else validate_rotation_alias(alias=changes.alias)
-    validated_access = (
-        UNSET if isinstance(changes.access, UnsetType) else validate_rotation_access(access=changes.access)
+    # Validate and normalize provided fields into EditRotationInput before acquiring the lock;
+    # omitted fields stay UNSET while explicit None clears the value.
+    params = EditRotationInput(
+        name=name,
+        alias=alias,
+        access=access,
+        description=description,
     )
-    validated_description = (
-        UNSET
-        if isinstance(changes.description, UnsetType)
-        else validate_rotation_description(description=changes.description)
-    )
-
     rotation_ctx = to_rotation_ctx(ctx=ctx)
     rotation_oid = normalize_rotation_id(rotation_id)
+    # Update the database record inside the server lock first.
     async with rotation_ctx.locks.acquire(rotation_ctx.guild_id):
         previous = await load_rotation(
             ctx=rotation_ctx,
@@ -410,18 +443,19 @@ async def edit_server_rotation(
                 rotation_id=rotation_oid,
                 server_id=rotation_ctx.guild_id,
                 curr_time=resolve_now(curr_time=rotation_ctx.curr_time),
-                name=validated_name,
-                alias=validated_alias,
-                access=validated_access,
-                description=validated_description,
+                name=params.name,
+                alias=params.alias,
+                access=params.access,
+                description=params.description,
             )
         except DuplicateRecordError as err:
-            target_alias = previous.party.alias if isinstance(validated_alias, UnsetType) else validated_alias
+            target_alias = previous.party.alias if isinstance(params.alias, UnsetType) else params.alias
             raise RotationError.already_exists(alias=target_alias) from err
 
         if updated is None:
             raise RotationError.not_found(rotation_id=str(rotation_oid))
 
+    # Rename the Discord role outside the lock only when the alias changed.
     rename_warnings: tuple[PartyRoleWarningCode, ...] = ()
     if (
         rotation_ctx.guild is not None
@@ -451,6 +485,7 @@ async def update_rotation_channel(
 ) -> UpdateRotationChannelResult:
     """Verifies Server Admin access, validates the target channel/thread, and moves the rotation binding."""
     rotation_ctx = to_rotation_ctx(ctx=ctx)
+    # Check admin permission and validate target channel permissions before acquiring the server lock.
     await authorize_server_admin(guild_id=rotation_ctx.guild_id, user=actor)
     target_channel_id = await validate_or_resolve_rotation_channel(ctx=rotation_ctx, channel=channel)
 
@@ -459,6 +494,7 @@ async def update_rotation_channel(
         previous_channel_id = previous.party.channel_id
         if previous_channel_id is None:
             raise RuntimeError(f"Rotation '{previous.party.alias}' is missing bound channel_id")
+        # Return early without writing if the rotation is already bound to the target channel.
         if previous_channel_id == target_channel_id:
             return UpdateRotationChannelResult(
                 rotation=previous,
@@ -513,6 +549,7 @@ async def delete_server_rotation(
     rotation_ctx = to_rotation_ctx(ctx=ctx)
     await authorize_server_admin(guild_id=rotation_ctx.guild_id, user=actor)
 
+    # Delete the database record inside the lock first, then delete the Discord role outside the lock.
     async with rotation_ctx.locks.acquire(rotation_ctx.guild_id):
         loaded = await load_rotation(ctx=rotation_ctx, rotation=rotation, action="delete")
         deleted = await delete_rotation(
