@@ -2,13 +2,26 @@ import logging
 from datetime import UTC, date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
+import discord
 import pytest
 
-from data.classicrank.models import ClassicRankCharacterRecord, ClassicRankDailyHistoryRecord
+from data.classicrank.models import (
+    ClassicRankCharacterRecord,
+    ClassicRankDailyHistoryRecord,
+    DailyLevelupPostRecord,
+)
+from data.daily_levelup.constants import DEFAULT_DAILY_LEVELUP_MESSAGE
+from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevelupRole
 from data.user_characters.models import UserCharacter
 from services.classicrank import daily_levelups
 from services.classicrank.client import ClassicRankClient
-from services.classicrank.daily_levelups import DailyHistoryCaptureResult, capture_daily_character_history
+from services.classicrank.daily_levelups import (
+    DailyHistoryCaptureResult,
+    DailyLevelupPostStatus,
+    capture_daily_character_history,
+    compute_guild_daily_levelups,
+    post_guild_daily_levelups,
+)
 from services.classicrank.errors import ClassicRankError
 from services.classicrank.types import (
     ClassicRankApiBatch,
@@ -17,6 +30,7 @@ from services.classicrank.types import (
     ClassicRankLookupResult,
     ClassicRankLookupSource,
 )
+from views.classicrank.levelup_image import DAILY_LEVELUP_EMBED_TITLE
 
 
 def _make_character(
@@ -317,3 +331,666 @@ async def test_capture_daily_character_history_handles_direct_classicrank_errors
     assert auth_result.error is auth_err
     assert auth_result.is_complete is False
     assert any(rec.levelno == logging.ERROR and "classicrank_auth_failed" in rec.message for rec in caplog.records)
+
+
+def _make_daily_levelup_config(
+    *,
+    server_id: int = 111,
+    channel_id: int | None = 222,
+    message: str | None = None,
+    allowed_role_ids: tuple[int, ...] = (333,),
+    now: datetime = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC),
+) -> ServerDailyLevelupConfig:
+    roles = [
+        ServerDailyLevelupRole(
+            server_id=server_id,
+            role_id=role_id,
+            sort_order=idx,
+            created_at=now,
+        )
+        for idx, role_id in enumerate(allowed_role_ids)
+    ]
+    return ServerDailyLevelupConfig(
+        server_id=server_id,
+        channel_id=channel_id,
+        message=message,
+        roles=roles,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _make_history_record(
+    *,
+    name: str,
+    utc_day: date,
+    level: int,
+    world: str = "windia",
+    fame: int = 10,
+    overall_rank: int | None = 100,
+) -> ClassicRankDailyHistoryRecord:
+    recorded_at = datetime(utc_day.year, utc_day.month, utc_day.day, 0, 0, 5, tzinfo=UTC)
+    return ClassicRankDailyHistoryRecord(
+        world=world,
+        normalized_name=name.strip().casefold(),
+        utc_day=utc_day,
+        level=level,
+        fame=fame,
+        overall_rank=overall_rank,
+        recorded_at=recorded_at,
+    )
+
+
+def _make_member(
+    *,
+    user_id: int,
+    display_name: str,
+    role_ids: tuple[int, ...] = (333,),
+    avatar_url: str | None = None,
+) -> MagicMock:
+    member = MagicMock(spec=discord.Member)
+    member.id = user_id
+    member.display_name = display_name
+    member.name = f"user_{user_id}"
+    roles = []
+    for role_id in role_ids:
+        role = MagicMock(spec=discord.Role)
+        role.id = role_id
+        roles.append(role)
+    member.roles = roles
+    if avatar_url is not None:
+        asset = MagicMock(spec=discord.Asset)
+        asset.url = avatar_url
+        asset.with_size.return_value = asset
+        asset.with_format.return_value = asset
+        member.display_avatar = asset
+        member.default_avatar = None
+    else:
+        member.display_avatar = None
+        member.default_avatar = None
+    return member
+
+
+def _make_guild(
+    *,
+    server_id: int = 111,
+    members: dict[int, MagicMock] | None = None,
+    channel: object | None = None,
+) -> MagicMock:
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = server_id
+    guild.me = MagicMock(spec=discord.Member)
+    member_map = members or {}
+    guild.get_member.side_effect = member_map.get
+    guild.get_channel.return_value = channel
+    guild.fetch_channel = AsyncMock(return_value=channel)
+    return guild
+
+
+def _make_channel(
+    *,
+    channel_id: int = 222,
+    permissions: discord.Permissions | None = None,
+    send_side_effect: object | None = None,
+) -> MagicMock:
+    channel = MagicMock(spec=discord.TextChannel)
+    channel.id = channel_id
+    channel.permissions_for.return_value = permissions or discord.Permissions(
+        send_messages=True,
+        embed_links=True,
+        attach_files=True,
+    )
+    channel.send = AsyncMock(side_effect=send_side_effect)
+    return channel
+
+
+async def test_compute_guild_daily_levelups_validation_and_empty_allowed_roles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    t0 = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC)
+    guild = _make_guild(server_id=111)
+    config = _make_daily_levelup_config(server_id=111, allowed_role_ids=())
+
+    with pytest.raises(ValueError, match="utc_day must be a date"):
+        await compute_guild_daily_levelups(guild=guild, config=config, curr_time=t0, utc_day=t0)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="world"):
+        await compute_guild_daily_levelups(guild=guild, config=config, curr_time=t0, world="bad world!")
+
+    other_config = _make_daily_levelup_config(server_id=999, allowed_role_ids=(333,))
+    with pytest.raises(ValueError, match="server_id"):
+        await compute_guild_daily_levelups(guild=guild, config=other_config, curr_time=t0)
+
+    get_all_mock = AsyncMock()
+    monkeypatch.setattr(daily_levelups, "get_all_user_characters", get_all_mock)
+
+    diff = await compute_guild_daily_levelups(guild=guild, config=config, curr_time=t0)
+    assert diff.server_id == 111
+    assert diff.utc_day == date(2026, 12, 15)
+    assert diff.rows == ()
+    assert diff.pages == ()
+    assert diff.total_count == 0
+    assert diff.page_count == 0
+    get_all_mock.assert_not_awaited()
+
+
+async def test_compute_guild_daily_levelups_filters_diffs_sorts_and_handles_missed_days(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    today = date(2026, 12, 15)
+    yesterday = date(2026, 12, 14)
+    three_days_ago = date(2026, 12, 12)
+    curr_time = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC)
+
+    allowed_role = 333
+    blocked_role = 999  # Explicitly verify blocked roles are NOT excluded from announcements.
+    members = {
+        1: _make_member(
+            user_id=1,
+            display_name="Bob",
+            role_ids=(allowed_role, blocked_role),
+            avatar_url="https://cdn.example.com/bob.png",
+        ),
+        2: _make_member(
+            user_id=2,
+            display_name="alice",
+            role_ids=(allowed_role,),
+            avatar_url="https://cdn.example.com/alice.png",
+        ),
+        3: _make_member(user_id=3, display_name="NoAllowedRole", role_ids=(444,)),
+        4: _make_member(user_id=4, display_name="Zed", role_ids=(allowed_role,)),
+    }
+    guild = _make_guild(server_id=111, members=members)
+    config = _make_daily_levelup_config(server_id=111, channel_id=None, allowed_role_ids=(allowed_role,))
+
+    registered = [
+        _make_user_character(char_id=1, user_id=1, name="BravoChar", created_at=curr_time),
+        _make_user_character(char_id=2, user_id=1, name="AlphaChar", created_at=curr_time),
+        _make_user_character(char_id=3, user_id=2, name="JumpChar", created_at=curr_time),
+        _make_user_character(char_id=4, user_id=2, name="UnchangedChar", created_at=curr_time),
+        _make_user_character(char_id=5, user_id=2, name="FirstSeedChar", created_at=curr_time),
+        _make_user_character(char_id=6, user_id=2, name="MissedTodayChar", created_at=curr_time),
+        _make_user_character(char_id=7, user_id=3, name="DisallowedRoleChar", created_at=curr_time),
+        _make_user_character(char_id=8, user_id=99, name="NonMemberChar", created_at=curr_time),
+        _make_user_character(char_id=9, user_id=4, name="TopLevelChar", created_at=curr_time),
+    ]
+    monkeypatch.setattr(daily_levelups, "get_all_user_characters", AsyncMock(return_value=registered))
+
+    today_records = {
+        "bravochar": _make_history_record(name="BravoChar", utc_day=today, level=60),
+        "alphachar": _make_history_record(name="AlphaChar", utc_day=today, level=60),
+        "jumpchar": _make_history_record(name="JumpChar", utc_day=today, level=53),
+        "unchangedchar": _make_history_record(name="UnchangedChar", utc_day=today, level=40),
+        "firstseedchar": _make_history_record(name="FirstSeedChar", utc_day=today, level=70),
+        "toplevelchar": _make_history_record(name="TopLevelChar", utc_day=today, level=60),
+    }
+    prior_records = {
+        "bravochar": _make_history_record(name="BravoChar", utc_day=yesterday, level=59),
+        "alphachar": _make_history_record(name="AlphaChar", utc_day=yesterday, level=58),
+        # Missed 2026-12-13 and 2026-12-14 -> latest prior snapshot is 2026-12-12.
+        "jumpchar": _make_history_record(name="JumpChar", utc_day=three_days_ago, level=50),
+        "unchangedchar": _make_history_record(name="UnchangedChar", utc_day=yesterday, level=40),
+        "toplevelchar": _make_history_record(name="TopLevelChar", utc_day=yesterday, level=59),
+    }
+    today_mock = AsyncMock(return_value=today_records)
+    prior_mock = AsyncMock(return_value=prior_records)
+    monkeypatch.setattr(daily_levelups, "get_classicrank_daily_history_for_day", today_mock)
+    monkeypatch.setattr(daily_levelups, "get_latest_prior_classicrank_history", prior_mock)
+
+    diff = await compute_guild_daily_levelups(guild=guild, config=config, curr_time=curr_time, world="  WINDIA ")
+
+    today_mock.assert_awaited_once_with(
+        normalized_names=[
+            "bravochar",
+            "alphachar",
+            "jumpchar",
+            "unchangedchar",
+            "firstseedchar",
+            "missedtodaychar",
+            "toplevelchar",
+        ],
+        utc_day=today,
+        world="windia",
+    )
+    prior_mock.assert_awaited_once_with(
+        normalized_names=[
+            "bravochar",
+            "alphachar",
+            "jumpchar",
+            "unchangedchar",
+            "firstseedchar",
+            "toplevelchar",
+        ],
+        before_day=today,
+        world="windia",
+    )
+
+    # Expected order: new_level DESC (60 before 53), then display_name casefolded (Bob before Zed),
+    # then char_name casefolded (AlphaChar before BravoChar).
+    assert [(row.display_name, row.char_name, row.old_level, row.new_level) for row in diff.rows] == [
+        ("Bob", "AlphaChar", 58, 60),
+        ("Bob", "BravoChar", 59, 60),
+        ("Zed", "TopLevelChar", 59, 60),
+        ("alice", "JumpChar", 50, 53),
+    ]
+    assert diff.rows[0].avatar_urls == ("https://cdn.example.com/bob.png",)
+    assert diff.rows[3].avatar_urls == ("https://cdn.example.com/alice.png",)
+    assert diff.page_count == 1
+    assert len(diff.pages[0]) == 4
+
+
+async def test_compute_guild_daily_levelups_skips_prior_query_when_no_today_rows_and_paginates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    today = date(2026, 12, 15)
+    yesterday = date(2026, 12, 14)
+    curr_time = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC)
+    member = _make_member(user_id=1, display_name="Hero")
+    guild = _make_guild(server_id=111, members={1: member})
+    config = _make_daily_levelup_config(server_id=111, allowed_role_ids=(333,))
+
+    # 1. Empty today snapshot map avoids querying get_latest_prior_classicrank_history.
+    single_reg = [_make_user_character(char_id=1, user_id=1, name="SoloChar", created_at=curr_time)]
+    monkeypatch.setattr(daily_levelups, "get_all_user_characters", AsyncMock(return_value=single_reg))
+    monkeypatch.setattr(daily_levelups, "get_classicrank_daily_history_for_day", AsyncMock(return_value={}))
+    prior_mock = AsyncMock()
+    monkeypatch.setattr(daily_levelups, "get_latest_prior_classicrank_history", prior_mock)
+
+    empty_diff = await compute_guild_daily_levelups(guild=guild, config=config, curr_time=curr_time)
+    assert empty_diff.rows == ()
+    assert empty_diff.pages == ()
+    prior_mock.assert_not_awaited()
+
+    # 2. Pagination boundary checks: 15 (1 page), 16 (2 pages), 30 (2 pages).
+    for count, expected_page_sizes in ((15, [15]), (16, [15, 1]), (30, [15, 15])):
+        rows = [
+            _make_user_character(char_id=idx, user_id=1, name=f"Char{idx:02d}", created_at=curr_time)
+            for idx in range(1, count + 1)
+        ]
+        today_map = {
+            f"char{idx:02d}": _make_history_record(name=f"Char{idx:02d}", utc_day=today, level=50 + idx)
+            for idx in range(1, count + 1)
+        }
+        prior_map = {
+            f"char{idx:02d}": _make_history_record(name=f"Char{idx:02d}", utc_day=yesterday, level=49 + idx)
+            for idx in range(1, count + 1)
+        }
+        diff = await compute_guild_daily_levelups(
+            guild=guild,
+            config=config,
+            curr_time=curr_time,
+            registered_rows=rows,
+            today_history=today_map,
+            prior_history=prior_map,
+        )
+        assert diff.total_count == count
+        assert [len(page) for page in diff.pages] == expected_page_sizes
+
+
+async def test_post_guild_daily_levelups_incomplete_config_and_zero_levelups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    curr_time = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC)
+    today = date(2026, 12, 15)
+    channel = _make_channel(channel_id=222)
+    guild = _make_guild(server_id=111, channel=channel)
+
+    create_post_mock = AsyncMock(
+        return_value=DailyLevelupPostRecord(server_id=111, utc_day=today, levelup_count=0, posted_at=curr_time)
+    )
+    monkeypatch.setattr(daily_levelups, "create_daily_levelup_post", create_post_mock)
+
+    # 1. Channel missing -> incomplete config (no send, no post recorded).
+    no_channel_cfg = _make_daily_levelup_config(server_id=111, channel_id=None, allowed_role_ids=(333,))
+    res_no_chan = await post_guild_daily_levelups(guild=guild, config=no_channel_cfg, curr_time=curr_time)
+    assert res_no_chan.status is DailyLevelupPostStatus.SKIPPED_INCOMPLETE_CONFIG
+    assert res_no_chan.is_completed is False
+    channel.send.assert_not_awaited()
+    create_post_mock.assert_not_awaited()
+
+    # 2. Roles missing -> incomplete config (no send, no post recorded).
+    no_roles_cfg = _make_daily_levelup_config(server_id=111, channel_id=222, allowed_role_ids=())
+    res_no_roles = await post_guild_daily_levelups(guild=guild, config=no_roles_cfg, curr_time=curr_time)
+    assert res_no_roles.status is DailyLevelupPostStatus.SKIPPED_INCOMPLETE_CONFIG
+    channel.send.assert_not_awaited()
+    create_post_mock.assert_not_awaited()
+
+    # 3. Complete config with 0 level-ups -> no Discord send, records levelup_count=0.
+    active_cfg = _make_daily_levelup_config(server_id=111, channel_id=222, allowed_role_ids=(333,))
+    monkeypatch.setattr(daily_levelups, "get_all_user_characters", AsyncMock(return_value=[]))
+    res_empty = await post_guild_daily_levelups(guild=guild, config=active_cfg, curr_time=curr_time)
+    assert res_empty.status is DailyLevelupPostStatus.NO_LEVELUPS
+    assert res_empty.is_completed is True
+    assert res_empty.levelup_count == 0
+    assert res_empty.messages_sent == 0
+    assert res_empty.recorded is True
+    channel.send.assert_not_awaited()
+    create_post_mock.assert_awaited_once_with(
+        server_id=111,
+        utc_day=today,
+        levelup_count=0,
+        posted_at=curr_time,
+    )
+
+
+async def test_post_guild_daily_levelups_single_and_multipage_embeds_and_attachments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    today = date(2026, 12, 15)
+    yesterday = date(2026, 12, 14)
+    curr_time = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC)
+    member = _make_member(user_id=1, display_name="Hero")
+    channel = _make_channel(channel_id=222)
+    guild = _make_guild(server_id=111, members={1: member}, channel=channel)
+
+    monkeypatch.setattr(daily_levelups, "get_embed_color", AsyncMock(return_value=0x33AAFF))
+    create_post_mock = AsyncMock(
+        return_value=DailyLevelupPostRecord(server_id=111, utc_day=today, levelup_count=15, posted_at=curr_time)
+    )
+    monkeypatch.setattr(daily_levelups, "create_daily_levelup_post", create_post_mock)
+
+    # 1. Single-page boundary (15 rows) with default message -> 1 send, NO page footer.
+    rows_15 = [
+        _make_user_character(char_id=idx, user_id=1, name=f"Char{idx:02d}", created_at=curr_time)
+        for idx in range(1, 16)
+    ]
+    today_15 = {
+        f"char{idx:02d}": _make_history_record(name=f"Char{idx:02d}", utc_day=today, level=50 + idx)
+        for idx in range(1, 16)
+    }
+    prior_15 = {
+        f"char{idx:02d}": _make_history_record(name=f"Char{idx:02d}", utc_day=yesterday, level=49 + idx)
+        for idx in range(1, 16)
+    }
+    default_cfg = _make_daily_levelup_config(server_id=111, channel_id=222, message=None, allowed_role_ids=(333,))
+
+    res_15 = await post_guild_daily_levelups(
+        guild=guild,
+        config=default_cfg,
+        curr_time=curr_time,
+        registered_rows=rows_15,
+        today_history=today_15,
+        prior_history=prior_15,
+    )
+    assert res_15.status is DailyLevelupPostStatus.POSTED
+    assert res_15.is_completed is True
+    assert res_15.levelup_count == 15
+    assert res_15.page_count == 1
+    assert res_15.messages_sent == 1
+    assert res_15.recorded is True
+    assert channel.send.await_count == 1
+
+    sent_kwargs = channel.send.await_args.kwargs
+    sent_embed = sent_kwargs["embed"]
+    sent_file = sent_kwargs["file"]
+    assert sent_embed.title == DAILY_LEVELUP_EMBED_TITLE
+    assert sent_embed.description == DEFAULT_DAILY_LEVELUP_MESSAGE
+    assert sent_embed.color.value == 0x33AAFF
+    assert sent_embed.image.url == "attachment://daily_levelups_p1.png"
+    assert sent_embed.footer.text is None
+    assert sent_file.filename == "daily_levelups_p1.png"
+    assert sent_file.fp.getvalue().startswith(b"\x89PNG\r\n\x1a\n")
+    create_post_mock.assert_awaited_once_with(
+        server_id=111,
+        utc_day=today,
+        levelup_count=15,
+        posted_at=curr_time,
+    )
+
+    # 2. Multi-page boundary (16 rows) with custom message -> 2 sends with Page 1/2 and Page 2/2 footers.
+    channel.send.reset_mock()
+    create_post_mock.reset_mock()
+    rows_16 = [
+        _make_user_character(char_id=idx, user_id=1, name=f"Char{idx:02d}", created_at=curr_time)
+        for idx in range(1, 17)
+    ]
+    today_16 = {
+        f"char{idx:02d}": _make_history_record(name=f"Char{idx:02d}", utc_day=today, level=50 + idx)
+        for idx in range(1, 17)
+    }
+    prior_16 = {
+        f"char{idx:02d}": _make_history_record(name=f"Char{idx:02d}", utc_day=yesterday, level=49 + idx)
+        for idx in range(1, 17)
+    }
+    custom_cfg = _make_daily_levelup_config(
+        server_id=111,
+        channel_id=222,
+        message="Big gains today!",
+        allowed_role_ids=(333,),
+    )
+
+    res_16 = await post_guild_daily_levelups(
+        guild=guild,
+        config=custom_cfg,
+        curr_time=curr_time,
+        registered_rows=rows_16,
+        today_history=today_16,
+        prior_history=prior_16,
+    )
+    assert res_16.status is DailyLevelupPostStatus.POSTED
+    assert res_16.levelup_count == 16
+    assert res_16.page_count == 2
+    assert res_16.messages_sent == 2
+    assert channel.send.await_count == 2
+
+    page1_kwargs = channel.send.await_args_list[0].kwargs
+    page2_kwargs = channel.send.await_args_list[1].kwargs
+    assert page1_kwargs["embed"].description == "Big gains today!"
+    assert page1_kwargs["embed"].image.url == "attachment://daily_levelups_p1.png"
+    assert page1_kwargs["embed"].footer.text == "Page 1/2"
+    assert page1_kwargs["file"].filename == "daily_levelups_p1.png"
+    assert page2_kwargs["embed"].image.url == "attachment://daily_levelups_p2.png"
+    assert page2_kwargs["embed"].footer.text == "Page 2/2"
+    assert page2_kwargs["file"].filename == "daily_levelups_p2.png"
+    create_post_mock.assert_awaited_once_with(
+        server_id=111,
+        utc_day=today,
+        levelup_count=16,
+        posted_at=curr_time,
+    )
+
+
+async def test_post_guild_daily_levelups_channel_fallback_permissions_and_failure_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    today = date(2026, 12, 15)
+    yesterday = date(2026, 12, 14)
+    curr_time = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC)
+
+    member_1 = _make_member(user_id=1, display_name="HeroOne")
+    member_2 = _make_member(user_id=2, display_name="HeroTwo")
+    rows = [
+        _make_user_character(char_id=1, user_id=1, name="OneChar", created_at=curr_time),
+        _make_user_character(char_id=2, user_id=2, name="TwoChar", created_at=curr_time),
+    ]
+    today_map = {
+        "onechar": _make_history_record(name="OneChar", utc_day=today, level=61),
+        "twochar": _make_history_record(name="TwoChar", utc_day=today, level=71),
+    }
+    prior_map = {
+        "onechar": _make_history_record(name="OneChar", utc_day=yesterday, level=60),
+        "twochar": _make_history_record(name="TwoChar", utc_day=yesterday, level=70),
+    }
+
+    monkeypatch.setattr(daily_levelups, "get_embed_color", AsyncMock(return_value=0xFF8800))
+    create_post_mock = AsyncMock(
+        return_value=DailyLevelupPostRecord(server_id=222, utc_day=today, levelup_count=1, posted_at=curr_time)
+    )
+    monkeypatch.setattr(daily_levelups, "create_daily_levelup_post", create_post_mock)
+
+    # 1. Missing channel via NotFound -> warns and skips cleanly; cached-miss fetch_channel fallback -> succeeds.
+    deleted_guild = _make_guild(server_id=111, members={1: member_1}, channel=None)
+    deleted_guild.fetch_channel = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "Unknown Channel"))
+    cfg_1 = _make_daily_levelup_config(server_id=111, channel_id=999, allowed_role_ids=(333,))
+
+    with caplog.at_level(logging.WARNING, logger="services.classicrank.daily_levelups"):
+        missing_res = await post_guild_daily_levelups(
+            guild=deleted_guild,
+            config=cfg_1,
+            curr_time=curr_time,
+            registered_rows=rows,
+            today_history=today_map,
+            prior_history=prior_map,
+        )
+    assert missing_res.status is DailyLevelupPostStatus.SKIPPED_MISSING_CHANNEL
+    assert missing_res.is_completed is False
+    assert create_post_mock.await_count == 0
+    assert any("failed to resolve channel 999" in rec.message for rec in caplog.records)
+
+    fetched_channel = _make_channel(channel_id=777)
+    fetched_guild = _make_guild(server_id=222, members={2: member_2}, channel=None)
+    fetched_guild.fetch_channel = AsyncMock(return_value=fetched_channel)
+    cfg_2 = _make_daily_levelup_config(server_id=222, channel_id=777, allowed_role_ids=(333,))
+
+    ok_res = await post_guild_daily_levelups(
+        guild=fetched_guild,
+        config=cfg_2,
+        curr_time=curr_time,
+        registered_rows=rows,
+        today_history=today_map,
+        prior_history=prior_map,
+    )
+    assert ok_res.status is DailyLevelupPostStatus.POSTED
+    fetched_guild.fetch_channel.assert_awaited_once_with(777)
+    fetched_channel.send.assert_awaited_once()
+    create_post_mock.assert_awaited_once_with(
+        server_id=222,
+        utc_day=today,
+        levelup_count=1,
+        posted_at=curr_time,
+    )
+
+    # 2. Missing bot permissions -> warns, skips cleanly, and does not send or record.
+    caplog.clear()
+    create_post_mock.reset_mock()
+    restricted_channel = _make_channel(
+        channel_id=555,
+        permissions=discord.Permissions(send_messages=True, embed_links=False, attach_files=False),
+    )
+    restricted_guild = _make_guild(server_id=111, members={1: member_1}, channel=restricted_channel)
+    cfg_perm = _make_daily_levelup_config(server_id=111, channel_id=555, allowed_role_ids=(333,))
+
+    with caplog.at_level(logging.WARNING, logger="services.classicrank.daily_levelups"):
+        perm_res = await post_guild_daily_levelups(
+            guild=restricted_guild,
+            config=cfg_perm,
+            curr_time=curr_time,
+            registered_rows=rows,
+            today_history=today_map,
+            prior_history=prior_map,
+        )
+    assert perm_res.status is DailyLevelupPostStatus.SKIPPED_MISSING_PERMISSIONS
+    assert perm_res.missing_permissions == ("embed_links", "attach_files")
+    assert perm_res.recorded is False
+    restricted_channel.send.assert_not_awaited()
+    create_post_mock.assert_not_awaited()
+    assert any("missing permissions (embed_links, attach_files)" in rec.message for rec in caplog.records)
+
+    # 3. Render failure on page 2 prevents partial sends; page 2 send failure records messages_sent=1.
+    rows_16 = [
+        _make_user_character(char_id=idx, user_id=1, name=f"Multi{idx:02d}", created_at=curr_time)
+        for idx in range(1, 17)
+    ]
+    today_16 = {
+        f"multi{idx:02d}": _make_history_record(name=f"Multi{idx:02d}", utc_day=today, level=60 + idx)
+        for idx in range(1, 17)
+    }
+    prior_16 = {
+        f"multi{idx:02d}": _make_history_record(name=f"Multi{idx:02d}", utc_day=yesterday, level=59 + idx)
+        for idx in range(1, 17)
+    }
+    monkeypatch.setattr(
+        daily_levelups,
+        "build_daily_levelup_image_file",
+        AsyncMock(side_effect=[MagicMock(spec=discord.File), None]),
+    )
+    render_fail_channel = _make_channel(channel_id=556)
+    render_fail_guild = _make_guild(server_id=111, members={1: member_1}, channel=render_fail_channel)
+    render_fail_res = await post_guild_daily_levelups(
+        guild=render_fail_guild,
+        config=_make_daily_levelup_config(server_id=111, channel_id=556, allowed_role_ids=(333,)),
+        curr_time=curr_time,
+        registered_rows=rows_16,
+        today_history=today_16,
+        prior_history=prior_16,
+    )
+    assert render_fail_res.status is DailyLevelupPostStatus.FAILED_RENDER
+    assert render_fail_res.page_count == 2
+    assert render_fail_res.messages_sent == 0
+    render_fail_channel.send.assert_not_awaited()
+    create_post_mock.assert_not_awaited()
+
+    monkeypatch.setattr(
+        daily_levelups,
+        "build_daily_levelup_image_file",
+        AsyncMock(side_effect=lambda **_kwargs: MagicMock(spec=discord.File)),
+    )
+    send_fail_channel = _make_channel(
+        channel_id=557,
+        send_side_effect=[None, discord.HTTPException(MagicMock(status=500), "Upstream error")],
+    )
+    send_fail_guild = _make_guild(server_id=111, members={1: member_1}, channel=send_fail_channel)
+    send_fail_res = await post_guild_daily_levelups(
+        guild=send_fail_guild,
+        config=_make_daily_levelup_config(server_id=111, channel_id=557, allowed_role_ids=(333,)),
+        curr_time=curr_time,
+        registered_rows=rows_16,
+        today_history=today_16,
+        prior_history=prior_16,
+    )
+    assert send_fail_res.status is DailyLevelupPostStatus.FAILED_SEND
+    assert send_fail_res.page_count == 2
+    assert send_fail_res.messages_sent == 1
+    assert isinstance(send_fail_res.error, discord.HTTPException)
+    assert send_fail_res.recorded is False
+    create_post_mock.assert_not_awaited()
+
+    # 4. Thread permission checks, non-messageable channel rejection, and administrator override.
+    thread_channel = MagicMock(spec=discord.Thread)
+    thread_channel.id = 559
+    thread_channel.permissions_for.return_value = discord.Permissions(
+        send_messages_in_threads=False,
+        embed_links=True,
+        attach_files=True,
+    )
+    thread_guild = _make_guild(server_id=111, members={1: member_1}, channel=thread_channel)
+    thread_res = await post_guild_daily_levelups(
+        guild=thread_guild,
+        config=_make_daily_levelup_config(server_id=111, channel_id=559, allowed_role_ids=(333,)),
+        curr_time=curr_time,
+        registered_rows=rows,
+        today_history=today_map,
+        prior_history=prior_map,
+    )
+    assert thread_res.status is DailyLevelupPostStatus.SKIPPED_MISSING_PERMISSIONS
+    assert thread_res.missing_permissions == ("send_messages_in_threads",)
+
+    category_channel = MagicMock(spec=discord.CategoryChannel)
+    category_guild = _make_guild(server_id=111, members={1: member_1}, channel=category_channel)
+    category_res = await post_guild_daily_levelups(
+        guild=category_guild,
+        config=_make_daily_levelup_config(server_id=111, channel_id=560, allowed_role_ids=(333,)),
+        curr_time=curr_time,
+        registered_rows=rows,
+        today_history=today_map,
+        prior_history=prior_map,
+    )
+    assert category_res.status is DailyLevelupPostStatus.SKIPPED_MISSING_CHANNEL
+
+    # 5. Unexpected DB error during one server's pass returns FAILED_ERROR without raising to caller.
+    monkeypatch.setattr(daily_levelups, "create_daily_levelup_post", AsyncMock(side_effect=RuntimeError("db blip")))
+    admin_channel = _make_channel(channel_id=558, permissions=discord.Permissions(administrator=True))
+    admin_guild = _make_guild(server_id=111, members={1: member_1}, channel=admin_channel)
+    err_res = await post_guild_daily_levelups(
+        guild=admin_guild,
+        config=_make_daily_levelup_config(server_id=111, channel_id=558, allowed_role_ids=(333,)),
+        curr_time=curr_time,
+        registered_rows=rows,
+        today_history=today_map,
+        prior_history=prior_map,
+    )
+    assert err_res.status is DailyLevelupPostStatus.FAILED_ERROR
+    assert isinstance(err_res.error, RuntimeError)
+    assert err_res.recorded is False
+    admin_channel.send.assert_awaited_once()
