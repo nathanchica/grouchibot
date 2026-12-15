@@ -8,17 +8,11 @@ import pytest
 from data.party.constants import PartyAccess
 from data.rotation.constants import RotationStatus
 from data.rotation.types import RotationListEntry, RotationListPage
-from services.errors import AdminPermissionError
-from services.rotation.errors import RotationError
-from services.rotation.types import DeleteRotationResult, RotationListViewData
-from tests.factories import make_party_member, make_rotation
-from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
+from services.rotation.types import RotationListViewData
+from utils.constants import GENERIC_ERROR
 from views import common as common_views
-from views.common import CALLER_ONLY_CONTROL_ERROR, CALLER_ONLY_USER_CONTROL_ERROR, ViewContext
-from views.rotation import delete_view as delete_module
+from views.common import CALLER_ONLY_USER_CONTROL_ERROR, ViewContext
 from views.rotation import list_view as list_module
-from views.rotation.delete_view import RotationDeleteConfirmView
-from views.rotation.formatting.common import ROTATION_NO_LONGER_EXISTS_ERROR
 from views.rotation.list_view import RotationListView
 
 
@@ -29,12 +23,7 @@ def _collect_text(item: object) -> str:
     return "\n".join(part for part in parts if part)
 
 
-def _make_interaction(
-    *,
-    guild_id: int = 1,
-    user_id: int = 100,
-    message: object | None = None,
-) -> SimpleNamespace:
+def _make_interaction(*, guild_id: int = 1, user_id: int = 100) -> SimpleNamespace:
     guild = SimpleNamespace(id=guild_id, get_member=MagicMock(return_value=None))
     user = SimpleNamespace(id=user_id, display_name="Alice")
     is_done = MagicMock(return_value=False)
@@ -53,7 +42,7 @@ def _make_interaction(
         guild=guild,
         user=user,
         client=SimpleNamespace(get_user=MagicMock(return_value=None)),
-        message=message,
+        message=None,
         response=response,
         followup=followup,
         edit_original_response=AsyncMock(),
@@ -148,96 +137,3 @@ async def test_rotation_list_view_empty_single_and_paginated(monkeypatch: pytest
         eph_inter.edit_original_response.assert_awaited_once()
     finally:
         view.stop()
-
-
-async def test_rotation_delete_confirm_view_flows(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
-    rot = make_rotation(
-        id=uuid4(),
-        server_id=1,
-        name="Henesys Map",
-        alias="hene",
-        channel_id=555,
-        members=(make_party_member(user_id=200),),
-    )
-
-    bad_rot = make_rotation(name="No ID", alias="noid")
-    bad_rot.id = None  # type: ignore[assignment]
-    with pytest.raises(ValueError, match=r"rotation\.id is required"):
-        RotationDeleteConfirmView(view_ctx=ViewContext(author_id=100), rotation=bad_rot)
-
-    on_confirmed = AsyncMock()
-    eph_inter = _make_interaction(user_id=100)
-    view = RotationDeleteConfirmView(
-        view_ctx=ViewContext(author_id=100),
-        rotation=rot,
-        is_ephemeral=True,
-        interaction=eph_inter,  # type: ignore[arg-type]
-        on_confirmed=on_confirmed,
-    )
-    try:
-        prompt_text = _collect_text(view.container)
-        assert "<#555>" in prompt_text
-        assert "1 team, 1 roster member" in prompt_text
-
-        # Non-caller rejected with admin-only message.
-        other_inter = _make_interaction(user_id=999)
-        await view.confirm_button.callback(other_inter)  # type: ignore[arg-type]
-        assert other_inter.response.send_message.await_args.args[0] == CALLER_ONLY_CONTROL_ERROR
-
-        # AdminPermissionError -> ephemeral notice.
-        monkeypatch.setattr(delete_module, "delete_server_rotation", AsyncMock(side_effect=AdminPermissionError()))
-        adm_inter = _make_interaction(user_id=100)
-        await view.confirm_button.callback(adm_inter)  # type: ignore[arg-type]
-        assert adm_inter.followup.send.await_args.args[0] == ADMIN_PERMISSION_ERROR
-
-        # Success -> disables controls, updates view, calls on_confirmed.
-        del_result = DeleteRotationResult(rotation=rot, role_warnings=("role_delete_failed",))
-        monkeypatch.setattr(delete_module, "delete_server_rotation", AsyncMock(return_value=del_result))
-        ok_inter = _make_interaction(user_id=100)
-        await view.confirm_button.callback(ok_inter)  # type: ignore[arg-type]
-        assert view.confirm_button.disabled is True
-        assert view.cancel_button.disabled is True
-        assert view.is_finished() is True
-        assert "Rotation Deleted" in _collect_text(view.container)
-        assert "Could not delete the rotation role" in _collect_text(view.container)
-        on_confirmed.assert_awaited_once_with(ok_inter, del_result)
-    finally:
-        view.stop()
-
-    # Cancel button flow.
-    cancel_view = RotationDeleteConfirmView(view_ctx=ViewContext(author_id=100), rotation=rot)
-    try:
-        cancel_inter = _make_interaction(user_id=100)
-        await cancel_view.cancel_button.callback(cancel_inter)  # type: ignore[arg-type]
-        assert cancel_view.confirm_button.disabled is True
-        assert "Deletion Cancelled" in _collect_text(cancel_view.container)
-    finally:
-        cancel_view.stop()
-
-    # Missing rotation + timeout flow.
-    on_missing = AsyncMock()
-    missing_inter = _make_interaction(user_id=100)
-    missing_view = RotationDeleteConfirmView(
-        view_ctx=ViewContext(author_id=100),
-        rotation=rot,
-        is_ephemeral=True,
-        interaction=missing_inter,  # type: ignore[arg-type]
-        on_rotation_missing=on_missing,
-    )
-    try:
-        monkeypatch.setattr(
-            delete_module,
-            "delete_server_rotation",
-            AsyncMock(side_effect=RotationError.not_found(rotation_id=str(rot.id))),
-        )
-        click_inter = _make_interaction(user_id=100)
-        await missing_view.confirm_button.callback(click_inter)  # type: ignore[arg-type]
-        assert ROTATION_NO_LONGER_EXISTS_ERROR in _collect_text(missing_view.container)
-        on_missing.assert_awaited_once_with(click_inter)
-
-        await missing_view.on_timeout()
-        assert "Deletion Timed Out" in _collect_text(missing_view.container)
-        missing_inter.edit_original_response.assert_awaited_once()
-    finally:
-        missing_view.stop()
