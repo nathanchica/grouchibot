@@ -6,8 +6,6 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.config.constants import DEFAULT_EMBED_COLOR
-from data.config.models import ServerConfig, ServerConfigRole
 from data.fame.models import FameMessage, FameTransaction
 from data.metrics.constants import MetricActorType, MetricUserType
 from data.metrics.models import UsageDailyActor, UsageDailyCounter, UsageDailySnapshot
@@ -20,6 +18,8 @@ from data.metrics.types import (
 )
 from data.party.constants import PartyKind
 from data.party.models import Party, PartyMember
+from data.server_config.constants import DEFAULT_EMBED_COLOR
+from data.server_config.models import ServerConfig, ServerConfigRole
 
 UPSERT_BATCH_SIZE: Final[int] = 1000
 

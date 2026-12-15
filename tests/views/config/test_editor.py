@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from data.config.constants import EmbedColor
+from data.server_config.constants import EmbedColor
 from services.common import UserRestriction
 from services.config.actions import EmojiPickerReactionOutcome
 from services.config.errors import ConfigError

@@ -5,10 +5,10 @@ import discord
 from data.common.errors import DuplicateRecordError, PartyChannelAlreadyAssignedError
 from data.common.types import UNSET, UnsetType
 from data.common.validators import ensure_utc_datetime
-from data.config.queries import get_server_config
 from data.metrics.constants import MetricName
 from data.party.mutations import create_party, delete_party, update_party
 from data.party.types import ExpiredPartyMembers
+from data.server_config.queries import get_server_config
 from services.common import resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.metrics import resolve_metric_user_type

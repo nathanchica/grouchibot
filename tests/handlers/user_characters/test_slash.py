@@ -7,8 +7,8 @@ import discord
 import pytest
 from discord import app_commands
 
-from data.config.constants import EmbedColor
 from data.metrics.constants import MetricOutcome
+from data.server_config.constants import EmbedColor
 from data.user_characters.models import UserCharacter
 from handlers.common import get_command_metric_outcome
 from handlers.user_characters.slash import (

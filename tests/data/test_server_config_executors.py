@@ -5,15 +5,15 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.types import UNSET
-from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
-from data.config.executors import (
+from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor, ServerConfigRoleType
+from data.server_config.executors import (
     delete_server_config_row,
     select_all_server_configs,
     select_server_config,
     sync_server_config_roles,
     upsert_server_config_row,
 )
-from data.config.models import ServerConfig, ServerConfigRole
+from data.server_config.models import ServerConfig, ServerConfigRole
 
 
 def _compile_pg(statement: object) -> tuple[str, dict[str, object]]:

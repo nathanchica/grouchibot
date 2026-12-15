@@ -6,7 +6,6 @@ from data.availability.models import (
 )
 from data.classicrank.models import ClassicRankCharacterRecord
 from data.common.models import Base
-from data.config.models import ServerConfig, ServerConfigRole
 from data.fame.models import FameMessage, FameMessageTarget, FameTransaction, UserFameTotal
 from data.metrics.models import UsageDailyActor, UsageDailyCounter, UsageDailySnapshot
 from data.party.models import Party, PartyLeader, PartyMember
@@ -19,6 +18,7 @@ from data.rotation.models import (
     RotationSlotPriority,
     RotationTeam,
 )
+from data.server_config.models import ServerConfig, ServerConfigRole
 from data.timeout.models import UserTimeout
 from data.user_characters.models import UserCharacter
 from data.user_settings.models import UserSettings

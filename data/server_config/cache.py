@@ -5,10 +5,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data.client import ClientCacheScope
 from data.common.cache import AuthoritativeCache
 from data.common.retry import run_read
-from data.config import executors
-from data.config.constants import DEFAULT_EMBED_COLOR
-from data.config.models import ServerConfig, ServerConfigRole
 from data.metrics.constants import MetricName, MetricUserType
+from data.server_config import executors
+from data.server_config.constants import DEFAULT_EMBED_COLOR
+from data.server_config.models import ServerConfig, ServerConfigRole
 from utils.metrics import increment_metric
 
 

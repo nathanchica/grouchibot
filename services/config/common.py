@@ -4,7 +4,7 @@ from typing import Literal
 import discord
 
 from data.common.validators import MAX_BIGINT
-from data.config.models import ServerConfig
+from data.server_config.models import ServerConfig
 from services.common import is_role_at_or_above
 from services.config.errors import ConfigError
 from utils.emoji import emoji_comparison_key, normalize_emoji, normalize_optional_emoji

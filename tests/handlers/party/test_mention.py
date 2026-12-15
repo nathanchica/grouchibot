@@ -7,11 +7,11 @@ import pytest
 from discord.ext import commands
 
 from command_docs.party import PARTY_COMMAND_DOCS
-from data.config.constants import EmbedColor
 from data.metrics.constants import MetricOutcome
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party
 from data.party.types import PartyListEntry, PartyListPage, PartySummary
+from data.server_config.constants import EmbedColor
 from handlers.common import get_command_metric_outcome, get_mention_metric_command, is_mention_command_succeeded
 from handlers.party.mention import handle_mention_party
 from services.availability.errors import AvailabilityError, AvailabilityFindTimeReason

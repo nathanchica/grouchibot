@@ -9,9 +9,9 @@ from discord.ext import commands
 from sqlalchemy.exc import OperationalError
 
 from command_docs.config import CONFIG_COMMAND_DOCS
-from data.config.constants import EmbedColor
-from data.config.models import ServerConfig
 from data.metrics.constants import MetricOutcome
+from data.server_config.constants import EmbedColor
+from data.server_config.models import ServerConfig
 from handlers.common import (
     AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS,
     authorize_guild_admin_config,

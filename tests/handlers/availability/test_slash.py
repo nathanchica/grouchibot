@@ -10,8 +10,8 @@ from data.availability.types import (
     OverrideAvailabilityWindow,
     UserAvailabilitySnapshot,
 )
-from data.config.constants import EmbedColor
 from data.metrics.constants import MetricOutcome
+from data.server_config.constants import EmbedColor
 from handlers.availability.slash import (
     handle_slash_availability_clear,
     handle_slash_availability_edit,

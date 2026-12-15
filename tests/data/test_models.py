@@ -37,13 +37,6 @@ from data.classicrank.constants import (
 from data.classicrank.models import ClassicRankCharacterRecord
 from data.client import UnsupportedPostgreSQLVersionError
 from data.common.models import Base, UTCDateTime, ensure_utc_datetime
-from data.config.constants import (
-    DEFAULT_EMBED_COLOR,
-    EMBED_COLOR_VALUES,
-    EmbedColor,
-    ServerConfigRoleType,
-)
-from data.config.models import ServerConfig, ServerConfigRole
 from data.fame.constants import (
     MENTION_COMMAND_FAME_SOURCES,
     FameSource,
@@ -98,6 +91,13 @@ from data.rotation.models import (
     RotationSlotPriority,
     RotationTeam,
 )
+from data.server_config.constants import (
+    DEFAULT_EMBED_COLOR,
+    EMBED_COLOR_VALUES,
+    EmbedColor,
+    ServerConfigRoleType,
+)
+from data.server_config.models import ServerConfig, ServerConfigRole
 from data.timeout.models import UserTimeout
 from data.user_characters.constants import (
     USER_CHARACTER_NAME_MAX_LENGTH,

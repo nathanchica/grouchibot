@@ -6,8 +6,8 @@ import pytest
 from discord.ext import commands
 
 from command_docs.availability import AVAILABILITY_COMMAND_DOCS
-from data.config.constants import EmbedColor
 from data.metrics.constants import MetricOutcome
+from data.server_config.constants import EmbedColor
 from handlers.availability.mention import handle_mention_availability
 from handlers.common import get_command_metric_outcome, get_mention_metric_command, is_mention_command_succeeded
 from services.availability.errors import AvailabilityError

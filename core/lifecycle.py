@@ -21,12 +21,12 @@ from data.client import (
     is_configured_database_url,
     ping_database,
 )
-from data.config.cache import clear_server_config_cache, load_server_config_cache
 from data.metrics.mutations import flush_usage_metrics
 from data.rotation.cache import (
     clear_rotation_channel_cache,
     load_rotation_channel_cache,
 )
+from data.server_config.cache import clear_server_config_cache, load_server_config_cache
 from data.timeout.cache import (
     clear_user_timeout_cache,
     load_user_timeout_cache,

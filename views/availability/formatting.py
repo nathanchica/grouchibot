@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from datetime import date
 from typing import Final, assert_never
 
-from data.config.constants import DEFAULT_EMBED_COLOR
+from data.server_config.constants import DEFAULT_EMBED_COLOR
 from services.availability.errors import (
     AvailabilityError,
     AvailabilityErrorCode,

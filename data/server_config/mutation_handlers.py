@@ -6,15 +6,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.errors import RoleOverlapError, is_check_violation, is_unique_violation
 from data.common.types import UNSET, SnowflakeInput, UnsetType
-from data.config import executors
-from data.config.cache import (
+from data.server_config import executors
+from data.server_config.cache import (
     delete_cached_server_config,
     put_cached_server_config,
     run_server_config_mutation,
 )
-from data.config.constants import EmbedColor
-from data.config.models import ServerConfig
-from data.config.validators import (
+from data.server_config.constants import EmbedColor
+from data.server_config.models import ServerConfig
+from data.server_config.validators import (
     DeleteServerConfigInput,
     UpdateServerConfigInput,
     ensure_disjoint_roles,

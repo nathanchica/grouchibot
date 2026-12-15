@@ -5,8 +5,8 @@ import discord
 import pytest
 
 from data.common.errors import DuplicateRecordError
-from data.config.constants import EmbedColor
 from data.fame.constants import FameSource
+from data.server_config.constants import EmbedColor
 from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.fame.actions import (

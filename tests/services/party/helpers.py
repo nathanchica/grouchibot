@@ -15,8 +15,6 @@ from data.common.errors import (
 )
 from data.common.pagination import compute_page_bounds
 from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
-from data.config.constants import EmbedColor
-from data.config.models import ServerConfig
 from data.party.constants import (
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     DEFAULT_PARTY_PAGE_SIZE,
@@ -48,6 +46,8 @@ from data.party.types import (
     UpdatePartyMemberResult,
     UpdatePartyResult,
 )
+from data.server_config.constants import EmbedColor
+from data.server_config.models import ServerConfig
 from services.context import GuildContext
 from services.party.types import PartyActionContext
 from tests.factories import make_party, make_party_member, make_server_config
@@ -138,7 +138,7 @@ def _filter_expired_entries(
 
 
 class InMemoryPartyDataStore:
-    """In-memory fake implementing `data.config` and `data.party` interfaces for service unit tests."""
+    """In-memory fake implementing `data.server_config` and `data.party` interfaces for service unit tests."""
 
     def __init__(
         self,

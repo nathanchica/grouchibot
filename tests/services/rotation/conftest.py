@@ -2,8 +2,8 @@ from collections.abc import Iterator
 
 import pytest
 
-from data.config.cache import clear_server_config_cache
 from data.rotation.cache import clear_rotation_channel_cache
+from data.server_config.cache import clear_server_config_cache
 from services.classicrank.actions import clear_classicrank_caches
 from services.classicrank.warmup import cancel_classicrank_warmups
 

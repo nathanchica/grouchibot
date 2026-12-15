@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 
-from data.config.constants import DEFAULT_EMBED_COLOR, EmbedColor
+from data.server_config.constants import DEFAULT_EMBED_COLOR, EmbedColor
 from services.common import (
     AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS,
     COLD_START_RESTRICTION_LOOKUP_SECONDS,

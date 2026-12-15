@@ -13,7 +13,7 @@ from data.common.validators import (
     UtcDatetime,
     str_enum_validator,
 )
-from data.config.constants import (
+from data.server_config.constants import (
     SERVER_CONFIG_MAX_ADMIN_ROLES,
     SERVER_CONFIG_MAX_BLOCKED_ROLES,
     EmbedColor,

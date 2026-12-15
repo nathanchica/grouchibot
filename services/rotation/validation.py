@@ -5,7 +5,6 @@ import discord
 from pydantic import TypeAdapter, ValidationError
 
 from data.common.validators import MAX_BIGINT
-from data.config.cache import peek_cached_server_config
 from data.party.constants import (
     PARTY_ALIAS_MAX_LENGTH,
     PARTY_DESCRIPTION_MAX_LENGTH,
@@ -21,6 +20,7 @@ from data.party.validators import (
     PartyName,
 )
 from data.rotation.cache import CachedChannelBinding, lookup_cached_channel_binding
+from data.server_config.cache import peek_cached_server_config
 from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES

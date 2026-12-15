@@ -9,9 +9,9 @@ from typing import Final, Self
 import discord
 
 from data.common.validators import ensure_utc_datetime
-from data.config.constants import DEFAULT_EMBED_COLOR
-from data.config.models import ServerConfig
-from data.config.queries import get_server_config
+from data.server_config.constants import DEFAULT_EMBED_COLOR
+from data.server_config.models import ServerConfig
+from data.server_config.queries import get_server_config
 from data.timeout.models import UserTimeout
 from data.timeout.queries import get_user_timeout
 from services.context import GuildContext

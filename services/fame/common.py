@@ -7,11 +7,11 @@ from typing import Final, Literal
 
 import discord
 
-from data.config.queries import get_server_config
 from data.fame.constants import DEFAULT_FAME_BOARD_LOOKBACK, DEFAULT_FAME_BOARD_PAGE_SIZE, FameSource
 from data.fame.mutations import create_fame_message
 from data.fame.queries import get_user_fame_total, get_user_fame_totals
 from data.fame.types import UserFameTotalsPage
+from data.server_config.queries import get_server_config
 from services.common import get_embed_color, resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.fame.errors import FameError

@@ -7,8 +7,6 @@ from typing import Final, Self
 import discord
 from pydantic import BaseModel, ConfigDict, field_serializer
 
-from data.config.cache import peek_cached_server_config
-from data.config.models import ServerConfig
 from data.metrics.constants import (
     CMD_AUTOCOMPLETE_PREFIX,
     CMD_MENTION_PREFIX,
@@ -33,6 +31,8 @@ from data.metrics.queries import (
     get_usage_snapshots,
 )
 from data.metrics.types import ActorDayRecord, DomainUsageTotals, GuildSnapshotInput
+from data.server_config.cache import peek_cached_server_config
+from data.server_config.models import ServerConfig
 from services.common import resolve_now
 from services.context import GuildContext, UserTarget
 from utils.metrics import increment_metric

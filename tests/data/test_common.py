@@ -62,8 +62,8 @@ from data.common.validators import (
     str_enum_validator,
     strip_unsafe_chars,
 )
-from data.config.constants import EmbedColor
 from data.party.constants import PartyKind
+from data.server_config.constants import EmbedColor
 
 
 def test_pg_error_inspection_and_database_error_detection():
