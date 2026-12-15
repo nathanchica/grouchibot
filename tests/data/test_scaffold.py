@@ -23,6 +23,11 @@ from data.availability.types import (
 )
 from data.classicrank.types import ClassicRankCharacter
 from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
+from data.daily_levelup.constants import (
+    DAILY_LEVELUP_MAX_ALLOWED_ROLES,
+    DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
+    DEFAULT_DAILY_LEVELUP_MESSAGE,
+)
 from data.fame.constants import DEFAULT_FAME_BOARD_PAGE_SIZE
 from data.fame.types import FameMessageReactionResult, UserFameTotalEntry, UserFameTotalsPage
 from data.metrics.constants import MetricActorType, MetricUserType
@@ -109,6 +114,14 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "delete_classicrank_characters",
         "upsert_classicrank_character",
         "upsert_classicrank_characters",
+    },
+    "data.daily_levelup.queries": {
+        "get_daily_levelup_config",
+        "list_active_daily_levelup_configs",
+    },
+    "data.daily_levelup.mutations": {
+        "update_daily_levelup_config",
+        "delete_daily_levelup_config",
     },
     "data.server_config.queries": {
         "get_server_config",
@@ -240,6 +253,13 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "select_classicrank_characters",
         "upsert_classicrank_character_row",
         "upsert_classicrank_character_rows",
+    },
+    "data.daily_levelup.executors": {
+        "select_daily_levelup_config",
+        "select_active_daily_levelup_configs",
+        "upsert_daily_levelup_config_row",
+        "sync_daily_levelup_roles",
+        "delete_daily_levelup_config_row",
     },
     "data.server_config.executors": {
         "select_server_config",
@@ -467,6 +487,9 @@ def test_scaffold_constants_and_common_types():
     assert UUIDInput == (type(uuid4()) | str)
 
     assert DEFAULT_FAME_BOARD_PAGE_SIZE == 10
+    assert DEFAULT_DAILY_LEVELUP_MESSAGE == "Gz to our guildies who've leveled up"
+    assert DAILY_LEVELUP_MESSAGE_MAX_LENGTH == 500
+    assert DAILY_LEVELUP_MAX_ALLOWED_ROLES == 25
     assert DEFAULT_PARTY_PAGE_SIZE == 25
     assert DEFAULT_PARTY_MEMBERS_PAGE_SIZE == PARTY_MEMBERS_PAGE_SIZE == 15
     assert DEFAULT_ROTATION_PAGE_SIZE == 25

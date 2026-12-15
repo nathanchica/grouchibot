@@ -250,6 +250,46 @@ def test_server_configs_and_roles_postgres_ddl():
     assert "ON server_config_roles (server_id, role_type)" in role_indexes["ix_server_config_roles_server_type"]
 
 
+def test_daily_levelup_postgres_ddl():
+    configs_sql = _compile_table_ddl("server_daily_levelup_configs")
+    assert "server_id BIGINT NOT NULL" in configs_sql
+    assert "channel_id BIGINT" in configs_sql
+    assert "channel_id BIGINT NOT NULL" not in configs_sql
+    assert "message TEXT" in configs_sql
+    assert "created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in configs_sql
+    assert "updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in configs_sql
+    assert "CONSTRAINT pk_server_daily_levelup_configs PRIMARY KEY (server_id)" in configs_sql
+    assert "CONSTRAINT ck_server_daily_levelup_configs_server_id_positive CHECK (server_id > 0)" in configs_sql
+    assert (
+        "CONSTRAINT ck_server_daily_levelup_configs_channel_id_positive "
+        "CHECK (channel_id IS NULL OR channel_id > 0)" in configs_sql
+    )
+    assert (
+        "CONSTRAINT ck_server_daily_levelup_configs_message_valid CHECK "
+        "(message IS NULL OR (message ~ '[^[:space:]]' AND char_length(message) <= 500))" in configs_sql
+    )
+    assert "server_configs" not in configs_sql
+
+    roles_sql = _compile_table_ddl("server_daily_levelup_roles")
+    assert "server_id BIGINT NOT NULL" in roles_sql
+    assert "role_id BIGINT NOT NULL" in roles_sql
+    assert "sort_order BIGINT GENERATED ALWAYS AS IDENTITY" in roles_sql
+    assert "created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL" in roles_sql
+    assert "CONSTRAINT pk_server_daily_levelup_roles PRIMARY KEY (server_id, role_id)" in roles_sql
+    assert (
+        "CONSTRAINT fk_server_daily_levelup_roles_server_id FOREIGN KEY(server_id) "
+        "REFERENCES server_daily_levelup_configs (server_id) ON DELETE CASCADE" in roles_sql
+    )
+    assert "CONSTRAINT ck_server_daily_levelup_roles_role_id_positive CHECK (role_id > 0)" in roles_sql
+
+    role_indexes = _compile_index_ddls("server_daily_levelup_roles")
+    assert "ix_server_daily_levelup_roles_server_order" in role_indexes
+    assert (
+        "ON server_daily_levelup_roles (server_id, sort_order, role_id)"
+        in role_indexes["ix_server_daily_levelup_roles_server_order"]
+    )
+
+
 def test_fame_postgres_ddl():
     totals_sql = _compile_table_ddl("user_fame_totals")
     assert "server_id BIGINT NOT NULL" in totals_sql
