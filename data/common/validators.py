@@ -199,6 +199,14 @@ def normalize_single_line(*, text: str) -> str | None:
     return collapsed
 
 
+def normalize_multiline(*, text: str) -> str | None:
+    """Strips unsafe characters and outer whitespace while keeping internal line breaks, returning `None` if blank."""
+    cleaned = strip_unsafe_chars(text=text).replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned or not _has_visible_chars(text=cleaned):
+        return None
+    return cleaned
+
+
 def normalize_nfc_name(*, name: str) -> str | None:
     """Strips unsafe chars, collapses whitespace, and NFC-normalizes a name."""
     normalized = normalize_single_line(text=name)
