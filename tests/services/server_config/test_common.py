@@ -3,7 +3,7 @@ from unittest.mock import MagicMock
 import discord
 import pytest
 
-from services.config.common import (
+from services.server_config.common import (
     build_updated_fame_emojis,
     ensure_not_blocking_self,
     ensure_not_self_lockout,
@@ -13,7 +13,7 @@ from services.config.common import (
     validate_party_divider_role,
     would_lock_out_admin,
 )
-from services.config.errors import ConfigError, ConfigErrorCode
+from services.server_config.errors import ServerConfigError, ServerConfigErrorCode
 from tests.factories import make_server_config
 
 
@@ -65,9 +65,9 @@ def test_would_lock_out_admin_and_ensure_not_self_lockout():
     ensure_not_self_lockout(user=role_admin, proposed_role_ids=["999"])
     ensure_not_self_lockout(user=mod_admin, proposed_role_ids=[])
 
-    with pytest.raises(ConfigError) as lockout_exc:
+    with pytest.raises(ServerConfigError) as lockout_exc:
         ensure_not_self_lockout(user=role_admin, proposed_role_ids=[])
-    assert lockout_exc.value.code is ConfigErrorCode.SELF_LOCKOUT
+    assert lockout_exc.value.code is ServerConfigErrorCode.SELF_LOCKOUT
 
 
 def test_extract_custom_admin_role_ids_filters_default_and_guild_id_roles():
@@ -94,9 +94,9 @@ def test_extract_blocked_role_ids_rejects_everyone_and_deduplicates():
         _make_role(111, "@everyone", is_default=True),
         _make_role(111, "GuildIdRole", is_default=False),
     ):
-        with pytest.raises(ConfigError) as err_exc:
+        with pytest.raises(ServerConfigError) as err_exc:
             extract_blocked_role_ids(roles=[_make_role(777, "Muted"), bad_role], guild_id=111)
-        assert err_exc.value.code is ConfigErrorCode.BLOCKED_EVERYONE_ROLE
+        assert err_exc.value.code is ServerConfigErrorCode.BLOCKED_EVERYONE_ROLE
         assert err_exc.value.context.role_id == "111"
 
 
@@ -105,9 +105,9 @@ def test_ensure_not_blocking_self_rejects_held_roles():
     ensure_not_blocking_self(user=member, proposed_role_ids=[])
     ensure_not_blocking_self(user=member, proposed_role_ids=["999"])
 
-    with pytest.raises(ConfigError) as exc:
+    with pytest.raises(ServerConfigError) as exc:
         ensure_not_blocking_self(user=member, proposed_role_ids=["999", "888", "777", "888"])
-    assert exc.value.code is ConfigErrorCode.BLOCKED_SELF_ROLE
+    assert exc.value.code is ServerConfigErrorCode.BLOCKED_SELF_ROLE
     assert exc.value.context.role_ids == ("888", "777")
 
 
@@ -128,22 +128,22 @@ def test_validate_emoji_input_accepts_empty_unicode_and_guild_emojis():
 def test_validate_emoji_input_rejects_shortcodes_bad_formats_and_external_emojis():
     guild = _make_guild(emoji_ids=[555001])
 
-    with pytest.raises(ConfigError) as shortcode_exc:
+    with pytest.raises(ServerConfigError) as shortcode_exc:
         validate_emoji_input(raw=" :star: ", guild=guild, field_name="fame_emoji_id")
-    assert shortcode_exc.value.code is ConfigErrorCode.EMOJI_INVALID_FORMAT
+    assert shortcode_exc.value.code is ServerConfigErrorCode.EMOJI_INVALID_FORMAT
     assert shortcode_exc.value.context.raw_value == ":star:"
     assert shortcode_exc.value.context.is_shortcode is True
 
     for bad_raw in ("not-emoji", "::"):
-        with pytest.raises(ConfigError) as format_exc:
+        with pytest.raises(ServerConfigError) as format_exc:
             validate_emoji_input(raw=bad_raw, guild=guild, field_name="fame_emoji_id")
-        assert format_exc.value.code is ConfigErrorCode.EMOJI_INVALID_FORMAT
+        assert format_exc.value.code is ServerConfigErrorCode.EMOJI_INVALID_FORMAT
         assert format_exc.value.context.raw_value == bad_raw
         assert format_exc.value.context.is_shortcode is False
 
-    with pytest.raises(ConfigError) as external_exc:
+    with pytest.raises(ServerConfigError) as external_exc:
         validate_emoji_input(raw="<:other:999999>", guild=guild, field_name="defame_emoji_id")
-    assert external_exc.value.code is ConfigErrorCode.EMOJI_EXTERNAL
+    assert external_exc.value.code is ServerConfigErrorCode.EMOJI_EXTERNAL
     assert external_exc.value.context.raw_value == "999999"
 
 
@@ -154,12 +154,12 @@ def test_build_updated_fame_emojis_updates_field_and_enforces_distinctness():
     assert build_updated_fame_emojis(config=cfg, field="defame", emoji_value=None) == ("⭐", None)
     assert build_updated_fame_emojis(config=cfg, field="defame", emoji_value="🔥") == ("⭐", "🔥")
 
-    with pytest.raises(ConfigError) as same_exc1:
+    with pytest.raises(ServerConfigError) as same_exc1:
         build_updated_fame_emojis(config=cfg, field="defame", emoji_value="⭐️")
-    assert same_exc1.value.code is ConfigErrorCode.SAME_FAME_EMOJI
-    with pytest.raises(ConfigError) as same_exc2:
+    assert same_exc1.value.code is ServerConfigErrorCode.SAME_FAME_EMOJI
+    with pytest.raises(ServerConfigError) as same_exc2:
         build_updated_fame_emojis(config=cfg, field="fame", emoji_value="👎")
-    assert same_exc2.value.code is ConfigErrorCode.SAME_FAME_EMOJI
+    assert same_exc2.value.code is ServerConfigErrorCode.SAME_FAME_EMOJI
 
 
 def test_validate_party_divider_role_checks_default_bot_presence_and_hierarchy():
@@ -173,29 +173,29 @@ def test_validate_party_divider_role_checks_default_bot_presence_and_hierarchy()
     assert validate_party_divider_role(role=lower_role, guild=guild) == 500
 
     everyone = _make_role(111, "@everyone", is_default=True, position=0)
-    with pytest.raises(ConfigError) as everyone_exc:
+    with pytest.raises(ServerConfigError) as everyone_exc:
         validate_party_divider_role(role=everyone, guild=guild)
-    assert everyone_exc.value.code is ConfigErrorCode.DIVIDER_EVERYONE_ROLE
+    assert everyone_exc.value.code is ServerConfigErrorCode.DIVIDER_EVERYONE_ROLE
 
     equal_role = _make_role(777, "Same", position=5)
-    with pytest.raises(ConfigError) as equal_exc:
+    with pytest.raises(ServerConfigError) as equal_exc:
         validate_party_divider_role(role=equal_role, guild=guild)
-    assert equal_exc.value.code is ConfigErrorCode.DIVIDER_ABOVE_BOT_ROLE
+    assert equal_exc.value.code is ServerConfigErrorCode.DIVIDER_ABOVE_BOT_ROLE
     assert equal_exc.value.context.bot_top_role_id == "777"
     assert equal_exc.value.context.bot_top_role_is_default is False
 
     higher_role = _make_role(888, "Admin", position=9)
-    with pytest.raises(ConfigError) as higher_exc:
+    with pytest.raises(ServerConfigError) as higher_exc:
         validate_party_divider_role(role=higher_role, guild=guild)
-    assert higher_exc.value.code is ConfigErrorCode.DIVIDER_ABOVE_BOT_ROLE
+    assert higher_exc.value.code is ServerConfigErrorCode.DIVIDER_ABOVE_BOT_ROLE
 
     guild.me = MagicMock(spec=discord.Member, top_role=_make_role(111, "@everyone", is_default=True, position=0))
-    with pytest.raises(ConfigError) as default_top_exc:
+    with pytest.raises(ServerConfigError) as default_top_exc:
         validate_party_divider_role(role=lower_role, guild=guild)
-    assert default_top_exc.value.code is ConfigErrorCode.DIVIDER_ABOVE_BOT_ROLE
+    assert default_top_exc.value.code is ServerConfigErrorCode.DIVIDER_ABOVE_BOT_ROLE
     assert default_top_exc.value.context.bot_top_role_is_default is True
 
     guild.me = None
-    with pytest.raises(ConfigError) as missing_me_exc:
+    with pytest.raises(ServerConfigError) as missing_me_exc:
         validate_party_divider_role(role=lower_role, guild=guild)
-    assert missing_me_exc.value.code is ConfigErrorCode.DIVIDER_BOT_MEMBER_MISSING
+    assert missing_me_exc.value.code is ServerConfigErrorCode.DIVIDER_BOT_MEMBER_MISSING

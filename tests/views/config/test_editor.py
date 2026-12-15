@@ -8,8 +8,8 @@ import pytest
 
 from data.server_config.constants import EmbedColor
 from services.common import UserRestriction
-from services.config.actions import EmojiPickerReactionOutcome
-from services.config.errors import ConfigError
+from services.server_config.actions import EmojiPickerReactionOutcome
+from services.server_config.errors import ServerConfigError
 from tests.factories import make_server_config
 from utils.constants import ADMIN_PERMISSION_ERROR, BOT_ACCESS_DENIED_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
 from views.common import ViewContext, format_timeout_notice
@@ -94,7 +94,7 @@ async def test_emoji_picker_handles_retry_then_saved_reaction_and_cleans_up_reac
             EmojiPickerReactionOutcome(
                 status="retry",
                 config=initial,
-                error=ConfigError.emoji_external(raw_value="999"),
+                error=ServerConfigError.emoji_external(raw_value="999"),
             ),
             EmojiPickerReactionOutcome(status="saved", config=saved),
         ]

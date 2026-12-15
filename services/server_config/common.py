@@ -6,7 +6,7 @@ import discord
 from data.common.validators import MAX_BIGINT
 from data.server_config.models import ServerConfig
 from services.common import is_role_at_or_above
-from services.config.errors import ConfigError
+from services.server_config.errors import ServerConfigError
 from utils.emoji import emoji_comparison_key, normalize_emoji, normalize_optional_emoji
 from utils.perms import has_any_role, is_server_admin
 
@@ -73,9 +73,9 @@ def ensure_not_self_lockout(
     user: discord.User | discord.Member,
     proposed_role_ids: Iterable[int | str],
 ) -> None:
-    """Raises `ConfigError` (`SELF_LOCKOUT`) if `proposed_role_ids` would revoke `user`'s admin access."""
+    """Raises `ServerConfigError` (`SELF_LOCKOUT`) if `proposed_role_ids` would revoke `user`'s admin access."""
     if would_lock_out_admin(user=user, proposed_role_ids=proposed_role_ids):
-        raise ConfigError.self_lockout()
+        raise ServerConfigError.self_lockout()
 
 
 def extract_custom_admin_role_ids(*, roles: Iterable[discord.Role], guild_id: int) -> list[int]:
@@ -88,7 +88,7 @@ def extract_blocked_role_ids(*, roles: Iterable[discord.Role], guild_id: int) ->
     raw_ids: list[int] = []
     for role in roles:
         if getattr(role, "is_default", lambda: False)() or role.id == guild_id:
-            raise ConfigError.blocked_everyone_role(role_id=role.id)
+            raise ServerConfigError.blocked_everyone_role(role_id=role.id)
         raw_ids.append(role.id)
     return normalize_role_ids(role_ids=raw_ids)
 
@@ -98,12 +98,12 @@ def ensure_not_blocking_self(
     user: discord.User | discord.Member,
     proposed_role_ids: Iterable[int | str],
 ) -> None:
-    """Raises `ConfigError` (`BLOCKED_SELF_ROLE`) if `proposed_role_ids` includes any role held by `user`."""
+    """Raises `ServerConfigError` (`BLOCKED_SELF_ROLE`) if `proposed_role_ids` includes any role held by `user`."""
     held_ids = [
         rid for rid in normalize_role_ids(role_ids=proposed_role_ids) if has_any_role(user=user, role_ids=(rid,))
     ]
     if held_ids:
-        raise ConfigError.blocked_self_role(role_ids=held_ids)
+        raise ServerConfigError.blocked_self_role(role_ids=held_ids)
 
 
 def validate_party_divider_role(
@@ -115,16 +115,16 @@ def validate_party_divider_role(
     if role is None:
         return None
     if getattr(role, "is_default", lambda: False)() or role.id == guild.id:
-        raise ConfigError.divider_everyone_role(role_id=role.id)
+        raise ServerConfigError.divider_everyone_role(role_id=role.id)
 
     bot_member = getattr(guild, "me", None)
     bot_top = getattr(bot_member, "top_role", None) if bot_member is not None else None
     if bot_top is None:
-        raise ConfigError.divider_bot_member_missing(role_id=role.id)
+        raise ServerConfigError.divider_bot_member_missing(role_id=role.id)
 
     if is_role_at_or_above(role=role, other=bot_top):
         bot_top_is_default = getattr(bot_top, "is_default", lambda: False)() or bot_top.id == guild.id
-        raise ConfigError.divider_above_bot_role(
+        raise ServerConfigError.divider_above_bot_role(
             role_id=role.id,
             bot_top_role_id=bot_top.id,
             bot_top_role_is_default=bot_top_is_default,
@@ -146,13 +146,13 @@ def validate_emoji_input(
         parsed = normalize_emoji(stripped, field_name=field_name)
     except ValueError as err:
         is_shortcode = stripped.startswith(":") and stripped.endswith(":") and len(stripped) > 2
-        raise ConfigError.emoji_invalid_format(
+        raise ServerConfigError.emoji_invalid_format(
             raw_value=stripped,
             is_shortcode=is_shortcode,
         ) from err
 
     if parsed.isdigit() and guild is not None and guild.get_emoji(int(parsed)) is None:
-        raise ConfigError.emoji_external(raw_value=parsed)
+        raise ServerConfigError.emoji_external(raw_value=parsed)
     return parsed
 
 
@@ -168,4 +168,4 @@ def build_updated_fame_emojis(
     try:
         return validate_fame_emoji_ids(fame_emoji_id=new_fame, defame_emoji_id=new_defame)
     except ValueError as err:
-        raise ConfigError.same_fame_emoji() from err
+        raise ServerConfigError.same_fame_emoji() from err
