@@ -54,7 +54,7 @@ async def test_handle_timeout_returns_early_when_unauthorized():
     context = _make_context()
 
     with (
-        patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=None)) as mock_auth,
+        patch("handlers.timeout.authorize_guild_admin_server_config", new=AsyncMock(return_value=None)) as mock_auth,
         patch("handlers.timeout.apply_mention_timeout", new=AsyncMock()) as mock_apply,
     ):
         await handle_timeout(bot=bot, context=context, args="@user 10m")
@@ -71,7 +71,7 @@ async def test_handle_timeout_without_args_displays_usage_embed(raw_args: str | 
     config = make_server_config(server_id=111, embed_color=EmbedColor.BLURPLE, admin_role_ids=[999])
 
     with (
-        patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
+        patch("handlers.timeout.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)),
         patch("handlers.timeout.apply_mention_timeout", new=AsyncMock()) as mock_apply,
     ):
         await handle_timeout(bot=bot, context=context, args=raw_args)
@@ -105,7 +105,7 @@ async def test_handle_timeout_success_formats_applied_message():
     )
 
     with (
-        patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
+        patch("handlers.timeout.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)),
         patch("handlers.timeout.apply_mention_timeout", new=AsyncMock(return_value=result)) as mock_apply,
     ):
         await handle_timeout(bot=bot, context=context, args="<@333> 10m")
@@ -132,7 +132,7 @@ async def test_handle_timeout_formats_service_errors(service_error: TimeoutServi
     config = make_server_config(server_id=111, admin_role_ids=[999])
 
     with (
-        patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
+        patch("handlers.timeout.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)),
         patch("handlers.timeout.apply_mention_timeout", new=AsyncMock(side_effect=service_error)),
     ):
         await handle_timeout(bot=bot, context=context, args="bad")
@@ -149,7 +149,7 @@ async def test_handle_timeout_propagates_unexpected_errors():
     db_err = OperationalError("SELECT 1", {}, Exception("db down"))
 
     with (
-        patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
+        patch("handlers.timeout.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)),
         patch("handlers.timeout.apply_mention_timeout", new=AsyncMock(side_effect=db_err)),
         pytest.raises(OperationalError),
     ):
@@ -248,7 +248,7 @@ async def test_handle_list_timeouts_returns_early_when_unauthorized():
     context = _make_context()
 
     with (
-        patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=None)) as mock_auth,
+        patch("handlers.timeout.authorize_guild_admin_server_config", new=AsyncMock(return_value=None)) as mock_auth,
         patch("handlers.timeout.list_server_timeouts", new=AsyncMock()) as mock_list,
     ):
         await handle_list_timeouts(context=context)
@@ -263,7 +263,7 @@ async def test_handle_list_timeouts_formats_service_error_and_propagates_unexpec
     config = make_server_config(server_id=111, embed_color=EmbedColor.GOLD, admin_role_ids=[999])
 
     with (
-        patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
+        patch("handlers.timeout.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)),
         patch(
             "handlers.timeout.list_server_timeouts",
             new=AsyncMock(side_effect=TimeoutServiceError.invalid_usage(subcommand="list")),
@@ -280,7 +280,7 @@ async def test_handle_list_timeouts_formats_service_error_and_propagates_unexpec
 
     err_context = _make_context()
     with (
-        patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
+        patch("handlers.timeout.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)),
         patch(
             "handlers.timeout.list_server_timeouts",
             new=AsyncMock(side_effect=OperationalError("SELECT 1", {}, Exception("down"))),
@@ -308,7 +308,7 @@ async def test_handle_list_timeouts_single_page_replies_with_embed_only(count: i
     ]
 
     with (
-        patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
+        patch("handlers.timeout.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)),
         patch("handlers.timeout.list_server_timeouts", new=AsyncMock(return_value=timeouts)),
     ):
         await handle_list_timeouts(context=context)
@@ -342,7 +342,7 @@ async def test_handle_list_timeouts_multipage_replies_with_view_and_binds_messag
     ]
 
     with (
-        patch("handlers.timeout.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
+        patch("handlers.timeout.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)),
         patch("handlers.timeout.list_server_timeouts", new=AsyncMock(return_value=timeouts)),
     ):
         await handle_list_timeouts(context=context)

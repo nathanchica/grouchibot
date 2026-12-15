@@ -4,8 +4,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from cogs.config import ConfigCog
-from cogs.config import setup as setup_config
+from cogs.server_config import ServerConfigCog
+from cogs.server_config import setup as setup_config
 from cogs.user_settings import UserSettingsCog, setup
 
 
@@ -50,7 +50,7 @@ async def test_config_and_user_settings_cogs_coregister_without_alias_conflict()
     await setup_config(bot)
     await setup(bot)
 
-    assert isinstance(bot.get_cog("ConfigCog"), ConfigCog)
+    assert isinstance(bot.get_cog("ServerConfigCog"), ServerConfigCog)
     assert isinstance(bot.get_cog("UserSettingsCog"), UserSettingsCog)
 
     config_cmd = bot.get_command("config")

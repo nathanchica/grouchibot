@@ -4,20 +4,20 @@ import discord
 import pytest
 from discord.ext import commands
 
-from cogs.config import ConfigCog, setup
+from cogs.server_config import ServerConfigCog, setup
 
 
 def _make_bot() -> MagicMock:
     return MagicMock(spec=commands.Bot)
 
 
-async def test_setup_registers_config_cog_and_commands():
+async def test_setup_registers_server_config_cog_and_commands():
     bot = commands.Bot(command_prefix=commands.when_mentioned, intents=discord.Intents.none(), help_command=None)
 
     await setup(bot)
 
-    cog = bot.get_cog("ConfigCog")
-    assert isinstance(cog, ConfigCog)
+    cog = bot.get_cog("ServerConfigCog")
+    assert isinstance(cog, ServerConfigCog)
     assert cog.bot is bot
 
     config_cmd = bot.get_command("config")
@@ -38,18 +38,18 @@ async def test_setup_registers_config_cog_and_commands():
 @pytest.mark.parametrize(
     ("method_name", "handler_attr", "uses_bot"),
     [
-        ("config_group", "handle_config_usage", True),
-        ("show_config", "handle_show_config", False),
-        ("edit_config", "handle_edit_config", True),
-        ("reset_config", "handle_reset_config", False),
+        ("config_group", "handle_server_config_usage", True),
+        ("show_config", "handle_show_server_config", False),
+        ("edit_config", "handle_edit_server_config", True),
+        ("reset_config", "handle_reset_server_config", False),
     ],
 )
 async def test_config_commands_delegate_to_handlers(method_name: str, handler_attr: str, uses_bot: bool):
     bot = _make_bot()
-    cog = ConfigCog(bot)
+    cog = ServerConfigCog(bot)
     context = MagicMock(spec=commands.Context)
 
-    with patch(f"cogs.config.{handler_attr}", new=AsyncMock()) as mock_handler:
+    with patch(f"cogs.server_config.{handler_attr}", new=AsyncMock()) as mock_handler:
         command = getattr(cog, method_name)
         await command.callback(cog, context)
 

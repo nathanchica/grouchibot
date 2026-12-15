@@ -13,7 +13,7 @@ async def test_setup_hook_connect_db_false_loads_only_non_private_py_cogs():
         patch("core.lifecycle.require_alert_webhook_url") as mock_require_webhook,
         patch("core.lifecycle.init_client") as mock_init_client,
         patch("core.lifecycle.ping_database") as mock_ping,
-        patch("core.lifecycle.os.listdir", return_value=["_admin.py", "README.md", "config.py", "fame.py"]),
+        patch("core.lifecycle.os.listdir", return_value=["_admin.py", "README.md", "server_config.py", "fame.py"]),
         patch.object(bot, "load_extension", new=AsyncMock()) as mock_load_ext,
     ):
         await bot.setup_hook()
@@ -22,7 +22,7 @@ async def test_setup_hook_connect_db_false_loads_only_non_private_py_cogs():
     mock_init_client.assert_not_called()
     mock_ping.assert_not_awaited()
     assert bot.error_alert_handler is None
-    assert [call.args[0] for call in mock_load_ext.await_args_list] == ["cogs.config", "cogs.fame"]
+    assert [call.args[0] for call in mock_load_ext.await_args_list] == ["cogs.server_config", "cogs.fame"]
 
 
 async def test_setup_hook_connect_db_true_validates_database_and_propagates_cog_errors():
@@ -80,7 +80,7 @@ async def test_setup_hook_connect_db_true_validates_database_and_propagates_cog_
         patch("core.lifecycle.load_server_config_cache", new=AsyncMock(return_value=1)),
         patch("core.lifecycle.load_user_timeout_cache", new=AsyncMock(return_value=0)),
         patch("core.lifecycle.load_rotation_channel_cache", new=AsyncMock(return_value=0)),
-        patch("core.lifecycle.os.listdir", return_value=["config.py"]),
+        patch("core.lifecycle.os.listdir", return_value=["server_config.py"]),
         patch.object(bot, "load_extension", new=AsyncMock(side_effect=RuntimeError("bad cog"))),
         pytest.raises(RuntimeError, match="bad cog"),
     ):

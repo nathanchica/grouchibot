@@ -18,9 +18,9 @@ from utils import interactions as utils_interactions
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
     BOT_ACCESS_DENIED_ERROR,
-    CONFIG_LOAD_ERROR,
     GENERIC_ERROR,
     GUILD_ONLY_ERROR,
+    SERVER_CONFIG_LOAD_ERROR,
 )
 from utils.duration import DurationErrorCode, DurationErrorContext
 from utils.interactions import DeferredNoticeMode
@@ -332,7 +332,7 @@ async def test_authorize_admin_server_config_and_interaction_handle_caller_perms
         CALLER_ONLY_CONTROL_ERROR,
         ADMIN_PERMISSION_ERROR,
         GENERIC_ERROR,
-        CONFIG_LOAD_ERROR,
+        SERVER_CONFIG_LOAD_ERROR,
     ]
 
     expected_config = make_server_config(server_id=123)

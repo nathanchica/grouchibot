@@ -9,8 +9,8 @@ from discord import app_commands
 from discord.ext import commands
 from sqlalchemy.exc import OperationalError
 
-from cogs.config import ConfigCog
 from cogs.help import HelpCog
+from cogs.server_config import ServerConfigCog
 from core.bot import COMMAND_EDIT_MAX_AGE, GrouchiBot
 from core.command_errors import (
     DatabaseUnavailableCheckFailure,
@@ -295,7 +295,7 @@ async def test_on_message_edit_filters_bots_unchanged_stale_and_processes_recent
 async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit():
     bot = GrouchiBot(connect_db=False)
     bot.loop = asyncio.get_running_loop()
-    await bot.add_cog(ConfigCog(bot))
+    await bot.add_cog(ServerConfigCog(bot))
 
     fake_bot_user = MagicMock(id=777777777777777777)
     bot._connection.user = fake_bot_user
@@ -322,7 +322,7 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
 
     with (
         patch("core.bot.check_user_restriction", new=AsyncMock(return_value=timeout_restriction)),
-        patch("cogs.config.handle_show_config", new=AsyncMock()) as mock_show,
+        patch("cogs.server_config.handle_show_server_config", new=AsyncMock()) as mock_show,
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
         await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> config show"))
@@ -340,7 +340,7 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
 
     with (
         patch("core.bot.check_user_restriction", new=AsyncMock(return_value=UserRestriction.blocked_role())),
-        patch("cogs.config.handle_show_config", new=AsyncMock()) as mock_show,
+        patch("cogs.server_config.handle_show_server_config", new=AsyncMock()) as mock_show,
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
         await bot.process_commands(make_msg(f"<@{fake_bot_user.id}> config show"))
@@ -351,7 +351,7 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
 
     with (
         patch("core.bot.check_user_restriction", new=AsyncMock(return_value=None)),
-        patch("cogs.config.handle_show_config", new=AsyncMock()) as mock_show,
+        patch("cogs.server_config.handle_show_server_config", new=AsyncMock()) as mock_show,
     ):
         await bot.on_message_edit(
             make_msg(f"<@{fake_bot_user.id}> config"),
@@ -382,7 +382,7 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
     with (
         patch("services.common.get_server_config", new=AsyncMock(return_value=blocked_cfg)),
         patch("services.common.get_user_timeout", new=AsyncMock(return_value=None)),
-        patch("cogs.config.handle_show_config", new=AsyncMock()) as mock_show,
+        patch("cogs.server_config.handle_show_server_config", new=AsyncMock()) as mock_show,
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
         await bot.on_message_edit(before_msg, after_msg)
@@ -396,7 +396,7 @@ async def test_process_commands_enforces_global_timeout_and_dispatches_on_edit()
 async def test_mention_idempotency_allows_retries_until_success_then_deduplicates_edits():
     bot = GrouchiBot(connect_db=False)
     bot.loop = asyncio.get_running_loop()
-    await bot.add_cog(ConfigCog(bot))
+    await bot.add_cog(ServerConfigCog(bot))
     await bot.add_cog(HelpCog(bot))
 
     fake_bot_user = MagicMock(id=777777777777777777)
@@ -430,8 +430,8 @@ async def test_mention_idempotency_allows_retries_until_success_then_deduplicate
     with (
         patch("core.bot.check_user_restriction", new=mock_timeout),
         patch("core.metrics_hooks.check_user_restriction", new=mock_timeout),
-        patch("cogs.config.handle_config_usage", new=AsyncMock()) as mock_usage,
-        patch("cogs.config.handle_show_config", new=AsyncMock(side_effect=succeed_show)) as mock_show,
+        patch("cogs.server_config.handle_server_config_usage", new=AsyncMock()) as mock_usage,
+        patch("cogs.server_config.handle_show_server_config", new=AsyncMock(side_effect=succeed_show)) as mock_show,
         patch("cogs.help.handle_help", new=AsyncMock()) as mock_help,
         patch.object(commands.Context, "reply", new=AsyncMock()) as mock_reply,
     ):
@@ -499,7 +499,7 @@ async def test_mention_idempotency_allows_retries_until_success_then_deduplicate
 async def test_mention_idempotency_serializes_concurrent_invocations_and_leaves_errors_unmarked():
     bot = GrouchiBot(connect_db=False)
     bot.loop = asyncio.get_running_loop()
-    await bot.add_cog(ConfigCog(bot))
+    await bot.add_cog(ServerConfigCog(bot))
 
     fake_bot_user = MagicMock(id=777777777777777777)
     bot._connection.user = fake_bot_user
@@ -526,7 +526,7 @@ async def test_mention_idempotency_serializes_concurrent_invocations_and_leaves_
     with (
         patch("core.bot.check_user_restriction", new=AsyncMock(return_value=None)),
         patch(
-            "cogs.config.handle_show_config",
+            "cogs.server_config.handle_show_server_config",
             new=AsyncMock(side_effect=OperationalError("SELECT 1", {}, Exception("db down"))),
         ),
         patch.object(commands.Context, "reply", new=AsyncMock()),
@@ -546,7 +546,7 @@ async def test_mention_idempotency_serializes_concurrent_invocations_and_leaves_
 
     with (
         patch("core.bot.check_user_restriction", new=AsyncMock(return_value=None)),
-        patch("cogs.config.handle_show_config", new=AsyncMock(side_effect=slow_show)) as mock_show,
+        patch("cogs.server_config.handle_show_server_config", new=AsyncMock(side_effect=slow_show)) as mock_show,
     ):
         t1 = asyncio.create_task(bot.process_commands(make_msg(f"<@{fake_bot_user.id}> config show", message_id=9101)))
         await started.wait()

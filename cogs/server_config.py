@@ -1,14 +1,14 @@
 from discord.ext import commands
 
-from handlers.config import (
-    handle_config_usage,
-    handle_edit_config,
-    handle_reset_config,
-    handle_show_config,
+from handlers.server_config import (
+    handle_edit_server_config,
+    handle_reset_server_config,
+    handle_server_config_usage,
+    handle_show_server_config,
 )
 
 
-class ConfigCog(commands.Cog):
+class ServerConfigCog(commands.Cog):
     """Mention commands for viewing, editing, and resetting per-server configuration."""
 
     def __init__(self, bot: commands.Bot):
@@ -17,23 +17,23 @@ class ConfigCog(commands.Cog):
     @commands.group(name="config", invoke_without_command=True, case_insensitive=True)
     async def config_group(self, context: commands.Context) -> None:
         """Displays available per-server configuration subcommands."""
-        await handle_config_usage(bot=self.bot, context=context)
+        await handle_server_config_usage(bot=self.bot, context=context)
 
     @config_group.command(name="show", aliases=["view"])
     async def show_config(self, context: commands.Context) -> None:
         """Displays the server's current configuration."""
-        await handle_show_config(context=context)
+        await handle_show_server_config(context=context)
 
     @config_group.command(name="edit", aliases=["ui"])
     async def edit_config(self, context: commands.Context) -> None:
         """Opens an interactive Discord UI panel for configuring server settings."""
-        await handle_edit_config(bot=self.bot, context=context)
+        await handle_edit_server_config(bot=self.bot, context=context)
 
     @config_group.command(name="reset")
     async def reset_config(self, context: commands.Context) -> None:
         """Prompts for confirmation before resetting all server settings to defaults."""
-        await handle_reset_config(context=context)
+        await handle_reset_server_config(context=context)
 
 
 async def setup(bot: commands.Bot) -> None:
-    await bot.add_cog(ConfigCog(bot))
+    await bot.add_cog(ServerConfigCog(bot))

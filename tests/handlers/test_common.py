@@ -8,13 +8,13 @@ import pytest
 from discord.ext import commands
 from sqlalchemy.exc import OperationalError
 
-from command_docs.config import CONFIG_COMMAND_DOCS
+from command_docs.server_config import SERVER_CONFIG_COMMAND_DOCS
 from data.metrics.constants import MetricOutcome
 from data.server_config.constants import EmbedColor
 from data.server_config.models import ServerConfig
 from handlers.common import (
     AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS,
-    authorize_guild_admin_config,
+    authorize_guild_admin_server_config,
     extract_namespace_user_id,
     get_command_metric_outcome,
     is_authorized_admin,
@@ -29,7 +29,7 @@ from handlers.common import (
 from services.common import AUTOCOMPLETE_RESTRICTION_LOOKUP_SECONDS
 from services.errors import AdminPermissionError, DatabaseUnavailableError
 from tests.factories import make_server_config
-from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GUILD_ONLY_ERROR
+from utils.constants import ADMIN_PERMISSION_ERROR, GUILD_ONLY_ERROR, SERVER_CONFIG_LOAD_ERROR
 
 _UNSET = object()
 
@@ -98,11 +98,11 @@ async def test_validate_mention_guild():
     guild_context.reply.assert_not_awaited()
 
 
-async def test_authorize_guild_admin_config_rejects_dm_before_service_call():
+async def test_authorize_guild_admin_server_config_rejects_dm_before_service_call():
     context = _make_context(guild=None)
 
     with patch("handlers.common.authorize_server_admin", new=AsyncMock()) as mock_authorize:
-        result = await authorize_guild_admin_config(context=context)
+        result = await authorize_guild_admin_server_config(context=context)
 
     assert result is None
     mock_authorize.assert_not_awaited()
@@ -110,23 +110,23 @@ async def test_authorize_guild_admin_config_rejects_dm_before_service_call():
     assert args == (GUILD_ONLY_ERROR,)
 
 
-async def test_authorize_guild_admin_config_returns_config_when_authorized():
+async def test_authorize_guild_admin_server_config_returns_config_when_authorized():
     context = _make_context()
     expected = make_server_config(server_id=111, embed_color=EmbedColor.GOLD, admin_role_ids=[999])
 
     with patch("handlers.common.authorize_server_admin", new=AsyncMock(return_value=expected)) as mock_authorize:
-        result = await authorize_guild_admin_config(context=context)
+        result = await authorize_guild_admin_server_config(context=context)
 
     assert result is expected
     mock_authorize.assert_awaited_once_with(guild_id=111, user=context.author)
     context.reply.assert_not_awaited()
 
 
-async def test_authorize_guild_admin_config_handles_permission_error():
+async def test_authorize_guild_admin_server_config_handles_permission_error():
     context = _make_context()
 
     with patch("handlers.common.authorize_server_admin", new=AsyncMock(side_effect=AdminPermissionError())):
-        result = await authorize_guild_admin_config(context=context)
+        result = await authorize_guild_admin_server_config(context=context)
 
     assert result is None
     args, _kwargs = _assert_non_pinging_reply(context)
@@ -141,31 +141,31 @@ async def test_authorize_guild_admin_config_handles_permission_error():
         TimeoutError("timed out"),
     ],
 )
-async def test_authorize_guild_admin_config_propagates_database_errors(db_error: Exception):
+async def test_authorize_guild_admin_server_config_propagates_database_errors(db_error: Exception):
     context = _make_context()
 
     with (
         patch("handlers.common.authorize_server_admin", new=AsyncMock(side_effect=db_error)),
         pytest.raises(type(db_error)) as exc_info,
     ):
-        await authorize_guild_admin_config(context=context)
+        await authorize_guild_admin_server_config(context=context)
 
     assert exc_info.value is db_error
     context.reply.assert_not_awaited()
 
 
-async def test_authorize_guild_admin_config_logs_and_replies_on_non_db_error(caplog: pytest.LogCaptureFixture):
+async def test_authorize_guild_admin_server_config_logs_and_replies_on_non_db_error(caplog: pytest.LogCaptureFixture):
     context = _make_context()
 
     with (
         caplog.at_level(logging.ERROR),
         patch("handlers.common.authorize_server_admin", new=AsyncMock(side_effect=RuntimeError("bad config"))),
     ):
-        result = await authorize_guild_admin_config(context=context)
+        result = await authorize_guild_admin_server_config(context=context)
 
     assert result is None
     args, _kwargs = _assert_non_pinging_reply(context)
-    assert args == (CONFIG_LOAD_ERROR,)
+    assert args == (SERVER_CONFIG_LOAD_ERROR,)
     assert "Failed to load server config for server 111" in caplog.text
 
 
@@ -174,7 +174,7 @@ async def test_is_authorized_admin(returned_config: ServerConfig | None, expecte
     context = _make_context()
 
     with patch(
-        "handlers.common.authorize_guild_admin_config", new=AsyncMock(return_value=returned_config)
+        "handlers.common.authorize_guild_admin_server_config", new=AsyncMock(return_value=returned_config)
     ) as mock_auth:
         result = await is_authorized_admin(context=context)
 
@@ -190,7 +190,7 @@ async def test_reply_mention_usage_in_guild_and_dm():
     with patch(
         "handlers.common.get_embed_color", new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value)
     ) as mock_color:
-        await reply_mention_usage(bot=bot, context=guild_context, doc=CONFIG_COMMAND_DOCS, command_path="config")
+        await reply_mention_usage(bot=bot, context=guild_context, doc=SERVER_CONFIG_COMMAND_DOCS, command_path="config")
 
     mock_color.assert_awaited_once_with(guild_id=111)
     args, kwargs = _assert_non_pinging_reply(guild_context)
@@ -205,7 +205,7 @@ async def test_reply_mention_usage_in_guild_and_dm():
     with patch(
         "handlers.common.get_embed_color", new=AsyncMock(return_value=EmbedColor.AQUA.hex_value)
     ) as mock_dm_color:
-        await reply_mention_usage(bot=bot, context=dm_context, doc=CONFIG_COMMAND_DOCS, command_path="config")
+        await reply_mention_usage(bot=bot, context=dm_context, doc=SERVER_CONFIG_COMMAND_DOCS, command_path="config")
 
     mock_dm_color.assert_awaited_once_with(guild_id=None)
     dm_args, dm_kwargs = _assert_non_pinging_reply(dm_context)
@@ -221,7 +221,7 @@ async def test_reply_mention_usage_top_level_omits_command_path():
     guild_context.guild.me.display_name = "GuildBot"
 
     with patch("handlers.common.get_embed_color", new=AsyncMock(return_value=EmbedColor.GREEN.hex_value)) as mock_color:
-        await reply_mention_usage(bot=bot, context=guild_context, doc=CONFIG_COMMAND_DOCS)
+        await reply_mention_usage(bot=bot, context=guild_context, doc=SERVER_CONFIG_COMMAND_DOCS)
 
     mock_color.assert_awaited_once_with(guild_id=111)
     args, kwargs = _assert_non_pinging_reply(guild_context)
@@ -240,13 +240,13 @@ async def test_reply_admin_group_usage_authorizes_and_uses_config_color():
     unauthorized_context = _make_context()
 
     with (
-        patch("handlers.common.authorize_guild_admin_config", new=AsyncMock(return_value=None)),
+        patch("handlers.common.authorize_guild_admin_server_config", new=AsyncMock(return_value=None)),
         patch("handlers.common.get_embed_color", new=AsyncMock()) as mock_get_color,
     ):
         await reply_admin_group_usage(
             bot=bot,
             context=unauthorized_context,
-            doc=CONFIG_COMMAND_DOCS,
+            doc=SERVER_CONFIG_COMMAND_DOCS,
             command_path="config",
         )
 
@@ -258,13 +258,13 @@ async def test_reply_admin_group_usage_authorizes_and_uses_config_color():
     config = make_server_config(server_id=111, embed_color=EmbedColor.GOLD, admin_role_ids=[999])
 
     with (
-        patch("handlers.common.authorize_guild_admin_config", new=AsyncMock(return_value=config)) as mock_auth,
+        patch("handlers.common.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)) as mock_auth,
         patch("handlers.common.get_embed_color", new=AsyncMock()) as mock_get_color,
     ):
         await reply_admin_group_usage(
             bot=bot,
             context=authorized_context,
-            doc=CONFIG_COMMAND_DOCS,
+            doc=SERVER_CONFIG_COMMAND_DOCS,
             command_path="config",
         )
 
@@ -294,7 +294,7 @@ async def test_mention_command_succeeded_flag_and_reply_mention_usage_return_val
         returned = await reply_mention_usage(
             bot=bot,
             context=ctx_for_reply,
-            doc=CONFIG_COMMAND_DOCS,
+            doc=SERVER_CONFIG_COMMAND_DOCS,
             command_path="config",
         )
     assert returned is sent_message
@@ -306,7 +306,7 @@ async def test_mention_command_succeeded_flag_and_reply_mention_usage_return_val
         failed = await reply_mention_usage(
             bot=bot,
             context=ctx_for_reply,
-            doc=CONFIG_COMMAND_DOCS,
+            doc=SERVER_CONFIG_COMMAND_DOCS,
             command_path="config",
         )
     assert failed is None

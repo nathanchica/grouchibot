@@ -8,7 +8,7 @@ import discord
 from data.server_config.models import ServerConfig
 from services.context import GuildContext
 from services.server_config.actions import process_emoji_picker_reaction
-from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
+from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, SERVER_CONFIG_LOAD_ERROR
 from utils.emoji import extract_reaction_emoji
 from views.common import ViewContext, ViewContextMixin, format_user_restriction_notice
 from views.server_config.controls import (
@@ -315,7 +315,7 @@ class ServerConfigEditView(ViewContextMixin, discord.ui.LayoutView):
                 if outcome.status == "load_error":
                     self.exit_emoji_picker(
                         guild=guild,
-                        note=GENERIC_ERROR if outcome.is_db_error else CONFIG_LOAD_ERROR,
+                        note=GENERIC_ERROR if outcome.is_db_error else SERVER_CONFIG_LOAD_ERROR,
                     )
                     await self._safe_edit_view()
                     return
