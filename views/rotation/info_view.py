@@ -2,11 +2,18 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Literal, Self
+from uuid import UUID
 
 import discord
 
+from data.rotation.constants import MAX_ROTATION_TEAMS, RotationStatus
 from data.rotation.models import Rotation
-from data.rotation.types import RotationMembersPage, RotationSummary
+from data.rotation.types import (
+    RotationMembersPage,
+    RotationSlotSummary,
+    RotationSummary,
+    RotationTeamSummary,
+)
 from services.context import GuildContext
 from services.rotation.errors import RotationError, RotationErrorCode
 from services.rotation.members import (
@@ -15,10 +22,12 @@ from services.rotation.members import (
     load_rotation_members_page,
 )
 from services.rotation.rotations import build_rotation_summary, load_rotation_info_card
+from services.rotation.slots import load_rotation_team_inspector
 from services.rotation.types import (
     RotationId,
     RotationRef,
     RotationRosterMemberEntry,
+    RotationTeamInspectorData,
 )
 from utils.constants import GENERIC_ERROR
 from utils.interactions import (
@@ -26,6 +35,7 @@ from utils.interactions import (
     send_deferred_ephemeral_notice,
     send_ephemeral_notice,
 )
+from utils.text import normalize_single_line
 from utils.user import resolve_display_names
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
@@ -38,13 +48,13 @@ from views.common import (
     sanitize_db_error_message,
 )
 from views.rotation.formatting.cards import (
-    format_rotation_info_channel,
+    build_rotation_info_sections,
+    build_rotation_team_inspector_sections,
     format_rotation_info_header,
-    format_rotation_info_leaders,
-    format_rotation_info_teams,
     format_rotation_members_roster,
 )
 from views.rotation.formatting.common import (
+    MAX_ROTATION_INLINE_SLOTS,
     ROTATION_MEMBERS_PAGE_SIZE,
     ROTATION_NO_LONGER_EXISTS_ERROR,
     ROTATION_VIEW_TIMEOUT_SECONDS,
@@ -58,7 +68,44 @@ from views.rotation.formatting.notices import (
 
 logger = logging.getLogger(__name__)
 
-RotationInfoViewMode = Literal["info", "roster"]
+RotationInfoViewMode = Literal["info", "team", "roster"]
+_DISCORD_SELECT_TEXT_MAX_LENGTH = 100
+
+
+def _truncate_select_text(*, text: str, fallback: str) -> str:
+    """Normalizes and caps plain Discord SelectOption label/description text at 100 chars."""
+    normalized = normalize_single_line(text=text) or fallback
+    if len(normalized) <= _DISCORD_SELECT_TEXT_MAX_LENGTH:
+        return normalized
+    return f"{normalized[: _DISCORD_SELECT_TEXT_MAX_LENGTH - 1]}…"
+
+
+def _build_team_select_options(
+    *,
+    teams: Sequence[RotationTeamSummary],
+    status: RotationStatus,
+    selected_team_id: UUID | None,
+) -> list[discord.SelectOption]:
+    """Builds up to 25 SelectOptions ordered by `team.sort_order ASC` for the team inspector."""
+    ordered = sorted(teams, key=lambda item: item.sort_order)[:MAX_ROTATION_TEAMS]
+    options: list[discord.SelectOption] = []
+    for index, team in enumerate(ordered, start=1):
+        label = _truncate_select_text(text=team.name, fallback=f"Team {index}")
+        if status is RotationStatus.RUNNING:
+            description = f"{team.active_slot_count}/{team.slot_count} active"
+        else:
+            slot_noun = "slot" if team.slot_count == 1 else "slots"
+            seeded_suffix = f", {team.seeded_slot_count} seeded" if team.seeded_slot_count > 0 else ""
+            description = f"{team.slot_count} {slot_noun}{seeded_suffix}"
+        options.append(
+            discord.SelectOption(
+                label=label,
+                value=str(team.team_id),
+                description=_truncate_select_text(text=description, fallback="0 slots"),
+                default=(selected_team_id is not None and team.team_id == selected_team_id),
+            )
+        )
+    return options
 
 
 class _RotationJoinButton(discord.ui.Button["RotationInfoView"]):
@@ -284,8 +331,145 @@ class _RotationReturnToInfoButton(discord.ui.Button["RotationInfoView"]):
         await edit_view_from_interaction(interaction=interaction, view=view)
 
 
+class _RotationOverviewButton(discord.ui.Button["RotationInfoView"]):
+    def __init__(self) -> None:
+        super().__init__(label="All Teams", style=discord.ButtonStyle.secondary)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view = self.view
+        if view is None:
+            return
+        view._capture_message(interaction=interaction)
+
+        if not await defer_and_authorize_caller_interaction(
+            interaction=interaction,
+            author_id=view.author_id,
+            caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
+        ):
+            return
+
+        ctx = view.sync_guild_context(interaction=interaction)
+        try:
+            data = await load_rotation_info_card(
+                ctx=ctx,
+                rotation=RotationRef.by_id(view.rotation_id),
+                existing_display_names=view.display_names,
+            )
+        except RotationError as err:
+            if err.code is RotationErrorCode.ROTATION_NOT_FOUND:
+                await view.handle_rotation_missing(interaction)
+                return
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=format_rotation_error_message(error=err),
+            )
+            return
+        except Exception as err:
+            logger.exception(
+                "Failed to return to rotation overview on card %s in server %s",
+                view.rotation_id,
+                ctx.guild_id,
+            )
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
+            )
+            return
+
+        view.display_names.update(data.display_names)
+        view.set_summary_data(summary=data.summary)
+        await edit_view_from_interaction(interaction=interaction, view=view)
+
+
+class _RotationTeamInspectorSelect(discord.ui.Select["RotationInfoView"]):
+    def __init__(
+        self,
+        *,
+        teams: Sequence[RotationTeamSummary],
+        status: RotationStatus,
+        selected_team_id: UUID | None,
+    ) -> None:
+        super().__init__(
+            placeholder="Select a team to inspect...",
+            min_values=1,
+            max_values=1,
+            options=_build_team_select_options(
+                teams=teams,
+                status=status,
+                selected_team_id=selected_team_id,
+            ),
+        )
+
+    def sync_options(
+        self,
+        *,
+        teams: Sequence[RotationTeamSummary],
+        status: RotationStatus,
+        selected_team_id: UUID | None,
+    ) -> None:
+        """Refreshes dropdown options and marks the inspected team as default."""
+        self.options = _build_team_select_options(
+            teams=teams,
+            status=status,
+            selected_team_id=selected_team_id,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view = self.view
+        if view is None:
+            return
+        view._capture_message(interaction=interaction)
+
+        if not await defer_and_authorize_caller_interaction(
+            interaction=interaction,
+            author_id=view.author_id,
+            caller_error=CALLER_ONLY_USER_CONTROL_ERROR,
+        ):
+            return
+
+        if not self.values:
+            return
+        selected_raw = self.values[0]
+        ctx = view.sync_guild_context(interaction=interaction)
+
+        try:
+            data = await load_rotation_team_inspector(
+                ctx=ctx,
+                rotation=RotationRef.by_id(view.rotation_id),
+                team_id=selected_raw,
+                existing_display_names=view.display_names,
+            )
+        except RotationError as err:
+            if err.code is RotationErrorCode.ROTATION_NOT_FOUND:
+                await view.handle_rotation_missing(interaction)
+                return
+            if err.code is RotationErrorCode.TEAM_NOT_FOUND:
+                # Team was deleted concurrently: refresh the card back to Overview mode and notify the caller.
+                await view._handle_missing_inspected_team(interaction=interaction, team_error=err)
+                return
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=format_rotation_error_message(error=err),
+            )
+            return
+        except Exception as err:
+            logger.exception(
+                "Failed to load team inspector on card %s in server %s",
+                view.rotation_id,
+                ctx.guild_id,
+            )
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
+            )
+            return
+
+        view._apply_team_inspector_data(data=data)
+        await edit_view_from_interaction(interaction=interaction, view=view)
+
+
 class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
-    """Live-refreshing rotation card keyed by `rotation.id` supporting Info and 15-member Roster modes."""
+    """Live-refreshing rotation card keyed by `rotation.id` supporting Info, Team Inspector, and Roster modes."""
 
     def __init__(
         self,
@@ -295,6 +479,8 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
         display_names: Mapping[str, str] | None = None,
         members_page: RotationMembersPage | None = None,
         roster_entries: Sequence[RotationRosterMemberEntry] = (),
+        inspected_team_id: UUID | None = None,
+        inspected_slots: Sequence[RotationSlotSummary] = (),
         mode: RotationInfoViewMode = "info",
         page_size: int = ROTATION_MEMBERS_PAGE_SIZE,
         known_role_id: int | None = None,
@@ -306,6 +492,11 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
             raise ValueError("page_size must be a positive integer")
         if mode == "roster" and members_page is None:
             raise ValueError("members_page is required when mode='roster'")
+        if mode == "team":
+            if inspected_team_id is None:
+                raise ValueError("inspected_team_id is required when mode='team'")
+            if not any(team.team_id == inspected_team_id for team in summary.teams):
+                raise ValueError("inspected_team_id must match a team in summary.teams")
 
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx
@@ -313,6 +504,8 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
         self.summary = summary
         self.members_page = members_page
         self.roster_entries: tuple[RotationRosterMemberEntry, ...] = tuple(roster_entries)
+        self.inspected_team_id: UUID | None = inspected_team_id if mode == "team" else None
+        self.inspected_slots: tuple[RotationSlotSummary, ...] = tuple(inspected_slots) if mode == "team" else ()
         self.display_names: dict[str, str] = dict(display_names) if display_names is not None else {}
         self.mode: RotationInfoViewMode = mode
         self._known_role_id = known_role_id
@@ -328,6 +521,12 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
         self.join_button = _RotationJoinButton()
         self.view_roster_button = _RotationViewRosterButton()
         self.leave_button = _RotationLeaveButton()
+        self.overview_button = _RotationOverviewButton()
+        self.team_select = _RotationTeamInspectorSelect(
+            teams=summary.teams,
+            status=summary.status,
+            selected_team_id=self.inspected_team_id,
+        )
 
         self.prev_button = _RotationRosterPaginationButton(label="◀ Previous", delta=-1)
         self.rotation_info_button = _RotationReturnToInfoButton()
@@ -355,10 +554,19 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
         if fallback_user is not None and isinstance(raw_display, str) and raw_display.strip():
             seed_names[str(fallback_user.id)] = raw_display.strip()
 
+        user_ids: list[int] = list(summary.leader_ids)
+        if summary.slot_count <= MAX_ROTATION_INLINE_SLOTS:
+            for team in summary.teams:
+                for slot in team.slots:
+                    if slot.seeded_user_id is not None:
+                        user_ids.append(slot.seeded_user_id)
+                    if slot.active_user_id is not None:
+                        user_ids.append(slot.active_user_id)
+
         resolved = await resolve_display_names(
             guild=view_ctx.guild,
             bot=view_ctx.bot,
-            user_ids=summary.leader_ids,
+            user_ids=tuple(dict.fromkeys(user_ids)),
             existing=seed_names,
         )
         return cls(
@@ -381,9 +589,17 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
             self.join_button,
             self.view_roster_button,
             self.leave_button,
+            self.overview_button,
             self.rotation_info_button,
         ):
             button.disabled = inactive
+
+        self.team_select.disabled = inactive
+        self.team_select.sync_options(
+            teams=self.summary.teams,
+            status=self.summary.status,
+            selected_team_id=self.inspected_team_id,
+        )
 
         if inactive:
             self.prev_button.disabled = True
@@ -392,9 +608,19 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
         self.prev_button.disabled = self.page <= 0
         self.next_button.disabled = self.page >= self.total_pages - 1
 
+    def _should_show_team_select(self) -> bool:
+        return self.summary.slot_count > MAX_ROTATION_INLINE_SLOTS and len(self.team_select.options) > 0
+
     def _build_active_action_row(self) -> discord.ui.ActionRow:
         if self.mode == "info":
             return discord.ui.ActionRow(
+                self.join_button,
+                self.view_roster_button,
+                self.leave_button,
+            )
+        if self.mode == "team":
+            return discord.ui.ActionRow(
+                self.overview_button,
                 self.join_button,
                 self.view_roster_button,
                 self.leave_button,
@@ -412,12 +638,34 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
         self.mode = "info"
         self._known_role_id = None
         self.summary = summary
+        self.inspected_team_id = None
+        self.inspected_slots = ()
         self.members_page = None
         self.roster_entries = ()
         self.total_pages = 1
         self.page = 0
         self._sync_buttons()
         self.render_info_layout()
+
+    def set_team_inspector_data(
+        self,
+        *,
+        summary: RotationSummary,
+        team: RotationTeamSummary,
+        slots: Sequence[RotationSlotSummary],
+    ) -> None:
+        """Switches the card to Team Inspector mode for the selected team."""
+        self.mode = "team"
+        self._known_role_id = None
+        self.summary = summary
+        self.inspected_team_id = team.team_id
+        self.inspected_slots = tuple(slots)
+        self.members_page = None
+        self.roster_entries = ()
+        self.total_pages = 1
+        self.page = 0
+        self._sync_buttons()
+        self.render_team_inspector_layout()
 
     def set_roster_page_data(
         self,
@@ -429,6 +677,8 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
         """Switches the card to Roster mode with the loaded member page and character entries."""
         self.mode = "roster"
         self._known_role_id = None
+        self.inspected_team_id = None
+        self.inspected_slots = ()
         self.members_page = members_page
         self.roster_entries = tuple(entries)
         self.summary = replace(summary, member_count=members_page.total_count)
@@ -439,25 +689,23 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
         self.render_roster_layout()
 
     def render_active_layout(self) -> None:
-        """Re-renders whichever mode (`info` or `roster`) is currently active."""
+        """Re-renders whichever mode (`info`, `team`, or `roster`) is currently active."""
         if self.mode == "roster" and self.members_page is not None:
             self.render_roster_layout()
+            return
+        if self.mode == "team" and self.inspected_team_id is not None:
+            self.render_team_inspector_layout()
             return
         self.render_info_layout()
 
     def render_info_layout(self) -> None:
         """Builds and mounts the Rotation Info Mode layout container."""
-        header_text = format_rotation_info_header(
+        header_text, channel_text, leaders_text, teams_text = build_rotation_info_sections(
             summary=self.summary,
+            display_names=self.display_names,
             guild=self.guild,
             known_role_id=self._known_role_id,
         )
-        channel_text = format_rotation_info_channel(channel_id=self.summary.channel_id)
-        leaders_text = format_rotation_info_leaders(
-            leader_ids=self.summary.leader_ids,
-            display_names=self.display_names,
-        )
-        teams_text = format_rotation_info_teams(teams=self.summary.teams)
         container_items: list[discord.ui.Item] = [
             discord.ui.TextDisplay(header_text),
             discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
@@ -468,6 +716,54 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
             (
                 discord.ui.TextDisplay(leaders_text),
                 discord.ui.TextDisplay(teams_text),
+            )
+        )
+        if self._should_show_team_select():
+            container_items.append(discord.ui.ActionRow(self.team_select))
+        container_items.extend(
+            (
+                discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+                self._build_active_action_row(),
+            )
+        )
+        self.container = discord.ui.Container(
+            *container_items,
+            accent_color=self.embed_color,
+        )
+        self.clear_items()
+        self.add_item(self.container)
+
+    def render_team_inspector_layout(self) -> None:
+        """Builds and mounts the Single-Team Inspector Mode layout container."""
+        inspected_team = next(
+            (team for team in self.summary.teams if team.team_id == self.inspected_team_id),
+            None,
+        )
+        if inspected_team is None:
+            self.mode = "info"
+            self.inspected_team_id = None
+            self.inspected_slots = ()
+            self._sync_buttons()
+            self.render_info_layout()
+            return
+
+        header_text, team_text = build_rotation_team_inspector_sections(
+            summary=self.summary,
+            team=inspected_team,
+            slots=self.inspected_slots,
+            display_names=self.display_names,
+            guild=self.guild,
+            known_role_id=self._known_role_id,
+        )
+        container_items: list[discord.ui.Item] = [
+            discord.ui.TextDisplay(header_text),
+            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+            discord.ui.TextDisplay(team_text),
+        ]
+        if self._should_show_team_select():
+            container_items.append(discord.ui.ActionRow(self.team_select))
+        container_items.extend(
+            (
                 discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
                 self._build_active_action_row(),
             )
@@ -526,6 +822,62 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
         self.clear_items()
         self.add_item(self.container)
 
+    def _apply_team_inspector_data(self, *, data: RotationTeamInspectorData) -> None:
+        """Applies loaded inspector data or falls back to inline Overview mode when slots <= 25."""
+        self.display_names.update(data.display_names)
+        if data.summary.slot_count <= MAX_ROTATION_INLINE_SLOTS:
+            # Fall back to inline Overview mode once total configured slots fit inline.
+            self.set_summary_data(summary=data.summary)
+            return
+        self.set_team_inspector_data(
+            summary=data.summary,
+            team=data.team,
+            slots=data.slots,
+        )
+
+    async def _handle_missing_inspected_team(
+        self,
+        *,
+        interaction: discord.Interaction,
+        team_error: RotationError,
+    ) -> None:
+        """Refreshes back to Overview mode and notifies the caller when an inspected team was deleted."""
+        ctx = self.sync_guild_context(interaction=interaction)
+        try:
+            info_data = await load_rotation_info_card(
+                ctx=ctx,
+                rotation=RotationRef.by_id(self.rotation_id),
+                existing_display_names=self.display_names,
+            )
+        except RotationError as err:
+            if err.code is RotationErrorCode.ROTATION_NOT_FOUND:
+                await self.handle_rotation_missing(interaction)
+                return
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=format_rotation_error_message(error=err),
+            )
+            return
+        except Exception as err:
+            logger.exception(
+                "Failed to reload rotation overview after missing team on card %s in server %s",
+                self.rotation_id,
+                ctx.guild_id,
+            )
+            await send_ephemeral_notice(
+                interaction=interaction,
+                message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
+            )
+            return
+
+        self.display_names.update(info_data.display_names)
+        self.set_summary_data(summary=info_data.summary)
+        await edit_view_from_interaction(interaction=interaction, view=self)
+        await send_ephemeral_notice(
+            interaction=interaction,
+            message=format_rotation_error_message(error=team_error),
+        )
+
     async def _load_active_mode_data(
         self,
         *,
@@ -540,6 +892,30 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
             )
             self.display_names.update(info_data.display_names)
             self.set_summary_data(summary=info_data.summary)
+            return
+
+        if self.mode == "team" and target_page is None and self.inspected_team_id is not None:
+            try:
+                inspector_data = await load_rotation_team_inspector(
+                    ctx=ctx,
+                    rotation=RotationRef.by_id(self.rotation_id),
+                    team_id=self.inspected_team_id,
+                    existing_display_names=self.display_names,
+                )
+            except RotationError as err:
+                if err.code is RotationErrorCode.TEAM_NOT_FOUND:
+                    # Inspected team was deleted concurrently: fall back to Overview mode.
+                    info_data = await load_rotation_info_card(
+                        ctx=ctx,
+                        rotation=RotationRef.by_id(self.rotation_id),
+                        existing_display_names=self.display_names,
+                    )
+                    self.display_names.update(info_data.display_names)
+                    self.set_summary_data(summary=info_data.summary)
+                    return
+                raise
+
+            self._apply_team_inspector_data(data=inspector_data)
             return
 
         requested_page = self.page if target_page is None else target_page

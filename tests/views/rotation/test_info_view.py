@@ -8,8 +8,13 @@ import discord
 import pytest
 
 from data.party.constants import PartyAccess
-from data.rotation.constants import RotationStatus
-from data.rotation.types import RotationMembersPage, RotationSummary, RotationTeamSummary
+from data.rotation.constants import RotationCheckinStatus, RotationStatus
+from data.rotation.types import (
+    RotationMembersPage,
+    RotationSlotSummary,
+    RotationSummary,
+    RotationTeamSummary,
+)
 from services.rotation.errors import RotationError
 from services.rotation.types import (
     JoinRotationResult,
@@ -18,6 +23,7 @@ from services.rotation.types import (
     RotationMembersViewData,
     RotationPrerequisiteFailure,
     RotationRosterMemberEntry,
+    RotationTeamInspectorData,
 )
 from tests.factories import make_party_member, make_rotation
 from utils.interactions import DeferredNoticeMode
@@ -350,3 +356,430 @@ async def test_rotation_info_view_roster_pagination_and_timeout(monkeypatch: pyt
         eph_inter.edit_original_response.assert_awaited_once()
     finally:
         view.stop()
+
+
+def _has_select(item: object) -> bool:
+    if isinstance(item, discord.ui.Select):
+        return True
+    return any(_has_select(child) for child in getattr(item, "children", ()))
+
+
+def _make_26_slot_summary(*, status: RotationStatus = RotationStatus.STOPPED) -> RotationSummary:
+    team_1_id = uuid4()
+    team_2_id = uuid4()
+    return RotationSummary(
+        rotation_id=uuid4(),
+        server_id=1,
+        name="Henesys Map",
+        alias="hene",
+        access=PartyAccess.PUBLIC,
+        description="24/7 grind",
+        role_id=888,
+        channel_id=555,
+        status=status,
+        horizon_end_utc=None,
+        sticky_message_id=None,
+        started_at=None,
+        leader_ids=(100,),
+        member_count=5,
+        teams=(
+            RotationTeamSummary(
+                team_id=team_1_id,
+                name="ch19",
+                sort_order=1,
+                slot_count=20,
+                seeded_slot_count=5,
+                active_slot_count=12,
+            ),
+            RotationTeamSummary(
+                team_id=team_2_id,
+                name="ch20",
+                sort_order=2,
+                slot_count=6,
+                seeded_slot_count=0,
+                active_slot_count=4,
+            ),
+        ),
+    )
+
+
+async def test_rotation_info_view_inline_vs_compact_and_team_inspector_flow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    monkeypatch.setattr(info_module, "defer_and_authorize_guild_user_interaction", _defer_auth_ok)
+
+    # 1. Mode="team" validation guards.
+    base_summary = _make_summary()
+    view_ctx = ViewContext(author_id=100)
+    with pytest.raises(ValueError, match="inspected_team_id is required"):
+        RotationInfoView(view_ctx=view_ctx, summary=base_summary, mode="team")
+    with pytest.raises(ValueError, match="must match a team"):
+        RotationInfoView(view_ctx=view_ctx, summary=base_summary, mode="team", inspected_team_id=uuid4())
+
+    # 2. Inline slot mode (<= 25 slots) renders slots inline without mounting a Team Select.
+    t1_id = uuid4()
+    inline_summary = RotationSummary(
+        rotation_id=uuid4(),
+        server_id=1,
+        name="Henesys Map",
+        alias="hene",
+        access=PartyAccess.PUBLIC,
+        description=None,
+        role_id=None,
+        channel_id=555,
+        status=RotationStatus.RUNNING,
+        horizon_end_utc=None,
+        sticky_message_id=None,
+        started_at=None,
+        leader_ids=(100,),
+        member_count=3,
+        teams=(
+            RotationTeamSummary(
+                team_id=t1_id,
+                name="ch19",
+                sort_order=1,
+                slot_count=2,
+                slots=(
+                    RotationSlotSummary(
+                        slot_id=uuid4(),
+                        team_id=t1_id,
+                        name="Top",
+                        sort_order=1,
+                        active_user_id=200,
+                        active_checkin_status=RotationCheckinStatus.SEEKING_FILL,
+                        priority_count=2,
+                    ),
+                    RotationSlotSummary(
+                        slot_id=uuid4(),
+                        team_id=t1_id,
+                        name="Bottom",
+                        sort_order=2,
+                    ),
+                ),
+                active_slot_count=1,
+            ),
+        ),
+    )
+    inline_view = RotationInfoView(
+        view_ctx=view_ctx,
+        summary=inline_summary,
+        display_names={"100": "Alice", "200": "Bob"},
+    )
+    try:
+        assert _has_select(inline_view.container) is False
+        inline_text = _collect_text(inline_view.container)
+        assert "**Top** - [Bob](https://discord.com/users/200) [Needs Cover] • 2 priority" in inline_text
+        assert "**Bottom** - OPEN" in inline_text
+    finally:
+        inline_view.stop()
+
+    # 3. Compact summary mode (26 slots) mounts Team Select and transitions to Team Inspector.
+    compact_summary = _make_26_slot_summary(status=RotationStatus.STOPPED)
+    team_1, team_2 = compact_summary.teams
+    team_2_slots = tuple(
+        RotationSlotSummary(
+            slot_id=uuid4(),
+            team_id=team_2.team_id,
+            name=f"Slot {idx}",
+            sort_order=idx,
+            seeded_user_id=100 if idx == 1 else None,
+            seeded_duration_seconds=5400 if idx == 1 else None,
+            priority_count=1 if idx == 2 else 0,
+        )
+        for idx in range(1, 7)
+    )
+    inspector_data = RotationTeamInspectorData(
+        summary=compact_summary,
+        team=team_2,
+        slots=team_2_slots,
+        display_names={"100": "Alice"},
+    )
+    monkeypatch.setattr(info_module, "load_rotation_team_inspector", AsyncMock(return_value=inspector_data))
+    monkeypatch.setattr(
+        info_module,
+        "load_rotation_info_card",
+        AsyncMock(return_value=RotationInfoCardData(summary=compact_summary, display_names={"100": "Alice"})),
+    )
+
+    view = RotationInfoView(
+        view_ctx=view_ctx,
+        summary=compact_summary,
+        display_names={"100": "Alice"},
+    )
+    try:
+        assert _has_select(view.container) is True
+        assert [opt.label for opt in view.team_select.options] == ["ch19", "ch20"]
+        assert view.team_select.options[0].description == "20 slots, 5 seeded"
+        overview_text = _collect_text(view.container)
+        assert "• **ch19** - 20 slots, 5 seeded" in overview_text
+        assert "• **ch20** - 6 slots" in overview_text
+
+        # Non-caller cannot use the Team Select dropdown.
+        other_inter = _make_interaction(user_id=999)
+        view.team_select._values = [str(team_2.team_id)]
+        await view.team_select.callback(other_inter)  # type: ignore[arg-type]
+        assert other_inter.response.send_message.await_args.args[0] == CALLER_ONLY_USER_CONTROL_ERROR
+        assert view.mode == "info"
+
+        # Caller selects ch20 -> enters Team Inspector mode (Channel & Leaders omitted, All Teams visible).
+        select_inter = _make_interaction(user_id=100)
+        view.team_select._values = [str(team_2.team_id)]
+        await view.team_select.callback(select_inter)  # type: ignore[arg-type]
+        assert view.mode == "team"
+        assert view.inspected_team_id == team_2.team_id
+        assert [opt.default for opt in view.team_select.options] == [False, True]
+        inspector_text = _collect_text(view.container)
+        assert "### ch20 (6 slots)" in inspector_text
+        assert "**Slot 1** - Seeded: [Alice](https://discord.com/users/100) (1h 30m)" in inspector_text
+        assert "**Slot 2** - OPEN • 1 priority" in inspector_text
+        assert "### Channel" not in inspector_text
+        assert "### Leaders" not in inspector_text
+
+        # Join while in Team Inspector mode preserves Team Inspector mode when still > 25 slots.
+        rot = make_rotation(id=compact_summary.rotation_id, server_id=1, name="Henesys Map", alias="hene")
+        now = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+        monkeypatch.setattr(
+            info_module,
+            "join_server_rotation",
+            AsyncMock(
+                return_value=JoinRotationResult(
+                    rotation=rot,
+                    member=make_party_member(party_id=rot.id, user_id=200, joined_at=now),
+                    active_character_name="HeroMain",
+                )
+            ),
+        )
+        updated_compact = replace(compact_summary, member_count=6)
+        monkeypatch.setattr(
+            info_module,
+            "load_rotation_team_inspector",
+            AsyncMock(
+                return_value=RotationTeamInspectorData(
+                    summary=updated_compact,
+                    team=team_2,
+                    slots=team_2_slots,
+                    display_names={"100": "Alice"},
+                )
+            ),
+        )
+        join_inter = _make_interaction(user_id=200)
+        await view.join_button.callback(join_inter)  # type: ignore[arg-type]
+        assert view.mode == "team"
+        assert view.summary.member_count == 6
+
+        # All Teams button enforces caller check and returns cleanly to Overview mode.
+        other_overview_inter = _make_interaction(user_id=999)
+        await view.overview_button.callback(other_overview_inter)  # type: ignore[arg-type]
+        assert other_overview_inter.response.send_message.await_args.args[0] == CALLER_ONLY_USER_CONTROL_ERROR
+        assert view.mode == "team"
+
+        overview_inter = _make_interaction(user_id=100)
+        await view.overview_button.callback(overview_inter)  # type: ignore[arg-type]
+        assert view.mode == "info"
+        assert view.inspected_team_id is None
+        assert _has_select(view.container) is True
+
+        # Re-enter Team Inspector mode, then verify Leave falls back to Overview when <= 25 slots remain.
+        monkeypatch.setattr(info_module, "load_rotation_team_inspector", AsyncMock(return_value=inspector_data))
+        reselect_inter = _make_interaction(user_id=100)
+        view.team_select._values = [str(team_2.team_id)]
+        await view.team_select.callback(reselect_inter)  # type: ignore[arg-type]
+        assert view.mode == "team"
+
+        monkeypatch.setattr(
+            info_module,
+            "leave_server_rotation",
+            AsyncMock(return_value=LeaveRotationResult(rotation=rot)),
+        )
+        shrunk_summary = replace(
+            compact_summary,
+            teams=(replace(team_1, slot_count=10, seeded_slot_count=0), team_2),
+        )
+        monkeypatch.setattr(
+            info_module,
+            "load_rotation_team_inspector",
+            AsyncMock(
+                return_value=RotationTeamInspectorData(
+                    summary=shrunk_summary,
+                    team=team_2,
+                    slots=team_2_slots,
+                    display_names={"100": "Alice"},
+                )
+            ),
+        )
+        leave_inter = _make_interaction(user_id=200)
+        await view.leave_button.callback(leave_inter)  # type: ignore[arg-type]
+        assert view.mode == "info"
+        assert _has_select(view.container) is False
+
+        # Concurrent shrink to <= 25 slots on Team Select falls back to inline Overview mode.
+        view.set_summary_data(summary=compact_summary)
+        shrunk_inline_summary = replace(
+            compact_summary,
+            teams=(
+                replace(team_1, slot_count=10, seeded_slot_count=0),
+                replace(team_2, slots=team_2_slots),
+            ),
+        )
+        monkeypatch.setattr(
+            info_module,
+            "load_rotation_team_inspector",
+            AsyncMock(
+                return_value=RotationTeamInspectorData(
+                    summary=shrunk_inline_summary,
+                    team=team_2,
+                    slots=team_2_slots,
+                    display_names={"100": "Alice"},
+                )
+            ),
+        )
+        shrink_select_inter = _make_interaction(user_id=100)
+        view.team_select._values = [str(team_2.team_id)]
+        await view.team_select.callback(shrink_select_inter)  # type: ignore[arg-type]
+        assert view.mode == "info"
+        assert view.inspected_team_id is None
+        assert _has_select(view.container) is False
+        shrunk_text = _collect_text(view.container)
+        assert "### Channel" in shrunk_text
+        assert "### Leaders" in shrunk_text
+        assert "**Slot 1** - Seeded: [Alice](https://discord.com/users/100) (1h 30m)" in shrunk_text
+
+        # Concurrent team deletion on Team Select refreshes back to Overview with ephemeral error notice.
+        view.set_summary_data(summary=compact_summary)
+        monkeypatch.setattr(
+            info_module,
+            "load_rotation_team_inspector",
+            AsyncMock(side_effect=RotationError.team_not_found(team_name="ch20", alias="hene")),
+        )
+        missing_team_inter = _make_interaction(user_id=100)
+        view.team_select._values = [str(team_2.team_id)]
+        await view.team_select.callback(missing_team_inter)  # type: ignore[arg-type]
+        assert view.mode == "info"
+        assert "Could not find team" in missing_team_inter.followup.send.await_args.args[0]
+
+        # Concurrent team deletion during Join refresh also falls back to Overview cleanly.
+        view.set_team_inspector_data(summary=compact_summary, team=team_2, slots=team_2_slots)
+        join_fallback_inter = _make_interaction(user_id=200)
+        await view.join_button.callback(join_fallback_inter)  # type: ignore[arg-type]
+        assert view.mode == "info"
+
+        # Timeout disables Team Select and All Teams button.
+        msg_obj = SimpleNamespace(id=777, edit=AsyncMock())
+        view.message = msg_obj  # type: ignore[assignment]
+        view.set_team_inspector_data(summary=compact_summary, team=team_2, slots=team_2_slots)
+        await view.on_timeout()
+        assert view.team_select.disabled is True
+        assert view.overview_button.disabled is True
+        msg_obj.edit.assert_awaited_once()
+    finally:
+        view.stop()
+
+
+def test_worst_case_rotation_info_view_stays_strictly_under_4000_chars() -> None:
+    rot_id = uuid4()
+    leader_ids = tuple(100_000_000_000_000_000 + idx for idx in range(25))
+    leader_names = {str(uid): "*" * 30 for uid in leader_ids}
+
+    # 1. Overview mode at 25 leaders + 25 teams x 25 slots (625 slots) with markdown-heavy max-length names.
+    teams_625 = tuple(
+        RotationTeamSummary(
+            team_id=uuid4(),
+            name="*" * 50,
+            sort_order=idx + 1,
+            slot_count=25,
+            seeded_slot_count=25,
+            active_slot_count=25,
+        )
+        for idx in range(25)
+    )
+    summary_625 = RotationSummary(
+        rotation_id=rot_id,
+        server_id=1,
+        name="*" * 50,
+        alias="_" * 8,
+        access=PartyAccess.PRIVATE,
+        description="*" * 50,
+        role_id=999_999_999_999_999_999,
+        channel_id=999_999_999_999_999_999,
+        status=RotationStatus.STOPPED,
+        horizon_end_utc=None,
+        sticky_message_id=None,
+        started_at=None,
+        leader_ids=leader_ids,
+        member_count=1000,
+        teams=teams_625,
+    )
+    view_625 = RotationInfoView(
+        view_ctx=ViewContext(author_id=100, embed_color=0x112233),
+        summary=summary_625,
+        display_names=leader_names,
+    )
+    try:
+        assert view_625.content_length() < 4000
+        assert len(view_625.team_select.options) == 25
+        assert all(len(opt.label) <= 100 for opt in view_625.team_select.options)
+    finally:
+        view_625.stop()
+
+    # 2. Overview mode at 25 leaders + 25 teams x 1 slot (25 inline slots) with max-length markdown-heavy names.
+    teams_25 = tuple(
+        RotationTeamSummary(
+            team_id=uuid4(),
+            name="*" * 50,
+            sort_order=idx + 1,
+            slot_count=1,
+            slots=(
+                RotationSlotSummary(
+                    slot_id=uuid4(),
+                    team_id=uuid4(),
+                    name="*" * 30,
+                    sort_order=1,
+                    seeded_user_id=leader_ids[idx],
+                    seeded_duration_seconds=18 * 3600 + 30 * 60,
+                    priority_count=25,
+                ),
+            ),
+            seeded_slot_count=1,
+        )
+        for idx in range(25)
+    )
+    summary_25 = replace(summary_625, teams=teams_25)
+    view_25 = RotationInfoView(
+        view_ctx=ViewContext(author_id=100, embed_color=0x112233),
+        summary=summary_25,
+        display_names=leader_names,
+    )
+    try:
+        assert view_25.content_length() < 4000
+        assert _has_select(view_25.container) is False
+    finally:
+        view_25.stop()
+
+    # 3. Team Inspector mode viewing a 25-slot team with max-length 50-char team name and 30-char slot names.
+    inspected_team = teams_625[0]
+    slots_25 = tuple(
+        RotationSlotSummary(
+            slot_id=uuid4(),
+            team_id=inspected_team.team_id,
+            name="[" * 30,
+            sort_order=idx + 1,
+            active_user_id=leader_ids[idx],
+            active_checkin_status=RotationCheckinStatus.SEEKING_FILL,
+            priority_count=25,
+        )
+        for idx in range(25)
+    )
+    inspector_view = RotationInfoView(
+        view_ctx=ViewContext(author_id=100, embed_color=0x112233),
+        summary=replace(summary_625, status=RotationStatus.RUNNING),
+        display_names=leader_names,
+        inspected_team_id=inspected_team.team_id,
+        inspected_slots=slots_25,
+        mode="team",
+    )
+    try:
+        assert inspector_view.content_length() < 4000
+        assert _has_select(inspector_view.container) is True
+    finally:
+        inspector_view.stop()

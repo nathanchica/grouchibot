@@ -7,12 +7,17 @@ import pytest
 
 from data.classicrank.types import ClassicRankCharacter
 from data.party.constants import PartyAccess, PartyKind
-from data.rotation.constants import MAX_SLOT_PRIORITIES, RotationStatus
+from data.rotation.constants import (
+    MAX_SLOT_PRIORITIES,
+    RotationCheckinStatus,
+    RotationStatus,
+)
 from data.rotation.models import RotationSlot
 from data.rotation.types import (
     RotationListEntry,
     RotationListPage,
     RotationMembersPage,
+    RotationSlotSummary,
     RotationSummary,
     RotationTeamSummary,
     VacatedRotationShift,
@@ -44,18 +49,25 @@ from services.rotation.types import (
 from tests.factories import make_party_member, make_rotation, make_rotation_team
 from utils.constants import GUILD_ONLY_ERROR
 from views.rotation.formatting.cards import (
+    build_rotation_info_sections,
+    build_rotation_team_inspector_sections,
+    format_bounded_discord_text,
     format_rotation_info_channel,
     format_rotation_info_header,
     format_rotation_info_leaders,
     format_rotation_info_teams,
     format_rotation_list_body,
     format_rotation_members_roster,
+    format_rotation_slot_state,
+    format_rotation_team_inspector,
 )
 from views.rotation.formatting.common import (
     LEADERLESS_ROTATION_NOTICE,
+    MAX_LAYOUT_VIEW_TEXT_CHARS,
     ROTATION_BECAME_LEADERLESS_NOTICE,
     ROTATION_NO_LONGER_EXISTS_ERROR,
     format_rotation_access_label,
+    format_rotation_slot_duration,
     format_rotation_status_label,
 )
 from views.rotation.formatting.errors import (
@@ -364,8 +376,25 @@ def test_format_rotation_card_roster_and_list_sections() -> None:
     leaders_text = format_rotation_info_leaders(leader_ids=(100,), display_names={"100": "Alice"})
     assert "[Alice](https://discord.com/users/100)" in leaders_text
 
-    assert "*No teams configured yet.*" in format_rotation_info_teams(teams=())
-    teams_text = format_rotation_info_teams(teams=(team_1, team_2))
+    empty_teams_summary = RotationSummary(
+        rotation_id=rot_id,
+        server_id=1,
+        name="Henesys Map",
+        alias="hene",
+        access=PartyAccess.PUBLIC,
+        description=None,
+        role_id=None,
+        channel_id=555,
+        status=RotationStatus.STOPPED,
+        horizon_end_utc=None,
+        sticky_message_id=None,
+        started_at=None,
+        leader_ids=(100,),
+        member_count=1,
+        teams=(),
+    )
+    assert "*No teams configured yet.*" in format_rotation_info_teams(summary=empty_teams_summary)
+    teams_text = format_rotation_info_teams(summary=summary)
     assert "**Team 1** (1 slot)" in teams_text
     assert "**ch19** (3 slots)" in teams_text
 
@@ -678,3 +707,227 @@ def test_format_rotation_team_and_slot_confirmation_messages() -> None:
         prio_cleared,
     ):
         _assert_no_em_dash(text)
+
+
+def test_format_rotation_slot_state_inline_compact_and_inspector_sections() -> None:
+    rot_id = uuid4()
+    team_1_id = uuid4()
+    team_2_id = uuid4()
+
+    assert format_rotation_slot_duration(seconds=7200) == "2h"
+    assert format_rotation_slot_duration(seconds=5400) == "1h 30m"
+    assert format_rotation_slot_duration(seconds=1800) == "30m"
+    assert format_rotation_slot_duration(seconds=45) == "45s"
+    with pytest.raises(ValueError, match="positive integer"):
+        format_rotation_slot_duration(seconds=0)
+
+    open_slot = RotationSlotSummary(slot_id=uuid4(), team_id=team_1_id, name="Left", sort_order=1, priority_count=2)
+    seeded_slot = RotationSlotSummary(
+        slot_id=uuid4(),
+        team_id=team_1_id,
+        name="Top",
+        sort_order=2,
+        seeded_user_id=100,
+        seeded_duration_seconds=5400,
+        priority_count=1,
+    )
+    active_cover_slot = RotationSlotSummary(
+        slot_id=uuid4(),
+        team_id=team_1_id,
+        name="Bottom",
+        sort_order=3,
+        active_user_id=200,
+        active_checkin_status=RotationCheckinStatus.SEEKING_FILL,
+        priority_count=3,
+    )
+    names = {"100": "Alice", "200": "Bob"}
+
+    assert format_rotation_slot_state(slot=open_slot, status=RotationStatus.STOPPED) == "OPEN • 2 priority"
+    assert (
+        format_rotation_slot_state(slot=seeded_slot, status=RotationStatus.STOPPED, display_names=names)
+        == "Seeded: [Alice](https://discord.com/users/100) (1h 30m) • 1 priority"
+    )
+    assert (
+        format_rotation_slot_state(slot=active_cover_slot, status=RotationStatus.RUNNING, display_names=names)
+        == "[Bob](https://discord.com/users/200) [Needs Cover] • 3 priority"
+    )
+
+    team_1 = RotationTeamSummary(
+        team_id=team_1_id,
+        name="ch19",
+        sort_order=1,
+        slot_count=3,
+        slots=(active_cover_slot, open_slot, seeded_slot),
+        seeded_slot_count=1,
+        active_slot_count=1,
+    )
+    team_2 = RotationTeamSummary(team_id=team_2_id, name="ch20", sort_order=2, slot_count=0)
+    inline_summary = RotationSummary(
+        rotation_id=rot_id,
+        server_id=1,
+        name="Henesys Map",
+        alias="hene",
+        access=PartyAccess.PUBLIC,
+        description=None,
+        role_id=None,
+        channel_id=555,
+        status=RotationStatus.STOPPED,
+        horizon_end_utc=None,
+        sticky_message_id=None,
+        started_at=None,
+        leader_ids=(100,),
+        member_count=2,
+        teams=(team_2, team_1),
+    )
+    inline_text = format_rotation_info_teams(summary=inline_summary, display_names=names)
+    assert inline_text.index("**ch19** (3 slots)") < inline_text.index("**ch20** (0 slots)")
+    assert inline_text.index("**Left** - OPEN • 2 priority") < inline_text.index("**Top** - Seeded:")
+    assert "*No slots configured yet.*" in inline_text
+    _assert_no_em_dash(inline_text)
+
+    # Compact mode (> 25 total slots) renders summary bullets for both stopped and running rotations.
+    large_team_1 = RotationTeamSummary(
+        team_id=team_1_id,
+        name="ch19",
+        sort_order=1,
+        slot_count=20,
+        seeded_slot_count=4,
+        active_slot_count=12,
+    )
+    large_team_2 = RotationTeamSummary(
+        team_id=team_2_id,
+        name="ch20",
+        sort_order=2,
+        slot_count=10,
+        seeded_slot_count=0,
+        active_slot_count=8,
+    )
+    compact_stopped = RotationSummary(
+        rotation_id=rot_id,
+        server_id=1,
+        name="Henesys Map",
+        alias="hene",
+        access=PartyAccess.PUBLIC,
+        description=None,
+        role_id=None,
+        channel_id=555,
+        status=RotationStatus.STOPPED,
+        horizon_end_utc=None,
+        sticky_message_id=None,
+        started_at=None,
+        leader_ids=(100,),
+        member_count=2,
+        teams=(large_team_1, large_team_2),
+    )
+    stopped_text = format_rotation_info_teams(summary=compact_stopped)
+    assert "• **ch19** - 20 slots, 4 seeded" in stopped_text
+    assert "• **ch20** - 10 slots" in stopped_text
+    assert "Select a team below" in stopped_text
+    _assert_no_em_dash(stopped_text)
+
+    compact_running = RotationSummary(
+        rotation_id=rot_id,
+        server_id=1,
+        name="Henesys Map",
+        alias="hene",
+        access=PartyAccess.PUBLIC,
+        description=None,
+        role_id=None,
+        channel_id=555,
+        status=RotationStatus.RUNNING,
+        horizon_end_utc=None,
+        sticky_message_id=None,
+        started_at=None,
+        leader_ids=(100,),
+        member_count=2,
+        teams=(large_team_1, large_team_2),
+    )
+    running_text = format_rotation_info_teams(summary=compact_running)
+    assert "• **ch19** - 12/20 active" in running_text
+    assert "• **ch20** - 8/10 active" in running_text
+    _assert_no_em_dash(running_text)
+
+    inspector_empty = format_rotation_team_inspector(team=team_2, slots=(), status=RotationStatus.STOPPED)
+    assert "### ch20 (0 slots)" in inspector_empty
+    assert "*No slots configured yet.*" in inspector_empty
+
+    inspector_full = format_rotation_team_inspector(
+        team=team_1,
+        slots=(active_cover_slot, open_slot, seeded_slot),
+        status=RotationStatus.RUNNING,
+        display_names=names,
+    )
+    assert "### ch19 (3 slots)" in inspector_full
+    assert "[Bob](https://discord.com/users/200) [Needs Cover] • 3 priority" in inspector_full
+    _assert_no_em_dash(inspector_full)
+
+    # Bounded post-escaped helper preserves normal text and bounds markdown-heavy strings.
+    assert format_bounded_discord_text(text="Team Alpha", max_length=50) == "Team Alpha"
+    bounded = format_bounded_discord_text(text="*" * 50, max_length=50)
+    assert len(bounded) <= 50
+    assert bounded.endswith("…")
+
+    # Section builders stay strictly under 4,000 chars even with adversarial markdown escaping.
+    leader_ids = tuple(100_000_000_000_000_000 + idx for idx in range(25))
+    adv_names = {str(uid): "*" * 30 for uid in leader_ids}
+    adv_teams = tuple(
+        RotationTeamSummary(
+            team_id=uuid4(),
+            name="*" * 50,
+            sort_order=idx + 1,
+            slot_count=1,
+            slots=(
+                RotationSlotSummary(
+                    slot_id=uuid4(),
+                    team_id=uuid4(),
+                    name="*" * 30,
+                    sort_order=1,
+                    seeded_user_id=leader_ids[0],
+                    seeded_duration_seconds=5400,
+                    priority_count=25,
+                ),
+            ),
+            seeded_slot_count=1,
+        )
+        for idx in range(25)
+    )
+    adv_summary = RotationSummary(
+        rotation_id=rot_id,
+        server_id=1,
+        name="*" * 50,
+        alias="_" * 8,
+        access=PartyAccess.PRIVATE,
+        description="*" * 50,
+        role_id=999_999_999_999_999_999,
+        channel_id=999_999_999_999_999_999,
+        status=RotationStatus.STOPPED,
+        horizon_end_utc=None,
+        sticky_message_id=None,
+        started_at=None,
+        leader_ids=leader_ids,
+        member_count=1000,
+        teams=adv_teams,
+    )
+    header, channel, leaders, teams = build_rotation_info_sections(summary=adv_summary, display_names=adv_names)
+    total = sum(len(part) for part in (header, channel, leaders, teams) if part is not None)
+    assert total < MAX_LAYOUT_VIEW_TEXT_CHARS
+
+    inspector_slots = tuple(
+        RotationSlotSummary(
+            slot_id=uuid4(),
+            team_id=adv_teams[0].team_id,
+            name="[" * 30,
+            sort_order=idx + 1,
+            active_user_id=leader_ids[0],
+            active_checkin_status=RotationCheckinStatus.SEEKING_FILL,
+            priority_count=25,
+        )
+        for idx in range(25)
+    )
+    insp_header, insp_team = build_rotation_team_inspector_sections(
+        summary=adv_summary,
+        team=adv_teams[0],
+        slots=inspector_slots,
+        display_names=adv_names,
+    )
+    assert len(insp_header) + len(insp_team) < MAX_LAYOUT_VIEW_TEXT_CHARS

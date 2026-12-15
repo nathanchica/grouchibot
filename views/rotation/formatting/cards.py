@@ -3,22 +3,74 @@ from collections.abc import Mapping, Sequence
 import discord
 
 from data.party.constants import PartyAccess
+from data.rotation.constants import (
+    ROTATION_SLOT_NAME_MAX_LENGTH,
+    ROTATION_TEAM_NAME_MAX_LENGTH,
+    RotationCheckinStatus,
+    RotationStatus,
+)
 from data.rotation.types import (
     RotationListEntry,
     RotationListPage,
     RotationMembersPage,
+    RotationSlotSummary,
     RotationSummary,
     RotationTeamSummary,
 )
 from services.rotation.types import RotationRosterMemberEntry
-from utils.text import escape_discord_text
-from views.party.formatting import format_party_profile_link
+from utils.text import escape_discord_text, normalize_single_line
+from views.party.formatting import (
+    MAX_PARTY_MEMBER_NAME_LENGTH,
+    format_party_member_name,
+    format_party_profile_link,
+)
 from views.rotation.formatting.common import (
     LEADERLESS_ROTATION_NOTICE,
+    MAX_LAYOUT_VIEW_TEXT_CHARS,
+    MAX_ROTATION_INLINE_SLOTS,
     format_rotation_access_label,
+    format_rotation_slot_duration,
     format_rotation_status_label,
     format_rotation_title,
 )
+
+
+def format_bounded_discord_text(
+    *,
+    text: str,
+    max_length: int,
+    escape_brackets: bool = True,
+) -> str:
+    """Normalizes single-line text, escapes Discord markdown, and bounds post-escaped length."""
+    if max_length <= 0:
+        return ""
+    normalized = normalize_single_line(text=text)
+    raw = normalized if normalized is not None else text.strip()
+    if not raw:
+        return ""
+
+    # Fast path: keep normal text untouched when escaping does not exceed the budget.
+    escaped = escape_discord_text(text=raw, escape_brackets=escape_brackets)
+    if len(escaped) <= max_length:
+        return escaped
+
+    if max_length == 1:
+        return "…"
+
+    # Binary search the longest prefix whose escaped string plus ellipsis fits inside max_length.
+    low = 0
+    high = len(raw) - 1
+    best = "…"
+    while low <= high:
+        mid = (low + high) // 2
+        candidate = f"{raw[:mid]}…" if mid > 0 else "…"
+        escaped_candidate = escape_discord_text(text=candidate, escape_brackets=escape_brackets)
+        if len(escaped_candidate) <= max_length:
+            best = escaped_candidate
+            low = mid + 1
+        else:
+            high = mid - 1
+    return best
 
 
 def format_rotation_info_header(
@@ -69,27 +121,342 @@ def format_rotation_info_leaders(
     *,
     leader_ids: Sequence[int],
     display_names: Mapping[str, str] | None = None,
+    compact: bool = False,
+    max_name_length: int = MAX_PARTY_MEMBER_NAME_LENGTH,
 ) -> str:
     """Formats the leaders section for `RotationInfoView`."""
     if not leader_ids:
         return f"### Leaders\n{LEADERLESS_ROTATION_NOTICE}"
+    if compact:
+        # Compact fallback omits Discord user-link URLs to free character budget on large cards.
+        names = [
+            format_party_member_name(
+                user_id=leader_id,
+                display_name=(display_names or {}).get(str(leader_id)),
+                max_length=max_name_length,
+            )
+            for leader_id in leader_ids
+        ]
+        return "### Leaders\n" + ", ".join(names)
+
     rows = [
-        f"• {format_party_profile_link(user_id=leader_id, display_name=(display_names or {}).get(str(leader_id)))}"
+        f"• {
+            format_party_profile_link(
+                user_id=leader_id,
+                display_name=(display_names or {}).get(str(leader_id)),
+                max_length=max_name_length,
+            )
+        }"
         for leader_id in leader_ids
     ]
     return "### Leaders\n" + "\n".join(rows)
 
 
-def format_rotation_info_teams(*, teams: Sequence[RotationTeamSummary]) -> str:
-    """Formats the configured teams section for `RotationInfoView`."""
-    if not teams:
+def _format_slot_holder(
+    *,
+    user_id: int,
+    display_names: Mapping[str, str] | None = None,
+    link_user: bool = True,
+    max_user_name_length: int = MAX_PARTY_MEMBER_NAME_LENGTH,
+) -> str:
+    """Formats a slot holder as a clickable profile link or compact escaped name."""
+    display_name = (display_names or {}).get(str(user_id))
+    if link_user:
+        return format_party_profile_link(
+            user_id=user_id,
+            display_name=display_name,
+            max_length=max_user_name_length,
+        )
+    return format_party_member_name(
+        user_id=user_id,
+        display_name=display_name,
+        max_length=max_user_name_length,
+    )
+
+
+def format_rotation_slot_state(
+    *,
+    slot: RotationSlotSummary,
+    status: RotationStatus,
+    display_names: Mapping[str, str] | None = None,
+    link_user: bool = True,
+    max_user_name_length: int = MAX_PARTY_MEMBER_NAME_LENGTH,
+) -> str:
+    """Formats one slot's current running or seeded state plus optional priority count badge."""
+    if status is RotationStatus.RUNNING:
+        if slot.active_user_id is not None:
+            holder = _format_slot_holder(
+                user_id=slot.active_user_id,
+                display_names=display_names,
+                link_user=link_user,
+                max_user_name_length=max_user_name_length,
+            )
+            is_seeking = slot.active_checkin_status is RotationCheckinStatus.SEEKING_FILL
+            state_text = f"{holder} [Needs Cover]" if is_seeking else holder
+        else:
+            state_text = "OPEN"
+    else:
+        if slot.seeded_user_id is not None:
+            holder = _format_slot_holder(
+                user_id=slot.seeded_user_id,
+                display_names=display_names,
+                link_user=link_user,
+                max_user_name_length=max_user_name_length,
+            )
+            if slot.seeded_duration_seconds is not None and slot.seeded_duration_seconds > 0:
+                duration_label = format_rotation_slot_duration(seconds=slot.seeded_duration_seconds)
+                state_text = f"Seeded: {holder} ({duration_label})"
+            else:
+                state_text = f"Seeded: {holder}"
+        else:
+            state_text = "OPEN"
+
+    if slot.priority_count > 0:
+        return f"{state_text} • {slot.priority_count} priority"
+    return state_text
+
+
+def format_rotation_info_teams(
+    *,
+    summary: RotationSummary,
+    display_names: Mapping[str, str] | None = None,
+    max_team_name_length: int = ROTATION_TEAM_NAME_MAX_LENGTH,
+    max_slot_name_length: int = ROTATION_SLOT_NAME_MAX_LENGTH,
+    link_slot_users: bool = True,
+    max_user_name_length: int = MAX_PARTY_MEMBER_NAME_LENGTH,
+) -> str:
+    """Formats the teams section inline (`<= 25` slots) or as compact summaries (`> 25` slots)."""
+    if not summary.teams:
         return "### Teams\n*No teams configured yet.*"
+
+    ordered_teams = sorted(summary.teams, key=lambda item: item.sort_order)
     rows: list[str] = []
-    for team in teams:
-        escaped_name = escape_discord_text(text=team.name, escape_brackets=True)
-        slot_noun = "slot" if team.slot_count == 1 else "slots"
-        rows.append(f"• **{escaped_name}** ({team.slot_count} {slot_noun})")
+
+    if summary.slot_count <= MAX_ROTATION_INLINE_SLOTS:
+        # Inline Slot Mode: list each team and its configured slots in deterministic sort_order.
+        for team in ordered_teams:
+            escaped_team = format_bounded_discord_text(
+                text=team.name,
+                max_length=max_team_name_length,
+            )
+            slot_noun = "slot" if team.slot_count == 1 else "slots"
+            rows.append(f"• **{escaped_team}** ({team.slot_count} {slot_noun})")
+            if team.slot_count == 0:
+                rows.append("  • *No slots configured yet.*")
+            elif team.slots:
+                for slot in sorted(team.slots, key=lambda item: item.sort_order):
+                    escaped_slot = format_bounded_discord_text(
+                        text=slot.name,
+                        max_length=max_slot_name_length,
+                    )
+                    state_text = format_rotation_slot_state(
+                        slot=slot,
+                        status=summary.status,
+                        display_names=display_names,
+                        link_user=link_slot_users,
+                        max_user_name_length=max_user_name_length,
+                    )
+                    rows.append(f"  • **{escaped_slot}** - {state_text}")
+        return "### Teams\n" + "\n".join(rows)
+
+    # Compact Summary Mode: show one summary line per team and point the caller to the Team selector.
+    for team in ordered_teams:
+        escaped_team = format_bounded_discord_text(
+            text=team.name,
+            max_length=max_team_name_length,
+        )
+        if summary.status is RotationStatus.RUNNING:
+            rows.append(f"• **{escaped_team}** - {team.active_slot_count}/{team.slot_count} active")
+        else:
+            slot_noun = "slot" if team.slot_count == 1 else "slots"
+            seeded_suffix = f", {team.seeded_slot_count} seeded" if team.seeded_slot_count > 0 else ""
+            rows.append(f"• **{escaped_team}** - {team.slot_count} {slot_noun}{seeded_suffix}")
+
+    rows.append("-# Select a team below to inspect individual team slots.")
     return "### Teams\n" + "\n".join(rows)
+
+
+def format_rotation_team_inspector(
+    *,
+    team: RotationTeamSummary,
+    slots: Sequence[RotationSlotSummary],
+    status: RotationStatus,
+    display_names: Mapping[str, str] | None = None,
+    max_team_name_length: int = ROTATION_TEAM_NAME_MAX_LENGTH,
+    max_slot_name_length: int = ROTATION_SLOT_NAME_MAX_LENGTH,
+    link_slot_users: bool = True,
+    max_user_name_length: int = MAX_PARTY_MEMBER_NAME_LENGTH,
+) -> str:
+    """Formats the single-team slot inspector body showing all configured slots in full inline detail."""
+    escaped_team = format_bounded_discord_text(
+        text=team.name,
+        max_length=max_team_name_length,
+    )
+    slot_count = len(slots)
+    slot_noun = "slot" if slot_count == 1 else "slots"
+    header = f"### {escaped_team} ({slot_count} {slot_noun})"
+    if not slots:
+        return f"{header}\n*No slots configured yet.*"
+
+    rows = [
+        (
+            f"• **{format_bounded_discord_text(text=slot.name, max_length=max_slot_name_length)}** - "
+            f"{
+                format_rotation_slot_state(
+                    slot=slot,
+                    status=status,
+                    display_names=display_names,
+                    link_user=link_slot_users,
+                    max_user_name_length=max_user_name_length,
+                )
+            }"
+        )
+        for slot in sorted(slots, key=lambda item: item.sort_order)
+    ]
+    return f"{header}\n" + "\n".join(rows)
+
+
+def _sum_section_chars(*, sections: Sequence[str | None]) -> int:
+    return sum(len(part) for part in sections if part is not None)
+
+
+def _truncate_section_to_budget(*, text: str, max_chars: int) -> str:
+    """Truncates a fallback section at a line or character boundary to honor the 4,000-char limit."""
+    if max_chars <= 0:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    suffix = "\n-# ..."
+    if max_chars <= len(suffix):
+        return "…" if max_chars >= 1 else ""
+    cutoff = max_chars - len(suffix)
+    newline_pos = text.rfind("\n", 0, cutoff)
+    if newline_pos > 0:
+        return f"{text[:newline_pos]}{suffix}"
+    return f"{text[:cutoff]}{suffix}"
+
+
+def build_rotation_info_sections(
+    *,
+    summary: RotationSummary,
+    display_names: Mapping[str, str] | None = None,
+    guild: discord.Guild | None = None,
+    known_role_id: int | None = None,
+) -> tuple[str, str | None, str, str]:
+    """Builds `(header, channel, leaders, teams)` sections guaranteed to fit under 4,000 total characters."""
+    header_text = format_rotation_info_header(
+        summary=summary,
+        guild=guild,
+        known_role_id=known_role_id,
+    )
+    channel_text = format_rotation_info_channel(channel_id=summary.channel_id)
+
+    # Step 1: Try full profile links and full bounded names (default for almost all cards).
+    leaders_text = format_rotation_info_leaders(
+        leader_ids=summary.leader_ids,
+        display_names=display_names,
+    )
+    teams_text = format_rotation_info_teams(
+        summary=summary,
+        display_names=display_names,
+    )
+    if _sum_section_chars(sections=(header_text, channel_text, leaders_text, teams_text)) < MAX_LAYOUT_VIEW_TEXT_CHARS:
+        return header_text, channel_text, leaders_text, teams_text
+
+    # Step 2: Compact leaders to plain escaped names so long team/slot sections keep full detail.
+    leaders_text = format_rotation_info_leaders(
+        leader_ids=summary.leader_ids,
+        display_names=display_names,
+        compact=True,
+    )
+    if _sum_section_chars(sections=(header_text, channel_text, leaders_text, teams_text)) < MAX_LAYOUT_VIEW_TEXT_CHARS:
+        return header_text, channel_text, leaders_text, teams_text
+
+    # Step 3: Remove Discord profile URLs from inline slot holders, then progressively tighten label caps.
+    cap_steps: tuple[tuple[int, int, int], ...] = (
+        (ROTATION_TEAM_NAME_MAX_LENGTH, ROTATION_SLOT_NAME_MAX_LENGTH, MAX_PARTY_MEMBER_NAME_LENGTH),
+        (36, 24, 14),
+        (28, 20, 12),
+        (22, 16, 10),
+        (16, 12, 8),
+        (12, 10, 8),
+        (8, 8, 6),
+    )
+    for team_cap, slot_cap, user_cap in cap_steps:
+        teams_text = format_rotation_info_teams(
+            summary=summary,
+            display_names=display_names,
+            max_team_name_length=team_cap,
+            max_slot_name_length=slot_cap,
+            link_slot_users=False,
+            max_user_name_length=user_cap,
+        )
+        total = _sum_section_chars(sections=(header_text, channel_text, leaders_text, teams_text))
+        if total < MAX_LAYOUT_VIEW_TEXT_CHARS:
+            return header_text, channel_text, leaders_text, teams_text
+
+    # Step 4: Final safety clamp if adversarial inputs still reach the hard Discord limit.
+    fixed_chars = _sum_section_chars(sections=(header_text, channel_text, leaders_text))
+    remaining_for_teams = max(0, MAX_LAYOUT_VIEW_TEXT_CHARS - 1 - fixed_chars)
+    return (
+        header_text,
+        channel_text,
+        leaders_text,
+        _truncate_section_to_budget(text=teams_text, max_chars=remaining_for_teams),
+    )
+
+
+def build_rotation_team_inspector_sections(
+    *,
+    summary: RotationSummary,
+    team: RotationTeamSummary,
+    slots: Sequence[RotationSlotSummary],
+    display_names: Mapping[str, str] | None = None,
+    guild: discord.Guild | None = None,
+    known_role_id: int | None = None,
+) -> tuple[str, str]:
+    """Builds `(header, team_inspector)` sections guaranteed to fit under 4,000 total characters."""
+    header_text = format_rotation_info_header(
+        summary=summary,
+        guild=guild,
+        known_role_id=known_role_id,
+    )
+
+    # Step 1: Try full profile links for slot holders and full bounded names.
+    team_text = format_rotation_team_inspector(
+        team=team,
+        slots=slots,
+        status=summary.status,
+        display_names=display_names,
+    )
+    if _sum_section_chars(sections=(header_text, team_text)) < MAX_LAYOUT_VIEW_TEXT_CHARS:
+        return header_text, team_text
+
+    # Step 2: Drop slot-holder profile URLs and tighten label caps progressively if needed.
+    cap_steps: tuple[tuple[int, int, int], ...] = (
+        (ROTATION_TEAM_NAME_MAX_LENGTH, ROTATION_SLOT_NAME_MAX_LENGTH, MAX_PARTY_MEMBER_NAME_LENGTH),
+        (36, 24, 14),
+        (24, 18, 12),
+        (16, 12, 8),
+        (10, 8, 6),
+    )
+    for team_cap, slot_cap, user_cap in cap_steps:
+        team_text = format_rotation_team_inspector(
+            team=team,
+            slots=slots,
+            status=summary.status,
+            display_names=display_names,
+            max_team_name_length=team_cap,
+            max_slot_name_length=slot_cap,
+            link_slot_users=False,
+            max_user_name_length=user_cap,
+        )
+        if _sum_section_chars(sections=(header_text, team_text)) < MAX_LAYOUT_VIEW_TEXT_CHARS:
+            return header_text, team_text
+
+    # Step 3: Final safety clamp to enforce strictly < 4,000 characters.
+    remaining_for_team = max(0, MAX_LAYOUT_VIEW_TEXT_CHARS - 1 - len(header_text))
+    return header_text, _truncate_section_to_budget(text=team_text, max_chars=remaining_for_team)
 
 
 def format_rotation_roster_entry(*, entry: RotationRosterMemberEntry) -> str:
