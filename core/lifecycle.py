@@ -4,8 +4,8 @@
 Ordering is intentional and must be preserved:
 
 * Startup: alert webhook validation -> database init + cache preload -> cog loading -> error alerting -> metrics.
-* Shutdown: background tasks -> metrics collector -> error alert handler -> ClassicRank client -> database client
-  -> in-memory caches. Every step runs even if an earlier one raises.
+* Shutdown: background tasks -> metrics collector -> error alert handler -> ClassicRank warmups
+  -> ClassicRank client -> database client -> in-memory caches. Every step runs even if an earlier one raises.
 """
 
 import asyncio
@@ -32,6 +32,7 @@ from data.timeout.cache import (
     load_user_timeout_cache,
 )
 from services.classicrank.client import close_classicrank_client
+from services.classicrank.warmup import aclose_classicrank_warmups
 from utils.alerting import DiscordErrorAlertHandler, require_alert_webhook_url
 from utils.metrics import MetricsCollector, SnapshotFn, get_metrics_collector, set_metrics_collector
 
@@ -183,6 +184,7 @@ async def run_shutdown(bot: "GrouchiBot") -> None:
             stack.callback(clear_server_config_cache)
             stack.push_async_callback(close_client)
         stack.push_async_callback(close_classicrank_client)
+        stack.push_async_callback(aclose_classicrank_warmups)
         stack.push_async_callback(_close_error_alerting, bot)
         stack.push_async_callback(_close_metrics_collector, bot)
         stack.push_async_callback(_cancel_background_tasks, bot)

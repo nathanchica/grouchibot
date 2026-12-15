@@ -159,12 +159,14 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
     with (
         patch("core.lifecycle.close_client", new=AsyncMock()) as mock_close_client,
         patch("core.lifecycle.close_classicrank_client", new=AsyncMock()) as mock_close_classicrank,
+        patch("core.lifecycle.aclose_classicrank_warmups", new=AsyncMock()) as mock_aclose_warmups,
         patch("core.lifecycle.clear_server_config_cache") as mock_clear_configs,
         patch("core.lifecycle.clear_user_timeout_cache") as mock_clear_timeouts,
         patch("core.lifecycle.clear_rotation_channel_cache") as mock_clear_channels,
     ):
         await bot_with_db.close()
     mock_handler.aclose.assert_awaited_once_with()
+    mock_aclose_warmups.assert_awaited_once_with()
     mock_close_classicrank.assert_awaited_once_with()
     mock_close_client.assert_awaited_once_with()
     mock_clear_configs.assert_called_once_with()
@@ -176,11 +178,13 @@ async def test_setup_hook_and_close_manage_db_lifecycle():
     with (
         patch("core.lifecycle.close_client", new=AsyncMock()) as mock_close_client,
         patch("core.lifecycle.close_classicrank_client", new=AsyncMock()) as mock_close_classicrank,
+        patch("core.lifecycle.aclose_classicrank_warmups", new=AsyncMock()) as mock_aclose_warmups,
         patch("core.lifecycle.clear_server_config_cache") as mock_clear_configs,
         patch("core.lifecycle.clear_user_timeout_cache") as mock_clear_timeouts,
         patch("core.lifecycle.clear_rotation_channel_cache") as mock_clear_channels,
     ):
         await bot_no_db.close()
+    mock_aclose_warmups.assert_awaited_once_with()
     mock_close_classicrank.assert_awaited_once_with()
     mock_close_client.assert_not_awaited()
     mock_clear_configs.assert_not_called()
@@ -212,11 +216,13 @@ async def test_close_still_closes_client_and_clears_state_when_alert_handler_acl
     with (
         patch("core.lifecycle.close_client", new=AsyncMock()) as mock_close_client,
         patch("core.lifecycle.close_classicrank_client", new=AsyncMock()) as mock_close_classicrank,
+        patch("core.lifecycle.aclose_classicrank_warmups", new=AsyncMock()) as mock_aclose_warmups,
         pytest.raises(RuntimeError, match="alert close failed"),
     ):
         await bot.close()
 
     failing_handler.aclose.assert_awaited_once_with()
+    mock_aclose_warmups.assert_awaited_once_with()
     mock_close_classicrank.assert_awaited_once_with()
     mock_close_client.assert_awaited_once_with()
     assert bot.error_alert_handler is None
