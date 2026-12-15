@@ -308,3 +308,50 @@ async def test_party_availability_view_pagination_caller_guards_and_timeout(
         await view.on_timeout()
     finally:
         view.stop()
+
+
+async def test_party_availability_view_rotation_entity_label_and_ephemeral_timeout() -> None:
+    view_ctx = ViewContext(author_id=100, embed_color=0x336699)
+    curr_time = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+
+    empty_now = PartyAvailabilityView(
+        view_ctx=view_ctx,
+        result=PartyAvailabilityResult(summary=_make_summary(member_count=0), target_utc=curr_time, is_now=True),
+        entity_label="rotation",
+    )
+    assert "No active members in this rotation." in _collect_text(empty_now.container)
+
+    none_now = PartyAvailabilityView(
+        view_ctx=view_ctx,
+        result=PartyAvailabilityResult(summary=_make_summary(member_count=2), target_utc=curr_time, is_now=True),
+        entity_label="rotation",
+    )
+    assert "No members of this rotation are available right now." in _collect_text(none_now.container)
+
+    none_later = PartyAvailabilityView(
+        view_ctx=view_ctx,
+        result=PartyAvailabilityResult(summary=_make_summary(member_count=2), target_utc=curr_time, is_now=False),
+        entity_label="rotation",
+    )
+    assert "No members of this rotation are available at that time." in _collect_text(none_later.container)
+
+    ephemeral_inter = _make_interaction(user_id=100, message=SimpleNamespace(id=999, edit=AsyncMock()))
+    entries = _make_entries(count=15, base_time=curr_time)
+    eph_view = PartyAvailabilityView(
+        view_ctx=view_ctx,
+        result=PartyAvailabilityResult(
+            summary=_make_summary(member_count=15),
+            target_utc=curr_time,
+            is_now=True,
+            entries=entries,
+        ),
+        entity_label="rotation",
+        is_ephemeral=True,
+        interaction=ephemeral_inter,  # type: ignore[arg-type]
+    )
+    try:
+        await eph_view.on_timeout()
+        ephemeral_inter.edit_original_response.assert_awaited_once()
+        assert ephemeral_inter.edit_original_response.await_args.kwargs["view"] is eph_view
+    finally:
+        eph_view.stop()

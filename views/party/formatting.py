@@ -468,15 +468,16 @@ def format_party_availability_body(
     result: PartyAvailabilityResult,
     page: int = 0,
     page_size: int = PARTY_AVAILABILITY_PAGE_SIZE,
+    entity_label: str = "party",
 ) -> str:
     """Formats the paginated body of `PartyAvailabilityView` (10 entries per page by default)."""
     size = require_positive_int(value=page_size, name="page_size")
     if result.is_empty:
         if result.summary.member_count == 0:
-            return "No active members in this party."
+            return f"No active members in this {entity_label}."
         if result.is_now:
-            return "No members of this party are available right now."
-        return "No members of this party are available at that time."
+            return f"No members of this {entity_label} are available right now."
+        return f"No members of this {entity_label} are available at that time."
 
     total_pages = max(1, math.ceil(len(result.entries) / size))
     clamped_page = max(0, min(page, total_pages - 1))
