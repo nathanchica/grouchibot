@@ -17,6 +17,7 @@ from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_
 from data.user_characters.models import UserCharacter
 from data.user_characters.mutations import create_user_character, delete_user_character
 from data.user_characters.queries import (
+    get_all_user_characters,
     get_first_user_characters,
     get_user_character_by_name,
     get_user_characters,
@@ -420,3 +421,17 @@ def test_user_characters_cache_ttl_configuration():
         user_characters_cache._user_characters_cache._cache.ttl
         == user_characters_cache.USER_CHARACTERS_CACHE_TTL_SECONDS
     )
+
+
+async def test_get_all_user_characters_reads_all_rows(monkeypatch: pytest.MonkeyPatch):
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    expected = [
+        UserCharacter(id=1, user_id=222, name="Hero", normalized_name="hero", created_at=t0),
+        UserCharacter(id=2, user_id=333, name="Bishop", normalized_name="bishop", created_at=t0),
+    ]
+    select_mock = AsyncMock(return_value=expected)
+    monkeypatch.setattr(executors, "select_all_user_characters", select_mock)
+
+    result = await get_all_user_characters()
+    assert result == expected
+    assert select_mock.await_count == 1

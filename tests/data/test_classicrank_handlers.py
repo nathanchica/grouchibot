@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -10,14 +10,27 @@ from pydantic import ValidationError
 from data import client
 from data.classicrank import executors
 from data.classicrank.cache import clear_classicrank_character_cache, peek_cached_classicrank_character
-from data.classicrank.models import ClassicRankCharacterRecord
+from data.classicrank.models import (
+    ClassicRankCharacterRecord,
+    ClassicRankDailyHistoryRecord,
+    DailyLevelupPostRecord,
+)
 from data.classicrank.mutations import (
+    create_classicrank_daily_history,
+    create_daily_levelup_post,
     delete_classicrank_character,
     delete_classicrank_characters,
     upsert_classicrank_character,
     upsert_classicrank_characters,
+    upsert_classicrank_daily_history,
 )
-from data.classicrank.queries import get_classicrank_character, get_classicrank_characters
+from data.classicrank.queries import (
+    get_classicrank_character,
+    get_classicrank_characters,
+    get_classicrank_daily_history_for_day,
+    get_daily_levelup_post_server_ids,
+    get_latest_prior_classicrank_history,
+)
 from data.classicrank.types import ClassicRankCharacter
 
 
@@ -485,3 +498,146 @@ async def test_delete_classicrank_characters_bulk_invalidates_l1_and_handles_emp
     assert delete_rows_spy.await_args.kwargs["normalized_names"] == ["alpha", "beta"]
     assert peek_cached_classicrank_character(world="windia", normalized_name="alpha") == (False, None)
     assert peek_cached_classicrank_character(world="windia", normalized_name="beta") == (False, None)
+
+
+async def test_daily_history_queries_validate_and_normalize_inputs(monkeypatch: pytest.MonkeyPatch):
+    today = date(2026, 12, 15)
+    t0 = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC)
+    day_row = ClassicRankDailyHistoryRecord(
+        world="windia",
+        normalized_name="asianeu",
+        utc_day=today,
+        level=95,
+        fame=220,
+        overall_rank=1,
+        recorded_at=t0,
+    )
+    prior_row = ClassicRankDailyHistoryRecord(
+        world="windia",
+        normalized_name="asianeu",
+        utc_day=date(2026, 12, 13),
+        level=94,
+        fame=219,
+        overall_rank=2,
+        recorded_at=t0 - timedelta(days=2),
+    )
+
+    for_day_mock = AsyncMock(return_value={"asianeu": day_row})
+    prior_mock = AsyncMock(return_value={"asianeu": prior_row})
+    posted_mock = AsyncMock(return_value={111, 222})
+    monkeypatch.setattr(executors, "select_classicrank_daily_history_for_day", for_day_mock)
+    monkeypatch.setattr(executors, "select_latest_prior_classicrank_history", prior_mock)
+    monkeypatch.setattr(executors, "select_daily_levelup_post_server_ids", posted_mock)
+
+    # Empty name lists short-circuit without touching executors.
+    assert await get_classicrank_daily_history_for_day(normalized_names=[], utc_day=today) == {}
+    assert await get_latest_prior_classicrank_history(normalized_names=[], before_day=today) == {}
+    for_day_mock.assert_not_awaited()
+    prior_mock.assert_not_awaited()
+
+    res_day = await get_classicrank_daily_history_for_day(
+        normalized_names=["  Asianeu ", "ASIANEU", "beta"],
+        utc_day=today,
+        world="  WINDIA ",
+    )
+    assert res_day == {"asianeu": day_row}
+    assert for_day_mock.await_args.kwargs["world"] == "windia"
+    assert for_day_mock.await_args.kwargs["normalized_names"] == ["asianeu", "beta"]
+    assert for_day_mock.await_args.kwargs["utc_day"] == today
+
+    res_prior = await get_latest_prior_classicrank_history(
+        normalized_names=["Asianeu", "asianeu"],
+        before_day=today,
+    )
+    assert res_prior == {"asianeu": prior_row}
+    assert prior_mock.await_args.kwargs["world"] == "windia"
+    assert prior_mock.await_args.kwargs["normalized_names"] == ["asianeu"]
+    assert prior_mock.await_args.kwargs["before_day"] == today
+
+    res_posted = await get_daily_levelup_post_server_ids(utc_day=today)
+    assert res_posted == {111, 222}
+    assert posted_mock.await_args.kwargs["utc_day"] == today
+
+    # PlainDate rejects datetime instances so callers cannot confuse dates with timestamps.
+    with pytest.raises(ValidationError):
+        await get_classicrank_daily_history_for_day(normalized_names=["asianeu"], utc_day=t0)  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        await get_latest_prior_classicrank_history(normalized_names=["asianeu"], before_day=t0)  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        await get_daily_levelup_post_server_ids(utc_day=t0)  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        await get_classicrank_daily_history_for_day(normalized_names="asianeu", utc_day=today)  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        await get_classicrank_daily_history_for_day(normalized_names=["   "], utc_day=today)
+
+
+async def test_daily_history_and_post_mutations_validate_dedupe_and_normalize_tz(monkeypatch: pytest.MonkeyPatch):
+    today = date(2026, 12, 15)
+    eastern = timezone(timedelta(hours=-5))
+    recorded_local = datetime(2026, 12, 14, 19, 0, 5, tzinfo=eastern)
+    recorded_utc = recorded_local.astimezone(UTC)
+
+    upsert_mock = AsyncMock(return_value=[])
+    seed_mock = AsyncMock(return_value=None)
+    post_mock = AsyncMock()
+    monkeypatch.setattr(executors, "upsert_classicrank_daily_history_rows", upsert_mock)
+    monkeypatch.setattr(executors, "insert_classicrank_daily_history_row", seed_mock)
+    monkeypatch.setattr(executors, "insert_daily_levelup_post_row", post_mock)
+
+    # Empty snapshots list returns without starting a transaction.
+    assert await upsert_classicrank_daily_history(snapshots=[], utc_day=today, recorded_at=recorded_local) == []
+    upsert_mock.assert_not_awaited()
+
+    first_char = ClassicRankCharacter(world="WINDIA", name="Alpha", display_name="Alpha", level=50, fame=10)
+    newer_char = ClassicRankCharacter(world="windia", name="  alpha ", display_name="Alpha", level=51, fame=11)
+    saved_history = ClassicRankDailyHistoryRecord(
+        world="windia",
+        normalized_name="alpha",
+        utc_day=today,
+        level=51,
+        fame=11,
+        overall_rank=None,
+        recorded_at=recorded_utc,
+    )
+    upsert_mock.return_value = [saved_history]
+
+    result = await upsert_classicrank_daily_history(
+        snapshots=[first_char, newer_char],
+        utc_day=today,
+        recorded_at=recorded_local,
+    )
+    assert result == [saved_history]
+    assert len(upsert_mock.await_args.kwargs["snapshots"]) == 1
+    assert upsert_mock.await_args.kwargs["snapshots"][0].level == 51
+    assert upsert_mock.await_args.kwargs["utc_day"] == today
+    assert upsert_mock.await_args.kwargs["recorded_at"] == recorded_utc
+
+    seed_mock.return_value = saved_history
+    seeded = await create_classicrank_daily_history(snapshot=newer_char, utc_day=today, recorded_at=recorded_local)
+    assert seeded is saved_history
+    assert seed_mock.await_args.kwargs["snapshot"].normalized_name == "alpha"
+    assert seed_mock.await_args.kwargs["recorded_at"] == recorded_utc
+
+    post_row = DailyLevelupPostRecord(server_id=111, utc_day=today, levelup_count=3, posted_at=recorded_utc)
+    post_mock.return_value = post_row
+    posted = await create_daily_levelup_post(
+        server_id="111",
+        utc_day=today,
+        levelup_count=3,
+        posted_at=recorded_local,
+    )
+    assert posted is post_row
+    assert post_mock.await_args.kwargs == {
+        "session": post_mock.await_args.kwargs["session"],
+        "server_id": 111,
+        "utc_day": today,
+        "levelup_count": 3,
+        "posted_at": recorded_utc,
+    }
+
+    with pytest.raises(ValidationError):
+        await upsert_classicrank_daily_history(snapshots=[newer_char], utc_day=recorded_utc, recorded_at=recorded_utc)  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        await create_daily_levelup_post(server_id=0, utc_day=today, levelup_count=1, posted_at=recorded_utc)
+    with pytest.raises(ValidationError):
+        await create_daily_levelup_post(server_id=111, utc_day=today, levelup_count=-1, posted_at=recorded_utc)

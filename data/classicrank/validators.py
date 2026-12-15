@@ -18,7 +18,9 @@ from data.common.validators import (
     BigInt,
     DataInputModel,
     NonNegativeBigInt,
+    PlainDate,
     PositiveBigInt,
+    SnowflakeId,
     UtcDatetime,
     normalize_http_url,
     normalize_nfc_name,
@@ -154,14 +156,38 @@ def _dedupe_names_preserve_order(items: list[str]) -> list[str]:
     return deduped
 
 
+def _coerce_normalized_name(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("normalized_name must be a string")
+    cleaned = normalize_classicrank_character_name(name=value)
+    if cleaned is None:
+        raise ValueError("normalized_name must be a non-empty character name")
+    key = normalize_classicrank_character_name_key(name=cleaned)
+    if len(key) > CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH:
+        raise ValueError(
+            f"normalized_name must be at most {CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH} characters"
+        )
+    return key
+
+
+def _dedupe_normalized_names_preserve_order(items: list[str]) -> list[str]:
+    return list(dict.fromkeys(items))
+
+
 ClassicRankWorld = Annotated[str, BeforeValidator(_coerce_world)]
 ClassicRankCharacterName = Annotated[str, BeforeValidator(_coerce_character_name)]
+ClassicRankNormalizedName = Annotated[str, BeforeValidator(_coerce_normalized_name)]
 ClassicRankOptionalText = Annotated[str | None, BeforeValidator(_coerce_optional_text)]
 ClassicRankOptionalUrl = Annotated[str | None, BeforeValidator(_coerce_optional_http_url)]
 UniqueClassicRankCharacterNames = Annotated[
     list[ClassicRankCharacterName],
     BeforeValidator(_coerce_names_iterable),
     AfterValidator(_dedupe_names_preserve_order),
+]
+UniqueClassicRankNormalizedNames = Annotated[
+    list[ClassicRankNormalizedName],
+    BeforeValidator(_coerce_names_iterable),
+    AfterValidator(_dedupe_normalized_names_preserve_order),
 ]
 
 
@@ -294,3 +320,54 @@ class UpsertClassicRankCharactersInput(DataInputModel):
     ]
     curr_time: UtcDatetime
     source_as_of: UtcDatetime | None = None
+
+
+class GetClassicRankDailyHistoryForDayInput(DataInputModel):
+    """Validated input parameters for fetching daily character snapshots for a UTC day."""
+
+    world: ClassicRankWorld = CLASSICRANK_DEFAULT_WORLD
+    normalized_names: UniqueClassicRankNormalizedNames
+    utc_day: PlainDate
+
+
+class GetLatestPriorClassicRankHistoryInput(DataInputModel):
+    """Validated input parameters for fetching each character's latest prior daily snapshot."""
+
+    world: ClassicRankWorld = CLASSICRANK_DEFAULT_WORLD
+    normalized_names: UniqueClassicRankNormalizedNames
+    before_day: PlainDate
+
+
+class GetDailyLevelupPostServerIdsInput(DataInputModel):
+    """Validated input parameters for fetching servers that recorded a daily level-up post."""
+
+    utc_day: PlainDate
+
+
+class UpsertClassicRankDailyHistoryInput(DataInputModel):
+    """Validated and deduplicated input parameters for upserting daily character history snapshots."""
+
+    snapshots: Annotated[
+        list[ValidatedClassicRankCharacterUpsert],
+        BeforeValidator(_coerce_upsert_characters),
+        AfterValidator(_dedupe_upsert_characters_keep_last),
+    ]
+    utc_day: PlainDate
+    recorded_at: UtcDatetime
+
+
+class CreateClassicRankDailyHistoryInput(DataInputModel):
+    """Validated input parameters for creating an initial daily character history snapshot."""
+
+    snapshot: Annotated[ValidatedClassicRankCharacterUpsert, BeforeValidator(_coerce_single_upsert_character)]
+    utc_day: PlainDate
+    recorded_at: UtcDatetime
+
+
+class CreateDailyLevelupPostInput(DataInputModel):
+    """Validated input parameters for creating a per-server daily level-up post record."""
+
+    server_id: SnowflakeId
+    utc_day: PlainDate
+    levelup_count: NonNegativeBigInt
+    posted_at: UtcDatetime

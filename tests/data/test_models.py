@@ -289,6 +289,17 @@ def test_daily_levelup_postgres_ddl():
         in role_indexes["ix_server_daily_levelup_roles_server_order"]
     )
 
+    posts_sql = _compile_table_ddl("daily_levelup_posts")
+    assert "CONSTRAINT pk_daily_levelup_posts PRIMARY KEY (server_id, utc_day)" in posts_sql
+    assert "CONSTRAINT ck_daily_levelup_posts_server_id_positive CHECK (server_id > 0)" in posts_sql
+    assert "CONSTRAINT ck_daily_levelup_posts_levelup_count_nonnegative CHECK (levelup_count >= 0)" in posts_sql
+
+    posts_indexes = _compile_index_ddls("daily_levelup_posts")
+    assert (
+        posts_indexes["ix_daily_levelup_posts_day_server"]
+        == "CREATE INDEX ix_daily_levelup_posts_day_server ON daily_levelup_posts (utc_day, server_id)"
+    )
+
 
 def test_fame_postgres_ddl():
     totals_sql = _compile_table_ddl("user_fame_totals")

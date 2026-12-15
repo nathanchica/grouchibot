@@ -233,7 +233,7 @@ def test_alembic_script_directory_has_single_head():
     cfg = _make_alembic_config()
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0013_daily_levelup_and_history"]
+    assert heads == ["0014_daily_levelup_posts_idx"]
 
 
 def test_alembic_revision_ids_fit_version_num_column():
@@ -315,6 +315,7 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert "CREATE TABLE classicrank_character_daily_history (" in upgrade_sql
     assert "ix_classicrank_daily_history_lookup" in upgrade_sql
     assert "CREATE TABLE daily_levelup_posts (" in upgrade_sql
+    assert "ix_daily_levelup_posts_day_server" in upgrade_sql
 
     migration_tables, migration_indexes = _extract_migration_ddl(upgrade_sql)
     dialect = postgresql.dialect()
@@ -360,6 +361,12 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert downgrade_sql.index("DROP TABLE rotation_slots;") < downgrade_sql.index("DROP TABLE rotation_teams;")
     assert downgrade_sql.index("DROP TABLE rotation_teams;") < downgrade_sql.index("DROP TABLE rotations;")
     assert downgrade_sql.index("DROP TABLE rotations;") < downgrade_sql.index("DROP TABLE parties;")
+
+    step_down_0014_buf = io.StringIO()
+    step_down_0014_cfg = _make_alembic_config(output_buffer=step_down_0014_buf)
+    command.downgrade(step_down_0014_cfg, "0014_daily_levelup_posts_idx:0013_daily_levelup_and_history", sql=True)
+    step_down_0014_sql = step_down_0014_buf.getvalue()
+    assert "DROP INDEX ix_daily_levelup_posts_day_server;" in step_down_0014_sql
 
     step_down_0013_buf = io.StringIO()
     step_down_0013_cfg = _make_alembic_config(output_buffer=step_down_0013_buf)

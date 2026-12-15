@@ -155,4 +155,6 @@ class DailyLevelupPostRecord(Base):
     __table_args__ = (
         CheckConstraint("server_id > 0", name="server_id_positive"),
         CheckConstraint("levelup_count >= 0", name="levelup_count_nonnegative"),
+        # Supports index-only lookup of server_ids that already posted for a given UTC day.
+        Index("ix_daily_levelup_posts_day_server", "utc_day", "server_id"),
     )

@@ -32,6 +32,24 @@ async def select_user_characters(
     return list(result.all())
 
 
+async def select_all_user_characters(*, session: AsyncSession) -> list[UserCharacter]:
+    """Selects all registered `UserCharacter` rows across all users.
+
+    Args:
+        session: Active SQLAlchemy async session.
+
+    Returns:
+        List of all `UserCharacter` rows ordered deterministically by user and registration order.
+    """
+    statement = (
+        select(UserCharacter)
+        .order_by(UserCharacter.user_id.asc(), UserCharacter.created_at.asc(), UserCharacter.id.asc())
+        .execution_options(populate_existing=True)
+    )
+    result = await session.scalars(statement)
+    return list(result.all())
+
+
 async def select_first_user_characters(
     *,
     session: AsyncSession,

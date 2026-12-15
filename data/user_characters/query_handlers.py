@@ -57,3 +57,12 @@ async def handle_get_first_user_characters(
         return await executors.select_first_user_characters(session=session, user_ids=params.user_ids)
 
     return await run_read(_read)
+
+
+async def handle_get_all_user_characters() -> list[UserCharacter]:
+    """Reads all registered `UserCharacter` rows directly from PostgreSQL."""
+
+    async def _read(session: AsyncSession) -> list[UserCharacter]:
+        return await executors.select_all_user_characters(session=session)
+
+    return await run_read(_read)
