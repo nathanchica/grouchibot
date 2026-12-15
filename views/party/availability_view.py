@@ -11,6 +11,7 @@ from views.common import (
     ViewContextMixin,
     authorize_caller_interaction,
     edit_view_from_interaction,
+    safe_edit_layout_view,
 )
 from views.party.formatting import (
     PARTY_VIEW_TIMEOUT_SECONDS,
@@ -31,7 +32,7 @@ class _PartyAvailabilityPaginationButton(discord.ui.Button["PartyAvailabilityVie
         view = self.view
         if view is None:
             return
-        if view.message is None and interaction.message is not None:
+        if not view.is_ephemeral and view.message is None and interaction.message is not None:
             view.message = interaction.message
 
         if not await authorize_caller_interaction(
@@ -59,6 +60,9 @@ class PartyAvailabilityView(ViewContextMixin, discord.ui.LayoutView):
         view_ctx: ViewContext,
         result: PartyAvailabilityResult,
         page_size: int = PARTY_AVAILABILITY_PAGE_SIZE,
+        entity_label: str = "party",
+        is_ephemeral: bool = False,
+        interaction: discord.Interaction | None = None,
         timeout: float = PARTY_VIEW_TIMEOUT_SECONDS,
     ) -> None:
         size = require_positive_int(value=page_size, name="page_size")
@@ -66,6 +70,9 @@ class PartyAvailabilityView(ViewContextMixin, discord.ui.LayoutView):
         self.view_ctx = view_ctx
         self.result = result
         self.page_size = size
+        self.entity_label = entity_label
+        self.is_ephemeral = is_ephemeral
+        self.interaction = interaction
         self.total_pages = max(1, math.ceil(result.total_count / size))
         self.page = 0
         self.message: discord.Message | None = None
@@ -103,6 +110,7 @@ class PartyAvailabilityView(ViewContextMixin, discord.ui.LayoutView):
                     result=self.result,
                     page=self.page,
                     page_size=self.page_size,
+                    entity_label=self.entity_label,
                 )
             ),
         ]
@@ -142,9 +150,10 @@ class PartyAvailabilityView(ViewContextMixin, discord.ui.LayoutView):
         """Disables pagination controls on the published message when the view times out."""
         self.disable_all()
         self.render_layout()
-        if self.message is None:
-            return
-        try:
-            await self.message.edit(view=self, allowed_mentions=discord.AllowedMentions.none())
-        except (discord.NotFound, discord.HTTPException):
-            logger.debug("Could not edit timed-out party availability message %s", getattr(self.message, "id", None))
+        await safe_edit_layout_view(
+            view=self,
+            is_ephemeral=self.is_ephemeral,
+            message=self.message,
+            interaction=self.interaction,
+            context_label=f"{self.entity_label} availability",
+        )

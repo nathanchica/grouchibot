@@ -1,0 +1,519 @@
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+from uuid import uuid4
+
+import pytest
+
+from data.classicrank.types import ClassicRankCharacter
+from data.party.constants import PartyAccess, PartyKind
+from data.rotation.constants import RotationStatus
+from data.rotation.types import (
+    RotationListEntry,
+    RotationListPage,
+    RotationMembersPage,
+    RotationSummary,
+    RotationTeamSummary,
+    VacatedRotationShift,
+)
+from services.errors import CommonErrorCode
+from services.party.errors import PartyError
+from services.party.types import PartyRoleWarningCode
+from services.rotation.errors import RotationError, RotationErrorCode
+from services.rotation.types import (
+    AddRotationMembersOutcome,
+    DemoteRotationLeadersOutcome,
+    EditRotationResult,
+    IneligibleRotationMember,
+    JoinRotationResult,
+    LeaveRotationResult,
+    PromoteRotationLeadersOutcome,
+    RemoveRotationMemberOutcome,
+    RotationPrerequisiteFailure,
+    RotationRosterMemberEntry,
+    UpdateRotationChannelResult,
+)
+from tests.factories import make_party_member, make_rotation, make_rotation_team
+from utils.constants import GUILD_ONLY_ERROR
+from views.rotation.formatting import (
+    LEADERLESS_ROTATION_NOTICE,
+    ROTATION_BECAME_LEADERLESS_NOTICE,
+    ROTATION_NO_LONGER_EXISTS_ERROR,
+    build_rotation_notice_embed,
+    format_rotation_access_label,
+    format_rotation_channel_updated_message,
+    format_rotation_created_message,
+    format_rotation_deleted_message,
+    format_rotation_display_update_failed_message,
+    format_rotation_edited_message,
+    format_rotation_error_message,
+    format_rotation_info_header,
+    format_rotation_info_leaders,
+    format_rotation_info_teams,
+    format_rotation_joined_message,
+    format_rotation_leaders_demoted_message,
+    format_rotation_leaders_promoted_message,
+    format_rotation_left_message,
+    format_rotation_list_body,
+    format_rotation_member_removed_message,
+    format_rotation_members_added_message,
+    format_rotation_members_roster,
+    format_rotation_missing_permissions,
+    format_rotation_prerequisite_failure,
+    format_rotation_role_warnings,
+    format_rotation_status_label,
+    format_rotation_validation_errors,
+)
+
+
+def _assert_no_em_dash(text: str) -> None:
+    assert "—" not in text
+
+
+def test_format_rotation_error_message_covers_all_codes_and_guards() -> None:
+    cases: list[tuple[RotationError, tuple[str, ...]]] = [
+        (RotationError.guild_only(), (GUILD_ONLY_ERROR,)),
+        (RotationError.name_missing(), ("Rotation name cannot be empty",)),
+        (RotationError.name_too_long(max_length=50), ("50 characters or fewer",)),
+        (RotationError.alias_missing(max_length=8), ("1-8 characters",)),
+        (RotationError.alias_invalid_format(alias="bad alias", max_length=8), ("bad alias", "1-8 characters")),
+        (RotationError.alias_reserved(alias="create"), ("create", "reserved keyword")),
+        (RotationError.description_too_long(max_length=50), ("50 characters or fewer",)),
+        (RotationError.channel_invalid_type(channel_id=999), ("text channels, public threads, and private threads",)),
+        (RotationError.channel_not_found(channel_id=999), ("<#999>", "could not be found")),
+        (RotationError.channel_locked(channel_id=999), ("<#999>", "locked")),
+        (
+            RotationError.channel_missing_permissions(
+                channel_id=999,
+                missing_permissions=("view_channel", "send_messages_in_threads"),
+            ),
+            ("<#999>", "View Channel", "Send Messages in Threads"),
+        ),
+        (RotationError.channel_missing_permissions(channel_id=999), ("<#999>", "missing required permissions")),
+        (
+            RotationError.channel_already_bound(
+                channel_id=999,
+                conflict_alias="hene",
+                conflict_party_kind=PartyKind.ROTATION,
+            ),
+            ("<#999>", "rotation `hene`", "/rotation channel"),
+        ),
+        (
+            RotationError.channel_already_bound(
+                channel_id=999,
+                conflict_alias="kpq",
+                conflict_party_kind=PartyKind.STANDARD,
+            ),
+            ("<#999>", "standard party `kpq`"),
+        ),
+        (
+            RotationError.channel_already_bound(channel_id=999),
+            ("<#999>", "already bound"),
+        ),
+        (RotationError.channel_not_bound(channel_id=999, action="join"), ("not bound to a rotation", "/rotation list")),
+        (RotationError.not_found(alias="hene"), ("Could not find a rotation", "`hene`")),
+        (RotationError.not_found(rotation_id=str(uuid4())), (ROTATION_NO_LONGER_EXISTS_ERROR,)),
+        (RotationError.member_not_found(user_id=222), ("<@222>",)),
+        (
+            RotationError.permission_denied(action="edit", alias="hene", is_leaderless=False),
+            ("Only a rotation leader or a server admin", "edit `hene`"),
+        ),
+        (
+            RotationError.permission_denied(action="member_add", alias="hene", is_leaderless=True),
+            ("no leaders", "only a server admin", "add roster members to it"),
+        ),
+        (RotationError.private_join(alias="hene"), ("`hene` is private",)),
+        (RotationError.already_exists(alias="hene"), ("`hene` already exists",)),
+        (RotationError.already_member(alias="hene", user_id=222), ("already on the roster", "`hene`")),
+        (RotationError.capacity_reached(alias="hene", max_members=1000), ("`hene`", "1000 roster members")),
+        (RotationError.leader_capacity_reached(max_leaders=25), ("25 leaders",)),
+        (RotationError.bot_target(action="promote", is_system=False), ("a bot",)),
+        (RotationError.bot_target(action="promote", is_system=True), ("a system account",)),
+        (RotationError.not_member(alias="hene", user_id=222, action="leave"), ("not on the roster of `hene`",)),
+        (
+            RotationError.target_not_member(alias="hene", action="member_remove", user_ids=(222, 333)),
+            ("<@222>", "<@333>", "are not on the roster of `hene`"),
+        ),
+        (
+            RotationError.prerequisites_not_met(
+                alias="hene",
+                user_id=222,
+                missing_prerequisites=(
+                    RotationPrerequisiteFailure.MISSING_TIMEZONE,
+                    RotationPrerequisiteFailure.MISSING_CHARACTER,
+                    RotationPrerequisiteFailure.AVAILABILITY_PAUSED,
+                    RotationPrerequisiteFailure.MISSING_AVAILABILITY,
+                ),
+            ),
+            (
+                "`hene`",
+                "/settings timezone",
+                "/characters add",
+                "/availability pause",
+                "/availability edit",
+            ),
+        ),
+    ]
+
+    for err, expected_substrings in cases:
+        formatted = format_rotation_error_message(error=err)
+        _assert_no_em_dash(formatted)
+        for sub in expected_substrings:
+            assert sub in formatted
+
+    # Every RotationErrorCode member must be covered above.
+    covered_codes = {err.code for err, _ in cases}
+    assert set(RotationErrorCode).issubset(covered_codes)
+
+    with pytest.raises(TypeError, match="Unsupported rotation error"):
+        format_rotation_error_message(error=PartyError.guild_only())  # type: ignore[arg-type]
+
+    bad_guild_only = RotationError(code=CommonErrorCode.GUILD_ONLY, context="bad")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="Unsupported rotation error"):
+        format_rotation_error_message(error=bad_guild_only)
+
+    bad_code = RotationError(code="unknown_code", context="bad")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="Unsupported rotation error"):
+        format_rotation_error_message(error=bad_code)
+
+
+def test_format_rotation_validation_errors_and_prerequisites() -> None:
+    single = format_rotation_validation_errors(errors=(RotationError.name_missing(),))
+    assert single == "Rotation name cannot be empty."
+
+    multi = format_rotation_validation_errors(
+        errors=(RotationError.name_missing(), RotationError.alias_reserved(alias="list"))
+    )
+    assert "Please fix the following issues:" in multi
+    assert "Rotation name cannot be empty." in multi
+    assert "`list` is a reserved keyword" in multi
+    _assert_no_em_dash(multi)
+
+    with pytest.raises(ValueError, match="at least one"):
+        format_rotation_validation_errors(errors=())
+
+    for failure in RotationPrerequisiteFailure:
+        self_msg = format_rotation_prerequisite_failure(failure=failure, for_self=True)
+        other_msg = format_rotation_prerequisite_failure(failure=failure, for_self=False)
+        assert self_msg
+        assert other_msg
+        _assert_no_em_dash(self_msg)
+        _assert_no_em_dash(other_msg)
+
+    assert format_rotation_missing_permissions(permissions=("view_channel", "custom_perm")) == (
+        "View Channel and Custom Perm"
+    )
+
+
+def test_format_rotation_role_warnings_and_labels() -> None:
+    assert format_rotation_role_warnings(warnings=()) is None
+
+    all_codes: tuple[PartyRoleWarningCode, ...] = (
+        "role_create_missing_permissions",
+        "role_create_failed",
+        "divider_role_missing",
+        "divider_role_above_bot",
+        "role_position_failed",
+        "role_assign_missing_permissions",
+        "role_assign_failed",
+        "role_unassign_missing_permissions",
+        "role_unassign_failed",
+        "expired_role_unassign_missing_permissions",
+        "expired_role_unassign_failed",
+        "role_rename_missing_permissions",
+        "role_rename_failed",
+        "role_delete_missing_permissions",
+        "role_delete_failed",
+        "role_missing",
+    )
+    formatted = format_rotation_role_warnings(warnings=(*all_codes, "role_missing"))
+    assert formatted is not None
+    lines = formatted.splitlines()
+    assert len(lines) == len(all_codes)
+    _assert_no_em_dash(formatted)
+
+    assert format_rotation_status_label(status=RotationStatus.RUNNING) == "Running"
+    assert format_rotation_status_label(status=RotationStatus.STOPPED) == "Stopped"
+    assert format_rotation_access_label(access=PartyAccess.PUBLIC) == "Public"
+    assert format_rotation_access_label(access=PartyAccess.PRIVATE) == "Invite-only"
+
+
+def test_format_rotation_card_roster_and_list_sections() -> None:
+    rot_id = uuid4()
+    team_1 = RotationTeamSummary(team_id=uuid4(), name="Team 1", sort_order=1, slot_count=1)
+    team_2 = RotationTeamSummary(team_id=uuid4(), name="ch19", sort_order=2, slot_count=3)
+    summary = RotationSummary(
+        rotation_id=rot_id,
+        server_id=1,
+        name="Henesys Map",
+        alias="hene",
+        access=PartyAccess.PRIVATE,
+        description="24/7 grind",
+        role_id=888,
+        channel_id=555,
+        status=RotationStatus.RUNNING,
+        horizon_end_utc=None,
+        sticky_message_id=None,
+        started_at=None,
+        leader_ids=(100,),
+        member_count=1,
+        teams=(team_1, team_2),
+    )
+
+    guild_with_role = SimpleNamespace(get_role=MagicMock(return_value=object()))
+    header = format_rotation_info_header(summary=summary, guild=guild_with_role)  # type: ignore[arg-type]
+    assert "## [hene] Henesys Map `Running`" in header
+    assert "<@&888>" in header
+    assert "<#555>" in header
+    assert "1 member" in header
+    assert "*(Invite-only)*" in header
+    assert "24/7 grind" in header
+    _assert_no_em_dash(header)
+
+    guild_missing_role = SimpleNamespace(get_role=MagicMock(return_value=None))
+    header_no_role = format_rotation_info_header(summary=summary, guild=guild_missing_role)  # type: ignore[arg-type]
+    assert "<@&888>" not in header_no_role
+    header_known_role = format_rotation_info_header(
+        summary=summary,
+        guild=guild_missing_role,  # type: ignore[arg-type]
+        known_role_id=888,
+    )
+    assert "<@&888>" in header_known_role
+
+    assert LEADERLESS_ROTATION_NOTICE in format_rotation_info_leaders(leader_ids=())
+    leaders_text = format_rotation_info_leaders(leader_ids=(100,), display_names={"100": "Alice"})
+    assert "[Alice](https://discord.com/users/100)" in leaders_text
+
+    assert "*No teams configured yet.*" in format_rotation_info_teams(teams=())
+    teams_text = format_rotation_info_teams(teams=(team_1, team_2))
+    assert "**Team 1** (1 slot)" in teams_text
+    assert "**ch19** (3 slots)" in teams_text
+
+    empty_page = RotationMembersPage(members=(), page=0, page_size=15, total_count=0, total_pages=1)
+    assert "*No roster members in this rotation.*" in format_rotation_members_roster(page=empty_page, entries=())
+
+    now = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+    entries = (
+        RotationRosterMemberEntry(
+            member=make_party_member(party_id=rot_id, user_id=100, joined_at=now),
+            display_name="Alice",
+            is_leader=True,
+            character_name="HeroMain",
+            character_level=145,
+            classicrank_character=ClassicRankCharacter(
+                world="windia",
+                name="HeroMain",
+                display_name="HeroMain",
+                level=145,
+                job="Hero",
+                fame=10,
+                profile_url="https://classicrank.com/chars/HeroMain",
+            ),
+        ),
+        RotationRosterMemberEntry(
+            member=make_party_member(party_id=rot_id, user_id=200, joined_at=now),
+            display_name="Bob",
+            is_leader=False,
+            character_name="UnscannedChar",
+            character_level=None,
+        ),
+        RotationRosterMemberEntry(
+            member=make_party_member(party_id=rot_id, user_id=300, joined_at=now),
+            display_name="Cara",
+            is_leader=False,
+            character_name=None,
+            character_level=None,
+        ),
+    )
+    roster_page = RotationMembersPage(
+        members=tuple(entry.member for entry in entries),
+        page=0,
+        page_size=15,
+        total_count=3,
+        total_pages=1,
+    )
+    roster_text = format_rotation_members_roster(page=roster_page, entries=entries)
+    assert "[Alice](https://discord.com/users/100) (Leader): HeroMain (Lv. 145)" in roster_text
+    assert "[Bob](https://discord.com/users/200): UnscannedChar" in roster_text
+    assert "[Cara](https://discord.com/users/300): *No character registered*" in roster_text
+    _assert_no_em_dash(roster_text)
+
+    empty_list = RotationListPage(entries=(), page=0, page_size=25, total_count=0, total_pages=1)
+    assert format_rotation_list_body(list_page=empty_list) == "No rotations have been created in this server yet."
+
+    list_page = RotationListPage(
+        entries=(
+            RotationListEntry(
+                rotation_id=rot_id,
+                server_id=1,
+                name="Henesys Map",
+                alias="hene",
+                access=PartyAccess.PRIVATE,
+                channel_id=555,
+                status=RotationStatus.STOPPED,
+                team_count=1,
+                slot_count=2,
+                member_count=5,
+                leader_ids=(100,),
+            ),
+        ),
+        page=0,
+        page_size=25,
+        total_count=1,
+        total_pages=1,
+    )
+    list_body = format_rotation_list_body(list_page=list_page)
+    assert "[hene] **Henesys Map** *(Invite-only)* `Stopped` • <#555> • 1 team • 5 members" in list_body
+    _assert_no_em_dash(list_body)
+
+
+def test_format_rotation_reply_messages() -> None:
+    now = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+    rot = make_rotation(
+        name="Henesys",
+        alias="hene",
+        channel_id=555,
+        teams=(make_rotation_team(name="Team 1"),),
+    )
+    prev_rot = make_rotation(id=rot.id, name="Old", alias="old", channel_id=444)
+
+    created = format_rotation_created_message(rotation=rot, role_warnings=("role_create_failed",))
+    assert "Created rotation **Henesys** (`hene`)." in created
+    assert "Could not create a Discord role for this rotation" in created
+
+    failed_disp = format_rotation_display_update_failed_message(confirmation="Done.", changed=True)
+    assert "display could not be updated" in failed_disp
+
+    edited = format_rotation_edited_message(result=EditRotationResult(previous=prev_rot, rotation=rot))
+    assert "Updated rotation **Henesys** (`hene`) (renamed from `old`): Public." in edited
+
+    chan_same = format_rotation_channel_updated_message(
+        result=UpdateRotationChannelResult(rotation=rot, previous_channel_id=555, changed=False)
+    )
+    assert "already bound to <#555>" in chan_same
+
+    chan_moved = format_rotation_channel_updated_message(
+        result=UpdateRotationChannelResult(rotation=rot, previous_channel_id=444, changed=True)
+    )
+    assert "from <#444> to <#555>" in chan_moved
+
+    deleted = format_rotation_deleted_message(rotation=rot)
+    assert "Rotation **Henesys** (`hene`) was deleted." in deleted
+
+    joined = format_rotation_joined_message(
+        result=JoinRotationResult(
+            rotation=rot,
+            member=make_party_member(party_id=rot.id, user_id=200, joined_at=now),
+            active_character_name="BishopMain",
+        )
+    )
+    assert "Joined rotation **Henesys** (`hene`) with active character **BishopMain**." in joined
+
+    vacated_shift = VacatedRotationShift(
+        shift_id=uuid4(),
+        slot_id=uuid4(),
+        user_id=200,
+        original_start_utc=now,
+        original_end_utc=datetime(2026, 12, 15, 14, 0, tzinfo=UTC),
+        vacated_start_utc=now,
+        vacated_end_utc=datetime(2026, 12, 15, 14, 0, tzinfo=UTC),
+        was_active=True,
+        checkin_status="confirmed",  # type: ignore[arg-type]
+    )
+    left = format_rotation_left_message(result=LeaveRotationResult(rotation=rot, vacated_shifts=(vacated_shift,)))
+    assert "You left rotation **Henesys** (`hene`)." in left
+    assert "Vacated 1 scheduled shift." in left
+
+    added_mix = format_rotation_members_added_message(
+        outcome=AddRotationMembersOutcome(
+            rotation=rot,
+            added_user_ids=(200,),
+            already_member_user_ids=(201,),
+            ineligible_members=(
+                IneligibleRotationMember(
+                    user_id=202,
+                    missing_prerequisites=(
+                        RotationPrerequisiteFailure.MISSING_TIMEZONE,
+                        RotationPrerequisiteFailure.MISSING_CHARACTER,
+                    ),
+                ),
+            ),
+            active_character_names={200: "Hero200"},
+        )
+    )
+    assert "<@200> (**Hero200**)" in added_mix
+    assert "Already on roster: <@201>." in added_mix
+    assert (
+        "<@202>: missing timezone (`/settings timezone`) and no registered character (`/characters add`)" in added_mix
+    )
+
+    added_already_only = format_rotation_members_added_message(
+        outcome=AddRotationMembersOutcome(
+            rotation=rot,
+            added_user_ids=(),
+            already_member_user_ids=(201,),
+        )
+    )
+    assert "<@201> is already on the roster" in added_already_only
+
+    removed = format_rotation_member_removed_message(
+        outcome=RemoveRotationMemberOutcome(
+            rotation=rot,
+            removed_user_id=200,
+            self_removed=False,
+            vacated_shifts=(vacated_shift, vacated_shift),
+        )
+    )
+    assert "Removed <@200> from **Henesys** (`hene`)." in removed
+    assert "Vacated 2 scheduled shifts." in removed
+
+    promoted = format_rotation_leaders_promoted_message(
+        outcome=PromoteRotationLeadersOutcome(rotation=rot, promoted_user_ids=(200,), skipped_leader_ids=(100,))
+    )
+    assert "Promoted <@200> to leader" in promoted
+    assert "Already leader(s): <@100>." in promoted
+
+    promoted_none = format_rotation_leaders_promoted_message(
+        outcome=PromoteRotationLeadersOutcome(rotation=rot, promoted_user_ids=(), skipped_leader_ids=(100,))
+    )
+    assert "<@100> is already rotation leader(s)" in promoted_none
+
+    demoted = format_rotation_leaders_demoted_message(
+        outcome=DemoteRotationLeadersOutcome(
+            rotation=rot,
+            demoted_user_ids=(100,),
+            skipped_non_leader_ids=(200,),
+            became_leaderless=True,
+        )
+    )
+    assert "Demoted <@100> from leader" in demoted
+    assert "Not leader(s): <@200>." in demoted
+    assert ROTATION_BECAME_LEADERLESS_NOTICE in demoted
+
+    demoted_none = format_rotation_leaders_demoted_message(
+        outcome=DemoteRotationLeadersOutcome(rotation=rot, demoted_user_ids=(), skipped_non_leader_ids=(200,))
+    )
+    assert "<@200> is not currently rotation leader(s)" in demoted_none
+
+    embed = build_rotation_notice_embed(description="Hello", title="Title")
+    assert embed.title == "Title"
+    assert embed.description == "Hello"
+
+    for text in (
+        created,
+        failed_disp,
+        edited,
+        chan_same,
+        chan_moved,
+        deleted,
+        joined,
+        left,
+        added_mix,
+        added_already_only,
+        removed,
+        promoted,
+        promoted_none,
+        demoted,
+        demoted_none,
+    ):
+        _assert_no_em_dash(text)
