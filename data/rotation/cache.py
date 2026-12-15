@@ -13,8 +13,8 @@ from data.common.retry import run_read
 from data.metrics.constants import MetricName, MetricUserType
 from data.party.constants import PartyKind
 from data.party.models import Party
-from data.rotation import executors
 from data.rotation.constants import RotationStatus
+from data.rotation.executors import common as common_executors
 from data.rotation.types import CachedChannelBinding, StickyChannelState
 from utils.metrics import increment_metric
 
@@ -86,7 +86,7 @@ async def load_rotation_channel_cache() -> int:
         nonlocal total
 
         async def _read(session: AsyncSession) -> list[CachedChannelBinding]:
-            return await executors.select_all_channel_bindings(session=session)
+            return await common_executors.select_all_channel_bindings(session=session)
 
         rows = await run_read(_read)
         grouped: dict[int, dict[int, CachedChannelBinding]] = {}
@@ -133,7 +133,7 @@ def peek_cached_server_channel_bindings(*, server_id: int) -> dict[int, CachedCh
 async def _get_server_channel_bindings(*, server_id: int) -> Mapping[int, CachedChannelBinding]:
     async def _load() -> Mapping[int, CachedChannelBinding]:
         async def _read(session: AsyncSession) -> list[CachedChannelBinding]:
-            return await executors.select_server_channel_bindings(session=session, server_id=server_id)
+            return await common_executors.select_server_channel_bindings(session=session, server_id=server_id)
 
         rows = await run_read(_read)
         if not rows:

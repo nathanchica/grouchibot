@@ -29,8 +29,16 @@ from data.party.constants import (
 from data.party.models import Party, PartyLeader, PartyMember
 from data.party.validators import PartyFieldErrorType
 from data.rotation import cache as rotation_cache
-from data.rotation import executors
 from data.rotation.constants import ROTATION_DEFAULT_TEAM_NAME, RotationCheckinStatus, RotationStatus
+from data.rotation.executors import (
+    common as common_executors,
+)
+from data.rotation.executors import (
+    roster as roster_executors,
+)
+from data.rotation.executors import (
+    rotations as rotation_executors,
+)
 from data.rotation.models import Rotation, RotationTeam
 from data.rotation.mutations import (
     create_rotation,
@@ -137,7 +145,7 @@ async def test_rotation_query_handlers(monkeypatch: pytest.MonkeyPatch):
     t0 = datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC)
     rotation = _make_rotation(curr_time=t0)
     select_mock = AsyncMock(return_value=rotation)
-    monkeypatch.setattr(executors, "select_rotation", select_mock)
+    monkeypatch.setattr(rotation_executors, "select_rotation", select_mock)
 
     assert await get_rotation(server_id="111", alias=" HENE ") is rotation
     assert select_mock.await_args.kwargs["alias"] == "hene"
@@ -153,7 +161,7 @@ async def test_rotation_query_handlers(monkeypatch: pytest.MonkeyPatch):
 
     # Impossible alias_prefix short-circuits before hitting executors
     count_mock = AsyncMock(return_value=1)
-    monkeypatch.setattr(executors, "count_rotations", count_mock)
+    monkeypatch.setattr(rotation_executors, "count_rotations", count_mock)
     invalid_prefix_page = await get_rotations(server_id=111, alias_prefix="bad prefix!")
     assert invalid_prefix_page.entries == ()
     assert invalid_prefix_page.total_count == 0
@@ -173,7 +181,7 @@ async def test_rotation_query_handlers(monkeypatch: pytest.MonkeyPatch):
         leader_ids=(222,),
     )
     select_page_mock = AsyncMock(return_value=[entry])
-    monkeypatch.setattr(executors, "select_rotations_page", select_page_mock)
+    monkeypatch.setattr(rotation_executors, "select_rotations_page", select_page_mock)
     page = await get_rotations(server_id=111, alias_prefix="he", status="stopped")
     assert page.entries == (entry,)
     assert count_mock.await_args.kwargs["status"] == RotationStatus.STOPPED
@@ -198,17 +206,17 @@ async def test_rotation_query_handlers(monkeypatch: pytest.MonkeyPatch):
         teams=(RotationTeamSummary(team_id=uuid4(), name="Team 1", sort_order=1, slot_count=0),),
         is_member=False,
     )
-    monkeypatch.setattr(executors, "select_rotation_summary", AsyncMock(return_value=summary))
+    monkeypatch.setattr(rotation_executors, "select_rotation_summary", AsyncMock(return_value=summary))
     assert await get_rotation_summary(server_id=111, channel_id=555, member_user_id=222) is summary
 
     # Members missing vs paginated
-    monkeypatch.setattr(executors, "resolve_rotation_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(common_executors, "resolve_rotation_id", AsyncMock(return_value=None))
     assert await get_rotation_members(server_id=111, channel_id=555) is None
 
-    monkeypatch.setattr(executors, "resolve_rotation_id", AsyncMock(return_value=rotation.id))
-    monkeypatch.setattr(executors, "count_rotation_members", AsyncMock(return_value=1))
+    monkeypatch.setattr(common_executors, "resolve_rotation_id", AsyncMock(return_value=rotation.id))
+    monkeypatch.setattr(roster_executors, "count_rotation_members", AsyncMock(return_value=1))
     member = PartyMember(party_id=rotation.id, user_id=222, membership_type=PartyMembershipType.PERMANENT)
-    monkeypatch.setattr(executors, "select_rotation_members_page", AsyncMock(return_value=[member]))
+    monkeypatch.setattr(roster_executors, "select_rotation_members_page", AsyncMock(return_value=[member]))
     members_page = await get_rotation_members(server_id=111, channel_id=555)
     assert members_page is not None
     assert members_page.members == (member,)
@@ -217,11 +225,11 @@ async def test_rotation_query_handlers(monkeypatch: pytest.MonkeyPatch):
 
 async def test_create_rotation_provisions_defaults_and_syncs_cache(monkeypatch: pytest.MonkeyPatch):
     t0 = datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC)
-    monkeypatch.setattr(executors, "select_all_channel_bindings", AsyncMock(return_value=[]))
+    monkeypatch.setattr(common_executors, "select_all_channel_bindings", AsyncMock(return_value=[]))
     await rotation_cache.load_rotation_channel_cache()
-    monkeypatch.setattr(executors, "select_channel_binding_by_channel_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(common_executors, "select_channel_binding_by_channel_id", AsyncMock(return_value=None))
     insert_mock = AsyncMock(side_effect=lambda *, session, rotation: rotation)
-    monkeypatch.setattr(executors, "insert_rotation", insert_mock)
+    monkeypatch.setattr(rotation_executors, "insert_rotation", insert_mock)
 
     created = await create_rotation(
         server_id="111",
@@ -255,7 +263,7 @@ async def test_create_rotation_provisions_defaults_and_syncs_cache(monkeypatch: 
 
     # Channel conflict pre-check preserves owner_alias and owner_party_kind
     monkeypatch.setattr(
-        executors,
+        common_executors,
         "select_channel_binding_by_channel_id",
         AsyncMock(
             return_value=CachedChannelBinding(
@@ -281,9 +289,9 @@ async def test_create_rotation_provisions_defaults_and_syncs_cache(monkeypatch: 
     assert conflict_exc.value.owner_party_kind == "rotation"
 
     # Unique violation translations
-    monkeypatch.setattr(executors, "select_channel_binding_by_channel_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(common_executors, "select_channel_binding_by_channel_id", AsyncMock(return_value=None))
     monkeypatch.setattr(
-        executors,
+        rotation_executors,
         "insert_rotation",
         AsyncMock(side_effect=_integrity_error(sqlstate="23505", constraint_name="uq_parties_server_id_alias")),
     )
@@ -298,7 +306,7 @@ async def test_create_rotation_provisions_defaults_and_syncs_cache(monkeypatch: 
         )
 
     monkeypatch.setattr(
-        executors,
+        rotation_executors,
         "insert_rotation",
         AsyncMock(side_effect=_integrity_error(sqlstate="23505", constraint_name="uq_parties_server_channel_id")),
     )
@@ -320,7 +328,7 @@ async def test_update_and_delete_rotation_cache_and_validation(monkeypatch: pyte
     t0 = datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC)
     rotation = _make_rotation(curr_time=t0, status=RotationStatus.RUNNING)
     monkeypatch.setattr(
-        executors,
+        common_executors,
         "select_all_channel_bindings",
         AsyncMock(
             return_value=[
@@ -336,7 +344,7 @@ async def test_update_and_delete_rotation_cache_and_validation(monkeypatch: pyte
         ),
     )
     await rotation_cache.load_rotation_channel_cache()
-    monkeypatch.setattr(executors, "lock_rotation_for_update", AsyncMock(return_value=rotation))
+    monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=rotation))
 
     # Reject channel_id=None
     with pytest.raises(ValidationError):
@@ -350,18 +358,18 @@ async def test_update_and_delete_rotation_cache_and_validation(monkeypatch: pyte
     # No-op fast path skips DB updates
     update_party_mock = AsyncMock(return_value=True)
     touch_mock = AsyncMock()
-    monkeypatch.setattr(executors, "update_rotation_party_row", update_party_mock)
-    monkeypatch.setattr(executors, "touch_rotation_updated_at", touch_mock)
+    monkeypatch.setattr(rotation_executors, "update_rotation_party_row", update_party_mock)
+    monkeypatch.setattr(common_executors, "touch_rotation_updated_at", touch_mock)
     assert await update_rotation(rotation_id=rotation.id, server_id=111, curr_time=t0) is rotation
     update_party_mock.assert_not_awaited()
     touch_mock.assert_not_awaited()
 
     # Channel move clears sticky_message_id and updates channel cache
-    monkeypatch.setattr(executors, "select_channel_binding_by_channel_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(common_executors, "select_channel_binding_by_channel_id", AsyncMock(return_value=None))
     moved_rotation = _make_rotation(curr_time=t0, alias="hene2", channel_id=666, status=RotationStatus.RUNNING)
     moved_rotation.id = rotation.id
     moved_rotation.party.id = rotation.id
-    monkeypatch.setattr(executors, "select_rotation", AsyncMock(return_value=moved_rotation))
+    monkeypatch.setattr(rotation_executors, "select_rotation", AsyncMock(return_value=moved_rotation))
 
     updated = await update_rotation(
         rotation_id=rotation.id,
@@ -382,29 +390,29 @@ async def test_update_and_delete_rotation_cache_and_validation(monkeypatch: pyte
     )
 
     # Delete removes from cache; missing returns None
-    monkeypatch.setattr(executors, "delete_rotation_row", AsyncMock(return_value=moved_rotation))
+    monkeypatch.setattr(rotation_executors, "delete_rotation_row", AsyncMock(return_value=moved_rotation))
     deleted = await delete_rotation(rotation_id=rotation.id, server_id=111)
     assert deleted is moved_rotation
     assert rotation_cache.peek_cached_channel_binding(server_id=111, channel_id=666) is None
 
-    monkeypatch.setattr(executors, "delete_rotation_row", AsyncMock(return_value=None))
+    monkeypatch.setattr(rotation_executors, "delete_rotation_row", AsyncMock(return_value=None))
     assert await delete_rotation(rotation_id=rotation.id, server_id=111) is None
 
 
 async def test_rotation_members_and_shared_removal_cleanup(monkeypatch: pytest.MonkeyPatch):
     t0 = datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC)
     rotation = _make_rotation(curr_time=t0, member_ids=[222])
-    monkeypatch.setattr(executors, "lock_rotation_for_update", AsyncMock(return_value=rotation))
+    monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=rotation))
 
     # Add members: deduplicates and skips existing
     ins_members_mock = AsyncMock()
     touch_mock = AsyncMock()
-    monkeypatch.setattr(executors, "insert_rotation_member_rows", ins_members_mock)
-    monkeypatch.setattr(executors, "touch_rotation_updated_at", touch_mock)
+    monkeypatch.setattr(roster_executors, "insert_rotation_member_rows", ins_members_mock)
+    monkeypatch.setattr(common_executors, "touch_rotation_updated_at", touch_mock)
     reloaded = _make_rotation(curr_time=t0, member_ids=[222, 333, 444])
     reloaded.id = rotation.id
     reloaded.party.id = rotation.id
-    monkeypatch.setattr(executors, "select_rotation", AsyncMock(return_value=reloaded))
+    monkeypatch.setattr(rotation_executors, "select_rotation", AsyncMock(return_value=reloaded))
 
     add_res = await create_rotation_members(
         rotation_id=rotation.id,
@@ -419,7 +427,7 @@ async def test_rotation_members_and_shared_removal_cleanup(monkeypatch: pytest.M
 
     # Capacity guard
     full_rotation = _make_rotation(curr_time=t0, member_ids=list(range(1, PARTY_MAX_MEMBERS + 1)))
-    monkeypatch.setattr(executors, "lock_rotation_for_update", AsyncMock(return_value=full_rotation))
+    monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=full_rotation))
     with pytest.raises(PartyCapacityError):
         await create_rotation_members(
             rotation_id=full_rotation.id,
@@ -439,7 +447,7 @@ async def test_rotation_members_and_shared_removal_cleanup(monkeypatch: pytest.M
             expires_at=t0 + timedelta(hours=1),
         )
     )
-    monkeypatch.setattr(executors, "lock_rotation_for_update", AsyncMock(return_value=near_full_rotation))
+    monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=near_full_rotation))
     ins_members_mock.reset_mock()
     conv_res = await create_rotation_members(
         rotation_id=near_full_rotation.id,
@@ -453,11 +461,11 @@ async def test_rotation_members_and_shared_removal_cleanup(monkeypatch: pytest.M
     assert [row.user_id for row in ins_members_mock.await_args.kwargs["members"]] == [888888]
 
     # Shared removal helper: no-op skips touch & reload
-    monkeypatch.setattr(executors, "lock_rotation_for_update", AsyncMock(return_value=rotation))
-    monkeypatch.setattr(executors, "delete_rotation_member_row", AsyncMock(return_value=False))
-    monkeypatch.setattr(executors, "delete_rotation_slot_priorities_for_user", AsyncMock(return_value=0))
-    monkeypatch.setattr(executors, "clear_rotation_slot_seeds_for_user", AsyncMock(return_value=[]))
-    monkeypatch.setattr(executors, "vacate_rotation_shifts_for_user", AsyncMock(return_value=[]))
+    monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=rotation))
+    monkeypatch.setattr(roster_executors, "delete_rotation_member_row", AsyncMock(return_value=False))
+    monkeypatch.setattr(roster_executors, "delete_rotation_slot_priorities_for_user", AsyncMock(return_value=0))
+    monkeypatch.setattr(roster_executors, "clear_rotation_slot_seeds_for_user", AsyncMock(return_value=[]))
+    monkeypatch.setattr(roster_executors, "vacate_rotation_shifts_for_user", AsyncMock(return_value=[]))
     touch_mock.reset_mock()
 
     noop_rem = await remove_rotation_member(
@@ -484,10 +492,10 @@ async def test_rotation_members_and_shared_removal_cleanup(monkeypatch: pytest.M
         was_active=True,
         checkin_status=RotationCheckinStatus.CONFIRMED,
     )
-    monkeypatch.setattr(executors, "delete_rotation_member_row", AsyncMock(return_value=False))
-    monkeypatch.setattr(executors, "delete_rotation_slot_priorities_for_user", AsyncMock(return_value=2))
-    monkeypatch.setattr(executors, "clear_rotation_slot_seeds_for_user", AsyncMock(return_value=[seed_slot_id]))
-    monkeypatch.setattr(executors, "vacate_rotation_shifts_for_user", AsyncMock(return_value=[vacated_shift]))
+    monkeypatch.setattr(roster_executors, "delete_rotation_member_row", AsyncMock(return_value=False))
+    monkeypatch.setattr(roster_executors, "delete_rotation_slot_priorities_for_user", AsyncMock(return_value=2))
+    monkeypatch.setattr(roster_executors, "clear_rotation_slot_seeds_for_user", AsyncMock(return_value=[seed_slot_id]))
+    monkeypatch.setattr(roster_executors, "vacate_rotation_shifts_for_user", AsyncMock(return_value=[vacated_shift]))
 
     rem_res = await remove_rotation_member(
         rotation_id=rotation.id,
@@ -506,10 +514,10 @@ async def test_rotation_members_and_shared_removal_cleanup(monkeypatch: pytest.M
 async def test_rotation_leaders_create_and_delete(monkeypatch: pytest.MonkeyPatch):
     t0 = datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC)
     rotation = _make_rotation(curr_time=t0, leader_ids=[222])
-    monkeypatch.setattr(executors, "lock_rotation_for_update", AsyncMock(return_value=rotation))
-    monkeypatch.setattr(executors, "insert_rotation_leader_rows", AsyncMock())
-    monkeypatch.setattr(executors, "touch_rotation_updated_at", AsyncMock())
-    monkeypatch.setattr(executors, "select_rotation", AsyncMock(return_value=rotation))
+    monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=rotation))
+    monkeypatch.setattr(roster_executors, "insert_rotation_leader_rows", AsyncMock())
+    monkeypatch.setattr(common_executors, "touch_rotation_updated_at", AsyncMock())
+    monkeypatch.setattr(rotation_executors, "select_rotation", AsyncMock(return_value=rotation))
 
     promote_res = await create_rotation_leaders(
         rotation_id=rotation.id,
@@ -522,7 +530,7 @@ async def test_rotation_leaders_create_and_delete(monkeypatch: pytest.MonkeyPatc
     assert promote_res.skipped_user_ids == (222,)
 
     full_leaders = _make_rotation(curr_time=t0, leader_ids=list(range(1, PARTY_MAX_LEADERS + 1)))
-    monkeypatch.setattr(executors, "lock_rotation_for_update", AsyncMock(return_value=full_leaders))
+    monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=full_leaders))
     with pytest.raises(PartyLeaderCapacityError):
         await create_rotation_leaders(
             rotation_id=full_leaders.id,
@@ -532,8 +540,8 @@ async def test_rotation_leaders_create_and_delete(monkeypatch: pytest.MonkeyPatc
         )
 
     # Demoting the last leader is allowed (leaderless rotation)
-    monkeypatch.setattr(executors, "lock_rotation_for_update", AsyncMock(return_value=rotation))
-    monkeypatch.setattr(executors, "delete_rotation_leader_rows", AsyncMock(return_value=[222]))
+    monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=rotation))
+    monkeypatch.setattr(roster_executors, "delete_rotation_leader_rows", AsyncMock(return_value=[222]))
     demote_res = await delete_rotation_leaders(
         rotation_id=rotation.id,
         server_id=111,

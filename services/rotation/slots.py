@@ -23,8 +23,7 @@ from data.rotation.mutations import create_rotation_slot, set_rotation_slot_prio
 from data.rotation.mutations import delete_rotation_slot as delete_rotation_slot_record
 from data.rotation.mutations import rename_rotation_slot as rename_rotation_slot_record
 from data.rotation.queries import (
-    get_rotation_summary,
-    get_rotation_team_slots,
+    get_rotation_team_inspector,
     search_rotation_slots_autocomplete,
 )
 from services.common import resolve_now
@@ -442,49 +441,62 @@ async def load_rotation_team_inspector(
     rotation_ctx = to_rotation_ctx(ctx=ctx)
     now_utc = resolve_now(curr_time=rotation_ctx.curr_time)
     rotation_oid, validated_alias, channel_id = normalize_rotation_lookup_args(rotation=rotation)
-    summary = await get_rotation_summary(
+
+    try:
+        target_team_id = team_id if isinstance(team_id, UUID) else UUID(str(team_id))
+    except ValueError as err:
+        # Still confirm whether the rotation itself exists so missing rotations surface ROTATION_NOT_FOUND.
+        summary_check = await get_rotation_team_inspector(
+            server_id=rotation_ctx.guild_id,
+            team_id=UUID(int=0),
+            rotation_id=rotation_oid,
+            alias=validated_alias,
+            channel_id=channel_id,
+            as_of_utc=now_utc,
+        )
+        if summary_check is None:
+            raise_rotation_not_found(
+                rotation=rotation,
+                normalized_alias=validated_alias,
+                action="view",
+            )
+        raise RotationError.team_not_found(alias=summary_check.summary.alias) from err
+
+    snapshot = await get_rotation_team_inspector(
         server_id=rotation_ctx.guild_id,
+        team_id=target_team_id,
         rotation_id=rotation_oid,
         alias=validated_alias,
         channel_id=channel_id,
         as_of_utc=now_utc,
     )
-    if summary is None:
+    if snapshot is None:
         raise_rotation_not_found(
             rotation=rotation,
             normalized_alias=validated_alias,
             action="view",
         )
-
-    try:
-        target_team_id = team_id if isinstance(team_id, UUID) else UUID(str(team_id))
-    except ValueError as err:
-        raise RotationError.team_not_found(alias=summary.alias) from err
-
-    team_summary = next((item for item in summary.teams if item.team_id == target_team_id), None)
-    if team_summary is None:
-        raise RotationError.team_not_found(alias=summary.alias)
-
-    slots = await get_rotation_team_slots(
-        rotation_id=summary.rotation_id,
-        server_id=rotation_ctx.guild_id,
-        team_id=team_summary.team_id,
-        as_of_utc=now_utc,
-    )
-    if slots is None:
-        raise_rotation_not_found(
-            rotation=rotation,
-            normalized_alias=validated_alias,
-            action="view",
+    if snapshot.team is None:
+        raise RotationError.team_not_found(
+            team_name=snapshot.missing_team_name,
+            alias=snapshot.summary.alias,
         )
 
-    # Resolve display names for leaders plus any seeded or active slot holders on this team.
-    user_ids: list[int] = list(summary.leader_ids)
-    for slot in slots:
+    # Resolve display names for leaders, the inspected team's slot holders, and any inline slots
+    # when total configured slots fit inline (so caller fallbacks to Overview stay hydrated).
+    user_ids: list[int] = list(snapshot.summary.leader_ids)
+    for slot in snapshot.slots:
         if slot.seeded_user_id is not None:
             user_ids.append(slot.seeded_user_id)
         if slot.active_user_id is not None:
             user_ids.append(slot.active_user_id)
+    if snapshot.summary.slot_count <= MAX_TEAM_SLOTS:
+        for team_item in snapshot.summary.teams:
+            for slot in team_item.slots:
+                if slot.seeded_user_id is not None:
+                    user_ids.append(slot.seeded_user_id)
+                if slot.active_user_id is not None:
+                    user_ids.append(slot.active_user_id)
 
     display_names = await _resolve_guild_display_names(
         ctx=rotation_ctx,
@@ -492,8 +504,8 @@ async def load_rotation_team_inspector(
         existing=existing_display_names,
     )
     return RotationTeamInspectorData(
-        summary=summary,
-        team=team_summary,
-        slots=tuple(slots),
+        summary=snapshot.summary,
+        team=snapshot.team,
+        slots=snapshot.slots,
         display_names=display_names,
     )

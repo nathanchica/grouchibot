@@ -16,7 +16,6 @@ from data.metrics.constants import MetricName, MetricUserType
 from data.party.constants import PartyAccess, PartyCategory, PartyKind
 from data.party.models import Party
 from data.rotation import cache as rotation_cache
-from data.rotation import executors
 from data.rotation.cache import (
     clear_rotation_channel_cache,
     delete_cached_channel_binding,
@@ -38,6 +37,7 @@ from data.rotation.cache import (
     sync_cached_party_channel_binding,
 )
 from data.rotation.constants import MAX_STICKY_CLAIMABLE_GAPS, RotationStatus
+from data.rotation.executors import common as common_executors
 from data.rotation.types import CachedChannelBinding, ClaimableGapDescriptor, StickyChannelState
 
 
@@ -223,7 +223,7 @@ async def test_rotation_channel_executors_compile_pg_sql_and_map_rows():
     result.all.return_value = rows
     session.execute.return_value = result
 
-    all_loaded = await executors.select_all_channel_bindings(session=session)
+    all_loaded = await common_executors.select_all_channel_bindings(session=session)
     assert len(all_loaded) == 2
     assert all_loaded[0] == CachedChannelBinding(
         server_id=111,
@@ -243,7 +243,7 @@ async def test_rotation_channel_executors_compile_pg_sql_and_map_rows():
     assert params_all == {}
 
     session.execute.reset_mock()
-    server_loaded = await executors.select_server_channel_bindings(session=session, server_id=111)
+    server_loaded = await common_executors.select_server_channel_bindings(session=session, server_id=111)
     assert len(server_loaded) == 2
     stmt_srv = session.execute.await_args.args[0]
     sql_srv, params_srv = _compile_pg(stmt_srv)
@@ -282,8 +282,8 @@ async def test_load_rotation_channel_cache_authoritative_reads_and_metrics(monke
 
     select_all_mock = AsyncMock(return_value=[std_binding, rot_binding])
     select_server_mock = AsyncMock(return_value=[std_binding, rot_binding])
-    monkeypatch.setattr(executors, "select_all_channel_bindings", select_all_mock)
-    monkeypatch.setattr(executors, "select_server_channel_bindings", select_server_mock)
+    monkeypatch.setattr(common_executors, "select_all_channel_bindings", select_all_mock)
+    monkeypatch.setattr(common_executors, "select_server_channel_bindings", select_server_mock)
 
     assert is_rotation_channel_cache_loaded() is False
     assert lookup_cached_channel_binding(server_id=111, channel_id=555) == (False, None)
@@ -357,7 +357,7 @@ async def test_load_rotation_channel_cache_scope_isolation_and_concurrent_mutati
         gen = 2
         return [binding_v1]
 
-    monkeypatch.setattr(executors, "select_all_channel_bindings", _stale_select_all)
+    monkeypatch.setattr(common_executors, "select_all_channel_bindings", _stale_select_all)
     assert await load_rotation_channel_cache() == 0
     assert is_rotation_channel_cache_loaded() is False
     # Scope changed to gen=2 so old gen=1 sticky state is no longer visible
@@ -380,9 +380,9 @@ async def test_load_rotation_channel_cache_scope_isolation_and_concurrent_mutati
         await load_release.wait()
         return [binding_v1, other_binding]
 
-    monkeypatch.setattr(executors, "select_all_channel_bindings", _slow_select_all)
+    monkeypatch.setattr(common_executors, "select_all_channel_bindings", _slow_select_all)
     select_server_mock = AsyncMock(return_value=[binding_v2])
-    monkeypatch.setattr(executors, "select_server_channel_bindings", select_server_mock)
+    monkeypatch.setattr(common_executors, "select_server_channel_bindings", select_server_mock)
 
     load_task = asyncio.create_task(load_rotation_channel_cache())
     await load_started.wait()
@@ -406,7 +406,7 @@ async def test_load_rotation_channel_cache_scope_isolation_and_concurrent_mutati
 
 
 async def test_write_through_mutations_and_sticky_state_lifecycle(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(executors, "select_all_channel_bindings", AsyncMock(return_value=[]))
+    monkeypatch.setattr(common_executors, "select_all_channel_bindings", AsyncMock(return_value=[]))
     assert await load_rotation_channel_cache() == 0
 
     rot_id = uuid4()

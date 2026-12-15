@@ -151,6 +151,18 @@ class GetRotationSummaryInput(_RotationLookupMixin):
     as_of_utc: UtcDatetime | None = None
 
 
+class GetRotationTeamInspectorInput(_RotationLookupMixin):
+    """Validated input parameters for fetching a rotation summary and single-team inspector slots."""
+
+    server_id: SnowflakeId
+    rotation_id: NormalizedUUID | None = None
+    alias: PartyLookupAlias | None = None
+    channel_id: SnowflakeId | None = None
+    team_id: NormalizedUUID
+    member_user_id: SnowflakeId | None = None
+    as_of_utc: UtcDatetime | None = None
+
+
 class GetRotationMembersInput(_RotationLookupMixin):
     """Validated input parameters for fetching paginated rotation roster members."""
 

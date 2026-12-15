@@ -13,13 +13,14 @@ from data.common.errors import (
     RotationTeamCapacityError,
 )
 from data.common.types import SnowflakeInput, UUIDInput
-from data.rotation import executors
 from data.rotation.constants import (
     MAX_ROTATION_TEAMS,
     MAX_SLOT_PRIORITIES,
     MAX_TEAM_SLOTS,
     RotationStatus,
 )
+from data.rotation.executors import common as common_executors
+from data.rotation.executors import teams_slots as team_slot_executors
 from data.rotation.models import RotationSlot, RotationTeam
 from data.rotation.mutation_handlers.common import (
     LockedRotationContext,
@@ -86,7 +87,7 @@ async def handle_create_rotation_team(
             updated_at=params.curr_time,
         )
         try:
-            await executors.insert_rotation_team(session=ctx.session, team=new_team)
+            await team_slot_executors.insert_rotation_team(session=ctx.session, team=new_team)
         except IntegrityError as err:
             translated = translate_team_unique_error(
                 err=err,
@@ -97,7 +98,7 @@ async def handle_create_rotation_team(
                 raise translated from err
             raise
 
-        await executors.touch_rotation_updated_at(
+        await common_executors.touch_rotation_updated_at(
             session=ctx.session,
             rotation_id=params.rotation_id,
             curr_time=params.curr_time,
@@ -161,7 +162,7 @@ async def handle_rename_rotation_team(
             )
 
         try:
-            updated = await executors.update_rotation_team_name(
+            updated = await team_slot_executors.update_rotation_team_name(
                 session=ctx.session,
                 rotation_id=params.rotation_id,
                 team_id=params.team_id,
@@ -181,7 +182,7 @@ async def handle_rename_rotation_team(
         if not updated:
             return None
 
-        await executors.touch_rotation_updated_at(
+        await common_executors.touch_rotation_updated_at(
             session=ctx.session,
             rotation_id=params.rotation_id,
             curr_time=params.curr_time,
@@ -237,7 +238,7 @@ async def handle_delete_rotation_team(
 
         # Detach the deleted team snapshot before expire_all() runs during reload.
         ctx.session.expunge(target_team)
-        deleted = await executors.delete_rotation_team_row(
+        deleted = await team_slot_executors.delete_rotation_team_row(
             session=ctx.session,
             rotation_id=params.rotation_id,
             team_id=params.team_id,
@@ -245,7 +246,7 @@ async def handle_delete_rotation_team(
         if not deleted:
             return None
 
-        await executors.touch_rotation_updated_at(
+        await common_executors.touch_rotation_updated_at(
             session=ctx.session,
             rotation_id=params.rotation_id,
             curr_time=params.curr_time,
@@ -312,7 +313,7 @@ async def handle_create_rotation_slot(
             updated_at=params.curr_time,
         )
         try:
-            await executors.insert_rotation_slot(session=ctx.session, slot=new_slot)
+            await team_slot_executors.insert_rotation_slot(session=ctx.session, slot=new_slot)
         except IntegrityError as err:
             translated = translate_slot_unique_error(
                 err=err,
@@ -323,7 +324,7 @@ async def handle_create_rotation_slot(
                 raise translated from err
             raise
 
-        await executors.touch_rotation_updated_at(
+        await common_executors.touch_rotation_updated_at(
             session=ctx.session,
             rotation_id=params.rotation_id,
             curr_time=params.curr_time,
@@ -388,7 +389,7 @@ async def handle_rename_rotation_slot(
             raise DuplicateRecordError(f"Rotation slot '{params.name}' already exists in team '{target_team.id}'")
 
         try:
-            updated = await executors.update_rotation_slot_name(
+            updated = await team_slot_executors.update_rotation_slot_name(
                 session=ctx.session,
                 rotation_id=params.rotation_id,
                 slot_id=params.slot_id,
@@ -408,7 +409,7 @@ async def handle_rename_rotation_slot(
         if not updated:
             return None
 
-        await executors.touch_rotation_updated_at(
+        await common_executors.touch_rotation_updated_at(
             session=ctx.session,
             rotation_id=params.rotation_id,
             curr_time=params.curr_time,
@@ -466,7 +467,7 @@ async def handle_delete_rotation_slot(
 
         # Detach the deleted slot snapshot before expire_all() runs during reload.
         ctx.session.expunge(target_slot)
-        deleted = await executors.delete_rotation_slot_row(
+        deleted = await team_slot_executors.delete_rotation_slot_row(
             session=ctx.session,
             rotation_id=params.rotation_id,
             slot_id=params.slot_id,
@@ -474,7 +475,7 @@ async def handle_delete_rotation_slot(
         if not deleted:
             return None
 
-        await executors.touch_rotation_updated_at(
+        await common_executors.touch_rotation_updated_at(
             session=ctx.session,
             rotation_id=params.rotation_id,
             curr_time=params.curr_time,
@@ -534,7 +535,7 @@ async def handle_set_rotation_slot_priorities(
 
         # Verify every requested priority user is a permanent roster member before mutating any rows.
         if target_user_ids:
-            permanent_member_ids = await executors.select_permanent_member_ids_in_set(
+            permanent_member_ids = await team_slot_executors.select_permanent_member_ids_in_set(
                 session=ctx.session,
                 rotation_id=params.rotation_id,
                 user_ids=target_user_ids,
@@ -543,13 +544,13 @@ async def handle_set_rotation_slot_priorities(
             if non_members:
                 raise RotationPriorityNonMemberError(non_member_user_ids=non_members)
 
-        await executors.replace_rotation_slot_priorities(
+        await team_slot_executors.replace_rotation_slot_priorities(
             session=ctx.session,
             slot_id=params.slot_id,
             user_ids=target_user_ids,
             curr_time=params.curr_time,
         )
-        await executors.touch_rotation_updated_at(
+        await common_executors.touch_rotation_updated_at(
             session=ctx.session,
             rotation_id=params.rotation_id,
             curr_time=params.curr_time,

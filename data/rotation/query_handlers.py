@@ -5,13 +5,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data.common.pagination import compute_page_bounds
 from data.common.retry import run_read
 from data.common.types import SnowflakeInput, UUIDInput
-from data.rotation import executors
 from data.rotation.constants import (
     DEFAULT_ROTATION_MEMBERS_PAGE_SIZE,
     DEFAULT_ROTATION_PAGE_SIZE,
     MAX_ROTATION_TEAMS,
     MAX_TEAM_SLOTS,
     RotationStatus,
+)
+from data.rotation.executors import (
+    common as common_executors,
+)
+from data.rotation.executors import (
+    roster as roster_executors,
+)
+from data.rotation.executors import (
+    rotations as rotation_executors,
+)
+from data.rotation.executors import (
+    teams_slots as team_slot_executors,
 )
 from data.rotation.models import Rotation, RotationSlot, RotationTeam
 from data.rotation.types import (
@@ -21,6 +32,7 @@ from data.rotation.types import (
     RotationSlotSummary,
     RotationSummary,
     RotationTeamAutocompleteEntry,
+    RotationTeamInspectorSnapshot,
 )
 from data.rotation.validators import (
     GetRotationInput,
@@ -29,6 +41,7 @@ from data.rotation.validators import (
     GetRotationSlotInput,
     GetRotationSlotsInput,
     GetRotationSummaryInput,
+    GetRotationTeamInspectorInput,
     GetRotationTeamsInput,
     GetRotationTeamSlotsInput,
     SearchRotationSlotsInput,
@@ -52,7 +65,7 @@ async def handle_get_rotation(
     )
 
     async def _read(session: AsyncSession) -> Rotation | None:
-        return await executors.select_rotation(
+        return await rotation_executors.select_rotation(
             session=session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
@@ -90,7 +103,7 @@ async def handle_get_rotations(
         )
 
     async def _read(session: AsyncSession) -> RotationListPage:
-        total_count = await executors.count_rotations(
+        total_count = await rotation_executors.count_rotations(
             session=session,
             server_id=params.server_id,
             alias_prefix=params.alias_prefix,
@@ -110,7 +123,7 @@ async def handle_get_rotations(
                 total_pages=bounds.total_pages,
             )
 
-        entries = await executors.select_rotations_page(
+        entries = await rotation_executors.select_rotations_page(
             session=session,
             server_id=params.server_id,
             offset=bounds.offset,
@@ -149,7 +162,7 @@ async def handle_get_rotation_summary(
     )
 
     async def _read(session: AsyncSession) -> RotationSummary | None:
-        return await executors.select_rotation_summary(
+        return await rotation_executors.select_rotation_summary(
             session=session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
@@ -184,7 +197,7 @@ async def handle_get_rotation_members(
     )
 
     async def _read(session: AsyncSession) -> RotationMembersPage | None:
-        resolved_rotation_id = await executors.resolve_rotation_id(
+        resolved_rotation_id = await common_executors.resolve_rotation_id(
             session=session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
@@ -194,7 +207,7 @@ async def handle_get_rotation_members(
         if resolved_rotation_id is None:
             return None
 
-        total_count = await executors.count_rotation_members(
+        total_count = await roster_executors.count_rotation_members(
             session=session,
             rotation_id=resolved_rotation_id,
         )
@@ -212,7 +225,7 @@ async def handle_get_rotation_members(
                 total_pages=bounds.total_pages,
             )
 
-        members = await executors.select_rotation_members_page(
+        members = await roster_executors.select_rotation_members_page(
             session=session,
             rotation_id=resolved_rotation_id,
             offset=bounds.offset,
@@ -239,14 +252,14 @@ async def handle_get_rotation_teams(
     params = GetRotationTeamsInput(rotation_id=rotation_id, server_id=server_id)
 
     async def _read(session: AsyncSession) -> list[RotationTeam] | None:
-        resolved_rotation_id = await executors.resolve_rotation_id(
+        resolved_rotation_id = await common_executors.resolve_rotation_id(
             session=session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
         )
         if resolved_rotation_id is None:
             return None
-        return await executors.select_rotation_teams(
+        return await team_slot_executors.select_rotation_teams(
             session=session,
             rotation_id=resolved_rotation_id,
         )
@@ -270,17 +283,53 @@ async def handle_get_rotation_team_slots(
     )
 
     async def _read(session: AsyncSession) -> list[RotationSlotSummary] | None:
-        resolved_rotation_id = await executors.resolve_rotation_id(
+        resolved_rotation_id = await common_executors.resolve_rotation_id(
             session=session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
         )
         if resolved_rotation_id is None:
             return None
-        return await executors.select_rotation_team_slots(
+        return await team_slot_executors.select_rotation_team_slots(
             session=session,
             rotation_id=resolved_rotation_id,
             team_id=params.team_id,
+            as_of_utc=params.as_of_utc,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_rotation_team_inspector(
+    *,
+    server_id: SnowflakeInput,
+    team_id: UUIDInput,
+    rotation_id: UUIDInput | None = None,
+    alias: str | None = None,
+    channel_id: SnowflakeInput | None = None,
+    member_user_id: SnowflakeInput | None = None,
+    as_of_utc: datetime | None = None,
+) -> RotationTeamInspectorSnapshot | None:
+    """Validates lookup args and loads summary + verified single-team slots in one read session."""
+    params = GetRotationTeamInspectorInput(
+        server_id=server_id,
+        rotation_id=rotation_id,
+        alias=alias,
+        channel_id=channel_id,
+        team_id=team_id,
+        member_user_id=member_user_id,
+        as_of_utc=as_of_utc,
+    )
+
+    async def _read(session: AsyncSession) -> RotationTeamInspectorSnapshot | None:
+        return await team_slot_executors.select_rotation_team_inspector(
+            session=session,
+            server_id=params.server_id,
+            team_id=params.team_id,
+            rotation_id=params.rotation_id,
+            alias=params.alias,
+            channel_id=params.channel_id,
+            member_user_id=params.member_user_id,
             as_of_utc=params.as_of_utc,
         )
 
@@ -296,14 +345,14 @@ async def handle_get_rotation_slots(
     params = GetRotationSlotsInput(rotation_id=rotation_id, server_id=server_id)
 
     async def _read(session: AsyncSession) -> list[RotationTeam] | None:
-        resolved_rotation_id = await executors.resolve_rotation_id(
+        resolved_rotation_id = await common_executors.resolve_rotation_id(
             session=session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
         )
         if resolved_rotation_id is None:
             return None
-        return await executors.select_rotation_slots(
+        return await team_slot_executors.select_rotation_slots(
             session=session,
             rotation_id=resolved_rotation_id,
         )
@@ -325,14 +374,14 @@ async def handle_get_rotation_slot(
     )
 
     async def _read(session: AsyncSession) -> RotationSlot | None:
-        resolved_rotation_id = await executors.resolve_rotation_id(
+        resolved_rotation_id = await common_executors.resolve_rotation_id(
             session=session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
         )
         if resolved_rotation_id is None:
             return None
-        return await executors.select_rotation_slot(
+        return await team_slot_executors.select_rotation_slot(
             session=session,
             rotation_id=resolved_rotation_id,
             slot_id=params.slot_id,
@@ -357,7 +406,7 @@ async def handle_search_rotation_teams_autocomplete(
     )
 
     async def _read(session: AsyncSession) -> list[RotationTeamAutocompleteEntry]:
-        return await executors.select_rotation_teams_autocomplete(
+        return await team_slot_executors.select_rotation_teams_autocomplete(
             session=session,
             server_id=params.server_id,
             channel_id=params.channel_id,
@@ -384,7 +433,7 @@ async def handle_search_rotation_slots_autocomplete(
     )
 
     async def _read(session: AsyncSession) -> tuple[int, list[RotationSlotAutocompleteEntry]]:
-        return await executors.select_rotation_slots_autocomplete(
+        return await team_slot_executors.select_rotation_slots_autocomplete(
             session=session,
             server_id=params.server_id,
             channel_id=params.channel_id,

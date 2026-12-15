@@ -5,7 +5,8 @@ from data.common.errors import PartyCapacityError, PartyLeaderCapacityError
 from data.common.types import SnowflakeInput, UUIDInput
 from data.party.constants import PARTY_MAX_LEADERS, PARTY_MAX_MEMBERS, PartyMembershipType
 from data.party.models import PartyLeader, PartyMember
-from data.rotation import executors
+from data.rotation.executors import common as common_executors
+from data.rotation.executors import roster as roster_executors
 from data.rotation.mutation_handlers.common import (
     LockedRotationContext,
     reload_rotation_after_write,
@@ -75,8 +76,8 @@ async def handle_create_rotation_members(
             )
             for uid in to_create
         ]
-        await executors.insert_rotation_member_rows(session=ctx.session, members=new_rows)
-        await executors.touch_rotation_updated_at(
+        await roster_executors.insert_rotation_member_rows(session=ctx.session, members=new_rows)
+        await common_executors.touch_rotation_updated_at(
             session=ctx.session,
             rotation_id=params.rotation_id,
             curr_time=params.curr_time,
@@ -118,23 +119,23 @@ async def handle_remove_rotation_member(
     )
 
     async def _operation(ctx: LockedRotationContext) -> RemoveRotationMemberResult:
-        removed = await executors.delete_rotation_member_row(
+        removed = await roster_executors.delete_rotation_member_row(
             session=ctx.session,
             rotation_id=params.rotation_id,
             user_id=params.user_id,
         )
-        priorities_deleted = await executors.delete_rotation_slot_priorities_for_user(
+        priorities_deleted = await roster_executors.delete_rotation_slot_priorities_for_user(
             session=ctx.session,
             rotation_id=params.rotation_id,
             user_id=params.user_id,
         )
-        cleared_seed_slot_ids = await executors.clear_rotation_slot_seeds_for_user(
+        cleared_seed_slot_ids = await roster_executors.clear_rotation_slot_seeds_for_user(
             session=ctx.session,
             rotation_id=params.rotation_id,
             user_id=params.user_id,
             curr_time=params.curr_time,
         )
-        vacated_shifts = await executors.vacate_rotation_shifts_for_user(
+        vacated_shifts = await roster_executors.vacate_rotation_shifts_for_user(
             session=ctx.session,
             rotation_id=params.rotation_id,
             user_id=params.user_id,
@@ -145,7 +146,7 @@ async def handle_remove_rotation_member(
         if not changed:
             return RemoveRotationMemberResult(rotation=ctx.rotation, removed=False)
 
-        await executors.touch_rotation_updated_at(
+        await common_executors.touch_rotation_updated_at(
             session=ctx.session,
             rotation_id=params.rotation_id,
             curr_time=params.curr_time,
@@ -214,8 +215,8 @@ async def handle_create_rotation_leaders(
             )
             for uid in to_create
         ]
-        await executors.insert_rotation_leader_rows(session=ctx.session, leaders=leader_rows)
-        await executors.touch_rotation_updated_at(
+        await roster_executors.insert_rotation_leader_rows(session=ctx.session, leaders=leader_rows)
+        await common_executors.touch_rotation_updated_at(
             session=ctx.session,
             rotation_id=params.rotation_id,
             curr_time=params.curr_time,
@@ -268,7 +269,7 @@ async def handle_delete_rotation_leaders(
                 skipped_user_ids=skipped_ids,
             )
 
-        deleted_list = await executors.delete_rotation_leader_rows(
+        deleted_list = await roster_executors.delete_rotation_leader_rows(
             session=ctx.session,
             rotation_id=params.rotation_id,
             user_ids=to_delete,
@@ -284,7 +285,7 @@ async def handle_delete_rotation_leaders(
                 skipped_user_ids=skipped_ids,
             )
 
-        await executors.touch_rotation_updated_at(
+        await common_executors.touch_rotation_updated_at(
             session=ctx.session,
             rotation_id=params.rotation_id,
             curr_time=params.curr_time,

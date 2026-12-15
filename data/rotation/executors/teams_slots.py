@@ -14,12 +14,16 @@ from data.rotation.executors.common import (
     _escape_like_prefix,
     _rotation_team_count_subquery,
     _select_rotation_slot_summaries,
+    _select_rotation_team_slots_checked,
+    resolve_rotation_id,
 )
+from data.rotation.executors.rotations import select_rotation_summary
 from data.rotation.models import Rotation, RotationSlot, RotationSlotPriority, RotationTeam
 from data.rotation.types import (
     RotationSlotAutocompleteEntry,
     RotationSlotSummary,
     RotationTeamAutocompleteEntry,
+    RotationTeamInspectorSnapshot,
 )
 
 
@@ -76,6 +80,115 @@ async def select_rotation_team_slots(
         team_id=team_id,
         include_active=include_active,
         as_of_utc=as_of_utc,
+    )
+
+
+async def select_rotation_team_inspector(
+    *,
+    session: AsyncSession,
+    server_id: int,
+    team_id: UUID,
+    rotation_id: UUID | None = None,
+    alias: str | None = None,
+    channel_id: int | None = None,
+    member_user_id: int | None = None,
+    as_of_utc: datetime | None = None,
+) -> RotationTeamInspectorSnapshot | None:
+    """Loads a rotation summary and verified single-team slots inside one session.
+
+    Args:
+        session: Active SQLAlchemy async session.
+        server_id: Normalized server Discord snowflake ID.
+        team_id: Target team UUID primary key to inspect.
+        rotation_id: Rotation UUID primary key (provide one of `rotation_id`, `alias`, or `channel_id`).
+        alias: Normalized rotation alias within `server_id`.
+        channel_id: Bound Discord channel ID within `server_id`.
+        member_user_id: Optional user ID to check for permanent roster membership.
+        as_of_utc: Optional UTC timestamp used to compute active shift holders when running.
+
+    Returns:
+        A `RotationTeamInspectorSnapshot` (with `team=None` if the team is missing or was
+        deleted concurrently), or `None` if the rotation does not exist.
+    """
+    # Step 1: Load the rotation summary first so we have metadata, leader IDs, and team counts.
+    summary = await select_rotation_summary(
+        session=session,
+        server_id=server_id,
+        rotation_id=rotation_id,
+        alias=alias,
+        channel_id=channel_id,
+        member_user_id=member_user_id,
+        as_of_utc=as_of_utc,
+    )
+    if summary is None:
+        return None
+
+    team_summary = next((item for item in summary.teams if item.team_id == team_id), None)
+    if team_summary is None:
+        return RotationTeamInspectorSnapshot(summary=summary, team=None, slots=())
+
+    # Step 2: Reuse inline slots already loaded by select_rotation_summary when total_slots <= 25.
+    if team_summary.slots:
+        return RotationTeamInspectorSnapshot(
+            summary=summary,
+            team=team_summary,
+            slots=team_summary.slots,
+        )
+
+    # Step 3: Load slots with an outer join from RotationTeam so deleted teams are distinguished
+    # from valid 0-slot teams in a single SQL statement.
+    include_active = summary.status is RotationStatus.RUNNING and as_of_utc is not None
+    team_exists, slots = await _select_rotation_team_slots_checked(
+        session=session,
+        rotation_id=summary.rotation_id,
+        team_id=team_summary.team_id,
+        include_active=include_active,
+        as_of_utc=as_of_utc,
+    )
+    if not team_exists:
+        still_exists = await resolve_rotation_id(
+            session=session,
+            server_id=server_id,
+            rotation_id=summary.rotation_id,
+        )
+        if still_exists is None:
+            return None
+        return RotationTeamInspectorSnapshot(
+            summary=summary,
+            team=None,
+            slots=(),
+            missing_team_name=team_summary.name,
+        )
+
+    # Step 4: If slot count changed concurrently on this team, refresh the summary snapshot.
+    if len(slots) != team_summary.slot_count:
+        refreshed_summary = await select_rotation_summary(
+            session=session,
+            server_id=server_id,
+            rotation_id=summary.rotation_id,
+            member_user_id=member_user_id,
+            as_of_utc=as_of_utc,
+        )
+        if refreshed_summary is None:
+            return None
+        refreshed_team = next((item for item in refreshed_summary.teams if item.team_id == team_id), None)
+        if refreshed_team is None:
+            return RotationTeamInspectorSnapshot(
+                summary=refreshed_summary,
+                team=None,
+                slots=(),
+                missing_team_name=team_summary.name,
+            )
+        return RotationTeamInspectorSnapshot(
+            summary=refreshed_summary,
+            team=refreshed_team,
+            slots=refreshed_team.slots if refreshed_team.slots else tuple(slots),
+        )
+
+    return RotationTeamInspectorSnapshot(
+        summary=summary,
+        team=team_summary,
+        slots=tuple(slots),
     )
 
 
