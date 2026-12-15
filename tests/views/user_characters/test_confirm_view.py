@@ -98,7 +98,11 @@ def _assert_non_pinging_view_edit(mock_edit: AsyncMock, expected_view: object) -
     assert not allowed.roles
 
 
-def _make_lookup_result(*, with_photo: bool = True) -> ClassicRankLookupResult:
+def _make_lookup_result(
+    *,
+    with_photo: bool = True,
+    source: ClassicRankLookupSource = ClassicRankLookupSource.API,
+) -> ClassicRankLookupResult:
     return ClassicRankLookupResult(
         character=ClassicRankCharacter(
             world="windia",
@@ -111,7 +115,7 @@ def _make_lookup_result(*, with_photo: bool = True) -> ClassicRankLookupResult:
             profile_url="https://classicrank.com/user/windia/Asianeu" if with_photo else None,
         ),
         fetched_at=datetime(2026, 12, 9, 15, 30, 0, tzinfo=UTC),
-        source=ClassicRankLookupSource.API,
+        source=source,
     )
 
 
@@ -222,13 +226,19 @@ async def test_confirm_view_denies_non_caller_and_handles_confirm_cancel_flows(
     assert denied_view.confirm_button.disabled is False
     assert denied_view.cancel_button.disabled is False
 
-    # Confirm success for FOUND and NOT_FOUND
+    # Confirm success for FOUND, STALE_FALLBACK, and NOT_FOUND
+    stale_found_prepared = PrepareAddUserCharacterResult(
+        character_name="Asianeu",
+        lookup_status=CharacterAddLookupStatus.FOUND,
+        lookup_result=_make_lookup_result(with_photo=True, source=ClassicRankLookupSource.STALE_FALLBACK),
+    )
     monkeypatch.setattr(confirm_module, "defer_and_authorize_caller_interaction", AsyncMock(side_effect=_defer_auth_ok))
     monkeypatch.setattr(confirm_module, "authorize_caller_interaction", AsyncMock(return_value=True))
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
-    for prepared, expected_name in (
-        (found_prepared, "Asianeu"),
-        (not_found_prepared, "Unscanned"),
+    for prepared, expected_name, expected_snapshot in (
+        (found_prepared, "Asianeu", found_prepared.lookup_result.character),  # type: ignore[union-attr]
+        (stale_found_prepared, "Asianeu", None),
+        (not_found_prepared, "Unscanned", None),
     ):
         saved_char = UserCharacter(
             id=1,
@@ -248,6 +258,7 @@ async def test_confirm_view_denies_non_caller_and_handles_confirm_cancel_flows(
         add_mock.assert_awaited_once()
         assert add_mock.await_args.kwargs["user"] is confirm_ix.user
         assert add_mock.await_args.kwargs["raw_name"] == expected_name
+        assert add_mock.await_args.kwargs["classicrank_snapshot"] is expected_snapshot
         assert isinstance(add_mock.await_args.kwargs["ctx"], GuildContext)
         assert add_mock.await_args.kwargs["ctx"].guild_id == 111
 

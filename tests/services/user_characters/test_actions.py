@@ -1,16 +1,31 @@
 import dataclasses
-from datetime import UTC, datetime
+import logging
+from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
 
-from data.common.errors import DuplicateRecordError, UserCharacterAlreadyRegisteredError, UserCharacterCapacityError
+from data import client as db_client
+from data.classicrank import executors as cr_executors
+from data.classicrank.cache import put_cached_classicrank_character
+from data.classicrank.models import ClassicRankCharacterRecord, ClassicRankDailyHistoryRecord
+from data.classicrank.queries import get_classicrank_daily_history_for_day, get_latest_prior_classicrank_history
+from data.common.errors import (
+    DatabaseUnavailableError,
+    DuplicateRecordError,
+    UserCharacterAlreadyRegisteredError,
+    UserCharacterCapacityError,
+)
 from data.metrics.constants import GLOBAL_METRIC_SERVER_ID, MetricName, MetricUserType
 from data.metrics.types import FlushUsageMetricsResult
 from data.user_characters.constants import USER_CHARACTER_NAME_MAX_LENGTH, USER_MAX_CHARACTERS
 from data.user_characters.models import UserCharacter
+from services.classicrank import daily_levelups
+from services.classicrank.constants import CLASSICRANK_SNAPSHOT_TTL_SECONDS
+from services.classicrank.daily_levelups import capture_daily_character_history
 from services.classicrank.errors import ClassicRankError
 from services.classicrank.types import (
     ClassicRankBatchLookupResult,
@@ -827,3 +842,279 @@ async def test_search_user_character_candidates_authorizes_admin_for_other_user(
     with pytest.raises(AdminPermissionError):
         await actions.search_user_character_candidates(user=555, actor=actor, ctx=ctx, query="he")
     get_mock.assert_not_awaited()
+
+
+async def test_add_user_character_day_one_seeding_cache_fallback_and_failure_suppression(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    pst = timezone(timedelta(hours=-8))
+    local_now = datetime(2026, 12, 14, 18, 0, 0, tzinfo=pst)
+    utc_now = local_now.astimezone(UTC)  # 2026-12-15 02:00:00 UTC
+
+    flush_mock = AsyncMock(return_value=FlushUsageMetricsResult(0, 0))
+    collector = MetricsCollector(flush_fn=flush_mock, now_fn=lambda: utc_now)
+    set_metrics_collector(collector)
+
+    saved = UserCharacter(id=1, user_id=222, name="Hero", normalized_name="hero", created_at=utc_now)
+    monkeypatch.setattr(actions, "create_user_character", AsyncMock(return_value=saved))
+    seed_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(actions, "create_classicrank_daily_history", seed_mock)
+
+    hero_snapshot = ClassicRankCharacter(
+        world="windia",
+        name="Hero",
+        display_name="Hero",
+        level=50,
+        fame=10,
+        overall_rank=120,
+    )
+
+    # 1. Explicit classicrank_snapshot seeds using the UTC calendar date of curr_time.
+    res = await actions.add_user_character(
+        user=222,
+        raw_name="Hero",
+        curr_time=local_now,
+        classicrank_snapshot=hero_snapshot,
+    )
+    assert res.character is saved
+    seed_mock.assert_awaited_once_with(
+        snapshot=hero_snapshot,
+        utc_day=date(2026, 12, 15),
+        recorded_at=utc_now,
+    )
+
+    # 2. When snapshot is omitted, fresh L1 cache entry seeds; stale cache entry is skipped.
+    seed_mock.reset_mock()
+    fresh_record = ClassicRankCharacterRecord(
+        world="windia",
+        normalized_name="hero",
+        name="Hero",
+        display_name="Hero",
+        level=50,
+        fame=10,
+        overall_rank=120,
+        fetched_at=utc_now - timedelta(seconds=60),
+    )
+    put_cached_classicrank_character(record=fresh_record)
+    await actions.add_user_character(user=222, raw_name="Hero", curr_time=utc_now)
+    seed_mock.assert_awaited_once_with(
+        snapshot=fresh_record.to_character(),
+        utc_day=date(2026, 12, 15),
+        recorded_at=utc_now,
+    )
+
+    seed_mock.reset_mock()
+    stale_record = ClassicRankCharacterRecord(
+        world="windia",
+        normalized_name="hero",
+        name="Hero",
+        display_name="Hero",
+        level=48,
+        fame=9,
+        overall_rank=150,
+        fetched_at=utc_now - timedelta(seconds=CLASSICRANK_SNAPSHOT_TTL_SECONDS + 1),
+    )
+    put_cached_classicrank_character(record=stale_record)
+    await actions.add_user_character(user=222, raw_name="Hero", curr_time=utc_now)
+    seed_mock.assert_not_awaited()
+
+    # 3. Mismatched snapshot name logs a warning and skips seeding without failing registration.
+    seed_mock.reset_mock()
+    other_snapshot = ClassicRankCharacter(world="windia", name="Bishop", display_name="Bishop", level=99, fame=50)
+    with caplog.at_level(logging.WARNING, logger="services.user_characters.actions"):
+        mismatch_res = await actions.add_user_character(
+            user=222,
+            raw_name="Hero",
+            curr_time=utc_now,
+            classicrank_snapshot=other_snapshot,
+        )
+    assert mismatch_res.character is saved
+    seed_mock.assert_not_awaited()
+    assert any("mismatch" in rec.message for rec in caplog.records)
+
+    # 4. Seed DB failure is logged and suppressed so character registration still succeeds and records metrics.
+    caplog.clear()
+    monkeypatch.setattr(
+        actions,
+        "create_classicrank_daily_history",
+        AsyncMock(side_effect=DatabaseUnavailableError("db down")),
+    )
+    with caplog.at_level(logging.WARNING, logger="services.user_characters.actions"):
+        fail_res = await actions.add_user_character(
+            user=222,
+            raw_name="Hero",
+            curr_time=utc_now,
+            classicrank_snapshot=hero_snapshot,
+        )
+    assert fail_res.character is saved
+    assert any("Failed to seed ClassicRank daily history" in rec.message for rec in caplog.records)
+
+    # 5. Failed create_user_character never calls create_classicrank_daily_history.
+    seed_not_called = AsyncMock()
+    monkeypatch.setattr(actions, "create_classicrank_daily_history", seed_not_called)
+    monkeypatch.setattr(actions, "create_user_character", AsyncMock(side_effect=DuplicateRecordError("dup")))
+    with pytest.raises(UserCharactersError):
+        await actions.add_user_character(
+            user=222,
+            raw_name="Hero",
+            curr_time=utc_now,
+            classicrank_snapshot=hero_snapshot,
+        )
+    seed_not_called.assert_not_awaited()
+
+    await collector.flush_once()
+    counters, _, _ = flush_mock.await_args.args
+    counter_map = {(c.server_id, c.metric_key): c.delta for c in counters}
+    assert counter_map[(GLOBAL_METRIC_SERVER_ID, MetricName.USER_CHARACTER_ADDED)] == 5
+
+
+async def test_registration_seeding_preserves_baseline_and_supports_same_day_levelup_detection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    day_zero = date(2026, 12, 15)
+    day_one = date(2026, 12, 16)
+    reg_time = datetime(2026, 12, 15, 14, 0, 0, tzinfo=UTC)
+    rereg_time = datetime(2026, 12, 15, 19, 0, 0, tzinfo=UTC)
+    reset_time = datetime(2026, 12, 16, 0, 0, 5, tzinfo=UTC)
+
+    fake_session = MagicMock()
+
+    @asynccontextmanager
+    async def _fake_session_ctx():
+        yield fake_session
+
+    monkeypatch.setattr(db_client, "get_session", _fake_session_ctx)
+    monkeypatch.setattr(db_client, "get_transaction", _fake_session_ctx)
+
+    history_store: dict[tuple[str, str, date], ClassicRankDailyHistoryRecord] = {}
+
+    async def fake_insert_history_row(*, session, snapshot, utc_day: date, recorded_at: datetime):
+        del session
+        key = (snapshot.world, snapshot.normalized_name, utc_day)
+        if key in history_store:
+            return None
+        row = ClassicRankDailyHistoryRecord(
+            world=snapshot.world,
+            normalized_name=snapshot.normalized_name,
+            utc_day=utc_day,
+            level=snapshot.level,
+            fame=snapshot.fame,
+            overall_rank=snapshot.overall_rank,
+            recorded_at=recorded_at,
+        )
+        history_store[key] = row
+        return row
+
+    async def fake_upsert_history_rows(*, session, snapshots, utc_day: date, recorded_at: datetime):
+        del session
+        saved_rows: list[ClassicRankDailyHistoryRecord] = []
+        for snapshot in snapshots:
+            key = (snapshot.world, snapshot.normalized_name, utc_day)
+            row = ClassicRankDailyHistoryRecord(
+                world=snapshot.world,
+                normalized_name=snapshot.normalized_name,
+                utc_day=utc_day,
+                level=snapshot.level,
+                fame=snapshot.fame,
+                overall_rank=snapshot.overall_rank,
+                recorded_at=recorded_at,
+            )
+            history_store[key] = row
+            saved_rows.append(row)
+        return saved_rows
+
+    async def fake_select_history_for_day(*, session, world: str, normalized_names, utc_day: date):
+        del session
+        return {
+            name: history_store[(world, name, utc_day)]
+            for name in normalized_names
+            if (world, name, utc_day) in history_store
+        }
+
+    async def fake_select_latest_prior(*, session, world: str, normalized_names, before_day: date):
+        del session
+        latest: dict[str, ClassicRankDailyHistoryRecord] = {}
+        for name in normalized_names:
+            candidates = [
+                row for (w, n, d), row in history_store.items() if w == world and n == name and d < before_day
+            ]
+            if candidates:
+                latest[name] = max(candidates, key=lambda r: r.utc_day)
+        return latest
+
+    monkeypatch.setattr(cr_executors, "insert_classicrank_daily_history_row", fake_insert_history_row)
+    monkeypatch.setattr(cr_executors, "upsert_classicrank_daily_history_rows", fake_upsert_history_rows)
+    monkeypatch.setattr(cr_executors, "select_classicrank_daily_history_for_day", fake_select_history_for_day)
+    monkeypatch.setattr(cr_executors, "select_latest_prior_classicrank_history", fake_select_latest_prior)
+
+    registered_chars = [
+        UserCharacter(id=1, user_id=222, name="Hero", normalized_name="hero", created_at=reg_time),
+        UserCharacter(id=2, user_id=333, name="Bishop", normalized_name="bishop", created_at=reg_time),
+    ]
+    monkeypatch.setattr(
+        actions,
+        "create_user_character",
+        AsyncMock(side_effect=[registered_chars[0], registered_chars[1], registered_chars[0]]),
+    )
+
+    hero_day0 = ClassicRankCharacter(world="windia", name="Hero", display_name="Hero", level=50, fame=10)
+    bishop_day0 = ClassicRankCharacter(world="windia", name="Bishop", display_name="Bishop", level=80, fame=30)
+    await actions.add_user_character(user=222, raw_name="Hero", curr_time=reg_time, classicrank_snapshot=hero_day0)
+    await actions.add_user_character(user=333, raw_name="Bishop", curr_time=reg_time, classicrank_snapshot=bishop_day0)
+
+    # Re-registering Hero later on the same UTC day at level 51 preserves the initial level=50 baseline.
+    hero_rereg = ClassicRankCharacter(world="windia", name="Hero", display_name="Hero", level=51, fame=10)
+    await actions.add_user_character(user=222, raw_name="Hero", curr_time=rereg_time, classicrank_snapshot=hero_rereg)
+    assert history_store[("windia", "hero", day_zero)].level == 50
+    assert history_store[("windia", "bishop", day_zero)].level == 80
+
+    # At the next 00:00 UTC reset, Hero is level 52 while Bishop stayed at level 80.
+    monkeypatch.setattr(daily_levelups, "get_all_user_characters", AsyncMock(return_value=registered_chars))
+    hero_day1 = ClassicRankCharacter(world="windia", name="Hero", display_name="Hero", level=52, fame=12)
+    bishop_day1 = ClassicRankCharacter(world="windia", name="Bishop", display_name="Bishop", level=80, fame=30)
+    monkeypatch.setattr(
+        daily_levelups,
+        "lookup_classicrank_characters",
+        AsyncMock(
+            return_value=ClassicRankBatchLookupResult(
+                results=(
+                    (
+                        "Hero",
+                        ClassicRankLookupResult(
+                            character=hero_day1,
+                            fetched_at=reset_time,
+                            source=ClassicRankLookupSource.API,
+                        ),
+                    ),
+                    (
+                        "Bishop",
+                        ClassicRankLookupResult(
+                            character=bishop_day1,
+                            fetched_at=reset_time,
+                            source=ClassicRankLookupSource.API,
+                        ),
+                    ),
+                )
+            )
+        ),
+    )
+
+    capture_res = await capture_daily_character_history(curr_time=reset_time)
+    assert capture_res.persisted_count == 2
+
+    today_rows = await get_classicrank_daily_history_for_day(
+        normalized_names=["hero", "bishop"],
+        utc_day=day_one,
+    )
+    prior_rows = await get_latest_prior_classicrank_history(
+        normalized_names=["hero", "bishop"],
+        before_day=day_one,
+    )
+    leveled_names = [
+        name for name, row in today_rows.items() if name in prior_rows and row.level > prior_rows[name].level
+    ]
+    assert leveled_names == ["hero"]
+    assert prior_rows["hero"].level == 50
+    assert today_rows["hero"].level == 52
+    assert today_rows["bishop"].level == prior_rows["bishop"].level == 80
