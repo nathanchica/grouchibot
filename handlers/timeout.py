@@ -3,7 +3,7 @@ from discord.ext import commands
 from command_docs.timeout import TIMEOUT_COMMAND_DOCS
 from data.metrics.constants import MetricOutcome
 from handlers.common import (
-    authorize_guild_admin_config,
+    authorize_guild_admin_server_config,
     is_authorized_admin,
     mark_mention_command_succeeded,
     set_command_metric_outcome,
@@ -36,7 +36,7 @@ async def handle_timeout(
     args: str | None = None,
 ) -> None:
     """Times out a member for a duration, or displays usage when called without arguments."""
-    config = await authorize_guild_admin_config(context=context)
+    config = await authorize_guild_admin_server_config(context=context)
     if config is None:
         return
 
@@ -113,7 +113,7 @@ async def handle_list_timeouts(
     extra: str | None = None,
 ) -> None:
     """Lists all currently timed-out users and when their timeouts expire."""
-    config = await authorize_guild_admin_config(context=context)
+    config = await authorize_guild_admin_server_config(context=context)
     if config is None:
         return
 

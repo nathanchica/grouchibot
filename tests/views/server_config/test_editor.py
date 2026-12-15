@@ -11,7 +11,7 @@ from services.common import UserRestriction
 from services.server_config.actions import EmojiPickerReactionOutcome
 from services.server_config.errors import ServerConfigError
 from tests.factories import make_server_config
-from utils.constants import ADMIN_PERMISSION_ERROR, BOT_ACCESS_DENIED_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
+from utils.constants import ADMIN_PERMISSION_ERROR, BOT_ACCESS_DENIED_ERROR, GENERIC_ERROR, SERVER_CONFIG_LOAD_ERROR
 from views.common import ViewContext, format_timeout_notice
 from views.server_config import editor as editor_module
 from views.server_config.editor import ServerConfigEditView
@@ -136,7 +136,7 @@ async def test_emoji_picker_handles_retry_then_saved_reaction_and_cleans_up_reac
     ("outcome", "expected_note"),
     [
         (EmojiPickerReactionOutcome(status="load_error", is_db_error=True), GENERIC_ERROR),
-        (EmojiPickerReactionOutcome(status="load_error", is_db_error=False), CONFIG_LOAD_ERROR),
+        (EmojiPickerReactionOutcome(status="load_error", is_db_error=False), SERVER_CONFIG_LOAD_ERROR),
         (
             EmojiPickerReactionOutcome(
                 status="restricted",

@@ -1,9 +1,9 @@
 from discord.ext import commands
 
-from command_docs.config import CONFIG_COMMAND_DOCS
+from command_docs.server_config import SERVER_CONFIG_COMMAND_DOCS
 from data.metrics.constants import MetricOutcome
 from handlers.common import (
-    authorize_guild_admin_config,
+    authorize_guild_admin_server_config,
     mark_mention_command_succeeded,
     reply_admin_group_usage,
     set_command_metric_outcome,
@@ -21,22 +21,22 @@ from views.server_config.formatting import (
 from views.server_config.reset import ServerConfigResetConfirmView
 
 
-async def handle_config_usage(*, bot: commands.Bot, context: commands.Context) -> None:
+async def handle_server_config_usage(*, bot: commands.Bot, context: commands.Context) -> None:
     """Authorizes admin access and replies with the `@bot config` usage embed."""
     await reply_admin_group_usage(
         bot=bot,
         context=context,
-        doc=CONFIG_COMMAND_DOCS,
+        doc=SERVER_CONFIG_COMMAND_DOCS,
         command_path="config",
     )
 
 
-async def handle_show_config(
+async def handle_show_server_config(
     *,
     context: commands.Context,
 ) -> None:
     """Displays the server's current configuration."""
-    config = await authorize_guild_admin_config(context=context)
+    config = await authorize_guild_admin_server_config(context=context)
     if config is None:
         return
     embed = build_server_config_embed(config=config, guild=context.guild)
@@ -45,9 +45,9 @@ async def handle_show_config(
         mark_mention_command_succeeded(context=context)
 
 
-async def handle_edit_config(*, bot: commands.Bot, context: commands.Context) -> None:
+async def handle_edit_server_config(*, bot: commands.Bot, context: commands.Context) -> None:
     """Opens an interactive Discord UI panel for configuring server settings."""
-    config = await authorize_guild_admin_config(context=context)
+    config = await authorize_guild_admin_server_config(context=context)
     if config is None:
         return
     view = ServerConfigEditView(
@@ -66,12 +66,12 @@ async def handle_edit_config(*, bot: commands.Bot, context: commands.Context) ->
         mark_mention_command_succeeded(context=context)
 
 
-async def handle_reset_config(
+async def handle_reset_server_config(
     *,
     context: commands.Context,
 ) -> None:
     """Prompts for confirmation before resetting all server settings to defaults."""
-    config = await authorize_guild_admin_config(context=context)
+    config = await authorize_guild_admin_server_config(context=context)
     if config is None:
         return
 

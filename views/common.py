@@ -27,9 +27,9 @@ from services.metrics import resolve_metric_user_type, to_metric_actor_type
 from utils.constants import (
     ADMIN_PERMISSION_ERROR,
     BOT_ACCESS_DENIED_ERROR,
-    CONFIG_LOAD_ERROR,
     GENERIC_ERROR,
     GUILD_ONLY_ERROR,
+    SERVER_CONFIG_LOAD_ERROR,
 )
 from utils.duration import (
     DEFAULT_MAX_DURATION_SECONDS,
@@ -532,7 +532,7 @@ async def authorize_admin_server_config(
         logger.exception("Failed to load server config for server %s", interaction.guild.id)
         await send_deferred_ephemeral_notice(
             interaction=interaction,
-            message=sanitize_db_error_message(err=err, fallback=CONFIG_LOAD_ERROR),
+            message=sanitize_db_error_message(err=err, fallback=SERVER_CONFIG_LOAD_ERROR),
             deferred_mode=deferred_mode,
         )
         return None

@@ -2,7 +2,7 @@ from typing import Final
 
 from utils.documentation import CommandDoc
 
-CONFIG_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
+SERVER_CONFIG_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
     name="config",
     summary="View or configure server settings for this server.",
     children=(

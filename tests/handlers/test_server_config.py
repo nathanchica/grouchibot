@@ -3,14 +3,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 from discord.ext import commands
 
-from command_docs.config import CONFIG_COMMAND_DOCS
+from command_docs.server_config import SERVER_CONFIG_COMMAND_DOCS
 from data.server_config.constants import EmbedColor
 from handlers.common import is_mention_command_succeeded
-from handlers.config import (
-    handle_config_usage,
-    handle_edit_config,
-    handle_reset_config,
-    handle_show_config,
+from handlers.server_config import (
+    handle_edit_server_config,
+    handle_reset_server_config,
+    handle_server_config_usage,
+    handle_show_server_config,
 )
 from tests.factories import make_server_config
 from views.server_config.editor import ServerConfigEditView
@@ -80,34 +80,36 @@ def _assert_non_pinging_reply(context: MagicMock) -> tuple[tuple[object, ...], d
     return args, kwargs
 
 
-async def test_handle_config_usage_delegates_to_reply_admin_group_usage():
+async def test_handle_server_config_usage_delegates_to_reply_admin_group_usage():
     bot = _make_bot()
     context = _make_context()
 
-    with patch("handlers.config.reply_admin_group_usage", new=AsyncMock()) as mock_usage:
-        await handle_config_usage(bot=bot, context=context)
+    with patch("handlers.server_config.reply_admin_group_usage", new=AsyncMock()) as mock_usage:
+        await handle_server_config_usage(bot=bot, context=context)
 
     mock_usage.assert_awaited_once_with(
         bot=bot,
         context=context,
-        doc=CONFIG_COMMAND_DOCS,
+        doc=SERVER_CONFIG_COMMAND_DOCS,
         command_path="config",
     )
     assert is_mention_command_succeeded(context=context) is False
 
 
-async def test_handle_show_config_returns_early_when_unauthorized():
+async def test_handle_show_server_config_returns_early_when_unauthorized():
     context = _make_context()
 
-    with patch("handlers.config.authorize_guild_admin_config", new=AsyncMock(return_value=None)) as mock_auth:
-        await handle_show_config(context=context)
+    with patch(
+        "handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=None)
+    ) as mock_auth:
+        await handle_show_server_config(context=context)
 
     mock_auth.assert_awaited_once_with(context=context)
     context.reply.assert_not_awaited()
     assert is_mention_command_succeeded(context=context) is False
 
 
-async def test_handle_show_config_replies_with_formatted_config_embed():
+async def test_handle_show_server_config_replies_with_formatted_config_embed():
     context = _make_context()
     config = make_server_config(
         server_id=111,
@@ -118,8 +120,8 @@ async def test_handle_show_config_replies_with_formatted_config_embed():
         defame_emoji_id="999999",
     )
 
-    with patch("handlers.config.authorize_guild_admin_config", new=AsyncMock(return_value=config)):
-        await handle_show_config(context=context)
+    with patch("handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)):
+        await handle_show_server_config(context=context)
 
     args, kwargs = _assert_non_pinging_reply(context)
     assert args == ()
@@ -147,18 +149,20 @@ async def test_handle_show_config_replies_with_formatted_config_embed():
     assert is_mention_command_succeeded(context=context) is True
 
 
-async def test_handle_edit_config_returns_early_when_unauthorized():
+async def test_handle_edit_server_config_returns_early_when_unauthorized():
     bot = _make_bot()
     context = _make_context()
 
-    with patch("handlers.config.authorize_guild_admin_config", new=AsyncMock(return_value=None)) as mock_auth:
-        await handle_edit_config(bot=bot, context=context)
+    with patch(
+        "handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=None)
+    ) as mock_auth:
+        await handle_edit_server_config(bot=bot, context=context)
 
     mock_auth.assert_awaited_once_with(context=context)
     context.reply.assert_not_awaited()
 
 
-async def test_handle_edit_config_replies_with_edit_view_and_binds_message():
+async def test_handle_edit_server_config_replies_with_edit_view_and_binds_message():
     bot = _make_bot()
     sent_message = MagicMock(spec=discord.Message)
     context = _make_context(reply_message=sent_message)
@@ -170,8 +174,8 @@ async def test_handle_edit_config_replies_with_edit_view_and_binds_message():
         defame_emoji_id="👎",
     )
 
-    with patch("handlers.config.authorize_guild_admin_config", new=AsyncMock(return_value=config)):
-        await handle_edit_config(bot=bot, context=context)
+    with patch("handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)):
+        await handle_edit_server_config(bot=bot, context=context)
 
     args, kwargs = _assert_non_pinging_reply(context)
     assert args == ()
@@ -187,22 +191,24 @@ async def test_handle_edit_config_replies_with_edit_view_and_binds_message():
     assert is_mention_command_succeeded(context=context) is True
 
 
-async def test_handle_reset_config_returns_early_when_unauthorized():
+async def test_handle_reset_server_config_returns_early_when_unauthorized():
     context = _make_context()
 
-    with patch("handlers.config.authorize_guild_admin_config", new=AsyncMock(return_value=None)) as mock_auth:
-        await handle_reset_config(context=context)
+    with patch(
+        "handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=None)
+    ) as mock_auth:
+        await handle_reset_server_config(context=context)
 
     mock_auth.assert_awaited_once_with(context=context)
     context.reply.assert_not_awaited()
 
 
-async def test_handle_reset_config_blocks_self_lockout_before_sending_view():
+async def test_handle_reset_server_config_blocks_self_lockout_before_sending_view():
     context = _make_context(author_roles=[999], permissions=discord.Permissions.none())
     config = make_server_config(server_id=111, admin_role_ids=[999])
 
-    with patch("handlers.config.authorize_guild_admin_config", new=AsyncMock(return_value=config)):
-        await handle_reset_config(context=context)
+    with patch("handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)):
+        await handle_reset_server_config(context=context)
 
     args, kwargs = _assert_non_pinging_reply(context)
     assert args == (SELF_LOCKOUT_ERROR,)
@@ -211,7 +217,7 @@ async def test_handle_reset_config_blocks_self_lockout_before_sending_view():
     assert is_mention_command_succeeded(context=context) is False
 
 
-async def test_handle_reset_config_sends_confirmation_prompt_and_binds_message():
+async def test_handle_reset_server_config_sends_confirmation_prompt_and_binds_message():
     sent_message = MagicMock(spec=discord.Message)
     context = _make_context(
         author_roles=[999],
@@ -225,8 +231,8 @@ async def test_handle_reset_config_sends_confirmation_prompt_and_binds_message()
         fame_emoji_id="⭐",
     )
 
-    with patch("handlers.config.authorize_guild_admin_config", new=AsyncMock(return_value=config)):
-        await handle_reset_config(context=context)
+    with patch("handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)):
+        await handle_reset_server_config(context=context)
 
     args, kwargs = _assert_non_pinging_reply(context)
     assert args == ()
@@ -248,8 +254,8 @@ async def test_handle_reset_config_sends_confirmation_prompt_and_binds_message()
         permissions=discord.Permissions(moderate_members=True),
     )
     with (
-        patch("handlers.config.authorize_guild_admin_config", new=AsyncMock(return_value=config)),
-        patch("handlers.config.send_non_pinging_reply", new=AsyncMock(return_value=None)),
+        patch("handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)),
+        patch("handlers.server_config.send_non_pinging_reply", new=AsyncMock(return_value=None)),
     ):
-        await handle_reset_config(context=failed_reply_context)
+        await handle_reset_server_config(context=failed_reply_context)
     assert is_mention_command_succeeded(context=failed_reply_context) is False

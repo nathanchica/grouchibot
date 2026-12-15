@@ -10,7 +10,7 @@ from data.metrics.constants import MetricOutcome
 from data.server_config.models import ServerConfig
 from services.common import authorize_server_admin, get_embed_color
 from services.errors import AdminPermissionError, is_database_error
-from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GUILD_ONLY_ERROR
+from utils.constants import ADMIN_PERMISSION_ERROR, GUILD_ONLY_ERROR, SERVER_CONFIG_LOAD_ERROR
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
 from utils.interactions import (
     get_interaction_deferred_mode,
@@ -146,7 +146,7 @@ async def validate_mention_guild(*, context: commands.Context) -> bool:
     return True
 
 
-async def authorize_guild_admin_config(
+async def authorize_guild_admin_server_config(
     *,
     context: commands.Context,
 ) -> ServerConfig | None:
@@ -168,7 +168,7 @@ async def authorize_guild_admin_config(
             raise
         set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
         logger.exception("Failed to load server config for server %s", context.guild.id)
-        await send_non_pinging_reply(context=context, message=CONFIG_LOAD_ERROR)
+        await send_non_pinging_reply(context=context, message=SERVER_CONFIG_LOAD_ERROR)
         return None
 
 
@@ -177,7 +177,7 @@ async def is_authorized_admin(
     context: commands.Context,
 ) -> bool:
     """Validates guild context and server admin authorization."""
-    return await authorize_guild_admin_config(context=context) is not None
+    return await authorize_guild_admin_server_config(context=context) is not None
 
 
 async def reply_mention_usage(
@@ -208,7 +208,7 @@ async def reply_admin_group_usage(
     command_path: str,
 ) -> None:
     """Authorizes server admin access and replies with a tree-formatted usage embed."""
-    config = await authorize_guild_admin_config(context=context)
+    config = await authorize_guild_admin_server_config(context=context)
     if config is None:
         return
     embed = build_command_usage_embed(
