@@ -15,6 +15,7 @@ from data.rotation.query_handlers import (
     handle_get_rotation_slot,
     handle_get_rotation_slots,
     handle_get_rotation_summary,
+    handle_get_rotation_team_inspector,
     handle_get_rotation_team_slots,
     handle_get_rotation_teams,
     handle_get_rotations,
@@ -28,6 +29,7 @@ from data.rotation.types import (
     RotationSlotSummary,
     RotationSummary,
     RotationTeamAutocompleteEntry,
+    RotationTeamInspectorSnapshot,
 )
 
 
@@ -198,6 +200,42 @@ async def get_rotation_team_slots(
         rotation_id=rotation_id,
         server_id=server_id,
         team_id=team_id,
+        as_of_utc=as_of_utc,
+    )
+
+
+async def get_rotation_team_inspector(
+    *,
+    server_id: SnowflakeInput,
+    team_id: UUIDInput,
+    rotation_id: UUIDInput | None = None,
+    alias: str | None = None,
+    channel_id: SnowflakeInput | None = None,
+    member_user_id: SnowflakeInput | None = None,
+    as_of_utc: datetime | None = None,
+) -> RotationTeamInspectorSnapshot | None:
+    """Loads a rotation summary and verified single-team inspector slots in one read transaction.
+
+    Args:
+        server_id: Server Discord snowflake ID.
+        team_id: Target team UUID primary key.
+        rotation_id: Rotation UUID primary key (provide one of `rotation_id`, `alias`, or `channel_id`).
+        alias: Rotation alias within `server_id`.
+        channel_id: Bound Discord text channel or thread ID within `server_id`.
+        member_user_id: Optional user ID to check for active roster membership (`is_member`).
+        as_of_utc: Optional UTC timestamp used to compute active shift holders when running.
+
+    Returns:
+        A `RotationTeamInspectorSnapshot` (with `team=None` if the team is missing), or `None` if
+        no matching rotation exists.
+    """
+    return await handle_get_rotation_team_inspector(
+        server_id=server_id,
+        team_id=team_id,
+        rotation_id=rotation_id,
+        alias=alias,
+        channel_id=channel_id,
+        member_user_id=member_user_id,
         as_of_utc=as_of_utc,
     )
 

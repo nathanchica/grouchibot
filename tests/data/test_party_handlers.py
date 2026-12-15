@@ -915,7 +915,6 @@ async def test_standard_party_channel_mutations_sync_rotation_channel_cache(
 ):
     from data.common.errors import mark_commit_ambiguous
     from data.party.constants import PartyKind
-    from data.rotation import executors as rotation_executors
     from data.rotation.cache import (
         clear_rotation_channel_cache,
         get_cached_channel_binding,
@@ -923,10 +922,11 @@ async def test_standard_party_channel_mutations_sync_rotation_channel_cache(
         lookup_cached_channel_binding,
         peek_cached_channel_binding,
     )
+    from data.rotation.executors import common as rotation_common_executors
 
     clear_rotation_channel_cache()
     t0 = datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC)
-    monkeypatch.setattr(rotation_executors, "select_all_channel_bindings", AsyncMock(return_value=[]))
+    monkeypatch.setattr(rotation_common_executors, "select_all_channel_bindings", AsyncMock(return_value=[]))
     assert await load_rotation_channel_cache() == 0
 
     monkeypatch.setattr(executors, "insert_party", AsyncMock(side_effect=lambda *, session, party: party))
@@ -1005,7 +1005,7 @@ async def test_standard_party_channel_mutations_sync_rotation_channel_cache(
     assert lookup_cached_channel_binding(server_id=111, channel_id=556) == (False, None)
 
     select_srv_mock = AsyncMock(return_value=[moved_binding])
-    monkeypatch.setattr(rotation_executors, "select_server_channel_bindings", select_srv_mock)
+    monkeypatch.setattr(rotation_common_executors, "select_server_channel_bindings", select_srv_mock)
     assert await get_cached_channel_binding(server_id=111, channel_id=556) == moved_binding
     assert select_srv_mock.await_count == 1
 

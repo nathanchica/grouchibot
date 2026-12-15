@@ -8,7 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.party.constants import PartyAccess, PartyKind
 from data.rotation.constants import RotationCheckinStatus, RotationStatus
-from data.rotation.executors import (
+from data.rotation.executors import teams_slots as teams_slots_executors
+from data.rotation.executors.rotations import select_rotation_summary
+from data.rotation.executors.teams_slots import (
     delete_rotation_slot_row,
     delete_rotation_team_row,
     insert_rotation_slot,
@@ -18,7 +20,7 @@ from data.rotation.executors import (
     select_rotation_slot,
     select_rotation_slots,
     select_rotation_slots_autocomplete,
-    select_rotation_summary,
+    select_rotation_team_inspector,
     select_rotation_team_slots,
     select_rotation_teams,
     select_rotation_teams_autocomplete,
@@ -29,7 +31,9 @@ from data.rotation.models import RotationSlot, RotationTeam
 from data.rotation.types import (
     RotationSlotAutocompleteEntry,
     RotationSlotSummary,
+    RotationSummary,
     RotationTeamAutocompleteEntry,
+    RotationTeamInspectorSnapshot,
     RotationTeamSummary,
 )
 
@@ -386,3 +390,196 @@ async def test_team_slot_and_priority_write_executors():
     ins_sql, _ = _compile_pg(session.execute.await_args_list[1].args[0])
     assert "NOT IN" in del_sql
     assert "ON CONFLICT (slot_id, user_id) DO NOTHING" in ins_sql
+
+
+async def test_select_rotation_team_inspector_handles_0_slots_vs_concurrent_deletes(monkeypatch):
+    rid = uuid4()
+    tid = uuid4()
+    sid = uuid4()
+    now = datetime(2026, 12, 15, 10, 0, 0, tzinfo=UTC)
+    session = _mock_session()
+
+    # 1. Missing rotation returns None.
+    monkeypatch.setattr(teams_slots_executors, "select_rotation_summary", AsyncMock(return_value=None))
+    assert (
+        await select_rotation_team_inspector(
+            session=session,
+            server_id=111,
+            team_id=tid,
+            rotation_id=rid,
+            as_of_utc=now,
+        )
+        is None
+    )
+
+    # 2. Inline summary reuses already-loaded slots without extra team slot queries.
+    inline_slot = RotationSlotSummary(slot_id=sid, team_id=tid, name="Top", sort_order=1)
+    inline_team = RotationTeamSummary(team_id=tid, name="CH19", sort_order=1, slot_count=1, slots=(inline_slot,))
+    inline_summary = RotationSummary(
+        rotation_id=rid,
+        server_id=111,
+        name="Henesys",
+        alias="hene",
+        access=PartyAccess.PUBLIC,
+        description=None,
+        role_id=None,
+        channel_id=555,
+        status=RotationStatus.STOPPED,
+        horizon_end_utc=None,
+        sticky_message_id=None,
+        started_at=None,
+        leader_ids=(100,),
+        member_count=1,
+        teams=(inline_team,),
+    )
+    monkeypatch.setattr(teams_slots_executors, "select_rotation_summary", AsyncMock(return_value=inline_summary))
+    snap = await select_rotation_team_inspector(session=session, server_id=111, team_id=tid, rotation_id=rid)
+    assert snap == RotationTeamInspectorSnapshot(summary=inline_summary, team=inline_team, slots=(inline_slot,))
+
+    # 3. Missing team in summary returns team=None.
+    other_snap = await select_rotation_team_inspector(
+        session=session,
+        server_id=111,
+        team_id=uuid4(),
+        rotation_id=rid,
+    )
+    assert other_snap == RotationTeamInspectorSnapshot(summary=inline_summary, team=None, slots=())
+
+    # 4. Compact summary (> 25 slots) distinguishes valid 0-slot team from concurrently deleted team.
+    large_team = RotationTeamSummary(team_id=tid, name="CH19", sort_order=1, slot_count=0)
+    other_large_team = RotationTeamSummary(team_id=uuid4(), name="CH20", sort_order=2, slot_count=26)
+    compact_summary = RotationSummary(
+        rotation_id=rid,
+        server_id=111,
+        name="Henesys",
+        alias="hene",
+        access=PartyAccess.PUBLIC,
+        description=None,
+        role_id=None,
+        channel_id=555,
+        status=RotationStatus.RUNNING,
+        horizon_end_utc=None,
+        sticky_message_id=None,
+        started_at=now,
+        leader_ids=(100,),
+        member_count=1,
+        teams=(large_team, other_large_team),
+    )
+    monkeypatch.setattr(teams_slots_executors, "select_rotation_summary", AsyncMock(return_value=compact_summary))
+
+    # 4a. Existing 0-slot team -> outer join returns 1 row with slot_id=None -> valid team with slots=().
+    zero_slot_res = MagicMock()
+    zero_slot_res.all.return_value = [SimpleNamespace(team_row_id=tid, id=None)]
+    session.execute.return_value = zero_slot_res
+    zero_snap = await select_rotation_team_inspector(
+        session=session,
+        server_id=111,
+        team_id=tid,
+        rotation_id=rid,
+        as_of_utc=now,
+    )
+    assert zero_snap == RotationTeamInspectorSnapshot(summary=compact_summary, team=large_team, slots=())
+    checked_sql, _ = _compile_pg(session.execute.await_args.args[0])
+    assert "LEFT OUTER JOIN rotation_slots" in checked_sql
+
+    # 4b. Team deleted between summary and slot query -> 0 rows + rotation still exists -> team=None.
+    missing_team_res = MagicMock()
+    missing_team_res.all.return_value = []
+    session.execute.return_value = missing_team_res
+    monkeypatch.setattr(teams_slots_executors, "resolve_rotation_id", AsyncMock(return_value=rid))
+    deleted_team_snap = await select_rotation_team_inspector(
+        session=session,
+        server_id=111,
+        team_id=tid,
+        rotation_id=rid,
+        as_of_utc=now,
+    )
+    assert deleted_team_snap == RotationTeamInspectorSnapshot(
+        summary=compact_summary,
+        team=None,
+        slots=(),
+        missing_team_name="CH19",
+    )
+
+    # 4c. Rotation also deleted between queries -> returns None.
+    monkeypatch.setattr(teams_slots_executors, "resolve_rotation_id", AsyncMock(return_value=None))
+    assert (
+        await select_rotation_team_inspector(
+            session=session,
+            server_id=111,
+            team_id=tid,
+            rotation_id=rid,
+            as_of_utc=now,
+        )
+        is None
+    )
+
+    # 4d. Team slot count changed concurrently -> refreshes summary inside the same session.
+    stale_team = RotationTeamSummary(team_id=tid, name="CH19", sort_order=1, slot_count=26)
+    stale_summary = RotationSummary(
+        rotation_id=rid,
+        server_id=111,
+        name="Henesys",
+        alias="hene",
+        access=PartyAccess.PUBLIC,
+        description=None,
+        role_id=None,
+        channel_id=555,
+        status=RotationStatus.STOPPED,
+        horizon_end_utc=None,
+        sticky_message_id=None,
+        started_at=None,
+        leader_ids=(100,),
+        member_count=1,
+        teams=(stale_team,),
+    )
+    refreshed_team = RotationTeamSummary(team_id=tid, name="CH19", sort_order=1, slot_count=1, slots=(inline_slot,))
+    refreshed_summary = RotationSummary(
+        rotation_id=rid,
+        server_id=111,
+        name="Henesys",
+        alias="hene",
+        access=PartyAccess.PUBLIC,
+        description=None,
+        role_id=None,
+        channel_id=555,
+        status=RotationStatus.STOPPED,
+        horizon_end_utc=None,
+        sticky_message_id=None,
+        started_at=None,
+        leader_ids=(100,),
+        member_count=1,
+        teams=(refreshed_team,),
+    )
+    slot_rows_res = MagicMock()
+    slot_rows_res.all.return_value = [
+        SimpleNamespace(
+            team_row_id=tid,
+            id=sid,
+            team_id=tid,
+            name="Top",
+            sort_order=1,
+            seeded_user_id=None,
+            seeded_duration_seconds=None,
+            priority_count=0,
+            active_user_id=None,
+            active_checkin_status=None,
+        )
+    ]
+    session.execute.return_value = slot_rows_res
+    monkeypatch.setattr(
+        teams_slots_executors,
+        "select_rotation_summary",
+        AsyncMock(side_effect=[stale_summary, refreshed_summary]),
+    )
+    refreshed_snap = await select_rotation_team_inspector(
+        session=session,
+        server_id=111,
+        team_id=tid,
+        rotation_id=rid,
+    )
+    assert refreshed_snap == RotationTeamInspectorSnapshot(
+        summary=refreshed_summary,
+        team=refreshed_team,
+        slots=(inline_slot,),
+    )

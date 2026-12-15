@@ -14,8 +14,9 @@ from data.common.errors import (
 )
 from data.common.retry import run_transaction
 from data.common.types import UNSET, UnsetType
-from data.rotation import executors
 from data.rotation.cache import run_rotation_channel_mutation
+from data.rotation.executors import common as common_executors
+from data.rotation.executors import rotations as rotation_executors
 from data.rotation.models import Rotation, RotationSlot, RotationTeam
 
 
@@ -114,7 +115,7 @@ async def run_locked_rotation_tx[T](
     """Locks the rotation row for update and runs `operation`, optionally syncing the channel cache."""
 
     async def _write(session: AsyncSession) -> T | None:
-        locked = await executors.lock_rotation_for_update(
+        locked = await common_executors.lock_rotation_for_update(
             session=session,
             rotation_id=rotation_id,
             server_id=server_id,
@@ -149,7 +150,7 @@ async def reload_rotation_after_write(
 ) -> Rotation:
     """Expires the session identity map and reloads `Rotation` with all relationships after a write."""
     session.expire_all()
-    reloaded = await executors.select_rotation(
+    reloaded = await rotation_executors.select_rotation(
         session=session,
         server_id=server_id,
         rotation_id=rotation_id,

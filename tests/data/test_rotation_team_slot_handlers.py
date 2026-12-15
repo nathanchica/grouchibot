@@ -22,7 +22,6 @@ from data.common.errors import (
 from data.party.constants import PartyAccess, PartyCategory, PartyKind, PartyMembershipType
 from data.party.models import Party, PartyLeader, PartyMember
 from data.rotation import cache as rotation_cache
-from data.rotation import executors
 from data.rotation.constants import (
     MAX_ROTATION_TEAMS,
     MAX_SLOT_PRIORITIES,
@@ -30,6 +29,18 @@ from data.rotation.constants import (
     ROTATION_SLOT_NAME_MAX_LENGTH,
     ROTATION_TEAM_NAME_MAX_LENGTH,
     RotationStatus,
+)
+from data.rotation.executors import (
+    common as common_executors,
+)
+from data.rotation.executors import (
+    roster as roster_executors,
+)
+from data.rotation.executors import (
+    rotations as rotation_executors,
+)
+from data.rotation.executors import (
+    teams_slots as team_slot_executors,
 )
 from data.rotation.models import Rotation, RotationSlot, RotationSlotPriority, RotationTeam
 from data.rotation.mutations import (
@@ -45,6 +56,7 @@ from data.rotation.mutations import (
 from data.rotation.queries import (
     get_rotation_slot,
     get_rotation_slots,
+    get_rotation_team_inspector,
     get_rotation_team_slots,
     get_rotation_teams,
     search_rotation_slots_autocomplete,
@@ -53,7 +65,10 @@ from data.rotation.queries import (
 from data.rotation.types import (
     RotationSlotAutocompleteEntry,
     RotationSlotSummary,
+    RotationSummary,
     RotationTeamAutocompleteEntry,
+    RotationTeamInspectorSnapshot,
+    RotationTeamSummary,
 )
 from data.rotation.validators import (
     RotationFieldErrorType,
@@ -187,11 +202,13 @@ async def test_team_crud_capacity_duplicates_case_rename_and_running_guard(monke
     rot = _make_rotation(curr_time=now, status=RotationStatus.STOPPED, teams=[team1])
     team1.rotation_id = rot.id
 
-    monkeypatch.setattr(executors, "lock_rotation_for_update", AsyncMock(return_value=rot))
-    monkeypatch.setattr(executors, "insert_rotation_team", AsyncMock(side_effect=lambda *, session, team: team))
-    monkeypatch.setattr(executors, "update_rotation_team_name", AsyncMock(return_value=True))
-    monkeypatch.setattr(executors, "delete_rotation_team_row", AsyncMock(return_value=True))
-    monkeypatch.setattr(executors, "touch_rotation_updated_at", AsyncMock())
+    monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=rot))
+    monkeypatch.setattr(
+        team_slot_executors, "insert_rotation_team", AsyncMock(side_effect=lambda *, session, team: team)
+    )
+    monkeypatch.setattr(team_slot_executors, "update_rotation_team_name", AsyncMock(return_value=True))
+    monkeypatch.setattr(team_slot_executors, "delete_rotation_team_row", AsyncMock(return_value=True))
+    monkeypatch.setattr(common_executors, "touch_rotation_updated_at", AsyncMock())
 
     # Duplicate team name (case-insensitive)
     with pytest.raises(DuplicateRecordError):
@@ -201,7 +218,7 @@ async def test_team_crud_capacity_duplicates_case_rename_and_running_guard(monke
     async def _raise_unique(*, session, team):
         raise _pg_unique_integrity_error(constraint_name="uq_rotation_teams_rotation_name")
 
-    monkeypatch.setattr(executors, "insert_rotation_team", AsyncMock(side_effect=_raise_unique))
+    monkeypatch.setattr(team_slot_executors, "insert_rotation_team", AsyncMock(side_effect=_raise_unique))
     with pytest.raises(DuplicateRecordError):
         await create_rotation_team(rotation_id=rot.id, server_id=111, name="CH20", curr_time=now)
 
@@ -234,8 +251,8 @@ async def test_team_crud_capacity_duplicates_case_rename_and_running_guard(monke
         )
         return _make_rotation(curr_time=now, teams=[team1_copy, created_copy])
 
-    monkeypatch.setattr(executors, "insert_rotation_team", AsyncMock(side_effect=_insert_team))
-    monkeypatch.setattr(executors, "select_rotation", AsyncMock(side_effect=_select_rot_after_create))
+    monkeypatch.setattr(team_slot_executors, "insert_rotation_team", AsyncMock(side_effect=_insert_team))
+    monkeypatch.setattr(rotation_executors, "select_rotation", AsyncMock(side_effect=_select_rot_after_create))
     create_res = await create_rotation_team(rotation_id=rot.id, server_id=111, name="CH20", curr_time=now)
     assert create_res is not None
     assert create_res.team.name == "CH20"
@@ -244,7 +261,7 @@ async def test_team_crud_capacity_duplicates_case_rename_and_running_guard(monke
     # Case-only rename succeeds (ch19 -> CH19)
     renamed_team = RotationTeam(id=team1.id, rotation_id=rot.id, name="CH19", sort_order=1, slots=[])
     monkeypatch.setattr(
-        executors,
+        rotation_executors,
         "select_rotation",
         AsyncMock(return_value=_make_rotation(curr_time=now, teams=[renamed_team])),
     )
@@ -264,14 +281,14 @@ async def test_team_crud_capacity_duplicates_case_rename_and_running_guard(monke
     team1.slots = [slot1]
     team2 = RotationTeam(id=uuid4(), rotation_id=rot.id, name="Empty", sort_order=2, slots=[])
     running_rot = _make_rotation(curr_time=now, status=RotationStatus.RUNNING, teams=[team1, team2])
-    monkeypatch.setattr(executors, "lock_rotation_for_update", AsyncMock(return_value=running_rot))
+    monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=running_rot))
     with pytest.raises(RotationLastSlotGuardError) as exc_guard:
         await delete_rotation_team(rotation_id=running_rot.id, server_id=111, team_id=team1.id, curr_time=now)
     assert exc_guard.value.target_kind == "team"
 
     # Deleting empty second team while running is allowed
     monkeypatch.setattr(
-        executors,
+        rotation_executors,
         "select_rotation",
         AsyncMock(return_value=_make_rotation(curr_time=now, status=RotationStatus.RUNNING, teams=[team1])),
     )
@@ -286,9 +303,9 @@ async def test_team_crud_capacity_duplicates_case_rename_and_running_guard(monke
 
     # Deleting last slotted team while stopped is allowed
     stopped_rot = _make_rotation(curr_time=now, status=RotationStatus.STOPPED, teams=[team1])
-    monkeypatch.setattr(executors, "lock_rotation_for_update", AsyncMock(return_value=stopped_rot))
+    monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=stopped_rot))
     monkeypatch.setattr(
-        executors,
+        rotation_executors,
         "select_rotation",
         AsyncMock(return_value=_make_rotation(curr_time=now, status=RotationStatus.STOPPED, teams=[])),
     )
@@ -311,10 +328,10 @@ async def test_slot_crud_capacity_duplicates_case_rename_and_running_guard(monke
     team.rotation_id = rot.id
     slot1.rotation_id = rot.id
 
-    monkeypatch.setattr(executors, "lock_rotation_for_update", AsyncMock(return_value=rot))
-    monkeypatch.setattr(executors, "update_rotation_slot_name", AsyncMock(return_value=True))
-    monkeypatch.setattr(executors, "delete_rotation_slot_row", AsyncMock(return_value=True))
-    monkeypatch.setattr(executors, "touch_rotation_updated_at", AsyncMock())
+    monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=rot))
+    monkeypatch.setattr(team_slot_executors, "update_rotation_slot_name", AsyncMock(return_value=True))
+    monkeypatch.setattr(team_slot_executors, "delete_rotation_slot_row", AsyncMock(return_value=True))
+    monkeypatch.setattr(common_executors, "touch_rotation_updated_at", AsyncMock())
 
     # Duplicate slot name
     with pytest.raises(DuplicateRecordError):
@@ -357,8 +374,8 @@ async def test_slot_crud_capacity_duplicates_case_rename_and_running_guard(monke
         )
         return _make_rotation(curr_time=now, teams=[reloaded_team])
 
-    monkeypatch.setattr(executors, "insert_rotation_slot", AsyncMock(side_effect=_insert_slot))
-    monkeypatch.setattr(executors, "select_rotation", AsyncMock(side_effect=_select_rot_after_slot))
+    monkeypatch.setattr(team_slot_executors, "insert_rotation_slot", AsyncMock(side_effect=_insert_slot))
+    monkeypatch.setattr(rotation_executors, "select_rotation", AsyncMock(side_effect=_select_rot_after_slot))
     create_res = await create_rotation_slot(
         rotation_id=rot.id,
         server_id=111,
@@ -372,7 +389,7 @@ async def test_slot_crud_capacity_duplicates_case_rename_and_running_guard(monke
     # Case-only rename (top -> Top)
     renamed_slot = RotationSlot(id=slot1.id, rotation_id=rot.id, team_id=team.id, name="Top", sort_order=1)
     monkeypatch.setattr(
-        executors,
+        rotation_executors,
         "select_rotation",
         AsyncMock(
             return_value=_make_rotation(
@@ -395,7 +412,7 @@ async def test_slot_crud_capacity_duplicates_case_rename_and_running_guard(monke
     # Running last-slot guard
     running_team = RotationTeam(id=team.id, rotation_id=rot.id, name="CH19", sort_order=1, slots=[slot1])
     running_rot = _make_rotation(curr_time=now, status=RotationStatus.RUNNING, teams=[running_team])
-    monkeypatch.setattr(executors, "lock_rotation_for_update", AsyncMock(return_value=running_rot))
+    monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=running_rot))
     with pytest.raises(RotationLastSlotGuardError) as exc_guard:
         await delete_rotation_slot(rotation_id=running_rot.id, server_id=111, slot_id=slot1.id, curr_time=now)
     assert exc_guard.value.target_kind == "slot"
@@ -429,11 +446,11 @@ async def test_priority_replacement_and_member_removal_cleanup(monkeypatch: pyte
         )
     assert exc_prio_cap.value.max_priorities == MAX_SLOT_PRIORITIES
 
-    monkeypatch.setattr(executors, "lock_rotation_for_update", AsyncMock(return_value=rot))
-    monkeypatch.setattr(executors, "select_permanent_member_ids_in_set", AsyncMock(return_value={222}))
+    monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=rot))
+    monkeypatch.setattr(team_slot_executors, "select_permanent_member_ids_in_set", AsyncMock(return_value={222}))
     replace_mock = AsyncMock()
-    monkeypatch.setattr(executors, "replace_rotation_slot_priorities", replace_mock)
-    monkeypatch.setattr(executors, "touch_rotation_updated_at", AsyncMock())
+    monkeypatch.setattr(team_slot_executors, "replace_rotation_slot_priorities", replace_mock)
+    monkeypatch.setattr(common_executors, "touch_rotation_updated_at", AsyncMock())
 
     # Non-roster user rejected without mutating DB
     with pytest.raises(RotationPriorityNonMemberError) as exc_non_member:
@@ -448,7 +465,7 @@ async def test_priority_replacement_and_member_removal_cleanup(monkeypatch: pyte
     replace_mock.assert_not_awaited()
 
     # Valid update + clear
-    monkeypatch.setattr(executors, "select_permanent_member_ids_in_set", AsyncMock(return_value={222, 333}))
+    monkeypatch.setattr(team_slot_executors, "select_permanent_member_ids_in_set", AsyncMock(return_value={222, 333}))
     updated_slot = RotationSlot(
         id=slot_id,
         rotation_id=rot_id,
@@ -461,7 +478,7 @@ async def test_priority_replacement_and_member_removal_cleanup(monkeypatch: pyte
         ],
     )
     monkeypatch.setattr(
-        executors,
+        rotation_executors,
         "select_rotation",
         AsyncMock(
             return_value=_make_rotation(
@@ -491,7 +508,7 @@ async def test_priority_replacement_and_member_removal_cleanup(monkeypatch: pyte
         priorities=[],
     )
     monkeypatch.setattr(
-        executors,
+        rotation_executors,
         "select_rotation",
         AsyncMock(
             return_value=_make_rotation(
@@ -511,10 +528,10 @@ async def test_priority_replacement_and_member_removal_cleanup(monkeypatch: pyte
     assert clear_res.priority_user_ids == ()
 
     # remove_rotation_member purges priorities and clears seeds
-    monkeypatch.setattr(executors, "delete_rotation_member_row", AsyncMock(return_value=True))
-    monkeypatch.setattr(executors, "delete_rotation_slot_priorities_for_user", AsyncMock(return_value=1))
-    monkeypatch.setattr(executors, "clear_rotation_slot_seeds_for_user", AsyncMock(return_value=[slot_id]))
-    monkeypatch.setattr(executors, "vacate_rotation_shifts_for_user", AsyncMock(return_value=[]))
+    monkeypatch.setattr(roster_executors, "delete_rotation_member_row", AsyncMock(return_value=True))
+    monkeypatch.setattr(roster_executors, "delete_rotation_slot_priorities_for_user", AsyncMock(return_value=1))
+    monkeypatch.setattr(roster_executors, "clear_rotation_slot_seeds_for_user", AsyncMock(return_value=[slot_id]))
+    monkeypatch.setattr(roster_executors, "vacate_rotation_shifts_for_user", AsyncMock(return_value=[]))
     rem_res = await remove_rotation_member(rotation_id=rot.id, server_id=111, user_id=222, curr_time=now)
     assert rem_res is not None
     assert rem_res.removed is True
@@ -528,7 +545,7 @@ async def test_team_slot_query_handlers(monkeypatch: pytest.MonkeyPatch):
     sid = uuid4()
     now = datetime(2026, 12, 15, 10, 0, 0, tzinfo=UTC)
 
-    monkeypatch.setattr(executors, "resolve_rotation_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(common_executors, "resolve_rotation_id", AsyncMock(return_value=None))
     assert await get_rotation_teams(rotation_id=rid, server_id=111) is None
     assert await get_rotation_team_slots(rotation_id=rid, server_id=111, team_id=tid) is None
     assert await get_rotation_slots(rotation_id=rid, server_id=111) is None
@@ -552,13 +569,13 @@ async def test_team_slot_query_handlers(monkeypatch: pytest.MonkeyPatch):
         ],
     )
 
-    monkeypatch.setattr(executors, "resolve_rotation_id", AsyncMock(return_value=rid))
-    monkeypatch.setattr(executors, "select_rotation_teams", AsyncMock(return_value=[team_obj]))
-    monkeypatch.setattr(executors, "select_rotation_team_slots", AsyncMock(return_value=[slot_summary]))
-    monkeypatch.setattr(executors, "select_rotation_slots", AsyncMock(return_value=[team_obj]))
-    monkeypatch.setattr(executors, "select_rotation_slot", AsyncMock(return_value=slot_obj))
-    monkeypatch.setattr(executors, "select_rotation_teams_autocomplete", AsyncMock(return_value=team_ac))
-    monkeypatch.setattr(executors, "select_rotation_slots_autocomplete", AsyncMock(return_value=slot_ac))
+    monkeypatch.setattr(common_executors, "resolve_rotation_id", AsyncMock(return_value=rid))
+    monkeypatch.setattr(team_slot_executors, "select_rotation_teams", AsyncMock(return_value=[team_obj]))
+    monkeypatch.setattr(team_slot_executors, "select_rotation_team_slots", AsyncMock(return_value=[slot_summary]))
+    monkeypatch.setattr(team_slot_executors, "select_rotation_slots", AsyncMock(return_value=[team_obj]))
+    monkeypatch.setattr(team_slot_executors, "select_rotation_slot", AsyncMock(return_value=slot_obj))
+    monkeypatch.setattr(team_slot_executors, "select_rotation_teams_autocomplete", AsyncMock(return_value=team_ac))
+    monkeypatch.setattr(team_slot_executors, "select_rotation_slots_autocomplete", AsyncMock(return_value=slot_ac))
 
     assert await get_rotation_teams(rotation_id=rid, server_id=111) == [team_obj]
     assert await get_rotation_team_slots(rotation_id=rid, server_id=111, team_id=tid, as_of_utc=now) == [slot_summary]
@@ -566,3 +583,27 @@ async def test_team_slot_query_handlers(monkeypatch: pytest.MonkeyPatch):
     assert await get_rotation_slot(rotation_id=rid, server_id=111, slot_id=sid) is slot_obj
     assert await search_rotation_teams_autocomplete(server_id=111, channel_id=555, query="ch") == team_ac
     assert await search_rotation_slots_autocomplete(server_id=111, channel_id=555, query="top") == slot_ac
+
+    insp_team = RotationTeamSummary(team_id=tid, name="CH19", sort_order=1, slot_count=1)
+    insp_summary = RotationSummary(
+        rotation_id=rid,
+        server_id=111,
+        name="Henesys",
+        alias="hene",
+        access=PartyAccess.PUBLIC,
+        description=None,
+        role_id=None,
+        channel_id=555,
+        status=RotationStatus.STOPPED,
+        horizon_end_utc=None,
+        sticky_message_id=None,
+        started_at=None,
+        leader_ids=(100,),
+        member_count=1,
+        teams=(insp_team,),
+    )
+    expected_snap = RotationTeamInspectorSnapshot(summary=insp_summary, team=insp_team, slots=(slot_summary,))
+    monkeypatch.setattr(team_slot_executors, "select_rotation_team_inspector", AsyncMock(return_value=expected_snap))
+    assert (
+        await get_rotation_team_inspector(server_id=111, team_id=tid, rotation_id=rid, as_of_utc=now) is expected_snap
+    )

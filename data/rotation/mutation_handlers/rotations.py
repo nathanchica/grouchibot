@@ -9,13 +9,14 @@ from data.common.errors import PartyChannelAlreadyAssignedError
 from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
 from data.party.constants import PartyAccess, PartyCategory, PartyKind
 from data.party.models import Party, PartyLeader
-from data.rotation import executors
 from data.rotation.cache import (
     delete_cached_channel_binding,
     run_rotation_channel_mutation,
     sync_cached_party_channel_binding,
 )
 from data.rotation.constants import ROTATION_DEFAULT_TEAM_NAME, RotationStatus
+from data.rotation.executors import common as common_executors
+from data.rotation.executors import rotations as rotation_executors
 from data.rotation.models import Rotation, RotationTeam
 from data.rotation.mutation_handlers.common import (
     LockedRotationContext,
@@ -58,7 +59,7 @@ async def handle_create_rotation(
     rotation_id = uuid4()
 
     async def _write(session: AsyncSession) -> Rotation:
-        conflict = await executors.select_channel_binding_by_channel_id(
+        conflict = await common_executors.select_channel_binding_by_channel_id(
             session=session,
             server_id=params.server_id,
             channel_id=params.channel_id,
@@ -114,7 +115,7 @@ async def handle_create_rotation(
             ],
         )
         try:
-            return await executors.insert_rotation(session=session, rotation=rotation)
+            return await rotation_executors.insert_rotation(session=session, rotation=rotation)
         except IntegrityError as err:
             translated = translate_rotation_unique_error(
                 err=err,
@@ -168,7 +169,7 @@ async def handle_update_rotation(
             return ctx.rotation
 
         if not isinstance(params.channel_id, UnsetType):
-            conflict = await executors.select_channel_binding_by_channel_id(
+            conflict = await common_executors.select_channel_binding_by_channel_id(
                 session=ctx.session,
                 server_id=params.server_id,
                 channel_id=params.channel_id,
@@ -186,7 +187,7 @@ async def handle_update_rotation(
         )
 
         try:
-            updated = await executors.update_rotation_party_row(
+            updated = await rotation_executors.update_rotation_party_row(
                 session=ctx.session,
                 rotation_id=params.rotation_id,
                 server_id=params.server_id,
@@ -216,7 +217,7 @@ async def handle_update_rotation(
                 f"server_id={params.server_id}"
             )
 
-        await executors.touch_rotation_updated_at(
+        await common_executors.touch_rotation_updated_at(
             session=ctx.session,
             rotation_id=params.rotation_id,
             curr_time=params.curr_time,
@@ -258,7 +259,7 @@ async def handle_delete_rotation(
     params = DeleteRotationInput(rotation_id=rotation_id, server_id=server_id)
 
     async def _write(session: AsyncSession) -> Rotation | None:
-        return await executors.delete_rotation_row(
+        return await rotation_executors.delete_rotation_row(
             session=session,
             rotation_id=params.rotation_id,
             server_id=params.server_id,

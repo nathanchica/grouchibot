@@ -232,6 +232,16 @@ class RotationSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class RotationTeamInspectorSnapshot:
+    """Single-transaction snapshot of a rotation summary and one inspected team's slots."""
+
+    summary: RotationSummary
+    team: RotationTeamSummary | None = None
+    slots: tuple[RotationSlotSummary, ...] = ()
+    missing_team_name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RotationMembersPage:
     """Paginated slice of roster members for a rotation."""
 

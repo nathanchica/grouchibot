@@ -228,6 +228,55 @@ def _row_to_slot_summary(row: Any) -> RotationSlotSummary:
     )
 
 
+def _slot_summary_columns(
+    *,
+    include_active: bool,
+    as_of_utc: datetime | None,
+) -> list[Any]:
+    """Builds the shared column list for slot summary queries with optional active shift fields."""
+    columns: list[Any] = [
+        RotationSlot.id,
+        RotationSlot.team_id,
+        RotationSlot.name,
+        RotationSlot.sort_order,
+        RotationSlot.seeded_user_id,
+        RotationSlot.seeded_duration_seconds,
+        _slot_priority_count_subquery().label("priority_count"),
+    ]
+    if include_active and as_of_utc is not None:
+        columns.extend(
+            (
+                RotationShift.user_id.label("active_user_id"),
+                RotationShift.checkin_status.label("active_checkin_status"),
+            )
+        )
+    else:
+        columns.extend(
+            (
+                literal_column("NULL").label("active_user_id"),
+                literal_column("NULL").label("active_checkin_status"),
+            )
+        )
+    return columns
+
+
+def _apply_active_shift_outerjoin(
+    *,
+    statement: Any,
+    include_active: bool,
+    as_of_utc: datetime | None,
+) -> Any:
+    """Attaches the active shift outer join when running-state shift holders are requested."""
+    if not (include_active and as_of_utc is not None):
+        return statement
+    return statement.outerjoin(
+        RotationShift,
+        (RotationShift.slot_id == RotationSlot.id)
+        & (RotationShift.start_utc <= as_of_utc)
+        & (RotationShift.end_utc > as_of_utc),
+    )
+
+
 async def _select_rotation_slot_summaries(
     *,
     session: AsyncSession,
@@ -241,33 +290,13 @@ async def _select_rotation_slot_summaries(
     if team_id is not None:
         predicates.append(RotationSlot.team_id == team_id)
 
-    columns: list[Any] = [
-        RotationSlot.id,
-        RotationSlot.team_id,
-        RotationSlot.name,
-        RotationSlot.sort_order,
-        RotationSlot.seeded_user_id,
-        RotationSlot.seeded_duration_seconds,
-        _slot_priority_count_subquery().label("priority_count"),
-    ]
-
+    columns = _slot_summary_columns(include_active=include_active, as_of_utc=as_of_utc)
     statement = select(*columns).join(RotationTeam, RotationTeam.id == RotationSlot.team_id)
-    if include_active and as_of_utc is not None:
-        statement = statement.add_columns(
-            RotationShift.user_id.label("active_user_id"),
-            RotationShift.checkin_status.label("active_checkin_status"),
-        ).outerjoin(
-            RotationShift,
-            (RotationShift.slot_id == RotationSlot.id)
-            & (RotationShift.start_utc <= as_of_utc)
-            & (RotationShift.end_utc > as_of_utc),
-        )
-    else:
-        statement = statement.add_columns(
-            literal_column("NULL").label("active_user_id"),
-            literal_column("NULL").label("active_checkin_status"),
-        )
-
+    statement = _apply_active_shift_outerjoin(
+        statement=statement,
+        include_active=include_active,
+        as_of_utc=as_of_utc,
+    )
     statement = statement.where(*predicates).order_by(
         RotationTeam.sort_order.asc(),
         RotationTeam.id.asc(),
@@ -276,6 +305,39 @@ async def _select_rotation_slot_summaries(
     )
     rows = (await session.execute(statement)).all()
     return [_row_to_slot_summary(row) for row in rows]
+
+
+async def _select_rotation_team_slots_checked(
+    *,
+    session: AsyncSession,
+    rotation_id: UUID,
+    team_id: UUID,
+    include_active: bool = False,
+    as_of_utc: datetime | None = None,
+) -> tuple[bool, list[RotationSlotSummary]]:
+    """Checks team existence and loads ordered slots in one statement (`(team_exists, slots)`)."""
+    columns = _slot_summary_columns(include_active=include_active, as_of_utc=as_of_utc)
+    # Outer-join from RotationTeam so a deleted team returns 0 rows while a 0-slot team returns 1 row.
+    statement = select(RotationTeam.id.label("team_row_id"), *columns).outerjoin(
+        RotationSlot,
+        (RotationSlot.team_id == RotationTeam.id) & (RotationSlot.rotation_id == rotation_id),
+    )
+    statement = _apply_active_shift_outerjoin(
+        statement=statement,
+        include_active=include_active,
+        as_of_utc=as_of_utc,
+    )
+    statement = statement.where(
+        RotationTeam.rotation_id == rotation_id,
+        RotationTeam.id == team_id,
+    ).order_by(
+        RotationSlot.sort_order.asc(),
+        RotationSlot.id.asc(),
+    )
+    rows = (await session.execute(statement)).all()
+    if not rows:
+        return False, []
+    return True, [_row_to_slot_summary(row) for row in rows if row.id is not None]
 
 
 async def select_all_channel_bindings(*, session: AsyncSession) -> list[CachedChannelBinding]:

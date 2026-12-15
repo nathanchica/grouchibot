@@ -27,6 +27,7 @@ from data.rotation.types import (
     RotationSlotAutocompleteEntry,
     RotationSlotSummary,
     RotationSummary,
+    RotationTeamInspectorSnapshot,
     RotationTeamSummary,
     SetRotationSlotPrioritiesResult,
 )
@@ -463,10 +464,26 @@ async def test_load_slot_autocomplete_and_team_inspector(
     assert auto_res.is_multi_team is True
     assert len(auto_res.entries) == 1
 
-    # Team inspector resolves leaders + seeded/active holders.
+    # Team inspector resolves leaders + seeded/active holders via one atomic snapshot query.
     rot_id = uuid4()
     team_id = uuid4()
+    other_team_id = uuid4()
     team_summary = RotationTeamSummary(team_id=team_id, name="Team 1", sort_order=1, slot_count=1)
+    other_team_summary = RotationTeamSummary(
+        team_id=other_team_id,
+        name="Team 2",
+        sort_order=2,
+        slot_count=1,
+        slots=(
+            RotationSlotSummary(
+                slot_id=uuid4(),
+                team_id=other_team_id,
+                name="Side",
+                sort_order=1,
+                seeded_user_id=ADMIN_ID,
+            ),
+        ),
+    )
     summary = RotationSummary(
         rotation_id=rot_id,
         server_id=GUILD_ID,
@@ -481,8 +498,8 @@ async def test_load_slot_autocomplete_and_team_inspector(
         sticky_message_id=None,
         started_at=NOW,
         leader_ids=(LEADER_ID,),
-        member_count=2,
-        teams=(team_summary,),
+        member_count=3,
+        teams=(team_summary, other_team_summary),
     )
     slot_summary = RotationSlotSummary(
         slot_id=uuid4(),
@@ -492,28 +509,65 @@ async def test_load_slot_autocomplete_and_team_inspector(
         seeded_user_id=USER_2_ID,
         active_user_id=USER_3_ID,
     )
-    summary_mock = AsyncMock(return_value=summary)
-    team_slots_mock = AsyncMock(return_value=[slot_summary])
-    monkeypatch.setattr(slots_service, "get_rotation_summary", summary_mock)
-    monkeypatch.setattr(slots_service, "get_rotation_team_slots", team_slots_mock)
+    inspector_mock = AsyncMock(
+        return_value=RotationTeamInspectorSnapshot(
+            summary=summary,
+            team=team_summary,
+            slots=(slot_summary,),
+        )
+    )
+    monkeypatch.setattr(slots_service, "get_rotation_team_inspector", inspector_mock)
 
     inspector = await load_rotation_team_inspector(
         ctx=ctx,
         rotation=RotationRef.by_channel(CHANNEL_ID_1),
         team_id=team_id,
     )
-    assert summary_mock.call_args.kwargs["as_of_utc"] == NOW
-    assert team_slots_mock.call_args.kwargs["as_of_utc"] == NOW
+    assert inspector_mock.call_args.kwargs["as_of_utc"] == NOW
+    assert inspector_mock.call_args.kwargs["team_id"] == team_id
     assert inspector.team.team_id == team_id
     assert len(inspector.slots) == 1
     assert inspector.display_names[str(LEADER_ID)] == "LeaderUser"
+    assert str(ADMIN_ID) in inspector.display_names
     assert inspector.display_names[str(USER_2_ID)] == "MemberTwo"
     assert inspector.display_names[str(USER_3_ID)] == "MemberThree"
 
+    # Missing or concurrently deleted team raises TEAM_NOT_FOUND with team_name.
+    monkeypatch.setattr(
+        slots_service,
+        "get_rotation_team_inspector",
+        AsyncMock(
+            return_value=RotationTeamInspectorSnapshot(
+                summary=summary,
+                team=None,
+                slots=(),
+                missing_team_name="Team 1",
+            )
+        ),
+    )
     with pytest.raises(RotationError) as missing_team:
         await load_rotation_team_inspector(
             ctx=ctx,
             rotation=RotationRef.by_channel(CHANNEL_ID_1),
-            team_id=uuid4(),
+            team_id=team_id,
         )
     assert missing_team.value.code == RotationErrorCode.TEAM_NOT_FOUND
+    assert missing_team.value.context.team_name == "Team 1"
+
+    # Missing rotation returns None from data query -> ROTATION_NOT_FOUND (or CHANNEL_NOT_BOUND for channel lookup).
+    monkeypatch.setattr(slots_service, "get_rotation_team_inspector", AsyncMock(return_value=None))
+    with pytest.raises(RotationError) as missing_rot:
+        await load_rotation_team_inspector(
+            ctx=ctx,
+            rotation=RotationRef.by_id(rot_id),
+            team_id=team_id,
+        )
+    assert missing_rot.value.code == RotationErrorCode.ROTATION_NOT_FOUND
+
+    with pytest.raises(RotationError) as unbound_rot:
+        await load_rotation_team_inspector(
+            ctx=ctx,
+            rotation=RotationRef.by_channel(CHANNEL_ID_1),
+            team_id=team_id,
+        )
+    assert unbound_rot.value.code == RotationErrorCode.CHANNEL_NOT_BOUND

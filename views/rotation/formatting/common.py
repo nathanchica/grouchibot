@@ -4,6 +4,7 @@ from data.party.constants import PartyAccess
 from data.rotation.constants import (
     DEFAULT_ROTATION_MEMBERS_PAGE_SIZE,
     DEFAULT_ROTATION_PAGE_SIZE,
+    MAX_TEAM_SLOTS,
     RotationStatus,
 )
 from data.server_config.constants import DEFAULT_EMBED_COLOR
@@ -15,6 +16,8 @@ ROTATION_DELETE_TIMEOUT_SECONDS: Final[float] = 60.0
 ROTATION_MODAL_TIMEOUT_SECONDS: Final[float] = 300.0
 ROTATION_PAGE_SIZE: Final[int] = DEFAULT_ROTATION_PAGE_SIZE
 ROTATION_MEMBERS_PAGE_SIZE: Final[int] = DEFAULT_ROTATION_MEMBERS_PAGE_SIZE
+MAX_ROTATION_INLINE_SLOTS: Final[int] = MAX_TEAM_SLOTS
+MAX_LAYOUT_VIEW_TEXT_CHARS: Final[int] = 4000
 
 ROTATION_NO_LONGER_EXISTS_ERROR: Final[str] = "This rotation no longer exists."
 LEADERLESS_ROTATION_NOTICE: Final[str] = "This rotation currently has no leaders."
@@ -48,6 +51,22 @@ def format_rotation_access_label(*, access: PartyAccess) -> str:
 def format_rotation_title(*, alias: str, name: str) -> str:
     """Formats the shared `## [alias] Name` heading for rotation cards."""
     return format_party_title(alias=alias, name=name)
+
+
+def format_rotation_slot_duration(*, seconds: int) -> str:
+    """Formats a positive slot duration in seconds concisely (e.g. `2h`, `1h 30m`, `45s`)."""
+    if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds <= 0:
+        raise ValueError("seconds must be a positive integer")
+    if seconds < 60:
+        return f"{seconds}s"
+    total_minutes = seconds // 60
+    hours, minutes = divmod(total_minutes, 60)
+    parts: list[str] = []
+    if hours:
+        parts.append(f"{hours}h")
+    if minutes:
+        parts.append(f"{minutes}m")
+    return " ".join(parts)
 
 
 def format_rotation_pagination_footer(
