@@ -23,23 +23,23 @@ from services.server_config.common import (
 from services.server_config.errors import ServerConfigError
 from utils.interactions import send_ephemeral_notice
 from views.common import (
-    authorize_admin_config,
+    authorize_admin_server_config,
     authorize_caller_interaction,
-    defer_and_authorize_admin_config,
     defer_and_authorize_admin_interaction,
+    defer_and_authorize_admin_server_config,
     edit_view_from_interaction,
     sanitize_db_error_message,
 )
-from views.config.formatting import (
-    CONFIG_SAVE_ERROR,
+from views.server_config.formatting import (
     MAX_ROLE_SELECT_VALUES,
-    build_reset_prompt_embed,
-    format_config_error_message,
+    SERVER_CONFIG_SAVE_ERROR,
+    build_server_config_reset_prompt_embed,
+    format_server_config_error_message,
 )
-from views.config.reset import ConfigResetConfirmView
+from views.server_config.reset import ServerConfigResetConfirmView
 
 if TYPE_CHECKING:
-    from views.config.editor import ConfigEditView
+    from views.server_config.editor import ServerConfigEditView
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +65,7 @@ def _build_default_role_values(
     return defaults
 
 
-class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
+class EmbedColorSelect(discord.ui.Select["ServerConfigEditView"]):
     """Dropdown for picking the server's preset embed color."""
 
     def __init__(self, *, selected_color: EmbedColor) -> None:
@@ -90,7 +90,7 @@ class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
             option.default = option.value == selected_color.value
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        view: ConfigEditView | None = self.view
+        view: ServerConfigEditView | None = self.view
         if view is None:
             return
         if not await defer_and_authorize_admin_interaction(
@@ -110,7 +110,7 @@ class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
             logger.exception("Failed to save embed color for server %s", ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+                message=sanitize_db_error_message(err=err, fallback=SERVER_CONFIG_SAVE_ERROR),
             )
             return
 
@@ -122,7 +122,7 @@ class EmbedColorSelect(discord.ui.Select["ConfigEditView"]):
         await edit_view_from_interaction(interaction=interaction, view=view)
 
 
-class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
+class AdminRolesSelect(discord.ui.RoleSelect["ServerConfigEditView"]):
     """Multi-role picker for configuring custom bot admin roles without pinging."""
 
     def __init__(self, *, role_ids: Sequence[int | str], guild: discord.Guild | None) -> None:
@@ -137,7 +137,7 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
         self.default_values = _build_default_role_values(role_ids=role_ids, guild=guild)
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        view: ConfigEditView | None = self.view
+        view: ServerConfigEditView | None = self.view
         if view is None:
             return
         if not await defer_and_authorize_admin_interaction(
@@ -160,14 +160,14 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
         except ServerConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=format_config_error_message(error=err),
+                message=format_server_config_error_message(error=err),
             )
             return
         except Exception as err:
             logger.exception("Failed to save admin roles for server %s", ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+                message=sanitize_db_error_message(err=err, fallback=SERVER_CONFIG_SAVE_ERROR),
             )
             return
 
@@ -179,7 +179,7 @@ class AdminRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
         await edit_view_from_interaction(interaction=interaction, view=view)
 
 
-class BlockedRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
+class BlockedRolesSelect(discord.ui.RoleSelect["ServerConfigEditView"]):
     """Multi-role picker for configuring server blocked roles without pinging."""
 
     def __init__(self, *, role_ids: Sequence[int | str], guild: discord.Guild | None) -> None:
@@ -194,7 +194,7 @@ class BlockedRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
         self.default_values = _build_default_role_values(role_ids=role_ids, guild=guild)
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        view: ConfigEditView | None = self.view
+        view: ServerConfigEditView | None = self.view
         if view is None:
             return
         if not await defer_and_authorize_admin_interaction(
@@ -217,14 +217,14 @@ class BlockedRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
         except ServerConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=format_config_error_message(error=err),
+                message=format_server_config_error_message(error=err),
             )
             return
         except Exception as err:
             logger.exception("Failed to save blocked roles for server %s", ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+                message=sanitize_db_error_message(err=err, fallback=SERVER_CONFIG_SAVE_ERROR),
             )
             return
 
@@ -237,7 +237,7 @@ class BlockedRolesSelect(discord.ui.RoleSelect["ConfigEditView"]):
         await edit_view_from_interaction(interaction=interaction, view=view)
 
 
-class PartyDividerRoleSelect(discord.ui.RoleSelect["ConfigEditView"]):
+class PartyDividerRoleSelect(discord.ui.RoleSelect["ServerConfigEditView"]):
     """Single-role picker for configuring the divider role under which party roles are placed."""
 
     def __init__(self, *, role_id: int | str | None, guild: discord.Guild | None) -> None:
@@ -252,7 +252,7 @@ class PartyDividerRoleSelect(discord.ui.RoleSelect["ConfigEditView"]):
         self.default_values = _build_default_role_values(role_ids=[role_id] if role_id else [], guild=guild)
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        view: ConfigEditView | None = self.view
+        view: ServerConfigEditView | None = self.view
         if view is None:
             return
         if not await defer_and_authorize_admin_interaction(
@@ -271,14 +271,14 @@ class PartyDividerRoleSelect(discord.ui.RoleSelect["ConfigEditView"]):
         except ServerConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=format_config_error_message(error=err),
+                message=format_server_config_error_message(error=err),
             )
             return
         except Exception as err:
             logger.exception("Failed to save party divider role for server %s", ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+                message=sanitize_db_error_message(err=err, fallback=SERVER_CONFIG_SAVE_ERROR),
             )
             return
 
@@ -295,7 +295,7 @@ class PartyDividerRoleSelect(discord.ui.RoleSelect["ConfigEditView"]):
         await edit_view_from_interaction(interaction=interaction, view=view)
 
 
-class PickEmojiButton(discord.ui.Button["ConfigEditView"]):
+class PickEmojiButton(discord.ui.Button["ServerConfigEditView"]):
     """Section accessory button that enters reaction-picker mode for fame or defame emoji."""
 
     def __init__(self, *, field: Literal["fame", "defame"]) -> None:
@@ -304,10 +304,10 @@ class PickEmojiButton(discord.ui.Button["ConfigEditView"]):
         self.field: Literal["fame", "defame"] = field
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        view: ConfigEditView | None = self.view
+        view: ServerConfigEditView | None = self.view
         if view is None:
             return
-        latest_config = await authorize_admin_config(
+        latest_config = await authorize_admin_server_config(
             interaction=interaction,
             author_id=view.author_id,
         )
@@ -319,20 +319,20 @@ class PickEmojiButton(discord.ui.Button["ConfigEditView"]):
         await view.enter_emoji_picker(field=self.field, interaction=interaction)
 
 
-class ClearPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
+class ClearPendingEmojiButton(discord.ui.Button["ServerConfigEditView"]):
     """Button shown during emoji picking to unset the currently edited emoji field."""
 
     def __init__(self) -> None:
         super().__init__(label="Clear Emoji", style=discord.ButtonStyle.secondary)
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        view: ConfigEditView | None = self.view
+        view: ServerConfigEditView | None = self.view
         if view is None:
             return
         field = view.pending_emoji_field
         if field is None:
             return
-        latest_config = await defer_and_authorize_admin_config(
+        latest_config = await defer_and_authorize_admin_server_config(
             interaction=interaction,
             author_id=view.author_id,
         )
@@ -349,14 +349,14 @@ class ClearPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
         except ServerConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=format_config_error_message(error=err),
+                message=format_server_config_error_message(error=err),
             )
             return
         except Exception as err:
             logger.exception("Failed to clear %s fame emoji for server %s", field, ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+                message=sanitize_db_error_message(err=err, fallback=SERVER_CONFIG_SAVE_ERROR),
             )
             return
 
@@ -369,14 +369,14 @@ class ClearPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
         await edit_view_from_interaction(interaction=interaction, view=view)
 
 
-class CancelPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
+class CancelPendingEmojiButton(discord.ui.Button["ServerConfigEditView"]):
     """Button shown during emoji picking to abort waiting and restore the main editor."""
 
     def __init__(self) -> None:
         super().__init__(label="Cancel", style=discord.ButtonStyle.secondary)
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        view: ConfigEditView | None = self.view
+        view: ServerConfigEditView | None = self.view
         if view is None:
             return
         if not await authorize_caller_interaction(
@@ -389,17 +389,17 @@ class CancelPendingEmojiButton(discord.ui.Button["ConfigEditView"]):
         await interaction.response.edit_message(view=view, allowed_mentions=discord.AllowedMentions.none())
 
 
-class ResetAllButton(discord.ui.Button["ConfigEditView"]):
+class ResetAllButton(discord.ui.Button["ServerConfigEditView"]):
     """Button that opens an ephemeral confirmation prompt before resetting all settings."""
 
     def __init__(self) -> None:
         super().__init__(label="Reset All", style=discord.ButtonStyle.danger)
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        view: ConfigEditView | None = self.view
+        view: ServerConfigEditView | None = self.view
         if view is None:
             return
-        latest_config = await authorize_admin_config(
+        latest_config = await authorize_admin_server_config(
             interaction=interaction,
             author_id=view.author_id,
         )
@@ -411,12 +411,12 @@ class ResetAllButton(discord.ui.Button["ConfigEditView"]):
         except ServerConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=format_config_error_message(error=err),
+                message=format_server_config_error_message(error=err),
             )
             return
 
         view.view_ctx = view.view_ctx.with_interaction(interaction=interaction)
-        confirm_view = ConfigResetConfirmView(
+        confirm_view = ServerConfigResetConfirmView(
             view_ctx=replace(
                 view.view_ctx,
                 embed_color=latest_config.embed_color.hex_value,
@@ -425,7 +425,7 @@ class ResetAllButton(discord.ui.Button["ConfigEditView"]):
             on_confirmed=view.handle_reset_confirmed,
         )
         await interaction.response.send_message(
-            embed=build_reset_prompt_embed(config=latest_config, guild=interaction.guild),
+            embed=build_server_config_reset_prompt_embed(config=latest_config, guild=interaction.guild),
             view=confirm_view,
             ephemeral=True,
         )
@@ -435,14 +435,14 @@ class ResetAllButton(discord.ui.Button["ConfigEditView"]):
             logger.debug("Could not fetch ephemeral reset confirmation response in server %s", interaction.guild.id)
 
 
-class DoneEditingButton(discord.ui.Button["ConfigEditView"]):
+class DoneEditingButton(discord.ui.Button["ServerConfigEditView"]):
     """Button that closes the editor panel and disables its controls."""
 
     def __init__(self) -> None:
         super().__init__(label="Done", style=discord.ButtonStyle.secondary)
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        view: ConfigEditView | None = self.view
+        view: ServerConfigEditView | None = self.view
         if view is None:
             return
         if not await authorize_caller_interaction(

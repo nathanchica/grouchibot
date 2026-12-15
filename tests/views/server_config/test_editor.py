@@ -13,9 +13,9 @@ from services.server_config.errors import ServerConfigError
 from tests.factories import make_server_config
 from utils.constants import ADMIN_PERMISSION_ERROR, BOT_ACCESS_DENIED_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
 from views.common import ViewContext, format_timeout_notice
-from views.config import editor as editor_module
-from views.config.editor import ConfigEditView
-from views.config.formatting import CONFIG_SAVE_ERROR
+from views.server_config import editor as editor_module
+from views.server_config.editor import ServerConfigEditView
+from views.server_config.formatting import SERVER_CONFIG_SAVE_ERROR
 
 
 def _make_interaction(*, guild: object | None = None, client: object | None = None) -> SimpleNamespace:
@@ -55,7 +55,7 @@ def _collect_text(item: object) -> list[str]:
 
 async def test_enter_emoji_picker_requires_message_and_wait_for_capable_bot() -> None:
     config = make_server_config(server_id=1)
-    view = ConfigEditView(
+    view = ServerConfigEditView(
         view_ctx=ViewContext(author_id=10, embed_color=config.embed_color.hex_value),
         config=config,
     )
@@ -101,7 +101,7 @@ async def test_emoji_picker_handles_retry_then_saved_reaction_and_cleans_up_reac
     )
     monkeypatch.setattr(editor_module, "process_emoji_picker_reaction", process_mock)
 
-    view = ConfigEditView(
+    view = ServerConfigEditView(
         view_ctx=ViewContext(
             author_id=10,
             guild=guild,
@@ -153,7 +153,7 @@ async def test_emoji_picker_handles_retry_then_saved_reaction_and_cleans_up_reac
         ),
         (EmojiPickerReactionOutcome(status="unauthorized"), ADMIN_PERMISSION_ERROR),
         (EmojiPickerReactionOutcome(status="save_error", is_db_error=True), GENERIC_ERROR),
-        (EmojiPickerReactionOutcome(status="save_error", is_db_error=False), CONFIG_SAVE_ERROR),
+        (EmojiPickerReactionOutcome(status="save_error", is_db_error=False), SERVER_CONFIG_SAVE_ERROR),
     ],
 )
 async def test_emoji_picker_exits_with_expected_note_for_terminal_outcomes(
@@ -180,7 +180,7 @@ async def test_emoji_picker_exits_with_expected_note_for_terminal_outcomes(
     monkeypatch.setattr(editor_module, "process_emoji_picker_reaction", AsyncMock(return_value=outcome))
 
     config = make_server_config(server_id=1)
-    view = ConfigEditView(
+    view = ServerConfigEditView(
         view_ctx=ViewContext(
             author_id=10,
             guild=guild,
@@ -213,7 +213,7 @@ async def test_emoji_picker_handles_timeout_and_resolves_member_fallbacks() -> N
     message = SimpleNamespace(id=500, guild=guild, edit=AsyncMock())
     bot = SimpleNamespace(wait_for=AsyncMock(side_effect=TimeoutError()))
     config = make_server_config(server_id=1)
-    view = ConfigEditView(
+    view = ServerConfigEditView(
         view_ctx=ViewContext(
             author_id=10,
             guild=guild,
@@ -247,7 +247,7 @@ async def test_handle_reset_confirmed_and_on_timeout_clean_up_and_edit_message()
     bot = SimpleNamespace(wait_for=AsyncMock(side_effect=lambda *args, **kwargs: asyncio.Future()))
 
     initial = make_server_config(server_id=1, embed_color=EmbedColor.RED, fame_emoji_id="⭐")
-    view = ConfigEditView(
+    view = ServerConfigEditView(
         view_ctx=ViewContext(
             author_id=10,
             guild=guild,

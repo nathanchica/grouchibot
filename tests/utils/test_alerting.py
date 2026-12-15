@@ -157,7 +157,7 @@ def test_should_alert_log_record_filters_levels_loggers_and_exceptions():
         "cogs.party",
         "handlers.fame.slash",
         "services.common",
-        "views.config.controls",
+        "views.server_config.controls",
         "data.timeout.queries",
         "data.party.executors",
         "utils.avatars",

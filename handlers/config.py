@@ -12,13 +12,13 @@ from services.server_config.common import ensure_not_self_lockout
 from services.server_config.errors import ServerConfigError
 from utils.interactions import send_non_pinging_reply
 from views.common import ViewContext
-from views.config.editor import ConfigEditView
-from views.config.formatting import (
-    build_config_embed,
-    build_reset_prompt_embed,
-    format_config_error_message,
+from views.server_config.editor import ServerConfigEditView
+from views.server_config.formatting import (
+    build_server_config_embed,
+    build_server_config_reset_prompt_embed,
+    format_server_config_error_message,
 )
-from views.config.reset import ConfigResetConfirmView
+from views.server_config.reset import ServerConfigResetConfirmView
 
 
 async def handle_config_usage(*, bot: commands.Bot, context: commands.Context) -> None:
@@ -39,7 +39,7 @@ async def handle_show_config(
     config = await authorize_guild_admin_config(context=context)
     if config is None:
         return
-    embed = build_config_embed(config=config, guild=context.guild)
+    embed = build_server_config_embed(config=config, guild=context.guild)
     sent = await send_non_pinging_reply(context=context, embed=embed)
     if sent is not None:
         mark_mention_command_succeeded(context=context)
@@ -50,7 +50,7 @@ async def handle_edit_config(*, bot: commands.Bot, context: commands.Context) ->
     config = await authorize_guild_admin_config(context=context)
     if config is None:
         return
-    view = ConfigEditView(
+    view = ServerConfigEditView(
         view_ctx=ViewContext.from_command(
             context=context,
             bot=bot,
@@ -81,11 +81,11 @@ async def handle_reset_config(
         set_command_metric_outcome(target=context, outcome=MetricOutcome.REJECTED)
         await send_non_pinging_reply(
             context=context,
-            message=format_config_error_message(error=err),
+            message=format_server_config_error_message(error=err),
         )
         return
 
-    view = ConfigResetConfirmView(
+    view = ServerConfigResetConfirmView(
         view_ctx=ViewContext.from_command(
             context=context,
             embed_color=config.embed_color.hex_value,
@@ -94,7 +94,7 @@ async def handle_reset_config(
     )
     view.message = await send_non_pinging_reply(
         context=context,
-        embed=build_reset_prompt_embed(config=config, guild=context.guild),
+        embed=build_server_config_reset_prompt_embed(config=config, guild=context.guild),
         view=view,
     )
     if view.message is not None:

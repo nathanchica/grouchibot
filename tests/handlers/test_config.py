@@ -13,9 +13,9 @@ from handlers.config import (
     handle_show_config,
 )
 from tests.factories import make_server_config
-from views.config.editor import ConfigEditView
-from views.config.formatting import SELF_LOCKOUT_ERROR
-from views.config.reset import ConfigResetConfirmView
+from views.server_config.editor import ServerConfigEditView
+from views.server_config.formatting import SELF_LOCKOUT_ERROR
+from views.server_config.reset import ServerConfigResetConfirmView
 
 
 def _make_role(role_id: int, name: str) -> MagicMock:
@@ -177,7 +177,7 @@ async def test_handle_edit_config_replies_with_edit_view_and_binds_message():
     assert args == ()
     assert "embed" not in kwargs
     view = kwargs["view"]
-    assert isinstance(view, ConfigEditView)
+    assert isinstance(view, ServerConfigEditView)
     assert view.author_id == context.author.id
     assert view.config == config
     assert view.guild is context.guild
@@ -236,7 +236,7 @@ async def test_handle_reset_config_sends_confirmation_prompt_and_binds_message()
     assert embed.color is not None and embed.color.value == EmbedColor.RED.hex_value
 
     view = kwargs["view"]
-    assert isinstance(view, ConfigResetConfirmView)
+    assert isinstance(view, ServerConfigResetConfirmView)
     assert view.author_id == context.author.id
     assert view.config == config
     assert view.guild is context.guild
