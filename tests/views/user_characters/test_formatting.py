@@ -491,7 +491,7 @@ def test_format_character_view_header_details_and_footer() -> None:
         source=ClassicRankLookupSource.STALE_FALLBACK,
     )
     assert format_character_view_footer(result=stale_res) == (
-        f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (cached; 2026-12-09 14:00 UTC)"
+        f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-09 14:00 UTC)"
     )
 
 

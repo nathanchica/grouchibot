@@ -8,6 +8,7 @@ from data.classicrank.models import (
     DailyLevelupPostRecord,
 )
 from data.classicrank.mutation_handlers import (
+    handle_create_classicrank_daily_histories,
     handle_create_classicrank_daily_history,
     handle_create_daily_levelup_post,
     handle_delete_classicrank_character,
@@ -123,6 +124,29 @@ async def upsert_classicrank_daily_history(
         List of persisted `ClassicRankDailyHistoryRecord` rows.
     """
     return await handle_upsert_classicrank_daily_history(
+        snapshots=snapshots,
+        utc_day=utc_day,
+        recorded_at=recorded_at,
+    )
+
+
+async def create_classicrank_daily_histories(
+    *,
+    snapshots: Sequence[ClassicRankCharacter],
+    utc_day: date,
+    recorded_at: datetime,
+) -> list[ClassicRankDailyHistoryRecord]:
+    """Inserts daily character history snapshots for `utc_day`, preserving any existing rows.
+
+    Args:
+        snapshots: Sequence of character snapshot payloads to insert.
+        utc_day: Target UTC calendar date for all rows in the batch.
+        recorded_at: UTC timestamp recording when the snapshots were captured.
+
+    Returns:
+        List of newly inserted `ClassicRankDailyHistoryRecord` rows.
+    """
+    return await handle_create_classicrank_daily_histories(
         snapshots=snapshots,
         utc_day=utc_day,
         recorded_at=recorded_at,

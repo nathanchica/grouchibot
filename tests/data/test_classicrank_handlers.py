@@ -16,6 +16,7 @@ from data.classicrank.models import (
     DailyLevelupPostRecord,
 )
 from data.classicrank.mutations import (
+    create_classicrank_daily_histories,
     create_classicrank_daily_history,
     create_daily_levelup_post,
     delete_classicrank_character,
@@ -578,15 +579,19 @@ async def test_daily_history_and_post_mutations_validate_dedupe_and_normalize_tz
     recorded_utc = recorded_local.astimezone(UTC)
 
     upsert_mock = AsyncMock(return_value=[])
+    create_batch_mock = AsyncMock(return_value=[])
     seed_mock = AsyncMock(return_value=None)
     post_mock = AsyncMock()
     monkeypatch.setattr(executors, "upsert_classicrank_daily_history_rows", upsert_mock)
+    monkeypatch.setattr(executors, "insert_classicrank_daily_history_rows", create_batch_mock)
     monkeypatch.setattr(executors, "insert_classicrank_daily_history_row", seed_mock)
     monkeypatch.setattr(executors, "insert_daily_levelup_post_row", post_mock)
 
     # Empty snapshots list returns without starting a transaction.
     assert await upsert_classicrank_daily_history(snapshots=[], utc_day=today, recorded_at=recorded_local) == []
     upsert_mock.assert_not_awaited()
+    assert await create_classicrank_daily_histories(snapshots=[], utc_day=today, recorded_at=recorded_local) == []
+    create_batch_mock.assert_not_awaited()
 
     first_char = ClassicRankCharacter(world="WINDIA", name="Alpha", display_name="Alpha", level=50, fame=10)
     newer_char = ClassicRankCharacter(world="windia", name="  alpha ", display_name="Alpha", level=51, fame=11)
@@ -611,6 +616,27 @@ async def test_daily_history_and_post_mutations_validate_dedupe_and_normalize_tz
     assert upsert_mock.await_args.kwargs["snapshots"][0].level == 51
     assert upsert_mock.await_args.kwargs["utc_day"] == today
     assert upsert_mock.await_args.kwargs["recorded_at"] == recorded_utc
+
+    first_saved_history = ClassicRankDailyHistoryRecord(
+        world="windia",
+        normalized_name="alpha",
+        utc_day=today,
+        level=50,
+        fame=10,
+        overall_rank=None,
+        recorded_at=recorded_utc,
+    )
+    create_batch_mock.return_value = [first_saved_history]
+    created_batch = await create_classicrank_daily_histories(
+        snapshots=[first_char, newer_char],
+        utc_day=today,
+        recorded_at=recorded_local,
+    )
+    assert created_batch == [first_saved_history]
+    assert len(create_batch_mock.await_args.kwargs["snapshots"]) == 1
+    assert create_batch_mock.await_args.kwargs["snapshots"][0].level == 50
+    assert create_batch_mock.await_args.kwargs["utc_day"] == today
+    assert create_batch_mock.await_args.kwargs["recorded_at"] == recorded_utc
 
     seed_mock.return_value = saved_history
     seeded = await create_classicrank_daily_history(snapshot=newer_char, utc_day=today, recorded_at=recorded_local)
@@ -637,6 +663,8 @@ async def test_daily_history_and_post_mutations_validate_dedupe_and_normalize_tz
 
     with pytest.raises(ValidationError):
         await upsert_classicrank_daily_history(snapshots=[newer_char], utc_day=recorded_utc, recorded_at=recorded_utc)  # type: ignore[arg-type]
+    with pytest.raises(ValidationError):
+        await create_classicrank_daily_histories(snapshots=[newer_char], utc_day=recorded_utc, recorded_at=recorded_utc)  # type: ignore[arg-type]
     with pytest.raises(ValidationError):
         await create_daily_levelup_post(server_id=0, utc_day=today, levelup_count=1, posted_at=recorded_utc)
     with pytest.raises(ValidationError):

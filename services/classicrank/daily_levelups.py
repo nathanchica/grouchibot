@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 
-from data.classicrank.mutations import upsert_classicrank_daily_history
+from data.classicrank.mutations import create_classicrank_daily_histories
 from data.classicrank.validators import normalize_classicrank_character_name_key, normalize_classicrank_world
 from data.user_characters.models import UserCharacter
 from data.user_characters.queries import get_all_user_characters
@@ -87,7 +87,7 @@ async def capture_daily_character_history(
     world: str = CLASSICRANK_DEFAULT_WORLD,
     client: ClassicRankClient | None = None,
 ) -> DailyHistoryCaptureResult:
-    """Force-refreshes all registered characters from ClassicRank and upserts daily history rows."""
+    """Force-refreshes all registered characters from ClassicRank and inserts missing daily history rows."""
     resolved_now = resolve_now(curr_time=curr_time)
     target_day = _resolve_target_day(curr_time=resolved_now, utc_day=utc_day)
     normalized_world = normalize_classicrank_world(world=world)
@@ -133,8 +133,10 @@ async def capture_daily_character_history(
     fresh_snapshots = [
         lookup_result.character for _, lookup_result in batch_result.results if not lookup_result.is_stale
     ]
+    # Insert only missing (world, normalized_name, utc_day) rows so repeat captures on the same UTC day
+    # never overwrite a day-one registration seed or an earlier reset baseline.
     persisted_rows = (
-        await upsert_classicrank_daily_history(
+        await create_classicrank_daily_histories(
             snapshots=fresh_snapshots,
             utc_day=target_day,
             recorded_at=resolved_now,

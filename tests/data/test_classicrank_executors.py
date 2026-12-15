@@ -1,6 +1,7 @@
 from datetime import UTC, date, datetime
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -9,6 +10,7 @@ from data.classicrank.executors import (
     delete_classicrank_character_row,
     delete_classicrank_character_rows,
     insert_classicrank_daily_history_row,
+    insert_classicrank_daily_history_rows,
     insert_daily_levelup_post_row,
     select_classicrank_character,
     select_classicrank_characters,
@@ -416,13 +418,30 @@ async def test_select_daily_levelup_post_server_ids_compiles_pg_sql():
     assert params == {"utc_day_1": date(2026, 12, 15)}
 
 
-async def test_upsert_classicrank_daily_history_rows_sorts_chunks_and_compiles_on_conflict(monkeypatch):
+@pytest.mark.parametrize(
+    ("executor_fn", "expected_conflict_clause"),
+    [
+        (
+            upsert_classicrank_daily_history_rows,
+            "ON CONFLICT (world, normalized_name, utc_day) DO UPDATE SET",
+        ),
+        (
+            insert_classicrank_daily_history_rows,
+            "ON CONFLICT (world, normalized_name, utc_day) DO NOTHING",
+        ),
+    ],
+)
+async def test_write_classicrank_daily_history_rows_sorts_chunks_and_compiles_on_conflict(
+    monkeypatch: pytest.MonkeyPatch,
+    executor_fn,
+    expected_conflict_clause: str,
+):
     session = _mock_session()
     recorded_at = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC)
     utc_day = date(2026, 12, 15)
 
     assert (
-        await upsert_classicrank_daily_history_rows(
+        await executor_fn(
             session=session,
             snapshots=[],
             utc_day=utc_day,
@@ -471,7 +490,7 @@ async def test_upsert_classicrank_daily_history_rows_sorts_chunks_and_compiles_o
     res2.all.return_value = [row_z]
     session.scalars.side_effect = [res1, res2]
 
-    persisted = await upsert_classicrank_daily_history_rows(
+    persisted = await executor_fn(
         session=session,
         snapshots=items,
         utc_day=utc_day,
@@ -483,7 +502,7 @@ async def test_upsert_classicrank_daily_history_rows_sorts_chunks_and_compiles_o
     first_stmt = session.scalars.await_args_list[0].args[0]
     sql1, params1 = _compile_pg(first_stmt)
     assert "INSERT INTO classicrank_character_daily_history" in sql1
-    assert "ON CONFLICT (world, normalized_name, utc_day) DO UPDATE SET" in sql1
+    assert expected_conflict_clause in sql1
     assert "RETURNING classicrank_character_daily_history.world" in sql1
     assert params1["normalized_name_m0"] == "alpha"
     assert params1["normalized_name_m1"] == "mid"

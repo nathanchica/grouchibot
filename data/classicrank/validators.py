@@ -287,13 +287,29 @@ def _coerce_upsert_characters(value: object) -> list[ValidatedClassicRankCharact
     return validated
 
 
-def _dedupe_upsert_characters_keep_last(
+def _dedupe_characters_by_key(
     items: list[ValidatedClassicRankCharacterUpsert],
+    *,
+    keep_last: bool,
 ) -> list[ValidatedClassicRankCharacterUpsert]:
     by_key: dict[tuple[str, str], ValidatedClassicRankCharacterUpsert] = {}
     for item in items:
-        by_key[(item.world, item.normalized_name)] = item
+        key = (item.world, item.normalized_name)
+        if keep_last or key not in by_key:
+            by_key[key] = item
     return list(by_key.values())
+
+
+def _dedupe_upsert_characters_keep_last(
+    items: list[ValidatedClassicRankCharacterUpsert],
+) -> list[ValidatedClassicRankCharacterUpsert]:
+    return _dedupe_characters_by_key(items, keep_last=True)
+
+
+def _dedupe_characters_keep_first(
+    items: list[ValidatedClassicRankCharacterUpsert],
+) -> list[ValidatedClassicRankCharacterUpsert]:
+    return _dedupe_characters_by_key(items, keep_last=False)
 
 
 def _coerce_single_upsert_character(value: object) -> ValidatedClassicRankCharacterUpsert:
@@ -351,6 +367,18 @@ class UpsertClassicRankDailyHistoryInput(DataInputModel):
         list[ValidatedClassicRankCharacterUpsert],
         BeforeValidator(_coerce_upsert_characters),
         AfterValidator(_dedupe_upsert_characters_keep_last),
+    ]
+    utc_day: PlainDate
+    recorded_at: UtcDatetime
+
+
+class CreateClassicRankDailyHistoriesInput(DataInputModel):
+    """Validated and deduplicated input parameters for inserting missing daily character history snapshots."""
+
+    snapshots: Annotated[
+        list[ValidatedClassicRankCharacterUpsert],
+        BeforeValidator(_coerce_upsert_characters),
+        AfterValidator(_dedupe_characters_keep_first),
     ]
     utc_day: PlainDate
     recorded_at: UtcDatetime

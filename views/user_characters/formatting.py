@@ -214,8 +214,6 @@ def format_character_view_footer(*, result: ClassicRankLookupResult) -> str:
     """Formats the clickable ClassicRank source and UTC timestamp footer subtext."""
     fetched_at_utc = ensure_utc_datetime(result.fetched_at)
     checked_at = fetched_at_utc.strftime("%Y-%m-%d %H:%M UTC")
-    if result.is_stale:
-        return f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (cached; {checked_at})"
     return f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) ({checked_at})"
 
 

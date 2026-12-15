@@ -60,7 +60,7 @@ def test_character_view_renders_with_and_without_thumbnail() -> None:
     assert f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-09 15:30 UTC)" in rendered
     assert view.content_length() < 4000
 
-    # Missing/blank photo_url omits Section/Thumbnail and stale source renders cached label
+    # Missing/blank photo_url omits Section/Thumbnail and stale fallback still renders timestamp footer without 'cached'
     stale_result = ClassicRankLookupResult(
         character=ClassicRankCharacter(
             world="windia",
@@ -87,7 +87,7 @@ def test_character_view_renders_with_and_without_thumbnail() -> None:
     assert "- **Job:** Unknown" in stale_rendered
     assert "- **Level:** 70" in stale_rendered
     assert "- **In-Game Fame:** -3" in stale_rendered
-    assert f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (cached; 2026-12-09 14:00 UTC)" in stale_rendered
+    assert f"-# Source: [ClassicRank]({CLASSICRANK_SITE_URL}) (2026-12-09 14:00 UTC)" in stale_rendered
     assert stale_view.content_length() < 4000
 
 

@@ -64,10 +64,10 @@ async def test_capture_daily_character_history_empty_and_validation(monkeypatch:
 
     get_all_mock = AsyncMock(return_value=[])
     lookup_mock = AsyncMock()
-    upsert_mock = AsyncMock()
+    create_histories_mock = AsyncMock()
     monkeypatch.setattr(daily_levelups, "get_all_user_characters", get_all_mock)
     monkeypatch.setattr(daily_levelups, "lookup_classicrank_characters", lookup_mock)
-    monkeypatch.setattr(daily_levelups, "upsert_classicrank_daily_history", upsert_mock)
+    monkeypatch.setattr(daily_levelups, "create_classicrank_daily_histories", create_histories_mock)
 
     result = await capture_daily_character_history(curr_time=t0)
     assert result == DailyHistoryCaptureResult(
@@ -78,10 +78,10 @@ async def test_capture_daily_character_history_empty_and_validation(monkeypatch:
     )
     assert result.is_complete is True
     lookup_mock.assert_not_awaited()
-    upsert_mock.assert_not_awaited()
+    create_histories_mock.assert_not_awaited()
 
 
-async def test_capture_daily_character_history_dedupes_normalizes_utc_and_upserts(
+async def test_capture_daily_character_history_dedupes_normalizes_utc_and_inserts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # 2026-12-14 16:00:05 PST == 2026-12-15 00:00:05 UTC.
@@ -126,8 +126,8 @@ async def test_capture_daily_character_history_dedupes_normalizes_utc_and_upsert
         overall_rank=1,
         recorded_at=expected_utc_now,
     )
-    upsert_mock = AsyncMock(return_value=[saved_row])
-    monkeypatch.setattr(daily_levelups, "upsert_classicrank_daily_history", upsert_mock)
+    create_histories_mock = AsyncMock(return_value=[saved_row])
+    monkeypatch.setattr(daily_levelups, "create_classicrank_daily_histories", create_histories_mock)
 
     result = await capture_daily_character_history(curr_time=local_now, world="  WINDIA ")
 
@@ -138,7 +138,7 @@ async def test_capture_daily_character_history_dedupes_normalizes_utc_and_upsert
         curr_time=expected_utc_now,
         client=None,
     )
-    upsert_mock.assert_awaited_once_with(
+    create_histories_mock.assert_awaited_once_with(
         snapshots=[asianeu_dto],
         utc_day=date(2026, 12, 15),
         recorded_at=expected_utc_now,
@@ -204,7 +204,7 @@ async def test_capture_daily_character_history_chunks_by_batch_limit_and_handles
 
     captured_batches: list[list[ClassicRankCharacter]] = []
 
-    async def fake_upsert(*, snapshots, utc_day: date, recorded_at: datetime):
+    async def fake_insert_histories(*, snapshots, utc_day: date, recorded_at: datetime):
         captured_batches.append(list(snapshots))
         return [
             ClassicRankDailyHistoryRecord(
@@ -219,7 +219,7 @@ async def test_capture_daily_character_history_chunks_by_batch_limit_and_handles
             for snap in snapshots
         ]
 
-    monkeypatch.setattr(daily_levelups, "upsert_classicrank_daily_history", fake_upsert)
+    monkeypatch.setattr(daily_levelups, "create_classicrank_daily_histories", fake_insert_histories)
 
     full_result = await capture_daily_character_history(curr_time=t0, utc_day=date(2026, 12, 16), client=api_client)
     assert api_client.fetch_characters.await_count == 2
@@ -278,10 +278,10 @@ async def test_capture_daily_character_history_handles_direct_classicrank_errors
     t0 = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC)
     rows = [_make_user_character(char_id=1, user_id=10, name="Hero", created_at=t0)]
     monkeypatch.setattr(daily_levelups, "get_all_user_characters", AsyncMock(return_value=rows))
-    upsert_mock = AsyncMock()
-    monkeypatch.setattr(daily_levelups, "upsert_classicrank_daily_history", upsert_mock)
+    create_histories_mock = AsyncMock()
+    monkeypatch.setattr(daily_levelups, "create_classicrank_daily_histories", create_histories_mock)
 
-    # All characters missing / stale only -> upsert is skipped.
+    # All characters missing / stale only -> history write is skipped.
     monkeypatch.setattr(
         daily_levelups,
         "lookup_classicrank_characters",
@@ -304,7 +304,7 @@ async def test_capture_daily_character_history_handles_direct_classicrank_errors
     stale_only = await capture_daily_character_history(curr_time=t0)
     assert stale_only.persisted_count == 0
     assert stale_only.is_complete is False
-    upsert_mock.assert_not_awaited()
+    create_histories_mock.assert_not_awaited()
 
     # Direct ClassicRankError raised by lookup_classicrank_characters is captured cleanly.
     caplog.clear()

@@ -974,8 +974,9 @@ async def test_registration_seeding_preserves_baseline_and_supports_same_day_lev
 ) -> None:
     day_zero = date(2026, 12, 15)
     day_one = date(2026, 12, 16)
-    reg_time = datetime(2026, 12, 15, 14, 0, 0, tzinfo=UTC)
-    rereg_time = datetime(2026, 12, 15, 19, 0, 0, tzinfo=UTC)
+    reg_time = datetime(2026, 12, 15, 0, 5, 0, tzinfo=UTC)
+    rereg_time = datetime(2026, 12, 15, 0, 15, 0, tzinfo=UTC)
+    same_day_recapture_time = datetime(2026, 12, 15, 0, 25, 0, tzinfo=UTC)
     reset_time = datetime(2026, 12, 16, 0, 0, 5, tzinfo=UTC)
 
     fake_session = MagicMock()
@@ -1006,11 +1007,13 @@ async def test_registration_seeding_preserves_baseline_and_supports_same_day_lev
         history_store[key] = row
         return row
 
-    async def fake_upsert_history_rows(*, session, snapshots, utc_day: date, recorded_at: datetime):
+    async def fake_insert_history_rows(*, session, snapshots, utc_day: date, recorded_at: datetime):
         del session
         saved_rows: list[ClassicRankDailyHistoryRecord] = []
         for snapshot in snapshots:
             key = (snapshot.world, snapshot.normalized_name, utc_day)
+            if key in history_store:
+                continue
             row = ClassicRankDailyHistoryRecord(
                 world=snapshot.world,
                 normalized_name=snapshot.normalized_name,
@@ -1044,7 +1047,7 @@ async def test_registration_seeding_preserves_baseline_and_supports_same_day_lev
         return latest
 
     monkeypatch.setattr(cr_executors, "insert_classicrank_daily_history_row", fake_insert_history_row)
-    monkeypatch.setattr(cr_executors, "upsert_classicrank_daily_history_rows", fake_upsert_history_rows)
+    monkeypatch.setattr(cr_executors, "insert_classicrank_daily_history_rows", fake_insert_history_rows)
     monkeypatch.setattr(cr_executors, "select_classicrank_daily_history_for_day", fake_select_history_for_day)
     monkeypatch.setattr(cr_executors, "select_latest_prior_classicrank_history", fake_select_latest_prior)
 
@@ -1069,9 +1072,56 @@ async def test_registration_seeding_preserves_baseline_and_supports_same_day_lev
     assert history_store[("windia", "hero", day_zero)].level == 50
     assert history_store[("windia", "bishop", day_zero)].level == 80
 
-    # At the next 00:00 UTC reset, Hero is level 52 while Bishop stayed at level 80.
-    monkeypatch.setattr(daily_levelups, "get_all_user_characters", AsyncMock(return_value=registered_chars))
-    hero_day1 = ClassicRankCharacter(world="windia", name="Hero", display_name="Hero", level=52, fame=12)
+    # A second capture on the same UTC day (e.g., restart retry) preserves day-one seeds
+    # while still inserting any missing character rows.
+    unseeded_char = UserCharacter(
+        id=3, user_id=444, name="Thief", normalized_name="thief", created_at=same_day_recapture_time
+    )
+    all_chars = [*registered_chars, unseeded_char]
+    monkeypatch.setattr(daily_levelups, "get_all_user_characters", AsyncMock(return_value=all_chars))
+    hero_day0_leveled = ClassicRankCharacter(world="windia", name="Hero", display_name="Hero", level=51, fame=11)
+    thief_day0 = ClassicRankCharacter(world="windia", name="Thief", display_name="Thief", level=30, fame=5)
+    monkeypatch.setattr(
+        daily_levelups,
+        "lookup_classicrank_characters",
+        AsyncMock(
+            return_value=ClassicRankBatchLookupResult(
+                results=(
+                    (
+                        "Hero",
+                        ClassicRankLookupResult(
+                            character=hero_day0_leveled,
+                            fetched_at=same_day_recapture_time,
+                            source=ClassicRankLookupSource.API,
+                        ),
+                    ),
+                    (
+                        "Bishop",
+                        ClassicRankLookupResult(
+                            character=bishop_day0,
+                            fetched_at=same_day_recapture_time,
+                            source=ClassicRankLookupSource.API,
+                        ),
+                    ),
+                    (
+                        "Thief",
+                        ClassicRankLookupResult(
+                            character=thief_day0,
+                            fetched_at=same_day_recapture_time,
+                            source=ClassicRankLookupSource.API,
+                        ),
+                    ),
+                )
+            )
+        ),
+    )
+    same_day_capture = await capture_daily_character_history(curr_time=same_day_recapture_time)
+    assert same_day_capture.persisted_count == 1
+    assert history_store[("windia", "hero", day_zero)].level == 50
+    assert history_store[("windia", "thief", day_zero)].level == 30
+
+    # At the next 00:00 UTC reset, Hero is still level 51 while Bishop stayed 80 and Thief stayed 30.
+    hero_day1 = ClassicRankCharacter(world="windia", name="Hero", display_name="Hero", level=51, fame=12)
     bishop_day1 = ClassicRankCharacter(world="windia", name="Bishop", display_name="Bishop", level=80, fame=30)
     monkeypatch.setattr(
         daily_levelups,
@@ -1095,20 +1145,28 @@ async def test_registration_seeding_preserves_baseline_and_supports_same_day_lev
                             source=ClassicRankLookupSource.API,
                         ),
                     ),
+                    (
+                        "Thief",
+                        ClassicRankLookupResult(
+                            character=thief_day0,
+                            fetched_at=reset_time,
+                            source=ClassicRankLookupSource.API,
+                        ),
+                    ),
                 )
             )
         ),
     )
 
     capture_res = await capture_daily_character_history(curr_time=reset_time)
-    assert capture_res.persisted_count == 2
+    assert capture_res.persisted_count == 3
 
     today_rows = await get_classicrank_daily_history_for_day(
-        normalized_names=["hero", "bishop"],
+        normalized_names=["hero", "bishop", "thief"],
         utc_day=day_one,
     )
     prior_rows = await get_latest_prior_classicrank_history(
-        normalized_names=["hero", "bishop"],
+        normalized_names=["hero", "bishop", "thief"],
         before_day=day_one,
     )
     leveled_names = [
@@ -1116,5 +1174,6 @@ async def test_registration_seeding_preserves_baseline_and_supports_same_day_lev
     ]
     assert leveled_names == ["hero"]
     assert prior_rows["hero"].level == 50
-    assert today_rows["hero"].level == 52
+    assert today_rows["hero"].level == 51
     assert today_rows["bishop"].level == prior_rows["bishop"].level == 80
+    assert today_rows["thief"].level == prior_rows["thief"].level == 30
