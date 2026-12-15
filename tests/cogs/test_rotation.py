@@ -1,0 +1,240 @@
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from cogs.rotation import RotationCog, _RotationChannelTransformer, setup
+from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES
+from utils.interactions import SLASH_DEFER_POLICY_EXTRA_KEY, SlashDeferPolicy
+
+
+def _make_bot() -> MagicMock:
+    return MagicMock(spec=commands.Bot)
+
+
+async def test_setup_registers_rotation_cog_slash_group_subgroup_and_policies():
+    bot = commands.Bot(command_prefix=commands.when_mentioned, intents=discord.Intents.none(), help_command=None)
+
+    await setup(bot)
+
+    cog = bot.get_cog("RotationCog")
+    assert isinstance(cog, RotationCog)
+    assert cog.bot is bot
+
+    # Rotations are slash-only (no mention command group).
+    assert bot.get_command("rotation") is None
+
+    slash_group = bot.tree.get_command("rotation")
+    assert isinstance(slash_group, app_commands.Group)
+    assert slash_group.guild_only is True
+
+    direct_commands = {cmd.name for cmd in slash_group.commands if isinstance(cmd, app_commands.Command)}
+    subgroups = {cmd.name for cmd in slash_group.commands if isinstance(cmd, app_commands.Group)}
+    assert direct_commands == {
+        "create",
+        "list",
+        "view",
+        "availability",
+        "edit",
+        "channel",
+        "delete",
+        "join",
+        "leave",
+        "promote",
+        "demote",
+    }
+    assert subgroups == {"member"}
+
+    member_group = slash_group.get_command("member")
+    assert isinstance(member_group, app_commands.Group)
+    assert {cmd.name for cmd in member_group.commands} == {"add", "remove"}
+
+    expected_policies = {
+        "create": SlashDeferPolicy.NONE,
+        "list": SlashDeferPolicy.EPHEMERAL,
+        "view": SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC,
+        "availability": SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC,
+        "edit": SlashDeferPolicy.EPHEMERAL,
+        "channel": SlashDeferPolicy.EPHEMERAL,
+        "delete": SlashDeferPolicy.EPHEMERAL,
+        "join": SlashDeferPolicy.EPHEMERAL,
+        "leave": SlashDeferPolicy.EPHEMERAL,
+        "promote": SlashDeferPolicy.EPHEMERAL,
+        "demote": SlashDeferPolicy.EPHEMERAL,
+    }
+    for cmd_name, expected_policy in expected_policies.items():
+        cmd = slash_group.get_command(cmd_name)
+        assert isinstance(cmd, app_commands.Command)
+        assert cmd.extras[SLASH_DEFER_POLICY_EXTRA_KEY] is expected_policy
+
+    member_add = member_group.get_command("add")
+    member_remove = member_group.get_command("remove")
+    assert isinstance(member_add, app_commands.Command)
+    assert isinstance(member_remove, app_commands.Command)
+    assert member_add.extras[SLASH_DEFER_POLICY_EXTRA_KEY] is SlashDeferPolicy.EPHEMERAL_IF_USER
+    assert member_remove.extras[SLASH_DEFER_POLICY_EXTRA_KEY] is SlashDeferPolicy.EPHEMERAL
+
+    # Verify (Admin) and (Leader/Admin) description prefixes.
+    for admin_cmd in ("create", "channel", "delete"):
+        assert slash_group.get_command(admin_cmd).description.startswith("(Admin) ")
+    for lead_cmd in ("edit", "promote", "demote"):
+        assert slash_group.get_command(lead_cmd).description.startswith("(Leader/Admin) ")
+    assert member_group.description.startswith("(Leader/Admin) ")
+    assert member_add.description.startswith("(Leader/Admin) ")
+    assert member_remove.description.startswith("(Leader/Admin) ")
+
+    # Parameter schemas & autocompletes.
+    for no_param_cmd in ("create", "list", "edit", "join", "leave"):
+        assert slash_group.get_command(no_param_cmd).parameters == []
+
+    view_cmd = slash_group.get_command("view")
+    assert [(p.name, p.required, p.type) for p in view_cmd.parameters] == [
+        ("alias", False, discord.AppCommandOptionType.string),
+        ("public", False, discord.AppCommandOptionType.boolean),
+    ]
+    assert view_cmd._params["alias"].autocomplete is cog._autocomplete_all_rotations.__func__
+
+    avail_cmd = slash_group.get_command("availability")
+    assert [(p.name, p.required, p.type) for p in avail_cmd.parameters] == [
+        ("when", False, discord.AppCommandOptionType.string),
+        ("public", False, discord.AppCommandOptionType.boolean),
+    ]
+
+    channel_cmd = slash_group.get_command("channel")
+    assert [(p.name, p.required, p.type) for p in channel_cmd.parameters] == [
+        ("channel", True, discord.AppCommandOptionType.channel),
+        ("alias", False, discord.AppCommandOptionType.string),
+    ]
+    assert channel_cmd.parameters[0].channel_types == list(ALLOWED_PARTY_CHANNEL_TYPES)
+    assert isinstance(channel_cmd._params["channel"]._annotation, _RotationChannelTransformer)
+    assert channel_cmd._params["alias"].autocomplete is cog._autocomplete_admin_rotations.__func__
+
+    delete_cmd = slash_group.get_command("delete")
+    assert [(p.name, p.required, p.type) for p in delete_cmd.parameters] == [
+        ("alias", False, discord.AppCommandOptionType.string),
+    ]
+    assert delete_cmd._params["alias"].autocomplete is cog._autocomplete_admin_rotations.__func__
+
+    promote_cmd = slash_group.get_command("promote")
+    assert [(p.name, p.required, p.type) for p in promote_cmd.parameters] == [
+        ("user", True, discord.AppCommandOptionType.user),
+    ]
+    assert isinstance(promote_cmd._params["user"]._annotation, app_commands.transformers.MemberTransformer)
+
+    demote_cmd = slash_group.get_command("demote")
+    assert [(p.name, p.required, p.type) for p in demote_cmd.parameters] == [
+        ("user", True, discord.AppCommandOptionType.user),
+    ]
+    assert isinstance(demote_cmd._params["user"]._annotation, app_commands.transformers.IdentityTransformer)
+
+    assert [(p.name, p.required, p.type) for p in member_add.parameters] == [
+        ("user", False, discord.AppCommandOptionType.user),
+    ]
+    assert isinstance(member_add._params["user"]._annotation, app_commands.transformers.MemberTransformer)
+
+    assert [(p.name, p.required, p.type) for p in member_remove.parameters] == [
+        ("user", True, discord.AppCommandOptionType.user),
+    ]
+    assert isinstance(member_remove._params["user"]._annotation, app_commands.transformers.IdentityTransformer)
+
+
+async def test_rotation_channel_transformer_preserves_raw_wrapper():
+    transformer = _RotationChannelTransformer()
+    assert transformer.type is discord.AppCommandOptionType.channel
+    assert transformer.channel_types == list(ALLOWED_PARTY_CHANNEL_TYPES)
+
+    interaction = MagicMock(spec=discord.Interaction)
+    raw_thread = MagicMock(spec=app_commands.AppCommandThread)
+    raw_thread.resolve = MagicMock(return_value=None)
+    result = await transformer.transform(interaction, raw_thread)
+    assert result is raw_thread
+    raw_thread.resolve.assert_not_called()
+
+
+async def test_autocomplete_callbacks_delegate_to_handler():
+    bot = _make_bot()
+    cog = RotationCog(bot)
+    interaction = MagicMock(spec=discord.Interaction)
+    sentinel = [app_commands.Choice(name="hene - Henesys", value="hene")]
+
+    for method_name, expected_scope in (
+        ("_autocomplete_all_rotations", "all"),
+        ("_autocomplete_admin_rotations", "admin"),
+    ):
+        with patch(
+            "cogs.rotation.handle_slash_rotation_alias_autocomplete",
+            new=AsyncMock(return_value=sentinel),
+        ) as mock_ac:
+            result = await getattr(cog, method_name)(interaction, "he")
+        assert result == sentinel
+        mock_ac.assert_awaited_once_with(
+            interaction=interaction,
+            current="he",
+            scope=expected_scope,
+        )
+
+
+async def test_slash_callbacks_delegate_to_handlers():
+    bot = _make_bot()
+    cog = RotationCog(bot)
+    interaction = MagicMock(spec=discord.Interaction)
+    member = MagicMock(spec=discord.Member)
+    user = MagicMock(spec=discord.User)
+    channel = MagicMock(spec=app_commands.AppCommandChannel)
+
+    with patch("cogs.rotation.handle_slash_rotation_create", new=AsyncMock()) as mock_h:
+        await cog.create_rotation_slash.callback(cog, interaction)
+    mock_h.assert_awaited_once_with(bot=bot, interaction=interaction)
+
+    with patch("cogs.rotation.handle_slash_rotation_list", new=AsyncMock()) as mock_h:
+        await cog.list_rotations_slash.callback(cog, interaction)
+    mock_h.assert_awaited_once_with(interaction=interaction)
+
+    with patch("cogs.rotation.handle_slash_rotation_view", new=AsyncMock()) as mock_h:
+        await cog.view_rotation_slash.callback(cog, interaction, alias="hene", public=True)
+    mock_h.assert_awaited_once_with(bot=bot, interaction=interaction, alias="hene", public=True)
+
+    with patch("cogs.rotation.handle_slash_rotation_availability", new=AsyncMock()) as mock_h:
+        await cog.rotation_availability_slash.callback(cog, interaction, when="in 2hrs", public=True)
+    mock_h.assert_awaited_once_with(bot=bot, interaction=interaction, when="in 2hrs", public=True)
+
+    with patch("cogs.rotation.handle_slash_rotation_edit", new=AsyncMock()) as mock_h:
+        await cog.edit_rotation_slash.callback(cog, interaction)
+    mock_h.assert_awaited_once_with(interaction=interaction)
+
+    with patch("cogs.rotation.handle_slash_rotation_channel", new=AsyncMock()) as mock_h:
+        await cog.channel_rotation_slash.callback(cog, interaction, channel=channel, alias="hene")
+    mock_h.assert_awaited_once_with(bot=bot, interaction=interaction, channel=channel, alias="hene")
+
+    with patch("cogs.rotation.handle_slash_rotation_delete", new=AsyncMock()) as mock_h:
+        await cog.delete_rotation_slash.callback(cog, interaction, alias="hene")
+    mock_h.assert_awaited_once_with(interaction=interaction, alias="hene")
+
+    with patch("cogs.rotation.handle_slash_rotation_join", new=AsyncMock()) as mock_h:
+        await cog.join_rotation_slash.callback(cog, interaction)
+    mock_h.assert_awaited_once_with(interaction=interaction)
+
+    with patch("cogs.rotation.handle_slash_rotation_leave", new=AsyncMock()) as mock_h:
+        await cog.leave_rotation_slash.callback(cog, interaction)
+    mock_h.assert_awaited_once_with(interaction=interaction)
+
+    with patch("cogs.rotation.handle_slash_rotation_promote", new=AsyncMock()) as mock_h:
+        await cog.promote_rotation_leader_slash.callback(cog, interaction, user=member)
+    mock_h.assert_awaited_once_with(interaction=interaction, user=member)
+
+    with patch("cogs.rotation.handle_slash_rotation_demote", new=AsyncMock()) as mock_h:
+        await cog.demote_rotation_leader_slash.callback(cog, interaction, user=user)
+    mock_h.assert_awaited_once_with(interaction=interaction, user=user)
+
+    with patch("cogs.rotation.handle_slash_rotation_member_add", new=AsyncMock()) as mock_h:
+        await cog.add_rotation_member_slash.callback(cog, interaction, user=member)
+    mock_h.assert_awaited_once_with(interaction=interaction, user=member)
+
+    with patch("cogs.rotation.handle_slash_rotation_member_add", new=AsyncMock()) as mock_h:
+        await cog.add_rotation_member_slash.callback(cog, interaction)
+    mock_h.assert_awaited_once_with(interaction=interaction, user=None)
+
+    with patch("cogs.rotation.handle_slash_rotation_member_remove", new=AsyncMock()) as mock_h:
+        await cog.remove_rotation_member_slash.callback(cog, interaction, user=user)
+    mock_h.assert_awaited_once_with(interaction=interaction, user=user)

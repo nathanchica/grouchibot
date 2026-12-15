@@ -616,9 +616,15 @@ async def test_all_registered_slash_commands_define_explicit_defer_policy():
             "time",
             "party create",
             "party join",
+            "rotation create",
         }
         assert {name for name, policy in policies_by_name.items() if policy is SlashDeferPolicy.PUBLIC_IF_USER} == {
             "party add",
         }
+        assert {name for name, policy in policies_by_name.items() if policy is SlashDeferPolicy.EPHEMERAL_IF_USER} == {
+            "rotation member add",
+        }
+        assert policies_by_name["rotation view"] is SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC
+        assert policies_by_name["rotation availability"] is SlashDeferPolicy.EPHEMERAL_UNLESS_PUBLIC
     finally:
         await bot.close()
