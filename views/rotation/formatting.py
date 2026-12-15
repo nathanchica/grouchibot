@@ -217,7 +217,7 @@ def format_rotation_info_header(
     guild: discord.Guild | None = None,
     known_role_id: int | None = None,
 ) -> str:
-    """Formats the title, role/channel/roster metadata, and optional description for `RotationInfoView`."""
+    """Formats the title, optional role + roster metadata, and optional description for `RotationInfoView`."""
     status_label = format_rotation_status_label(status=summary.status)
     access_suffix = (
         f" *({format_rotation_access_label(access=summary.access)})*" if summary.access == PartyAccess.PRIVATE else ""
@@ -239,12 +239,20 @@ def format_rotation_info_header(
 
     lines: list[str] = [
         f"{title} `{status_label}`",
-        f"-# {role_prefix}<#{summary.channel_id}> • {member_count} {member_noun}{access_suffix}",
+        f"-# {role_prefix}{member_count} {member_noun}{access_suffix}",
     ]
     if summary.description:
         escaped_desc = escape_discord_text(text=summary.description, escape_brackets=True)
         lines.append(f"\n{escaped_desc}")
     return "\n".join(lines)
+
+
+def format_rotation_info_channel(*, channel_id: int | None) -> str | None:
+    """Formats the bound channel section for `RotationInfoView`, or `None` when unset."""
+    if channel_id is None:
+        return None
+    # Always render `<#id>` directly so uncached private or archived threads still resolve for authorized users.
+    return f"### Channel\n<#{channel_id}>"
 
 
 def format_rotation_info_leaders(

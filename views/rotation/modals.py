@@ -413,13 +413,13 @@ class _RotationMetadataModalBase(_BaseRotationModal):
         initial_description = initial_rotation.party.description if initial_rotation is not None else None
 
         self.name_input = discord.ui.TextInput(
-            placeholder="e.g. Henesys 24/7 Map Hold",
+            placeholder="e.g. Dilapidated Tomb",
             default=initial_name,
             required=True,
             max_length=PARTY_NAME_MAX_LENGTH,
         )
         self.alias_input = discord.ui.TextInput(
-            placeholder="e.g. hene",
+            placeholder="e.g. DT",
             default=initial_alias,
             required=True,
             max_length=PARTY_ALIAS_MAX_LENGTH,
