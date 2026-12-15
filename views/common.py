@@ -500,7 +500,7 @@ async def defer_and_authorize_caller_interaction(
     )
 
 
-async def authorize_admin_config(
+async def authorize_admin_server_config(
     *,
     interaction: discord.Interaction,
     author_id: int,
@@ -540,7 +540,7 @@ async def authorize_admin_config(
     return config
 
 
-async def defer_and_authorize_admin_config(
+async def defer_and_authorize_admin_server_config(
     *,
     interaction: discord.Interaction,
     author_id: int,
@@ -555,7 +555,7 @@ async def defer_and_authorize_admin_config(
     )
     if active_mode is None:
         return None
-    return await authorize_admin_config(
+    return await authorize_admin_server_config(
         interaction=interaction,
         author_id=author_id,
         deferred_mode=active_mode,
@@ -570,7 +570,7 @@ async def authorize_admin_interaction(
 ) -> bool:
     """Verifies guild, caller identity, restriction status, and current admin permission."""
     return (
-        await authorize_admin_config(
+        await authorize_admin_server_config(
             interaction=interaction,
             author_id=author_id,
             deferred_mode=deferred_mode,
@@ -587,7 +587,7 @@ async def defer_and_authorize_admin_interaction(
 ) -> bool:
     """Verifies guild/caller, defers for `deferred_mode`, then checks restriction and admin permission."""
     return (
-        await defer_and_authorize_admin_config(
+        await defer_and_authorize_admin_server_config(
             interaction=interaction,
             author_id=author_id,
             deferred_mode=deferred_mode,

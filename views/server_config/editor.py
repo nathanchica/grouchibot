@@ -11,7 +11,7 @@ from services.server_config.actions import process_emoji_picker_reaction
 from utils.constants import ADMIN_PERMISSION_ERROR, CONFIG_LOAD_ERROR, GENERIC_ERROR
 from utils.emoji import extract_reaction_emoji
 from views.common import ViewContext, ViewContextMixin, format_user_restriction_notice
-from views.config.controls import (
+from views.server_config.controls import (
     AdminRolesSelect,
     BlockedRolesSelect,
     CancelPendingEmojiButton,
@@ -22,21 +22,21 @@ from views.config.controls import (
     PickEmojiButton,
     ResetAllButton,
 )
-from views.config.formatting import (
-    CONFIG_EDIT_TIMEOUT_SECONDS,
-    CONFIG_SAVE_ERROR,
+from views.server_config.formatting import (
     EMOJI_REACTION_TIMEOUT_SECONDS,
+    SERVER_CONFIG_EDIT_TIMEOUT_SECONDS,
+    SERVER_CONFIG_SAVE_ERROR,
     format_admin_roles_display,
     format_blocked_roles_display,
-    format_config_error_message,
     format_emoji_display,
     format_party_divider_role_display,
+    format_server_config_error_message,
 )
 
 logger = logging.getLogger(__name__)
 
 
-class ConfigEditView(ViewContextMixin, discord.ui.LayoutView):
+class ServerConfigEditView(ViewContextMixin, discord.ui.LayoutView):
     """Components V2 vertical configuration editor with inline reaction emoji pickers."""
 
     def __init__(
@@ -45,7 +45,7 @@ class ConfigEditView(ViewContextMixin, discord.ui.LayoutView):
         view_ctx: ViewContext,
         config: ServerConfig,
         reaction_timeout: float = EMOJI_REACTION_TIMEOUT_SECONDS,
-        timeout: float = CONFIG_EDIT_TIMEOUT_SECONDS,
+        timeout: float = SERVER_CONFIG_EDIT_TIMEOUT_SECONDS,
     ):
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx
@@ -335,14 +335,14 @@ class ConfigEditView(ViewContextMixin, discord.ui.LayoutView):
                     self.render_picker_layout(
                         field=field,
                         guild=guild,
-                        error_note=format_config_error_message(error=outcome.error),
+                        error_note=format_server_config_error_message(error=outcome.error),
                     )
                     await self._safe_edit_view()
                     continue
                 if outcome.status == "save_error":
                     self.exit_emoji_picker(
                         guild=guild,
-                        note=GENERIC_ERROR if outcome.is_db_error else CONFIG_SAVE_ERROR,
+                        note=GENERIC_ERROR if outcome.is_db_error else SERVER_CONFIG_SAVE_ERROR,
                     )
                     await self._safe_edit_view()
                     return

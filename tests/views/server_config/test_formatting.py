@@ -7,15 +7,15 @@ from data.server_config.constants import EmbedColor
 from services.errors import AdminPermissionError
 from services.server_config.errors import ServerConfigError, ServerConfigErrorCode
 from tests.factories import make_server_config
-from views.config.formatting import (
+from views.server_config.formatting import (
     SELF_LOCKOUT_ERROR,
-    build_config_embed,
-    build_reset_prompt_embed,
+    build_server_config_embed,
+    build_server_config_reset_prompt_embed,
     format_admin_roles_display,
     format_blocked_roles_display,
-    format_config_error_message,
     format_emoji_display,
     format_party_divider_role_display,
+    format_server_config_error_message,
 )
 
 
@@ -81,12 +81,12 @@ def test_format_party_divider_role_display() -> None:
     assert format_party_divider_role_display(role_id="555", guild=None) == "<@&555>"
 
 
-def test_format_config_error_message_covers_all_supported_errors() -> None:
+def test_format_server_config_error_message_covers_all_supported_errors() -> None:
     seen_codes: set[ServerConfigErrorCode] = set()
 
     def _format(error: ServerConfigError) -> str:
         seen_codes.add(error.code)
-        rendered = format_config_error_message(error=error)
+        rendered = format_server_config_error_message(error=error)
         assert "\u2014" not in rendered
         return rendered
 
@@ -137,10 +137,10 @@ def test_format_config_error_message_covers_all_supported_errors() -> None:
     assert seen_codes == set(ServerConfigErrorCode)
 
     with pytest.raises(TypeError, match="Unsupported config error"):
-        format_config_error_message(error=AdminPermissionError())  # type: ignore[arg-type]
+        format_server_config_error_message(error=AdminPermissionError())  # type: ignore[arg-type]
 
     with pytest.raises(TypeError, match="Unsupported config error"):
-        format_config_error_message(error=ServerConfigError(code="other", context=None))  # type: ignore[arg-type]
+        format_server_config_error_message(error=ServerConfigError(code="other", context=None))  # type: ignore[arg-type]
 
 
 def test_build_config_and_reset_prompt_embeds() -> None:
@@ -158,7 +158,7 @@ def test_build_config_and_reset_prompt_embeds() -> None:
         defame_emoji_id="999",
     )
 
-    summary = build_config_embed(config=config, guild=guild, title="Custom Title", description="Details")
+    summary = build_server_config_embed(config=config, guild=guild, title="Custom Title", description="Details")
     assert summary.title == "Custom Title"
     assert summary.description == "Details"
     assert summary.color is not None
@@ -172,7 +172,7 @@ def test_build_config_and_reset_prompt_embeds() -> None:
         ("Defame Emoji (-1)", "Custom emoji (`999`, unavailable in this server)"),
     ]
 
-    reset_embed = build_reset_prompt_embed(config=config, guild=guild)
+    reset_embed = build_server_config_reset_prompt_embed(config=config, guild=guild)
     assert reset_embed.title == "Reset Server Configuration?"
     assert reset_embed.color is not None
     assert reset_embed.color.value == EmbedColor.RED.hex_value

@@ -66,7 +66,7 @@ Reaction fame handles both persistent join-in reactions on `@grouchibot fame` au
 
 ### Interactive Views (`views/`)
 
-Component interactions (`FameBoardView`, `ConfigEditView`, `TimeoutListView`, `AvailabilityView`, party views) run directly inside `views/` callbacks: caller-owned views use `ViewContext` / `ViewContextMixin`, verify callers/admins/user restrictions via `views/common.py` (with DB-backed controls and modal submissions deferring early via `defer_and_authorize_*` after synchronous guild/caller prechecks, while zero-DB modal-opening buttons use `authorize_*` directly from preloaded restriction caches), sync `GuildContext` when needed, call `services/` for validation and persistence (using `use_cache=True` for read/preview refreshes), and update the message or reply ephemerally.
+Component interactions (`FameBoardView`, `ServerConfigEditView`, `TimeoutListView`, `AvailabilityView`, party views) run directly inside `views/` callbacks: caller-owned views use `ViewContext` / `ViewContextMixin`, verify callers/admins/user restrictions via `views/common.py` (with DB-backed controls and modal submissions deferring early via `defer_and_authorize_*` after synchronous guild/caller prechecks, while zero-DB modal-opening buttons use `authorize_*` directly from preloaded restriction caches), sync `GuildContext` when needed, call `services/` for validation and persistence (using `use_cache=True` for read/preview refreshes), and update the message or reply ephemerally.
 
 ---
 

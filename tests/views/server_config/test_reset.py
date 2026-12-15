@@ -11,9 +11,9 @@ from services.server_config.errors import ServerConfigError
 from tests.factories import make_server_config
 from utils.constants import GENERIC_ERROR
 from views.common import ViewContext
-from views.config import reset as reset_module
-from views.config.formatting import CONFIG_SAVE_ERROR, SELF_LOCKOUT_ERROR
-from views.config.reset import ConfigResetConfirmView
+from views.server_config import reset as reset_module
+from views.server_config.formatting import SELF_LOCKOUT_ERROR, SERVER_CONFIG_SAVE_ERROR
+from views.server_config.reset import ServerConfigResetConfirmView
 
 
 def _make_interaction(*, guild_id: int = 1, user_id: int = 10) -> SimpleNamespace:
@@ -50,7 +50,7 @@ async def test_confirm_reset_button_handles_unauthorized_and_config_errors(
 ) -> None:
     config = make_server_config(server_id=1, embed_color=EmbedColor.RED)
     on_confirmed = AsyncMock()
-    view = ConfigResetConfirmView(
+    view = ServerConfigResetConfirmView(
         view_ctx=ViewContext(author_id=10, embed_color=config.embed_color.hex_value),
         config=config,
         on_confirmed=on_confirmed,
@@ -106,7 +106,7 @@ async def test_confirm_reset_button_handles_unauthorized_and_config_errors(
     other_err_ix = _make_interaction()
     await view.confirm_button.callback(other_err_ix)  # type: ignore[arg-type]
 
-    notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=CONFIG_SAVE_ERROR)
+    notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=SERVER_CONFIG_SAVE_ERROR)
     other_err_ix.response.edit_message.assert_not_awaited()
     assert view.confirm_button.disabled is False
     assert not view.is_finished()
@@ -119,7 +119,7 @@ async def test_confirm_reset_button_resets_stops_view_and_invokes_callback(
     config = make_server_config(server_id=1, embed_color=EmbedColor.RED, admin_role_ids=[111], fame_emoji_id="⭐")
     updated = make_server_config(server_id=1)
     on_confirmed = AsyncMock()
-    view = ConfigResetConfirmView(
+    view = ServerConfigResetConfirmView(
         view_ctx=ViewContext(author_id=10, embed_color=config.embed_color.hex_value),
         config=config,
         on_confirmed=on_confirmed,
@@ -149,7 +149,7 @@ async def test_cancel_reset_button_requires_caller_then_cancels_and_stops(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = make_server_config(server_id=1, embed_color=EmbedColor.GREEN)
-    view = ConfigResetConfirmView(
+    view = ServerConfigResetConfirmView(
         view_ctx=ViewContext(author_id=10, embed_color=config.embed_color.hex_value),
         config=config,
     )
@@ -174,7 +174,7 @@ async def test_cancel_reset_button_requires_caller_then_cancels_and_stops(
 
 async def test_reset_view_on_timeout_edits_message_and_ignores_discord_errors() -> None:
     config = make_server_config(server_id=1, embed_color=EmbedColor.PURPLE)
-    view = ConfigResetConfirmView(
+    view = ServerConfigResetConfirmView(
         view_ctx=ViewContext(author_id=10, embed_color=config.embed_color.hex_value),
         config=config,
     )
@@ -184,7 +184,7 @@ async def test_reset_view_on_timeout_edits_message_and_ignores_discord_errors() 
     assert view.cancel_button.disabled is True
 
     message = SimpleNamespace(id=999, edit=AsyncMock())
-    view2 = ConfigResetConfirmView(
+    view2 = ServerConfigResetConfirmView(
         view_ctx=ViewContext(author_id=10, embed_color=config.embed_color.hex_value),
         config=config,
     )

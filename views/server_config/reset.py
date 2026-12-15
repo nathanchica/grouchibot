@@ -14,17 +14,17 @@ from views.common import (
     defer_and_authorize_admin_interaction,
     sanitize_db_error_message,
 )
-from views.config.formatting import (
-    CONFIG_RESET_TIMEOUT_SECONDS,
-    CONFIG_SAVE_ERROR,
-    build_config_embed,
-    format_config_error_message,
+from views.server_config.formatting import (
+    SERVER_CONFIG_RESET_TIMEOUT_SECONDS,
+    SERVER_CONFIG_SAVE_ERROR,
+    build_server_config_embed,
+    format_server_config_error_message,
 )
 
 logger = logging.getLogger(__name__)
 
 
-class _ConfirmResetButton(discord.ui.Button["ConfigResetConfirmView"]):
+class _ConfirmResetButton(discord.ui.Button["ServerConfigResetConfirmView"]):
     def __init__(self) -> None:
         super().__init__(label="Confirm Reset", style=discord.ButtonStyle.danger)
 
@@ -47,20 +47,20 @@ class _ConfirmResetButton(discord.ui.Button["ConfigResetConfirmView"]):
         except ServerConfigError as err:
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=format_config_error_message(error=err),
+                message=format_server_config_error_message(error=err),
             )
             return
         except Exception as err:
             logger.exception("Failed to reset server config for server %s", ctx.guild_id)
             await send_ephemeral_notice(
                 interaction=interaction,
-                message=sanitize_db_error_message(err=err, fallback=CONFIG_SAVE_ERROR),
+                message=sanitize_db_error_message(err=err, fallback=SERVER_CONFIG_SAVE_ERROR),
             )
             return
 
         view.disable_all()
         view.stop()
-        confirmed_embed = build_config_embed(
+        confirmed_embed = build_server_config_embed(
             config=updated_config,
             guild=ctx.guild,
             title="Server Configuration Reset",
@@ -74,7 +74,7 @@ class _ConfirmResetButton(discord.ui.Button["ConfigResetConfirmView"]):
             await view.on_confirmed(updated_config)
 
 
-class _CancelResetButton(discord.ui.Button["ConfigResetConfirmView"]):
+class _CancelResetButton(discord.ui.Button["ServerConfigResetConfirmView"]):
     def __init__(self) -> None:
         super().__init__(label="Cancel", style=discord.ButtonStyle.secondary)
 
@@ -98,7 +98,7 @@ class _CancelResetButton(discord.ui.Button["ConfigResetConfirmView"]):
         await interaction.response.edit_message(embed=cancelled_embed, view=view)
 
 
-class ConfigResetConfirmView(ViewContextMixin, discord.ui.View):
+class ServerConfigResetConfirmView(ViewContextMixin, discord.ui.View):
     """Confirmation view with Confirm Reset and Cancel buttons for wiping server configuration."""
 
     def __init__(
@@ -107,7 +107,7 @@ class ConfigResetConfirmView(ViewContextMixin, discord.ui.View):
         view_ctx: ViewContext,
         config: ServerConfig,
         on_confirmed: Callable[[ServerConfig], Awaitable[None]] | None = None,
-        timeout: float = CONFIG_RESET_TIMEOUT_SECONDS,
+        timeout: float = SERVER_CONFIG_RESET_TIMEOUT_SECONDS,
     ):
         super().__init__(timeout=timeout)
         self.view_ctx = view_ctx

@@ -29,12 +29,12 @@ from views.common import (
     CALLER_ONLY_CONTROL_ERROR,
     ViewContext,
     ViewContextMixin,
-    authorize_admin_config,
     authorize_admin_interaction,
+    authorize_admin_server_config,
     authorize_caller_interaction,
     authorize_guild_user_interaction,
-    defer_and_authorize_admin_config,
     defer_and_authorize_admin_interaction,
+    defer_and_authorize_admin_server_config,
     defer_and_authorize_caller_interaction,
     defer_and_authorize_guild_user_interaction,
     format_duration_error,
@@ -301,7 +301,7 @@ async def test_precheck_and_deferred_mode_auth_routing(monkeypatch: pytest.Monke
     assert "timeout" not in mock_undeferred_check.await_args.kwargs
 
 
-async def test_authorize_admin_config_and_interaction_handle_caller_perms_db_and_success(
+async def test_authorize_admin_server_config_and_interaction_handle_caller_perms_db_and_success(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     interaction = _make_interaction(guild_id=123, user_id=10)
@@ -313,20 +313,20 @@ async def test_authorize_admin_config_and_interaction_handle_caller_perms_db_and
     monkeypatch.setattr(utils_interactions, "send_ephemeral_notice", fake_send_notice)
     monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
 
-    wrong_user_config = await authorize_admin_config(
+    wrong_user_config = await authorize_admin_server_config(
         interaction=_make_interaction(guild_id=123, user_id=99),  # type: ignore[arg-type]
         author_id=10,
     )
     assert wrong_user_config is None
 
     monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(side_effect=AdminPermissionError()))
-    assert await authorize_admin_config(interaction=interaction, author_id=10) is None  # type: ignore[arg-type]
+    assert await authorize_admin_server_config(interaction=interaction, author_id=10) is None  # type: ignore[arg-type]
 
     monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(side_effect=DatabaseUnavailableError("down")))
-    assert await authorize_admin_config(interaction=interaction, author_id=10) is None  # type: ignore[arg-type]
+    assert await authorize_admin_server_config(interaction=interaction, author_id=10) is None  # type: ignore[arg-type]
 
     monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(side_effect=RuntimeError("corrupt")))
-    assert await authorize_admin_config(interaction=interaction, author_id=10) is None  # type: ignore[arg-type]
+    assert await authorize_admin_server_config(interaction=interaction, author_id=10) is None  # type: ignore[arg-type]
 
     assert notices == [
         CALLER_ONLY_CONTROL_ERROR,
@@ -337,7 +337,7 @@ async def test_authorize_admin_config_and_interaction_handle_caller_perms_db_and
 
     expected_config = make_server_config(server_id=123)
     monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(return_value=expected_config))
-    assert await authorize_admin_config(interaction=interaction, author_id=10) is expected_config  # type: ignore[arg-type]
+    assert await authorize_admin_server_config(interaction=interaction, author_id=10) is expected_config  # type: ignore[arg-type]
     assert await authorize_admin_interaction(interaction=interaction, author_id=10) is True  # type: ignore[arg-type]
 
 
@@ -400,7 +400,7 @@ async def test_defer_and_authorize_helpers_defer_after_precheck_and_route_errors
     admin_err_ix = _make_interaction(guild_id=123, user_id=10)
     monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(side_effect=AdminPermissionError()))
     assert (
-        await defer_and_authorize_admin_config(
+        await defer_and_authorize_admin_server_config(
             interaction=admin_err_ix,  # type: ignore[arg-type]
             author_id=10,
             deferred_mode=DeferredNoticeMode.EPHEMERAL_THINKING,
@@ -414,7 +414,7 @@ async def test_defer_and_authorize_helpers_defer_after_precheck_and_route_errors
     admin_ok_ix = _make_interaction(guild_id=123, user_id=10)
     monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(return_value=expected_config))
     assert (
-        await defer_and_authorize_admin_config(
+        await defer_and_authorize_admin_server_config(
             interaction=admin_ok_ix,  # type: ignore[arg-type]
             author_id=10,
             deferred_mode=DeferredNoticeMode.PUBLIC_THINKING,
@@ -630,7 +630,7 @@ async def test_ui_interaction_metrics_and_dau_recorded_post_authorization_and_de
         followup=SimpleNamespace(send=AsyncMock()),
     )
     monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(side_effect=AdminPermissionError()))
-    assert await authorize_admin_config(interaction=revoked_admin_ix, author_id=30) is None  # type: ignore[arg-type]
+    assert await authorize_admin_server_config(interaction=revoked_admin_ix, author_id=30) is None  # type: ignore[arg-type]
 
     # 4. Authorized modal interaction checked twice (interaction_check + on_submit) is recorded once
     modal_ix = SimpleNamespace(
@@ -660,7 +660,7 @@ async def test_ui_interaction_metrics_and_dau_recorded_post_authorization_and_de
         followup=SimpleNamespace(send=AsyncMock()),
     )
     monkeypatch.setattr(common_views, "authorize_server_admin", AsyncMock(return_value=admin_cfg))
-    assert await authorize_admin_config(interaction=admin_ix, author_id=50) is admin_cfg  # type: ignore[arg-type]
+    assert await authorize_admin_server_config(interaction=admin_ix, author_id=50) is admin_cfg  # type: ignore[arg-type]
 
     await collector.flush_once()
     counters, actors, _ = flush_mock.await_args.args

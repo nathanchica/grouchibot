@@ -11,10 +11,10 @@ from services.server_config.errors import ServerConfigError
 from tests.factories import make_server_config
 from utils.constants import GENERIC_ERROR
 from views.common import ViewContext
-from views.config import controls as controls_module
-from views.config.controls import _build_default_role_values
-from views.config.editor import ConfigEditView
-from views.config.formatting import CONFIG_SAVE_ERROR, MAX_ROLE_SELECT_VALUES
+from views.server_config import controls as controls_module
+from views.server_config.controls import _build_default_role_values
+from views.server_config.editor import ServerConfigEditView
+from views.server_config.formatting import MAX_ROLE_SELECT_VALUES, SERVER_CONFIG_SAVE_ERROR
 
 
 def _make_guild(*, guild_id: int = 1, valid_role_ids: set[int] | None = None) -> MagicMock:
@@ -90,7 +90,7 @@ async def test_embed_color_select_updates_config_or_surfaces_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = make_server_config(server_id=1, embed_color=EmbedColor.BLUE)
-    view = ConfigEditView(
+    view = ServerConfigEditView(
         view_ctx=ViewContext(author_id=10, embed_color=config.embed_color.hex_value),
         config=config,
     )
@@ -125,7 +125,7 @@ async def test_embed_color_select_updates_config_or_surfaces_errors(
     )
     other_err_ix = _make_interaction()
     await view.color_select.callback(other_err_ix)  # type: ignore[arg-type]
-    notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=CONFIG_SAVE_ERROR)
+    notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=SERVER_CONFIG_SAVE_ERROR)
     other_err_ix.response.edit_message.assert_not_awaited()
 
     updated = make_server_config(server_id=1, embed_color=EmbedColor.RED)
@@ -146,7 +146,7 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
 ) -> None:
     guild = _make_guild(guild_id=1, valid_role_ids={222})
     config = make_server_config(server_id=1)
-    view = ConfigEditView(
+    view = ServerConfigEditView(
         view_ctx=ViewContext(author_id=10, guild=guild, embed_color=config.embed_color.hex_value),
         config=config,
     )
@@ -183,7 +183,7 @@ async def test_admin_roles_select_filters_everyone_and_updates_or_handles_lockou
     )
     other_err_ix = _make_interaction(guild=guild)
     await view.roles_select.callback(other_err_ix)  # type: ignore[arg-type]
-    notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=CONFIG_SAVE_ERROR)
+    notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=SERVER_CONFIG_SAVE_ERROR)
     other_err_ix.response.edit_message.assert_not_awaited()
 
     updated = make_server_config(server_id=1, admin_role_ids=[222])
@@ -210,7 +210,7 @@ async def test_blocked_roles_select_validates_updates_clears_and_surfaces_errors
 ) -> None:
     guild = _make_guild(guild_id=1, valid_role_ids={333, 444})
     config = make_server_config(server_id=1, blocked_role_ids=[333])
-    view = ConfigEditView(
+    view = ServerConfigEditView(
         view_ctx=ViewContext(author_id=10, guild=guild, embed_color=config.embed_color.hex_value),
         config=config,
     )
@@ -267,7 +267,7 @@ async def test_blocked_roles_select_validates_updates_clears_and_surfaces_errors
     )
     other_err_ix = _make_interaction(guild=guild)
     await view.blocked_roles_select.callback(other_err_ix)  # type: ignore[arg-type]
-    notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=CONFIG_SAVE_ERROR)
+    notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=SERVER_CONFIG_SAVE_ERROR)
     other_err_ix.response.edit_message.assert_not_awaited()
 
     updated = make_server_config(server_id=1, blocked_role_ids=[444])
@@ -305,7 +305,7 @@ async def test_party_divider_role_select_updates_clears_and_surfaces_errors(
 ) -> None:
     guild = _make_guild(guild_id=1, valid_role_ids={555})
     config = make_server_config(server_id=1, party_divider_role_id=555)
-    view = ConfigEditView(
+    view = ServerConfigEditView(
         view_ctx=ViewContext(author_id=10, guild=guild, embed_color=config.embed_color.hex_value),
         config=config,
     )
@@ -342,7 +342,7 @@ async def test_party_divider_role_select_updates_clears_and_surfaces_errors(
     )
     other_err_ix = _make_interaction(guild=guild)
     await view.party_divider_role_select.callback(other_err_ix)  # type: ignore[arg-type]
-    notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=CONFIG_SAVE_ERROR)
+    notice_mock.assert_awaited_once_with(interaction=other_err_ix, message=SERVER_CONFIG_SAVE_ERROR)
     other_err_ix.response.edit_message.assert_not_awaited()
 
     updated = make_server_config(server_id=1, party_divider_role_id=555)
@@ -378,14 +378,14 @@ async def test_pick_clear_and_cancel_emoji_buttons_drive_picker_lifecycle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     latest = make_server_config(server_id=1, fame_emoji_id="⭐")
-    view = ConfigEditView(
+    view = ServerConfigEditView(
         view_ctx=ViewContext(author_id=10, embed_color=latest.embed_color.hex_value),
         config=latest,
     )
     enter_mock = AsyncMock()
     monkeypatch.setattr(view, "enter_emoji_picker", enter_mock)
 
-    monkeypatch.setattr(controls_module, "authorize_admin_config", AsyncMock(return_value=latest))
+    monkeypatch.setattr(controls_module, "authorize_admin_server_config", AsyncMock(return_value=latest))
     msg = SimpleNamespace(id=555)
     pick_interaction = _make_interaction(message=msg)
     await view.fame_emoji_button.callback(pick_interaction)  # type: ignore[arg-type]
@@ -394,7 +394,7 @@ async def test_pick_clear_and_cancel_emoji_buttons_drive_picker_lifecycle(
     enter_mock.assert_awaited_once_with(field="fame", interaction=pick_interaction)
 
     # ClearPendingEmojiButton no-ops if no pending field (when mounted in picker layout).
-    monkeypatch.setattr(controls_module, "defer_and_authorize_admin_config", _make_defer_config_ok(latest))
+    monkeypatch.setattr(controls_module, "defer_and_authorize_admin_server_config", _make_defer_config_ok(latest))
     clear_mock = AsyncMock()
     monkeypatch.setattr(controls_module, "clear_fame_emoji", clear_mock)
     view.render_picker_layout(field="fame", guild=None)
@@ -424,7 +424,7 @@ async def test_pick_clear_and_cancel_emoji_buttons_drive_picker_lifecycle(
     )
     clear_other_err_ix = _make_interaction()
     await view.clear_emoji_button.callback(clear_other_err_ix)  # type: ignore[arg-type]
-    notice_mock.assert_awaited_once_with(interaction=clear_other_err_ix, message=CONFIG_SAVE_ERROR)
+    notice_mock.assert_awaited_once_with(interaction=clear_other_err_ix, message=SERVER_CONFIG_SAVE_ERROR)
     clear_other_err_ix.response.edit_message.assert_not_awaited()
     assert view.pending_emoji_field == "fame"
 
@@ -453,12 +453,12 @@ async def test_pick_clear_and_cancel_emoji_buttons_drive_picker_lifecycle(
 
 async def test_reset_all_and_done_editing_buttons(monkeypatch: pytest.MonkeyPatch) -> None:
     config = make_server_config(server_id=1, fame_emoji_id="⭐")
-    view = ConfigEditView(
+    view = ServerConfigEditView(
         view_ctx=ViewContext(author_id=10, embed_color=config.embed_color.hex_value),
         config=config,
     )
 
-    monkeypatch.setattr(controls_module, "authorize_admin_config", AsyncMock(return_value=config))
+    monkeypatch.setattr(controls_module, "authorize_admin_server_config", AsyncMock(return_value=config))
     monkeypatch.setattr(
         controls_module, "ensure_not_self_lockout", MagicMock(side_effect=ServerConfigError.self_lockout())
     )

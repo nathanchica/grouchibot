@@ -7,8 +7,8 @@ from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.server_config.models import ServerConfig
 from services.server_config.errors import ServerConfigError, ServerConfigErrorCode, ServerConfigErrorContext
 
-CONFIG_EDIT_TIMEOUT_SECONDS: Final[int] = 300
-CONFIG_RESET_TIMEOUT_SECONDS: Final[int] = 60
+SERVER_CONFIG_EDIT_TIMEOUT_SECONDS: Final[int] = 300
+SERVER_CONFIG_RESET_TIMEOUT_SECONDS: Final[int] = 60
 EMOJI_REACTION_TIMEOUT_SECONDS: Final[int] = 60
 MAX_ROLE_SELECT_VALUES: Final[int] = 25
 
@@ -16,7 +16,7 @@ SELF_LOCKOUT_ERROR: Final[str] = (
     "Cannot apply this change because it would remove your own admin access "
     "(you would no longer hold a configured admin role or have Moderate Members / Administrator permission)."
 )
-CONFIG_SAVE_ERROR: Final[str] = "Failed to save server configuration. Please try again later."
+SERVER_CONFIG_SAVE_ERROR: Final[str] = "Failed to save server configuration. Please try again later."
 
 
 def format_emoji_display(*, emoji_value: str | None, guild: discord.Guild | None) -> str:
@@ -92,7 +92,7 @@ def format_party_divider_role_display(*, role_id: int | str | None, guild: disco
     return f"<@&{role_id}>"
 
 
-def format_config_error_message(*, error: ServerConfigError) -> str:
+def format_server_config_error_message(*, error: ServerConfigError) -> str:
     """Formats a user-facing error message for expected server configuration rejections."""
     if (
         not isinstance(error, ServerConfigError)
@@ -171,7 +171,7 @@ def format_config_error_message(*, error: ServerConfigError) -> str:
             assert_never(error.code)
 
 
-def build_config_embed(
+def build_server_config_embed(
     *,
     config: ServerConfig,
     guild: discord.Guild | None,
@@ -217,7 +217,7 @@ def build_config_embed(
     return embed
 
 
-def build_reset_prompt_embed(
+def build_server_config_reset_prompt_embed(
     *,
     config: ServerConfig,
     guild: discord.Guild | None,
