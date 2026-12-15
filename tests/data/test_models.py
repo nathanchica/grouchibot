@@ -111,8 +111,12 @@ from data.user_settings.models import UserSettings
 EXPECTED_TABLES: frozenset[str] = frozenset(
     {
         "classicrank_characters",
+        "classicrank_character_daily_history",
+        "daily_levelup_posts",
         "server_configs",
         "server_config_roles",
+        "server_daily_levelup_configs",
+        "server_daily_levelup_roles",
         "user_fame_totals",
         "fame_transactions",
         "fame_messages",
@@ -1358,7 +1362,7 @@ def test_all_relationships_use_lazy_raise():
     relationships = [
         (mapper.class_.__name__, rel.key, rel.lazy) for mapper in Base.registry.mappers for rel in mapper.relationships
     ]
-    assert len(relationships) == 21
+    assert len(relationships) == 23
     for model_name, rel_key, lazy_mode in relationships:
         assert lazy_mode == "raise", f"{model_name}.{rel_key} must use lazy='raise', got {lazy_mode!r}"
 
@@ -1380,9 +1384,14 @@ def test_all_datetime_columns_use_utc_normalization():
         "classicrank_characters.fetched_at",
         "classicrank_characters.created_at",
         "classicrank_characters.updated_at",
+        "classicrank_character_daily_history.recorded_at",
+        "daily_levelup_posts.posted_at",
         "server_configs.created_at",
         "server_configs.updated_at",
         "server_config_roles.created_at",
+        "server_daily_levelup_configs.created_at",
+        "server_daily_levelup_configs.updated_at",
+        "server_daily_levelup_roles.created_at",
         "user_fame_totals.last_famed_at",
         "fame_transactions.timestamp",
         "fame_messages.created_at",

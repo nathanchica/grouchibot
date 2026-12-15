@@ -55,3 +55,7 @@ class ServerConfigRoleType(StrEnum):
 
 SERVER_CONFIG_MAX_ADMIN_ROLES: Final[int] = 25
 SERVER_CONFIG_MAX_BLOCKED_ROLES: Final[int] = 25
+
+DEFAULT_DAILY_LEVELUP_MESSAGE: Final[str] = "Gz to our guildies who've leveled up"
+DAILY_LEVELUP_MESSAGE_MAX_LENGTH: Final[int] = 500
+DAILY_LEVELUP_MAX_ALLOWED_ROLES: Final[int] = 25

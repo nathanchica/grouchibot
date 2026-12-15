@@ -222,7 +222,7 @@ def test_render_migration_item_renders_utc_datetime_as_sa_datetime():
         for column in table.columns
         if isinstance(column.type, UTCDateTime)
     ]
-    assert len(utc_columns) == 50
+    assert len(utc_columns) == 55
     for column in utc_columns:
         assert render._repr_type(column.type, autogen_ctx) == "sa.DateTime(timezone=True)"
 
@@ -233,7 +233,7 @@ def test_alembic_script_directory_has_single_head():
     cfg = _make_alembic_config()
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0012_add_rotation_system"]
+    assert heads == ["0013_daily_levelup_and_history"]
 
 
 def test_alembic_revision_ids_fit_version_num_column():
@@ -309,6 +309,12 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert "excl_rotation_shifts_slot_time" in upgrade_sql
     assert "excl_rotation_shifts_server_user_time" in upgrade_sql
     assert "BIGINT[] DEFAULT '{}' NOT NULL" in upgrade_sql
+    assert "CREATE TABLE server_daily_levelup_configs (" in upgrade_sql
+    assert "CREATE TABLE server_daily_levelup_roles (" in upgrade_sql
+    assert "ix_server_daily_levelup_roles_server_order" in upgrade_sql
+    assert "CREATE TABLE classicrank_character_daily_history (" in upgrade_sql
+    assert "ix_classicrank_daily_history_lookup" in upgrade_sql
+    assert "CREATE TABLE daily_levelup_posts (" in upgrade_sql
 
     migration_tables, migration_indexes = _extract_migration_ddl(upgrade_sql)
     dialect = postgresql.dialect()
@@ -335,6 +341,9 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
         assert f"DROP TABLE {table_name};" in downgrade_sql
 
     assert downgrade_sql.index("DROP TABLE server_config_roles;") < downgrade_sql.index("DROP TABLE server_configs;")
+    assert downgrade_sql.index("DROP TABLE server_daily_levelup_roles;") < downgrade_sql.index(
+        "DROP TABLE server_daily_levelup_configs;"
+    )
     assert downgrade_sql.index("DROP TABLE fame_message_targets;") < downgrade_sql.index("DROP TABLE fame_messages;")
     assert downgrade_sql.index("DROP TABLE fame_card_targets;") < downgrade_sql.index("DROP TABLE fame_cards;")
     assert downgrade_sql.index("DROP TABLE party_members;") < downgrade_sql.index("DROP TABLE parties;")
@@ -351,6 +360,20 @@ def test_alembic_offline_upgrade_and_downgrade_sql_generation(monkeypatch: pytes
     assert downgrade_sql.index("DROP TABLE rotation_slots;") < downgrade_sql.index("DROP TABLE rotation_teams;")
     assert downgrade_sql.index("DROP TABLE rotation_teams;") < downgrade_sql.index("DROP TABLE rotations;")
     assert downgrade_sql.index("DROP TABLE rotations;") < downgrade_sql.index("DROP TABLE parties;")
+
+    step_down_0013_buf = io.StringIO()
+    step_down_0013_cfg = _make_alembic_config(output_buffer=step_down_0013_buf)
+    command.downgrade(step_down_0013_cfg, "0013_daily_levelup_and_history:0012_add_rotation_system", sql=True)
+    step_down_0013_sql = step_down_0013_buf.getvalue()
+    assert "DROP TABLE daily_levelup_posts;" in step_down_0013_sql
+    assert "DROP INDEX ix_classicrank_daily_history_lookup;" in step_down_0013_sql
+    assert "DROP TABLE classicrank_character_daily_history;" in step_down_0013_sql
+    assert "DROP INDEX ix_server_daily_levelup_roles_server_order;" in step_down_0013_sql
+    assert "DROP TABLE server_daily_levelup_roles;" in step_down_0013_sql
+    assert "DROP TABLE server_daily_levelup_configs;" in step_down_0013_sql
+    assert step_down_0013_sql.index("DROP TABLE server_daily_levelup_roles;") < step_down_0013_sql.index(
+        "DROP TABLE server_daily_levelup_configs;"
+    )
 
     step_down_0012_buf = io.StringIO()
     step_down_0012_cfg = _make_alembic_config(output_buffer=step_down_0012_buf)

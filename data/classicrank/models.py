@@ -1,7 +1,7 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Self
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, Index, String, Text, func
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Date, Index, String, Text, desc, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from data.classicrank.constants import (
@@ -114,3 +114,45 @@ class ClassicRankCharacterRecord(TimestampMixin, Base):
             created_at=self.created_at,
             updated_at=self.updated_at,
         )
+
+
+class ClassicRankDailyHistoryRecord(Base):
+    """Daily UTC character snapshot persisted in `classicrank_character_daily_history`."""
+
+    __tablename__ = "classicrank_character_daily_history"
+
+    world: Mapped[str] = mapped_column(String(CLASSICRANK_WORLD_MAX_LENGTH, collation="C"), primary_key=True)
+    normalized_name: Mapped[str] = mapped_column(
+        String(CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH, collation="C"),
+        primary_key=True,
+    )
+    utc_day: Mapped[date] = mapped_column(Date, primary_key=True)
+    level: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    fame: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    overall_rank: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None)
+    recorded_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(f"world ~ '{CLASSICRANK_WORLD_PATTERN}'", name="world_format"),
+        CheckConstraint("normalized_name ~ '[^[:space:]]'", name="normalized_name_nonempty"),
+        CheckConstraint("level >= 0", name="level_nonnegative"),
+        CheckConstraint("overall_rank IS NULL OR overall_rank > 0", name="overall_rank_positive"),
+        # Supports fast lookup of the most recent prior snapshot and future time-series charts.
+        Index("ix_classicrank_daily_history_lookup", "world", "normalized_name", desc("utc_day")),
+    )
+
+
+class DailyLevelupPostRecord(Base):
+    """Per-server daily reset announcement log used for grace-window idempotency."""
+
+    __tablename__ = "daily_levelup_posts"
+
+    server_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    utc_day: Mapped[date] = mapped_column(Date, primary_key=True)
+    levelup_count: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    posted_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("server_id > 0", name="server_id_positive"),
+        CheckConstraint("levelup_count >= 0", name="levelup_count_nonnegative"),
+    )
