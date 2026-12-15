@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from datetime import date
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -8,8 +9,14 @@ from data.classicrank.cache import (
     get_cached_classicrank_characters,
 )
 from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
-from data.classicrank.models import ClassicRankCharacterRecord
-from data.classicrank.validators import GetClassicRankCharacterInput, GetClassicRankCharactersInput
+from data.classicrank.models import ClassicRankCharacterRecord, ClassicRankDailyHistoryRecord
+from data.classicrank.validators import (
+    GetClassicRankCharacterInput,
+    GetClassicRankCharactersInput,
+    GetClassicRankDailyHistoryForDayInput,
+    GetDailyLevelupPostServerIdsInput,
+    GetLatestPriorClassicRankHistoryInput,
+)
 from data.common.retry import run_read
 
 
@@ -79,6 +86,71 @@ async def handle_get_classicrank_characters(
             session=session,
             world=params.world,
             normalized_names=unique_keys,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_classicrank_daily_history_for_day(
+    *,
+    normalized_names: Sequence[str],
+    utc_day: date,
+    world: str = CLASSICRANK_DEFAULT_WORLD,
+) -> dict[str, ClassicRankDailyHistoryRecord]:
+    """Validates inputs and reads daily character snapshots for `utc_day`."""
+    params = GetClassicRankDailyHistoryForDayInput(
+        world=world,
+        normalized_names=normalized_names,  # type: ignore[arg-type]
+        utc_day=utc_day,
+    )
+    if not params.normalized_names:
+        return {}
+
+    async def _read(session: AsyncSession) -> dict[str, ClassicRankDailyHistoryRecord]:
+        return await executors.select_classicrank_daily_history_for_day(
+            session=session,
+            world=params.world,
+            normalized_names=params.normalized_names,
+            utc_day=params.utc_day,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_latest_prior_classicrank_history(
+    *,
+    normalized_names: Sequence[str],
+    before_day: date,
+    world: str = CLASSICRANK_DEFAULT_WORLD,
+) -> dict[str, ClassicRankDailyHistoryRecord]:
+    """Validates inputs and reads each character's latest daily snapshot before `before_day`."""
+    params = GetLatestPriorClassicRankHistoryInput(
+        world=world,
+        normalized_names=normalized_names,  # type: ignore[arg-type]
+        before_day=before_day,
+    )
+    if not params.normalized_names:
+        return {}
+
+    async def _read(session: AsyncSession) -> dict[str, ClassicRankDailyHistoryRecord]:
+        return await executors.select_latest_prior_classicrank_history(
+            session=session,
+            world=params.world,
+            normalized_names=params.normalized_names,
+            before_day=params.before_day,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_daily_levelup_post_server_ids(*, utc_day: date) -> set[int]:
+    """Validates `utc_day` and returns server IDs that have already completed today's post."""
+    params = GetDailyLevelupPostServerIdsInput(utc_day=utc_day)
+
+    async def _read(session: AsyncSession) -> set[int]:
+        return await executors.select_daily_levelup_post_server_ids(
+            session=session,
+            utc_day=params.utc_day,
         )
 
     return await run_read(_read)

@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,17 +10,25 @@ from data.classicrank.cache import (
     put_cached_classicrank_character,
 )
 from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
-from data.classicrank.models import ClassicRankCharacterRecord
+from data.classicrank.models import (
+    ClassicRankCharacterRecord,
+    ClassicRankDailyHistoryRecord,
+    DailyLevelupPostRecord,
+)
 from data.classicrank.types import ClassicRankCharacter
 from data.classicrank.validators import (
+    CreateClassicRankDailyHistoryInput,
+    CreateDailyLevelupPostInput,
     DeleteClassicRankCharacterInput,
     DeleteClassicRankCharactersInput,
     UpsertClassicRankCharacterInput,
     UpsertClassicRankCharactersInput,
+    UpsertClassicRankDailyHistoryInput,
     ValidatedClassicRankCharacterUpsert,
 )
 from data.client import ClientCacheScope
 from data.common.retry import run_transaction
+from data.common.types import SnowflakeInput
 
 
 def _invalidate_for_characters(
@@ -151,3 +159,76 @@ async def handle_delete_classicrank_characters(
                 normalized_name=key,
                 scope=scope,
             )
+
+
+async def handle_upsert_classicrank_daily_history(
+    *,
+    snapshots: Sequence[ClassicRankCharacter],
+    utc_day: date,
+    recorded_at: datetime,
+) -> list[ClassicRankDailyHistoryRecord]:
+    """Validates, deduplicates, and bulk-upserts daily character history rows for `utc_day`."""
+    params = UpsertClassicRankDailyHistoryInput(
+        snapshots=snapshots,  # type: ignore[arg-type]
+        utc_day=utc_day,
+        recorded_at=recorded_at,
+    )
+    if not params.snapshots:
+        return []
+
+    async def _write(session: AsyncSession) -> list[ClassicRankDailyHistoryRecord]:
+        return await executors.upsert_classicrank_daily_history_rows(
+            session=session,
+            snapshots=params.snapshots,
+            utc_day=params.utc_day,
+            recorded_at=params.recorded_at,
+        )
+
+    return await run_transaction(_write, idempotent=True)
+
+
+async def handle_create_classicrank_daily_history(
+    *,
+    snapshot: ClassicRankCharacter,
+    utc_day: date,
+    recorded_at: datetime,
+) -> ClassicRankDailyHistoryRecord | None:
+    """Validates and inserts an initial daily character history row if not yet recorded for `utc_day`."""
+    params = CreateClassicRankDailyHistoryInput(snapshot=snapshot, utc_day=utc_day, recorded_at=recorded_at)
+
+    async def _write(session: AsyncSession) -> ClassicRankDailyHistoryRecord | None:
+        return await executors.insert_classicrank_daily_history_row(
+            session=session,
+            snapshot=params.snapshot,
+            utc_day=params.utc_day,
+            recorded_at=params.recorded_at,
+        )
+
+    return await run_transaction(_write, idempotent=True)
+
+
+async def handle_create_daily_levelup_post(
+    *,
+    server_id: SnowflakeInput,
+    utc_day: date,
+    levelup_count: int,
+    posted_at: datetime,
+) -> DailyLevelupPostRecord | None:
+    """Validates and idempotently inserts a per-server daily level-up completion entry."""
+    params = CreateDailyLevelupPostInput(
+        server_id=server_id,  # type: ignore[arg-type]
+        utc_day=utc_day,
+        levelup_count=levelup_count,
+        posted_at=posted_at,
+    )
+
+    async def _write(session: AsyncSession) -> DailyLevelupPostRecord | None:
+        return await executors.insert_daily_levelup_post_row(
+            session=session,
+            server_id=params.server_id,
+            utc_day=params.utc_day,
+            levelup_count=params.levelup_count,
+            posted_at=params.posted_at,
+        )
+
+    return await run_transaction(_write, idempotent=True)

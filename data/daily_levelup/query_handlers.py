@@ -20,7 +20,7 @@ async def handle_get_daily_levelup_config(
     return await run_read(_read)
 
 
-async def handle_list_active_daily_levelup_configs() -> list[ServerDailyLevelupConfig]:
+async def handle_get_active_daily_levelup_configs() -> list[ServerDailyLevelupConfig]:
     """Returns all daily level-up configurations that have a channel and at least one allowed role."""
 
     async def _read(session: AsyncSession) -> list[ServerDailyLevelupConfig]:

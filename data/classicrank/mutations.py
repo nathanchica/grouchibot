@@ -1,15 +1,23 @@
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 
 from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
-from data.classicrank.models import ClassicRankCharacterRecord
+from data.classicrank.models import (
+    ClassicRankCharacterRecord,
+    ClassicRankDailyHistoryRecord,
+    DailyLevelupPostRecord,
+)
 from data.classicrank.mutation_handlers import (
+    handle_create_classicrank_daily_history,
+    handle_create_daily_levelup_post,
     handle_delete_classicrank_character,
     handle_delete_classicrank_characters,
     handle_upsert_classicrank_character,
     handle_upsert_classicrank_characters,
+    handle_upsert_classicrank_daily_history,
 )
 from data.classicrank.types import ClassicRankCharacter
+from data.common.types import SnowflakeInput
 
 
 async def upsert_classicrank_character(
@@ -95,4 +103,76 @@ async def delete_classicrank_characters(
     return await handle_delete_classicrank_characters(
         names=names,
         world=world,
+    )
+
+
+async def upsert_classicrank_daily_history(
+    *,
+    snapshots: Sequence[ClassicRankCharacter],
+    utc_day: date,
+    recorded_at: datetime,
+) -> list[ClassicRankDailyHistoryRecord]:
+    """Inserts or updates daily character history snapshots for `utc_day`.
+
+    Args:
+        snapshots: Sequence of character snapshot payloads to persist.
+        utc_day: Target UTC calendar date for all rows in the batch.
+        recorded_at: UTC timestamp recording when the snapshots were captured.
+
+    Returns:
+        List of persisted `ClassicRankDailyHistoryRecord` rows.
+    """
+    return await handle_upsert_classicrank_daily_history(
+        snapshots=snapshots,
+        utc_day=utc_day,
+        recorded_at=recorded_at,
+    )
+
+
+async def create_classicrank_daily_history(
+    *,
+    snapshot: ClassicRankCharacter,
+    utc_day: date,
+    recorded_at: datetime,
+) -> ClassicRankDailyHistoryRecord | None:
+    """Creates a daily character history row for `utc_day` only if one does not already exist.
+
+    Args:
+        snapshot: Character snapshot payload to insert.
+        utc_day: Target UTC calendar date.
+        recorded_at: UTC timestamp recording when the snapshot was captured.
+
+    Returns:
+        The newly inserted `ClassicRankDailyHistoryRecord`, or `None` if already recorded.
+    """
+    return await handle_create_classicrank_daily_history(
+        snapshot=snapshot,
+        utc_day=utc_day,
+        recorded_at=recorded_at,
+    )
+
+
+async def create_daily_levelup_post(
+    *,
+    server_id: SnowflakeInput,
+    utc_day: date,
+    levelup_count: int,
+    posted_at: datetime,
+) -> DailyLevelupPostRecord | None:
+    """Idempotently creates a per-server daily level-up completion entry for `utc_day`.
+
+    Args:
+        server_id: Discord server snowflake ID.
+        utc_day: Target UTC calendar date.
+        levelup_count: Number of level-up entries announced (may be `0`).
+        posted_at: UTC timestamp when the announcement run completed.
+
+    Returns:
+        The newly inserted `DailyLevelupPostRecord`, or `None` if already logged for `utc_day`.
+    """
+    return await handle_create_daily_levelup_post(
+        server_id=server_id,
+        utc_day=utc_day,
+        levelup_count=levelup_count,
+        posted_at=posted_at,
     )

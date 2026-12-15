@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 from sqlalchemy.dialects import postgresql
@@ -8,12 +8,22 @@ from data.classicrank import executors as cr_executors
 from data.classicrank.executors import (
     delete_classicrank_character_row,
     delete_classicrank_character_rows,
+    insert_classicrank_daily_history_row,
+    insert_daily_levelup_post_row,
     select_classicrank_character,
     select_classicrank_characters,
+    select_classicrank_daily_history_for_day,
+    select_daily_levelup_post_server_ids,
+    select_latest_prior_classicrank_history,
     upsert_classicrank_character_row,
     upsert_classicrank_character_rows,
+    upsert_classicrank_daily_history_rows,
 )
-from data.classicrank.models import ClassicRankCharacterRecord
+from data.classicrank.models import (
+    ClassicRankCharacterRecord,
+    ClassicRankDailyHistoryRecord,
+    DailyLevelupPostRecord,
+)
 from data.classicrank.types import ClassicRankCharacter
 from data.classicrank.validators import ValidatedClassicRankCharacterUpsert
 
@@ -293,3 +303,245 @@ async def test_delete_classicrank_character_rows_deduplicates_and_compiles_pg_de
     assert "RETURNING classicrank_characters.normalized_name" in sql
     assert params == {"world_1": "windia", "normalized_name_1": ["alpha", "beta"]}
     assert stmt._execution_options.get("synchronize_session") is False
+
+
+async def test_select_classicrank_daily_history_for_day_compiles_pg_sql():
+    session = _mock_session()
+    assert (
+        await select_classicrank_daily_history_for_day(
+            session=session,
+            world="windia",
+            normalized_names=[],
+            utc_day=date(2026, 12, 15),
+        )
+        == {}
+    )
+    session.scalars.assert_not_awaited()
+
+    t0 = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC)
+    row = ClassicRankDailyHistoryRecord(
+        world="windia",
+        normalized_name="asianeu",
+        utc_day=date(2026, 12, 15),
+        level=95,
+        fame=220,
+        overall_rank=1,
+        recorded_at=t0,
+    )
+    scalars_res = MagicMock()
+    scalars_res.all.return_value = [row]
+    session.scalars.return_value = scalars_res
+
+    result = await select_classicrank_daily_history_for_day(
+        session=session,
+        world="windia",
+        normalized_names=["asianeu", "other", "asianeu"],
+        utc_day=date(2026, 12, 15),
+    )
+    assert result == {"asianeu": row}
+
+    stmt = session.scalars.await_args.args[0]
+    sql, params = _compile_pg(stmt)
+    assert "FROM classicrank_character_daily_history" in sql
+    assert "classicrank_character_daily_history.world =" in sql
+    assert "classicrank_character_daily_history.normalized_name IN" in sql
+    assert "classicrank_character_daily_history.utc_day =" in sql
+    assert params["world_1"] == "windia"
+    assert params["normalized_name_1"] == ["asianeu", "other"]
+    assert params["utc_day_1"] == date(2026, 12, 15)
+    assert stmt._execution_options.get("populate_existing") is True
+
+
+async def test_select_latest_prior_classicrank_history_compiles_distinct_on():
+    session = _mock_session()
+    assert (
+        await select_latest_prior_classicrank_history(
+            session=session,
+            world="windia",
+            normalized_names=[],
+            before_day=date(2026, 12, 15),
+        )
+        == {}
+    )
+    session.scalars.assert_not_awaited()
+
+    t0 = datetime(2026, 12, 13, 0, 0, 5, tzinfo=UTC)
+    prior = ClassicRankDailyHistoryRecord(
+        world="windia",
+        normalized_name="asianeu",
+        utc_day=date(2026, 12, 13),
+        level=94,
+        fame=219,
+        overall_rank=2,
+        recorded_at=t0,
+    )
+    scalars_res = MagicMock()
+    scalars_res.all.return_value = [prior]
+    session.scalars.return_value = scalars_res
+
+    result = await select_latest_prior_classicrank_history(
+        session=session,
+        world="windia",
+        normalized_names=["asianeu", "asianeu"],
+        before_day=date(2026, 12, 15),
+    )
+    assert result == {"asianeu": prior}
+
+    stmt = session.scalars.await_args.args[0]
+    sql, params = _compile_pg(stmt)
+    assert "SELECT DISTINCT ON (classicrank_character_daily_history.normalized_name)" in sql
+    assert "classicrank_character_daily_history.utc_day <" in sql
+    assert (
+        "ORDER BY classicrank_character_daily_history.normalized_name ASC, "
+        "classicrank_character_daily_history.utc_day DESC" in sql
+    )
+    assert params["world_1"] == "windia"
+    assert params["normalized_name_1"] == ["asianeu"]
+    assert params["utc_day_1"] == date(2026, 12, 15)
+    assert stmt._execution_options.get("populate_existing") is True
+
+
+async def test_select_daily_levelup_post_server_ids_compiles_pg_sql():
+    session = _mock_session()
+    scalars_res = MagicMock()
+    scalars_res.all.return_value = [111, 222]
+    session.scalars.return_value = scalars_res
+
+    result = await select_daily_levelup_post_server_ids(session=session, utc_day=date(2026, 12, 15))
+    assert result == {111, 222}
+
+    stmt = session.scalars.await_args.args[0]
+    sql, params = _compile_pg(stmt)
+    assert "SELECT daily_levelup_posts.server_id FROM daily_levelup_posts WHERE daily_levelup_posts.utc_day =" in sql
+    assert params == {"utc_day_1": date(2026, 12, 15)}
+
+
+async def test_upsert_classicrank_daily_history_rows_sorts_chunks_and_compiles_on_conflict(monkeypatch):
+    session = _mock_session()
+    recorded_at = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC)
+    utc_day = date(2026, 12, 15)
+
+    assert (
+        await upsert_classicrank_daily_history_rows(
+            session=session,
+            snapshots=[],
+            utc_day=utc_day,
+            recorded_at=recorded_at,
+        )
+        == []
+    )
+    session.scalars.assert_not_awaited()
+
+    monkeypatch.setattr(cr_executors, "CLASSICRANK_UPSERT_BATCH_SIZE", 2)
+    items = [
+        _make_validated_upsert(name="Zed", level=50),
+        _make_validated_upsert(name="Alpha", level=60),
+        _make_validated_upsert(name="Mid", level=55),
+    ]
+    row_a = ClassicRankDailyHistoryRecord(
+        world="windia",
+        normalized_name="alpha",
+        utc_day=utc_day,
+        level=60,
+        fame=220,
+        overall_rank=1,
+        recorded_at=recorded_at,
+    )
+    row_m = ClassicRankDailyHistoryRecord(
+        world="windia",
+        normalized_name="mid",
+        utc_day=utc_day,
+        level=55,
+        fame=220,
+        overall_rank=1,
+        recorded_at=recorded_at,
+    )
+    row_z = ClassicRankDailyHistoryRecord(
+        world="windia",
+        normalized_name="zed",
+        utc_day=utc_day,
+        level=50,
+        fame=220,
+        overall_rank=1,
+        recorded_at=recorded_at,
+    )
+    res1 = MagicMock()
+    res1.all.return_value = [row_a, row_m]
+    res2 = MagicMock()
+    res2.all.return_value = [row_z]
+    session.scalars.side_effect = [res1, res2]
+
+    persisted = await upsert_classicrank_daily_history_rows(
+        session=session,
+        snapshots=items,
+        utc_day=utc_day,
+        recorded_at=recorded_at,
+    )
+    assert persisted == [row_a, row_m, row_z]
+    assert session.scalars.await_count == 2
+
+    first_stmt = session.scalars.await_args_list[0].args[0]
+    sql1, params1 = _compile_pg(first_stmt)
+    assert "INSERT INTO classicrank_character_daily_history" in sql1
+    assert "ON CONFLICT (world, normalized_name, utc_day) DO UPDATE SET" in sql1
+    assert "RETURNING classicrank_character_daily_history.world" in sql1
+    assert params1["normalized_name_m0"] == "alpha"
+    assert params1["normalized_name_m1"] == "mid"
+
+
+async def test_insert_classicrank_daily_history_row_compiles_on_conflict_do_nothing():
+    session = _mock_session()
+    recorded_at = datetime(2026, 12, 15, 14, 0, 0, tzinfo=UTC)
+    utc_day = date(2026, 12, 15)
+    snapshot = _make_validated_upsert(name="Asianeu", level=94)
+
+    session.scalar.return_value = None
+    assert (
+        await insert_classicrank_daily_history_row(
+            session=session,
+            snapshot=snapshot,
+            utc_day=utc_day,
+            recorded_at=recorded_at,
+        )
+        is None
+    )
+
+    stmt = session.scalar.await_args.args[0]
+    sql, params = _compile_pg(stmt)
+    assert "INSERT INTO classicrank_character_daily_history" in sql
+    assert "ON CONFLICT (world, normalized_name, utc_day) DO NOTHING" in sql
+    assert "RETURNING classicrank_character_daily_history.world" in sql
+    assert params["normalized_name"] == "asianeu"
+    assert params["utc_day"] == utc_day
+    assert params["level"] == 94
+    assert stmt._execution_options.get("populate_existing") is True
+
+
+async def test_insert_daily_levelup_post_row_compiles_on_conflict_do_nothing():
+    session = _mock_session()
+    posted_at = datetime(2026, 12, 15, 0, 0, 30, tzinfo=UTC)
+    utc_day = date(2026, 12, 15)
+    record = DailyLevelupPostRecord(server_id=111, utc_day=utc_day, levelup_count=4, posted_at=posted_at)
+    session.scalar.return_value = record
+
+    result = await insert_daily_levelup_post_row(
+        session=session,
+        server_id=111,
+        utc_day=utc_day,
+        levelup_count=4,
+        posted_at=posted_at,
+    )
+    assert result is record
+
+    stmt = session.scalar.await_args.args[0]
+    sql, params = _compile_pg(stmt)
+    assert "INSERT INTO daily_levelup_posts" in sql
+    assert "ON CONFLICT (server_id, utc_day) DO NOTHING" in sql
+    assert "RETURNING daily_levelup_posts.server_id" in sql
+    assert params == {
+        "server_id": 111,
+        "utc_day": utc_day,
+        "levelup_count": 4,
+        "posted_at": posted_at,
+    }
+    assert stmt._execution_options.get("populate_existing") is True

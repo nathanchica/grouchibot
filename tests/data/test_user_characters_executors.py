@@ -9,6 +9,7 @@ from data.user_characters.executors import (
     delete_user_character_row,
     insert_user_character_row,
     lock_user_characters_for_update,
+    select_all_user_characters,
     select_first_user_characters,
     select_user_character_by_normalized_name,
     select_user_characters,
@@ -174,4 +175,26 @@ async def test_select_first_user_characters_compiles_distinct_on_and_short_circu
     assert "FROM user_characters WHERE user_characters.user_id IN" in sql
     assert "ORDER BY user_characters.user_id ASC, user_characters.created_at ASC, user_characters.id ASC" in sql
     assert list(params.values()) == [[444, 222, 333]]
+    assert statement._execution_options.get("populate_existing") is True
+
+
+async def test_select_all_user_characters_compiles_pg_sql_order_and_options():
+    session = _mock_session()
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    expected = [
+        UserCharacter(id=1, user_id=222, name="Hero", normalized_name="hero", created_at=t0),
+        UserCharacter(id=2, user_id=333, name="Mage", normalized_name="mage", created_at=t0),
+    ]
+    scalars_result = MagicMock()
+    scalars_result.all.return_value = expected
+    session.scalars.return_value = scalars_result
+
+    result = await select_all_user_characters(session=session)
+    assert result == expected
+
+    statement = session.scalars.await_args.args[0]
+    sql, params = _compile_pg(statement)
+    assert "FROM user_characters ORDER BY user_characters.user_id ASC" in sql
+    assert "user_characters.created_at ASC, user_characters.id ASC" in sql
+    assert params == {}
     assert statement._execution_options.get("populate_existing") is True

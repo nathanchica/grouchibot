@@ -16,7 +16,7 @@ from data.daily_levelup.constants import (
 )
 from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevelupRole
 from data.daily_levelup.mutations import delete_daily_levelup_config, update_daily_levelup_config
-from data.daily_levelup.queries import get_daily_levelup_config, list_active_daily_levelup_configs
+from data.daily_levelup.queries import get_active_daily_levelup_configs, get_daily_levelup_config
 
 
 @pytest.fixture(autouse=True)
@@ -56,7 +56,7 @@ async def test_get_daily_levelup_config_returns_row_or_none_and_validates_server
         await get_daily_levelup_config(server_id=0)
 
 
-async def test_list_active_daily_levelup_configs_returns_executor_results(
+async def test_get_active_daily_levelup_configs_returns_executor_results(
     monkeypatch: pytest.MonkeyPatch,
 ):
     cfg = ServerDailyLevelupConfig(
@@ -68,7 +68,7 @@ async def test_list_active_daily_levelup_configs_returns_executor_results(
     list_mock = AsyncMock(return_value=[cfg])
     monkeypatch.setattr(executors, "select_active_daily_levelup_configs", list_mock)
 
-    result = await list_active_daily_levelup_configs()
+    result = await get_active_daily_levelup_configs()
     assert result == [cfg]
     list_mock.assert_awaited_once()
 

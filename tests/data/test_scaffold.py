@@ -108,16 +108,22 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
     "data.classicrank.queries": {
         "get_classicrank_character",
         "get_classicrank_characters",
+        "get_classicrank_daily_history_for_day",
+        "get_latest_prior_classicrank_history",
+        "get_daily_levelup_post_server_ids",
     },
     "data.classicrank.mutations": {
         "delete_classicrank_character",
         "delete_classicrank_characters",
         "upsert_classicrank_character",
         "upsert_classicrank_characters",
+        "upsert_classicrank_daily_history",
+        "create_classicrank_daily_history",
+        "create_daily_levelup_post",
     },
     "data.daily_levelup.queries": {
         "get_daily_levelup_config",
-        "list_active_daily_levelup_configs",
+        "get_active_daily_levelup_configs",
     },
     "data.daily_levelup.mutations": {
         "update_daily_levelup_config",
@@ -177,6 +183,7 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "get_user_characters",
         "get_user_character_by_name",
         "get_first_user_characters",
+        "get_all_user_characters",
     },
     "data.user_characters.mutations": {
         "create_user_character",
@@ -240,6 +247,12 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
         "select_classicrank_characters",
         "upsert_classicrank_character_row",
         "upsert_classicrank_character_rows",
+        "select_classicrank_daily_history_for_day",
+        "select_latest_prior_classicrank_history",
+        "select_daily_levelup_post_server_ids",
+        "upsert_classicrank_daily_history_rows",
+        "insert_classicrank_daily_history_row",
+        "insert_daily_levelup_post_row",
     },
     "data.daily_levelup.executors": {
         "select_daily_levelup_config",
@@ -304,6 +317,7 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
     "data.user_characters.executors": {
         "select_user_characters",
         "select_first_user_characters",
+        "select_all_user_characters",
         "select_user_character_by_normalized_name",
         "lock_user_characters_for_update",
         "insert_user_character_row",
