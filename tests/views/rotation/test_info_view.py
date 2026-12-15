@@ -118,7 +118,8 @@ async def test_rotation_info_view_init_validation_and_from_rotation(monkeypatch:
     try:
         text = _collect_text(view.container)
         assert "## [hene] Henesys Map `Stopped`" in text
-        assert "<#555>" in text
+        assert "### Channel\n<#555>" in text
+        assert text.index("### Channel\n<#555>") < text.index("### Leaders")
         assert "<@&888>" in text
         assert "[Alice](https://discord.com/users/100)" in text
         assert "**Team 1** (0 slots)" in text

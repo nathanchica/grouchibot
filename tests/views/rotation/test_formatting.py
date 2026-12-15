@@ -47,6 +47,7 @@ from views.rotation.formatting import (
     format_rotation_display_update_failed_message,
     format_rotation_edited_message,
     format_rotation_error_message,
+    format_rotation_info_channel,
     format_rotation_info_header,
     format_rotation_info_leaders,
     format_rotation_info_teams,
@@ -264,11 +265,14 @@ def test_format_rotation_card_roster_and_list_sections() -> None:
     header = format_rotation_info_header(summary=summary, guild=guild_with_role)  # type: ignore[arg-type]
     assert "## [hene] Henesys Map `Running`" in header
     assert "<@&888>" in header
-    assert "<#555>" in header
+    assert "<#555>" not in header
     assert "1 member" in header
     assert "*(Invite-only)*" in header
     assert "24/7 grind" in header
     _assert_no_em_dash(header)
+
+    assert format_rotation_info_channel(channel_id=555) == "### Channel\n<#555>"
+    assert format_rotation_info_channel(channel_id=None) is None
 
     guild_missing_role = SimpleNamespace(get_role=MagicMock(return_value=None))
     header_no_role = format_rotation_info_header(summary=summary, guild=guild_missing_role)  # type: ignore[arg-type]

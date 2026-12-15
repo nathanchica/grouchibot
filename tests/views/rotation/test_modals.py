@@ -94,6 +94,8 @@ async def test_rotation_modal_layouts_and_argument_validation() -> None:
     create_modal = CreateRotationModal(author_id=100)
     assert len(create_modal.children) == 4
     assert all(isinstance(item, discord.ui.Label) for item in create_modal.children)
+    assert create_modal.name_input.placeholder == "e.g. Dilapidated Tomb"
+    assert create_modal.alias_input.placeholder == "e.g. DT"
 
     edit_modal = EditRotationModal(rotation=rot, author_id=100)
     assert len(edit_modal.children) == 4
