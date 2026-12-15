@@ -204,6 +204,13 @@ def format_rotation_error_message(*, error: RotationError) -> str:
                 "demote": "demote leaders in",
                 "member_add": "add roster members to",
                 "member_remove": "remove roster members from",
+                "team_add": "add teams to",
+                "team_rename": "rename teams in",
+                "team_delete": "delete teams from",
+                "slot_add": "add slots to",
+                "slot_rename": "rename slots in",
+                "slot_delete": "delete slots from",
+                "slot_priority": "manage slot priorities in",
             }
             action_phrase = action_labels.get(ctx.action or "", ctx.action or "manage")
             if ctx.is_leaderless and ctx.alias is not None:

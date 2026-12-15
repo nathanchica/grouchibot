@@ -14,11 +14,11 @@ from data.common.errors import DuplicateRecordError, PartyChannelAlreadyAssigned
 from data.common.types import UNSET, UnsetType
 from data.metrics.constants import MetricName
 from data.party.constants import PartyAccess, PartyMembershipType
-from data.rotation.constants import DEFAULT_ROTATION_PAGE_SIZE, RotationStatus
+from data.rotation.constants import DEFAULT_ROTATION_PAGE_SIZE, MAX_TEAM_SLOTS, RotationStatus
 from data.rotation.models import Rotation
 from data.rotation.mutations import create_rotation, delete_rotation, update_rotation
 from data.rotation.queries import get_rotation, get_rotation_summary, get_rotations
-from data.rotation.types import RotationListEntry, RotationSummary, RotationTeamSummary
+from data.rotation.types import RotationListEntry, RotationSlotSummary, RotationSummary, RotationTeamSummary
 from services.common import authorize_server_admin, resolve_now
 from services.context import GuildContext
 from services.metrics import resolve_metric_user_type
@@ -167,12 +167,31 @@ def build_rotation_summary(
     permanent_member_ids = [
         member.user_id for member in rotation.party.members if member.membership_type == PartyMembershipType.PERMANENT
     ]
+    total_slots = sum(len(team.slots) for team in rotation.teams)
+    include_inline_slots = total_slots <= MAX_TEAM_SLOTS
     team_summaries = tuple(
         RotationTeamSummary(
             team_id=team.id,
             name=team.name,
             sort_order=team.sort_order,
             slot_count=len(team.slots),
+            slots=(
+                tuple(
+                    RotationSlotSummary(
+                        slot_id=slot.id,
+                        team_id=team.id,
+                        name=slot.name,
+                        sort_order=slot.sort_order,
+                        seeded_user_id=slot.seeded_user_id,
+                        seeded_duration_seconds=slot.seeded_duration_seconds,
+                        priority_count=len(slot.priorities),
+                    )
+                    for slot in team.slots
+                )
+                if include_inline_slots
+                else ()
+            ),
+            seeded_slot_count=sum(1 for slot in team.slots if slot.seeded_user_id is not None),
         )
         for team in rotation.teams
     )
@@ -231,6 +250,7 @@ async def load_rotation_info_card(
         alias=validated_alias,
         channel_id=channel_id,
         member_user_id=viewer_id,
+        as_of_utc=resolve_now(curr_time=ctx.curr_time),
     )
     if summary is None:
         raise_rotation_not_found(
@@ -239,12 +259,23 @@ async def load_rotation_info_card(
             action="view",
         )
 
-    # Fall back to bot.get_guild when ctx.guild is None, and only fetch names for leaders shown on the card.
+    # Collect leader IDs plus any inline slot holder IDs when inline slot display is active (<= 25 slots).
+    user_ids: list[int] = list(summary.leader_ids)
+    total_slots = sum(team.slot_count for team in summary.teams)
+    if total_slots <= MAX_TEAM_SLOTS:
+        for team in summary.teams:
+            for slot in team.slots:
+                if slot.seeded_user_id is not None:
+                    user_ids.append(slot.seeded_user_id)
+                if slot.active_user_id is not None:
+                    user_ids.append(slot.active_user_id)
+
+    # Fall back to bot.get_guild when ctx.guild is None, and only fetch names needed on the card.
     resolved_guild = ctx.guild if ctx.guild is not None else (ctx.bot.get_guild(ctx.guild_id) if ctx.bot else None)
     display_names = await resolve_display_names(
         guild=resolved_guild,
         bot=ctx.bot,
-        user_ids=summary.leader_ids,
+        user_ids=tuple(dict.fromkeys(user_ids)),
         existing=existing_display_names,
     )
     return RotationInfoCardData(

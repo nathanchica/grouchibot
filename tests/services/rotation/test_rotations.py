@@ -487,3 +487,127 @@ async def test_delete_server_rotation_and_read_loaders(monkeypatch: pytest.Monke
     assert role is not None
     role.delete.assert_awaited_once()
     assert metric_mock.call_args.kwargs["metric_key"] == MetricName.ROTATION_DELETED
+
+
+async def test_build_rotation_summary_and_info_card_enrich_inline_slots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from uuid import uuid4
+
+    from data.rotation.constants import MAX_TEAM_SLOTS
+    from data.rotation.models import RotationSlot
+    from data.rotation.types import RotationSlotSummary, RotationSummary, RotationTeamSummary
+    from tests.factories import make_rotation, make_rotation_team
+    from tests.services.rotation.helpers import USER_3_ID
+
+    leader = make_member(user_id=ADMIN_ID, role_ids=(ADMIN_ROLE_ID,), display_name="LeaderA")
+    seeded_member = make_member(user_id=USER_2_ID, display_name="SeededTwo")
+    active_member = make_member(user_id=USER_3_ID, display_name="ActiveThree")
+    guild = make_guild_with_roles(members=[leader, seeded_member, active_member])
+    ctx = GuildContext(guild_id=GUILD_ID, guild=guild, curr_time=NOW)
+
+    team_id = uuid4()
+    inline_slots = [
+        RotationSlot(
+            id=uuid4(),
+            team_id=team_id,
+            name="Main",
+            sort_order=1,
+            seeded_user_id=USER_2_ID,
+            seeded_duration_seconds=3600,
+            priorities=[],
+            created_at=NOW,
+            updated_at=NOW,
+        ),
+        RotationSlot(
+            id=uuid4(),
+            team_id=team_id,
+            name="Duo",
+            sort_order=2,
+            seeded_user_id=None,
+            priorities=[],
+            created_at=NOW,
+            updated_at=NOW,
+        ),
+    ]
+    small_rot = make_rotation(
+        server_id=GUILD_ID,
+        channel_id=CHANNEL_ID_1,
+        leader_ids=(ADMIN_ID,),
+        teams=(make_rotation_team(id=team_id, name="Team 1", slots=inline_slots),),
+    )
+    small_summary = build_rotation_summary(rotation=small_rot)
+    assert small_summary.teams[0].seeded_slot_count == 1
+    assert len(small_summary.teams[0].slots) == 2
+    assert small_summary.teams[0].slots[0].seeded_user_id == USER_2_ID
+
+    # > MAX_TEAM_SLOTS omits inline slots while preserving seeded_slot_count.
+    many_slots = [
+        RotationSlot(
+            id=uuid4(),
+            team_id=team_id,
+            name=f"Slot {idx}",
+            sort_order=idx,
+            seeded_user_id=USER_2_ID if idx == 1 else None,
+            priorities=[],
+            created_at=NOW,
+            updated_at=NOW,
+        )
+        for idx in range(1, MAX_TEAM_SLOTS + 2)
+    ]
+    large_rot = make_rotation(
+        server_id=GUILD_ID,
+        channel_id=CHANNEL_ID_1,
+        leader_ids=(ADMIN_ID,),
+        teams=(make_rotation_team(id=team_id, name="Team 1", slots=many_slots),),
+    )
+    large_summary = build_rotation_summary(rotation=large_rot)
+    assert large_summary.teams[0].slot_count == MAX_TEAM_SLOTS + 1
+    assert large_summary.teams[0].seeded_slot_count == 1
+    assert large_summary.teams[0].slots == ()
+
+    # load_rotation_info_card resolves seeded_user_id and active_user_id on inline slots.
+    inline_summary = RotationSummary(
+        rotation_id=uuid4(),
+        server_id=GUILD_ID,
+        name="Henesys",
+        alias="hene",
+        access=small_rot.party.access,
+        description=None,
+        role_id=None,
+        channel_id=CHANNEL_ID_1,
+        status=small_rot.status,
+        horizon_end_utc=None,
+        sticky_message_id=None,
+        started_at=None,
+        leader_ids=(ADMIN_ID,),
+        member_count=3,
+        teams=(
+            RotationTeamSummary(
+                team_id=team_id,
+                name="Team 1",
+                sort_order=1,
+                slot_count=1,
+                slots=(
+                    RotationSlotSummary(
+                        slot_id=uuid4(),
+                        team_id=team_id,
+                        name="Main",
+                        sort_order=1,
+                        seeded_user_id=USER_2_ID,
+                        active_user_id=USER_3_ID,
+                    ),
+                ),
+                seeded_slot_count=1,
+            ),
+        ),
+    )
+    import services.rotation.rotations as rotations_module
+
+    summary_mock = AsyncMock(return_value=inline_summary)
+    monkeypatch.setattr(rotations_module, "get_rotation_summary", summary_mock)
+    card = await load_rotation_info_card(ctx=ctx, rotation=RotationRef.by_alias("hene"))
+    assert summary_mock.call_args.kwargs["as_of_utc"] == NOW
+    assert card.display_names[str(ADMIN_ID)] == "LeaderA"
+    assert card.display_names[str(USER_2_ID)] == "SeededTwo"
+    assert card.display_names[str(USER_3_ID)] == "ActiveThree"

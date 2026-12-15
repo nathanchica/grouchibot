@@ -144,6 +144,34 @@ def test_format_rotation_error_message_covers_all_codes_and_guards() -> None:
             RotationError.permission_denied(action="member_add", alias="hene", is_leaderless=True),
             ("no leaders", "only a server admin", "add roster members to it"),
         ),
+        (
+            RotationError.permission_denied(action="team_add", alias="hene", is_leaderless=False),
+            ("add teams to `hene`",),
+        ),
+        (
+            RotationError.permission_denied(action="team_rename", alias="hene", is_leaderless=False),
+            ("rename teams in `hene`",),
+        ),
+        (
+            RotationError.permission_denied(action="team_delete", alias="hene", is_leaderless=False),
+            ("delete teams from `hene`",),
+        ),
+        (
+            RotationError.permission_denied(action="slot_add", alias="hene", is_leaderless=False),
+            ("add slots to `hene`",),
+        ),
+        (
+            RotationError.permission_denied(action="slot_rename", alias="hene", is_leaderless=False),
+            ("rename slots in `hene`",),
+        ),
+        (
+            RotationError.permission_denied(action="slot_delete", alias="hene", is_leaderless=False),
+            ("delete slots from `hene`",),
+        ),
+        (
+            RotationError.permission_denied(action="slot_priority", alias="hene", is_leaderless=False),
+            ("manage slot priorities in `hene`",),
+        ),
         (RotationError.private_join(alias="hene"), ("`hene` is private",)),
         (RotationError.already_exists(alias="hene"), ("`hene` already exists",)),
         (RotationError.already_member(alias="hene", user_id=222), ("already on the roster", "`hene`")),
