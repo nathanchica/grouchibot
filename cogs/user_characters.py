@@ -48,7 +48,7 @@ class UserCharactersCog(
     @app_commands.command(
         name="add",
         description="Register a new game character",
-        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
     )
     @app_commands.describe(
         character_name="Character name (up to 25 characters)",
@@ -67,7 +67,7 @@ class UserCharactersCog(
     @app_commands.command(
         name="remove",
         description="Remove one of your registered game characters",
-        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
     )
     @app_commands.describe(
         character_name="Registered character name to remove",

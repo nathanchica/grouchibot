@@ -8,7 +8,7 @@ Each Discord user can register and display their game characters using **grouchi
 
 - **Must be run in a server channel:** Like other bot commands, `/characters` and `@grouchibot characters` (`chars`) commands can only be invoked inside a Discord server channel (not Direct Messages).
 - **Global per-user list:** Characters you add in one server are visible in every server where **grouchibot** is present.
-- **Public replies:** Commands reply publicly in-channel (without pinging users). Invalid command inputs on slash commands fail ephemerally.
+- **Visibility:** `/characters add` and `/characters remove` (including the registration confirmation card and responses) are **ephemeral** (visible only to you). `/characters list`, `/characters view`, and mention commands reply publicly in-channel (without pinging users); invalid command inputs on slash commands fail ephemerally.
 - **Capacity:** Up to **10** characters per user.
 - **Naming rules:**
   - **1–25 characters** per name (single-line text; spaces are allowed, extra whitespace is collapsed, and unsafe/control characters are stripped).
@@ -52,8 +52,8 @@ Server admins can add or remove characters on another member's list, for example
 
 | Command | What it does |
 | :--- | :--- |
-| `/characters add <character_name> [@user]` | Looks up a character on ClassicRank and prompts you to confirm before registering it to your account. `user` is admin only (see [Admin Moderation](#admin-moderation)). |
-| `/characters remove <character_name> [@user]` | Removes one of your registered characters by name (with live autocomplete). `user` is admin only (see [Admin Moderation](#admin-moderation)). |
+| `/characters add <character_name> [@user]` | Looks up a character on ClassicRank and prompts you ephemerally to confirm before registering it to your account. `user` is admin only (see [Admin Moderation](#admin-moderation)). |
+| `/characters remove <character_name> [@user]` | Ephemerally removes one of your registered characters by name (with live autocomplete). `user` is admin only (see [Admin Moderation](#admin-moderation)). |
 | `/characters list [@user]` | Lists your registered characters (or another server member's) in insert order with ClassicRank job, level, and profile links when available. |
 | `/characters view <character_name>` | Views a Windia character's photo, job, level, and in-game fame from ClassicRank (with autocomplete from your registered characters, or your typed name when none match). |
 

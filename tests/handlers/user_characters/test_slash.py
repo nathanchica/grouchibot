@@ -147,7 +147,19 @@ async def test_handle_slash_characters_add_cases():
     _assert_allowed_mentions_none(bad_interaction.response.send_message)
     assert get_command_metric_outcome(target=bad_interaction) is MetricOutcome.REJECTED
 
-    # FOUND ClassicRank profile sends CharacterRegisterConfirmView with wait=True
+    # When already deferred ephemerally (e.g. by GrouchiCommandTree), validation edits original response
+    from utils.interactions import DeferredNoticeMode, set_interaction_deferred_mode
+
+    deferred_bad = _make_interaction(guild_id=111, response_done=True)
+    set_interaction_deferred_mode(interaction=deferred_bad, mode=DeferredNoticeMode.EPHEMERAL_THINKING)
+    await handle_slash_characters_add(interaction=deferred_bad, character_name="   ")
+    deferred_bad.response.defer.assert_not_awaited()
+    deferred_bad.response.send_message.assert_not_awaited()
+    bad_kwargs = _assert_allowed_mentions_none(deferred_bad.edit_original_response)
+    assert "content" in bad_kwargs
+    assert get_command_metric_outcome(target=deferred_bad) is MetricOutcome.REJECTED
+
+    # FOUND ClassicRank profile edits original ephemeral response with CharacterRegisterConfirmView
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
     prepared_found = PrepareAddUserCharacterResult(
         character_name="Asianeu",
@@ -167,9 +179,7 @@ async def test_handle_slash_characters_add_cases():
             source=ClassicRankLookupSource.API,
         ),
     )
-    sent_found_msg = MagicMock(spec=discord.Message)
     ok_interaction = _make_interaction(guild_id=111, actor_id=222)
-    ok_interaction.followup.send = AsyncMock(return_value=sent_found_msg)
     with (
         patch(
             "handlers.user_characters.slash.prepare_add_user_character",
@@ -182,34 +192,33 @@ async def test_handle_slash_characters_add_cases():
     ):
         await handle_slash_characters_add(interaction=ok_interaction, character_name="  asianeu ")
 
-    ok_interaction.response.defer.assert_awaited_once_with()
+    ok_interaction.response.defer.assert_awaited_once_with(ephemeral=True)
     mock_prepare.assert_awaited_once()
     assert mock_prepare.await_args.kwargs["user"] is ok_interaction.user
     assert mock_prepare.await_args.kwargs["raw_name"] == "asianeu"
     assert isinstance(mock_prepare.await_args.kwargs["ctx"], GuildContext)
     assert mock_prepare.await_args.kwargs["ctx"].guild_id == 111
     mock_color.assert_awaited_once_with(guild_id=111)
-    kwargs = _assert_allowed_mentions_none(ok_interaction.followup.send)
-    assert ok_interaction.followup.send.await_args.args == ()
-    assert kwargs["wait"] is True
-    assert "ephemeral" not in kwargs
+    ok_interaction.followup.send.assert_not_awaited()
+    kwargs = _assert_allowed_mentions_none(ok_interaction.edit_original_response)
+    assert ok_interaction.edit_original_response.await_args.args == ()
     found_view = kwargs["view"]
     assert isinstance(found_view, CharacterRegisterConfirmView)
     assert found_view.prepared is prepared_found
     assert found_view.author_id == 222
     assert found_view.embed_color == EmbedColor.BLURPLE.hex_value
-    assert found_view.message is sent_found_msg
+    assert found_view.is_ephemeral is True
+    assert found_view.interaction is ok_interaction
+    assert found_view.message is None
     assert found_view.thumbnail is not None
     found_view.stop()
 
-    # NOT_FOUND ClassicRank lookup still sends CharacterRegisterConfirmView without thumbnail
+    # NOT_FOUND ClassicRank lookup still sends ephemeral CharacterRegisterConfirmView without thumbnail
     prepared_missing = PrepareAddUserCharacterResult(
         character_name="Dark Knight",
         lookup_status=CharacterAddLookupStatus.NOT_FOUND,
     )
-    sent_missing_msg = MagicMock(spec=discord.Message)
     missing_lookup_interaction = _make_interaction(guild_id=111, actor_id=222)
-    missing_lookup_interaction.followup.send = AsyncMock(return_value=sent_missing_msg)
     with (
         patch(
             "handlers.user_characters.slash.prepare_add_user_character",
@@ -225,18 +234,21 @@ async def test_handle_slash_characters_add_cases():
             character_name="  Dark   Knight ",
         )
 
-    missing_kwargs = _assert_allowed_mentions_none(missing_lookup_interaction.followup.send)
+    missing_lookup_interaction.response.defer.assert_awaited_once_with(ephemeral=True)
+    missing_kwargs = _assert_allowed_mentions_none(missing_lookup_interaction.edit_original_response)
     missing_view = missing_kwargs["view"]
     assert isinstance(missing_view, CharacterRegisterConfirmView)
     assert missing_view.prepared.lookup_status is CharacterAddLookupStatus.NOT_FOUND
     assert missing_view.character_name == "Dark Knight"
+    assert missing_view.is_ephemeral is True
+    assert missing_view.interaction is missing_lookup_interaction
     assert missing_view.thumbnail is None
-    assert missing_view.message is sent_missing_msg
+    assert missing_view.message is None
     missing_view.stop()
 
-    # Followup send failure stops the view and propagates
+    # Edit failure stops the view and propagates
     send_fail_interaction = _make_interaction(guild_id=111, actor_id=222)
-    send_fail_interaction.followup.send = AsyncMock(side_effect=RuntimeError("discord send failed"))
+    send_fail_interaction.edit_original_response = AsyncMock(side_effect=RuntimeError("discord edit failed"))
     with (
         patch(
             "handlers.user_characters.slash.prepare_add_user_character",
@@ -250,14 +262,14 @@ async def test_handle_slash_characters_add_cases():
         try:
             await handle_slash_characters_add(interaction=send_fail_interaction, character_name="Dark Knight")
         except RuntimeError as exc:
-            assert str(exc) == "discord send failed"
+            assert str(exc) == "discord edit failed"
         else:
-            raise AssertionError("Expected RuntimeError from followup.send")
-    failed_view = send_fail_interaction.followup.send.await_args.kwargs["view"]
+            raise AssertionError("Expected RuntimeError from edit_original_response")
+    failed_view = send_fail_interaction.edit_original_response.await_args.kwargs["view"]
     assert isinstance(failed_view, CharacterRegisterConfirmView)
     assert failed_view.is_finished() is True
 
-    # Post-defer domain rejection sends ephemeral followup error
+    # Post-defer domain rejection edits ephemeral deferred response
     for domain_err in (
         UserCharactersError.already_exists(name="Dark Knight"),
         UserCharactersError.already_registered_by_other(name="Dark Knight"),
@@ -269,27 +281,27 @@ async def test_handle_slash_characters_add_cases():
                 "handlers.user_characters.slash.prepare_add_user_character",
                 new=AsyncMock(side_effect=domain_err),
             ),
-            patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
+            patch("handlers.user_characters.slash.edit_ephemeral_deferred_error", new=AsyncMock()) as mock_err_edit,
         ):
             await handle_slash_characters_add(interaction=dup_interaction, character_name="Dark Knight")
         assert get_command_metric_outcome(target=dup_interaction) is MetricOutcome.REJECTED
-        mock_err_followup.assert_awaited_once_with(
+        mock_err_edit.assert_awaited_once_with(
             interaction=dup_interaction,
             message=format_user_characters_error_message(error=domain_err),
         )
 
-    # Post-defer DB error marks DB_ERROR and sends GENERIC_ERROR ephemerally
+    # Post-defer DB error marks DB_ERROR and edits ephemeral deferred response with GENERIC_ERROR
     db_interaction = _make_interaction(guild_id=111)
     with (
         patch(
             "handlers.user_characters.slash.prepare_add_user_character",
             new=AsyncMock(side_effect=DatabaseUnavailableError("db down")),
         ),
-        patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
+        patch("handlers.user_characters.slash.edit_ephemeral_deferred_error", new=AsyncMock()) as mock_err_edit,
     ):
         await handle_slash_characters_add(interaction=db_interaction, character_name="Hero")
     assert get_command_metric_outcome(target=db_interaction) is MetricOutcome.DB_ERROR
-    mock_err_followup.assert_awaited_once_with(interaction=db_interaction, message=GENERIC_ERROR)
+    mock_err_edit.assert_awaited_once_with(interaction=db_interaction, message=GENERIC_ERROR)
 
 
 async def test_handle_slash_characters_remove_cases():
@@ -315,21 +327,21 @@ async def test_handle_slash_characters_remove_cases():
     ) as mock_remove:
         await handle_slash_characters_remove(interaction=ok_interaction, character_name="  Hero ")
 
-    ok_interaction.response.defer.assert_awaited_once_with()
+    ok_interaction.response.defer.assert_awaited_once_with(ephemeral=True)
     assert mock_remove.await_args.kwargs["raw_name"] == "Hero"
-    kwargs = _assert_allowed_mentions_none(ok_interaction.followup.send)
-    assert ok_interaction.followup.send.await_args.args == (format_character_removed_message(result=result),)
-    assert "ephemeral" not in kwargs
+    ok_interaction.followup.send.assert_not_awaited()
+    kwargs = _assert_allowed_mentions_none(ok_interaction.edit_original_response)
+    assert kwargs["content"] == format_character_removed_message(result=result)
 
     missing_err = UserCharactersError.character_not_found(name="Ghost")
     missing_interaction = _make_interaction(guild_id=111)
     with (
         patch("handlers.user_characters.slash.remove_user_character", new=AsyncMock(side_effect=missing_err)),
-        patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
+        patch("handlers.user_characters.slash.edit_ephemeral_deferred_error", new=AsyncMock()) as mock_err_edit,
     ):
         await handle_slash_characters_remove(interaction=missing_interaction, character_name="Ghost")
     assert get_command_metric_outcome(target=missing_interaction) is MetricOutcome.REJECTED
-    mock_err_followup.assert_awaited_once_with(
+    mock_err_edit.assert_awaited_once_with(
         interaction=missing_interaction,
         message=format_user_characters_error_message(error=missing_err),
     )
@@ -337,11 +349,11 @@ async def test_handle_slash_characters_remove_cases():
     err_interaction = _make_interaction(guild_id=111)
     with (
         patch("handlers.user_characters.slash.remove_user_character", new=AsyncMock(side_effect=RuntimeError("boom"))),
-        patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
+        patch("handlers.user_characters.slash.edit_ephemeral_deferred_error", new=AsyncMock()) as mock_err_edit,
     ):
         await handle_slash_characters_remove(interaction=err_interaction, character_name="Hero")
     assert get_command_metric_outcome(target=err_interaction) is MetricOutcome.ERROR
-    mock_err_followup.assert_awaited_once_with(interaction=err_interaction, message=GENERIC_ERROR)
+    mock_err_edit.assert_awaited_once_with(interaction=err_interaction, message=GENERIC_ERROR)
 
 
 async def test_handle_slash_characters_list_cases():
@@ -669,13 +681,12 @@ async def test_handle_slash_characters_admin_target_add_and_remove():
     target = _make_target()
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
 
-    # admin add targets the member and passes target_user to the confirm view
+    # admin add targets the member and passes target_user to the ephemeral confirm view
     prepared = PrepareAddUserCharacterResult(
         character_name="Unscanned",
         lookup_status=CharacterAddLookupStatus.NOT_FOUND,
     )
     interaction = _make_interaction(guild_id=111, actor_id=222)
-    interaction.followup.send = AsyncMock(return_value=MagicMock(spec=discord.Message))
     with (
         patch(
             "handlers.user_characters.slash.prepare_add_user_character",
@@ -687,17 +698,19 @@ async def test_handle_slash_characters_admin_target_add_and_remove():
         ),
     ):
         await handle_slash_characters_add(interaction=interaction, character_name="Unscanned", user=target)
-    interaction.response.defer.assert_awaited_once_with()
+    interaction.response.defer.assert_awaited_once_with(ephemeral=True)
     assert mock_prepare.await_args.kwargs["user"] is target
     assert mock_prepare.await_args.kwargs["actor"] is interaction.user
     assert mock_prepare.await_args.kwargs["raw_name"] == "Unscanned"
-    view = interaction.followup.send.await_args.kwargs["view"]
+    view = interaction.edit_original_response.await_args.kwargs["view"]
     assert isinstance(view, CharacterRegisterConfirmView)
+    assert view.is_ephemeral is True
+    assert view.interaction is interaction
     assert view.target_user is target
     assert view.author_id == 222
     view.stop()
 
-    # admin remove targets the member and replies with the target-aware message
+    # admin remove targets the member and edits the ephemeral response with the target-aware message
     removed = RemoveUserCharacterResult(
         character=UserCharacter(id=1, user_id=555, name="Hero", normalized_name="hero", created_at=t0),
     )
@@ -707,22 +720,20 @@ async def test_handle_slash_characters_admin_target_add_and_remove():
         new=AsyncMock(return_value=removed),
     ) as mock_remove:
         await handle_slash_characters_remove(interaction=interaction, character_name="Hero", user=target)
-    interaction.response.defer.assert_awaited_once_with()
+    interaction.response.defer.assert_awaited_once_with(ephemeral=True)
     assert mock_remove.await_args.kwargs["user"] is target
     assert mock_remove.await_args.kwargs["actor"] is interaction.user
-    assert interaction.followup.send.await_args.args == (
-        format_character_removed_message(result=removed, target_user_id=555),
-    )
-    _assert_allowed_mentions_none(interaction.followup.send)
+    kwargs = _assert_allowed_mentions_none(interaction.edit_original_response)
+    assert kwargs["content"] == format_character_removed_message(result=removed, target_user_id=555)
 
-    # domain rejection on admin remove names the target ephemerally via followup
+    # domain rejection on admin remove names the target ephemerally via edit_ephemeral_deferred_error
     interaction = _make_interaction(guild_id=111, actor_id=222)
     with (
         patch(
             "handlers.user_characters.slash.remove_user_character",
             new=AsyncMock(side_effect=UserCharactersError.character_not_found(name="Ghost")),
         ),
-        patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err,
+        patch("handlers.user_characters.slash.edit_ephemeral_deferred_error", new=AsyncMock()) as mock_err,
     ):
         await handle_slash_characters_remove(interaction=interaction, character_name="Ghost", user=target)
     assert get_command_metric_outcome(target=interaction) is MetricOutcome.REJECTED
@@ -739,7 +750,7 @@ async def test_handle_slash_characters_admin_target_rejections_and_self():
         (handle_slash_characters_add, "prepare_add_user_character"),
         (handle_slash_characters_remove, "remove_user_character"),
     ):
-        # non-admin (including bot, non-Member, or bad-name inputs) defers and gets ADMIN_PERMISSION_ERROR ephemerally
+        # non-admin (including bot, non-Member, or bad-name inputs) defers ephemerally and gets ADMIN_PERMISSION_ERROR
         plain_user = MagicMock(spec=discord.User)
         plain_user.id = 778
         for passed_target, raw_name in (
@@ -755,15 +766,15 @@ async def test_handle_slash_characters_admin_target_rejections_and_self():
                     f"handlers.user_characters.slash.{service_name}",
                     new=AsyncMock(side_effect=AdminPermissionError()),
                 ) as mock_service,
-                patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err,
+                patch("handlers.user_characters.slash.edit_ephemeral_deferred_error", new=AsyncMock()) as mock_err,
             ):
                 await handler(interaction=interaction, character_name=raw_name, user=passed_target)  # type: ignore[arg-type]
-            interaction.response.defer.assert_awaited_once_with()
+            interaction.response.defer.assert_awaited_once_with(ephemeral=True)
             mock_service.assert_awaited_once()
             mock_err.assert_awaited_once_with(interaction=interaction, message=ADMIN_PERMISSION_ERROR)
             assert get_command_metric_outcome(target=interaction) is MetricOutcome.REJECTED
 
-        # UserCharactersError rejections (MEMBER_NOT_FOUND, BOT_TARGET) send ephemeral followup error
+        # UserCharactersError rejections (MEMBER_NOT_FOUND, BOT_TARGET) edit ephemeral deferred response
         for err, expected_msg in (
             (UserCharactersError.member_not_found(user_id=777, action="admin"), "Could not find server member <@777>."),
             (UserCharactersError.bot_target(user_id=556, action="admin"), "Bots cannot have registered characters."),
@@ -774,20 +785,20 @@ async def test_handle_slash_characters_admin_target_rejections_and_self():
                     f"handlers.user_characters.slash.{service_name}",
                     new=AsyncMock(side_effect=err),
                 ),
-                patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err,
+                patch("handlers.user_characters.slash.edit_ephemeral_deferred_error", new=AsyncMock()) as mock_err,
             ):
                 await handler(interaction=interaction, character_name="Hero", user=target)
             mock_err.assert_awaited_once_with(interaction=interaction, message=expected_msg)
             assert get_command_metric_outcome(target=interaction) is MetricOutcome.REJECTED
 
-        # DatabaseUnavailableError marks DB_ERROR and sends GENERIC_ERROR ephemerally
+        # DatabaseUnavailableError marks DB_ERROR and edits ephemeral deferred response with GENERIC_ERROR
         interaction = _make_interaction(guild_id=111, actor_id=222)
         with (
             patch(
                 f"handlers.user_characters.slash.{service_name}",
                 new=AsyncMock(side_effect=DatabaseUnavailableError("db down")),
             ),
-            patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err,
+            patch("handlers.user_characters.slash.edit_ephemeral_deferred_error", new=AsyncMock()) as mock_err,
         ):
             await handler(interaction=interaction, character_name="Hero", user=target)
         assert get_command_metric_outcome(target=interaction) is MetricOutcome.DB_ERROR
@@ -816,7 +827,9 @@ async def test_handle_slash_characters_admin_target_rejections_and_self():
         await handle_slash_characters_remove(interaction=interaction, character_name="Hero", user=interaction.user)
     assert mock_remove.await_args.kwargs["user"] is interaction.user
     assert mock_remove.await_args.kwargs["actor"] is interaction.user
-    assert interaction.followup.send.await_args.args == (format_character_removed_message(result=removed),)
+    assert interaction.edit_original_response.await_args.kwargs["content"] == format_character_removed_message(
+        result=removed
+    )
 
 
 async def test_handle_slash_characters_remove_autocomplete_uses_namespace_user():
