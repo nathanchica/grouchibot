@@ -41,13 +41,13 @@ from views.common import ViewContext
 from views.user_characters.character_view import CharacterView
 from views.user_characters.confirm_view import CharacterRegisterConfirmView
 from views.user_characters.formatting import (
-    build_server_characters_list_view,
     build_user_characters_list_embed,
     format_character_autocomplete_label,
     format_character_removed_message,
     format_classicrank_error_message,
     format_user_characters_error_message,
 )
+from views.user_characters.list_view import build_server_characters_list_view
 
 logger = logging.getLogger(__name__)
 

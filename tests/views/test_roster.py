@@ -11,15 +11,10 @@ from views import common as common_views
 from views.common import CALLER_ONLY_USER_CONTROL_ERROR, ViewContext, format_timeout_notice
 from views.roster import (
     DEFAULT_ROSTER_PAGE_SIZE,
-    MAX_USER_DISPLAY_NAME_LENGTH,
     CharacterRosterEntry,
     CharacterRosterView,
-    build_character_roster_items,
     format_character_roster_entries,
     format_character_roster_row,
-    format_pagination_footer,
-    format_user_display_name,
-    format_user_profile_link,
 )
 
 
@@ -84,27 +79,6 @@ def _make_entries(*, count: int) -> tuple[CharacterRosterEntry, ...]:
 
 
 def test_roster_formatting_helpers_and_no_em_dash() -> None:
-    with pytest.raises(ValueError, match="max_length must be positive"):
-        format_user_display_name(user_id=100, max_length=0)
-    with pytest.raises(ValueError, match="max_length must be positive"):
-        format_user_display_name(user_id=100, max_length=True)  # type: ignore[arg-type]
-
-    assert format_user_display_name(user_id=100, display_name="Alice") == "Alice"
-    assert format_user_display_name(user_id=100, display_name="   ") == "User 100"
-    assert format_user_display_name(user_id=100, display_name="A" * 25) == f"{'A' * 15}…"
-    assert format_user_display_name(user_id=100, display_name="Alice", max_length=1) == "…"
-    assert format_user_profile_link(user_id=100, display_name="Alice") == "[Alice](https://discord.com/users/100)"
-    assert len(format_user_display_name(user_id=100, display_name="*" * 30)) <= MAX_USER_DISPLAY_NAME_LENGTH
-
-    assert (
-        format_pagination_footer(page=1, total_pages=3, total_count=45, singular="character", plural="characters")
-        == "-# Page 2 of 3 • 45 characters"
-    )
-    assert (
-        format_pagination_footer(page=0, total_pages=1, total_count=1, singular="character", plural="characters")
-        == "-# 1 character"
-    )
-
     assert (
         format_character_roster_row(
             user_id=100,
@@ -114,6 +88,26 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             badge="Leader",
         )
         == "• [Alice](https://discord.com/users/100) (Leader): \\[Hero\\]\\* @\u200bhere (Lv. 145)"
+    )
+    assert (
+        format_character_roster_row(
+            user_id=100,
+            display_name="Alice",
+            character_name="Hero",
+            character_level=145,
+            badge="[Boss]* @here",
+        )
+        == "• [Alice](https://discord.com/users/100) (\\[Boss\\]\\* @\u200bhere): Hero (Lv. 145)"
+    )
+    assert (
+        format_character_roster_row(
+            user_id=100,
+            display_name="Alice",
+            character_name="Hero",
+            character_level=145,
+            badge="   ",
+        )
+        == "• [Alice](https://discord.com/users/100): Hero (Lv. 145)"
     )
     assert (
         format_character_roster_row(
@@ -141,35 +135,12 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
     assert empty_with_heading == "### Roster\n*Empty*"
     assert "\u2014" not in empty_with_heading
 
-    items_no_footer = build_character_roster_items(
-        header_text="## Server Characters",
-        roster_text="No characters",
-        page=0,
-        total_pages=1,
-        total_count=0,
-        singular="character",
-        plural="characters",
-    )
-    assert len(items_no_footer) == 3
-
-    items_with_footer = build_character_roster_items(
-        header_text="## Server Characters",
-        roster_text="No characters",
-        page=0,
-        total_pages=1,
-        total_count=0,
-        singular="character",
-        plural="characters",
-        show_footer_when_empty=True,
-    )
-    assert len(items_with_footer) == 4
-
 
 async def test_character_roster_view_validation_empty_single_and_worst_case() -> None:
     view_ctx = ViewContext(author_id=100, embed_color=0x336699)
 
     for bad_size in (0, -1, True):
-        with pytest.raises(ValueError, match="page_size must be a positive integer"):
+        with pytest.raises(ValueError, match="page_size must be positive"):
             CharacterRosterView(
                 view_ctx=view_ctx,
                 header_text="## Server Characters",
@@ -179,7 +150,7 @@ async def test_character_roster_view_validation_empty_single_and_worst_case() ->
             )
 
     for bad_name_len in (0, -5, True):
-        with pytest.raises(ValueError, match="max_user_name_length must be a positive integer"):
+        with pytest.raises(ValueError, match="max_user_name_length must be positive"):
             CharacterRosterView(
                 view_ctx=view_ctx,
                 header_text="## Server Characters",

@@ -29,6 +29,7 @@ from views.common import (
     ViewContext,
     ViewContextMixin,
     authorize_guild_user_interaction,
+    build_paginated_card_items,
     defer_and_authorize_caller_interaction,
     defer_and_authorize_guild_user_interaction,
     edit_view_from_interaction,
@@ -44,7 +45,6 @@ from views.party.formatting import (
     format_party_info_header,
     format_party_info_leaders,
     format_party_members_roster,
-    format_party_pagination_footer,
     format_party_role_warnings,
 )
 from views.party.modals import JoinPartyModal
@@ -509,20 +509,19 @@ class PartyInfoView(ViewContextMixin, discord.ui.LayoutView):
             leader_ids=self.summary.leader_ids,
             display_names=self.display_names,
         )
-        footer_text = format_party_pagination_footer(
+        items = build_paginated_card_items(
+            header_text=header_text,
+            body_text=roster_text,
             page=self.page,
             total_pages=self.total_pages,
             total_count=self.members_page.total_count,
             singular="member",
             plural="members",
+            action_row=self._build_active_action_row(),
+            show_footer_when_empty=True,
         )
         self.container = discord.ui.Container(
-            discord.ui.TextDisplay(header_text),
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            discord.ui.TextDisplay(roster_text),
-            discord.ui.TextDisplay(footer_text),
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            self._build_active_action_row(),
+            *items,
             accent_color=self.embed_color,
         )
         self.clear_items()

@@ -33,15 +33,31 @@ from services.user_characters.parser import (
 from utils.constants import ADMIN_PERMISSION_ERROR
 from utils.interactions import send_non_pinging_reply
 from views.common import ViewContext
+from views.roster import CharacterRosterView
 from views.user_characters.character_view import CharacterView
 from views.user_characters.confirm_view import CharacterRegisterConfirmView
 from views.user_characters.formatting import (
-    build_server_characters_list_view,
     build_user_characters_list_embed,
     format_character_removed_message,
     format_classicrank_error_message,
     format_user_characters_error_message,
 )
+from views.user_characters.list_view import build_server_characters_list_view
+
+
+async def _send_mention_view_reply(
+    *,
+    context: commands.Context,
+    view: CharacterRosterView | CharacterRegisterConfirmView,
+) -> None:
+    """Replies with an interactive view and wires up timeout tracking or error metrics."""
+    sent = await send_non_pinging_reply(context=context, view=view)
+    if sent is None:
+        view.stop()
+        set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
+        return
+    view.message = sent
+    mark_mention_command_succeeded(context=context)
 
 
 async def _dispatch_mention_characters_action(
@@ -84,13 +100,7 @@ async def _dispatch_mention_characters_action(
                 view_ctx=view_ctx,
                 snapshot=server_snapshot,
             )
-            sent = await send_non_pinging_reply(context=context, view=view)
-            if sent is None:
-                view.stop()
-                set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
-                return
-            view.message = sent
-            mark_mention_command_succeeded(context=context)
+            await _send_mention_view_reply(context=context, view=view)
             return
 
         # Branch 2: Target member mentioned -> show that member's registered characters in insert order.
@@ -139,13 +149,7 @@ async def _dispatch_mention_characters_action(
             prepared=prepared,
             target_user=target,
         )
-        sent = await send_non_pinging_reply(context=context, view=view)
-        if sent is None:
-            view.stop()
-            set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
-            return
-        view.message = sent
-        mark_mention_command_succeeded(context=context)
+        await _send_mention_view_reply(context=context, view=view)
         return
 
     if action in {"remove", "admin_remove"}:

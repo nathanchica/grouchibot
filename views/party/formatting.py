@@ -61,9 +61,9 @@ from utils.text import (
     format_english_list,
     normalize_single_line,
 )
-from views.common import format_duration_error
-from views.roster import (
+from views.common import (
     MAX_USER_DISPLAY_NAME_LENGTH,
+    format_duration_error,
     format_pagination_footer,
     format_user_display_name,
     format_user_profile_link,

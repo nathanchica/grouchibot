@@ -28,20 +28,26 @@ from utils.interactions import DeferredNoticeMode
 from views import common as common_views
 from views.common import (
     CALLER_ONLY_CONTROL_ERROR,
+    MAX_USER_DISPLAY_NAME_LENGTH,
     ViewContext,
     ViewContextMixin,
     authorize_admin_interaction,
     authorize_admin_server_config,
     authorize_caller_interaction,
     authorize_guild_user_interaction,
+    build_paginated_card_items,
     defer_and_authorize_admin_interaction,
     defer_and_authorize_admin_server_config,
     defer_and_authorize_caller_interaction,
     defer_and_authorize_guild_user_interaction,
     format_duration_error,
+    format_pagination_footer,
     format_timeout_notice,
+    format_user_display_name,
+    format_user_profile_link,
     format_user_restriction_notice,
     precheck_interaction_guild_caller,
+    require_positive_int,
     sanitize_db_error_message,
 )
 
@@ -690,3 +696,70 @@ def test_build_default_channel_and_role_values() -> None:
     assert [item.id for item in role_defaults] == [100, 200]
     assert all(item.type is discord.SelectDefaultValueType.role for item in role_defaults)
     assert [item.id for item in common_views.build_default_role_values(role_ids=["999", 100], guild=None)] == [999, 100]
+
+
+def test_shared_user_display_pagination_and_card_helpers() -> None:
+    assert require_positive_int(value=5, name="page_size") == 5
+    for bad in (0, -1, True, "5"):
+        with pytest.raises(ValueError, match="page_size must be positive"):
+            require_positive_int(value=bad, name="page_size")
+
+    with pytest.raises(ValueError, match="max_length must be positive"):
+        format_user_display_name(user_id=100, max_length=0)
+    with pytest.raises(ValueError, match="max_length must be positive"):
+        format_user_display_name(user_id=100, max_length=True)  # type: ignore[arg-type]
+
+    assert format_user_display_name(user_id=100, display_name="Alice") == "Alice"
+    assert format_user_display_name(user_id=100, display_name="   ") == "User 100"
+    assert format_user_display_name(user_id=100, display_name="A" * 25) == f"{'A' * 15}…"
+    assert format_user_display_name(user_id=100, display_name="Alice", max_length=1) == "…"
+    assert len(format_user_display_name(user_id=100, display_name="*" * 30)) <= MAX_USER_DISPLAY_NAME_LENGTH
+    assert format_user_profile_link(user_id=100, display_name="Alice") == "[Alice](https://discord.com/users/100)"
+
+    assert (
+        format_pagination_footer(page=1, total_pages=3, total_count=45, singular="character", plural="characters")
+        == "-# Page 2 of 3 • 45 characters"
+    )
+    assert (
+        format_pagination_footer(page=0, total_pages=1, total_count=1, singular="character", plural="characters")
+        == "-# 1 character"
+    )
+
+    items_no_footer = build_paginated_card_items(
+        header_text="## Header",
+        body_text="No items",
+        page=0,
+        total_pages=1,
+        total_count=0,
+        singular="item",
+        plural="items",
+    )
+    assert len(items_no_footer) == 3
+
+    items_with_footer = build_paginated_card_items(
+        header_text="## Header",
+        body_text="No items",
+        page=0,
+        total_pages=1,
+        total_count=0,
+        singular="item",
+        plural="items",
+        show_footer_when_empty=True,
+    )
+    assert len(items_with_footer) == 4
+    assert "\u2014" not in items_with_footer[3].content  # type: ignore[attr-defined]
+
+    action_row = discord.ui.ActionRow(discord.ui.Button(label="Prev"))
+    items_with_row = build_paginated_card_items(
+        header_text="## Header",
+        body_text="Body",
+        page=0,
+        total_pages=2,
+        total_count=20,
+        singular="item",
+        plural="items",
+        action_row=action_row,
+    )
+    assert len(items_with_row) == 6
+    assert isinstance(items_with_row[4], discord.ui.Separator)
+    assert items_with_row[5] is action_row

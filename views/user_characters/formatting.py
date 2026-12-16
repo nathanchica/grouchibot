@@ -35,8 +35,7 @@ from utils.text import (
     format_code_preview,
     normalize_single_line,
 )
-from views.common import ViewContext
-from views.roster import DEFAULT_ROSTER_PAGE_SIZE, CharacterRosterEntry, CharacterRosterView
+from views.roster import DEFAULT_ROSTER_PAGE_SIZE, CharacterRosterEntry
 
 USER_CHARACTERS_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
 SERVER_CHARACTERS_LIST_TITLE: Final[str] = "## Server Characters"
@@ -184,16 +183,12 @@ def build_user_characters_list_embed(
     return embed
 
 
-def build_server_characters_list_view(
+def build_server_characters_roster_entries(
     *,
-    view_ctx: ViewContext,
     snapshot: ServerCharactersSnapshot,
-    page_size: int = SERVER_CHARACTERS_PAGE_SIZE,
-    is_ephemeral: bool = False,
-    interaction: discord.Interaction | None = None,
-) -> CharacterRosterView:
-    """Builds a paginated `CharacterRosterView` listing all registered characters in a server."""
-    roster_entries = [
+) -> list[CharacterRosterEntry]:
+    """Converts a `ServerCharactersSnapshot` into `CharacterRosterEntry` rows for roster rendering."""
+    return [
         CharacterRosterEntry(
             user_id=entry.user_id,
             display_name=entry.display_name,
@@ -202,18 +197,6 @@ def build_server_characters_list_view(
         )
         for entry in snapshot.entries
     ]
-    return CharacterRosterView(
-        view_ctx=view_ctx,
-        header_text=SERVER_CHARACTERS_LIST_TITLE,
-        entries=roster_entries,
-        empty_text=SERVER_CHARACTERS_EMPTY_MESSAGE,
-        singular="character",
-        plural="characters",
-        page_size=page_size,
-        is_ephemeral=is_ephemeral,
-        interaction=interaction,
-        context_label="server characters list",
-    )
 
 
 def _format_classicrank_world_label(*, world: str) -> str:

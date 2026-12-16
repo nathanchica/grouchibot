@@ -23,10 +23,10 @@ from views.common import (
     authorize_caller_interaction,
     defer_and_authorize_caller_interaction,
     edit_view_from_interaction,
+    format_user_profile_link,
     safe_edit_layout_view,
     sanitize_db_error_message,
 )
-from views.party.formatting import format_party_profile_link
 from views.rotation.formatting.common import (
     ROTATION_NO_LONGER_EXISTS_ERROR,
     ROTATION_VIEW_TIMEOUT_SECONDS,
@@ -292,7 +292,7 @@ class SlotPriorityEditorView(ViewContextMixin, discord.ui.LayoutView):
 
         rows = [
             f"• {
-                format_party_profile_link(
+                format_user_profile_link(
                     user_id=uid,
                     display_name=self.display_names.get(str(uid)),
                 )

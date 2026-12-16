@@ -143,6 +143,44 @@ def escape_discord_text(*, text: str, escape_brackets: bool = False) -> str:
     return "".join(escaped_parts)
 
 
+def format_bounded_discord_text(
+    *,
+    text: str,
+    max_length: int,
+    escape_brackets: bool = True,
+) -> str:
+    """Normalizes single-line text, escapes Discord markdown, and bounds post-escaped length."""
+    if max_length <= 0:
+        return ""
+    normalized = normalize_single_line(text=text)
+    raw = normalized if normalized is not None else text.strip()
+    if not raw:
+        return ""
+
+    # Fast path: keep normal text untouched when escaping does not exceed the budget.
+    escaped = escape_discord_text(text=raw, escape_brackets=escape_brackets)
+    if len(escaped) <= max_length:
+        return escaped
+
+    if max_length == 1:
+        return "…"
+
+    # Binary search the longest prefix whose escaped string plus ellipsis fits inside max_length.
+    low = 0
+    high = len(raw) - 1
+    best = "…"
+    while low <= high:
+        mid = (low + high) // 2
+        candidate = f"{raw[:mid]}…" if mid > 0 else "…"
+        escaped_candidate = escape_discord_text(text=candidate, escape_brackets=escape_brackets)
+        if len(escaped_candidate) <= max_length:
+            best = escaped_candidate
+            low = mid + 1
+        else:
+            high = mid - 1
+    return best
+
+
 def format_code_preview(*, text: str, max_length: int = DEFAULT_CODE_PREVIEW_LENGTH) -> str:
     """Normalizes, truncates, and sanitizes text for safe display inside Discord inline code spans.
 

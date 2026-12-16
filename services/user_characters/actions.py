@@ -7,10 +7,6 @@ import discord
 
 from data.classicrank.cache import peek_cached_classicrank_character
 from data.classicrank.mutations import create_classicrank_daily_history
-from data.classicrank.validators import (
-    normalize_bounded_classicrank_name,
-    normalize_classicrank_character_name_key,
-)
 from data.common.errors import (
     DuplicateRecordError,
     UserCharacterAlreadyRegisteredError,
@@ -33,7 +29,7 @@ from data.user_characters.validators import normalize_character_name, normalize_
 from services.classicrank.actions import is_snapshot_fresh, lookup_classicrank_character, lookup_classicrank_characters
 from services.classicrank.constants import CLASSICRANK_DEFAULT_WORLD, CLASSICRANK_SNAPSHOT_TTL_SECONDS
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
-from services.classicrank.snapshots import load_cached_classicrank_characters
+from services.classicrank.snapshots import load_cached_classicrank_characters, lookup_cached_classicrank_record
 from services.classicrank.types import ClassicRankBatchLookupResult, ClassicRankCharacter, ClassicRankLookupResult
 from services.common import authorize_server_admin, resolve_action_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
@@ -48,7 +44,7 @@ from services.user_characters.types import (
     ServerCharactersSnapshot,
     UserCharactersSnapshot,
 )
-from utils.user import is_bot_or_system_user, resolve_member_profile
+from utils.user import is_bot_or_system_user, resolve_member_display_name
 
 logger = logging.getLogger(__name__)
 MAX_CHARACTER_AUTOCOMPLETE_RESULTS: Final[int] = 25
@@ -228,7 +224,7 @@ async def load_server_characters(
     world: str = CLASSICRANK_DEFAULT_WORLD,
 ) -> ServerCharactersSnapshot:
     """Loads all registered characters belonging to current guild members, sorted by cached level descending."""
-    guild = ctx.guild if ctx.guild is not None else (ctx.bot.get_guild(ctx.guild_id) if ctx.bot is not None else None)
+    guild = ctx.resolve_guild()
     if guild is None:
         logger.warning("Cannot load server characters for guild %s without a resolved guild object", ctx.guild_id)
         return ServerCharactersSnapshot(server_id=ctx.guild_id)
@@ -246,10 +242,10 @@ async def load_server_characters(
             if member is None or is_bot_or_system_user(member):
                 member_display_names[row.user_id] = None
             else:
-                member_display_names[row.user_id] = resolve_member_profile(
+                member_display_names[row.user_id] = resolve_member_display_name(
                     member=member,
                     user_id=row.user_id,
-                ).display_name
+                )
 
         display_name = member_display_names[row.user_id]
         if display_name is None:
@@ -269,11 +265,9 @@ async def load_server_characters(
     # Phase 3: Build entries, attach matching ClassicRank profiles, and sort by level descending.
     entries: list[ServerCharacterEntry] = []
     for row, display_name in guild_rows:
-        bounded_name = normalize_bounded_classicrank_name(name=row.name)
-        cr_record = (
-            cached_cr_by_key.get(normalize_classicrank_character_name_key(name=bounded_name))
-            if bounded_name is not None
-            else None
+        cr_record = lookup_cached_classicrank_record(
+            records_by_key=cached_cr_by_key,
+            character_name=row.name,
         )
         entries.append(
             ServerCharacterEntry(

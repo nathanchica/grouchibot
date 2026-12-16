@@ -266,19 +266,20 @@ class ResolvedUserProfile:
     avatar_urls: tuple[str, ...] = ()
 
 
-def resolve_member_profile(*, member: object, user_id: int) -> ResolvedUserProfile:
-    """Extracts a non-empty display name (falling back to username or `User <id>`) and avatar URLs."""
+def resolve_member_display_name(*, member: object, user_id: int) -> str:
+    """Extracts a non-empty display name from `member`, falling back to username or `User <id>`."""
     raw_display = getattr(member, "display_name", None)
     raw_username = getattr(member, "name", None)
-    display_name = ""
     for candidate in (raw_display, raw_username):
         if isinstance(candidate, str) and candidate.strip():
-            display_name = candidate.strip()
-            break
-    if not display_name:
-        display_name = f"User {user_id}"
+            return candidate.strip()
+    return f"User {user_id}"
+
+
+def resolve_member_profile(*, member: object, user_id: int) -> ResolvedUserProfile:
+    """Extracts a non-empty display name (falling back to username or `User <id>`) and avatar URLs."""
     return ResolvedUserProfile(
-        display_name=display_name,
+        display_name=resolve_member_display_name(member=member, user_id=user_id),
         avatar_urls=resolve_avatar_urls(member=member),
     )
 

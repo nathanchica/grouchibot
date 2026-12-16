@@ -24,6 +24,7 @@ from utils.user import (
     resolve_display_names,
     resolve_guild_member,
     resolve_guild_member_by_id,
+    resolve_member_display_name,
     resolve_member_profile,
     resolve_reaction_author_id,
     resolve_user_id,
@@ -632,6 +633,12 @@ async def test_resolve_user_profiles_resolves_caches_avatars_shared_cache_and_ra
     assert rl_res["1"] == ResolvedUserProfile(display_name="User 1")
     for uid in range(DISPLAY_NAME_FETCH_CONCURRENCY + 1, total_users + 1):
         assert rl_res[str(uid)] == ResolvedUserProfile(display_name=f"User {uid}")
+
+
+def test_resolve_member_display_name_fallbacks() -> None:
+    assert resolve_member_display_name(member=SimpleNamespace(display_name="  Hero  ", name="u"), user_id=42) == "Hero"
+    assert resolve_member_display_name(member=SimpleNamespace(display_name=" ", name="  u  "), user_id=42) == "u"
+    assert resolve_member_display_name(member=SimpleNamespace(display_name=None, name=""), user_id=42) == "User 42"
 
 
 def test_resolve_member_profile_fallbacks() -> None:

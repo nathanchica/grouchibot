@@ -41,13 +41,13 @@ from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
     ViewContext,
     ViewContextMixin,
+    build_paginated_card_items,
     defer_and_authorize_caller_interaction,
     defer_and_authorize_guild_user_interaction,
     edit_view_from_interaction,
     safe_edit_layout_view,
     sanitize_db_error_message,
 )
-from views.roster import build_character_roster_items
 from views.rotation.formatting.cards import (
     build_rotation_info_sections,
     build_rotation_team_inspector_sections,
@@ -788,9 +788,9 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
             page=self.members_page,
             entries=self.roster_entries,
         )
-        items = build_character_roster_items(
+        items = build_paginated_card_items(
             header_text=header_text,
-            roster_text=roster_text,
+            body_text=roster_text,
             page=self.page,
             total_pages=self.total_pages,
             total_count=self.members_page.total_count,
