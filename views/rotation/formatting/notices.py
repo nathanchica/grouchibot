@@ -1,8 +1,13 @@
 from collections.abc import Sequence
+from typing import assert_never
 
 import discord
 
-from data.rotation.constants import MAX_SLOT_PRIORITIES
+from data.rotation.constants import (
+    MAX_SLOT_PRIORITIES,
+    ROTATION_SLOT_NAME_MAX_LENGTH,
+    ROTATION_TEAM_NAME_MAX_LENGTH,
+)
 from data.rotation.models import Rotation
 from services.party.types import PartyRoleWarningCode
 from services.rotation.types import (
@@ -19,14 +24,18 @@ from services.rotation.types import (
     RemoveRotationMemberOutcome,
     RenameRotationSlotOutcome,
     RenameRotationTeamOutcome,
+    RotationPrerequisiteFailure,
+    SkippedSeedWarning,
     UpdateRotationChannelResult,
     UpdateSlotPrioritiesOutcome,
 )
-from utils.text import escape_discord_text, format_english_list
+from utils.text import escape_discord_text, format_bounded_discord_text, format_english_list
 from views.rotation.formatting.common import (
+    MAX_SKIPPED_SEED_WARNINGS_CHARS,
     ROTATION_BECAME_LEADERLESS_NOTICE,
     ROTATION_EMBED_COLOR,
     format_rotation_access_label,
+    pluralize,
 )
 from views.rotation.formatting.errors import (
     format_rotation_prerequisite_failure,
@@ -39,6 +48,79 @@ def _append_role_warnings(*, text: str, warnings: Sequence[PartyRoleWarningCode]
     if formatted_warnings is None:
         return text
     return f"{text}\n{formatted_warnings}"
+
+
+def _format_skipped_seed_prereq_label(*, failure: RotationPrerequisiteFailure) -> str:
+    """Returns a short plain-language label for one missing prerequisite on a skipped seed."""
+    match failure:
+        case RotationPrerequisiteFailure.MISSING_TIMEZONE:
+            return "missing timezone"
+        case RotationPrerequisiteFailure.MISSING_CHARACTER:
+            return "no registered character"
+        case RotationPrerequisiteFailure.AVAILABILITY_PAUSED:
+            return "availability paused"
+        case RotationPrerequisiteFailure.MISSING_AVAILABILITY:
+            return "no active availability"
+        case _:
+            assert_never(failure)
+
+
+def _format_skipped_seed_reason(
+    *,
+    warning: SkippedSeedWarning,
+    include_prerequisite_details: bool = True,
+) -> str:
+    """Formats the parenthetical skip reason for a pre-start slot seed warning."""
+    match warning.reason:
+        case "not_member":
+            return "not on the roster"
+        case "departed":
+            return "left server"
+        case "restricted":
+            return "restricted"
+        case "prerequisites_not_met":
+            if include_prerequisite_details and warning.missing_prerequisites:
+                labels = [
+                    _format_skipped_seed_prereq_label(failure=failure)
+                    for failure in dict.fromkeys(warning.missing_prerequisites)
+                ]
+                return f"missing prerequisites: {format_english_list(items=labels)}"
+            return "missing prerequisites"
+        case "already_booked":
+            return "already booked on another shift"
+        case _:
+            assert_never(warning.reason)
+
+
+def _format_skipped_seed_tail(*, remaining: int) -> str:
+    """Formats the summary tail line when skipped-seed warnings are truncated."""
+    noun = pluralize(count=remaining, singular="seed")
+    return f"-# (+{remaining} more skipped {noun})"
+
+
+def _format_skipped_seed_line(
+    *,
+    warning: SkippedSeedWarning,
+    max_team_name_length: int,
+    max_slot_name_length: int,
+    include_prerequisite_details: bool,
+) -> str:
+    """Formats one bounded bullet line for a skipped pre-start slot seed."""
+    escaped_team = format_bounded_discord_text(
+        text=warning.team_name,
+        max_length=max_team_name_length,
+        escape_brackets=True,
+    )
+    escaped_slot = format_bounded_discord_text(
+        text=warning.slot_name,
+        max_length=max_slot_name_length,
+        escape_brackets=True,
+    )
+    reason = _format_skipped_seed_reason(
+        warning=warning,
+        include_prerequisite_details=include_prerequisite_details,
+    )
+    return f"• **[{escaped_team}] {escaped_slot}** - <@{warning.user_id}> skipped ({reason})"
 
 
 def format_rotation_created_message(
@@ -128,7 +210,7 @@ def format_rotation_left_message(*, result: LeaveRotationResult) -> str:
     parts: list[str] = [f"You left rotation **{escaped_name}** (`{result.rotation.party.alias}`)."]
     if result.vacated_shifts:
         shift_count = len(result.vacated_shifts)
-        shift_noun = "shift" if shift_count == 1 else "shifts"
+        shift_noun = pluralize(count=shift_count, singular="shift")
         parts.append(f"Vacated {shift_count} scheduled {shift_noun}.")
     return _append_role_warnings(text=" ".join(parts), warnings=result.role_warnings)
 
@@ -189,7 +271,7 @@ def format_rotation_member_removed_message(*, outcome: RemoveRotationMemberOutco
     ]
     if outcome.vacated_shifts:
         shift_count = len(outcome.vacated_shifts)
-        shift_noun = "shift" if shift_count == 1 else "shifts"
+        shift_noun = pluralize(count=shift_count, singular="shift")
         parts.append(f"Vacated {shift_count} scheduled {shift_noun}.")
     return _append_role_warnings(text=" ".join(parts), warnings=outcome.role_warnings)
 
@@ -263,7 +345,7 @@ def format_rotation_team_deleted_message(*, outcome: DeleteRotationTeamOutcome) 
     escaped_team = escape_discord_text(text=outcome.deleted_team.name, escape_brackets=True)
     escaped_rot = escape_discord_text(text=outcome.rotation.party.name, escape_brackets=True)
     if outcome.deleted_slot_count > 0:
-        slot_noun = "slot" if outcome.deleted_slot_count == 1 else "slots"
+        slot_noun = pluralize(count=outcome.deleted_slot_count, singular="slot")
         return (
             f"Removed team **{escaped_team}** ({outcome.deleted_slot_count} {slot_noun}) "
             f"from **{escaped_rot}** (`{outcome.rotation.party.alias}`)."
@@ -314,6 +396,64 @@ def format_rotation_slot_priorities_updated_message(*, outcome: UpdateSlotPriori
         f"Updated priority members for slot **{escaped_slot}** in team **{escaped_team}** "
         f"({len(outcome.priority_user_ids)}/{MAX_SLOT_PRIORITIES}): {mentions}."
     )
+
+
+def format_rotation_skipped_seed_warnings(
+    *,
+    warnings: Sequence[SkippedSeedWarning],
+    max_chars: int | None = MAX_SKIPPED_SEED_WARNINGS_CHARS,
+    max_team_name_length: int = ROTATION_TEAM_NAME_MAX_LENGTH,
+    max_slot_name_length: int = ROTATION_SLOT_NAME_MAX_LENGTH,
+    include_prerequisite_details: bool = True,
+) -> str | None:
+    """Formats non-blocking skipped-seed warnings bounded to `max_chars` with a summary tail."""
+    if not warnings:
+        return None
+    if max_chars is not None and max_chars <= 0:
+        return None
+
+    heading = "### Skipped Seeds"
+    lines = [
+        _format_skipped_seed_line(
+            warning=warning,
+            max_team_name_length=max_team_name_length,
+            max_slot_name_length=max_slot_name_length,
+            include_prerequisite_details=include_prerequisite_details,
+        )
+        for warning in warnings
+    ]
+
+    if max_chars is None:
+        return f"{heading}\n" + "\n".join(lines)
+
+    # Pack as many warning lines as fit while reserving space for a tail summary if any are omitted.
+    total = len(lines)
+    included: list[str] = []
+    used_chars = len(heading)
+    for idx, line in enumerate(lines):
+        remaining_after = total - (idx + 1)
+        tail = f"\n{_format_skipped_seed_tail(remaining=remaining_after)}" if remaining_after > 0 else ""
+        if used_chars + 1 + len(line) + len(tail) <= max_chars:
+            included.append(line)
+            used_chars += 1 + len(line)
+        else:
+            break
+
+    if included:
+        remaining = total - len(included)
+        if remaining > 0:
+            return f"{heading}\n" + "\n".join(included) + f"\n{_format_skipped_seed_tail(remaining=remaining)}"
+        return f"{heading}\n" + "\n".join(included)
+
+    # Fallback when even a single warning line cannot fit inside max_chars.
+    noun = pluralize(count=total, singular="seed")
+    compact_notice = f"{heading}\n-# {total} skipped {noun} omitted due to length."
+    if len(compact_notice) <= max_chars:
+        return compact_notice
+    short_tail = f"-# (+{total} skipped {noun})"
+    if len(short_tail) <= max_chars:
+        return short_tail
+    return None
 
 
 def build_rotation_notice_embed(

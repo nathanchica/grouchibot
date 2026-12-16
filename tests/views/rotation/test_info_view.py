@@ -469,11 +469,19 @@ async def test_rotation_info_view_inline_vs_compact_and_team_inspector_flow(
                     RotationSlotSummary(
                         slot_id=uuid4(),
                         team_id=t1_id,
-                        name="Bottom",
+                        name="Mid",
                         sort_order=2,
+                        active_user_id=100,
+                        active_checkin_status=RotationCheckinStatus.CONFIRMED,
+                    ),
+                    RotationSlotSummary(
+                        slot_id=uuid4(),
+                        team_id=t1_id,
+                        name="Bottom",
+                        sort_order=3,
                     ),
                 ),
-                active_slot_count=1,
+                active_slot_count=2,
             ),
         ),
     )
@@ -486,9 +494,25 @@ async def test_rotation_info_view_inline_vs_compact_and_team_inspector_flow(
         assert _has_select(inline_view.container) is False
         inline_text = _collect_text(inline_view.container)
         assert "**Top** - [Bob](https://discord.com/users/200) [Needs Cover] • 2 priority" in inline_text
+        assert "**Mid** - [Alice](https://discord.com/users/100)" in inline_text
         assert "**Bottom** - OPEN" in inline_text
     finally:
         inline_view.stop()
+
+    # Running compact mode (> 25 slots) renders active counts in team select descriptions.
+    compact_running_summary = _make_26_slot_summary(status=RotationStatus.RUNNING)
+    compact_running_view = RotationInfoView(
+        view_ctx=view_ctx,
+        summary=compact_running_summary,
+        display_names={"100": "Alice"},
+    )
+    try:
+        assert [opt.description for opt in compact_running_view.team_select.options] == [
+            "12/20 active",
+            "4/6 active",
+        ]
+    finally:
+        compact_running_view.stop()
 
     # 3. Compact summary mode (26 slots) mounts Team Select and transitions to Team Inspector.
     compact_summary = _make_26_slot_summary(status=RotationStatus.STOPPED)

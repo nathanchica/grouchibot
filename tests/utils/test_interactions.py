@@ -211,13 +211,31 @@ async def test_edit_original_view_and_send_followup_view_stop_view_on_error():
     _assert_no_mentions(ok_ix.edit_original_response.await_args.kwargs["allowed_mentions"])
     ok_view.stop.assert_not_called()
 
+    explicit_ix = _make_interaction()
+    explicit_view = MagicMock(spec=discord.ui.LayoutView)
+    explicit_mentions = discord.AllowedMentions(
+        users=[discord.Object(id=123), discord.Object(id=456)],
+        roles=False,
+        everyone=False,
+        replied_user=False,
+    )
+    await edit_original_view(
+        interaction=explicit_ix,
+        view=explicit_view,
+        allowed_mentions=explicit_mentions,
+    )
+    explicit_ix.edit_original_response.assert_awaited_once()
+    assert explicit_ix.edit_original_response.await_args.kwargs["view"] is explicit_view
+    assert explicit_ix.edit_original_response.await_args.kwargs["allowed_mentions"] is explicit_mentions
+    explicit_view.stop.assert_not_called()
+
     fail_ix = _make_interaction()
     fail_ix.edit_original_response = AsyncMock(
         side_effect=discord.HTTPException(MagicMock(status=500, reason="Error"), {"code": 0, "message": "Err"})
     )
     fail_view = MagicMock(spec=discord.ui.LayoutView)
     with pytest.raises(discord.HTTPException):
-        await edit_original_view(interaction=fail_ix, view=fail_view)
+        await edit_original_view(interaction=fail_ix, view=fail_view, allowed_mentions=explicit_mentions)
     fail_view.stop.assert_called_once_with()
 
     sent_msg = MagicMock(spec=discord.Message)

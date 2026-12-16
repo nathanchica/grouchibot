@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from typing import Final, assert_never
 
 from data.party.constants import PartyAccess
@@ -19,6 +20,9 @@ ROTATION_PAGE_SIZE: Final[int] = DEFAULT_ROTATION_PAGE_SIZE
 ROTATION_MEMBERS_PAGE_SIZE: Final[int] = DEFAULT_ROTATION_MEMBERS_PAGE_SIZE
 MAX_ROTATION_INLINE_SLOTS: Final[int] = MAX_TEAM_SLOTS
 MAX_LAYOUT_VIEW_TEXT_CHARS: Final[int] = 4000
+MAX_DISCORD_ALLOWED_USER_MENTIONS: Final[int] = 100
+MAX_SKIPPED_SEED_WARNINGS_CHARS: Final[int] = 1000
+MAX_COMPACT_START_MENTIONS_CHARS: Final[int] = 1500
 
 ROTATION_NO_LONGER_EXISTS_ERROR: Final[str] = "This rotation no longer exists."
 LEADERLESS_ROTATION_NOTICE: Final[str] = "This rotation currently has no leaders."
@@ -86,3 +90,31 @@ def format_rotation_pagination_footer(
         singular=singular,
         plural=plural,
     )
+
+
+def pluralize(*, count: int, singular: str, plural: str | None = None) -> str:
+    """Returns `singular` when `count == 1`, otherwise `plural` or `<singular>s`."""
+    if count == 1:
+        return singular
+    return plural if plural is not None else f"{singular}s"
+
+
+def sum_section_chars(*, sections: Sequence[str | None]) -> int:
+    """Sums the character lengths of all non-None sections."""
+    return sum(len(part) for part in sections if part is not None)
+
+
+def truncate_section_to_budget(*, text: str, max_chars: int) -> str:
+    """Truncates a fallback section at a line or character boundary to honor the 4,000-char limit."""
+    if max_chars <= 0:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    suffix = "\n-# ..."
+    if max_chars <= len(suffix):
+        return "…" if max_chars >= 1 else ""
+    cutoff = max_chars - len(suffix)
+    newline_pos = text.rfind("\n", 0, cutoff)
+    if newline_pos > 0:
+        return f"{text[:newline_pos]}{suffix}"
+    return f"{text[:cutoff]}{suffix}"
