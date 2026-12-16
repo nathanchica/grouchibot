@@ -353,7 +353,8 @@ async def test_rotation_info_view_roster_pagination_and_timeout(monkeypatch: pyt
         assert view.next_button.disabled is False
         roster_text = _collect_text(view.container)
         assert (
-            "`\u00a01` **Char0** • Hero Lv. 150\n\u2003[Player0](https://discord.com/users/200) (Leader)" in roster_text
+            "`\u00a01` **Char0** • Hero Lv. 150\n`\u00a0\u00a0` [Player0](https://discord.com/users/200) (Leader)"
+            in roster_text
         )
         assert "Page 1 of 2" in roster_text
 
@@ -363,7 +364,7 @@ async def test_rotation_info_view_roster_pagination_and_timeout(monkeypatch: pyt
         assert view.page == 1
         assert view.prev_button.disabled is False
         assert view.next_button.disabled is True
-        assert "`16` **Char1** • Lv. 151\n\u2003[Player1](https://discord.com/users/201)" in _collect_text(
+        assert "`16` **Char1** • Lv. 151\n`\u00a0\u00a0` [Player1](https://discord.com/users/201)" in _collect_text(
             view.container
         )
 
