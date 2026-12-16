@@ -31,6 +31,7 @@ from services.rotation.rotations import (
     to_role_sync_ctx,
     to_rotation_ctx,
 )
+from services.rotation.scheduling import recompute_rotation_if_running_locked
 from services.rotation.types import (
     AddRotationMembersOutcome,
     IneligibleRotationMember,
@@ -196,7 +197,11 @@ async def join_server_rotation(
 
         if res is None:
             raise_rotation_not_found(rotation=rotation, action="join")
-        updated = res.rotation
+        updated = await recompute_rotation_if_running_locked(
+            ctx=rotation_ctx,
+            rotation=res.rotation,
+            now_utc=locked_now,
+        )
 
     # Assign the Discord role, warm ClassicRank, and record metrics outside the server lock.
 
@@ -254,15 +259,21 @@ async def leave_server_rotation(
         if _find_permanent_member(rotation=loaded, user_id=actor_id) is None:
             raise RotationError.not_member(alias=loaded.party.alias, user_id=actor_id, action="leave")
 
+        locked_now = resolve_now(curr_time=rotation_ctx.curr_time)
         res = await remove_rotation_member(
             rotation_id=loaded.id,
             server_id=rotation_ctx.guild_id,
             user_id=actor_id,
-            curr_time=resolve_now(curr_time=rotation_ctx.curr_time),
+            curr_time=locked_now,
         )
         if res is None:
             raise_rotation_not_found(rotation=rotation, action="leave")
-        updated = res.rotation
+        # Recompute unlocked >= 15m blocks so newly vacated future slots get covered while < 15m gaps stay OPEN.
+        updated = await recompute_rotation_if_running_locked(
+            ctx=rotation_ctx,
+            rotation=res.rotation,
+            now_utc=locked_now,
+        )
 
     # Unassign the Discord role outside the server lock.
 
@@ -363,6 +374,12 @@ async def add_members_to_rotation(
                 raise_rotation_not_found(rotation=rotation, action="member_add")
             updated = res.rotation
             added_user_ids = res.created_user_ids
+            if added_user_ids:
+                updated = await recompute_rotation_if_running_locked(
+                    ctx=rotation_ctx,
+                    rotation=updated,
+                    now_utc=locked_now,
+                )
 
     # Sync Discord roles, warm ClassicRank, and record metrics outside the server lock.
 
@@ -432,15 +449,20 @@ async def remove_member_from_rotation(
                 user_ids=(target_id,),
             )
 
+        locked_now = resolve_now(curr_time=rotation_ctx.curr_time)
         res = await remove_rotation_member(
             rotation_id=loaded.id,
             server_id=rotation_ctx.guild_id,
             user_id=target_id,
-            curr_time=resolve_now(curr_time=rotation_ctx.curr_time),
+            curr_time=locked_now,
         )
         if res is None:
             raise_rotation_not_found(rotation=rotation, action="member_remove")
-        updated = res.rotation
+        updated = await recompute_rotation_if_running_locked(
+            ctx=rotation_ctx,
+            rotation=res.rotation,
+            now_utc=locked_now,
+        )
 
     # Unassign the Discord role outside the server lock.
 

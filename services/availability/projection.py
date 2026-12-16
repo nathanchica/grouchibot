@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import portion
 
 from data.availability.queries import get_users_availability
+from data.availability.types import UserAvailabilityBatchEntry
 from data.common.validators import ensure_utc_datetime
 from services.availability.types import (
     AVAILABILITY_FIND_LOOKAHEAD_DAYS,
@@ -433,6 +434,8 @@ async def resolve_users_availability_in_utc(
     user_ids: Sequence[int],
     window_start_utc: datetime,
     window_end_utc: datetime,
+    include_paused: bool = False,
+    include_future_overrides: bool = False,
 ) -> ProjectedUsersAvailability:
     """Batch-loads users' timezones and availability and projects all schedules into UTC."""
     start_utc, end_utc = _validate_utc_window(
@@ -448,14 +451,26 @@ async def resolve_users_availability_in_utc(
             missing_timezone_user_ids=frozenset(),
             no_availability_user_ids=frozenset(),
             paused_user_ids=frozenset(),
+            entries_by_user={},
         )
 
-    batch_entries = await get_users_availability(
-        user_ids=user_ids,
-        override_start_date=start_utc.date() - timedelta(days=_BATCH_OVERRIDE_DATE_BUFFER_DAYS),
-        override_end_date=end_utc.date() + timedelta(days=_BATCH_OVERRIDE_DATE_BUFFER_DAYS),
-    )
+    override_start_date = start_utc.date() - timedelta(days=_BATCH_OVERRIDE_DATE_BUFFER_DAYS)
+    override_end_date = end_utc.date() + timedelta(days=_BATCH_OVERRIDE_DATE_BUFFER_DAYS)
+    if include_paused or include_future_overrides:
+        batch_entries = await get_users_availability(
+            user_ids=user_ids,
+            override_start_date=override_start_date,
+            override_end_date=None if include_future_overrides else override_end_date,
+            include_paused=include_paused,
+        )
+    else:
+        batch_entries = await get_users_availability(
+            user_ids=user_ids,
+            override_start_date=override_start_date,
+            override_end_date=override_end_date,
+        )
 
+    entries_by_user: dict[int, UserAvailabilityBatchEntry] = {}
     intervals_by_user: dict[int, tuple[UtcAvailabilityInterval, ...]] = {}
     updated_at_by_user: dict[int, datetime] = {}
     missing_timezone_user_ids: set[int] = set()
@@ -464,6 +479,7 @@ async def resolve_users_availability_in_utc(
 
     for entry in batch_entries:
         uid = entry.user_id
+        entries_by_user[uid] = entry
         snap = entry.availability
         if snap.updated_at is not None:
             updated_at_by_user[uid] = snap.updated_at
@@ -509,6 +525,7 @@ async def resolve_users_availability_in_utc(
         missing_timezone_user_ids=frozenset(missing_timezone_user_ids),
         no_availability_user_ids=frozenset(no_availability_user_ids),
         paused_user_ids=frozenset(paused_user_ids),
+        entries_by_user=entries_by_user,
     )
 
 

@@ -40,7 +40,7 @@ from data.rotation.constants import (
     ROTATION_DEFAULT_TEAM_NAME,
     RotationStatus,
 )
-from data.rotation.models import Rotation, RotationTeam
+from data.rotation.models import Rotation, RotationSlot, RotationSlotPriority, RotationTeam
 from data.rotation.types import (
     CreateRotationLeadersResult,
     CreateRotationMembersResult,
@@ -105,7 +105,28 @@ def _clone_rotation(rotation: Rotation) -> Rotation:
             rotation_id=rotation.id,
             name=team.name,
             sort_order=team.sort_order,
-            slots=tuple(team.slots),
+            slots=[
+                RotationSlot(
+                    id=slot.id,
+                    rotation_id=rotation.id,
+                    team_id=team.id,
+                    name=slot.name,
+                    sort_order=slot.sort_order,
+                    seeded_user_id=slot.seeded_user_id,
+                    seeded_duration_seconds=slot.seeded_duration_seconds,
+                    priorities=[
+                        RotationSlotPriority(
+                            slot_id=slot.id,
+                            user_id=priority.user_id,
+                            added_at=priority.added_at,
+                        )
+                        for priority in slot.priorities
+                    ],
+                    created_at=slot.created_at,
+                    updated_at=slot.updated_at,
+                )
+                for slot in team.slots
+            ],
             created_at=team.created_at,
             updated_at=team.updated_at,
         )

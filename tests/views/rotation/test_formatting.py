@@ -184,6 +184,14 @@ def test_format_rotation_error_message_covers_all_codes_and_guards() -> None:
             RotationError.permission_denied(action="slot_priority", alias="hene", is_leaderless=False),
             ("manage slot priorities in `hene`",),
         ),
+        (
+            RotationError.permission_denied(action="start", alias="hene", is_leaderless=False),
+            ("start `hene`",),
+        ),
+        (
+            RotationError.permission_denied(action="stop", alias="hene", is_leaderless=False),
+            ("stop `hene`",),
+        ),
         (RotationError.private_join(alias="hene"), ("`hene` is private",)),
         (RotationError.already_exists(alias="hene"), ("`hene` already exists",)),
         (RotationError.already_member(alias="hene", user_id=222), ("already on the roster", "`hene`")),

@@ -1,39 +1,30 @@
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from data.availability.queries import get_users_availability
+from data.availability.types import UserAvailabilityBatchEntry
 from data.common.validators import ensure_utc_datetime
+from data.user_characters.models import UserCharacter
 from data.user_characters.queries import get_first_user_characters
 from services.availability.projection import has_active_overrides
 from services.rotation.types import RotationPrerequisiteCheck, RotationPrerequisiteFailure
 
 
-async def evaluate_rotation_prerequisites(
+def evaluate_rotation_prerequisites_from_snapshots(
     *,
     user_ids: Sequence[int],
+    entries_by_user: Mapping[int, UserAvailabilityBatchEntry],
+    first_chars: Mapping[int, UserCharacter],
     curr_time: datetime,
 ) -> dict[int, RotationPrerequisiteCheck]:
-    """Checks timezone, registered character, and active availability prerequisites for `user_ids`."""
+    """Evaluates timezone, character, and active availability prerequisites from preloaded snapshots."""
     deduped_ids = tuple(dict.fromkeys(user_ids))
     if not deduped_ids:
         return {}
 
     now_utc = ensure_utc_datetime(curr_time)
-    # Include the last two UTC calendar days so yesterday's local overnight spillover overrides are caught.
-    override_start_date = now_utc.date() - timedelta(days=2)
-
-    availability_entries, first_chars = await asyncio.gather(
-        get_users_availability(
-            user_ids=deduped_ids,
-            override_start_date=override_start_date,
-            include_paused=True,
-        ),
-        get_first_user_characters(user_ids=deduped_ids),
-    )
-    entries_by_user = {entry.user_id: entry for entry in availability_entries}
-
     results: dict[int, RotationPrerequisiteCheck] = {}
     for uid in deduped_ids:
         entry = entries_by_user.get(uid)
@@ -80,3 +71,34 @@ async def evaluate_rotation_prerequisites(
             missing=tuple(missing),
         )
     return results
+
+
+async def evaluate_rotation_prerequisites(
+    *,
+    user_ids: Sequence[int],
+    curr_time: datetime,
+) -> dict[int, RotationPrerequisiteCheck]:
+    """Checks timezone, registered character, and active availability prerequisites for `user_ids`."""
+    deduped_ids = tuple(dict.fromkeys(user_ids))
+    if not deduped_ids:
+        return {}
+
+    now_utc = ensure_utc_datetime(curr_time)
+    # Include the last two UTC calendar days so yesterday's local overnight spillover overrides are caught.
+    override_start_date = now_utc.date() - timedelta(days=2)
+
+    availability_entries, first_chars = await asyncio.gather(
+        get_users_availability(
+            user_ids=deduped_ids,
+            override_start_date=override_start_date,
+            include_paused=True,
+        ),
+        get_first_user_characters(user_ids=deduped_ids),
+    )
+    entries_by_user = {entry.user_id: entry for entry in availability_entries}
+    return evaluate_rotation_prerequisites_from_snapshots(
+        user_ids=deduped_ids,
+        entries_by_user=entries_by_user,
+        first_chars=first_chars,
+        curr_time=now_utc,
+    )

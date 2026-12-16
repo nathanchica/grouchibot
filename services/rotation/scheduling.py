@@ -1,8 +1,11 @@
-"""Async scheduling boundary: eligibility loading, live unlocked recomputation, and channel error detection."""
+"""Async scheduling boundary: eligibility loading, engine adapters, and live unlocked recomputation."""
 
 import asyncio
-from collections.abc import Sequence
+import logging
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 import discord
@@ -19,8 +22,10 @@ from data.rotation.queries import get_rotation_scheduling_snapshot
 from data.rotation.types import RotationShiftEndUpdate, RotationShiftWrite
 from data.server_config.cache import get_cached_server_config
 from data.timeout.cache import get_cached_server_timeouts
+from data.user_characters.models import UserCharacter
 from data.user_characters.queries import get_first_user_characters
 from services.availability.projection import resolve_users_availability_in_utc
+from services.availability.types import ProjectedUsersAvailability
 from services.classicrank.snapshots import load_cached_classicrank_characters
 from services.common import resolve_now
 from services.context import GuildContext
@@ -30,6 +35,7 @@ from services.rotation.engine import (
     EngineShift,
     EngineSlotSpec,
     ExternalBusySpan,
+    PlannedNewShift,
     SchedulingRequest,
     compute_rotation_schedule,
 )
@@ -41,56 +47,99 @@ from services.rotation.grid import (
 )
 from services.rotation.rotations import to_rotation_ctx
 from services.rotation.types import RecomputeRotationScheduleResult, RotationActionContext
-from services.rotation.validation import UNREACHABLE_CHANNEL_ERROR_CODES
 from utils.perms import is_role_blocked
 
+logger = logging.getLogger(__name__)
 
-async def _filter_eligible_roster_members(
+type MemberRestrictionReason = Literal["departed", "restricted"]
+
+
+@dataclass(frozen=True, slots=True)
+class ServerEligibilityState:
+    """In-memory snapshot of guild membership, active timeouts, and blocked roles."""
+
+    guild: discord.Guild | None
+    is_guild_chunked: bool
+    active_timeouts: Mapping[int, object]
+    blocked_role_ids: frozenset[int]
+
+    def check_restriction(self, *, user_id: int) -> MemberRestrictionReason | None:
+        """Returns `'departed'` or `'restricted'` if `user_id` is ineligible in this guild, else `None`."""
+        discord_member = self.guild.get_member(user_id) if self.guild is not None else None
+        # Only treat missing cached members as departed when the guild member cache is fully chunked.
+        if self.is_guild_chunked and discord_member is None:
+            return "departed"
+        if user_id in self.active_timeouts:
+            return "restricted"
+        if (
+            self.blocked_role_ids
+            and discord_member is not None
+            and is_role_blocked(
+                user=discord_member,
+                blocked_role_ids=self.blocked_role_ids,
+            )
+        ):
+            return "restricted"
+        return None
+
+
+def _resolve_recompute_horizon(
+    *,
+    current_horizon: datetime | None,
+    default_horizon: datetime,
+    extend_horizon_end_utc: datetime | None,
+    recompute_start_utc: datetime,
+) -> tuple[datetime, bool]:
+    """Resolves the target horizon end UTC and whether the stored horizon must advance."""
+    # Routine live edits keep the current horizon untouched unless it fell behind the recompute cutoff.
+    if extend_horizon_end_utc is None and current_horizon is not None and current_horizon > recompute_start_utc:
+        return current_horizon, False
+
+    requested = extend_horizon_end_utc if extend_horizon_end_utc is not None else default_horizon
+    target = max(current_horizon, requested) if current_horizon is not None else requested
+    return target, (current_horizon is None or target > current_horizon)
+
+
+async def load_server_eligibility_state(
+    *,
+    ctx: RotationActionContext,
+    now_utc: datetime,
+) -> ServerEligibilityState:
+    """Loads guild cache, active timeouts, and blocked roles concurrently with zero REST calls."""
+    guild = ctx.resolve_guild()
+    active_timeouts, server_config = await asyncio.gather(
+        get_cached_server_timeouts(server_id=ctx.guild_id, curr_time=now_utc),
+        get_cached_server_config(server_id=ctx.guild_id),
+    )
+    return ServerEligibilityState(
+        guild=guild,
+        is_guild_chunked=(guild is not None and guild.chunked is True),
+        active_timeouts=active_timeouts,
+        blocked_role_ids=frozenset(server_config.blocked_role_ids),
+    )
+
+
+async def filter_eligible_roster_members(
     *,
     ctx: RotationActionContext,
     members: Sequence[PartyMember],
     now_utc: datetime,
+    eligibility: ServerEligibilityState | None = None,
 ) -> tuple[PartyMember, ...]:
     """Filters permanent roster members in memory for guild membership, timeouts, and blocked roles."""
     if not members:
         return ()
 
-    guild = ctx.resolve_guild()
-    # Load server timeouts and blocked roles concurrently from cache with zero Discord REST calls.
-    active_timeouts, server_config = await asyncio.gather(
-        get_cached_server_timeouts(server_id=ctx.guild_id, curr_time=now_utc),
-        get_cached_server_config(server_id=ctx.guild_id),
+    state = eligibility if eligibility is not None else await load_server_eligibility_state(ctx=ctx, now_utc=now_utc)
+    return tuple(
+        member
+        for member in members
+        if member.membership_type == PartyMembershipType.PERMANENT
+        and state.check_restriction(user_id=member.user_id) is None
     )
-    blocked_role_ids = server_config.blocked_role_ids
-    is_guild_chunked = guild is not None and guild.chunked is True
-
-    eligible: list[PartyMember] = []
-    for member in members:
-        if member.membership_type != PartyMembershipType.PERMANENT:
-            continue
-        uid = member.user_id
-        if uid in active_timeouts:
-            continue
-
-        discord_member = guild.get_member(uid) if guild is not None else None
-        # Only treat missing cached members as departed when the guild member cache is fully chunked.
-        if is_guild_chunked and discord_member is None:
-            continue
-        if (
-            blocked_role_ids
-            and discord_member is not None
-            and is_role_blocked(
-                user=discord_member,
-                blocked_role_ids=blocked_role_ids,
-            )
-        ):
-            continue
-        eligible.append(member)
-
-    return tuple(eligible)
 
 
-async def _load_engine_candidates(
+async def load_engine_candidates(
     *,
     ctx: RotationActionContext,
     members: Sequence[PartyMember],
@@ -98,12 +147,16 @@ async def _load_engine_candidates(
     probe_end_utc: datetime,
     opt_outs: Sequence[RotationOptOut],
     now_utc: datetime,
+    eligibility: ServerEligibilityState | None = None,
+    preloaded_availability: ProjectedUsersAvailability | None = None,
+    preloaded_first_chars: Mapping[int, UserCharacter] | None = None,
 ) -> tuple[EngineCandidateSpec, ...]:
     """Loads eligible engine candidates with projected UTC availability, opt-outs, and cached ClassicRank levels."""
-    eligible_members = await _filter_eligible_roster_members(
+    eligible_members = await filter_eligible_roster_members(
         ctx=ctx,
         members=members,
         now_utc=now_utc,
+        eligibility=eligibility,
     )
     if not eligible_members:
         return ()
@@ -114,15 +167,30 @@ async def _load_engine_candidates(
         members_by_id.setdefault(member.user_id, member)
     eligible_user_ids = tuple(members_by_id.keys())
 
-    # Batch-load projected availability (including the +30m horizon probe) and first characters concurrently.
-    projected_avail, first_chars = await asyncio.gather(
-        resolve_users_availability_in_utc(
+    # Batch-load projected availability (including the +30m horizon probe) and first characters concurrently,
+    # reusing preloaded snapshots when the caller already fetched them.
+    if preloaded_availability is not None and preloaded_first_chars is not None:
+        projected_avail = preloaded_availability
+        first_chars = preloaded_first_chars
+    elif preloaded_availability is not None:
+        projected_avail = preloaded_availability
+        first_chars = await get_first_user_characters(user_ids=eligible_user_ids)
+    elif preloaded_first_chars is not None:
+        projected_avail = await resolve_users_availability_in_utc(
             user_ids=eligible_user_ids,
             window_start_utc=window_start_utc,
             window_end_utc=probe_end_utc,
-        ),
-        get_first_user_characters(user_ids=eligible_user_ids),
-    )
+        )
+        first_chars = preloaded_first_chars
+    else:
+        projected_avail, first_chars = await asyncio.gather(
+            resolve_users_availability_in_utc(
+                user_ids=eligible_user_ids,
+                window_start_utc=window_start_utc,
+                window_end_utc=probe_end_utc,
+            ),
+            get_first_user_characters(user_ids=eligible_user_ids),
+        )
 
     excluded_user_ids = (
         projected_avail.missing_timezone_user_ids
@@ -176,7 +244,7 @@ async def _load_engine_candidates(
     return tuple(candidates)
 
 
-def _build_engine_slots(*, rotation: Rotation) -> tuple[EngineSlotSpec, ...]:
+def build_engine_slots(*, rotation: Rotation) -> tuple[EngineSlotSpec, ...]:
     """Converts ORM teams and slots into immutable `EngineSlotSpec` inputs."""
     return tuple(
         EngineSlotSpec(
@@ -191,7 +259,7 @@ def _build_engine_slots(*, rotation: Rotation) -> tuple[EngineSlotSpec, ...]:
     )
 
 
-def _build_engine_shifts(*, shifts: Sequence[RotationShift]) -> tuple[EngineShift, ...]:
+def build_engine_shifts(*, shifts: Sequence[RotationShift]) -> tuple[EngineShift, ...]:
     """Converts ORM `RotationShift` rows into immutable `EngineShift` inputs."""
     return tuple(
         EngineShift(
@@ -207,7 +275,7 @@ def _build_engine_shifts(*, shifts: Sequence[RotationShift]) -> tuple[EngineShif
     )
 
 
-def _build_external_busy_spans(*, shifts: Sequence[RotationShift]) -> tuple[ExternalBusySpan, ...]:
+def build_external_busy_spans(*, shifts: Sequence[RotationShift]) -> tuple[ExternalBusySpan, ...]:
     """Converts cross-rotation ORM shift rows into server-wide `ExternalBusySpan` exclusions."""
     return tuple(
         ExternalBusySpan(
@@ -219,28 +287,19 @@ def _build_external_busy_spans(*, shifts: Sequence[RotationShift]) -> tuple[Exte
     )
 
 
-def _resolve_recompute_horizon(
-    *,
-    current_horizon: datetime | None,
-    default_horizon: datetime,
-    extend_horizon_end_utc: datetime | None,
-    recompute_start_utc: datetime,
-) -> tuple[datetime, bool]:
-    """Resolves the target horizon end UTC and whether the stored horizon must advance."""
-    # Routine live edits keep the current horizon untouched unless it fell behind the recompute cutoff.
-    if extend_horizon_end_utc is None and current_horizon is not None and current_horizon > recompute_start_utc:
-        return current_horizon, False
-
-    requested = extend_horizon_end_utc if extend_horizon_end_utc is not None else default_horizon
-    target = max(current_horizon, requested) if current_horizon is not None else requested
-    return target, (current_horizon is None or target > current_horizon)
-
-
-def is_unreachable_channel_error(*, exc: BaseException) -> bool:
-    """Returns True when `exc` indicates a Discord channel or thread is deleted, inaccessible, or locked."""
-    if not isinstance(exc, discord.HTTPException):
-        return False
-    return exc.code in UNREACHABLE_CHANNEL_ERROR_CODES
+def to_shift_writes(*, shifts: Sequence[EngineShift | PlannedNewShift]) -> tuple[RotationShiftWrite, ...]:
+    """Converts immutable engine shift plans into database `RotationShiftWrite` records."""
+    return tuple(
+        RotationShiftWrite(
+            slot_id=shift.slot_id,
+            user_id=shift.user_id,
+            start_utc=shift.start_utc,
+            end_utc=shift.end_utc,
+            source=shift.source,
+            checkin_status=shift.checkin_status,
+        )
+        for shift in shifts
+    )
 
 
 async def recompute_running_rotation_locked(
@@ -325,7 +384,7 @@ async def recompute_running_rotation_locked(
         )
 
     # Phase 2: Filter eligible roster members in memory and batch-load availability/character/rank snapshots.
-    candidates = await _load_engine_candidates(
+    candidates = await load_engine_candidates(
         ctx=ctx,
         members=snapshot.rotation.party.members,
         window_start_utc=resolved_now,
@@ -344,10 +403,10 @@ async def recompute_running_rotation_locked(
             recompute_start_utc=target_recompute_start,
             horizon_end_utc=target_horizon,
             is_initial_start=False,
-            slots=_build_engine_slots(rotation=snapshot.rotation),
+            slots=build_engine_slots(rotation=snapshot.rotation),
             candidates=candidates,
-            rotation_shifts=_build_engine_shifts(shifts=scoped_rotation_shifts),
-            other_server_shifts=_build_external_busy_spans(shifts=snapshot.other_running_server_shifts),
+            rotation_shifts=build_engine_shifts(shifts=scoped_rotation_shifts),
+            other_server_shifts=build_external_busy_spans(shifts=snapshot.other_running_server_shifts),
         )
     )
 
@@ -373,17 +432,7 @@ async def recompute_running_rotation_locked(
                 RotationShiftEndUpdate(shift_id=update.shift_id, new_end_utc=update.new_end_utc)
                 for update in plan.end_updates
             ),
-            new_shifts=tuple(
-                RotationShiftWrite(
-                    slot_id=shift.slot_id,
-                    user_id=shift.user_id,
-                    start_utc=shift.start_utc,
-                    end_utc=shift.end_utc,
-                    source=shift.source,
-                    checkin_status=shift.checkin_status,
-                )
-                for shift in plan.new_shifts
-            ),
+            new_shifts=to_shift_writes(shifts=plan.new_shifts),
         )
     except RotationStatusConflictError:
         return None
@@ -397,6 +446,33 @@ async def recompute_running_rotation_locked(
         updated_count=sync_result.updated_count,
         inserted_count=len(sync_result.inserted_shifts),
     )
+
+
+async def recompute_rotation_if_running_locked(
+    *,
+    ctx: RotationActionContext,
+    rotation: Rotation,
+    now_utc: datetime,
+) -> Rotation:
+    """Recomputes unlocked future blocks when `rotation` is running, returning the refreshed graph or fallback."""
+    if rotation.status is not RotationStatus.RUNNING:
+        return rotation
+    try:
+        recomputed = await recompute_running_rotation_locked(
+            ctx=ctx,
+            rotation_id=rotation.id,
+            now_utc=now_utc,
+        )
+    except Exception:
+        # Keep already-committed DB mutations consistent with Discord role sync and caller responses.
+        logger.exception(
+            "Live schedule recompute failed after committed mutation for rotation %s (alias=%r, server_id=%s)",
+            rotation.id,
+            rotation.party.alias,
+            ctx.guild_id,
+        )
+        return rotation
+    return recomputed.rotation if recomputed is not None else rotation
 
 
 async def recompute_running_rotation(

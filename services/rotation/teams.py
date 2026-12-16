@@ -25,6 +25,7 @@ from services.rotation.rotations import (
     to_rotation_ctx,
     validate_channel_autocomplete_args,
 )
+from services.rotation.scheduling import recompute_rotation_if_running_locked
 from services.rotation.types import (
     CreateRotationTeamOutcome,
     DeleteRotationTeamOutcome,
@@ -191,12 +192,13 @@ async def delete_rotation_team(
             raw_team=TeamRef.by_id(team_id),
         )
 
+        locked_now = resolve_now(curr_time=rotation_ctx.curr_time)
         try:
             res = await delete_rotation_team_record(
                 rotation_id=loaded.id,
                 server_id=rotation_ctx.guild_id,
                 team_id=resolved_team.id,
-                curr_time=resolve_now(curr_time=rotation_ctx.curr_time),
+                curr_time=locked_now,
             )
         except RotationLastSlotGuardError as err:
             raise RotationError.last_slotted_team_running(
@@ -210,8 +212,17 @@ async def delete_rotation_team(
                 alias=loaded.party.alias,
             )
 
+        # Removing a slotted team frees its former holders to cover other open slots.
+        updated = res.rotation
+        if res.deleted_slot_count > 0:
+            updated = await recompute_rotation_if_running_locked(
+                ctx=rotation_ctx,
+                rotation=updated,
+                now_utc=locked_now,
+            )
+
     return DeleteRotationTeamOutcome(
-        rotation=res.rotation,
+        rotation=updated,
         deleted_team=res.deleted_team,
         deleted_slot_count=res.deleted_slot_count,
     )

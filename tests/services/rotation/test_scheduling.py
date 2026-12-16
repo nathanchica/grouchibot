@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -17,24 +18,44 @@ from data.rotation.constants import (
     RotationStatus,
 )
 from data.rotation.models import RotationOptOut, RotationShift, RotationSlot
-from data.rotation.types import RotationSchedulingSnapshot, RotationShiftEndUpdate, SyncRotationShiftsResult
+from data.rotation.types import (
+    CreateRotationSlotResult,
+    DeleteRotationSlotResult,
+    DeleteRotationTeamResult,
+    RotationSchedulingSnapshot,
+    RotationShiftEndUpdate,
+    SetRotationSlotPrioritiesResult,
+    SyncRotationShiftsResult,
+)
 from data.timeout.models import UserTimeout
 from services.availability import projection as availability_projection
 from services.context import GuildContext
+from services.rotation import members as rotation_members
 from services.rotation import scheduling as rotation_scheduling
+from services.rotation import slots as rotation_slots
+from services.rotation import teams as rotation_teams
+from services.rotation.members import (
+    add_members_to_rotation,
+    join_server_rotation,
+    leave_server_rotation,
+    remove_member_from_rotation,
+)
 from services.rotation.scheduling import (
-    _filter_eligible_roster_members,
-    _load_engine_candidates,
-    is_unreachable_channel_error,
+    filter_eligible_roster_members,
+    load_engine_candidates,
+    recompute_rotation_if_running_locked,
     recompute_running_rotation,
     recompute_running_rotation_locked,
 )
+from services.rotation.slots import add_rotation_slot, delete_rotation_slot, update_slot_priorities
+from services.rotation.teams import delete_rotation_team
 from services.rotation.types import (
     AutoStopRotationOutcome,
     InitialSlotAssignment,
     RecomputeRotationScheduleResult,
     RotationActionContext,
     RotationPrerequisiteFailure,
+    RotationRef,
     SkippedSeedWarning,
     StartRotationOutcome,
     StopRotationOutcome,
@@ -46,8 +67,10 @@ from tests.factories import (
     make_server_config,
 )
 from tests.services.rotation.helpers import (
+    ADMIN_ROLE_ID,
     CHANNEL_ID_1,
     GUILD_ID,
+    LEADER_ID,
     USER_2_ID,
     USER_3_ID,
     USER_4_ID,
@@ -73,43 +96,6 @@ def _patch_scheduling_deps(*, monkeypatch: pytest.MonkeyPatch, store: InMemoryRo
     monkeypatch.setattr(rotation_scheduling, "get_cached_server_config", store.get_server_config)
     monkeypatch.setattr(rotation_scheduling, "get_first_user_characters", store.get_first_user_characters)
     monkeypatch.setattr(availability_projection, "get_users_availability", store.get_users_availability)
-
-
-def _make_http_exception(*, cls: type[discord.HTTPException], status: int, code: int) -> discord.HTTPException:
-    response = MagicMock()
-    response.status = status
-    response.reason = "Error"
-    return cls(response, {"code": code, "message": "Discord API error"})
-
-
-def test_is_unreachable_channel_error_matrix() -> None:
-    assert is_unreachable_channel_error(
-        exc=_make_http_exception(cls=discord.NotFound, status=404, code=10003),
-    )
-    assert is_unreachable_channel_error(
-        exc=_make_http_exception(cls=discord.Forbidden, status=403, code=50001),
-    )
-    assert is_unreachable_channel_error(
-        exc=_make_http_exception(cls=discord.Forbidden, status=403, code=50013),
-    )
-    assert is_unreachable_channel_error(
-        exc=_make_http_exception(cls=discord.HTTPException, status=400, code=50083),
-    )
-
-    # Non-channel Discord HTTP errors and generic exceptions must not trigger auto-stop.
-    assert not is_unreachable_channel_error(
-        exc=_make_http_exception(cls=discord.NotFound, status=404, code=10008),
-    )
-    assert not is_unreachable_channel_error(
-        exc=_make_http_exception(cls=discord.Forbidden, status=403, code=50007),
-    )
-    assert not is_unreachable_channel_error(
-        exc=_make_http_exception(cls=discord.HTTPException, status=500, code=0),
-    )
-    assert not is_unreachable_channel_error(
-        exc=_make_http_exception(cls=discord.HTTPException, status=429, code=0),
-    )
-    assert not is_unreachable_channel_error(exc=RuntimeError("network glitch"))
 
 
 def test_scheduling_and_lifecycle_dtos() -> None:
@@ -216,7 +202,7 @@ async def test_filter_eligible_roster_members_chunked_timeouts_and_blocked_roles
     bot.get_guild = MagicMock(return_value=chunked_guild)
     ctx_via_bot = RotationActionContext(guild_id=GUILD_ID, guild=None, bot=bot, curr_time=NOW)
 
-    eligible_chunked = await _filter_eligible_roster_members(
+    eligible_chunked = await filter_eligible_roster_members(
         ctx=ctx_via_bot,
         members=members,
         now_utc=NOW,
@@ -229,7 +215,7 @@ async def test_filter_eligible_roster_members_chunked_timeouts_and_blocked_roles
     unchunked_guild.chunked = False
     ctx_unchunked = RotationActionContext(guild_id=GUILD_ID, guild=unchunked_guild, curr_time=NOW)
 
-    eligible_unchunked = await _filter_eligible_roster_members(
+    eligible_unchunked = await filter_eligible_roster_members(
         ctx=ctx_unchunked,
         members=members,
         now_utc=NOW,
@@ -340,7 +326,7 @@ async def test_load_engine_candidates_filters_prereqs_and_loads_cached_levels_an
     ctx = RotationActionContext(guild_id=GUILD_ID, guild=guild, curr_time=NOW)
     probe_end = NOW + timedelta(hours=24, minutes=30)
 
-    candidates = await _load_engine_candidates(
+    candidates = await load_engine_candidates(
         ctx=ctx,
         members=members,
         window_start_utc=NOW,
@@ -661,7 +647,7 @@ async def test_filter_eligible_roster_members_empty_and_no_guild_timeout(
     monkeypatch.setattr(rotation_scheduling, "get_cached_server_config", config_mock)
 
     ctx = RotationActionContext(guild_id=GUILD_ID, guild=None, bot=None, curr_time=NOW)
-    assert await _filter_eligible_roster_members(ctx=ctx, members=(), now_utc=NOW) == ()
+    assert await filter_eligible_roster_members(ctx=ctx, members=(), now_utc=NOW) == ()
     timeouts_mock.assert_not_awaited()
     config_mock.assert_not_awaited()
 
@@ -670,7 +656,7 @@ async def test_filter_eligible_roster_members_empty_and_no_guild_timeout(
         make_party_member(party_id=rot_id, user_id=USER_2_ID, joined_at=NOW),
         make_party_member(party_id=rot_id, user_id=USER_3_ID, joined_at=NOW),
     )
-    eligible = await _filter_eligible_roster_members(ctx=ctx, members=members, now_utc=NOW)
+    eligible = await filter_eligible_roster_members(ctx=ctx, members=members, now_utc=NOW)
     assert [m.user_id for m in eligible] == [USER_2_ID]
 
 
@@ -809,3 +795,319 @@ async def test_recompute_running_rotation_edge_cases_and_straddling_end_updates(
         expected_status=RotationStatus.RUNNING,
     )
     assert await recompute_running_rotation_locked(ctx=ctx, rotation_id=rot_id, now_utc=NOW) is None
+
+
+async def test_recompute_rotation_if_running_locked_refresh_and_error_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    guild = make_guild_with_roles()
+    ctx = RotationActionContext(bot=MagicMock(spec=discord.Client), guild_id=GUILD_ID, guild=guild, curr_time=NOW)
+    stopped_rot = make_rotation(
+        id=uuid4(),
+        server_id=GUILD_ID,
+        channel_id=CHANNEL_ID_1,
+        leader_ids=(LEADER_ID,),
+        status=RotationStatus.STOPPED,
+    )
+    running_rot = make_rotation(
+        id=uuid4(),
+        server_id=GUILD_ID,
+        channel_id=CHANNEL_ID_1,
+        leader_ids=(LEADER_ID,),
+        status=RotationStatus.RUNNING,
+    )
+    refreshed_rot = make_rotation(
+        id=running_rot.id,
+        server_id=GUILD_ID,
+        channel_id=CHANNEL_ID_1,
+        leader_ids=(LEADER_ID,),
+        status=RotationStatus.RUNNING,
+        horizon_end_utc=NOW + timedelta(hours=25),
+    )
+
+    recompute_mock = AsyncMock(
+        return_value=RecomputeRotationScheduleResult(
+            rotation=refreshed_rot,
+            horizon_end_utc=NOW + timedelta(hours=25),
+            deleted_count=0,
+            updated_count=0,
+            inserted_count=1,
+        )
+    )
+    monkeypatch.setattr(rotation_scheduling, "recompute_running_rotation_locked", recompute_mock)
+
+    # Stopped rotation skips recompute and returns original object.
+    assert await recompute_rotation_if_running_locked(ctx=ctx, rotation=stopped_rot, now_utc=NOW) is stopped_rot
+    recompute_mock.assert_not_awaited()
+
+    # Running rotation returns refreshed rotation from RecomputeRotationScheduleResult.
+    result = await recompute_rotation_if_running_locked(ctx=ctx, rotation=running_rot, now_utc=NOW)
+    assert result is refreshed_rot
+    recompute_mock.assert_awaited_once_with(ctx=ctx, rotation_id=running_rot.id, now_utc=NOW)
+
+    # None result falls back to original rotation.
+    recompute_mock.reset_mock()
+    recompute_mock.return_value = None
+    assert await recompute_rotation_if_running_locked(ctx=ctx, rotation=running_rot, now_utc=NOW) is running_rot
+
+    # Unexpected exception is logged and isolated so committed mutations still complete.
+    recompute_mock.side_effect = RuntimeError("db glitch")
+    with caplog.at_level(logging.ERROR, logger=rotation_scheduling.__name__):
+        fallback = await recompute_rotation_if_running_locked(ctx=ctx, rotation=running_rot, now_utc=NOW)
+    assert fallback is running_rot
+    assert "Live schedule recompute failed after committed mutation" in caplog.text
+
+
+async def test_live_recompute_wired_into_all_four_member_mutations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = InMemoryRotationDataStore(admin_role_ids=(ADMIN_ROLE_ID,))
+    store.server_configs[GUILD_ID] = make_server_config(server_id=GUILD_ID, admin_role_ids=(ADMIN_ROLE_ID,))
+    patch_rotation_data_layer(monkeypatch=monkeypatch, store=store)
+    monkeypatch.setattr(rotation_members, "increment_metric", lambda **kwargs: None)
+    monkeypatch.setattr(rotation_members, "schedule_classicrank_warmup", lambda **kwargs: None)
+
+    recompute_calls: list[dict[str, object]] = []
+    refreshed_horizon = NOW + timedelta(hours=26)
+
+    async def _fake_recompute(
+        *, ctx: RotationActionContext, rotation_id, now_utc: datetime, **kwargs: object
+    ) -> RecomputeRotationScheduleResult | None:
+        assert ctx.locks.is_locked(ctx.guild_id)
+        recompute_calls.append({"rotation_id": rotation_id, "now_utc": now_utc})
+        current = store.rotations.get(rotation_id)
+        if current is None:
+            return None
+        updated_rot = make_rotation(
+            id=current.id,
+            server_id=current.server_id,
+            channel_id=current.party.channel_id or CHANNEL_ID_1,
+            leader_ids=tuple(current.party.leader_ids),
+            members=tuple(current.party.members),
+            status=current.status,
+            horizon_end_utc=refreshed_horizon,
+        )
+        return RecomputeRotationScheduleResult(
+            rotation=updated_rot,
+            horizon_end_utc=refreshed_horizon,
+            deleted_count=0,
+            updated_count=0,
+            inserted_count=1,
+        )
+
+    monkeypatch.setattr(rotation_scheduling, "recompute_running_rotation_locked", _fake_recompute)
+
+    seed_eligible_user(store=store, user_id=USER_2_ID, character_name="JoinerTwo", curr_time=NOW)
+    seed_eligible_user(store=store, user_id=USER_3_ID, character_name="AdderThree", curr_time=NOW)
+    leader = make_member(user_id=LEADER_ID)
+    m2 = make_member(user_id=USER_2_ID)
+    m3 = make_member(user_id=USER_3_ID)
+    m4 = make_member(user_id=USER_4_ID)  # lacks prerequisites -> ineligible for member add no-op
+    guild = make_guild_with_roles(members=[leader, m2, m3, m4])
+    ctx = GuildContext(guild_id=GUILD_ID, guild=guild, curr_time=NOW)
+
+    for status, expect_recompute in ((RotationStatus.RUNNING, True), (RotationStatus.STOPPED, False)):
+        rot_id = uuid4()
+        rot = make_rotation(
+            id=rot_id,
+            server_id=GUILD_ID,
+            channel_id=CHANNEL_ID_1,
+            leader_ids=(LEADER_ID,),
+            members=(make_party_member(party_id=rot_id, user_id=LEADER_ID, joined_at=NOW),),
+            status=status,
+        )
+        store.rotations[rot_id] = rot
+        expected_calls = [{"rotation_id": rot_id, "now_utc": NOW}] if expect_recompute else []
+
+        # 1. join_server_rotation
+        recompute_calls.clear()
+        join_res = await join_server_rotation(ctx=ctx, actor=m2, rotation=RotationRef.by_id(rot_id))
+        assert recompute_calls == expected_calls
+        assert join_res.rotation.horizon_end_utc == (refreshed_horizon if expect_recompute else None)
+
+        # 2. leave_server_rotation
+        recompute_calls.clear()
+        leave_res = await leave_server_rotation(ctx=ctx, actor=m2, rotation=RotationRef.by_id(rot_id))
+        assert recompute_calls == expected_calls
+        assert leave_res.rotation.horizon_end_utc == (refreshed_horizon if expect_recompute else None)
+
+        # 3a. add_members_to_rotation with 0 eligible -> never calls recompute even when RUNNING
+        recompute_calls.clear()
+        await add_members_to_rotation(ctx=ctx, actor=leader, rotation=RotationRef.by_id(rot_id), targets=(m4,))
+        assert recompute_calls == []
+
+        # 3b. add_members_to_rotation with eligible added_user_ids -> calls recompute only when RUNNING
+        recompute_calls.clear()
+        add_res = await add_members_to_rotation(
+            ctx=ctx, actor=leader, rotation=RotationRef.by_id(rot_id), targets=(m3,)
+        )
+        assert recompute_calls == expected_calls
+        assert add_res.rotation.horizon_end_utc == (refreshed_horizon if expect_recompute else None)
+
+        # 4. remove_member_from_rotation
+        recompute_calls.clear()
+        remove_res = await remove_member_from_rotation(
+            ctx=ctx, actor=leader, rotation=RotationRef.by_id(rot_id), target=m3
+        )
+        assert recompute_calls == expected_calls
+        assert remove_res.rotation.horizon_end_utc == (refreshed_horizon if expect_recompute else None)
+
+
+async def test_live_recompute_wired_into_team_and_slot_mutations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    leader = make_member(user_id=LEADER_ID)
+    m2 = make_member(user_id=USER_2_ID)
+    guild = make_guild_with_roles(members=[leader, m2])
+    ctx = GuildContext(guild_id=GUILD_ID, guild=guild, curr_time=NOW)
+
+    recompute_calls: list[dict[str, object]] = []
+    refreshed_horizon = NOW + timedelta(hours=26)
+
+    async def _track_recompute(
+        *, ctx: RotationActionContext, rotation_id, now_utc: datetime, **kwargs: object
+    ) -> RecomputeRotationScheduleResult:
+        assert ctx.locks.is_locked(ctx.guild_id)
+        recompute_calls.append({"rotation_id": rotation_id, "now_utc": now_utc})
+        refreshed_rot = make_rotation(
+            id=rotation_id,
+            server_id=GUILD_ID,
+            channel_id=CHANNEL_ID_1,
+            leader_ids=(LEADER_ID,),
+            status=RotationStatus.RUNNING,
+            horizon_end_utc=refreshed_horizon,
+        )
+        return RecomputeRotationScheduleResult(
+            rotation=refreshed_rot,
+            horizon_end_utc=refreshed_horizon,
+            deleted_count=0,
+            updated_count=0,
+            inserted_count=1,
+        )
+
+    monkeypatch.setattr(rotation_scheduling, "recompute_running_rotation_locked", _track_recompute)
+
+    for status, expect_recompute in ((RotationStatus.RUNNING, True), (RotationStatus.STOPPED, False)):
+        rot_id = uuid4()
+        team1_id = uuid4()
+        team2_id = uuid4()
+        slot1 = RotationSlot(id=uuid4(), team_id=team1_id, name="Main", sort_order=1, created_at=NOW, updated_at=NOW)
+        slot2 = RotationSlot(id=uuid4(), team_id=team2_id, name="Side", sort_order=1, created_at=NOW, updated_at=NOW)
+        team1 = make_rotation_team(id=team1_id, rotation_id=rot_id, name="Team 1", sort_order=1, slots=(slot1,))
+        team2 = make_rotation_team(id=team2_id, rotation_id=rot_id, name="Team 2", sort_order=2, slots=(slot2,))
+        empty_team = make_rotation_team(id=uuid4(), rotation_id=rot_id, name="Empty", sort_order=3, slots=())
+        rot = make_rotation(
+            id=rot_id,
+            server_id=GUILD_ID,
+            channel_id=CHANNEL_ID_1,
+            leader_ids=(LEADER_ID,),
+            status=status,
+            teams=(team1, team2, empty_team),
+        )
+        expected_calls = [{"rotation_id": rot_id, "now_utc": NOW}] if expect_recompute else []
+
+        # 5a. delete_rotation_team with deleted_slot_count == 0 -> skips recompute even when RUNNING
+        monkeypatch.setattr(rotation_teams, "load_rotation", AsyncMock(return_value=rot))
+        monkeypatch.setattr(rotation_teams, "ensure_rotation_leader_or_admin", AsyncMock())
+        monkeypatch.setattr(
+            rotation_teams,
+            "delete_rotation_team_record",
+            AsyncMock(
+                return_value=DeleteRotationTeamResult(rotation=rot, deleted_team=empty_team, deleted_slot_count=0)
+            ),
+        )
+        recompute_calls.clear()
+        await delete_rotation_team(ctx=ctx, actor=leader, rotation=RotationRef.by_id(rot_id), team_id=empty_team.id)
+        assert recompute_calls == []
+
+        # 5b. delete_rotation_team with deleted_slot_count > 0 -> invokes recompute only when RUNNING
+        monkeypatch.setattr(
+            rotation_teams,
+            "delete_rotation_team_record",
+            AsyncMock(return_value=DeleteRotationTeamResult(rotation=rot, deleted_team=team2, deleted_slot_count=1)),
+        )
+        recompute_calls.clear()
+        del_team_res = await delete_rotation_team(
+            ctx=ctx, actor=leader, rotation=RotationRef.by_id(rot_id), team_id=team2.id
+        )
+        assert recompute_calls == expected_calls
+        assert del_team_res.rotation.horizon_end_utc == (refreshed_horizon if expect_recompute else None)
+
+        # 6. add_rotation_slot -> invokes recompute only when RUNNING
+        monkeypatch.setattr(rotation_slots, "load_rotation", AsyncMock(return_value=rot))
+        monkeypatch.setattr(rotation_slots, "ensure_rotation_leader_or_admin", AsyncMock())
+        new_slot = RotationSlot(
+            id=uuid4(), team_id=team1_id, name="Added", sort_order=2, created_at=NOW, updated_at=NOW
+        )
+        monkeypatch.setattr(
+            rotation_slots,
+            "create_rotation_slot",
+            AsyncMock(return_value=CreateRotationSlotResult(rotation=rot, team=team1, slot=new_slot)),
+        )
+        recompute_calls.clear()
+        add_slot_res = await add_rotation_slot(
+            ctx=ctx, actor=leader, rotation=RotationRef.by_id(rot_id), name="Added", team="Team 1"
+        )
+        assert recompute_calls == expected_calls
+        assert add_slot_res.rotation.horizon_end_utc == (refreshed_horizon if expect_recompute else None)
+
+        # 7. delete_rotation_slot -> invokes recompute only when RUNNING
+        monkeypatch.setattr(
+            rotation_slots,
+            "delete_rotation_slot_record",
+            AsyncMock(return_value=DeleteRotationSlotResult(rotation=rot, team=team1, deleted_slot=slot1)),
+        )
+        recompute_calls.clear()
+        del_slot_res = await delete_rotation_slot(
+            ctx=ctx, actor=leader, rotation=RotationRef.by_id(rot_id), slot_id=slot1.id
+        )
+        assert recompute_calls == expected_calls
+        assert del_slot_res.rotation.horizon_end_utc == (refreshed_horizon if expect_recompute else None)
+
+        # 8a. update_slot_priorities unchanged (same set in different order) -> skips recompute even when RUNNING
+        monkeypatch.setattr(
+            rotation_slots,
+            "set_rotation_slot_priorities",
+            AsyncMock(
+                return_value=SetRotationSlotPrioritiesResult(
+                    rotation=rot,
+                    slot=slot1,
+                    priority_user_ids=(USER_2_ID, LEADER_ID),
+                    previous_priority_user_ids=(LEADER_ID, USER_2_ID),
+                )
+            ),
+        )
+        recompute_calls.clear()
+        await update_slot_priorities(
+            ctx=ctx,
+            actor=leader,
+            rotation=RotationRef.by_id(rot_id),
+            slot_id=slot1.id,
+            user_ids=(USER_2_ID, LEADER_ID),
+        )
+        assert recompute_calls == []
+
+        # 8b. update_slot_priorities changed -> invokes recompute only when RUNNING
+        monkeypatch.setattr(
+            rotation_slots,
+            "set_rotation_slot_priorities",
+            AsyncMock(
+                return_value=SetRotationSlotPrioritiesResult(
+                    rotation=rot,
+                    slot=slot1,
+                    priority_user_ids=(USER_2_ID,),
+                    previous_priority_user_ids=(),
+                )
+            ),
+        )
+        recompute_calls.clear()
+        prio_res = await update_slot_priorities(
+            ctx=ctx,
+            actor=leader,
+            rotation=RotationRef.by_id(rot_id),
+            slot_id=slot1.id,
+            user_ids=(USER_2_ID,),
+        )
+        assert recompute_calls == expected_calls
+        assert prio_res.rotation.horizon_end_utc == (refreshed_horizon if expect_recompute else None)
