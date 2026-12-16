@@ -3,7 +3,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Protocol, cast
+from typing import Final, Protocol, cast
 
 import discord
 
@@ -15,6 +15,7 @@ from data.classicrank.models import ClassicRankDailyHistoryRecord
 from data.classicrank.mutations import create_classicrank_daily_histories, create_daily_levelup_post
 from data.classicrank.queries import (
     get_classicrank_daily_history_for_day,
+    get_daily_levelup_post_server_ids,
     get_latest_prior_classicrank_history,
 )
 from data.classicrank.validators import (
@@ -31,6 +32,7 @@ from services.classicrank.client import ClassicRankClient
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 from services.common import get_embed_color, resolve_now
 from utils.avatars import resolve_avatar_urls
+from utils.lock import KeyedAsyncLock
 from utils.perms import has_any_role
 from views.classicrank.levelup_image import (
     DAILY_LEVELUP_EMBED_TITLE,
@@ -41,6 +43,9 @@ from views.classicrank.levelup_image import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Serialize in-process delivery per (server_id, utc_day) so concurrent passes cannot both send embeds.
+DEFAULT_DAILY_LEVELUP_POST_LOCKS: Final[KeyedAsyncLock[tuple[int, date]]] = KeyedAsyncLock()
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +92,7 @@ class DailyLevelupPostStatus(StrEnum):
 
     POSTED = "posted"
     NO_LEVELUPS = "no_levelups"
+    SKIPPED_ALREADY_POSTED = "skipped_already_posted"
     SKIPPED_INCOMPLETE_CONFIG = "skipped_incomplete_config"
     SKIPPED_MISSING_CHANNEL = "skipped_missing_channel"
     SKIPPED_MISSING_PERMISSIONS = "skipped_missing_permissions"
@@ -111,10 +117,11 @@ class DailyLevelupPostResult:
 
     @property
     def is_completed(self) -> bool:
-        """Returns True when today's server run completed (`POSTED` or `NO_LEVELUPS`)."""
+        """Returns True when today's server run completed (`POSTED`, `NO_LEVELUPS`, or `SKIPPED_ALREADY_POSTED`)."""
         return self.status in (
             DailyLevelupPostStatus.POSTED,
             DailyLevelupPostStatus.NO_LEVELUPS,
+            DailyLevelupPostStatus.SKIPPED_ALREADY_POSTED,
         )
 
 
@@ -643,6 +650,7 @@ async def post_guild_daily_levelups(
     registered_rows: Sequence[UserCharacter] | None = None,
     today_history: Mapping[str, ClassicRankDailyHistoryRecord] | None = None,
     prior_history: Mapping[str, ClassicRankDailyHistoryRecord] | None = None,
+    locks: KeyedAsyncLock[tuple[int, date]] = DEFAULT_DAILY_LEVELUP_POST_LOCKS,
 ) -> DailyLevelupPostResult:
     """Computes, renders, delivers, and records daily level-up announcements for one Discord guild."""
     resolved_now, target_day, normalized_world = _resolve_daily_levelup_context(
@@ -667,115 +675,131 @@ async def post_guild_daily_levelups(
     messages_sent = 0
 
     try:
-        # Phase 1: Compute eligible members' level-up diff for today against their latest prior snapshot.
-        diff = await compute_guild_daily_levelups(
-            guild=guild,
-            config=config,
-            utc_day=target_day,
-            curr_time=resolved_now,
-            world=normalized_world,
-            registered_rows=registered_rows,
-            today_history=today_history,
-            prior_history=prior_history,
-        )
-        levelup_count = diff.total_count
-        page_count = diff.page_count
+        # Hold a per-server/per-day in-process lock across the pre-check, Discord send, and DB completion write
+        # so overlapping calls cannot both pass the check before the first finishes recording the day's row.
+        async with locks.acquire((guild.id, target_day)):
+            posted_server_ids = await get_daily_levelup_post_server_ids(utc_day=target_day)
+            if guild.id in posted_server_ids:
+                logger.debug(
+                    "Skipping daily level-up post for server %s on %s: already posted",
+                    guild.id,
+                    target_day.isoformat(),
+                )
+                return DailyLevelupPostResult(
+                    server_id=guild.id,
+                    utc_day=target_day,
+                    status=DailyLevelupPostStatus.SKIPPED_ALREADY_POSTED,
+                )
 
-        # Record a zero-count completion row when nobody leveled up so restarts never re-evaluate today.
-        if not diff.rows:
+            # Phase 1: Compute eligible members' level-up diff for today against their latest prior snapshot.
+            diff = await compute_guild_daily_levelups(
+                guild=guild,
+                config=config,
+                utc_day=target_day,
+                curr_time=resolved_now,
+                world=normalized_world,
+                registered_rows=registered_rows,
+                today_history=today_history,
+                prior_history=prior_history,
+            )
+            levelup_count = diff.total_count
+            page_count = diff.page_count
+
+            # Record a zero-count completion row when nobody leveled up so restarts never re-evaluate today.
+            if not diff.rows:
+                post_record = await create_daily_levelup_post(
+                    server_id=guild.id,
+                    utc_day=target_day,
+                    levelup_count=0,
+                    posted_at=resolved_now,
+                )
+                return DailyLevelupPostResult(
+                    server_id=guild.id,
+                    utc_day=target_day,
+                    status=DailyLevelupPostStatus.NO_LEVELUPS,
+                    levelup_count=0,
+                    page_count=0,
+                    messages_sent=0,
+                    recorded=post_record is not None,
+                )
+
+            # Phase 2: Resolve the configured channel and confirm the bot has send, embed, and file permissions.
+            channel = await _resolve_guild_channel(guild=guild, channel_id=config.channel_id)
+            if channel is None:
+                return DailyLevelupPostResult(
+                    server_id=guild.id,
+                    utc_day=target_day,
+                    status=DailyLevelupPostStatus.SKIPPED_MISSING_CHANNEL,
+                    levelup_count=levelup_count,
+                    page_count=page_count,
+                )
+
+            missing_permissions = _get_missing_channel_permissions(guild=guild, channel=channel)
+            if missing_permissions:
+                logger.warning(
+                    "Skipping daily level-up post for server %s in channel %s: missing permissions (%s)",
+                    guild.id,
+                    config.channel_id,
+                    ", ".join(missing_permissions),
+                )
+                return DailyLevelupPostResult(
+                    server_id=guild.id,
+                    utc_day=target_day,
+                    status=DailyLevelupPostStatus.SKIPPED_MISSING_PERMISSIONS,
+                    levelup_count=levelup_count,
+                    page_count=page_count,
+                    missing_permissions=missing_permissions,
+                )
+
+            # Phase 3: Render all page cards upfront before sending, then deliver sequentially and log completion.
+            embed_color = await get_embed_color(guild_id=guild.id)
+            rendered_pages = await _render_daily_levelup_pages(
+                guild_id=guild.id,
+                pages=diff.pages,
+                message=config.message,
+                embed_color=embed_color,
+            )
+            if rendered_pages is None:
+                return DailyLevelupPostResult(
+                    server_id=guild.id,
+                    utc_day=target_day,
+                    status=DailyLevelupPostStatus.FAILED_RENDER,
+                    levelup_count=levelup_count,
+                    page_count=page_count,
+                )
+
+            messages_sent, send_error = await _deliver_rendered_pages(
+                guild_id=guild.id,
+                channel_id=config.channel_id,
+                channel=channel,
+                rendered_pages=rendered_pages,
+            )
+            if send_error is not None:
+                return DailyLevelupPostResult(
+                    server_id=guild.id,
+                    utc_day=target_day,
+                    status=DailyLevelupPostStatus.FAILED_SEND,
+                    levelup_count=levelup_count,
+                    page_count=page_count,
+                    messages_sent=messages_sent,
+                    error=send_error,
+                )
+
             post_record = await create_daily_levelup_post(
                 server_id=guild.id,
                 utc_day=target_day,
-                levelup_count=0,
+                levelup_count=levelup_count,
                 posted_at=resolved_now,
             )
             return DailyLevelupPostResult(
                 server_id=guild.id,
                 utc_day=target_day,
-                status=DailyLevelupPostStatus.NO_LEVELUPS,
-                levelup_count=0,
-                page_count=0,
-                messages_sent=0,
-                recorded=post_record is not None,
-            )
-
-        # Phase 2: Resolve the configured channel and confirm the bot has send, embed, and file permissions.
-        channel = await _resolve_guild_channel(guild=guild, channel_id=config.channel_id)
-        if channel is None:
-            return DailyLevelupPostResult(
-                server_id=guild.id,
-                utc_day=target_day,
-                status=DailyLevelupPostStatus.SKIPPED_MISSING_CHANNEL,
-                levelup_count=levelup_count,
-                page_count=page_count,
-            )
-
-        missing_permissions = _get_missing_channel_permissions(guild=guild, channel=channel)
-        if missing_permissions:
-            logger.warning(
-                "Skipping daily level-up post for server %s in channel %s: missing permissions (%s)",
-                guild.id,
-                config.channel_id,
-                ", ".join(missing_permissions),
-            )
-            return DailyLevelupPostResult(
-                server_id=guild.id,
-                utc_day=target_day,
-                status=DailyLevelupPostStatus.SKIPPED_MISSING_PERMISSIONS,
-                levelup_count=levelup_count,
-                page_count=page_count,
-                missing_permissions=missing_permissions,
-            )
-
-        # Phase 3: Render all page cards upfront before sending, then deliver sequentially and log completion.
-        embed_color = await get_embed_color(guild_id=guild.id)
-        rendered_pages = await _render_daily_levelup_pages(
-            guild_id=guild.id,
-            pages=diff.pages,
-            message=config.message,
-            embed_color=embed_color,
-        )
-        if rendered_pages is None:
-            return DailyLevelupPostResult(
-                server_id=guild.id,
-                utc_day=target_day,
-                status=DailyLevelupPostStatus.FAILED_RENDER,
-                levelup_count=levelup_count,
-                page_count=page_count,
-            )
-
-        messages_sent, send_error = await _deliver_rendered_pages(
-            guild_id=guild.id,
-            channel_id=config.channel_id,
-            channel=channel,
-            rendered_pages=rendered_pages,
-        )
-        if send_error is not None:
-            return DailyLevelupPostResult(
-                server_id=guild.id,
-                utc_day=target_day,
-                status=DailyLevelupPostStatus.FAILED_SEND,
+                status=DailyLevelupPostStatus.POSTED,
                 levelup_count=levelup_count,
                 page_count=page_count,
                 messages_sent=messages_sent,
-                error=send_error,
+                recorded=post_record is not None,
             )
-
-        post_record = await create_daily_levelup_post(
-            server_id=guild.id,
-            utc_day=target_day,
-            levelup_count=levelup_count,
-            posted_at=resolved_now,
-        )
-        return DailyLevelupPostResult(
-            server_id=guild.id,
-            utc_day=target_day,
-            status=DailyLevelupPostStatus.POSTED,
-            levelup_count=levelup_count,
-            page_count=page_count,
-            messages_sent=messages_sent,
-            recorded=post_record is not None,
-        )
     except Exception as err:
         # Isolate per-server unexpected failures so callers iterating across guilds keep progressing.
         logger.exception("Unexpected error during daily level-up delivery for server %s", guild.id)

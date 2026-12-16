@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import UTC, date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
@@ -30,6 +31,7 @@ from services.classicrank.types import (
     ClassicRankLookupResult,
     ClassicRankLookupSource,
 )
+from utils.lock import KeyedAsyncLock
 from views.classicrank.levelup_image import DAILY_LEVELUP_EMBED_TITLE
 
 
@@ -635,24 +637,28 @@ async def test_post_guild_daily_levelups_incomplete_config_and_zero_levelups(
     channel = _make_channel(channel_id=222)
     guild = _make_guild(server_id=111, channel=channel)
 
+    posted_ids_mock = AsyncMock(return_value=set())
+    monkeypatch.setattr(daily_levelups, "get_daily_levelup_post_server_ids", posted_ids_mock)
     create_post_mock = AsyncMock(
         return_value=DailyLevelupPostRecord(server_id=111, utc_day=today, levelup_count=0, posted_at=curr_time)
     )
     monkeypatch.setattr(daily_levelups, "create_daily_levelup_post", create_post_mock)
 
-    # 1. Channel missing -> incomplete config (no send, no post recorded).
+    # 1. Channel missing -> incomplete config (no DB queries, no send, no post recorded).
     no_channel_cfg = _make_daily_levelup_config(server_id=111, channel_id=None, allowed_role_ids=(333,))
     res_no_chan = await post_guild_daily_levelups(guild=guild, config=no_channel_cfg, curr_time=curr_time)
     assert res_no_chan.status is DailyLevelupPostStatus.SKIPPED_INCOMPLETE_CONFIG
     assert res_no_chan.is_completed is False
     channel.send.assert_not_awaited()
+    posted_ids_mock.assert_not_awaited()
     create_post_mock.assert_not_awaited()
 
-    # 2. Roles missing -> incomplete config (no send, no post recorded).
+    # 2. Roles missing -> incomplete config (no DB queries, no send, no post recorded).
     no_roles_cfg = _make_daily_levelup_config(server_id=111, channel_id=222, allowed_role_ids=())
     res_no_roles = await post_guild_daily_levelups(guild=guild, config=no_roles_cfg, curr_time=curr_time)
     assert res_no_roles.status is DailyLevelupPostStatus.SKIPPED_INCOMPLETE_CONFIG
     channel.send.assert_not_awaited()
+    posted_ids_mock.assert_not_awaited()
     create_post_mock.assert_not_awaited()
 
     # 3. Complete config with 0 level-ups -> no Discord send, records levelup_count=0.
@@ -683,6 +689,7 @@ async def test_post_guild_daily_levelups_single_and_multipage_embeds_and_attachm
     channel = _make_channel(channel_id=222)
     guild = _make_guild(server_id=111, members={1: member}, channel=channel)
 
+    monkeypatch.setattr(daily_levelups, "get_daily_levelup_post_server_ids", AsyncMock(return_value=set()))
     monkeypatch.setattr(daily_levelups, "get_embed_color", AsyncMock(return_value=0x33AAFF))
     create_post_mock = AsyncMock(
         return_value=DailyLevelupPostRecord(server_id=111, utc_day=today, levelup_count=15, posted_at=curr_time)
@@ -813,6 +820,7 @@ async def test_post_guild_daily_levelups_channel_fallback_permissions_and_failur
         "twochar": _make_history_record(name="TwoChar", utc_day=yesterday, level=70),
     }
 
+    monkeypatch.setattr(daily_levelups, "get_daily_levelup_post_server_ids", AsyncMock(return_value=set()))
     monkeypatch.setattr(daily_levelups, "get_embed_color", AsyncMock(return_value=0xFF8800))
     create_post_mock = AsyncMock(
         return_value=DailyLevelupPostRecord(server_id=222, utc_day=today, levelup_count=1, posted_at=curr_time)
@@ -1047,3 +1055,144 @@ async def test_post_guild_daily_levelups_channel_fallback_permissions_and_failur
     assert isinstance(err_res.error, RuntimeError)
     assert err_res.recorded is False
     admin_channel.send.assert_awaited_once()
+
+
+async def test_post_guild_daily_levelups_skips_already_posted_and_serializes_concurrent_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    today = date(2026, 12, 15)
+    yesterday = date(2026, 12, 14)
+    curr_time = datetime(2026, 12, 15, 0, 0, 5, tzinfo=UTC)
+
+    member = _make_member(user_id=1, display_name="Hero")
+    channel = _make_channel(channel_id=222)
+    channel.guild = MagicMock(id=111)
+    guild = _make_guild(server_id=111, members={1: member}, channel=channel)
+    config = _make_daily_levelup_config(server_id=111, channel_id=222, allowed_role_ids=(333,))
+
+    rows = [_make_user_character(char_id=1, user_id=1, name="HeroChar", created_at=curr_time)]
+    today_map = {"herochar": _make_history_record(name="HeroChar", utc_day=today, level=51)}
+    prior_map = {"herochar": _make_history_record(name="HeroChar", utc_day=yesterday, level=50)}
+
+    # 1. Server already recorded for utc_day -> skips before diffing, resolving channel, or sending.
+    get_all_mock = AsyncMock()
+    create_post_mock = AsyncMock()
+    monkeypatch.setattr(daily_levelups, "get_all_user_characters", get_all_mock)
+    monkeypatch.setattr(daily_levelups, "create_daily_levelup_post", create_post_mock)
+    monkeypatch.setattr(daily_levelups, "get_daily_levelup_post_server_ids", AsyncMock(return_value={111}))
+
+    already_res = await post_guild_daily_levelups(guild=guild, config=config, curr_time=curr_time)
+    assert already_res.status is DailyLevelupPostStatus.SKIPPED_ALREADY_POSTED
+    assert already_res.is_completed is True
+    assert already_res.messages_sent == 0
+    assert already_res.recorded is False
+    get_all_mock.assert_not_awaited()
+    channel.send.assert_not_awaited()
+    create_post_mock.assert_not_awaited()
+
+    # 2. Concurrent callers for the same (guild.id, utc_day) serialize via KeyedAsyncLock; the second sees the DB row.
+    posted_ids: set[int] = set()
+    monkeypatch.setattr(
+        daily_levelups,
+        "get_daily_levelup_post_server_ids",
+        AsyncMock(side_effect=lambda **_kwargs: set(posted_ids)),
+    )
+
+    async def fake_create_post(*, server_id: int, utc_day: date, levelup_count: int, posted_at: datetime):
+        posted_ids.add(server_id)
+        return DailyLevelupPostRecord(
+            server_id=server_id,
+            utc_day=utc_day,
+            levelup_count=levelup_count,
+            posted_at=posted_at,
+        )
+
+    monkeypatch.setattr(daily_levelups, "create_daily_levelup_post", AsyncMock(side_effect=fake_create_post))
+    monkeypatch.setattr(daily_levelups, "get_embed_color", AsyncMock(return_value=0x33AAFF))
+    monkeypatch.setattr(
+        daily_levelups,
+        "build_daily_levelup_image_file",
+        AsyncMock(return_value=MagicMock(spec=discord.File)),
+    )
+
+    send_entered = asyncio.Event()
+    release_send = asyncio.Event()
+
+    async def blocked_send(**_kwargs) -> None:
+        send_entered.set()
+        await release_send.wait()
+
+    channel.send = AsyncMock(side_effect=blocked_send)
+    shared_locks: KeyedAsyncLock[tuple[int, date]] = KeyedAsyncLock()
+
+    first_task = asyncio.create_task(
+        post_guild_daily_levelups(
+            guild=guild,
+            config=config,
+            curr_time=curr_time,
+            registered_rows=rows,
+            today_history=today_map,
+            prior_history=prior_map,
+            locks=shared_locks,
+        )
+    )
+    await asyncio.wait_for(send_entered.wait(), timeout=2.0)
+
+    second_task = asyncio.create_task(
+        post_guild_daily_levelups(
+            guild=guild,
+            config=config,
+            curr_time=curr_time,
+            registered_rows=rows,
+            today_history=today_map,
+            prior_history=prior_map,
+            locks=shared_locks,
+        )
+    )
+    await asyncio.sleep(0)
+    assert shared_locks.is_locked((111, today)) is True
+    assert not second_task.done()
+
+    release_send.set()
+    first_res, second_res = await asyncio.gather(first_task, second_task)
+
+    assert first_res.status is DailyLevelupPostStatus.POSTED
+    assert first_res.recorded is True
+    assert second_res.status is DailyLevelupPostStatus.SKIPPED_ALREADY_POSTED
+    assert second_res.is_completed is True
+    assert second_res.recorded is False
+    assert channel.send.await_count == 1
+    assert len(shared_locks) == 0
+
+    # 3. Failed delivery leaves posted_ids empty so a subsequent retry still succeeds.
+    posted_ids.clear()
+    retry_channel = _make_channel(
+        channel_id=222,
+        send_side_effect=[discord.HTTPException(MagicMock(status=500), "Temporary error"), None],
+    )
+    retry_channel.guild = MagicMock(id=111)
+    retry_guild = _make_guild(server_id=111, members={1: member}, channel=retry_channel)
+
+    failed_res = await post_guild_daily_levelups(
+        guild=retry_guild,
+        config=config,
+        curr_time=curr_time,
+        registered_rows=rows,
+        today_history=today_map,
+        prior_history=prior_map,
+        locks=shared_locks,
+    )
+    assert failed_res.status is DailyLevelupPostStatus.FAILED_SEND
+    assert 111 not in posted_ids
+
+    recovered_res = await post_guild_daily_levelups(
+        guild=retry_guild,
+        config=config,
+        curr_time=curr_time,
+        registered_rows=rows,
+        today_history=today_map,
+        prior_history=prior_map,
+        locks=shared_locks,
+    )
+    assert recovered_res.status is DailyLevelupPostStatus.POSTED
+    assert 111 in posted_ids
