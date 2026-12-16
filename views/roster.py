@@ -9,11 +9,14 @@ from data.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH
 from utils.text import escape_discord_text, format_bounded_discord_text, normalize_single_line
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
+    DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH,
+    MAX_DISCORD_SELECT_OPTIONS,
     ViewContext,
     ViewContextMixin,
     build_paginated_card_items,
     defer_and_authorize_caller_interaction,
     edit_view_from_interaction,
+    format_select_option_text,
     format_user_profile_link,
     require_positive_int,
     safe_edit_layout_view,
@@ -23,9 +26,14 @@ DEFAULT_ROSTER_PAGE_SIZE: Final[int] = 15
 ROSTER_VIEW_TIMEOUT_SECONDS: Final[float] = 300.0
 DEFAULT_EMPTY_CHARACTER_LABEL: Final[str] = "*No character registered*"
 MAX_ROSTER_USER_DISPLAY_NAME_LENGTH: Final[int] = 32
-# Discord strips leading ASCII spaces; an en-space gives a tighter indent under numbered prefixes
-# and prevents block-markdown triggers (`-`, `#`, `>`) at the start of line 2.
-ROSTER_DETAIL_INDENT: Final[str] = "\u2002"
+# Em-space gives a slightly wider bottom-line indent than en-space and is preserved by Discord.
+ROSTER_DETAIL_INDENT: Final[str] = "\u2003"
+# Non-breaking space keeps exact 1-digit monospace width without being stripped by Discord inline code.
+ROSTER_INDEX_PAD_CHAR: Final[str] = "\u00a0"
+ROSTER_MIN_INDEX_WIDTH: Final[int] = 2
+ROSTER_SELECT_PLACEHOLDER: Final[str] = "View a character..."
+ROSTER_SELECT_TEXT_MAX_LENGTH: Final[int] = DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH
+MAX_ROSTER_SELECT_OPTIONS: Final[int] = MAX_DISCORD_SELECT_OPTIONS
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,16 +125,24 @@ class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
         self.prev_button = _RosterPaginationButton(label="◀ Previous", delta=-1)
         self.next_button = _RosterPaginationButton(label="Next ▶", delta=1)
         self.container: discord.ui.Container
-        self._sync_buttons()
+        self._init_extra_controls()
+        self._sync_controls()
         self.render_layout()
-        # Single-page rosters have no interactive controls, so stop listening immediately.
-        if self.total_pages <= 1:
+        # Views without interactive controls (e.g., single-page rosters) stop listening immediately.
+        if not self._has_interactive_controls():
             self.stop()
 
     async def on_timeout(self) -> None:
-        """Disables pagination controls and updates the message when the view times out."""
+        """Disables interactive controls and updates the message when the view times out."""
         self.disable_all()
         self.render_layout()
+        await self._safe_edit_view()
+
+    def _active_page_slice(self) -> tuple[int, tuple[CharacterRosterEntry, ...]]:
+        start = self.page * self.page_size
+        return start, self.entries[start : start + self.page_size]
+
+    async def _safe_edit_view(self) -> None:
         await safe_edit_layout_view(
             view=self,
             is_ephemeral=self.is_ephemeral,
@@ -139,7 +155,11 @@ class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
         if not self.is_ephemeral and self.message is None and interaction.message is not None:
             self.message = interaction.message
 
-    def _sync_buttons(self) -> None:
+    def _init_extra_controls(self) -> None:
+        """Hook for subclasses to initialize additional interactive controls before rendering."""
+
+    def _sync_controls(self) -> None:
+        """Refreshes interactive control states for the active page or disabled state."""
         if self._disabled:
             self.prev_button.disabled = True
             self.next_button.disabled = True
@@ -147,21 +167,25 @@ class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
         self.prev_button.disabled = self.page <= 0
         self.next_button.disabled = self.page >= self.total_pages - 1
 
-    def _build_action_row(self) -> discord.ui.ActionRow | None:
+    def _has_interactive_controls(self) -> bool:
+        """Returns True when the rendered view has at least one active interactive control."""
+        return self.total_pages > 1
+
+    def _build_action_rows(self) -> list[discord.ui.ActionRow]:
+        """Returns ordered ActionRows to render at the bottom of the card."""
         if self.total_pages <= 1:
-            return None
-        return discord.ui.ActionRow(self.prev_button, self.next_button)
+            return []
+        return [discord.ui.ActionRow(self.prev_button, self.next_button)]
 
     def set_page(self, *, page: int) -> None:
-        """Clamps and sets the zero-based page index, refreshes buttons, and re-renders."""
+        """Clamps and sets the zero-based page index, refreshes controls, and re-renders."""
         self.page = max(0, min(page, self.total_pages - 1))
-        self._sync_buttons()
+        self._sync_controls()
         self.render_layout()
 
     def render_layout(self) -> None:
         """Builds and mounts the Components V2 container for the active page."""
-        start = self.page * self.page_size
-        page_entries = self.entries[start : start + self.page_size]
+        start, page_entries = self._active_page_slice()
         roster_text = format_character_roster_entries(
             entries=page_entries,
             empty_text=self.empty_text,
@@ -178,7 +202,7 @@ class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
             total_count=self.total_count,
             singular=self.singular,
             plural=self.plural,
-            action_row=self._build_action_row(),
+            action_rows=self._build_action_rows(),
             show_footer_when_empty=self.show_footer_when_empty,
         )
         self.container = discord.ui.Container(
@@ -189,25 +213,31 @@ class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
         self.add_item(self.container)
 
     def disable_all(self) -> None:
-        """Disables all pagination buttons."""
+        """Disables all interactive controls."""
         self._disabled = True
-        self._sync_buttons()
+        self._sync_controls()
 
 
-def _format_character_roster_details(
+def format_character_roster_details(
     *,
     character_job: str | None,
     character_level: int | None,
+    escape_markdown: bool = True,
 ) -> str | None:
-    """Formats optional escaped job and level text for the second line of a roster row."""
+    """Formats optional job and level text for a character roster row or select option."""
     normalized_job = normalize_single_line(text=character_job) if isinstance(character_job, str) else None
     parts: list[str] = []
     if normalized_job is not None:
-        job_display = format_bounded_discord_text(
-            text=normalized_job,
-            max_length=CLASSICRANK_TEXT_FIELD_MAX_LENGTH,
-            escape_brackets=True,
-        )
+        if escape_markdown:
+            job_display = format_bounded_discord_text(
+                text=normalized_job,
+                max_length=CLASSICRANK_TEXT_FIELD_MAX_LENGTH,
+                escape_brackets=True,
+            )
+        elif len(normalized_job) > CLASSICRANK_TEXT_FIELD_MAX_LENGTH:
+            job_display = f"{normalized_job[: CLASSICRANK_TEXT_FIELD_MAX_LENGTH - 1]}…"
+        else:
+            job_display = normalized_job
         if job_display:
             parts.append(job_display)
     if character_level is not None:
@@ -224,11 +254,34 @@ def format_character_roster_row(
     character_level: int | None = None,
     badge: str | None = None,
     index: int = 1,
+    index_width: int | None = None,
     empty_character_label: str = DEFAULT_EMPTY_CHARACTER_LABEL,
     max_user_name_length: int = MAX_ROSTER_USER_DISPLAY_NAME_LENGTH,
 ) -> str:
-    """Formats one numbered two-line roster row with masked profile link on line 1 and character details on line 2."""
+    """Formats one code-numbered two-line roster row with character first and owner profile link indented below."""
     row_index = require_positive_int(value=index, name="index")
+    base_width = (
+        require_positive_int(value=index_width, name="index_width")
+        if index_width is not None
+        else ROSTER_MIN_INDEX_WIDTH
+    )
+    width = max(base_width, len(str(row_index)))
+
+    # Line 1: Right-aligned inline code number (non-breaking space padding) + character name, job, and level.
+    normalized_char = normalize_single_line(text=character_name) if isinstance(character_name, str) else None
+    if normalized_char is None:
+        top_text = empty_character_label
+    else:
+        escaped_char = escape_discord_text(text=normalized_char, escape_brackets=True)
+        details = format_character_roster_details(
+            character_job=character_job,
+            character_level=character_level,
+        )
+        top_text = f"**{escaped_char}** • {details}" if details is not None else f"**{escaped_char}**"
+    padded_index = str(row_index).rjust(width, ROSTER_INDEX_PAD_CHAR)
+    header_line = f"`{padded_index}` {top_text}"
+
+    # Line 2: Em-space indent + clickable Discord profile link + optional role badge (e.g., Leader).
     profile_link = format_user_profile_link(
         user_id=user_id,
         display_name=display_name,
@@ -238,20 +291,7 @@ def format_character_roster_row(
     badge_suffix = (
         f" ({escape_discord_text(text=normalized_badge, escape_brackets=True)})" if normalized_badge is not None else ""
     )
-    # Line 1: Numbered Discord profile link with optional role badge.
-    header_line = f"**{row_index}.** {profile_link}{badge_suffix}"
-
-    # Line 2: Indented character name with optional bullet-separated job and level, or empty-state label.
-    if character_name is None:
-        detail_text = empty_character_label
-    else:
-        escaped_char = escape_discord_text(text=character_name, escape_brackets=True)
-        details = _format_character_roster_details(
-            character_job=character_job,
-            character_level=character_level,
-        )
-        detail_text = f"{escaped_char} • {details}" if details is not None else escaped_char
-    return f"{header_line}\n{ROSTER_DETAIL_INDENT}{detail_text}"
+    return f"{header_line}\n{ROSTER_DETAIL_INDENT}{profile_link}{badge_suffix}"
 
 
 def format_character_roster_entries(
@@ -263,10 +303,13 @@ def format_character_roster_entries(
     max_user_name_length: int = MAX_ROSTER_USER_DISPLAY_NAME_LENGTH,
     start_index: int = 1,
 ) -> str:
-    """Formats a sequence of `CharacterRosterEntry` rows with an optional section heading."""
+    """Formats a sequence of `CharacterRosterEntry` rows with uniform code-block number alignment."""
     resolved_start = require_positive_int(value=start_index, name="start_index")
     if not entries:
         return f"{heading}\n{empty_text}" if heading is not None else empty_text
+
+    # Pad all index numbers on the current page to at least ROSTER_MIN_INDEX_WIDTH or the widest index.
+    index_width = max(ROSTER_MIN_INDEX_WIDTH, len(str(resolved_start + len(entries) - 1)))
     rows = [
         format_character_roster_row(
             user_id=entry.user_id,
@@ -276,6 +319,7 @@ def format_character_roster_entries(
             character_level=entry.character_level,
             badge=entry.badge,
             index=row_index,
+            index_width=index_width,
             empty_character_label=empty_character_label,
             max_user_name_length=max_user_name_length,
         )
@@ -283,3 +327,73 @@ def format_character_roster_entries(
     ]
     body = "\n".join(rows)
     return f"{heading}\n{body}" if heading is not None else body
+
+
+def format_character_roster_select_option(
+    *,
+    entry: CharacterRosterEntry,
+    row_index: int,
+) -> discord.SelectOption:
+    """Formats one 2-line SelectOption matching a character roster row."""
+    resolved_row_index = require_positive_int(value=row_index, name="row_index")
+    raw_char = normalize_single_line(text=entry.character_name) if isinstance(entry.character_name, str) else None
+    char_label = raw_char or f"Character {resolved_row_index}"
+    details = format_character_roster_details(
+        character_job=entry.character_job,
+        character_level=entry.character_level,
+        escape_markdown=False,
+    )
+    raw_label = (
+        f"#{resolved_row_index} {char_label} • {details}"
+        if details is not None
+        else f"#{resolved_row_index} {char_label}"
+    )
+    label = format_select_option_text(
+        text=raw_label,
+        fallback=f"#{resolved_row_index} Character {resolved_row_index}",
+        max_length=ROSTER_SELECT_TEXT_MAX_LENGTH,
+    )
+
+    # SelectOption descriptions render plain text only, so use the user's plain display name.
+    owner_label = normalize_single_line(text=entry.display_name) or f"User {entry.user_id}"
+    normalized_badge = normalize_single_line(text=entry.badge) if entry.badge is not None else None
+    raw_description = f"{owner_label} ({normalized_badge})" if normalized_badge is not None else owner_label
+    description = format_select_option_text(
+        text=raw_description,
+        fallback=f"User {entry.user_id}",
+        max_length=ROSTER_SELECT_TEXT_MAX_LENGTH,
+    )
+    return discord.SelectOption(
+        label=label,
+        value=str(resolved_row_index - 1),
+        description=description,
+    )
+
+
+def build_character_roster_select_options(
+    *,
+    entries: Sequence[CharacterRosterEntry],
+    start_index: int = 1,
+) -> tuple[list[discord.SelectOption], dict[str, str]]:
+    """Builds up to 25 SelectOptions and a `{value: character_name}` lookup map for registered entries."""
+    resolved_start = require_positive_int(value=start_index, name="start_index")
+    options: list[discord.SelectOption] = []
+    character_names_by_value: dict[str, str] = {}
+
+    for offset, entry in enumerate(entries):
+        normalized_name = (
+            normalize_single_line(text=entry.character_name) if isinstance(entry.character_name, str) else None
+        )
+        if normalized_name is None:
+            continue
+        row_index = resolved_start + offset
+        option = format_character_roster_select_option(
+            entry=entry,
+            row_index=row_index,
+        )
+        options.append(option)
+        character_names_by_value[option.value] = normalized_name
+        if len(options) >= MAX_ROSTER_SELECT_OPTIONS:
+            break
+
+    return options, character_names_by_value

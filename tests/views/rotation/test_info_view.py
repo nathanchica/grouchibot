@@ -1,7 +1,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import discord
@@ -16,6 +16,8 @@ from data.rotation.types import (
     RotationSummary,
     RotationTeamSummary,
 )
+from services.classicrank.errors import ClassicRankError
+from services.classicrank.types import ClassicRankLookupResult, ClassicRankLookupSource
 from services.rotation.errors import RotationError
 from services.rotation.types import (
     JoinRotationResult,
@@ -33,6 +35,8 @@ from views.common import CALLER_ONLY_USER_CONTROL_ERROR, ViewContext
 from views.rotation import info_view as info_module
 from views.rotation.formatting.common import ROTATION_NO_LONGER_EXISTS_ERROR
 from views.rotation.info_view import RotationInfoView
+from views.user_characters.character_view import CharacterView
+from views.user_characters.formatting import format_classicrank_error_message
 
 
 def _collect_text(item: object) -> str:
@@ -348,7 +352,9 @@ async def test_rotation_info_view_roster_pagination_and_timeout(monkeypatch: pyt
         assert view.prev_button.disabled is True
         assert view.next_button.disabled is False
         roster_text = _collect_text(view.container)
-        assert "**1.** [Player0](https://discord.com/users/200) (Leader)\n\u2002Char0 • Hero Lv. 150" in roster_text
+        assert (
+            "`\u00a01` **Char0** • Hero Lv. 150\n\u2003[Player0](https://discord.com/users/200) (Leader)" in roster_text
+        )
         assert "Page 1 of 2" in roster_text
 
         # Caller advances to page 1.
@@ -357,7 +363,7 @@ async def test_rotation_info_view_roster_pagination_and_timeout(monkeypatch: pyt
         assert view.page == 1
         assert view.prev_button.disabled is False
         assert view.next_button.disabled is True
-        assert "**16.** [Player1](https://discord.com/users/201)\n\u2002Char1 • Lv. 151" in _collect_text(
+        assert "`16` **Char1** • Lv. 151\n\u2003[Player1](https://discord.com/users/201)" in _collect_text(
             view.container
         )
 
@@ -866,3 +872,200 @@ def test_worst_case_rotation_info_view_stays_strictly_under_4000_chars() -> None
         assert roster_view.content_length() < 4000
     finally:
         roster_view.stop()
+
+
+async def test_rotation_info_view_roster_character_select_and_unregistered_skips(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
+    summary = _make_summary()
+    now = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+
+    m1 = make_party_member(party_id=summary.rotation_id, user_id=201, joined_at=now)
+    m2 = make_party_member(party_id=summary.rotation_id, user_id=202, joined_at=now)
+    m3 = make_party_member(party_id=summary.rotation_id, user_id=203, joined_at=now)
+    m4 = make_party_member(party_id=summary.rotation_id, user_id=204, joined_at=now)
+
+    page0_data = RotationMembersViewData(
+        summary=summary,
+        page=RotationMembersPage(members=(m1, m2, m3), page=0, page_size=3, total_count=4, total_pages=2),
+        entries=(
+            RotationRosterMemberEntry(
+                member=m1,
+                display_name="Alice",
+                is_leader=True,
+                character_name="HeroMain",
+                character_level=180,
+                classicrank_character=ClassicRankCharacter(
+                    world="windia",
+                    name="HeroMain",
+                    display_name="HeroMain",
+                    level=180,
+                    job="Hero",
+                    fame=10,
+                ),
+            ),
+            RotationRosterMemberEntry(
+                member=m2,
+                display_name="Bob",
+                is_leader=False,
+                character_name=None,
+            ),
+            RotationRosterMemberEntry(
+                member=m3,
+                display_name="Cara",
+                is_leader=False,
+                character_name="BishopAlt",
+                character_level=150,
+            ),
+        ),
+        display_names={"201": "Alice", "202": "Bob", "203": "Cara"},
+    )
+    page1_unregistered = RotationMembersViewData(
+        summary=summary,
+        page=RotationMembersPage(members=(m4,), page=1, page_size=3, total_count=4, total_pages=2),
+        entries=(
+            RotationRosterMemberEntry(
+                member=m4,
+                display_name="Dan",
+                is_leader=False,
+                character_name=None,
+            ),
+        ),
+        display_names={"204": "Dan"},
+    )
+
+    monkeypatch.setattr(
+        info_module,
+        "load_rotation_members_page",
+        AsyncMock(side_effect=lambda **kw: page0_data if kw["page"] == 0 else page1_unregistered),
+    )
+    monkeypatch.setattr(
+        info_module,
+        "load_rotation_info_card",
+        AsyncMock(return_value=RotationInfoCardData(summary=summary, display_names={"100": "Alice"})),
+    )
+
+    list_msg = SimpleNamespace(id=999, edit=AsyncMock())
+    view = RotationInfoView(
+        view_ctx=ViewContext(author_id=100, embed_color=0x336699),
+        summary=summary,
+        display_names={"100": "Alice"},
+        page_size=3,
+    )
+    view.message = list_msg
+    try:
+        # Info mode has no roster select mounted.
+        assert view.roster_character_select.has_options is False
+        assert not _has_select(view.container)
+
+        # Switch to Roster mode -> select sits above pagination + Rotation info row, skipping unregistered Bob.
+        await view.view_roster_button.callback(_make_interaction(user_id=100))  # type: ignore[arg-type]
+        action_rows = [c for c in view.container.children if isinstance(c, discord.ui.ActionRow)]
+        assert len(action_rows) == 2
+        assert list(action_rows[0].children) == [view.roster_character_select]
+        assert list(action_rows[1].children) == [view.prev_button, view.rotation_info_button, view.next_button]
+        assert [opt.label for opt in view.roster_character_select.options] == [
+            "#1 HeroMain • Hero Lv. 180",
+            "#3 BishopAlt • Lv. 150",
+        ]
+        assert [opt.description for opt in view.roster_character_select.options] == ["Alice (Leader)", "Cara"]
+        assert [opt.value for opt in view.roster_character_select.options] == ["0", "2"]
+
+        # Non-caller cannot use the roster character select.
+        other_inter = _make_interaction(user_id=999)
+        view.roster_character_select._values = ["0"]
+        await view.roster_character_select.callback(other_inter)  # type: ignore[arg-type]
+        other_inter.response.send_message.assert_awaited_once_with(CALLER_ONLY_USER_CONTROL_ERROR, ephemeral=True)
+
+        # Authorized caller selects #1 HeroMain -> sends CharacterView publicly and resets roster card.
+        lookup_result = ClassicRankLookupResult(
+            character=ClassicRankCharacter(
+                world="windia",
+                name="HeroMain",
+                display_name="HeroMain",
+                level=180,
+                job="Hero",
+                fame=10,
+            ),
+            fetched_at=datetime(2026, 12, 16, 12, 0, tzinfo=UTC),
+            source=ClassicRankLookupSource.API,
+        )
+        ok_inter = _make_interaction(user_id=100)
+        view.roster_character_select._values = ["0"]
+        with patch(
+            "views.user_characters.character_view.lookup_classicrank_character",
+            new=AsyncMock(return_value=lookup_result),
+        ) as mock_lookup:
+            await view.roster_character_select.callback(ok_inter)  # type: ignore[arg-type]
+        mock_lookup.assert_awaited_once_with(name="HeroMain")
+        send_kwargs = ok_inter.followup.send.await_args.kwargs
+        assert isinstance(send_kwargs["view"], CharacterView)
+        assert send_kwargs["view"].result is lookup_result
+        assert send_kwargs["view"].embed_color == 0x336699
+        assert send_kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
+        list_msg.edit.assert_awaited_once()
+
+        # ClassicRankError sends ephemeral followup notice and resets roster card.
+        list_msg.edit.reset_mock()
+        err = ClassicRankError.not_found(name="HeroMain", world="windia")
+        err_inter = _make_interaction(user_id=100)
+        err_inter.delete_original_response = AsyncMock()
+        view.roster_character_select._values = ["0"]
+        with patch(
+            "views.user_characters.character_view.lookup_classicrank_character",
+            new=AsyncMock(side_effect=err),
+        ):
+            await view.roster_character_select.callback(err_inter)  # type: ignore[arg-type]
+        err_inter.followup.send.assert_awaited_once_with(
+            format_classicrank_error_message(error=err),
+            ephemeral=True,
+        )
+        list_msg.edit.assert_awaited_once()
+
+        # Page with only unregistered members omits the select dropdown.
+        await view.next_button.callback(_make_interaction(user_id=100))  # type: ignore[arg-type]
+        assert view.roster_character_select.has_options is False
+        assert not _has_select(view.container)
+
+        # Returning to page 0 and then Info mode clears select options; timeout disables select.
+        await view.prev_button.callback(_make_interaction(user_id=100))  # type: ignore[arg-type]
+        assert view.roster_character_select.has_options is True
+        await view.on_timeout()
+        assert view.roster_character_select.disabled is True
+
+        view._disabled = False
+        await view.rotation_info_button.callback(_make_interaction(user_id=100))  # type: ignore[arg-type]
+        assert view.mode == "info"
+        assert view.roster_character_select.has_options is False
+        assert not _has_select(view.container)
+
+        # Resetting roster selection while no longer in roster mode is a no-op.
+        list_msg.edit.reset_mock()
+        await view.reset_roster_selection()
+        list_msg.edit.assert_not_awaited()
+
+        # Page 1 option values continue from the global row index (not reset to "0").
+        page1_registered = RotationMembersViewData(
+            summary=summary,
+            page=RotationMembersPage(members=(m4,), page=1, page_size=3, total_count=4, total_pages=2),
+            entries=(
+                RotationRosterMemberEntry(
+                    member=m4,
+                    display_name="Dan",
+                    is_leader=False,
+                    character_name="DanMain",
+                    character_level=160,
+                ),
+            ),
+            display_names={"204": "Dan"},
+        )
+        view.set_roster_page_data(
+            summary=page1_registered.summary,
+            members_page=page1_registered.page,
+            entries=page1_registered.entries,
+        )
+        assert [opt.label for opt in view.roster_character_select.options] == ["#4 DanMain • Lv. 160"]
+        assert [opt.value for opt in view.roster_character_select.options] == ["3"]
+    finally:
+        view.stop()

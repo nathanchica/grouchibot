@@ -35,7 +35,6 @@ from utils.interactions import (
     send_deferred_ephemeral_notice,
     send_ephemeral_notice,
 )
-from utils.text import normalize_single_line
 from utils.user import resolve_display_names
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
@@ -45,11 +44,13 @@ from views.common import (
     defer_and_authorize_caller_interaction,
     defer_and_authorize_guild_user_interaction,
     edit_view_from_interaction,
+    format_select_option_text,
     safe_edit_layout_view,
     sanitize_db_error_message,
 )
 from views.rotation.formatting.cards import (
     build_rotation_info_sections,
+    build_rotation_roster_entries,
     build_rotation_team_inspector_sections,
     format_rotation_info_header,
     format_rotation_members_roster,
@@ -65,19 +66,11 @@ from views.rotation.formatting.notices import (
     format_rotation_joined_message,
     format_rotation_left_message,
 )
+from views.user_characters.character_view import CharacterRosterSelect
 
 logger = logging.getLogger(__name__)
 
 RotationInfoViewMode = Literal["info", "team", "roster"]
-_DISCORD_SELECT_TEXT_MAX_LENGTH = 100
-
-
-def _truncate_select_text(*, text: str, fallback: str) -> str:
-    """Normalizes and caps plain Discord SelectOption label/description text at 100 chars."""
-    normalized = normalize_single_line(text=text) or fallback
-    if len(normalized) <= _DISCORD_SELECT_TEXT_MAX_LENGTH:
-        return normalized
-    return f"{normalized[: _DISCORD_SELECT_TEXT_MAX_LENGTH - 1]}…"
 
 
 def _build_team_select_options(
@@ -90,7 +83,7 @@ def _build_team_select_options(
     ordered = sorted(teams, key=lambda item: item.sort_order)[:MAX_ROTATION_TEAMS]
     options: list[discord.SelectOption] = []
     for index, team in enumerate(ordered, start=1):
-        label = _truncate_select_text(text=team.name, fallback=f"Team {index}")
+        label = format_select_option_text(text=team.name, fallback=f"Team {index}")
         if status is RotationStatus.RUNNING:
             description = f"{team.active_slot_count}/{team.slot_count} active"
         else:
@@ -101,7 +94,7 @@ def _build_team_select_options(
             discord.SelectOption(
                 label=label,
                 value=str(team.team_id),
-                description=_truncate_select_text(text=description, fallback="0 slots"),
+                description=format_select_option_text(text=description, fallback="0 slots"),
                 default=(selected_team_id is not None and team.team_id == selected_team_id),
             )
         )
@@ -531,6 +524,10 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
         self.prev_button = _RotationRosterPaginationButton(label="◀ Previous", delta=-1)
         self.rotation_info_button = _RotationReturnToInfoButton()
         self.next_button = _RotationRosterPaginationButton(label="Next ▶", delta=1)
+        self.roster_character_select = CharacterRosterSelect(
+            on_capture_message=lambda interaction: self._capture_message(interaction=interaction),
+            on_reset_selection=self.reset_roster_selection,
+        )
 
         self.container: discord.ui.Container
         self._sync_buttons()
@@ -600,6 +597,19 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
             status=self.summary.status,
             selected_team_id=self.inspected_team_id,
         )
+        self.roster_character_select.disabled = inactive
+        if (
+            self.mode == "roster"
+            and self.members_page is not None
+            and self.members_page.total_count > 0
+            and self.roster_entries
+        ):
+            self.roster_character_select.sync_entries(
+                entries=build_rotation_roster_entries(entries=self.roster_entries),
+                start_index=max(0, self.page) * max(1, self.page_size) + 1,
+            )
+        else:
+            self.roster_character_select.sync_entries(entries=(), start_index=1)
 
         if inactive:
             self.prev_button.disabled = True
@@ -788,6 +798,11 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
             page=self.members_page,
             entries=self.roster_entries,
         )
+        action_rows: list[discord.ui.ActionRow] = []
+        if self.roster_character_select.has_options:
+            action_rows.append(discord.ui.ActionRow(self.roster_character_select))
+        action_rows.append(self._build_active_action_row())
+
         items = build_paginated_card_items(
             header_text=header_text,
             body_text=roster_text,
@@ -796,7 +811,7 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
             total_count=self.members_page.total_count,
             singular="member",
             plural="members",
-            action_row=self._build_active_action_row(),
+            action_rows=action_rows,
             show_footer_when_empty=True,
         )
         self.container = discord.ui.Container(
@@ -989,6 +1004,12 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
             interaction=self.interaction,
             context_label="rotation info",
         )
+
+    async def reset_roster_selection(self) -> None:
+        """Clears the selected roster character dropdown option without changing the active page."""
+        if self._disabled or self._deleted or self.mode != "roster":
+            return
+        await self._safe_edit_view()
 
     def disable_all(self) -> None:
         """Disables all interactive buttons on the card."""
