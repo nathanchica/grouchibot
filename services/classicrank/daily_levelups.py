@@ -202,36 +202,43 @@ def _extract_registered_character_pair(*, raw_name: str) -> tuple[str, str] | No
     return cleaned_name, char_key
 
 
-def collect_registered_character_keys(*, rows: Sequence[UserCharacter]) -> list[str]:
-    """Deduplicates registered character rows into normalized ClassicRank daily history lookup keys."""
-    keys: list[str] = []
+def collect_registered_character_entries(*, rows: Sequence[UserCharacter]) -> list[tuple[str, str]]:
+    """Extracts and deduplicates `(trimmed_name, normalized_key)` pairs from registered character rows."""
+    entries: list[tuple[str, str]] = []
     seen_keys: set[str] = set()
     for row in rows:
         parsed = _extract_registered_character_pair(raw_name=row.name)
         if parsed is None:
             continue
-        _, char_key = parsed
+        cleaned_name, char_key = parsed
         if char_key in seen_keys:
             continue
         seen_keys.add(char_key)
-        keys.append(char_key)
-    return keys
+        entries.append((cleaned_name, char_key))
+    return entries
 
 
-def _collect_unique_registered_character_names(*, rows: Sequence[UserCharacter]) -> list[str]:
-    """Deduplicates registered character names case-insensitively while preserving order."""
-    names: list[str] = []
+def collect_registered_character_keys(*, rows: Sequence[UserCharacter]) -> list[str]:
+    """Deduplicates registered character rows into normalized ClassicRank daily history lookup keys."""
+    return [char_key for _, char_key in collect_registered_character_entries(rows=rows)]
+
+
+def _deduplicate_character_names(*, names: Sequence[str]) -> list[str]:
+    """Normalizes and deduplicates raw character names case-insensitively while preserving order."""
+    if isinstance(names, str | bytes) or not isinstance(names, Sequence):
+        raise ValueError("character_names must be a sequence of character names")
+    deduped: list[str] = []
     seen_keys: set[str] = set()
-    for row in rows:
-        cleaned = row.name.strip()
-        if not cleaned:
+    for raw_name in names:
+        parsed = _extract_registered_character_pair(raw_name=raw_name)
+        if parsed is None:
             continue
-        key = normalize_classicrank_character_name_key(name=cleaned)
-        if key in seen_keys:
+        cleaned_name, char_key = parsed
+        if char_key in seen_keys:
             continue
-        seen_keys.add(key)
-        names.append(cleaned)
-    return names
+        seen_keys.add(char_key)
+        deduped.append(cleaned_name)
+    return deduped
 
 
 def _log_capture_classicrank_error(
@@ -260,18 +267,23 @@ async def capture_daily_character_history(
     utc_day: date | None = None,
     world: str = CLASSICRANK_DEFAULT_WORLD,
     client: ClassicRankClient | None = None,
+    character_names: Sequence[str] | None = None,
 ) -> DailyHistoryCaptureResult:
-    """Force-refreshes all registered characters from ClassicRank and inserts missing daily history rows."""
+    """Force-refreshes registered (or specified) characters from ClassicRank and inserts missing daily history rows."""
     resolved_now, target_day, normalized_world = _resolve_daily_levelup_context(
         curr_time=curr_time,
         utc_day=utc_day,
         world=world,
     )
 
-    # Load every registered character globally so future growth charts stay continuous across all servers.
-    registered_rows = await get_all_user_characters()
-    character_names = _collect_unique_registered_character_names(rows=registered_rows)
-    if not character_names:
+    if character_names is not None:
+        resolved_names = _deduplicate_character_names(names=character_names)
+    else:
+        # Load every registered character globally so future growth charts stay continuous across all servers.
+        registered_rows = await get_all_user_characters()
+        resolved_names = [name for name, _ in collect_registered_character_entries(rows=registered_rows)]
+
+    if not resolved_names:
         return DailyHistoryCaptureResult(
             utc_day=target_day,
             recorded_at=resolved_now,
@@ -282,7 +294,7 @@ async def capture_daily_character_history(
     # Force a live ClassicRank refresh across 20-character batches; partial outages still return resolved chunks.
     try:
         batch_result = await lookup_classicrank_characters(
-            names=character_names,
+            names=resolved_names,
             world=normalized_world,
             force_refresh=True,
             curr_time=resolved_now,
@@ -292,23 +304,31 @@ async def capture_daily_character_history(
         _log_capture_classicrank_error(
             err=err,
             world=normalized_world,
-            total_characters=len(character_names),
+            total_characters=len(resolved_names),
             persisted_count=0,
-            failed_count=len(character_names),
+            failed_count=len(resolved_names),
         )
         return DailyHistoryCaptureResult(
             utc_day=target_day,
             recorded_at=resolved_now,
-            total_characters=len(character_names),
+            total_characters=len(resolved_names),
             persisted_count=0,
-            failed_names=tuple(character_names),
+            failed_names=tuple(resolved_names),
             error=err,
         )
 
-    # Exclude stale DB fallbacks so cached data from an earlier day is never recorded as today's live snapshot.
-    fresh_snapshots = [
-        lookup_result.character for _, lookup_result in batch_result.results if not lookup_result.is_stale
-    ]
+    # Partition fresh API snapshots from stale cache fallbacks so cached data from an earlier day
+    # is never recorded as today's live snapshot, and stale-fallback characters are still reported as failed.
+    fresh_snapshots = []
+    stale_names: list[str] = []
+    for queried_name, lookup_result in batch_result.results:
+        if lookup_result.is_stale:
+            stale_names.append(queried_name)
+        else:
+            fresh_snapshots.append(lookup_result.character)
+
+    failed_names = tuple(dict.fromkeys((*stale_names, *batch_result.failed_names)))
+
     # Insert only missing (world, normalized_name, utc_day) rows so repeat captures on the same UTC day
     # never overwrite a day-one registration seed or an earlier reset baseline.
     persisted_rows = (
@@ -325,16 +345,16 @@ async def capture_daily_character_history(
         _log_capture_classicrank_error(
             err=batch_result.error,
             world=normalized_world,
-            total_characters=len(character_names),
+            total_characters=len(resolved_names),
             persisted_count=len(persisted_rows),
-            failed_count=len(batch_result.failed_names),
+            failed_count=len(failed_names),
         )
     else:
         logger.info(
             "Captured daily ClassicRank history for %s (%s): total=%d, persisted=%d, missing=%d, invalid=%d",
             target_day.isoformat(),
             normalized_world,
-            len(character_names),
+            len(resolved_names),
             len(persisted_rows),
             len(batch_result.missing_names),
             len(batch_result.invalid_names),
@@ -343,11 +363,11 @@ async def capture_daily_character_history(
     return DailyHistoryCaptureResult(
         utc_day=target_day,
         recorded_at=resolved_now,
-        total_characters=len(character_names),
+        total_characters=len(resolved_names),
         persisted_count=len(persisted_rows),
         missing_names=batch_result.missing_names,
         invalid_names=batch_result.invalid_names,
-        failed_names=batch_result.failed_names,
+        failed_names=failed_names,
         error=batch_result.error,
     )
 
@@ -566,7 +586,9 @@ def _channel_belongs_to_guild(*, channel: object, guild_id: int) -> bool:
 
 async def _resolve_guild_channel(*, guild: discord.Guild, channel_id: int) -> _MessageableChannel | None:
     """Resolves a target channel from cache or REST API, returning `None` if inaccessible or missing."""
-    channel = guild.get_channel(channel_id)
+    # Prefer get_channel_or_thread so cached Discord threads do not fall through to a REST fetch.
+    get_channel_or_thread = getattr(guild, "get_channel_or_thread", None)
+    channel = get_channel_or_thread(channel_id) if callable(get_channel_or_thread) else guild.get_channel(channel_id)
     if channel is None:
         try:
             channel = await guild.fetch_channel(channel_id)

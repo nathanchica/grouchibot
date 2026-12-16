@@ -241,7 +241,6 @@ async def test_run_daily_levelup_pass_startup_at_0025_captures_batches_prior_and
         )
 
     post_mock = AsyncMock(side_effect=_post_side_effect)
-    completed_days: set[date] = set()
 
     monkeypatch.setattr(scheduler, "is_client_initialized", lambda: True)
     monkeypatch.setattr(
@@ -254,22 +253,28 @@ async def test_run_daily_levelup_pass_startup_at_0025_captures_batches_prior_and
     monkeypatch.setattr(scheduler, "capture_daily_character_history", capture_mock)
     monkeypatch.setattr(scheduler, "post_guild_daily_levelups", post_mock)
 
-    res = await run_daily_levelup_pass(bot=bot, curr_time=now_0025, completed_capture_days=completed_days)
+    res = await run_daily_levelup_pass(bot=bot, curr_time=now_0025)
 
     assert res.status is DailyLevelupPassStatus.COMPLETED
     assert res.capture_result is not None and res.capture_result.persisted_count == 1
-    assert completed_days == {today}
     assert [r.status for r in res.post_results] == [
         DailyLevelupPostStatus.SKIPPED_MISSING_PERMISSIONS,
         DailyLevelupPostStatus.POSTED,
     ]
     assert res.skipped_unavailable_guild_ids == (333,)
-    capture_mock.assert_awaited_once()
+    capture_mock.assert_awaited_once_with(
+        curr_time=now_0025,
+        utc_day=today,
+        world="windia",
+        client=None,
+        character_names=["Hero"],
+    )
     # Prior history is queried once cleanly and shared across both available guilds.
     prior_mock.assert_awaited_once_with(normalized_names=["hero"], before_day=today, world="windia")
     assert post_mock.await_count == 2
 
     # Unhandled exception raised from delivering to guild 111 is isolated and still delivers guild 222.
+    # Because guild 111 failed with FAILED_ERROR and messages_sent=0 inside the grace window, pass requests retry.
     async def _raise_then_post(*, guild, **kwargs):
         if guild.id == 111:
             raise RuntimeError("boom")
@@ -284,12 +289,13 @@ async def test_run_daily_levelup_pass_startup_at_0025_captures_batches_prior_and
         )
 
     monkeypatch.setattr(scheduler, "post_guild_daily_levelups", AsyncMock(side_effect=_raise_then_post))
-    isolated_res = await run_daily_levelup_pass(bot=bot, curr_time=now_0025, completed_capture_days=completed_days)
-    assert isolated_res.status is DailyLevelupPassStatus.COMPLETED
+    isolated_res = await run_daily_levelup_pass(bot=bot, curr_time=now_0025, last_completed_capture_day=today)
+    assert isolated_res.status is DailyLevelupPassStatus.RETRY_TRANSIENT_FAILURE
     assert [r.status for r in isolated_res.post_results] == [
         DailyLevelupPostStatus.FAILED_ERROR,
         DailyLevelupPostStatus.POSTED,
     ]
+    assert capture_mock.await_count == 1
 
 
 async def test_run_daily_levelup_pass_never_double_posts_on_0030_restart_and_recovers_partial_server_runs(
@@ -493,14 +499,13 @@ async def test_run_daily_levelup_loop_retries_transient_outage_then_sleeps_until
 
     timestamps = iter(
         [
-            # Iteration 1: wake at 00:10 UTC -> transient ClassicRank outage -> sleep 600s.
+            # Iteration 1: wake at 00:10:00 UTC -> transient outage finishes at 00:10:05 -> sleep 600s.
             datetime(2026, 12, 15, 0, 10, 0, tzinfo=UTC),
             datetime(2026, 12, 15, 0, 10, 5, tzinfo=UTC),
-            # Iteration 2: retry at 00:20 UTC -> capture succeeds & posts -> sleep until tomorrow 00:00:01 UTC.
+            # Iteration 2: retry at 00:20:00 UTC -> capture succeeds & posts at 00:20:05 -> sleep to 00:00:01 UTC.
             datetime(2026, 12, 15, 0, 20, 0, tzinfo=UTC),
             datetime(2026, 12, 15, 0, 20, 5, tzinfo=UTC),
-            # Iteration 3: simulated wake outside grace window at 02:00 UTC -> skip cleanly.
-            datetime(2026, 12, 16, 2, 0, 0, tzinfo=UTC),
+            # Iteration 3: simulated wake outside grace window at 02:00:00 UTC -> early skip returns immediately.
             datetime(2026, 12, 16, 2, 0, 0, tzinfo=UTC),
         ]
     )
@@ -514,9 +519,10 @@ async def test_run_daily_levelup_loop_retries_transient_outage_then_sleeps_until
 
     capture_calls = 0
 
-    async def _fake_capture(*, curr_time, utc_day, world, client):
+    async def _fake_capture(*, curr_time, utc_day, world, client, character_names=None):
         nonlocal capture_calls
         capture_calls += 1
+        assert character_names == ["Hero"]
         if capture_calls == 1:
             return DailyHistoryCaptureResult(
                 utc_day=utc_day,
@@ -573,3 +579,226 @@ async def test_run_daily_levelup_loop_retries_transient_outage_then_sleeps_until
     post_mock.assert_awaited_once()
     assert sleep_delays == [600.0, 85196.0, 79201.0]
     assert bot.wait_until_ready.await_count == 3
+
+
+async def test_run_daily_levelup_pass_captures_only_missing_names_and_syncs_boundary_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    today = date(2026, 12, 15)
+    guild_1 = MagicMock(spec=discord.Guild, id=111)
+    bot = _make_bot(guilds={111: guild_1})
+    cfg_1 = _make_config(server_id=111)
+
+    chars = [
+        _make_user_character(char_id=1, user_id=10, name="AlreadySnap"),
+        _make_user_character(char_id=2, user_id=11, name="MissingSnap"),
+    ]
+    snap_1 = _make_history(name="AlreadySnap", utc_day=today, level=55)
+    snap_2 = _make_history(name="MissingSnap", utc_day=today, level=60)
+
+    captured_name_batches: list[list[str]] = []
+
+    async def _capture_partial(*, curr_time, utc_day, world, client, character_names=None):
+        captured_name_batches.append(list(character_names or ()))
+        return DailyHistoryCaptureResult(
+            utc_day=utc_day,
+            recorded_at=curr_time,
+            total_characters=len(captured_name_batches[-1]),
+            persisted_count=0,
+            failed_names=("MissingSnap",),
+            error=ClassicRankError.rate_limited(retry_after_seconds=30.0),
+        )
+
+    post_mock = AsyncMock(
+        return_value=DailyLevelupPostResult(
+            server_id=111,
+            utc_day=today,
+            status=DailyLevelupPostStatus.POSTED,
+            levelup_count=1,
+            page_count=1,
+            messages_sent=1,
+            recorded=True,
+        )
+    )
+
+    monkeypatch.setattr(scheduler, "is_client_initialized", lambda: True)
+    monkeypatch.setattr(scheduler, "get_active_daily_levelup_configs", AsyncMock(return_value=[cfg_1]))
+    monkeypatch.setattr(scheduler, "get_daily_levelup_post_server_ids", AsyncMock(return_value=set()))
+    monkeypatch.setattr(scheduler, "get_all_user_characters", AsyncMock(return_value=chars))
+    monkeypatch.setattr(
+        scheduler, "get_classicrank_daily_history_for_day", AsyncMock(return_value={"alreadysnap": snap_1})
+    )
+    monkeypatch.setattr(scheduler, "get_latest_prior_classicrank_history", AsyncMock(return_value={}))
+    monkeypatch.setattr(scheduler, "capture_daily_character_history", _capture_partial)
+    monkeypatch.setattr(scheduler, "post_guild_daily_levelups", post_mock)
+
+    # Pass starts at 00:49:55 UTC, but capture finishes at 00:50:05 UTC:
+    # 00:50:05 + 10m = 01:00:05 >= 01:00:00, so it must deliver partial snapshots now instead of deferring.
+    boundary_times = iter(
+        [
+            datetime(2026, 12, 15, 0, 50, 5, tzinfo=UTC),
+            datetime(2026, 12, 15, 0, 50, 6, tzinfo=UTC),
+        ]
+    )
+    boundary_res = await run_daily_levelup_pass(
+        bot=bot,
+        curr_time=datetime(2026, 12, 15, 0, 49, 55, tzinfo=UTC),
+        now_fn=lambda: next(boundary_times),
+    )
+
+    assert captured_name_batches == [["MissingSnap"]]
+    assert boundary_res.status is DailyLevelupPassStatus.COMPLETED
+    assert boundary_res.finished_at == datetime(2026, 12, 15, 0, 50, 6, tzinfo=UTC)
+    post_mock.assert_awaited_once()
+
+    # Verify non-transient post failures do not trigger grace-window retries.
+    for non_retry_result in (
+        DailyLevelupPostResult(
+            server_id=111,
+            utc_day=today,
+            status=DailyLevelupPostStatus.FAILED_SEND,
+            messages_sent=0,
+            error=discord.Forbidden(MagicMock(status=403), "Missing Access"),
+        ),
+        DailyLevelupPostResult(
+            server_id=111,
+            utc_day=today,
+            status=DailyLevelupPostStatus.FAILED_SEND,
+            messages_sent=0,
+            error=discord.HTTPException(MagicMock(status=400), "Bad Request"),
+        ),
+        DailyLevelupPostResult(
+            server_id=111,
+            utc_day=today,
+            status=DailyLevelupPostStatus.FAILED_SEND,
+            messages_sent=1,
+            error=discord.HTTPException(MagicMock(status=503), "Service Unavailable"),
+        ),
+        DailyLevelupPostResult(
+            server_id=111,
+            utc_day=today,
+            status=DailyLevelupPostStatus.SKIPPED_MISSING_PERMISSIONS,
+            missing_permissions=("embed_links",),
+        ),
+    ):
+        monkeypatch.setattr(
+            scheduler,
+            "get_classicrank_daily_history_for_day",
+            AsyncMock(return_value={"alreadysnap": snap_1, "missingsnap": snap_2}),
+        )
+        monkeypatch.setattr(scheduler, "post_guild_daily_levelups", AsyncMock(return_value=non_retry_result))
+        res = await run_daily_levelup_pass(
+            bot=bot,
+            curr_time=datetime(2026, 12, 15, 0, 15, 0, tzinfo=UTC),
+        )
+        assert res.status is DailyLevelupPassStatus.COMPLETED
+
+
+async def test_run_daily_levelup_loop_retries_transient_delivery_and_readiness_skips(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    today = date(2026, 12, 15)
+    guild_1 = MagicMock(spec=discord.Guild, id=111)
+    bot = _make_bot(guilds={111: guild_1})
+    cfg_1 = _make_config(server_id=111)
+    chars = [_make_user_character(char_id=1, user_id=10, name="Hero")]
+    today_snap = _make_history(name="Hero", utc_day=today, level=55)
+
+    # 1. Transient 503 delivery failure retries in 600s without re-capturing ClassicRank.
+    timestamps = iter(
+        [
+            datetime(2026, 12, 15, 0, 10, 0, tzinfo=UTC),
+            datetime(2026, 12, 15, 0, 10, 2, tzinfo=UTC),
+            datetime(2026, 12, 15, 0, 20, 2, tzinfo=UTC),
+            datetime(2026, 12, 15, 0, 20, 4, tzinfo=UTC),
+        ]
+    )
+    sleep_delays: list[float] = []
+
+    async def _fake_sleep(delay: float) -> None:
+        sleep_delays.append(delay)
+        if len(sleep_delays) == 2:
+            raise asyncio.CancelledError
+
+    capture_mock = AsyncMock(
+        return_value=DailyHistoryCaptureResult(
+            utc_day=today,
+            recorded_at=datetime(2026, 12, 15, 0, 10, 0, tzinfo=UTC),
+            total_characters=1,
+            persisted_count=1,
+        )
+    )
+    posted_ids: set[int] = set()
+    post_calls = 0
+
+    async def _fake_post(*, guild, **kwargs):
+        nonlocal post_calls
+        post_calls += 1
+        if post_calls == 1:
+            return DailyLevelupPostResult(
+                server_id=guild.id,
+                utc_day=today,
+                status=DailyLevelupPostStatus.FAILED_SEND,
+                messages_sent=0,
+                error=discord.HTTPException(MagicMock(status=503), "Discord 503"),
+            )
+        posted_ids.add(guild.id)
+        return DailyLevelupPostResult(
+            server_id=guild.id,
+            utc_day=today,
+            status=DailyLevelupPostStatus.POSTED,
+            levelup_count=1,
+            page_count=1,
+            messages_sent=1,
+            recorded=True,
+        )
+
+    monkeypatch.setattr(scheduler, "is_client_initialized", lambda: True)
+    monkeypatch.setattr(scheduler, "get_active_daily_levelup_configs", AsyncMock(return_value=[cfg_1]))
+    monkeypatch.setattr(
+        scheduler, "get_daily_levelup_post_server_ids", AsyncMock(side_effect=lambda **_k: set(posted_ids))
+    )
+    monkeypatch.setattr(scheduler, "get_all_user_characters", AsyncMock(return_value=chars))
+    monkeypatch.setattr(
+        scheduler,
+        "get_classicrank_daily_history_for_day",
+        AsyncMock(side_effect=[{}, {"hero": today_snap}, {"hero": today_snap}]),
+    )
+    monkeypatch.setattr(scheduler, "get_latest_prior_classicrank_history", AsyncMock(return_value={}))
+    monkeypatch.setattr(scheduler, "capture_daily_character_history", capture_mock)
+    monkeypatch.setattr(scheduler, "post_guild_daily_levelups", _fake_post)
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_daily_levelup_loop(
+            bot=bot,
+            now_fn=lambda: next(timestamps),
+            sleep_fn=_fake_sleep,
+        )
+
+    assert capture_mock.await_count == 1
+    assert post_calls == 2
+    assert sleep_delays == [600.0, 85197.0]
+
+    # 2. Readiness skips (DB uninitialized or bot not ready) retry inside grace window.
+    monkeypatch.setattr(scheduler, "is_client_initialized", lambda: False)
+    readiness_delays: list[float] = []
+
+    async def _readiness_sleep(delay: float) -> None:
+        readiness_delays.append(delay)
+        if len(readiness_delays) == 2:
+            raise asyncio.CancelledError
+
+    readiness_times = iter(
+        [
+            datetime(2026, 12, 15, 0, 5, 0, tzinfo=UTC),
+            datetime(2026, 12, 15, 0, 15, 0, tzinfo=UTC),
+        ]
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await run_daily_levelup_loop(
+            bot=_make_bot(is_ready=False),
+            connect_db=True,
+            now_fn=lambda: next(readiness_times),
+            sleep_fn=_readiness_sleep,
+        )
+    assert readiness_delays == [600.0, 600.0]

@@ -22,6 +22,7 @@ from services.classicrank.daily_levelups import (
     DailyLevelupPreview,
     build_daily_levelup_preview,
     capture_daily_character_history,
+    collect_registered_character_entries,
     collect_registered_character_keys,
     compute_guild_daily_levelups,
     post_guild_daily_levelups,
@@ -284,10 +285,67 @@ async def test_capture_daily_character_history_chunks_by_batch_limit_and_handles
     assert len(captured_batches) == 1
     assert [snap.name for snap in captured_batches[0]] == ["Char01"]
     assert partial_result.persisted_count == 1
-    assert partial_result.failed_names == ("Char22",)
+    assert partial_result.failed_names == ("Char21", "Char22")
     assert partial_result.error is stale_err
     assert partial_result.is_complete is False
-    assert any("classicrank_rate_limited" in rec.message for rec in caplog.records)
+    assert any("classicrank_rate_limited" in rec.message and "failed=2" in rec.message for rec in caplog.records)
+
+
+async def test_capture_daily_character_history_targets_character_names_and_marks_all_stale_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    t0 = datetime(2026, 12, 15, 0, 10, 0, tzinfo=UTC)
+    get_all_mock = AsyncMock()
+    monkeypatch.setattr(daily_levelups, "get_all_user_characters", get_all_mock)
+
+    with pytest.raises(ValueError, match="character_names"):
+        await capture_daily_character_history(curr_time=t0, character_names="Hero")  # type: ignore[arg-type]
+
+    empty_res = await capture_daily_character_history(curr_time=t0, character_names=["   ", "x" * 80])
+    assert empty_res.total_characters == 0
+    assert empty_res.persisted_count == 0
+    assert empty_res.is_complete is True
+    get_all_mock.assert_not_awaited()
+
+    # Full stale-fallback outage (where batch_result.failed_names is empty) still marks stale names as failed.
+    stale_err = ClassicRankError.upstream_unavailable(status_code=503)
+    stale_lookup = ClassicRankBatchLookupResult(
+        results=(
+            (
+                "Hero",
+                ClassicRankLookupResult(
+                    character=_make_character(name="Hero", level=50),
+                    fetched_at=t0 - timedelta(days=1),
+                    source=ClassicRankLookupSource.STALE_FALLBACK,
+                ),
+            ),
+        ),
+        failed_names=(),
+        error=stale_err,
+    )
+    lookup_mock = AsyncMock(return_value=stale_lookup)
+    create_histories_mock = AsyncMock()
+    monkeypatch.setattr(daily_levelups, "lookup_classicrank_characters", lookup_mock)
+    monkeypatch.setattr(daily_levelups, "create_classicrank_daily_histories", create_histories_mock)
+
+    targeted_res = await capture_daily_character_history(
+        curr_time=t0,
+        character_names=["  Hero ", "hero"],
+    )
+    get_all_mock.assert_not_awaited()
+    lookup_mock.assert_awaited_once_with(
+        names=["Hero"],
+        world="windia",
+        force_refresh=True,
+        curr_time=t0,
+        client=None,
+    )
+    create_histories_mock.assert_not_awaited()
+    assert targeted_res.total_characters == 1
+    assert targeted_res.persisted_count == 0
+    assert targeted_res.failed_names == ("Hero",)
+    assert targeted_res.error is stale_err
+    assert targeted_res.is_complete is False
 
 
 async def test_capture_daily_character_history_handles_direct_classicrank_errors_and_empty_fresh_results(
@@ -428,6 +486,7 @@ def _make_guild(
     member_map = members or {}
     guild.get_member.side_effect = member_map.get
     guild.get_channel.return_value = channel
+    guild.get_channel_or_thread.return_value = channel
     guild.fetch_channel = AsyncMock(return_value=channel)
     return guild
 
@@ -925,6 +984,32 @@ async def test_post_guild_daily_levelups_channel_fallback_permissions_and_failur
         posted_at=curr_time,
     )
 
+    # Cached thread resolves via get_channel_or_thread without hitting REST fetch_channel.
+    create_post_mock.reset_mock()
+    thread_channel = MagicMock(spec=discord.Thread)
+    thread_channel.id = 778
+    thread_channel.guild = MagicMock(id=222)
+    thread_channel.permissions_for.return_value = discord.Permissions(
+        send_messages_in_threads=True,
+        embed_links=True,
+        attach_files=True,
+    )
+    thread_channel.send = AsyncMock()
+    thread_guild = _make_guild(server_id=222, members={2: member_2}, channel=thread_channel)
+    thread_guild.fetch_channel = AsyncMock()
+    thread_res = await post_guild_daily_levelups(
+        guild=thread_guild,
+        config=_make_daily_levelup_config(server_id=222, channel_id=778, allowed_role_ids=(333,)),
+        curr_time=curr_time,
+        registered_rows=rows,
+        today_history=today_map,
+        prior_history=prior_map,
+    )
+    assert thread_res.status is DailyLevelupPostStatus.POSTED
+    thread_guild.get_channel_or_thread.assert_called_once_with(778)
+    thread_guild.fetch_channel.assert_not_awaited()
+    thread_channel.send.assert_awaited_once()
+
     # 2. Missing bot permissions -> warns, skips cleanly, and does not send or record.
     caplog.clear()
     create_post_mock.reset_mock()
@@ -1210,6 +1295,7 @@ def test_collect_registered_character_keys_normalizes_deduplicates_and_filters()
         _make_user_character(char_id=4, user_id=4, name="x" * 80, created_at=now),
         _make_user_character(char_id=5, user_id=5, name="Bishop", created_at=now),
     ]
+    assert collect_registered_character_entries(rows=rows) == [("Hero", "hero"), ("Bishop", "bishop")]
     assert collect_registered_character_keys(rows=rows) == ["hero", "bishop"]
 
 

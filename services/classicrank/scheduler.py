@@ -30,7 +30,7 @@ from services.classicrank.daily_levelups import (
     DailyLevelupPostResult,
     DailyLevelupPostStatus,
     capture_daily_character_history,
-    collect_registered_character_keys,
+    collect_registered_character_entries,
     post_guild_daily_levelups,
 )
 from services.classicrank.errors import ClassicRankErrorCode
@@ -73,25 +73,18 @@ class DailyLevelupPassResult:
     post_results: tuple[DailyLevelupPostResult, ...] = ()
     skipped_unavailable_guild_ids: tuple[int, ...] = ()
     error: Exception | None = None
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
-async def _sleep(delay: float) -> None:
-    await asyncio.sleep(delay)
+    finished_at: datetime | None = None
 
 
 def _resolve_loop_now(*, now_fn: Callable[[], datetime] | None) -> datetime:
     if now_fn is None:
-        return _utc_now()
+        return resolve_now()
     return resolve_now(curr_time=now_fn())
 
 
 async def _sleep_with(*, delay: float, sleep_fn: Callable[[float], Awaitable[None]] | None) -> None:
     if sleep_fn is None:
-        await _sleep(delay)
+        await asyncio.sleep(delay)
     else:
         await sleep_fn(delay)
 
@@ -111,7 +104,7 @@ def _validate_grace_window(*, grace_window: timedelta) -> timedelta:
 
 
 def _get_utc_day_start(*, curr_time: datetime) -> datetime:
-    utc_time = resolve_now(curr_time=curr_time).astimezone(UTC)
+    utc_time = resolve_now(curr_time=curr_time)
     return datetime(utc_time.year, utc_time.month, utc_time.day, tzinfo=UTC)
 
 
@@ -122,7 +115,7 @@ def is_within_daily_levelup_grace_window(
 ) -> bool:
     """Returns True when `curr_time` falls within `[00:00:00 UTC, grace_window)` of its UTC date."""
     validated_window = _validate_grace_window(grace_window=grace_window)
-    utc_time = resolve_now(curr_time=curr_time).astimezone(UTC)
+    utc_time = resolve_now(curr_time=curr_time)
     day_start = _get_utc_day_start(curr_time=utc_time)
     return day_start <= utc_time < (day_start + validated_window)
 
@@ -133,7 +126,7 @@ def _will_retry_fit_in_grace_window(
     grace_end: datetime,
     retry_backoff_seconds: float,
 ) -> bool:
-    utc_time = resolve_now(curr_time=curr_time).astimezone(UTC)
+    utc_time = resolve_now(curr_time=curr_time)
     return (utc_time + timedelta(seconds=retry_backoff_seconds)) < grace_end
 
 
@@ -148,8 +141,8 @@ def compute_daily_levelup_sleep_seconds(
     """Computes sleep duration until either the next grace-window retry or next UTC 00:00:01."""
     validated_backoff = _validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
     validated_window = _validate_grace_window(grace_window=grace_window)
-    started_utc = resolve_now(curr_time=started_at).astimezone(UTC)
-    finished_utc = resolve_now(curr_time=finished_at).astimezone(UTC)
+    started_utc = resolve_now(curr_time=started_at)
+    finished_utc = resolve_now(curr_time=finished_at)
 
     next_utc_day_delay = get_next_utc_day_delay_seconds(
         started_at=started_utc,
@@ -175,6 +168,24 @@ def _is_transient_capture_failure(*, result: DailyHistoryCaptureResult) -> bool:
     if result.error is not None:
         return result.error.code in _TRANSIENT_CLASSICRANK_ERROR_CODES
     return bool(result.failed_names)
+
+
+def _is_retryable_post_result(*, result: DailyLevelupPostResult) -> bool:
+    """Returns True when a guild delivery failed transiently before any page was sent."""
+    # Never retry if at least one page already went out (would duplicate page 1) or on config/permission skips.
+    if result.messages_sent != 0:
+        return False
+    if result.status is DailyLevelupPostStatus.FAILED_ERROR:
+        return True
+    if result.status is not DailyLevelupPostStatus.FAILED_SEND:
+        return False
+    if isinstance(result.error, discord.Forbidden):
+        return False
+    if isinstance(result.error, discord.HTTPException):
+        status = getattr(result.error, "status", None)
+        if isinstance(status, int) and status < 500 and status != 429:
+            return False
+    return True
 
 
 async def _deliver_pending_guild_posts(
@@ -255,17 +266,24 @@ async def _capture_and_resolve_today_history(
     world: str,
     client: ClassicRankClient | None,
     char_keys: Sequence[str],
+    missing_capture_names: Sequence[str],
     today_history: Mapping[str, ClassicRankDailyHistoryRecord],
     grace_end: datetime,
     retry_backoff_seconds: float,
-    completed_capture_days: set[date] | None,
-) -> tuple[Mapping[str, ClassicRankDailyHistoryRecord], DailyHistoryCaptureResult, DailyLevelupPassStatus | None]:
-    """Runs live ClassicRank capture and returns `(today_history, capture_result, abort_status)`."""
+    finish_time_fn: Callable[[], datetime],
+) -> tuple[
+    Mapping[str, ClassicRankDailyHistoryRecord],
+    DailyHistoryCaptureResult,
+    DailyLevelupPassStatus | None,
+    datetime | None,
+]:
+    """Captures missing ClassicRank rows and returns `(today_history, capture_result, abort_status, finished_at)`."""
     capture_result = await capture_daily_character_history(
         curr_time=utc_time,
         utc_day=utc_day,
         world=world,
         client=client,
+        character_names=missing_capture_names,
     )
     resolved_history = today_history
     if capture_result.persisted_count > 0 and char_keys:
@@ -276,28 +294,26 @@ async def _capture_and_resolve_today_history(
         )
 
     if capture_result.is_complete:
-        if completed_capture_days is not None:
-            # Keep at most the latest UTC day so in-memory tracking stays bounded across long uptimes.
-            completed_capture_days.clear()
-            completed_capture_days.add(utc_day)
-        return resolved_history, capture_result, None
+        return resolved_history, capture_result, None, None
 
     if not _is_transient_capture_failure(result=capture_result):
-        return resolved_history, capture_result, DailyLevelupPassStatus.FAILED_ERROR
+        return resolved_history, capture_result, DailyLevelupPassStatus.FAILED_ERROR, finish_time_fn()
 
+    # Evaluate the retry deadline against the post-capture clock so pass and loop agree at grace-end boundaries.
+    finished_at = finish_time_fn()
     if _will_retry_fit_in_grace_window(
-        curr_time=utc_time,
+        curr_time=finished_at,
         grace_end=grace_end,
         retry_backoff_seconds=retry_backoff_seconds,
     ):
         # Defer guild posts while a grace-window retry can still recover complete snapshot data.
-        return resolved_history, capture_result, DailyLevelupPassStatus.RETRY_TRANSIENT_FAILURE
+        return resolved_history, capture_result, DailyLevelupPassStatus.RETRY_TRANSIENT_FAILURE, finished_at
 
     if not resolved_history:
         # With zero snapshots on the final attempt, skip posting so tomorrow picks up the multi-day diff.
-        return resolved_history, capture_result, DailyLevelupPassStatus.FAILED_ERROR
+        return resolved_history, capture_result, DailyLevelupPassStatus.FAILED_ERROR, finished_at
 
-    return resolved_history, capture_result, None
+    return resolved_history, capture_result, None, finished_at
 
 
 async def run_daily_levelup_pass(
@@ -309,7 +325,7 @@ async def run_daily_levelup_pass(
     client: ClassicRankClient | None = None,
     grace_window: timedelta = DAILY_LEVELUP_GRACE_WINDOW,
     retry_backoff_seconds: float = DAILY_LEVELUP_RETRY_BACKOFF_SECONDS,
-    completed_capture_days: set[date] | None = None,
+    last_completed_capture_day: date | None = None,
     now_fn: Callable[[], datetime] | None = None,
 ) -> DailyLevelupPassResult:
     """Runs one grace-window daily history capture and pending per-server announcement delivery pass."""
@@ -317,16 +333,23 @@ async def run_daily_levelup_pass(
     validated_backoff = _validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
     normalized_world = normalize_classicrank_world(world=world)
 
-    resolved_now = resolve_now(curr_time=curr_time) if curr_time is not None else _resolve_loop_now(now_fn=now_fn)
-    utc_time = resolved_now.astimezone(UTC)
+    utc_time = resolve_now(curr_time=curr_time) if curr_time is not None else _resolve_loop_now(now_fn=now_fn)
     utc_day = utc_time.date()
     grace_end = _get_utc_day_start(curr_time=utc_time) + validated_window
 
-    if not is_within_daily_levelup_grace_window(curr_time=utc_time, grace_window=validated_window):
+    def _resolve_pass_finish_time() -> datetime:
+        if now_fn is not None:
+            return _resolve_loop_now(now_fn=now_fn)
+        if curr_time is not None:
+            return utc_time
+        return resolve_now()
+
+    if utc_time >= grace_end:
         return DailyLevelupPassResult(
             utc_day=utc_day,
             curr_time=utc_time,
             status=DailyLevelupPassStatus.SKIPPED_OUTSIDE_GRACE_WINDOW,
+            finished_at=utc_time,
         )
 
     if not (connect_db and is_client_initialized()):
@@ -334,6 +357,7 @@ async def run_daily_levelup_pass(
             utc_day=utc_day,
             curr_time=utc_time,
             status=DailyLevelupPassStatus.SKIPPED_DB_UNAVAILABLE,
+            finished_at=utc_time,
         )
 
     is_ready_fn = getattr(bot, "is_ready", None)
@@ -342,6 +366,7 @@ async def run_daily_levelup_pass(
             utc_day=utc_day,
             curr_time=utc_time,
             status=DailyLevelupPassStatus.SKIPPED_BOT_NOT_READY,
+            finished_at=utc_time,
         )
 
     try:
@@ -351,7 +376,8 @@ async def run_daily_levelup_pass(
         pending_configs = [cfg for cfg in active_configs if cfg.server_id not in posted_server_ids]
 
         registered_rows = await get_all_user_characters()
-        char_keys = collect_registered_character_keys(rows=registered_rows)
+        char_entries = collect_registered_character_entries(rows=registered_rows)
+        char_keys = [char_key for _, char_key in char_entries]
         today_history: Mapping[str, ClassicRankDailyHistoryRecord] = (
             await get_classicrank_daily_history_for_day(
                 normalized_names=char_keys,
@@ -361,30 +387,33 @@ async def run_daily_levelup_pass(
             if char_keys
             else {}
         )
-        missing_capture_keys = [key for key in char_keys if key not in today_history]
-        already_captured_today = completed_capture_days is not None and utc_day in completed_capture_days
-        needs_capture = bool(missing_capture_keys) and not already_captured_today
+        # Only request ClassicRank snapshots for characters that do not already have a row for today.
+        missing_capture_names = [name for name, key in char_entries if key not in today_history]
+        already_captured_today = last_completed_capture_day == utc_day
+        needs_capture = bool(missing_capture_names) and not already_captured_today
 
         if not needs_capture and not pending_configs:
             return DailyLevelupPassResult(
                 utc_day=utc_day,
                 curr_time=utc_time,
                 status=DailyLevelupPassStatus.COMPLETED,
+                finished_at=_resolve_pass_finish_time(),
             )
 
         # Phase 2: Capture missing live ClassicRank snapshots before evaluating any guild's level-ups.
         capture_result: DailyHistoryCaptureResult | None = None
         if needs_capture:
-            today_history, capture_result, abort_status = await _capture_and_resolve_today_history(
+            today_history, capture_result, abort_status, capture_finished_at = await _capture_and_resolve_today_history(
                 utc_time=utc_time,
                 utc_day=utc_day,
                 world=normalized_world,
                 client=client,
                 char_keys=char_keys,
+                missing_capture_names=missing_capture_names,
                 today_history=today_history,
                 grace_end=grace_end,
                 retry_backoff_seconds=validated_backoff,
-                completed_capture_days=completed_capture_days,
+                finish_time_fn=_resolve_pass_finish_time,
             )
             if abort_status is not None:
                 return DailyLevelupPassResult(
@@ -393,6 +422,7 @@ async def run_daily_levelup_pass(
                     status=abort_status,
                     capture_result=capture_result,
                     error=capture_result.error,
+                    finished_at=capture_finished_at,
                 )
 
         # Phase 3: Compute and deliver daily level-ups for each active server not yet recorded for today.
@@ -410,22 +440,38 @@ async def run_daily_levelup_pass(
                 today_history=today_history,
             )
 
+        finished_at = _resolve_pass_finish_time()
+        should_retry_delivery = any(
+            _is_retryable_post_result(result=result) for result in post_results
+        ) and _will_retry_fit_in_grace_window(
+            curr_time=finished_at,
+            grace_end=grace_end,
+            retry_backoff_seconds=validated_backoff,
+        )
+        pass_status = (
+            DailyLevelupPassStatus.RETRY_TRANSIENT_FAILURE
+            if should_retry_delivery
+            else DailyLevelupPassStatus.COMPLETED
+        )
+
         return DailyLevelupPassResult(
             utc_day=utc_day,
             curr_time=utc_time,
-            status=DailyLevelupPassStatus.COMPLETED,
+            status=pass_status,
             capture_result=capture_result,
             post_results=post_results,
             skipped_unavailable_guild_ids=skipped_unavailable_guild_ids,
+            finished_at=finished_at,
         )
     except asyncio.CancelledError:
         raise
     except Exception as err:
         logger.exception("Unexpected error during daily level-up scheduler pass for %s", utc_day.isoformat())
+        finished_at = _resolve_pass_finish_time()
         status = (
             DailyLevelupPassStatus.RETRY_TRANSIENT_FAILURE
             if _will_retry_fit_in_grace_window(
-                curr_time=utc_time,
+                curr_time=finished_at,
                 grace_end=grace_end,
                 retry_backoff_seconds=validated_backoff,
             )
@@ -436,6 +482,7 @@ async def run_daily_levelup_pass(
             curr_time=utc_time,
             status=status,
             error=err,
+            finished_at=finished_at,
         )
 
 
@@ -454,7 +501,8 @@ async def run_daily_levelup_loop(
     validated_window = _validate_grace_window(grace_window=grace_window)
     validated_backoff = _validate_positive_float(value=retry_backoff_seconds, name="retry_backoff_seconds")
     normalized_world = normalize_classicrank_world(world=world)
-    completed_capture_days: set[date] = set()
+    last_completed_capture_day: date | None = None
+    clock: Callable[[], datetime] = now_fn if now_fn is not None else resolve_now
 
     while not bot.is_closed():
         # Wait until Discord's guild and member cache is ready before reading member roles/channels.
@@ -466,7 +514,7 @@ async def run_daily_levelup_loop(
         if bot.is_closed():
             break
 
-        started_at = _resolve_loop_now(now_fn=now_fn)
+        started_at = _resolve_loop_now(now_fn=clock)
         pass_result = await run_daily_levelup_pass(
             bot=bot,
             connect_db=connect_db,
@@ -475,14 +523,21 @@ async def run_daily_levelup_loop(
             client=client,
             grace_window=validated_window,
             retry_backoff_seconds=validated_backoff,
-            completed_capture_days=completed_capture_days,
-            now_fn=now_fn,
+            last_completed_capture_day=last_completed_capture_day,
+            now_fn=clock,
         )
+        if pass_result.capture_result is not None and pass_result.capture_result.is_complete:
+            last_completed_capture_day = pass_result.utc_day
         if bot.is_closed():
             break
 
-        finished_at = _resolve_loop_now(now_fn=now_fn)
-        should_retry = pass_result.status is DailyLevelupPassStatus.RETRY_TRANSIENT_FAILURE
+        finished_at = (
+            pass_result.finished_at if pass_result.finished_at is not None else _resolve_loop_now(now_fn=clock)
+        )
+        should_retry = pass_result.status in (
+            DailyLevelupPassStatus.RETRY_TRANSIENT_FAILURE,
+            DailyLevelupPassStatus.SKIPPED_BOT_NOT_READY,
+        ) or (connect_db and pass_result.status is DailyLevelupPassStatus.SKIPPED_DB_UNAVAILABLE)
         delay = compute_daily_levelup_sleep_seconds(
             started_at=started_at,
             finished_at=finished_at,
