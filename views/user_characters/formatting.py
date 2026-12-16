@@ -193,6 +193,7 @@ def build_server_characters_roster_entries(
             user_id=entry.user_id,
             display_name=entry.display_name,
             character_name=entry.character_name,
+            character_job=entry.character_job,
             character_level=entry.character_level,
         )
         for entry in snapshot.entries

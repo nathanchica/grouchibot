@@ -1256,6 +1256,7 @@ async def test_load_server_characters_filters_enriches_and_sorts(
             name="AliceHigh",
             display_name="AliceHigh",
             level=150,
+            job="Hero",
             fame=10,
             fetched_at=t0,
         ),
@@ -1265,6 +1266,7 @@ async def test_load_server_characters_filters_enriches_and_sorts(
             name="AliceLow",
             display_name="AliceLow",
             level=80,
+            job="Bishop",
             fame=5,
             fetched_at=t0,
         ),
@@ -1274,6 +1276,7 @@ async def test_load_server_characters_filters_enriches_and_sorts(
             name="BobTie",
             display_name="BobTie",
             level=80,
+            job="Night Lord",
             fame=2,
             fetched_at=t0,
         ),
@@ -1283,6 +1286,7 @@ async def test_load_server_characters_filters_enriches_and_sorts(
             name="BobZero",
             display_name="BobZero",
             level=0,
+            job=None,
             fame=0,
             fetched_at=t0,
         ),
@@ -1294,12 +1298,14 @@ async def test_load_server_characters_filters_enriches_and_sorts(
     snap = await actions.load_server_characters(ctx=bot_ctx)
 
     assert snap.server_id == 111
-    assert [(entry.display_name, entry.character_name, entry.character_level) for entry in snap.entries] == [
-        ("Alice", "AliceHigh", 150),
-        ("Alice", "AliceLow", 80),
-        ("bob", "BobTie", 80),
-        ("bob", "BobZero", 0),
-        ("Alice", "AliceUnscanned", None),
+    assert [
+        (entry.display_name, entry.character_name, entry.character_job, entry.character_level) for entry in snap.entries
+    ] == [
+        ("Alice", "AliceHigh", "Hero", 150),
+        ("Alice", "AliceLow", "Bishop", 80),
+        ("bob", "BobTie", "Night Lord", 80),
+        ("bob", "BobZero", None, 0),
+        ("Alice", "AliceUnscanned", None, None),
     ]
     assert isinstance(snap.entries[0], ServerCharacterEntry)
     # Only guild members' characters are passed to ClassicRank cache lookup (excludes bot and outsider).

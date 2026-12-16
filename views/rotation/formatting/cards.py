@@ -427,11 +427,12 @@ def build_rotation_team_inspector_sections(
 
 
 def format_rotation_roster_entry(*, entry: RotationRosterMemberEntry) -> str:
-    """Formats one roster row with masked profile link, optional leader tag, active character, and level."""
+    """Formats one two-line roster row with masked profile link, optional leader tag, character, job, and level."""
     return format_character_roster_row(
         user_id=entry.member.user_id,
         display_name=entry.display_name,
         character_name=entry.character_name,
+        character_job=entry.character_job,
         character_level=entry.character_level,
         badge="Leader" if entry.is_leader else None,
     )
@@ -449,6 +450,7 @@ def format_rotation_members_roster(
                 user_id=entry.member.user_id,
                 display_name=entry.display_name,
                 character_name=entry.character_name,
+                character_job=entry.character_job,
                 character_level=entry.character_level,
                 badge="Leader" if entry.is_leader else None,
             )

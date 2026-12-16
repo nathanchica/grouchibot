@@ -5,7 +5,8 @@ from typing import Final
 
 import discord
 
-from utils.text import escape_discord_text, normalize_single_line
+from data.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH
+from utils.text import escape_discord_text, format_bounded_discord_text, normalize_single_line
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
     MAX_USER_DISPLAY_NAME_LENGTH,
@@ -22,15 +23,19 @@ from views.common import (
 DEFAULT_ROSTER_PAGE_SIZE: Final[int] = 15
 ROSTER_VIEW_TIMEOUT_SECONDS: Final[float] = 300.0
 DEFAULT_EMPTY_CHARACTER_LABEL: Final[str] = "*No character registered*"
+# Discord collapses/strips leading ASCII spaces and breaks markdown `- ` lists on non-bullet continuation lines,
+# whereas an em-space stays visually indented under `• ` and avoids block-markdown triggers (`-`, `#`, `>`).
+ROSTER_DETAIL_INDENT: Final[str] = "\u2003"
 
 
 @dataclass(frozen=True, slots=True)
 class CharacterRosterEntry:
-    """Single row in a character roster pairing a Discord user with an optional character and level."""
+    """Single row in a character roster pairing a Discord user with an optional character, job, and level."""
 
     user_id: int
     display_name: str
     character_name: str | None
+    character_job: str | None = None
     character_level: int | None = None
     badge: str | None = None
 
@@ -188,17 +193,39 @@ class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
         self._sync_buttons()
 
 
+def _format_character_roster_details(
+    *,
+    character_job: str | None,
+    character_level: int | None,
+) -> str | None:
+    """Formats optional escaped job and level text for the second line of a roster row."""
+    normalized_job = normalize_single_line(text=character_job) if isinstance(character_job, str) else None
+    parts: list[str] = []
+    if normalized_job is not None:
+        job_display = format_bounded_discord_text(
+            text=normalized_job,
+            max_length=CLASSICRANK_TEXT_FIELD_MAX_LENGTH,
+            escape_brackets=True,
+        )
+        if job_display:
+            parts.append(job_display)
+    if character_level is not None:
+        parts.append(f"Lv. {character_level}")
+    return " ".join(parts) if parts else None
+
+
 def format_character_roster_row(
     *,
     user_id: int,
     display_name: str | None,
     character_name: str | None,
+    character_job: str | None = None,
     character_level: int | None = None,
     badge: str | None = None,
     empty_character_label: str = DEFAULT_EMPTY_CHARACTER_LABEL,
     max_user_name_length: int = MAX_USER_DISPLAY_NAME_LENGTH,
 ) -> str:
-    """Formats one roster row with masked profile link, optional badge, character name, and level."""
+    """Formats one two-line roster row with masked profile link on line 1 and character, job, and level on line 2."""
     profile_link = format_user_profile_link(
         user_id=user_id,
         display_name=display_name,
@@ -208,12 +235,20 @@ def format_character_roster_row(
     badge_suffix = (
         f" ({escape_discord_text(text=normalized_badge, escape_brackets=True)})" if normalized_badge is not None else ""
     )
+    # Line 1: Bulleted Discord profile link with optional role badge.
+    header_line = f"• {profile_link}{badge_suffix}"
+
+    # Line 2: Indented character name with optional job and level, or empty-state label.
     if character_name is None:
-        char_part = empty_character_label
+        detail_text = empty_character_label
     else:
         escaped_char = escape_discord_text(text=character_name, escape_brackets=True)
-        char_part = f"{escaped_char} (Lv. {character_level})" if character_level is not None else escaped_char
-    return f"• {profile_link}{badge_suffix}: {char_part}"
+        details = _format_character_roster_details(
+            character_job=character_job,
+            character_level=character_level,
+        )
+        detail_text = f"{escaped_char} ({details})" if details is not None else escaped_char
+    return f"{header_line}\n{ROSTER_DETAIL_INDENT}{detail_text}"
 
 
 def format_character_roster_entries(
@@ -232,6 +267,7 @@ def format_character_roster_entries(
             user_id=entry.user_id,
             display_name=entry.display_name,
             character_name=entry.character_name,
+            character_job=entry.character_job,
             character_level=entry.character_level,
             badge=entry.badge,
             empty_character_label=empty_character_label,

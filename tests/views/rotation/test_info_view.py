@@ -7,6 +7,7 @@ from uuid import uuid4
 import discord
 import pytest
 
+from data.classicrank.types import ClassicRankCharacter
 from data.party.constants import PartyAccess
 from data.rotation.constants import RotationCheckinStatus, RotationStatus
 from data.rotation.types import (
@@ -288,12 +289,25 @@ async def test_rotation_info_view_roster_pagination_and_timeout(monkeypatch: pyt
     def _make_members_data(page: int) -> RotationMembersViewData:
         uid = 200 + page
         member = make_party_member(party_id=summary.rotation_id, user_id=uid, joined_at=now)
+        cr_char = (
+            ClassicRankCharacter(
+                world="windia",
+                name=f"Char{page}",
+                display_name=f"Char{page}",
+                level=150 + page,
+                job="Hero",
+                fame=10,
+            )
+            if page == 0
+            else None
+        )
         entry = RotationRosterMemberEntry(
             member=member,
             display_name=f"Player{page}",
             is_leader=(page == 0),
             character_name=f"Char{page}",
             character_level=150 + page,
+            classicrank_character=cr_char,
         )
         return RotationMembersViewData(
             summary=summary,
@@ -334,7 +348,7 @@ async def test_rotation_info_view_roster_pagination_and_timeout(monkeypatch: pyt
         assert view.prev_button.disabled is True
         assert view.next_button.disabled is False
         roster_text = _collect_text(view.container)
-        assert "Char0 (Lv. 150)" in roster_text
+        assert "• [Player0](https://discord.com/users/200) (Leader)\n\u2003Char0 (Hero Lv. 150)" in roster_text
         assert "Page 1 of 2" in roster_text
 
         # Caller advances to page 1.
@@ -343,7 +357,7 @@ async def test_rotation_info_view_roster_pagination_and_timeout(monkeypatch: pyt
         assert view.page == 1
         assert view.prev_button.disabled is False
         assert view.next_button.disabled is True
-        assert "Char1 (Lv. 151)" in _collect_text(view.container)
+        assert "• [Player1](https://discord.com/users/201)\n\u2003Char1 (Lv. 151)" in _collect_text(view.container)
 
         # Caller returns to info mode.
         back_inter = _make_interaction(user_id=100)
