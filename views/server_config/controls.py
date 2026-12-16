@@ -25,6 +25,7 @@ from utils.interactions import send_ephemeral_notice
 from views.common import (
     authorize_admin_server_config,
     authorize_caller_interaction,
+    build_default_role_values,
     defer_and_authorize_admin_interaction,
     defer_and_authorize_admin_server_config,
     edit_view_from_interaction,
@@ -42,27 +43,6 @@ if TYPE_CHECKING:
     from views.server_config.editor import ServerConfigEditView
 
 logger = logging.getLogger(__name__)
-
-
-def _build_default_role_values(
-    *,
-    role_ids: Sequence[int | str],
-    guild: discord.Guild | None,
-) -> list[discord.SelectDefaultValue]:
-    defaults: list[discord.SelectDefaultValue] = []
-    for role_id in role_ids:
-        if isinstance(role_id, int):
-            numeric_id = role_id
-        elif isinstance(role_id, str) and role_id.isdigit():
-            numeric_id = int(role_id)
-        else:
-            continue
-        if guild is not None and guild.get_role(numeric_id) is None:
-            continue
-        defaults.append(discord.SelectDefaultValue(id=numeric_id, type=discord.SelectDefaultValueType.role))
-        if len(defaults) >= MAX_ROLE_SELECT_VALUES:
-            break
-    return defaults
 
 
 class EmbedColorSelect(discord.ui.Select["ServerConfigEditView"]):
@@ -130,11 +110,19 @@ class AdminRolesSelect(discord.ui.RoleSelect["ServerConfigEditView"]):
             placeholder="Select admin roles (clear all for default perms)...",
             min_values=0,
             max_values=MAX_ROLE_SELECT_VALUES,
-            default_values=_build_default_role_values(role_ids=role_ids, guild=guild),
+            default_values=build_default_role_values(
+                role_ids=role_ids,
+                guild=guild,
+                limit=MAX_ROLE_SELECT_VALUES,
+            ),
         )
 
     def sync_selected(self, *, role_ids: Sequence[int | str], guild: discord.Guild | None) -> None:
-        self.default_values = _build_default_role_values(role_ids=role_ids, guild=guild)
+        self.default_values = build_default_role_values(
+            role_ids=role_ids,
+            guild=guild,
+            limit=MAX_ROLE_SELECT_VALUES,
+        )
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ServerConfigEditView | None = self.view
@@ -187,11 +175,19 @@ class BlockedRolesSelect(discord.ui.RoleSelect["ServerConfigEditView"]):
             placeholder="Select blocked roles (clear all to unblock)...",
             min_values=0,
             max_values=MAX_ROLE_SELECT_VALUES,
-            default_values=_build_default_role_values(role_ids=role_ids, guild=guild),
+            default_values=build_default_role_values(
+                role_ids=role_ids,
+                guild=guild,
+                limit=MAX_ROLE_SELECT_VALUES,
+            ),
         )
 
     def sync_selected(self, *, role_ids: Sequence[int | str], guild: discord.Guild | None) -> None:
-        self.default_values = _build_default_role_values(role_ids=role_ids, guild=guild)
+        self.default_values = build_default_role_values(
+            role_ids=role_ids,
+            guild=guild,
+            limit=MAX_ROLE_SELECT_VALUES,
+        )
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ServerConfigEditView | None = self.view
@@ -245,11 +241,19 @@ class PartyDividerRoleSelect(discord.ui.RoleSelect["ServerConfigEditView"]):
             placeholder="Select party divider role (clear to unset)...",
             min_values=0,
             max_values=1,
-            default_values=_build_default_role_values(role_ids=[role_id] if role_id else [], guild=guild),
+            default_values=build_default_role_values(
+                role_ids=[role_id] if role_id else [],
+                guild=guild,
+                limit=MAX_ROLE_SELECT_VALUES,
+            ),
         )
 
     def sync_selected(self, *, role_id: int | str | None, guild: discord.Guild | None) -> None:
-        self.default_values = _build_default_role_values(role_ids=[role_id] if role_id else [], guild=guild)
+        self.default_values = build_default_role_values(
+            role_ids=[role_id] if role_id else [],
+            guild=guild,
+            limit=MAX_ROLE_SELECT_VALUES,
+        )
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view: ServerConfigEditView | None = self.view

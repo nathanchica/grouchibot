@@ -30,9 +30,21 @@ async def test_setup_registers_server_config_cog_and_commands():
     show_cmd = config_cmd.get_command("show")
     edit_cmd = config_cmd.get_command("edit")
     reset_cmd = config_cmd.get_command("reset")
+    daily_cmd = config_cmd.get_command("dailylevelup")
     assert show_cmd is not None and show_cmd.aliases == ["view"]
     assert edit_cmd is not None and edit_cmd.aliases == ["ui"]
     assert reset_cmd is not None and reset_cmd.aliases == []
+    assert isinstance(daily_cmd, commands.Group)
+    assert daily_cmd.aliases == ["levelup"]
+    assert daily_cmd.invoke_without_command is True
+    assert daily_cmd.case_insensitive is True
+
+    daily_show_cmd = daily_cmd.get_command("show")
+    daily_edit_cmd = daily_cmd.get_command("edit")
+    daily_reset_cmd = daily_cmd.get_command("reset")
+    assert daily_show_cmd is not None and daily_show_cmd.aliases == ["view"]
+    assert daily_edit_cmd is not None and daily_edit_cmd.aliases == ["ui"]
+    assert daily_reset_cmd is not None and daily_reset_cmd.aliases == []
 
 
 @pytest.mark.parametrize(
@@ -42,6 +54,10 @@ async def test_setup_registers_server_config_cog_and_commands():
         ("show_config", "handle_show_server_config", False),
         ("edit_config", "handle_edit_server_config", True),
         ("reset_config", "handle_reset_server_config", False),
+        ("daily_levelup_group", "handle_daily_levelup_config_usage", True),
+        ("show_daily_levelup_config", "handle_show_daily_levelup_config", False),
+        ("edit_daily_levelup_config", "handle_edit_daily_levelup_config", True),
+        ("reset_daily_levelup_config", "handle_reset_daily_levelup_config", False),
     ],
 )
 async def test_config_commands_delegate_to_handlers(method_name: str, handler_attr: str, uses_bot: bool):

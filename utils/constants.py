@@ -6,3 +6,7 @@ BOT_ACCESS_DENIED_ERROR: Final[str] = "You do not have permission to use this bo
 SERVER_CONFIG_LOAD_ERROR: Final[str] = "Failed to verify your server admin permissions. Please try again later."
 GENERIC_ERROR: Final[str] = "Something went wrong. Please try again later."
 RATE_LIMITED_ERROR: Final[str] = "I'm being rate-limited by Discord right now. Please try again in a little while."
+
+# Signed 64-bit integer (PostgreSQL BIGINT) bounds used to validate Discord snowflake IDs and numeric DB fields.
+MIN_BIGINT: Final[int] = -(1 << 63)
+MAX_BIGINT: Final[int] = (1 << 63) - 1

@@ -2,8 +2,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
+import pytest
 
 from utils.discord import (
+    GuildChannelSelectionResult,
     GuildChannelStatus,
     GuildLookupStatus,
     channel_belongs_to_guild,
@@ -12,6 +14,7 @@ from utils.discord import (
     is_transient_discord_http_error,
     resolve_cached_guild,
     resolve_guild_channel,
+    validate_guild_channel_selection,
 )
 
 
@@ -159,3 +162,48 @@ async def test_resolve_guild_channel_cache_rest_and_validation() -> None:
     assert (
         await resolve_guild_channel(guild=miss_guild, channel_id=555, require_guild_id=True)
     ).status is GuildChannelStatus.WRONG_GUILD
+
+
+def test_validate_guild_channel_selection() -> None:
+    allowed = (discord.ChannelType.text, discord.ChannelType.private_thread)
+    assert validate_guild_channel_selection(channel=None, guild_id=111, allowed_types=allowed) == (
+        GuildChannelSelectionResult(is_valid=True, channel_id=None)
+    )
+
+    for bad_guild_id in (True, 0, -5, "111"):
+        with pytest.raises(ValueError, match="guild_id"):
+            validate_guild_channel_selection(
+                channel=None,
+                guild_id=bad_guild_id,  # type: ignore[arg-type]
+                allowed_types=allowed,
+            )
+
+    assert validate_guild_channel_selection(
+        channel=SimpleNamespace(id=True, guild_id=111, type=discord.ChannelType.text),
+        guild_id=111,
+        allowed_types=allowed,
+    ) == GuildChannelSelectionResult(is_valid=False, channel_id=None)
+
+    assert validate_guild_channel_selection(
+        channel=SimpleNamespace(id=777, guild_id=222, type=discord.ChannelType.text),
+        guild_id=111,
+        allowed_types=allowed,
+    ) == GuildChannelSelectionResult(is_valid=False, channel_id=777)
+
+    assert validate_guild_channel_selection(
+        channel=SimpleNamespace(id=777, type=discord.ChannelType.text),
+        guild_id=111,
+        allowed_types=allowed,
+    ) == GuildChannelSelectionResult(is_valid=False, channel_id=777)
+
+    assert validate_guild_channel_selection(
+        channel=SimpleNamespace(id=777, guild_id=111, type=discord.ChannelType.voice),
+        guild_id=111,
+        allowed_types=allowed,
+    ) == GuildChannelSelectionResult(is_valid=False, channel_id=777)
+
+    assert validate_guild_channel_selection(
+        channel=SimpleNamespace(id=777, guild_id=111, type=discord.ChannelType.private_thread),
+        guild_id=111,
+        allowed_types=allowed,
+    ) == GuildChannelSelectionResult(is_valid=True, channel_id=777)

@@ -2,7 +2,7 @@
 
 Every day right after **Midnight UTC (`00:00 UTC`)**, **grouchibot** can automatically post a celebratory summary card in your Discord server showing every guild member whose Windia MapleStory character leveled up since the last check.
 
-> **Note:** Daily level-up tracking is already active for all registered characters. In-server configuration commands for daily posts are not live yet, so ask your bot host if you want daily posts enabled on your server right now. Players can already link their characters using [User Characters](UserCharacters.md) so their level history starts recording immediately.
+> **Note:** Server admins can configure daily level-up posts with `@grouchibot config dailylevelup edit` (or check status with `@grouchibot config dailylevelup show`). See the [Server Configuration Guide](ServerConfig.md) for setup details, and [User Characters](UserCharacters.md) for how players register their characters.
 
 ---
 

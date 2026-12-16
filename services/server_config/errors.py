@@ -21,6 +21,9 @@ class ServerConfigErrorCode(StrEnum):
     DIVIDER_EVERYONE_ROLE = "server_config_divider_everyone_role"
     DIVIDER_BOT_MEMBER_MISSING = "server_config_divider_bot_member_missing"
     DIVIDER_ABOVE_BOT_ROLE = "server_config_divider_above_bot_role"
+    DAILY_LEVELUP_CHANNEL_INVALID = "server_config_daily_levelup_channel_invalid"
+    DAILY_LEVELUP_MESSAGE_TOO_LONG = "server_config_daily_levelup_message_too_long"
+    DAILY_LEVELUP_TOO_MANY_ROLES = "server_config_daily_levelup_too_many_roles"
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +37,9 @@ class ServerConfigErrorContext:
     overlap_target: Literal["admin", "blocked"] | None = None
     bot_top_role_id: str | None = None
     bot_top_role_is_default: bool = False
+    channel_id: str | None = None
+    max_length: int | None = None
+    max_roles: int | None = None
 
 
 class ServerConfigError(ServiceError[ServerConfigErrorCode, ServerConfigErrorContext]):
@@ -130,4 +136,27 @@ class ServerConfigError(ServiceError[ServerConfigErrorCode, ServerConfigErrorCon
                 bot_top_role_id=str(bot_top_role_id),
                 bot_top_role_is_default=bot_top_role_is_default,
             ),
+        )
+
+    @classmethod
+    def daily_levelup_channel_invalid(cls, *, channel_id: int | str | None = None) -> Self:
+        return cls(
+            code=ServerConfigErrorCode.DAILY_LEVELUP_CHANNEL_INVALID,
+            context=ServerConfigErrorContext(
+                channel_id=str(channel_id) if channel_id is not None else None,
+            ),
+        )
+
+    @classmethod
+    def daily_levelup_message_too_long(cls, *, max_length: int) -> Self:
+        return cls(
+            code=ServerConfigErrorCode.DAILY_LEVELUP_MESSAGE_TOO_LONG,
+            context=ServerConfigErrorContext(max_length=max_length),
+        )
+
+    @classmethod
+    def daily_levelup_too_many_roles(cls, *, max_roles: int) -> Self:
+        return cls(
+            code=ServerConfigErrorCode.DAILY_LEVELUP_TOO_MANY_ROLES,
+            context=ServerConfigErrorContext(max_roles=max_roles),
         )

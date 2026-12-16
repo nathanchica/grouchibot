@@ -14,6 +14,7 @@ from views.common import (
     ViewContext,
     ViewContextMixin,
     authorize_caller_interaction,
+    build_default_channel_values,
     defer_and_authorize_caller_interaction,
     edit_view_from_interaction,
     safe_edit_layout_view,
@@ -35,14 +36,6 @@ _CHANNEL_EDITOR_HINT: Final[str] = "Use the selector below to attach a text chan
 _CHANNEL_EDITOR_TIMEOUT_NOTE: Final[str] = "This channel editor timed out. Run `/party channel` again to continue."
 
 
-def _build_default_channel_values(*, channel_id: int | None) -> list[discord.SelectDefaultValue]:
-    """Builds the default selection list for `PartyChannelSelect` from a persisted channel ID."""
-    if channel_id is None:
-        return []
-    # Pass the ID directly without checking the guild cache so uncached private or archived threads stay selected.
-    return [discord.SelectDefaultValue(id=channel_id, type=discord.SelectDefaultValueType.channel)]
-
-
 class PartyChannelSelect(discord.ui.ChannelSelect["PartyChannelEditView"]):
     """Single-channel selector restricted to text channels, public threads, and private threads."""
 
@@ -52,12 +45,12 @@ class PartyChannelSelect(discord.ui.ChannelSelect["PartyChannelEditView"]):
             placeholder="Select a text channel or thread (clear to detach)...",
             min_values=0,
             max_values=1,
-            default_values=_build_default_channel_values(channel_id=channel_id),
+            default_values=build_default_channel_values(channel_id=channel_id),
         )
 
     def sync_selected(self, *, channel_id: int | None) -> None:
         """Updates the select default value to match the party's persisted channel ID."""
-        self.default_values = _build_default_channel_values(channel_id=channel_id)
+        self.default_values = build_default_channel_values(channel_id=channel_id)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view = self.view

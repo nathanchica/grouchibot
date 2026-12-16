@@ -1,8 +1,11 @@
+from collections.abc import Collection
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol, cast
 
 import discord
+
+from utils.constants import MAX_BIGINT
 
 
 class MessageableChannel(Protocol):
@@ -93,6 +96,41 @@ def channel_belongs_to_guild(
     if require_guild_id and not guild_ids:
         return False
     return all(gid == guild_id for gid in guild_ids)
+
+
+@dataclass(frozen=True, slots=True)
+class GuildChannelSelectionResult:
+    """Outcome of validating a Discord channel or thread selection against guild and type rules."""
+
+    is_valid: bool
+    channel_id: int | None = None
+
+
+def validate_guild_channel_selection(
+    *,
+    channel: object | None,
+    guild_id: int,
+    allowed_types: Collection[discord.ChannelType],
+) -> GuildChannelSelectionResult:
+    """Validates a Discord channel or thread against guild ownership and allowed channel types."""
+    if isinstance(guild_id, bool) or not isinstance(guild_id, int) or guild_id <= 0 or guild_id > MAX_BIGINT:
+        raise ValueError(f"guild_id must be a positive Discord snowflake, got {guild_id!r}")
+    if channel is None:
+        return GuildChannelSelectionResult(is_valid=True, channel_id=None)
+
+    channel_id = getattr(channel, "id", None)
+    if isinstance(channel_id, bool) or not isinstance(channel_id, int) or channel_id <= 0 or channel_id > MAX_BIGINT:
+        return GuildChannelSelectionResult(is_valid=False, channel_id=None)
+
+    # Interaction payloads give `guild_id` even when `guild` is uncached; live channel objects give `guild.id`.
+    if not channel_belongs_to_guild(channel=channel, guild_id=guild_id, require_guild_id=True):
+        return GuildChannelSelectionResult(is_valid=False, channel_id=channel_id)
+
+    channel_type = getattr(channel, "type", None)
+    if not isinstance(channel_type, discord.ChannelType) or channel_type not in allowed_types:
+        return GuildChannelSelectionResult(is_valid=False, channel_id=channel_id)
+
+    return GuildChannelSelectionResult(is_valid=True, channel_id=channel_id)
 
 
 class GuildChannelStatus(StrEnum):

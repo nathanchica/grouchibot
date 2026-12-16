@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+import discord
 import pytest
 
 from data.server_config.constants import DEFAULT_EMBED_COLOR
@@ -670,3 +671,22 @@ async def test_ui_interaction_metrics_and_dau_recorded_post_authorization_and_de
     assert counter_map[(MetricName.UI_MODAL_SUBMITTED, MetricUserType.REGULAR)] == 1
     assert counter_map[(MetricName.UI_COMPONENT_INVOKED, MetricUserType.ADMIN)] == 1
     assert {a.user_id for a in actors} == {40, 50}
+
+
+def test_build_default_channel_and_role_values() -> None:
+    assert common_views.build_default_channel_values(channel_id=None) == []
+    channel_defaults = common_views.build_default_channel_values(channel_id=777)
+    assert len(channel_defaults) == 1
+    assert channel_defaults[0].id == 777
+    assert channel_defaults[0].type is discord.SelectDefaultValueType.channel
+
+    guild = MagicMock(spec=discord.Guild)
+    guild.get_role = MagicMock(side_effect=lambda rid: SimpleNamespace(id=rid) if rid in {100, 200, 300} else None)
+    role_defaults = common_views.build_default_role_values(
+        role_ids=[True, "bad", "999", 100, "200", 300],
+        guild=guild,
+        limit=2,
+    )
+    assert [item.id for item in role_defaults] == [100, 200]
+    assert all(item.type is discord.SelectDefaultValueType.role for item in role_defaults)
+    assert [item.id for item in common_views.build_default_role_values(role_ids=["999", 100], guild=None)] == [999, 100]

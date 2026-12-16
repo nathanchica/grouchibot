@@ -134,6 +134,12 @@ def test_format_server_config_error_message_covers_all_supported_errors() -> Non
     assert "managed by a server party" in party_single
     party_multi = _format(ServerConfigError.blocked_party_role(role_ids=("555", "666")))
     assert "managed by server parties" in party_multi
+
+    assert "text channel, announcement channel, or thread" in _format(
+        ServerConfigError.daily_levelup_channel_invalid(channel_id="123")
+    )
+    assert "at most 500 characters" in _format(ServerConfigError.daily_levelup_message_too_long(max_length=500))
+    assert "at most 25 allowed roles" in _format(ServerConfigError.daily_levelup_too_many_roles(max_roles=25))
     assert seen_codes == set(ServerConfigErrorCode)
 
     with pytest.raises(TypeError, match="Unsupported config error"):
@@ -158,7 +164,13 @@ def test_build_config_and_reset_prompt_embeds() -> None:
         defame_emoji_id="999",
     )
 
-    summary = build_server_config_embed(config=config, guild=guild, title="Custom Title", description="Details")
+    summary = build_server_config_embed(
+        config=config,
+        guild=guild,
+        title="Custom Title",
+        description="Details",
+        daily_levelup_status="Disabled. Use `config dailylevelup edit`.",
+    )
     assert summary.title == "Custom Title"
     assert summary.description == "Details"
     assert summary.color is not None
@@ -170,6 +182,7 @@ def test_build_config_and_reset_prompt_embeds() -> None:
         ("Party Divider Role", "<@&555>"),
         ("Fame Emoji (+1)", "⭐"),
         ("Defame Emoji (-1)", "Custom emoji (`999`, unavailable in this server)"),
+        ("Daily Level-Up", "Disabled. Use `config dailylevelup edit`."),
     ]
 
     reset_embed = build_server_config_reset_prompt_embed(config=config, guild=guild)
