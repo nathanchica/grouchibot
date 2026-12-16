@@ -35,6 +35,7 @@ from views.rotation.formatting.common import (
     ROTATION_BECAME_LEADERLESS_NOTICE,
     ROTATION_EMBED_COLOR,
     format_rotation_access_label,
+    pluralize,
 )
 from views.rotation.formatting.errors import (
     format_rotation_prerequisite_failure,
@@ -93,7 +94,7 @@ def _format_skipped_seed_reason(
 
 def _format_skipped_seed_tail(*, remaining: int) -> str:
     """Formats the summary tail line when skipped-seed warnings are truncated."""
-    noun = "seed" if remaining == 1 else "seeds"
+    noun = pluralize(count=remaining, singular="seed")
     return f"-# (+{remaining} more skipped {noun})"
 
 
@@ -209,7 +210,7 @@ def format_rotation_left_message(*, result: LeaveRotationResult) -> str:
     parts: list[str] = [f"You left rotation **{escaped_name}** (`{result.rotation.party.alias}`)."]
     if result.vacated_shifts:
         shift_count = len(result.vacated_shifts)
-        shift_noun = "shift" if shift_count == 1 else "shifts"
+        shift_noun = pluralize(count=shift_count, singular="shift")
         parts.append(f"Vacated {shift_count} scheduled {shift_noun}.")
     return _append_role_warnings(text=" ".join(parts), warnings=result.role_warnings)
 
@@ -270,7 +271,7 @@ def format_rotation_member_removed_message(*, outcome: RemoveRotationMemberOutco
     ]
     if outcome.vacated_shifts:
         shift_count = len(outcome.vacated_shifts)
-        shift_noun = "shift" if shift_count == 1 else "shifts"
+        shift_noun = pluralize(count=shift_count, singular="shift")
         parts.append(f"Vacated {shift_count} scheduled {shift_noun}.")
     return _append_role_warnings(text=" ".join(parts), warnings=outcome.role_warnings)
 
@@ -344,7 +345,7 @@ def format_rotation_team_deleted_message(*, outcome: DeleteRotationTeamOutcome) 
     escaped_team = escape_discord_text(text=outcome.deleted_team.name, escape_brackets=True)
     escaped_rot = escape_discord_text(text=outcome.rotation.party.name, escape_brackets=True)
     if outcome.deleted_slot_count > 0:
-        slot_noun = "slot" if outcome.deleted_slot_count == 1 else "slots"
+        slot_noun = pluralize(count=outcome.deleted_slot_count, singular="slot")
         return (
             f"Removed team **{escaped_team}** ({outcome.deleted_slot_count} {slot_noun}) "
             f"from **{escaped_rot}** (`{outcome.rotation.party.alias}`)."
@@ -445,14 +446,14 @@ def format_rotation_skipped_seed_warnings(
         return f"{heading}\n" + "\n".join(included)
 
     # Fallback when even a single warning line cannot fit inside max_chars.
-    noun = "seed" if total == 1 else "seeds"
+    noun = pluralize(count=total, singular="seed")
     compact_notice = f"{heading}\n-# {total} skipped {noun} omitted due to length."
     if len(compact_notice) <= max_chars:
         return compact_notice
     short_tail = f"-# (+{total} skipped {noun})"
     if len(short_tail) <= max_chars:
         return short_tail
-    return short_tail[:max_chars].rstrip() or None
+    return None
 
 
 def build_rotation_notice_embed(

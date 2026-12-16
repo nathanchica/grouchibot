@@ -35,6 +35,7 @@ from services.rotation.types import (
     DemoteRotationLeadersOutcome,
     EditRotationResult,
     IneligibleRotationMember,
+    InitialSlotAssignment,
     JoinRotationResult,
     LeaveRotationResult,
     PromoteRotationLeadersOutcome,
@@ -53,7 +54,6 @@ from tests.factories import make_party_member, make_rotation, make_rotation_team
 from utils.constants import GUILD_ONLY_ERROR
 from views.rotation.formatting.cards import (
     build_rotation_info_sections,
-    build_rotation_started_sections,
     build_rotation_team_inspector_sections,
     format_bounded_discord_text,
     format_rotation_info_channel,
@@ -64,9 +64,6 @@ from views.rotation.formatting.cards import (
     format_rotation_members_roster,
     format_rotation_roster_entry,
     format_rotation_slot_state,
-    format_rotation_started_assignments,
-    format_rotation_started_header,
-    format_rotation_stopped_card,
     format_rotation_team_inspector,
 )
 from views.rotation.formatting.common import (
@@ -77,6 +74,7 @@ from views.rotation.formatting.common import (
     format_rotation_access_label,
     format_rotation_slot_duration,
     format_rotation_status_label,
+    pluralize,
 )
 from views.rotation.formatting.errors import (
     format_rotation_error_message,
@@ -84,6 +82,12 @@ from views.rotation.formatting.errors import (
     format_rotation_prerequisite_failure,
     format_rotation_role_warnings,
     format_rotation_validation_errors,
+)
+from views.rotation.formatting.lifecycle import (
+    build_rotation_started_sections,
+    format_rotation_started_assignments,
+    format_rotation_started_header,
+    format_rotation_stopped_card,
 )
 from views.rotation.formatting.notices import (
     build_rotation_notice_embed,
@@ -974,7 +978,10 @@ def test_format_rotation_slot_state_inline_compact_and_inspector_sections() -> N
 
 
 def test_format_rotation_start_stop_and_skipped_seed_warnings() -> None:
-    from services.rotation.types import InitialSlotAssignment
+    assert pluralize(count=0, singular="shift") == "shifts"
+    assert pluralize(count=1, singular="shift") == "shift"
+    assert pluralize(count=2, singular="shift") == "shifts"
+    assert pluralize(count=2, singular="person", plural="people") == "people"
 
     started_at = datetime(2026, 12, 16, 14, 12, tzinfo=UTC)
     horizon_end = datetime(2026, 12, 17, 14, 30, tzinfo=UTC)
@@ -1105,6 +1112,17 @@ def test_format_rotation_start_stop_and_skipped_seed_warnings() -> None:
     all_open_text = format_rotation_started_assignments(outcome=compact_all_open)
     assert "No initial holders assigned (all slots OPEN)." in all_open_text
 
+    # Tiny mention budgets cleanly omit the holders line without mid-sentence truncation.
+    tiny_open = format_rotation_started_assignments(outcome=compact_all_open, max_mentions_chars=10)
+    assert "-# ..." not in tiny_open
+    assert "…" not in tiny_open
+    assert "No initial holders" not in tiny_open
+
+    tiny_populated = format_rotation_started_assignments(outcome=compact_outcome, max_mentions_chars=10)
+    assert "-# ..." not in tiny_populated
+    assert "…" not in tiny_populated
+    assert "**Initial Holders:**" not in tiny_populated
+
     # Skipped seed warnings formatting and bounding.
     assert format_rotation_skipped_seed_warnings(warnings=()) is None
     assert (
@@ -1151,6 +1169,14 @@ def test_format_rotation_start_stop_and_skipped_seed_warnings() -> None:
     assert len(bounded_warnings) <= 180
     assert "more skipped seed" in bounded_warnings
     _assert_no_em_dash(bounded_warnings)
+
+    compact_warnings = format_rotation_skipped_seed_warnings(warnings=warnings, max_chars=65)
+    assert compact_warnings == "### Skipped Seeds\n-# 5 skipped seeds omitted due to length."
+
+    short_tail_warnings = format_rotation_skipped_seed_warnings(warnings=warnings, max_chars=30)
+    assert short_tail_warnings == "-# (+5 skipped seeds)"
+
+    assert format_rotation_skipped_seed_warnings(warnings=warnings, max_chars=10) is None
 
     # Stop card formatting (singular vs plural and optional lines).
     stopped_singular = format_rotation_stopped_card(

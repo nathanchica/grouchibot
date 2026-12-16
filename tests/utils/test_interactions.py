@@ -208,8 +208,7 @@ async def test_edit_original_view_and_send_followup_view_stop_view_on_error():
     await edit_original_view(interaction=ok_ix, view=ok_view)
     ok_ix.edit_original_response.assert_awaited_once()
     assert ok_ix.edit_original_response.await_args.kwargs["view"] is ok_view
-    _assert_no_em_dash_mentions = ok_ix.edit_original_response.await_args.kwargs["allowed_mentions"]
-    _assert_no_mentions(_assert_no_em_dash_mentions)
+    _assert_no_mentions(ok_ix.edit_original_response.await_args.kwargs["allowed_mentions"])
     ok_view.stop.assert_not_called()
 
     explicit_ix = _make_interaction()

@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from typing import Final, assert_never
 
 from data.party.constants import PartyAccess
@@ -89,3 +90,31 @@ def format_rotation_pagination_footer(
         singular=singular,
         plural=plural,
     )
+
+
+def pluralize(*, count: int, singular: str, plural: str | None = None) -> str:
+    """Returns `singular` when `count == 1`, otherwise `plural` or `<singular>s`."""
+    if count == 1:
+        return singular
+    return plural if plural is not None else f"{singular}s"
+
+
+def sum_section_chars(*, sections: Sequence[str | None]) -> int:
+    """Sums the character lengths of all non-None sections."""
+    return sum(len(part) for part in sections if part is not None)
+
+
+def truncate_section_to_budget(*, text: str, max_chars: int) -> str:
+    """Truncates a fallback section at a line or character boundary to honor the 4,000-char limit."""
+    if max_chars <= 0:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    suffix = "\n-# ..."
+    if max_chars <= len(suffix):
+        return "…" if max_chars >= 1 else ""
+    cutoff = max_chars - len(suffix)
+    newline_pos = text.rfind("\n", 0, cutoff)
+    if newline_pos > 0:
+        return f"{text[:newline_pos]}{suffix}"
+    return f"{text[:cutoff]}{suffix}"

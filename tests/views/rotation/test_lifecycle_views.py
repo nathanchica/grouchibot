@@ -2,7 +2,9 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import discord
+import pytest
 
+import views.rotation.formatting.lifecycle as lifecycle_formatting
 from data.rotation.constants import RotationStatus
 from services.rotation.types import (
     InitialSlotAssignment,
@@ -328,3 +330,77 @@ def test_build_rotation_stopped_view() -> None:
         assert "Cleared **3** scheduled opt-outs." in rendered
     finally:
         view.stop()
+
+
+def test_build_rotation_started_view_step3_safety_clamp(monkeypatch: pytest.MonkeyPatch) -> None:
+    started_at = datetime(2026, 12, 16, 14, 12, tzinfo=UTC)
+    horizon_end = datetime(2026, 12, 17, 14, 30, tzinfo=UTC)
+    rot = make_rotation(name="Henesys Map", alias="hene", status=RotationStatus.RUNNING)
+
+    assignments = tuple(
+        InitialSlotAssignment(
+            team_id=uuid4(),
+            team_name=f"Team{idx}",
+            team_sort_order=idx,
+            slot_id=uuid4(),
+            slot_name=f"Slot{idx}",
+            slot_sort_order=1,
+            user_id=400_000_000_000_000_000 + idx,
+            start_utc=started_at,
+            end_utc=horizon_end,
+        )
+        for idx in range(1, 7)
+    )
+    skipped = tuple(
+        SkippedSeedWarning(
+            team_name=f"Team{idx}",
+            slot_name=f"Slot{idx}",
+            user_id=500_000_000_000_000_000 + idx,
+            reason="already_booked",
+        )
+        for idx in range(1, 5)
+    )
+    outcome = StartRotationOutcome(
+        rotation=rot,
+        started_at=started_at,
+        horizon_end_utc=horizon_end,
+        initial_assignments=assignments,
+        mention_user_ids=tuple(item.user_id for item in assignments if item.user_id is not None),
+        skipped_seeds=skipped,
+    )
+
+    # 1. Force Step 3 safety clamp where both assignments and warnings survive under a tight limit.
+    tight_limit = 450
+    monkeypatch.setattr(lifecycle_formatting, "MAX_LAYOUT_VIEW_TEXT_CHARS", tight_limit)
+    view_tight, mentions_tight = build_rotation_started_view(outcome=outcome)
+    try:
+        assert view_tight.content_length() < tight_limit
+        rendered_tight = _collect_text(view_tight.container)
+        _assert_no_em_dash(rendered_tight)
+        assert mentions_tight.roles is False
+        assert mentions_tight.everyone is False
+        assert mentions_tight.replied_user is False
+        assignments_display = view_tight.container.children[2]
+        assert isinstance(assignments_display, discord.ui.TextDisplay)
+        if isinstance(mentions_tight.users, list):
+            for obj in mentions_tight.users:
+                assert f"<@{obj.id}>" in assignments_display.content
+                assert obj.id < 500_000_000_000_000_000
+    finally:
+        view_tight.stop()
+
+    # 2. Force ultra-tight limit where warnings are omitted cleanly without a dangling Separator.
+    ultra_tight_limit = 180
+    monkeypatch.setattr(lifecycle_formatting, "MAX_LAYOUT_VIEW_TEXT_CHARS", ultra_tight_limit)
+    view_ultra, mentions_ultra = build_rotation_started_view(outcome=outcome)
+    try:
+        assert view_ultra.content_length() < ultra_tight_limit
+        assert len(view_ultra.container.children) == 3
+        for child in view_ultra.container.children:
+            if isinstance(child, discord.ui.TextDisplay):
+                assert child.content
+        assert mentions_ultra.roles is False
+        assert mentions_ultra.everyone is False
+        assert mentions_ultra.replied_user is False
+    finally:
+        view_ultra.stop()

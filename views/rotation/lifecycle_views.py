@@ -5,13 +5,13 @@ from collections.abc import Sequence
 import discord
 
 from services.rotation.types import StartRotationOutcome, StopRotationOutcome
-from views.rotation.formatting.cards import (
-    build_rotation_started_sections,
-    format_rotation_stopped_card,
-)
 from views.rotation.formatting.common import (
     MAX_DISCORD_ALLOWED_USER_MENTIONS,
     ROTATION_EMBED_COLOR,
+)
+from views.rotation.formatting.lifecycle import (
+    build_rotation_started_sections,
+    format_rotation_stopped_card,
 )
 
 
