@@ -43,6 +43,9 @@ from services.rotation.types import (
     RenameRotationTeamOutcome,
     RotationPrerequisiteFailure,
     RotationRosterMemberEntry,
+    SkippedSeedWarning,
+    StartRotationOutcome,
+    StopRotationOutcome,
     UpdateRotationChannelResult,
     UpdateSlotPrioritiesOutcome,
 )
@@ -50,6 +53,7 @@ from tests.factories import make_party_member, make_rotation, make_rotation_team
 from utils.constants import GUILD_ONLY_ERROR
 from views.rotation.formatting.cards import (
     build_rotation_info_sections,
+    build_rotation_started_sections,
     build_rotation_team_inspector_sections,
     format_bounded_discord_text,
     format_rotation_info_channel,
@@ -60,6 +64,9 @@ from views.rotation.formatting.cards import (
     format_rotation_members_roster,
     format_rotation_roster_entry,
     format_rotation_slot_state,
+    format_rotation_started_assignments,
+    format_rotation_started_header,
+    format_rotation_stopped_card,
     format_rotation_team_inspector,
 )
 from views.rotation.formatting.common import (
@@ -91,6 +98,7 @@ from views.rotation.formatting.notices import (
     format_rotation_left_message,
     format_rotation_member_removed_message,
     format_rotation_members_added_message,
+    format_rotation_skipped_seed_warnings,
     format_rotation_slot_added_message,
     format_rotation_slot_deleted_message,
     format_rotation_slot_priorities_updated_message,
@@ -770,6 +778,19 @@ def test_format_rotation_slot_state_inline_compact_and_inspector_sections() -> N
         format_rotation_slot_state(slot=active_cover_slot, status=RotationStatus.RUNNING, display_names=names)
         == "[Bob](https://discord.com/users/200) [Needs Cover] • 3 priority"
     )
+    active_ok_slot = RotationSlotSummary(
+        slot_id=uuid4(),
+        team_id=team_1_id,
+        name="Mid",
+        sort_order=4,
+        active_user_id=100,
+        active_checkin_status=RotationCheckinStatus.CONFIRMED,
+        priority_count=0,
+    )
+    assert (
+        format_rotation_slot_state(slot=active_ok_slot, status=RotationStatus.RUNNING, display_names=names)
+        == "[Alice](https://discord.com/users/100)"
+    )
 
     team_1 = RotationTeamSummary(
         team_id=team_1_id,
@@ -950,3 +971,222 @@ def test_format_rotation_slot_state_inline_compact_and_inspector_sections() -> N
         display_names=adv_names,
     )
     assert len(insp_header) + len(insp_team) < MAX_LAYOUT_VIEW_TEXT_CHARS
+
+
+def test_format_rotation_start_stop_and_skipped_seed_warnings() -> None:
+    from services.rotation.types import InitialSlotAssignment
+
+    started_at = datetime(2026, 12, 16, 14, 12, tzinfo=UTC)
+    horizon_end = datetime(2026, 12, 17, 14, 30, tzinfo=UTC)
+    rot = make_rotation(name="Henesys *Map*", alias="hene_1", status=RotationStatus.RUNNING)
+
+    header = format_rotation_started_header(
+        rotation=rot,
+        started_at=started_at,
+        horizon_end_utc=horizon_end,
+    )
+    assert "## Rotation Started - [hene\\_1] Henesys \\*Map\\* `Running`" in header
+    assert f"<t:{int(started_at.timestamp())}:t>" in header
+    assert f"<t:{int(started_at.timestamp())}:R>" in header
+    assert f"<t:{int(horizon_end.timestamp())}:f>" in header
+    _assert_no_em_dash(header)
+
+    t1_id = uuid4()
+    t2_id = uuid4()
+    s1_end = datetime(2026, 12, 16, 18, 0, tzinfo=UTC)
+    s2_start = datetime(2026, 12, 16, 14, 20, tzinfo=UTC)
+    s2_end = datetime(2026, 12, 16, 16, 0, tzinfo=UTC)
+
+    inline_outcome = StartRotationOutcome(
+        rotation=rot,
+        started_at=started_at,
+        horizon_end_utc=horizon_end,
+        initial_assignments=(
+            InitialSlotAssignment(
+                team_id=t2_id,
+                team_name="ch20",
+                team_sort_order=2,
+                slot_id=uuid4(),
+                slot_name="OpenSlot",
+                slot_sort_order=1,
+            ),
+            InitialSlotAssignment(
+                team_id=t1_id,
+                team_name="ch19",
+                team_sort_order=1,
+                slot_id=uuid4(),
+                slot_name="Imminent",
+                slot_sort_order=2,
+                user_id=202,
+                start_utc=s2_start,
+                end_utc=s2_end,
+                is_imminent=True,
+            ),
+            InitialSlotAssignment(
+                team_id=t1_id,
+                team_name="ch19",
+                team_sort_order=1,
+                slot_id=uuid4(),
+                slot_name="Main",
+                slot_sort_order=1,
+                user_id=101,
+                start_utc=started_at,
+                end_utc=s1_end,
+                is_imminent=False,
+                was_seeded=True,
+            ),
+        ),
+        mention_user_ids=(101, 202),
+    )
+    inline_text = format_rotation_started_assignments(outcome=inline_outcome)
+    assert inline_text.index("**ch19**") < inline_text.index("**ch20**")
+    assert inline_text.index("**Main**") < inline_text.index("**Imminent**")
+    assert f"<@101> (until <t:{int(s1_end.timestamp())}:t>) (seeded)" in inline_text
+    assert f"<@202> (starts <t:{int(s2_start.timestamp())}:R>, until <t:{int(s2_end.timestamp())}:t>)" in inline_text
+    assert "**OpenSlot** - OPEN" in inline_text
+    _assert_no_em_dash(inline_text)
+
+    # Empty assignments fallback.
+    empty_outcome = StartRotationOutcome(
+        rotation=rot,
+        started_at=started_at,
+        horizon_end_utc=horizon_end,
+        initial_assignments=(),
+        mention_user_ids=(),
+    )
+    assert "*No slots configured.*" in format_rotation_started_assignments(outcome=empty_outcome)
+
+    # Compact mode (> 25 slots) with active, imminent, and all-open variants.
+    compact_assignments = tuple(
+        InitialSlotAssignment(
+            team_id=t1_id if idx < 20 else t2_id,
+            team_name="ch19" if idx < 20 else "ch20",
+            team_sort_order=1 if idx < 20 else 2,
+            slot_id=uuid4(),
+            slot_name=f"Slot {idx}",
+            slot_sort_order=idx,
+            user_id=100 + idx if idx < 2 else None,
+            start_utc=started_at if idx == 0 else (s2_start if idx == 1 else None),
+            end_utc=s1_end if idx < 2 else None,
+            is_imminent=(idx == 1),
+        )
+        for idx in range(26)
+    )
+    compact_outcome = StartRotationOutcome(
+        rotation=rot,
+        started_at=started_at,
+        horizon_end_utc=horizon_end,
+        initial_assignments=compact_assignments,
+        mention_user_ids=(100, 101, 100),
+    )
+    compact_text = format_rotation_started_assignments(outcome=compact_outcome)
+    assert "• **ch19** - 1/20 active (1 starting soon)" in compact_text
+    assert "• **ch20** - 0/6 active" in compact_text
+    assert "**Initial Holders:** <@100>, <@101>" in compact_text
+    _assert_no_em_dash(compact_text)
+
+    compact_all_open = StartRotationOutcome(
+        rotation=rot,
+        started_at=started_at,
+        horizon_end_utc=horizon_end,
+        initial_assignments=tuple(
+            InitialSlotAssignment(
+                team_id=t1_id,
+                team_name="ch19",
+                team_sort_order=1,
+                slot_id=uuid4(),
+                slot_name=f"Slot {idx}",
+                slot_sort_order=idx,
+            )
+            for idx in range(26)
+        ),
+        mention_user_ids=(),
+    )
+    all_open_text = format_rotation_started_assignments(outcome=compact_all_open)
+    assert "No initial holders assigned (all slots OPEN)." in all_open_text
+
+    # Skipped seed warnings formatting and bounding.
+    assert format_rotation_skipped_seed_warnings(warnings=()) is None
+    assert (
+        format_rotation_skipped_seed_warnings(
+            warnings=(SkippedSeedWarning(team_name="T", slot_name="S", user_id=1, reason="not_member"),),
+            max_chars=0,
+        )
+        is None
+    )
+
+    warnings = (
+        SkippedSeedWarning(team_name="ch19", slot_name="Top", user_id=11, reason="not_member"),
+        SkippedSeedWarning(team_name="ch19", slot_name="Mid", user_id=22, reason="departed"),
+        SkippedSeedWarning(team_name="ch19", slot_name="Bot", user_id=33, reason="restricted"),
+        SkippedSeedWarning(
+            team_name="ch20",
+            slot_name="Left",
+            user_id=44,
+            reason="prerequisites_not_met",
+            missing_prerequisites=(
+                RotationPrerequisiteFailure.MISSING_TIMEZONE,
+                RotationPrerequisiteFailure.MISSING_CHARACTER,
+                RotationPrerequisiteFailure.AVAILABILITY_PAUSED,
+                RotationPrerequisiteFailure.MISSING_AVAILABILITY,
+            ),
+        ),
+        SkippedSeedWarning(team_name="ch20", slot_name="Right", user_id=55, reason="already_booked"),
+    )
+    full_warnings = format_rotation_skipped_seed_warnings(warnings=warnings, max_chars=None)
+    assert full_warnings is not None
+    assert "### Skipped Seeds" in full_warnings
+    assert "<@11> skipped (not on the roster)" in full_warnings
+    assert "<@22> skipped (left server)" in full_warnings
+    assert "<@33> skipped (restricted)" in full_warnings
+    assert (
+        "<@44> skipped (missing prerequisites: missing timezone, no registered character, "
+        "availability paused, and no active availability)" in full_warnings
+    )
+    assert "<@55> skipped (already booked on another shift)" in full_warnings
+    _assert_no_em_dash(full_warnings)
+
+    bounded_warnings = format_rotation_skipped_seed_warnings(warnings=warnings, max_chars=180)
+    assert bounded_warnings is not None
+    assert len(bounded_warnings) <= 180
+    assert "more skipped seed" in bounded_warnings
+    _assert_no_em_dash(bounded_warnings)
+
+    # Stop card formatting (singular vs plural and optional lines).
+    stopped_singular = format_rotation_stopped_card(
+        outcome=StopRotationOutcome(
+            rotation=make_rotation(name="Henesys", alias="hene", status=RotationStatus.STOPPED),
+            stopped_at=started_at,
+            truncated_shift_count=1,
+            deleted_future_shift_count=1,
+            cancelled_fill_request_count=1,
+            deleted_opt_out_count=1,
+        )
+    )
+    assert "## Rotation Stopped - [hene] Henesys `Stopped`" in stopped_singular
+    assert "Ended **1** active shift and cleared **1** upcoming shift." in stopped_singular
+    assert "Cancelled **1** active fill request." in stopped_singular
+    assert "Cleared **1** scheduled opt-out." in stopped_singular
+    assert "Roster members, teams, slots, and priority lists were preserved." in stopped_singular
+    _assert_no_em_dash(stopped_singular)
+
+    stopped_zero = format_rotation_stopped_card(
+        outcome=StopRotationOutcome(
+            rotation=make_rotation(name="Henesys", alias="hene", status=RotationStatus.STOPPED),
+            stopped_at=started_at,
+            truncated_shift_count=0,
+            deleted_future_shift_count=4,
+            cancelled_fill_request_count=0,
+            deleted_opt_out_count=0,
+        )
+    )
+    assert "Ended **0** active shifts and cleared **4** upcoming shifts." in stopped_zero
+    assert "Cancelled" not in stopped_zero
+    assert "opt-out" not in stopped_zero
+    _assert_no_em_dash(stopped_zero)
+
+    # build_rotation_started_sections keeps total length < 4,000 even under adversarial inputs.
+    sections = build_rotation_started_sections(outcome=inline_outcome)
+    assert len(sections.header_text) + len(sections.assignments_text) < MAX_LAYOUT_VIEW_TEXT_CHARS
+    assert sections.warnings_text is None
+    assert sections.mention_user_ids == (101, 202)

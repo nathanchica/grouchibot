@@ -201,12 +201,14 @@ async def edit_original_view(
     *,
     interaction: discord.Interaction,
     view: discord.ui.View | discord.ui.LayoutView,
+    allowed_mentions: discord.AllowedMentions | None = None,
 ) -> None:
-    """Edits the original deferred interaction response with `view` without pinging, stopping `view` on error."""
+    """Edits the original deferred interaction response with `view`, defaulting to no mentions."""
+    resolved_mentions = allowed_mentions if allowed_mentions is not None else discord.AllowedMentions.none()
     try:
         await interaction.edit_original_response(
             view=view,
-            allowed_mentions=discord.AllowedMentions.none(),
+            allowed_mentions=resolved_mentions,
         )
     except Exception:
         view.stop()
