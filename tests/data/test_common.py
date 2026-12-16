@@ -25,6 +25,9 @@ from data.common.errors import (
     PartyCapacityError,
     PartyChannelAlreadyAssignedError,
     PartyLeaderCapacityError,
+    RotationNoSlotsError,
+    RotationShiftConflictError,
+    RotationStatusConflictError,
     UserAvailabilityOverrideCapacityError,
     UserCharacterAlreadyRegisteredError,
     UserCharacterCapacityError,
@@ -33,6 +36,7 @@ from data.common.errors import (
     get_pg_sqlstate,
     is_check_violation,
     is_database_error,
+    is_exclusion_violation,
     is_retryable_concurrency_error,
     is_retryable_connection_error,
     is_retryable_database_error,
@@ -63,6 +67,7 @@ from data.common.validators import (
     strip_unsafe_chars,
 )
 from data.party.constants import PartyKind
+from data.rotation.constants import RotationStatus
 from data.server_config.constants import EmbedColor
 
 
@@ -82,6 +87,30 @@ def test_pg_error_inspection_and_database_error_detection():
     assert is_check_violation(exc=integrity_check)
     assert is_check_violation(exc=integrity_check, constraint_name="ck_server_configs_distinct")
     assert not is_unique_violation(exc=integrity_check)
+    assert not is_exclusion_violation(exc=integrity_check)
+
+    orig_excl = SimpleNamespace(
+        sqlstate="23P01",
+        diag=SimpleNamespace(constraint_name="excl_rotation_shifts_slot_time"),
+    )
+    integrity_excl = IntegrityError("stmt", {}, orig_excl)  # type: ignore[arg-type]
+    assert is_exclusion_violation(exc=integrity_excl)
+    assert is_exclusion_violation(exc=integrity_excl, constraint_name="excl_rotation_shifts_slot_time")
+    assert not is_exclusion_violation(exc=integrity_excl, constraint_name="excl_rotation_shifts_server_user_time")
+    assert not is_unique_violation(exc=integrity_excl)
+
+    status_err = RotationStatusConflictError(
+        current_status=RotationStatus.RUNNING,
+        expected_status=RotationStatus.STOPPED,
+    )
+    assert status_err.current_status is RotationStatus.RUNNING
+    assert status_err.expected_status is RotationStatus.STOPPED
+
+    no_slots_err = RotationNoSlotsError()
+    assert isinstance(no_slots_err, ValueError)
+
+    shift_conflict_err = RotationShiftConflictError(constraint_name="excl_rotation_shifts_server_user_time")
+    assert shift_conflict_err.constraint_name == "excl_rotation_shifts_server_user_time"
 
     assert is_database_error(exc=DatabaseUnavailableError("down"))
     assert is_database_error(exc=DatabaseNotInitializedError("uninitialized"))

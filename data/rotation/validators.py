@@ -1,7 +1,8 @@
 from enum import StrEnum
 from typing import Annotated
+from uuid import UUID
 
-from pydantic import BeforeValidator, Field, model_validator
+from pydantic import AfterValidator, BeforeValidator, Field, model_validator
 from pydantic_core import PydanticCustomError
 
 from data.common.types import UNSET, UnsetType
@@ -13,6 +14,7 @@ from data.common.validators import (
     SnowflakeId,
     UniqueSnowflakes,
     UtcDatetime,
+    coerce_non_string_iterable,
     normalize_single_line,
     str_enum_validator,
 )
@@ -38,6 +40,7 @@ from data.rotation.constants import (
     ROTATION_TEAM_NAME_MAX_LENGTH,
     RotationStatus,
 )
+from data.rotation.types import RotationShiftEndUpdate, RotationShiftWrite
 
 RotationStatusField = Annotated[RotationStatus, str_enum_validator(RotationStatus)]
 
@@ -368,3 +371,105 @@ class SetRotationSlotPrioritiesInput(DataInputModel):
     slot_id: NormalizedUUID
     user_ids: UniqueSnowflakes
     curr_time: UtcDatetime
+
+
+def _coerce_iterable_to_tuple(value: object) -> tuple[object, ...]:
+    return coerce_non_string_iterable(
+        value,
+        error_message="must be an iterable, not a single string, bytes, mapping, or non-iterable",
+    )
+
+
+def _dedupe_uuids_preserve_order(items: tuple[UUID, ...]) -> tuple[UUID, ...]:
+    return tuple(dict.fromkeys(items))
+
+
+UniqueUUIDTuple = Annotated[
+    tuple[NormalizedUUID, ...],
+    BeforeValidator(_coerce_iterable_to_tuple),
+    AfterValidator(_dedupe_uuids_preserve_order),
+]
+ShiftEndUpdateTuple = Annotated[
+    tuple[RotationShiftEndUpdate, ...],
+    BeforeValidator(_coerce_iterable_to_tuple),
+]
+ShiftWriteTuple = Annotated[
+    tuple[RotationShiftWrite, ...],
+    BeforeValidator(_coerce_iterable_to_tuple),
+]
+
+
+class GetRotationSchedulingSnapshotInput(DataInputModel):
+    """Validated input parameters for batch-loading a rotation scheduling snapshot."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    window_start_utc: UtcDatetime
+    window_end_utc: UtcDatetime
+    history_start_utc: UtcDatetime
+    probe_end_utc: UtcDatetime
+
+    @model_validator(mode="after")
+    def _validate_window_bounds(self) -> "GetRotationSchedulingSnapshotInput":
+        if self.window_end_utc <= self.window_start_utc:
+            raise ValueError("window_end_utc must be after window_start_utc")
+        if self.history_start_utc > self.window_start_utc:
+            raise ValueError("history_start_utc must be on or before window_start_utc")
+        if self.probe_end_utc < self.window_end_utc:
+            raise ValueError("probe_end_utc must be on or after window_end_utc")
+        return self
+
+
+class GetRunningRotationsInput(DataInputModel):
+    """Validated input parameters for listing all running rotations in a server."""
+
+    server_id: SnowflakeId
+
+
+class SyncRotationShiftsInput(DataInputModel):
+    """Validated input parameters for applying a GiST-safe shift diff to a running rotation."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    curr_time: UtcDatetime
+    horizon_end_utc: UtcDatetime | None = None
+    delete_shift_ids: UniqueUUIDTuple = ()
+    end_updates: ShiftEndUpdateTuple = ()
+    new_shifts: ShiftWriteTuple = ()
+
+    @model_validator(mode="after")
+    def _validate_shift_diff(self) -> "SyncRotationShiftsInput":
+        if self.horizon_end_utc is not None and self.horizon_end_utc <= self.curr_time:
+            raise ValueError("horizon_end_utc must be after curr_time")
+        # Reject duplicate or conflicting shift IDs before hitting PostgreSQL so diff ordering stays unambiguous.
+        update_ids = [item.shift_id for item in self.end_updates]
+        if len(set(update_ids)) != len(update_ids):
+            raise ValueError("end_updates cannot contain duplicate shift_id values")
+        if set(update_ids) & set(self.delete_shift_ids):
+            raise ValueError("shift_id cannot appear in both delete_shift_ids and end_updates")
+        return self
+
+
+class StartRotationInput(DataInputModel):
+    """Validated input parameters for starting a stopped rotation and materializing initial shifts."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    started_at: UtcDatetime
+    horizon_end_utc: UtcDatetime
+    new_shifts: ShiftWriteTuple = ()
+
+    @model_validator(mode="after")
+    def _validate_horizon(self) -> "StartRotationInput":
+        if self.horizon_end_utc <= self.started_at:
+            raise ValueError("horizon_end_utc must be after started_at")
+        return self
+
+
+class StopRotationInput(DataInputModel):
+    """Validated input parameters for stopping a rotation and cleaning up active/future schedule state."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    curr_time: UtcDatetime
+    allow_already_stopped: bool = False

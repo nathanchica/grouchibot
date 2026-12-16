@@ -16,9 +16,11 @@ from sqlalchemy.exc import (
 )
 
 from data.client import DatabaseNotInitializedError
+from data.rotation.constants import RotationStatus
 
 PG_UNIQUE_VIOLATION_SQLSTATE: Final[str] = "23505"
 PG_CHECK_VIOLATION_SQLSTATE: Final[str] = "23514"
+PG_EXCLUSION_VIOLATION_SQLSTATE: Final[str] = "23P01"
 PG_SERIALIZATION_FAILURE_SQLSTATE: Final[str] = "40001"
 PG_DEADLOCK_DETECTED_SQLSTATE: Final[str] = "40P01"
 PG_ADMIN_SHUTDOWN_SQLSTATE: Final[str] = "57P01"
@@ -260,6 +262,34 @@ class RotationPriorityNonMemberError(ValueError):
         super().__init__("All slot priority members must belong to the rotation roster")
 
 
+class RotationStatusConflictError(ValueError):
+    """Raised when a rotation lifecycle transition finds the rotation in an unexpected status."""
+
+    def __init__(self, *, current_status: RotationStatus, expected_status: RotationStatus) -> None:
+        self.current_status = current_status
+        self.expected_status = expected_status
+        super().__init__(f"Rotation is '{current_status.value}', expected '{expected_status.value}'")
+
+
+class RotationNoSlotsError(ValueError):
+    """Raised when attempting to start a rotation that has zero configured slots."""
+
+    def __init__(self) -> None:
+        super().__init__("Rotation must have at least one configured slot before starting")
+
+
+class RotationShiftConflictError(ValueError):
+    """Raised when a shift write violates a PostgreSQL slot or server-wide user exclusion constraint."""
+
+    def __init__(self, *, constraint_name: str | None = None) -> None:
+        self.constraint_name = constraint_name
+        if constraint_name is not None:
+            message = f"Shift write conflicts with existing scheduled shift ({constraint_name})"
+        else:
+            message = "Shift write conflicts with existing scheduled shift"
+        super().__init__(message)
+
+
 def get_pg_sqlstate(*, exc: BaseException) -> str | None:
     """Extracts the PostgreSQL 5-character SQLSTATE code from a DBAPI or SQLAlchemy exception."""
     direct = getattr(exc, "sqlstate", None)
@@ -282,22 +312,40 @@ def get_pg_constraint_name(*, exc: BaseException) -> str | None:
     return None
 
 
-def is_unique_violation(*, exc: BaseException, constraint_name: str | None = None) -> bool:
-    """Returns True when `exc` is a PostgreSQL unique violation (SQLSTATE `23505`), optionally matching constraint."""
-    if get_pg_sqlstate(exc=exc) != PG_UNIQUE_VIOLATION_SQLSTATE:
+def _is_pg_violation(*, exc: BaseException, sqlstate: str, constraint_name: str | None = None) -> bool:
+    """Returns True when `exc` matches `sqlstate` and (if provided) `constraint_name`."""
+    if get_pg_sqlstate(exc=exc) != sqlstate:
         return False
     if constraint_name is None:
         return True
     return get_pg_constraint_name(exc=exc) == constraint_name
+
+
+def is_unique_violation(*, exc: BaseException, constraint_name: str | None = None) -> bool:
+    """Returns True when `exc` is a PostgreSQL unique violation (SQLSTATE `23505`), optionally matching constraint."""
+    return _is_pg_violation(
+        exc=exc,
+        sqlstate=PG_UNIQUE_VIOLATION_SQLSTATE,
+        constraint_name=constraint_name,
+    )
 
 
 def is_check_violation(*, exc: BaseException, constraint_name: str | None = None) -> bool:
     """Returns True when `exc` is a PostgreSQL check violation (SQLSTATE `23514`), optionally matching constraint."""
-    if get_pg_sqlstate(exc=exc) != PG_CHECK_VIOLATION_SQLSTATE:
-        return False
-    if constraint_name is None:
-        return True
-    return get_pg_constraint_name(exc=exc) == constraint_name
+    return _is_pg_violation(
+        exc=exc,
+        sqlstate=PG_CHECK_VIOLATION_SQLSTATE,
+        constraint_name=constraint_name,
+    )
+
+
+def is_exclusion_violation(*, exc: BaseException, constraint_name: str | None = None) -> bool:
+    """Returns True when `exc` is a PostgreSQL exclusion violation (`23P01`), optionally matching constraint."""
+    return _is_pg_violation(
+        exc=exc,
+        sqlstate=PG_EXCLUSION_VIOLATION_SQLSTATE,
+        constraint_name=constraint_name,
+    )
 
 
 def is_database_error(*, exc: BaseException) -> bool:

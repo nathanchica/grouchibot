@@ -219,6 +219,8 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "get_rotation_team_slots",
         "get_rotation_slots",
         "get_rotation_slot",
+        "get_rotation_scheduling_snapshot",
+        "get_running_rotations_for_server",
         "search_rotation_teams_autocomplete",
         "search_rotation_slots_autocomplete",
     },
@@ -237,6 +239,9 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "rename_rotation_slot",
         "delete_rotation_slot",
         "set_rotation_slot_priorities",
+        "sync_rotation_shifts",
+        "start_rotation_schedule",
+        "stop_rotation_schedule",
     },
 }
 

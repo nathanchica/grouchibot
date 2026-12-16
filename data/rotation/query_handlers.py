@@ -22,21 +22,27 @@ from data.rotation.executors import (
     rotations as rotation_executors,
 )
 from data.rotation.executors import (
+    scheduling as scheduling_executors,
+)
+from data.rotation.executors import (
     teams_slots as team_slot_executors,
 )
 from data.rotation.models import Rotation, RotationSlot, RotationTeam
 from data.rotation.types import (
     RotationListPage,
     RotationMembersPage,
+    RotationSchedulingSnapshot,
     RotationSlotAutocompleteEntry,
     RotationSlotSummary,
     RotationSummary,
     RotationTeamAutocompleteEntry,
     RotationTeamInspectorSnapshot,
+    RunningRotationRef,
 )
 from data.rotation.validators import (
     GetRotationInput,
     GetRotationMembersInput,
+    GetRotationSchedulingSnapshotInput,
     GetRotationsInput,
     GetRotationSlotInput,
     GetRotationSlotsInput,
@@ -44,6 +50,7 @@ from data.rotation.validators import (
     GetRotationTeamInspectorInput,
     GetRotationTeamsInput,
     GetRotationTeamSlotsInput,
+    GetRunningRotationsInput,
     SearchRotationSlotsInput,
     SearchRotationTeamsInput,
 )
@@ -445,6 +452,80 @@ async def handle_search_rotation_slots_autocomplete(
             query=params.query,
             limit=params.limit,
             leader_user_id=params.leader_user_id,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_rotation_scheduling_snapshot(
+    *,
+    rotation_id: UUIDInput,
+    server_id: SnowflakeInput,
+    window_start_utc: datetime,
+    window_end_utc: datetime,
+    history_start_utc: datetime,
+    probe_end_utc: datetime,
+) -> RotationSchedulingSnapshot | None:
+    """Validates window bounds and batch-loads a rotation with shifts, server shifts, and opt-outs."""
+    params = GetRotationSchedulingSnapshotInput(
+        rotation_id=rotation_id,
+        server_id=server_id,
+        window_start_utc=window_start_utc,
+        window_end_utc=window_end_utc,
+        history_start_utc=history_start_utc,
+        probe_end_utc=probe_end_utc,
+    )
+
+    async def _read(session: AsyncSession) -> RotationSchedulingSnapshot | None:
+        # Load the full rotation first; return early if it does not exist in server_id.
+        rotation = await rotation_executors.select_rotation(
+            session=session,
+            server_id=params.server_id,
+            rotation_id=params.rotation_id,
+        )
+        if rotation is None:
+            return None
+
+        rotation_shifts = await scheduling_executors.select_rotation_shifts_in_window(
+            session=session,
+            rotation_id=params.rotation_id,
+            start_utc=params.history_start_utc,
+            end_utc=params.window_end_utc,
+        )
+        other_running_server_shifts = await scheduling_executors.select_other_running_server_shifts_in_window(
+            session=session,
+            server_id=params.server_id,
+            exclude_rotation_id=params.rotation_id,
+            start_utc=params.window_start_utc,
+            end_utc=params.probe_end_utc,
+        )
+        opt_outs = await scheduling_executors.select_rotation_opt_outs_in_window(
+            session=session,
+            rotation_id=params.rotation_id,
+            start_utc=params.window_start_utc,
+            end_utc=params.probe_end_utc,
+        )
+        return RotationSchedulingSnapshot(
+            rotation=rotation,
+            rotation_shifts=tuple(rotation_shifts),
+            other_running_server_shifts=tuple(other_running_server_shifts),
+            opt_outs=tuple(opt_outs),
+        )
+
+    return await run_read(_read)
+
+
+async def handle_get_running_rotations_for_server(
+    *,
+    server_id: SnowflakeInput,
+) -> list[RunningRotationRef]:
+    """Validates `server_id` and returns running rotations ordered by `started_at` ascending."""
+    params = GetRunningRotationsInput(server_id=server_id)
+
+    async def _read(session: AsyncSession) -> list[RunningRotationRef]:
+        return await scheduling_executors.select_running_rotations_for_server(
+            session=session,
+            server_id=params.server_id,
         )
 
     return await run_read(_read)
