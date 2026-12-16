@@ -43,33 +43,70 @@ async def test_build_server_characters_list_view_empty_populated_and_paginated()
                 name="HeroMain",
                 display_name="HeroMain",
                 level=180,
+                job="Hero",
                 fame=10,
             ),
         ),
         ServerCharacterEntry(
             user_id=200,
             display_name="Bob",
-            character=UserCharacter(id=2, user_id=200, name="Unscanned", normalized_name="unscanned", created_at=t0),
+            character=UserCharacter(id=2, user_id=200, name="BishopMain", normalized_name="bishopmain", created_at=t0),
+            classicrank_character=ClassicRankCharacter(
+                world="windia",
+                name="BishopMain",
+                display_name="BishopMain",
+                level=150,
+                job="Bishop",
+                fame=5,
+            ),
+        ),
+        ServerCharacterEntry(
+            user_id=100,
+            display_name="Alice",
+            character=UserCharacter(id=3, user_id=100, name="PriestAlt", normalized_name="priestalt", created_at=t0),
+            classicrank_character=ClassicRankCharacter(
+                world="windia",
+                name="PriestAlt",
+                display_name="PriestAlt",
+                level=120,
+                job="Priest",
+                fame=2,
+            ),
+        ),
+        ServerCharacterEntry(
+            user_id=300,
+            display_name="Cara",
+            character=UserCharacter(id=4, user_id=300, name="Unscanned", normalized_name="unscanned", created_at=t0),
             classicrank_character=None,
         ),
     )
     populated_view = build_server_characters_list_view(
         view_ctx=view_ctx,
         snapshot=ServerCharactersSnapshot(server_id=111, entries=entries),
-        page_size=1,
+        page_size=2,
     )
     try:
         assert populated_view.total_pages == 2
         assert populated_view.is_finished() is False
         page0_text = _collect_text(populated_view.container)
-        assert "[Alice](https://discord.com/users/100): HeroMain (Lv. 180)" in page0_text
-        assert "Page 1 of 2 • 2 characters" in page0_text
+        assert (
+            "• [Alice](https://discord.com/users/100)\n"
+            "\u2003HeroMain (Hero Lv. 180)\n"
+            "• [Bob](https://discord.com/users/200)\n"
+            "\u2003BishopMain (Bishop Lv. 150)"
+        ) in page0_text
+        assert "Page 1 of 2 • 4 characters" in page0_text
         assert "\u2014" not in page0_text
 
         populated_view.set_page(page=1)
         page1_text = _collect_text(populated_view.container)
-        assert "[Bob](https://discord.com/users/200): Unscanned" in page1_text
-        assert "Page 2 of 2 • 2 characters" in page1_text
+        assert (
+            "• [Alice](https://discord.com/users/100)\n"
+            "\u2003PriestAlt (Priest Lv. 120)\n"
+            "• [Cara](https://discord.com/users/300)\n"
+            "\u2003Unscanned"
+        ) in page1_text
+        assert "Page 2 of 2 • 4 characters" in page1_text
         assert "\u2014" not in page1_text
     finally:
         populated_view.stop()

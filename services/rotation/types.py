@@ -291,6 +291,11 @@ class RotationRosterMemberEntry:
     character_level: int | None = None
     classicrank_character: ClassicRankCharacter | None = None
 
+    @property
+    def character_job(self) -> str | None:
+        """Returns the cached ClassicRank job, or None when uncached or unset."""
+        return self.classicrank_character.job if self.classicrank_character is not None else None
+
 
 @dataclass(frozen=True, slots=True)
 class RotationMembersViewData:

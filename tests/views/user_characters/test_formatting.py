@@ -711,6 +711,7 @@ def test_build_server_characters_roster_entries() -> None:
                     name="HeroMain",
                     display_name="HeroMain",
                     level=180,
+                    job="Hero",
                     fame=10,
                 ),
             ),
@@ -725,6 +726,18 @@ def test_build_server_characters_roster_entries() -> None:
         ),
     )
     assert build_server_characters_roster_entries(snapshot=snapshot) == [
-        CharacterRosterEntry(user_id=100, display_name="Alice", character_name="HeroMain", character_level=180),
-        CharacterRosterEntry(user_id=200, display_name="Bob", character_name="Unscanned", character_level=None),
+        CharacterRosterEntry(
+            user_id=100,
+            display_name="Alice",
+            character_name="HeroMain",
+            character_job="Hero",
+            character_level=180,
+        ),
+        CharacterRosterEntry(
+            user_id=200,
+            display_name="Bob",
+            character_name="Unscanned",
+            character_job=None,
+            character_level=None,
+        ),
     ]

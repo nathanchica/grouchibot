@@ -242,6 +242,7 @@ async def test_load_rotation_members_page_uses_cached_classicrank(monkeypatch: p
         normalized_name="nightlord",
         display_name="NightLord",
         level=165,
+        job="Night Lord",
         fame=100,
         fetched_at=NOW,
     )
@@ -252,5 +253,6 @@ async def test_load_rotation_members_page_uses_cached_classicrank(monkeypatch: p
     entry = page_data.entries[0]
     assert entry.display_name == "PlayerTwo"
     assert entry.character_name == "NightLord"
+    assert entry.character_job == "Night Lord"
     assert entry.character_level == 165
     assert store.classicrank_query_calls[0]["use_cache"] is True

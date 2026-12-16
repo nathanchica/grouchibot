@@ -58,6 +58,7 @@ from views.rotation.formatting.cards import (
     format_rotation_info_teams,
     format_rotation_list_body,
     format_rotation_members_roster,
+    format_rotation_roster_entry,
     format_rotation_slot_state,
     format_rotation_team_inspector,
 )
@@ -448,9 +449,13 @@ def test_format_rotation_card_roster_and_list_sections() -> None:
         total_pages=1,
     )
     roster_text = format_rotation_members_roster(page=roster_page, entries=entries)
-    assert "[Alice](https://discord.com/users/100) (Leader): HeroMain (Lv. 145)" in roster_text
-    assert "[Bob](https://discord.com/users/200): UnscannedChar" in roster_text
-    assert "[Cara](https://discord.com/users/300): *No character registered*" in roster_text
+    assert "• [Alice](https://discord.com/users/100) (Leader)\n\u2003HeroMain (Hero Lv. 145)" in roster_text
+    assert "• [Bob](https://discord.com/users/200)\n\u2003UnscannedChar" in roster_text
+    assert "• [Cara](https://discord.com/users/300)\n\u2003*No character registered*" in roster_text
+    assert (
+        format_rotation_roster_entry(entry=entries[0])
+        == "• [Alice](https://discord.com/users/100) (Leader)\n\u2003HeroMain (Hero Lv. 145)"
+    )
     _assert_no_em_dash(roster_text)
 
     empty_list = RotationListPage(entries=(), page=0, page_size=25, total_count=0, total_pages=1)
