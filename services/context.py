@@ -89,3 +89,11 @@ class GuildContext:
     def with_curr_time(self, *, curr_time: datetime | None) -> Self:
         """Returns a copy of this GuildContext with an updated `curr_time` timestamp."""
         return replace(self, curr_time=curr_time)
+
+    def resolve_guild(self) -> discord.Guild | None:
+        """Returns `self.guild` or falls back to `self.bot.get_guild(self.guild_id)` without network calls."""
+        if self.guild is not None:
+            return self.guild
+        if self.bot is not None:
+            return self.bot.get_guild(self.guild_id)
+        return None

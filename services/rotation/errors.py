@@ -79,6 +79,11 @@ class RotationErrorCode(StrEnum):
     LAST_SLOT_RUNNING = "rotation_last_slot_running"
     PRIORITY_NOT_ROSTER_MEMBER = "rotation_priority_not_roster_member"
 
+    # Lifecycle
+    ALREADY_RUNNING = "rotation_already_running"
+    ALREADY_STOPPED = "rotation_already_stopped"
+    NO_SLOTS_CONFIGURED = "rotation_no_slots_configured"
+
 
 @dataclass(frozen=True, slots=True)
 class RotationErrorContext:
@@ -585,4 +590,28 @@ class RotationError(ServiceError[RotationCode, RotationContext]):
                 team_name=team_name,
                 alias=alias,
             ),
+        )
+
+    @classmethod
+    def already_running(cls, *, alias: str | None = None) -> Self:
+        """Builds an error when starting a rotation that is already running."""
+        return cls(
+            code=RotationErrorCode.ALREADY_RUNNING,
+            context=RotationErrorContext(alias=alias),
+        )
+
+    @classmethod
+    def already_stopped(cls, *, alias: str | None = None) -> Self:
+        """Builds an error when stopping a rotation that is already stopped."""
+        return cls(
+            code=RotationErrorCode.ALREADY_STOPPED,
+            context=RotationErrorContext(alias=alias),
+        )
+
+    @classmethod
+    def no_slots_configured(cls, *, alias: str | None = None) -> Self:
+        """Builds an error when starting a rotation that has no configured slots."""
+        return cls(
+            code=RotationErrorCode.NO_SLOTS_CONFIGURED,
+            context=RotationErrorContext(alias=alias),
         )

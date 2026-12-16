@@ -483,13 +483,23 @@ async def resolve_users_availability_in_utc(
             intervals_by_user[uid] = ()
             continue
 
-        intervals_by_user[uid] = project_user_availability_in_utc(
-            weekly_windows=snap.weekly_windows,
-            overrides=snap.overrides,
-            timezone=entry.timezone,
-            window_start_utc=start_utc,
-            window_end_utc=end_utc,
-        )
+        try:
+            intervals_by_user[uid] = project_user_availability_in_utc(
+                weekly_windows=snap.weekly_windows,
+                overrides=snap.overrides,
+                timezone=entry.timezone,
+                window_start_utc=start_utc,
+                window_end_utc=end_utc,
+            )
+        except (ZoneInfoNotFoundError, ValueError):
+            logger.warning(
+                "Skipping availability projection for user %s due to invalid timezone %r",
+                uid,
+                entry.timezone,
+                exc_info=True,
+            )
+            missing_timezone_user_ids.add(uid)
+            intervals_by_user[uid] = ()
 
     return ProjectedUsersAvailability(
         window_start_utc=start_utc,

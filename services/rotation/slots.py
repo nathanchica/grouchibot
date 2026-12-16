@@ -68,7 +68,7 @@ async def _resolve_guild_display_names(
     existing: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Resolves display names for `user_ids` using `ctx.guild` or `ctx.bot.get_guild` fallback."""
-    resolved_guild = ctx.guild if ctx.guild is not None else (ctx.bot.get_guild(ctx.guild_id) if ctx.bot else None)
+    resolved_guild = ctx.resolve_guild()
     return await resolve_display_names(
         guild=resolved_guild,
         bot=ctx.bot,

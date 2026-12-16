@@ -272,7 +272,7 @@ async def load_rotation_info_card(
                     user_ids.append(slot.active_user_id)
 
     # Fall back to bot.get_guild when ctx.guild is None, and only fetch names needed on the card.
-    resolved_guild = ctx.guild if ctx.guild is not None else (ctx.bot.get_guild(ctx.guild_id) if ctx.bot else None)
+    resolved_guild = ctx.resolve_guild()
     display_names = await resolve_display_names(
         guild=resolved_guild,
         bot=ctx.bot,

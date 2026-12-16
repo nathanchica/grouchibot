@@ -454,6 +454,53 @@ async def test_resolve_users_availability_in_utc(monkeypatch: pytest.MonkeyPatch
     assert ZoneInfo("UTC") is not None
 
 
+async def test_resolve_users_availability_in_utc_skips_invalid_timezone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    t_start = datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
+    t_end = datetime(2026, 12, 15, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr(
+        projection,
+        "get_users_availability",
+        AsyncMock(
+            return_value=[
+                UserAvailabilityBatchEntry(
+                    user_id=10,
+                    timezone="Invalid/Zone",
+                    availability=UserAvailabilitySnapshot(
+                        user_id=10,
+                        updated_at=t_start,
+                        weekly_windows=(WeeklyAvailabilityWindow(day_of_week=0, start_minute=600, end_minute=720),),
+                    ),
+                ),
+                UserAvailabilityBatchEntry(
+                    user_id=20,
+                    timezone="UTC",
+                    availability=UserAvailabilitySnapshot(
+                        user_id=20,
+                        updated_at=t_start,
+                        weekly_windows=(WeeklyAvailabilityWindow(day_of_week=0, start_minute=600, end_minute=720),),
+                    ),
+                ),
+            ]
+        ),
+    )
+
+    res = await projection.resolve_users_availability_in_utc(
+        user_ids=[10, 20],
+        window_start_utc=t_start,
+        window_end_utc=t_end,
+    )
+    assert res.missing_timezone_user_ids == frozenset({10})
+    assert res.intervals_by_user[10] == ()
+    assert res.intervals_by_user[20] == (
+        UtcAvailabilityInterval(
+            start_utc=datetime(2026, 12, 14, 10, 0, tzinfo=UTC),
+            end_utc=datetime(2026, 12, 14, 12, 0, tzinfo=UTC),
+        ),
+    )
+
+
 def test_midnight_fall_back_and_day_end_fold_slicing():
     # Atlantic/Azores falls back at 2026-10-25 01:00 +00:00 -> 00:00 -01:00 (01:00 UTC).
     # Sat 22:00-24:00 must end at 00:00 UTC (fold=0), not spill an extra hour into Sunday.

@@ -94,3 +94,24 @@ def test_guild_context_validation_factories_and_with_curr_time() -> None:
 
     with pytest.raises(ValueError, match=r"context\.guild is required"):
         GuildContext.from_command(context=SimpleNamespace(guild=None, bot=bot))  # type: ignore[arg-type]
+
+
+def test_guild_context_resolve_guild() -> None:
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 111
+    bot = MagicMock(spec=commands.Bot)
+    bot.get_guild = MagicMock(return_value=guild)
+
+    # Direct guild on context returns immediately without consulting bot.
+    direct_ctx = GuildContext(guild_id=111, guild=guild, bot=bot)
+    assert direct_ctx.resolve_guild() is guild
+    bot.get_guild.assert_not_called()
+
+    # Missing guild falls back to bot.get_guild(guild_id).
+    bot_ctx = GuildContext(guild_id=111, guild=None, bot=bot)
+    assert bot_ctx.resolve_guild() is guild
+    bot.get_guild.assert_called_once_with(111)
+
+    # Neither guild nor bot returns None.
+    empty_ctx = GuildContext(guild_id=111, guild=None, bot=None)
+    assert empty_ctx.resolve_guild() is None

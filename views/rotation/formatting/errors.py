@@ -347,6 +347,21 @@ def format_rotation_error_message(*, error: RotationError) -> str:
                 f"{mentions} {verb} not on this rotation's permanent roster. "
                 "Add them with `/rotation member add` first."
             )
+        case RotationErrorCode.ALREADY_RUNNING:
+            if ctx.alias is not None:
+                return f"Rotation `{ctx.alias}` is already running."
+            return "This rotation is already running."
+        case RotationErrorCode.ALREADY_STOPPED:
+            if ctx.alias is not None:
+                return f"Rotation `{ctx.alias}` is already stopped."
+            return "This rotation is already stopped."
+        case RotationErrorCode.NO_SLOTS_CONFIGURED:
+            if ctx.alias is not None:
+                return (
+                    f"Rotation `{ctx.alias}` has no slots configured yet. "
+                    "Add at least 1 slot first with `/rotation slot add`."
+                )
+            return "This rotation has no slots configured yet. Add at least 1 slot first with `/rotation slot add`."
         case _:
             assert_never(error.code)
 

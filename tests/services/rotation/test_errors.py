@@ -159,3 +159,18 @@ def test_rotation_team_and_slot_error_constructors() -> None:
     )
     assert prio_err.code == RotationErrorCode.PRIORITY_NOT_ROSTER_MEMBER
     assert prio_err.context.user_ids == ("222", "333")
+
+    already_running = RotationError.already_running(alias="hene")
+    assert already_running.code == RotationErrorCode.ALREADY_RUNNING
+    assert already_running.context.alias == "hene"
+    assert RotationError.already_running().code == RotationErrorCode.ALREADY_RUNNING
+
+    already_stopped = RotationError.already_stopped(alias="hene")
+    assert already_stopped.code == RotationErrorCode.ALREADY_STOPPED
+    assert already_stopped.context.alias == "hene"
+    assert RotationError.already_stopped().code == RotationErrorCode.ALREADY_STOPPED
+
+    no_slots = RotationError.no_slots_configured(alias="hene")
+    assert no_slots.code == RotationErrorCode.NO_SLOTS_CONFIGURED
+    assert no_slots.context.alias == "hene"
+    assert RotationError.no_slots_configured().code == RotationErrorCode.NO_SLOTS_CONFIGURED

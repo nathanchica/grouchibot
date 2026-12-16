@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from typing import Final, Literal, Self
 from uuid import UUID
@@ -60,6 +61,7 @@ DEFAULT_ROTATION_LOCKS: Final[KeyedAsyncLock[int]] = KeyedAsyncLock()
 
 RotationAutocompleteScope = Literal["all", "admin"]
 RotationChannelAutocompleteScope = Literal["all", "leader_or_admin"]
+SkippedSeedReason = Literal["not_member", "departed", "restricted", "prerequisites_not_met", "already_booked"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -489,3 +491,78 @@ class SlotAutocompleteResult:
 
     is_multi_team: bool
     entries: tuple[RotationSlotAutocompleteEntry, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SkippedSeedWarning:
+    """Non-blocking warning describing a pre-start slot seed that could not be materialized."""
+
+    team_name: str
+    slot_name: str
+    user_id: int
+    reason: SkippedSeedReason
+    missing_prerequisites: tuple[RotationPrerequisiteFailure, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class InitialSlotAssignment:
+    """Summary of one slot's initial assignment (active T-0, imminent `< 10m`, or `OPEN`) on start."""
+
+    team_id: UUID
+    team_name: str
+    team_sort_order: int
+    slot_id: UUID
+    slot_name: str
+    slot_sort_order: int
+    user_id: int | None = None
+    start_utc: datetime | None = None
+    end_utc: datetime | None = None
+    is_imminent: bool = False
+    was_seeded: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class RecomputeRotationScheduleResult:
+    """Outcome of running unlocked schedule recomputation for a running rotation."""
+
+    rotation: Rotation
+    horizon_end_utc: datetime
+    deleted_count: int
+    updated_count: int
+    inserted_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class StartRotationOutcome:
+    """Outcome of starting a rotation, consuming seeds, and materializing its initial 24-hour horizon."""
+
+    rotation: Rotation
+    started_at: datetime
+    horizon_end_utc: datetime
+    initial_assignments: tuple[InitialSlotAssignment, ...]
+    mention_user_ids: tuple[int, ...]
+    skipped_seeds: tuple[SkippedSeedWarning, ...] = ()
+    display_names: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class StopRotationOutcome:
+    """Outcome of stopping a running rotation and cleaning up active/upcoming schedule state."""
+
+    rotation: Rotation
+    stopped_at: datetime
+    truncated_shift_count: int
+    deleted_future_shift_count: int
+    cancelled_fill_request_count: int
+    deleted_opt_out_count: int
+    previous_sticky_message_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AutoStopRotationOutcome:
+    """Outcome of an idempotent unreachable/deleted-channel auto-stop attempt."""
+
+    stopped: bool
+    rotation_id: UUID
+    alias: str | None = None
+    channel_id: int | None = None

@@ -34,10 +34,18 @@ from utils.discord import GuildChannelStatus, channel_belongs_to_guild, is_threa
 from utils.perms import get_missing_channel_permissions, is_server_admin
 from utils.user import is_bot_or_system_user
 
-_DISCORD_UNKNOWN_CHANNEL_CODE: Final[int] = 10003
-_DISCORD_MISSING_ACCESS_CODE: Final[int] = 50001
-_DISCORD_MISSING_PERMISSIONS_CODE: Final[int] = 50013
-_DISCORD_THREAD_LOCKED_CODE: Final[int] = 50083
+DISCORD_UNKNOWN_CHANNEL_CODE: Final[int] = 10003
+DISCORD_MISSING_ACCESS_CODE: Final[int] = 50001
+DISCORD_MISSING_PERMISSIONS_CODE: Final[int] = 50013
+DISCORD_THREAD_LOCKED_CODE: Final[int] = 50083
+UNREACHABLE_CHANNEL_ERROR_CODES: Final[frozenset[int]] = frozenset(
+    {
+        DISCORD_UNKNOWN_CHANNEL_CODE,
+        DISCORD_MISSING_ACCESS_CODE,
+        DISCORD_MISSING_PERMISSIONS_CODE,
+        DISCORD_THREAD_LOCKED_CODE,
+    }
+)
 
 _ROTATION_NAME_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(PartyName)
 _ROTATION_ALIAS_ADAPTER: Final[TypeAdapter[str]] = TypeAdapter(PartyAlias)
@@ -424,7 +432,7 @@ async def resolve_rotation_channel(
     if isinstance(channel_id, bool) or not isinstance(channel_id, int) or channel_id <= 0 or channel_id > MAX_BIGINT:
         raise RotationError.channel_invalid_type()
 
-    guild = ctx.guild if ctx.guild is not None else (ctx.bot.get_guild(ctx.guild_id) if ctx.bot is not None else None)
+    guild = ctx.resolve_guild()
     resolution = await resolve_guild_channel(
         guild=guild,
         channel_id=channel_id,
@@ -452,14 +460,14 @@ async def resolve_rotation_channel(
 
     err = resolution.error
     if isinstance(err, discord.HTTPException):
-        if err.code == _DISCORD_UNKNOWN_CHANNEL_CODE:
+        if err.code == DISCORD_UNKNOWN_CHANNEL_CODE:
             raise RotationError.channel_not_found(channel_id=channel_id) from err
-        if err.code in (_DISCORD_MISSING_ACCESS_CODE, _DISCORD_MISSING_PERMISSIONS_CODE):
+        if err.code in (DISCORD_MISSING_ACCESS_CODE, DISCORD_MISSING_PERMISSIONS_CODE):
             raise RotationError.channel_missing_permissions(
                 channel_id=channel_id,
                 missing_permissions=("view_channel",),
             ) from err
-        if err.code == _DISCORD_THREAD_LOCKED_CODE:
+        if err.code == DISCORD_THREAD_LOCKED_CODE:
             raise RotationError.channel_locked(channel_id=channel_id) from err
         raise err
     raise RotationError.channel_not_found(channel_id=channel_id)
