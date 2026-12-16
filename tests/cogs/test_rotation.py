@@ -21,6 +21,11 @@ async def test_setup_registers_rotation_cog_slash_group_subgroup_and_policies():
     cog = bot.get_cog("RotationCog")
     assert isinstance(cog, RotationCog)
     assert cog.bot is bot
+    assert {name for name, _ in cog.get_listeners()} == {
+        "on_guild_channel_delete",
+        "on_thread_delete",
+        "on_raw_thread_delete",
+    }
 
     # Rotations are slash-only (no mention command group).
     assert bot.get_command("rotation") is None
@@ -39,6 +44,8 @@ async def test_setup_registers_rotation_cog_slash_group_subgroup_and_policies():
         "edit",
         "channel",
         "delete",
+        "start",
+        "stop",
         "join",
         "leave",
         "promote",
@@ -66,6 +73,8 @@ async def test_setup_registers_rotation_cog_slash_group_subgroup_and_policies():
         "edit": SlashDeferPolicy.EPHEMERAL,
         "channel": SlashDeferPolicy.EPHEMERAL,
         "delete": SlashDeferPolicy.EPHEMERAL,
+        "start": SlashDeferPolicy.PUBLIC_IN_BOUND_ROTATION,
+        "stop": SlashDeferPolicy.PUBLIC_IN_BOUND_ROTATION,
         "join": SlashDeferPolicy.EPHEMERAL,
         "leave": SlashDeferPolicy.EPHEMERAL,
         "promote": SlashDeferPolicy.EPHEMERAL,
@@ -86,7 +95,7 @@ async def test_setup_registers_rotation_cog_slash_group_subgroup_and_policies():
     # Verify (Admin) and (Leader/Admin) description prefixes.
     for admin_cmd in ("create", "channel", "delete"):
         assert slash_group.get_command(admin_cmd).description.startswith("(Admin) ")
-    for lead_cmd in ("edit", "promote", "demote"):
+    for lead_cmd in ("edit", "start", "stop", "promote", "demote"):
         assert slash_group.get_command(lead_cmd).description.startswith("(Leader/Admin) ")
     assert member_group.description.startswith("(Leader/Admin) ")
     assert member_add.description.startswith("(Leader/Admin) ")
@@ -107,7 +116,7 @@ async def test_setup_registers_rotation_cog_slash_group_subgroup_and_policies():
         assert subcmd.description.startswith("(Leader/Admin) ")
 
     # Parameter schemas & autocompletes.
-    for no_param_cmd in ("create", "list", "edit", "join", "leave"):
+    for no_param_cmd in ("create", "list", "edit", "start", "stop", "join", "leave"):
         assert slash_group.get_command(no_param_cmd).parameters == []
 
     view_cmd = slash_group.get_command("view")
@@ -311,6 +320,14 @@ async def test_slash_callbacks_delegate_to_handlers():
         await cog.delete_rotation_slash.callback(cog, interaction, alias="hene")
     mock_h.assert_awaited_once_with(interaction=interaction, alias="hene")
 
+    with patch("cogs.rotation.handle_slash_rotation_start", new=AsyncMock()) as mock_h:
+        await cog.start_rotation_slash.callback(cog, interaction)
+    mock_h.assert_awaited_once_with(bot=bot, interaction=interaction)
+
+    with patch("cogs.rotation.handle_slash_rotation_stop", new=AsyncMock()) as mock_h:
+        await cog.stop_rotation_slash.callback(cog, interaction)
+    mock_h.assert_awaited_once_with(bot=bot, interaction=interaction)
+
     with patch("cogs.rotation.handle_slash_rotation_join", new=AsyncMock()) as mock_h:
         await cog.join_rotation_slash.callback(cog, interaction)
     mock_h.assert_awaited_once_with(interaction=interaction)
@@ -370,3 +387,59 @@ async def test_slash_callbacks_delegate_to_handlers():
     with patch("cogs.rotation.handle_slash_rotation_slot_priority", new=AsyncMock()) as mock_h:
         await cog.rotation_slot_priority_slash.callback(cog, interaction, slot="Top", team="ch19")
     mock_h.assert_awaited_once_with(interaction=interaction, slot="Top", team="ch19")
+
+
+async def test_channel_and_thread_delete_listeners_delegate_to_handler():
+    bot = _make_bot()
+    cog = RotationCog(bot)
+
+    channel = MagicMock(spec=discord.TextChannel)
+    channel.id = 555
+    channel.guild = MagicMock(spec=discord.Guild)
+    channel.guild.id = 111
+
+    with patch("cogs.rotation.handle_rotation_channel_or_thread_deleted", new=AsyncMock()) as mock_h:
+        await cog.on_guild_channel_delete(channel)
+    mock_h.assert_awaited_once_with(
+        bot=bot,
+        guild_id=111,
+        channel_id=555,
+        reason="channel_deleted",
+    )
+
+    thread = MagicMock(spec=discord.Thread)
+    thread.id = 777
+    thread.guild = MagicMock(spec=discord.Guild)
+    thread.guild.id = 111
+
+    with patch("cogs.rotation.handle_rotation_channel_or_thread_deleted", new=AsyncMock()) as mock_h:
+        await cog.on_thread_delete(thread)
+    mock_h.assert_awaited_once_with(
+        bot=bot,
+        guild_id=111,
+        channel_id=777,
+        reason="thread_deleted",
+    )
+
+    uncached_payload = MagicMock(spec=discord.RawThreadDeleteEvent)
+    uncached_payload.thread = None
+    uncached_payload.guild_id = 111
+    uncached_payload.thread_id = 888
+
+    with patch("cogs.rotation.handle_rotation_channel_or_thread_deleted", new=AsyncMock()) as mock_h:
+        await cog.on_raw_thread_delete(uncached_payload)
+    mock_h.assert_awaited_once_with(
+        bot=bot,
+        guild_id=111,
+        channel_id=888,
+        reason="thread_deleted",
+    )
+
+    cached_payload = MagicMock(spec=discord.RawThreadDeleteEvent)
+    cached_payload.thread = thread
+    cached_payload.guild_id = 111
+    cached_payload.thread_id = 777
+
+    with patch("cogs.rotation.handle_rotation_channel_or_thread_deleted", new=AsyncMock()) as mock_h:
+        await cog.on_raw_thread_delete(cached_payload)
+    mock_h.assert_not_awaited()

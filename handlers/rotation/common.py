@@ -1,8 +1,10 @@
 import logging
 from collections.abc import Awaitable, Callable, Sequence
+from typing import TypeGuard
 
 import discord
 from discord import app_commands
+from discord.ext import commands
 
 from data.metrics.constants import MetricOutcome
 from data.rotation.types import RotationListEntry
@@ -34,6 +36,7 @@ from services.rotation.types import (
 )
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import (
+    DeferredNoticeMode,
     edit_ephemeral_deferred_error,
     ensure_interaction_deferred,
     send_ephemeral_followup_error,
@@ -45,13 +48,18 @@ from views.rotation.formatting.notices import build_rotation_notice_embed
 logger = logging.getLogger(__name__)
 
 
+def is_positive_snowflake(value: object) -> TypeGuard[int]:
+    """Returns True when `value` is a positive integer Discord snowflake ID."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
 def resolve_interaction_channel_id(*, interaction: discord.Interaction) -> int | None:
     """Extracts a positive integer channel ID from `interaction.channel` or `interaction.channel_id`."""
     channel_id = getattr(getattr(interaction, "channel", None), "id", None)
-    if isinstance(channel_id, int) and not isinstance(channel_id, bool) and channel_id > 0:
+    if is_positive_snowflake(channel_id):
         return channel_id
     raw_channel_id = getattr(interaction, "channel_id", None)
-    if isinstance(raw_channel_id, int) and not isinstance(raw_channel_id, bool) and raw_channel_id > 0:
+    if is_positive_snowflake(raw_channel_id):
         return raw_channel_id
     return None
 
@@ -234,6 +242,65 @@ async def handle_slash_rotation_slot_autocomplete(
     return build_slot_autocomplete_choices(result=result)
 
 
+async def execute_bound_rotation_command[ResultT](
+    *,
+    interaction: discord.Interaction,
+    action: str,
+    command_label: str,
+    log: logging.Logger,
+    operation: Callable[[GuildContext, RotationRef], Awaitable[ResultT]],
+    bot: commands.Bot | None = None,
+    default_ephemeral: bool = True,
+) -> tuple[GuildContext, ResultT, int, bool] | None:
+    """Validates guild scope, preserves or performs deferral, executes a bound-channel operation, and handles errors."""
+    # Phase 1: Ensure the command was invoked inside a server and resolve the deferral visibility mode.
+    if not await validate_interaction_guild(interaction=interaction):
+        return None
+
+    deferred_mode = await ensure_interaction_deferred(interaction=interaction, ephemeral=default_ephemeral)
+    # Fall back to default_ephemeral when an externally deferred interaction has no stored mode metadata.
+    is_ephemeral = (
+        default_ephemeral
+        if deferred_mode is DeferredNoticeMode.NONE
+        else deferred_mode is DeferredNoticeMode.EPHEMERAL_THINKING
+    )
+    ctx = GuildContext.from_interaction(interaction=interaction, bot=bot)
+
+    # Phase 2: Resolve the channel's bound rotation, run the service call, and load the guild embed color.
+    try:
+        rotation_ref = resolve_channel_rotation_ref(interaction=interaction, action=action)
+        result = await operation(ctx, rotation_ref)
+        embed_color = await get_embed_color(guild_id=ctx.guild_id)
+    except AdminPermissionError:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+        await send_deferred_error(
+            interaction=interaction,
+            message=ADMIN_PERMISSION_ERROR,
+            is_ephemeral=is_ephemeral,
+        )
+        return None
+    except RotationError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+        await send_deferred_error(
+            interaction=interaction,
+            message=format_rotation_error_message(error=err),
+            is_ephemeral=is_ephemeral,
+        )
+        return None
+    except Exception as err:
+        # Mark database or unexpected errors appropriately and hide internal details from Discord users.
+        mark_command_error_outcome(target=interaction, exc=err)
+        log.exception("Failed to process %s in server %s", command_label, ctx.guild_id)
+        await send_deferred_error(
+            interaction=interaction,
+            message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
+            is_ephemeral=is_ephemeral,
+        )
+        return None
+
+    return ctx, result, embed_color, is_ephemeral
+
+
 async def execute_ephemeral_rotation_command[ResultT](
     *,
     interaction: discord.Interaction,
@@ -243,37 +310,15 @@ async def execute_ephemeral_rotation_command[ResultT](
     operation: Callable[[GuildContext, RotationRef], Awaitable[ResultT]],
 ) -> tuple[GuildContext, ResultT, int] | None:
     """Validates guild scope, defers ephemerally, executes a bound-channel operation, and handles errors."""
-    # Phase 1: Verify the interaction came from a server and defer ephemerally before touching DB state.
-    if not await validate_interaction_guild(interaction=interaction):
+    executed = await execute_bound_rotation_command(
+        interaction=interaction,
+        action=action,
+        command_label=command_label,
+        log=log,
+        operation=operation,
+        default_ephemeral=True,
+    )
+    if executed is None:
         return None
-
-    ctx = GuildContext.from_interaction(interaction=interaction)
-    await ensure_interaction_deferred(interaction=interaction, ephemeral=True)
-
-    # Phase 2: Resolve the channel's bound rotation, run the service call, and load the guild embed color.
-    try:
-        rotation_ref = resolve_channel_rotation_ref(interaction=interaction, action=action)
-        result = await operation(ctx, rotation_ref)
-        embed_color = await get_embed_color(guild_id=ctx.guild_id)
-    except AdminPermissionError:
-        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await edit_ephemeral_deferred_error(interaction=interaction, message=ADMIN_PERMISSION_ERROR)
-        return None
-    except RotationError as err:
-        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await edit_ephemeral_deferred_error(
-            interaction=interaction,
-            message=format_rotation_error_message(error=err),
-        )
-        return None
-    except Exception as err:
-        # Mark database or unexpected errors appropriately and hide internal details from Discord users.
-        mark_command_error_outcome(target=interaction, exc=err)
-        log.exception("Failed to process %s in server %s", command_label, ctx.guild_id)
-        await edit_ephemeral_deferred_error(
-            interaction=interaction,
-            message=sanitize_db_error_message(err=err, fallback=GENERIC_ERROR),
-        )
-        return None
-
+    ctx, result, embed_color, _is_ephemeral = executed
     return ctx, result, embed_color

@@ -16,12 +16,18 @@ from data.rotation.constants import (
 from data.rotation.types import CachedChannelBinding, RotationListEntry, RotationSlotAutocompleteEntry
 from handlers.common import get_command_metric_outcome
 from handlers.rotation.common import (
+    execute_bound_rotation_command,
     handle_slash_rotation_alias_autocomplete,
     handle_slash_rotation_slot_autocomplete,
     handle_slash_rotation_team_autocomplete,
+    is_positive_snowflake,
 )
-from services.rotation.types import SlotAutocompleteResult, TeamAutocompleteCandidate
-from tests.handlers.rotation.helpers import make_interaction
+from services.errors import AdminPermissionError, DatabaseUnavailableError
+from services.rotation.errors import RotationError
+from services.rotation.types import RotationRef, SlotAutocompleteResult, TeamAutocompleteCandidate
+from tests.handlers.rotation.helpers import make_bot, make_interaction
+from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, GUILD_ONLY_ERROR
+from utils.interactions import DeferredNoticeMode, set_interaction_deferred_mode
 
 
 async def test_autocomplete_returns_formatted_choices_and_handles_errors(caplog: pytest.LogCaptureFixture):
@@ -350,3 +356,93 @@ async def test_slot_autocomplete_single_vs_multi_team_fast_exit_and_timeout(capl
     ):
         assert await handle_slash_rotation_slot_autocomplete(interaction=err_ix, current="top") == []
     assert get_command_metric_outcome(target=err_ix) is MetricOutcome.ERROR
+
+
+def test_is_positive_snowflake():
+    assert is_positive_snowflake(1) is True
+    assert is_positive_snowflake(123456789012345678) is True
+    assert is_positive_snowflake(0) is False
+    assert is_positive_snowflake(-5) is False
+    assert is_positive_snowflake(True) is False
+    assert is_positive_snowflake(False) is False
+    assert is_positive_snowflake(None) is False
+    assert is_positive_snowflake("123") is False
+
+
+async def test_execute_bound_rotation_command_deferral_and_error_routing():
+    log = logging.getLogger("tests.handlers.rotation.test_common")
+    bot = make_bot()
+
+    # DM rejected before deferring.
+    dm_ix = make_interaction(guild_id=None)
+    assert (
+        await execute_bound_rotation_command(
+            interaction=dm_ix,
+            action="start",
+            command_label="/rotation start",
+            log=log,
+            operation=AsyncMock(),
+            bot=bot,
+            default_ephemeral=False,
+        )
+        is None
+    )
+    dm_ix.response.send_message.assert_awaited_once_with(GUILD_ONLY_ERROR, ephemeral=True)
+
+    # Public deferral forwards bot and returns is_ephemeral=False.
+    pub_ix = make_interaction()
+    with patch("handlers.rotation.common.get_embed_color", new=AsyncMock(return_value=0xABCDEF)):
+        res = await execute_bound_rotation_command(
+            interaction=pub_ix,
+            action="start",
+            command_label="/rotation start",
+            log=log,
+            operation=AsyncMock(return_value="ok"),
+            bot=bot,
+            default_ephemeral=False,
+        )
+    assert res is not None
+    ctx, result, embed_color, is_ephemeral = res
+    assert ctx.bot is bot
+    assert result == "ok"
+    assert embed_color == 0xABCDEF
+    assert is_ephemeral is False
+    pub_ix.response.defer.assert_awaited_once_with(ephemeral=False)
+
+    # Externally deferred interaction without stored mode falls back to default_ephemeral.
+    ext_ix = make_interaction(response_done=True)
+    with patch("handlers.rotation.common.get_embed_color", new=AsyncMock(return_value=0x123456)):
+        ext_res = await execute_bound_rotation_command(
+            interaction=ext_ix,
+            action="stop",
+            command_label="/rotation stop",
+            log=log,
+            operation=AsyncMock(return_value=RotationRef.by_channel(555)),
+            default_ephemeral=False,
+        )
+    assert ext_res is not None
+    assert ext_res[3] is False
+
+    # Error routing respects public vs ephemeral deferral mode.
+    for exc, expected_outcome, expected_msg in (
+        (AdminPermissionError(), MetricOutcome.REJECTED, ADMIN_PERMISSION_ERROR),
+        (RotationError.already_running(alias="hene"), MetricOutcome.REJECTED, "already running"),
+        (DatabaseUnavailableError("down"), MetricOutcome.DB_ERROR, GENERIC_ERROR),
+        (RuntimeError("boom"), MetricOutcome.ERROR, GENERIC_ERROR),
+    ):
+        err_ix = make_interaction(response_done=True)
+        set_interaction_deferred_mode(interaction=err_ix, mode=DeferredNoticeMode.PUBLIC_THINKING)
+        assert (
+            await execute_bound_rotation_command(
+                interaction=err_ix,
+                action="start",
+                command_label="/rotation start",
+                log=log,
+                operation=AsyncMock(side_effect=exc),
+                default_ephemeral=False,
+            )
+            is None
+        )
+        assert get_command_metric_outcome(target=err_ix) is expected_outcome
+        err_ix.delete_original_response.assert_awaited_once()
+        assert expected_msg.lower() in err_ix.followup.send.await_args.args[0].lower()
