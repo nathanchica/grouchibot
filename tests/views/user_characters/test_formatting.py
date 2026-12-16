@@ -22,13 +22,17 @@ from services.user_characters.types import (
     CharacterAddLookupStatus,
     PrepareAddUserCharacterResult,
     RemoveUserCharacterResult,
+    ServerCharacterEntry,
+    ServerCharactersSnapshot,
     UserCharactersSnapshot,
 )
 from utils.constants import GUILD_ONLY_ERROR
+from views.roster import CharacterRosterEntry
 from views.user_characters.formatting import (
     CHARACTER_REGISTER_CONFIRM_PROMPT,
     MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH,
     USER_CHARACTERS_EMBED_COLOR,
+    build_server_characters_roster_entries,
     build_user_characters_list_embed,
     format_character_autocomplete_label,
     format_character_register_prompt,
@@ -689,3 +693,38 @@ def test_admin_target_formatting_variants() -> None:
     )
     assert "@user add|remove <character_name>" in fmt(error=err(UserCharactersErrorCode.NAME_MISSING, action="admin"))
     assert "@user add|remove" in fmt(error=err(UserCharactersErrorCode.PARSE_MULTIPLE_TARGETS, action="admin"))
+
+
+def test_build_server_characters_roster_entries() -> None:
+    assert build_server_characters_roster_entries(snapshot=ServerCharactersSnapshot(server_id=111, entries=())) == []
+
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    snapshot = ServerCharactersSnapshot(
+        server_id=111,
+        entries=(
+            ServerCharacterEntry(
+                user_id=100,
+                display_name="Alice",
+                character=UserCharacter(id=1, user_id=100, name="HeroMain", normalized_name="heromain", created_at=t0),
+                classicrank_character=ClassicRankCharacter(
+                    world="windia",
+                    name="HeroMain",
+                    display_name="HeroMain",
+                    level=180,
+                    fame=10,
+                ),
+            ),
+            ServerCharacterEntry(
+                user_id=200,
+                display_name="Bob",
+                character=UserCharacter(
+                    id=2, user_id=200, name="Unscanned", normalized_name="unscanned", created_at=t0
+                ),
+                classicrank_character=None,
+            ),
+        ),
+    )
+    assert build_server_characters_roster_entries(snapshot=snapshot) == [
+        CharacterRosterEntry(user_id=100, display_name="Alice", character_name="HeroMain", character_level=180),
+        CharacterRosterEntry(user_id=200, display_name="Bob", character_name="Unscanned", character_level=None),
+    ]

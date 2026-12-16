@@ -86,17 +86,17 @@ class UserCharactersCog(
 
     @app_commands.command(
         name="list",
-        description="List your registered game characters (or another member's)",
+        description="List registered characters in this server (or a specific member's)",
         extras=slash_defer_extras(SlashDeferPolicy.PUBLIC),
     )
-    @app_commands.describe(user="Server member to inspect (defaults to yourself)")
+    @app_commands.describe(user="Server member to inspect (omit to list all characters in this server)")
     async def list_characters_slash(
         self,
         interaction: discord.Interaction,
         *,
         user: discord.Member | None = None,
     ) -> None:
-        """Lists registered characters in oldest-first insert order."""
+        """Lists registered characters in this server, or a specific member's characters."""
         await handle_slash_characters_list(interaction=interaction, user=user)
 
     @app_commands.command(

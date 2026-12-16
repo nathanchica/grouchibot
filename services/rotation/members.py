@@ -4,7 +4,6 @@ from dataclasses import replace
 
 import discord
 
-from data.classicrank.validators import normalize_classicrank_character_name_key
 from data.common.errors import PartyCapacityError
 from data.metrics.constants import MetricName
 from data.party.constants import PartyAccess, PartyMembershipType
@@ -14,7 +13,7 @@ from data.rotation.models import Rotation
 from data.rotation.mutations import create_rotation_members, remove_rotation_member
 from data.rotation.queries import get_rotation_members, get_rotation_summary
 from data.user_characters.queries import get_first_user_characters
-from services.classicrank.snapshots import load_cached_classicrank_characters
+from services.classicrank.snapshots import load_cached_classicrank_characters, lookup_cached_classicrank_record
 from services.classicrank.warmup import schedule_classicrank_warmup
 from services.common import resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
@@ -124,10 +123,9 @@ async def load_rotation_members_page(
     for member in members_page.members:
         char = first_chars.get(member.user_id)
         char_name = char.name if char is not None else None
-        cr_record = (
-            cached_cr_by_key.get(normalize_classicrank_character_name_key(name=char_name))
-            if char_name is not None
-            else None
+        cr_record = lookup_cached_classicrank_record(
+            records_by_key=cached_cr_by_key,
+            character_name=char_name,
         )
         cr_dto = cr_record.to_character() if cr_record is not None else None
         entries.append(

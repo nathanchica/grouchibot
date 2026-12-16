@@ -6,7 +6,7 @@ import pytest
 
 from data.classicrank.models import ClassicRankCharacterRecord
 from services.classicrank import snapshots as classicrank_snapshots
-from services.classicrank.snapshots import load_cached_classicrank_characters
+from services.classicrank.snapshots import load_cached_classicrank_characters, lookup_cached_classicrank_record
 
 NOW = datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
 
@@ -61,3 +61,22 @@ async def test_load_cached_classicrank_characters_returns_empty_on_error(
     )
     assert result == {}
     assert any("rotation xyz in server 42" in r.message for r in caplog.records)
+
+
+def test_lookup_cached_classicrank_record_normalizes_and_handles_edge_cases() -> None:
+    record = ClassicRankCharacterRecord(
+        world="windia",
+        name="NightLord",
+        normalized_name="nightlord",
+        display_name="NightLord",
+        level=165,
+        fame=100,
+        fetched_at=NOW,
+    )
+    records_by_key = {"nightlord": record}
+
+    assert lookup_cached_classicrank_record(records_by_key=records_by_key, character_name=None) is None
+    assert lookup_cached_classicrank_record(records_by_key=records_by_key, character_name="   ") is None
+    assert lookup_cached_classicrank_record(records_by_key=records_by_key, character_name="x" * 64) is None
+    assert lookup_cached_classicrank_record(records_by_key=records_by_key, character_name="Unknown") is None
+    assert lookup_cached_classicrank_record(records_by_key=records_by_key, character_name="  nIgHtLoRd ") is record

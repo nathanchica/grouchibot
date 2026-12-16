@@ -8,6 +8,7 @@ from utils.text import (
     contains_url_or_invite,
     escape_discord_mentions,
     escape_discord_text,
+    format_bounded_discord_text,
     format_code_preview,
     format_discord_timestamp,
     format_english_list,
@@ -182,3 +183,19 @@ def test_format_discord_timestamp() -> None:
 
     assert format_discord_timestamp(timestamp=ts) == f"<t:{int(ts.timestamp())}:F>"
     assert format_discord_timestamp(timestamp=ts, style="R") == f"<t:{int(ts.timestamp())}:R>"
+
+
+def test_format_bounded_discord_text() -> None:
+    assert format_bounded_discord_text(text="Team Alpha", max_length=50) == "Team Alpha"
+    assert format_bounded_discord_text(text="Team Alpha", max_length=0) == ""
+    assert format_bounded_discord_text(text="     ", max_length=20) == ""
+    assert format_bounded_discord_text(text="Alice", max_length=1) == "…"
+
+    bounded_stars = format_bounded_discord_text(text="*" * 50, max_length=16)
+    assert len(bounded_stars) <= 16
+    assert bounded_stars.endswith("…")
+
+    bounded_pipes = format_bounded_discord_text(text="|" * 30, max_length=16)
+    assert len(bounded_pipes) <= 16
+    assert "||" not in bounded_pipes
+    assert bounded_pipes.endswith("…")

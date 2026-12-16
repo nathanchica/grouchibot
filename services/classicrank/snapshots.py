@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from data.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from data.classicrank.models import ClassicRankCharacterRecord
@@ -49,3 +49,17 @@ async def load_cached_classicrank_characters(
             exc_info=True,
         )
         return {}
+
+
+def lookup_cached_classicrank_record(
+    *,
+    records_by_key: Mapping[str, ClassicRankCharacterRecord],
+    character_name: str | None,
+) -> ClassicRankCharacterRecord | None:
+    """Looks up `character_name` in a mapping returned by `load_cached_classicrank_characters`."""
+    if character_name is None:
+        return None
+    bounded = normalize_bounded_classicrank_name(name=character_name)
+    if bounded is None:
+        return None
+    return records_by_key.get(normalize_classicrank_character_name_key(name=bounded))

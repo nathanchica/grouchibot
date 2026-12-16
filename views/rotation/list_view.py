@@ -10,16 +10,14 @@ from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
     ViewContext,
     ViewContextMixin,
+    build_paginated_card_items,
     defer_and_authorize_caller_interaction,
     edit_view_from_interaction,
     safe_edit_layout_view,
     sanitize_db_error_message,
 )
 from views.rotation.formatting.cards import format_rotation_list_body
-from views.rotation.formatting.common import (
-    ROTATION_VIEW_TIMEOUT_SECONDS,
-    format_rotation_pagination_footer,
-)
+from views.rotation.formatting.common import ROTATION_VIEW_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -118,30 +116,17 @@ class RotationListView(ViewContextMixin, discord.ui.LayoutView):
 
     def render_list_layout(self) -> None:
         """Builds and mounts the Components V2 container for the active page."""
-        items: list[discord.ui.Item] = [
-            discord.ui.TextDisplay("## Rotation List"),
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            discord.ui.TextDisplay(format_rotation_list_body(list_page=self.list_page)),
-        ]
-        if self.list_page.total_count > 0:
-            items.append(
-                discord.ui.TextDisplay(
-                    format_rotation_pagination_footer(
-                        page=self.page,
-                        total_pages=self.total_pages,
-                        total_count=self.list_page.total_count,
-                        singular="rotation",
-                        plural="rotations",
-                    )
-                )
-            )
-        if self.total_pages > 1:
-            items.extend(
-                [
-                    discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-                    discord.ui.ActionRow(self.prev_button, self.next_button),
-                ]
-            )
+        items = build_paginated_card_items(
+            header_text="## Rotation List",
+            body_text=format_rotation_list_body(list_page=self.list_page),
+            page=self.page,
+            total_pages=self.total_pages,
+            total_count=self.list_page.total_count,
+            singular="rotation",
+            plural="rotations",
+            action_row=discord.ui.ActionRow(self.prev_button, self.next_button) if self.total_pages > 1 else None,
+            show_footer_when_empty=False,
+        )
 
         self.container = discord.ui.Container(
             *items,

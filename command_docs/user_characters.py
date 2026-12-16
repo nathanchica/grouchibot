@@ -20,7 +20,7 @@ CHARACTERS_COMMAND_DOCS: Final[CommandDoc] = CommandDoc(
         CommandDoc(
             name="list",
             args="[@user]",
-            summary="List your registered characters (or another server member's) in insert order.",
+            summary="List registered characters in this server (or a specific member's).",
         ),
         CommandDoc(
             name="view",

@@ -26,6 +26,7 @@ from services.user_characters.types import (
     CharacterAddLookupStatus,
     PrepareAddUserCharacterResult,
     RemoveUserCharacterResult,
+    ServerCharactersSnapshot,
     UserCharactersSnapshot,
 )
 from utils.constants import GUILD_ONLY_ERROR
@@ -34,8 +35,14 @@ from utils.text import (
     format_code_preview,
     normalize_single_line,
 )
+from views.roster import DEFAULT_ROSTER_PAGE_SIZE, CharacterRosterEntry
 
 USER_CHARACTERS_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
+SERVER_CHARACTERS_LIST_TITLE: Final[str] = "## Server Characters"
+SERVER_CHARACTERS_EMPTY_MESSAGE: Final[str] = (
+    "No characters have been registered in this server yet.\nUse `/characters add <name>` to add one."
+)
+SERVER_CHARACTERS_PAGE_SIZE: Final[int] = DEFAULT_ROSTER_PAGE_SIZE
 MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH: Final[int] = 100
 CHARACTER_REGISTER_CONFIRM_TIMEOUT_SECONDS: Final[float] = 60.0
 CHARACTER_REGISTER_CONFIRM_PROMPT: Final[str] = "Please confirm that this is your character"
@@ -174,6 +181,22 @@ def build_user_characters_list_embed(
     embed.set_author(name=f"{display_name}'s Characters", icon_url=icon_url)
     embed.set_footer(text=f"{len(snapshot.characters)}/{snapshot.max_characters} characters")
     return embed
+
+
+def build_server_characters_roster_entries(
+    *,
+    snapshot: ServerCharactersSnapshot,
+) -> list[CharacterRosterEntry]:
+    """Converts a `ServerCharactersSnapshot` into `CharacterRosterEntry` rows for roster rendering."""
+    return [
+        CharacterRosterEntry(
+            user_id=entry.user_id,
+            display_name=entry.display_name,
+            character_name=entry.character_name,
+            character_level=entry.character_level,
+        )
+        for entry in snapshot.entries
+    ]
 
 
 def _format_classicrank_world_label(*, world: str) -> str:

@@ -10,6 +10,7 @@ from views.common import (
     ViewContext,
     ViewContextMixin,
     authorize_caller_interaction,
+    build_paginated_card_items,
     edit_view_from_interaction,
     safe_edit_layout_view,
 )
@@ -17,7 +18,6 @@ from views.party.formatting import (
     PARTY_VIEW_TIMEOUT_SECONDS,
     format_party_availability_body,
     format_party_availability_header,
-    format_party_pagination_footer,
 )
 
 logger = logging.getLogger(__name__)
@@ -102,37 +102,22 @@ class PartyAvailabilityView(ViewContextMixin, discord.ui.LayoutView):
 
     def render_layout(self) -> None:
         """Rebuilds the Components V2 container for the active page."""
-        items: list[discord.ui.Item] = [
-            discord.ui.TextDisplay(format_party_availability_header(result=self.result)),
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            discord.ui.TextDisplay(
-                format_party_availability_body(
-                    result=self.result,
-                    page=self.page,
-                    page_size=self.page_size,
-                    entity_label=self.entity_label,
-                )
+        items = build_paginated_card_items(
+            header_text=format_party_availability_header(result=self.result),
+            body_text=format_party_availability_body(
+                result=self.result,
+                page=self.page,
+                page_size=self.page_size,
+                entity_label=self.entity_label,
             ),
-        ]
-        if self.result.total_count > 0:
-            items.append(
-                discord.ui.TextDisplay(
-                    format_party_pagination_footer(
-                        page=self.page,
-                        total_pages=self.total_pages,
-                        total_count=self.result.total_count,
-                        singular="available member",
-                        plural="available members",
-                    )
-                )
-            )
-        if self.total_pages > 1:
-            items.extend(
-                [
-                    discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-                    discord.ui.ActionRow(self.prev_button, self.next_button),
-                ]
-            )
+            page=self.page,
+            total_pages=self.total_pages,
+            total_count=self.result.total_count,
+            singular="available member",
+            plural="available members",
+            action_row=discord.ui.ActionRow(self.prev_button, self.next_button) if self.total_pages > 1 else None,
+            show_footer_when_empty=False,
+        )
 
         self.container = discord.ui.Container(
             *items,

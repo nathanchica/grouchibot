@@ -61,7 +61,13 @@ from utils.text import (
     format_english_list,
     normalize_single_line,
 )
-from views.common import format_duration_error
+from views.common import (
+    MAX_USER_DISPLAY_NAME_LENGTH,
+    format_duration_error,
+    format_pagination_footer,
+    format_user_display_name,
+    format_user_profile_link,
+)
 
 PARTY_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
 PARTY_VIEW_TIMEOUT_SECONDS: Final[float] = 300.0
@@ -69,7 +75,7 @@ PARTY_DELETE_TIMEOUT_SECONDS: Final[float] = 60.0
 PARTY_MODAL_TIMEOUT_SECONDS: Final[float] = 300.0
 PARTY_PAGE_SIZE: Final[int] = DEFAULT_PARTY_PAGE_SIZE
 PARTY_MEMBERS_PAGE_SIZE: Final[int] = DEFAULT_PARTY_MEMBERS_PAGE_SIZE
-MAX_PARTY_MEMBER_NAME_LENGTH: Final[int] = 16
+MAX_PARTY_MEMBER_NAME_LENGTH: Final[int] = MAX_USER_DISPLAY_NAME_LENGTH
 MAX_PARTY_SELF_NAME_LENGTH: Final[int] = 32
 MAX_PARTY_AVAILABILITY_NAME_LENGTH: Final[int] = 32
 PARTY_SELF_PASSPORT_MIN_WIDTH_CHARS: Final[int] = 32
@@ -197,22 +203,11 @@ def format_party_member_name(
     max_length: int = MAX_PARTY_MEMBER_NAME_LENGTH,
 ) -> str:
     """Formats a compact, escaped single-line display name bounded by `max_length`."""
-    if max_length <= 0:
-        raise ValueError("max_length must be positive")
-    normalized = normalize_single_line(text=display_name) if display_name is not None else None
-    raw_label = normalized if normalized is not None else f"User {user_id}"
-    truncated = (
-        raw_label if len(raw_label) <= max_length else (f"{raw_label[: max_length - 1]}…" if max_length > 1 else "…")
+    return format_user_display_name(
+        user_id=user_id,
+        display_name=display_name,
+        max_length=max_length,
     )
-    escaped = escape_discord_text(text=truncated, escape_brackets=True)
-    if len(escaped) <= max_length:
-        return escaped
-    for cut in range(len(truncated) - 1, 0, -1):
-        candidate = f"{raw_label[:cut]}…" if max_length > 1 else "…"
-        escaped_candidate = escape_discord_text(text=candidate, escape_brackets=True)
-        if len(escaped_candidate) <= max_length:
-            return escaped_candidate
-    return "…"
 
 
 def format_party_profile_link(
@@ -222,12 +217,11 @@ def format_party_profile_link(
     max_length: int = MAX_PARTY_MEMBER_NAME_LENGTH,
 ) -> str:
     """Formats a clickable masked Discord profile link `[display_name](https://discord.com/users/{id})`."""
-    label = format_party_member_name(
+    return format_user_profile_link(
         user_id=user_id,
         display_name=display_name,
         max_length=max_length,
     )
-    return f"[{label}](https://discord.com/users/{user_id})"
 
 
 def format_party_member_row(
@@ -357,10 +351,13 @@ def format_party_pagination_footer(
     plural: str,
 ) -> str:
     """Formats the compact `-# Page X of Y` footer line for paginated party LayoutViews."""
-    noun = singular if total_count == 1 else plural
-    if total_pages > 1:
-        return f"-# Page {page + 1} of {total_pages} • {total_count} {noun}"
-    return f"-# {total_count} {noun}"
+    return format_pagination_footer(
+        page=page,
+        total_pages=total_pages,
+        total_count=total_count,
+        singular=singular,
+        plural=plural,
+    )
 
 
 def format_party_list_row(*, entry: PartyListEntry) -> str:

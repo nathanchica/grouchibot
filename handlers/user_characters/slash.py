@@ -19,6 +19,7 @@ from services.common import get_embed_color
 from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.user_characters.actions import (
+    load_server_characters,
     load_user_characters,
     prepare_add_user_character,
     remove_user_character,
@@ -34,6 +35,7 @@ from utils.interactions import (
     get_interaction_deferred_mode,
     send_deferred_ephemeral_notice,
     send_ephemeral_followup_error,
+    send_followup_view,
 )
 from views.common import ViewContext
 from views.user_characters.character_view import CharacterView
@@ -45,6 +47,7 @@ from views.user_characters.formatting import (
     format_classicrank_error_message,
     format_user_characters_error_message,
 )
+from views.user_characters.list_view import build_server_characters_list_view
 
 logger = logging.getLogger(__name__)
 
@@ -287,17 +290,40 @@ async def handle_slash_characters_list(
     interaction: discord.Interaction,
     user: discord.Member | None = None,
 ) -> None:
-    """Displays a user's registered characters in oldest-first insert order via `/characters list`."""
+    """Lists all registered characters in the server, or a single member's characters when `user` is provided."""
     if not await validate_interaction_guild(interaction=interaction):
         return
 
-    target = user if user is not None else interaction.user
-    is_self = target.id == interaction.user.id
     ctx = GuildContext.from_interaction(interaction=interaction)
     await ensure_interaction_deferred(interaction=interaction)
+
+    # Branch 1: No target user specified -> show paginated server-wide character roster ordered by level.
+    if user is None:
+        try:
+            server_snapshot = await load_server_characters(ctx=ctx)
+            embed_color = await get_embed_color(guild_id=ctx.guild_id)
+        except Exception as err:
+            mark_command_error_outcome(target=interaction, exc=err)
+            logger.exception("Failed to load server characters in server %s", ctx.guild_id)
+            await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
+            return
+
+        view_ctx = ViewContext.from_interaction(
+            interaction=interaction,
+            embed_color=embed_color,
+        )
+        view = build_server_characters_list_view(
+            view_ctx=view_ctx,
+            snapshot=server_snapshot,
+        )
+        view.message = await send_followup_view(interaction=interaction, view=view)
+        return
+
+    # Branch 2: Specific target user provided -> show that member's registered characters in insert order.
+    is_self = user.id == interaction.user.id
     try:
         snapshot = await load_user_characters(
-            user=target,
+            user=user,
             use_cache=True,
             include_classicrank=True,
             ctx=ctx,
@@ -307,7 +333,7 @@ async def handle_slash_characters_list(
         mark_command_error_outcome(target=interaction, exc=err)
         logger.exception(
             "Failed to load characters for target user %s in server %s",
-            target.id,
+            user.id,
             ctx.guild_id,
         )
         await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
@@ -315,7 +341,7 @@ async def handle_slash_characters_list(
 
     embed = build_user_characters_list_embed(
         snapshot=snapshot,
-        target=target,
+        target=user,
         is_self=is_self,
         embed_color=embed_color,
     )

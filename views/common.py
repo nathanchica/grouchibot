@@ -48,7 +48,12 @@ from utils.metrics import (
     record_actor_activity,
     set_target_metric_metadata,
 )
-from utils.text import format_code_preview, format_discord_timestamp
+from utils.text import (
+    format_bounded_discord_text,
+    format_code_preview,
+    format_discord_timestamp,
+    normalize_single_line,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +61,7 @@ _UI_METRIC_RECORDED_KEY: Final[str] = "_grouchibot_ui_metric_recorded"
 
 CALLER_ONLY_CONTROL_ERROR: Final[str] = "Only the admin who ran this command can use these controls."
 CALLER_ONLY_USER_CONTROL_ERROR: Final[str] = "Only the user who ran this command can use these controls."
+MAX_USER_DISPLAY_NAME_LENGTH: Final[int] = 16
 
 
 @dataclass(frozen=True, slots=True)
@@ -668,3 +674,97 @@ def build_default_role_values(
         if len(defaults) >= limit:
             break
     return defaults
+
+
+def require_positive_int(*, value: object, name: str) -> int:
+    """Validates that `value` is a non-boolean positive `int` (`> 0`) and returns it."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be positive (expected integer > 0)")
+    return value
+
+
+def format_user_display_name(
+    *,
+    user_id: str | int,
+    display_name: str | None = None,
+    max_length: int = MAX_USER_DISPLAY_NAME_LENGTH,
+) -> str:
+    """Formats a compact, escaped single-line display name bounded by `max_length`."""
+    require_positive_int(value=max_length, name="max_length")
+    normalized = normalize_single_line(text=display_name) if display_name is not None else None
+    raw_label = normalized if normalized is not None else f"User {user_id}"
+    return format_bounded_discord_text(
+        text=raw_label,
+        max_length=max_length,
+        escape_brackets=True,
+    )
+
+
+def format_user_profile_link(
+    *,
+    user_id: str | int,
+    display_name: str | None = None,
+    max_length: int = MAX_USER_DISPLAY_NAME_LENGTH,
+) -> str:
+    """Formats a clickable masked Discord profile link `[display_name](https://discord.com/users/{id})`."""
+    label = format_user_display_name(
+        user_id=user_id,
+        display_name=display_name,
+        max_length=max_length,
+    )
+    return f"[{label}](https://discord.com/users/{user_id})"
+
+
+def format_pagination_footer(
+    *,
+    page: int,
+    total_pages: int,
+    total_count: int,
+    singular: str,
+    plural: str,
+) -> str:
+    """Formats the compact `-# Page X of Y` footer line for paginated LayoutViews."""
+    noun = singular if total_count == 1 else plural
+    if total_pages > 1:
+        return f"-# Page {page + 1} of {total_pages} • {total_count} {noun}"
+    return f"-# {total_count} {noun}"
+
+
+def build_paginated_card_items(
+    *,
+    header_text: str,
+    body_text: str,
+    page: int,
+    total_pages: int,
+    total_count: int,
+    singular: str,
+    plural: str,
+    action_row: discord.ui.ActionRow | None = None,
+    show_footer_when_empty: bool = False,
+) -> list[discord.ui.Item]:
+    """Builds the ordered Components V2 container items for a paginated card."""
+    items: list[discord.ui.Item] = [
+        discord.ui.TextDisplay(header_text),
+        discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+        discord.ui.TextDisplay(body_text),
+    ]
+    if total_count > 0 or show_footer_when_empty:
+        items.append(
+            discord.ui.TextDisplay(
+                format_pagination_footer(
+                    page=page,
+                    total_pages=total_pages,
+                    total_count=total_count,
+                    singular=singular,
+                    plural=plural,
+                )
+            )
+        )
+    if action_row is not None:
+        items.extend(
+            (
+                discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
+                action_row,
+            )
+        )
+    return items

@@ -46,6 +46,8 @@ from services.user_characters.types import (
     CharacterAddLookupStatus,
     PrepareAddUserCharacterResult,
     RemoveUserCharacterResult,
+    ServerCharacterEntry,
+    ServerCharactersSnapshot,
     UserCharactersSnapshot,
 )
 from utils.metrics import MetricsCollector, set_metrics_collector
@@ -1177,3 +1179,136 @@ async def test_registration_seeding_preserves_baseline_and_supports_same_day_lev
     assert today_rows["hero"].level == 51
     assert today_rows["bishop"].level == prior_rows["bishop"].level == 80
     assert today_rows["thief"].level == prior_rows["thief"].level == 30
+
+
+async def test_load_server_characters_filters_enriches_and_sorts(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+
+    # Empty DB returns an empty snapshot without calling ClassicRank.
+    monkeypatch.setattr(actions, "get_all_user_characters", AsyncMock(return_value=[]))
+    load_cached_mock = AsyncMock(return_value={})
+    monkeypatch.setattr(actions, "load_cached_classicrank_characters", load_cached_mock)
+
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 111
+    guild.get_member = MagicMock(return_value=None)
+    ctx = GuildContext(guild_id=111, guild=guild)
+
+    empty_snap = await actions.load_server_characters(ctx=ctx)
+    assert empty_snap == ServerCharactersSnapshot(server_id=111, entries=())
+    load_cached_mock.assert_not_awaited()
+
+    # Unresolvable guild returns an empty snapshot and logs a warning.
+    bot = MagicMock(spec=discord.Client)
+    bot.get_guild = MagicMock(return_value=None)
+    no_guild_ctx = GuildContext(guild_id=999, guild=None, bot=bot)
+    with caplog.at_level("WARNING"):
+        no_guild_snap = await actions.load_server_characters(ctx=no_guild_ctx)
+    assert no_guild_snap == ServerCharactersSnapshot(server_id=999, entries=())
+    assert "999" in caplog.text
+
+    # Guild resolved via bot.get_guild filters out non-members and bots, includes all characters per member,
+    # and sorts by level descending (including level 0 before None) with deterministic alphabetical tie-breakers.
+    alice = MagicMock(spec=discord.Member)
+    alice.id = 100
+    alice.bot = False
+    alice.system = False
+    alice.display_name = "Alice"
+    alice.name = "alice"
+
+    bob = MagicMock(spec=discord.Member)
+    bob.id = 200
+    bob.bot = False
+    bob.system = False
+    bob.display_name = "bob"
+    bob.name = "bob"
+
+    bot_member = MagicMock(spec=discord.Member)
+    bot_member.id = 300
+    bot_member.bot = True
+    bot_member.system = False
+    bot_member.display_name = "HelperBot"
+
+    members = {100: alice, 200: bob, 300: bot_member}
+    resolved_guild = MagicMock(spec=discord.Guild)
+    resolved_guild.id = 111
+    resolved_guild.get_member = MagicMock(side_effect=lambda uid: members.get(uid))
+    bot.get_guild = MagicMock(return_value=resolved_guild)
+
+    rows = [
+        UserCharacter(id=1, user_id=100, name="AliceLow", normalized_name="alicelow", created_at=t0),
+        UserCharacter(id=2, user_id=100, name="AliceHigh", normalized_name="alicehigh", created_at=t0),
+        UserCharacter(id=3, user_id=100, name="AliceUnscanned", normalized_name="aliceunscanned", created_at=t0),
+        UserCharacter(id=4, user_id=200, name="BobZero", normalized_name="bobzero", created_at=t0),
+        UserCharacter(id=5, user_id=200, name="BobTie", normalized_name="bobtie", created_at=t0),
+        UserCharacter(id=6, user_id=300, name="BotChar", normalized_name="botchar", created_at=t0),
+        UserCharacter(id=7, user_id=400, name="OutsiderChar", normalized_name="outsiderchar", created_at=t0),
+    ]
+    monkeypatch.setattr(actions, "get_all_user_characters", AsyncMock(return_value=rows))
+
+    cr_records = {
+        "alicehigh": ClassicRankCharacterRecord(
+            world="windia",
+            normalized_name="alicehigh",
+            name="AliceHigh",
+            display_name="AliceHigh",
+            level=150,
+            fame=10,
+            fetched_at=t0,
+        ),
+        "alicelow": ClassicRankCharacterRecord(
+            world="windia",
+            normalized_name="alicelow",
+            name="AliceLow",
+            display_name="AliceLow",
+            level=80,
+            fame=5,
+            fetched_at=t0,
+        ),
+        "bobtie": ClassicRankCharacterRecord(
+            world="windia",
+            normalized_name="bobtie",
+            name="BobTie",
+            display_name="BobTie",
+            level=80,
+            fame=2,
+            fetched_at=t0,
+        ),
+        "bobzero": ClassicRankCharacterRecord(
+            world="windia",
+            normalized_name="bobzero",
+            name="BobZero",
+            display_name="BobZero",
+            level=0,
+            fame=0,
+            fetched_at=t0,
+        ),
+    }
+    load_cached_mock = AsyncMock(return_value=cr_records)
+    monkeypatch.setattr(actions, "load_cached_classicrank_characters", load_cached_mock)
+
+    bot_ctx = GuildContext(guild_id=111, guild=None, bot=bot)
+    snap = await actions.load_server_characters(ctx=bot_ctx)
+
+    assert snap.server_id == 111
+    assert [(entry.display_name, entry.character_name, entry.character_level) for entry in snap.entries] == [
+        ("Alice", "AliceHigh", 150),
+        ("Alice", "AliceLow", 80),
+        ("bob", "BobTie", 80),
+        ("bob", "BobZero", 0),
+        ("Alice", "AliceUnscanned", None),
+    ]
+    assert isinstance(snap.entries[0], ServerCharacterEntry)
+    # Only guild members' characters are passed to ClassicRank cache lookup (excludes bot and outsider).
+    assert load_cached_mock.await_args.kwargs["character_names"] == [
+        "AliceLow",
+        "AliceHigh",
+        "AliceUnscanned",
+        "BobZero",
+        "BobTie",
+    ]
+    # `get_member` is called once per unique user_id (cached across Alice's 3 and Bob's 2 characters).
+    assert resolved_guild.get_member.call_count == 4
