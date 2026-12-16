@@ -4,6 +4,7 @@ import discord
 import pytest
 
 from utils.perms import (
+    get_missing_channel_permissions,
     has_any_role,
     has_member_role_data,
     has_moderate_members_permission,
@@ -103,3 +104,75 @@ def test_has_member_role_data_distinguishes_members_from_users() -> None:
     assert has_member_role_data(user=SimpleNamespace(id=100)) is False
     assert has_member_role_data(user=SimpleNamespace(roles=None, _roles=None)) is False
     assert has_member_role_data(user=100) is False
+
+
+def test_get_missing_channel_permissions() -> None:
+    guild = SimpleNamespace(me=object())
+    text_ch = SimpleNamespace(
+        type=discord.ChannelType.text,
+        permissions_for=lambda _member: discord.Permissions(send_messages=True, embed_links=False, attach_files=False),
+    )
+    assert get_missing_channel_permissions(
+        guild=guild,  # type: ignore[arg-type]
+        channel=text_ch,
+        required_permissions=("send_messages", "embed_links", "attach_files"),
+    ) == ("embed_links", "attach_files")
+
+    # Thread channels remap send_messages -> send_messages_in_threads.
+    thread_ch = SimpleNamespace(
+        type=discord.ChannelType.public_thread,
+        guild=SimpleNamespace(me=object()),
+        permissions_for=lambda _member: discord.Permissions(
+            send_messages=True,
+            send_messages_in_threads=False,
+            embed_links=True,
+        ),
+    )
+    assert get_missing_channel_permissions(
+        guild=None,
+        channel=thread_ch,
+        required_permissions=("send_messages", "embed_links"),
+    ) == ("send_messages_in_threads",)
+
+    # Administrator bypasses individual permission checks.
+    admin_ch = SimpleNamespace(
+        type=discord.ChannelType.text,
+        permissions_for=lambda _member: SimpleNamespace(administrator=True, send_messages=False),
+    )
+    assert (
+        get_missing_channel_permissions(
+            guild=guild,  # type: ignore[arg-type]
+            channel=admin_ch,
+            required_permissions=("send_messages",),
+        )
+        == ()
+    )
+
+    # Non-boolean True/False attributes are not treated as missing or admin.
+    mock_like_perms = SimpleNamespace(administrator="yes", send_messages="no")
+    mock_like_ch = SimpleNamespace(type=discord.ChannelType.text, permissions_for=lambda _member: mock_like_perms)
+    assert (
+        get_missing_channel_permissions(
+            guild=guild,  # type: ignore[arg-type]
+            channel=mock_like_ch,
+            required_permissions=("send_messages",),
+        )
+        == ()
+    )
+
+    # Missing bot_member or non-callable permissions_for returns ().
+    assert (
+        get_missing_channel_permissions(
+            guild=None,
+            channel=SimpleNamespace(),
+            required_permissions=("send_messages",),
+        )
+        == ()
+    )
+
+    with pytest.raises(TypeError, match="sequence of permission names"):
+        get_missing_channel_permissions(
+            guild=guild,  # type: ignore[arg-type]
+            channel=text_ch,
+            required_permissions="send_messages",
+        )

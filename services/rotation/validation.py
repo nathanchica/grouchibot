@@ -30,7 +30,8 @@ from services.errors import AdminPermissionError
 from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES
 from services.rotation.errors import RotationError
 from services.rotation.types import SlotRef, TeamRef
-from utils.perms import is_server_admin
+from utils.discord import GuildChannelStatus, channel_belongs_to_guild, is_thread_channel, resolve_guild_channel
+from utils.perms import get_missing_channel_permissions, is_server_admin
 from utils.user import is_bot_or_system_user
 
 _DISCORD_UNKNOWN_CHANNEL_CODE: Final[int] = 10003
@@ -360,52 +361,22 @@ def _unwrap_channel(*, channel: object) -> object:
     return channel
 
 
-def _extract_channel_guild_ids(*, channel: object) -> tuple[int, ...]:
-    """Reads available integer guild IDs from `channel.guild_id` and `channel.guild.id`."""
-    guild_ids: list[int] = []
-    raw_guild_id = getattr(channel, "guild_id", None)
-    if isinstance(raw_guild_id, int) and not isinstance(raw_guild_id, bool):
-        guild_ids.append(raw_guild_id)
-    guild_obj = getattr(channel, "guild", None)
-    guild_obj_id = getattr(guild_obj, "id", None) if guild_obj is not None else None
-    if isinstance(guild_obj_id, int) and not isinstance(guild_obj_id, bool):
-        guild_ids.append(guild_obj_id)
-    return tuple(guild_ids)
-
-
-def _is_thread_channel_type(*, channel_type: discord.ChannelType) -> bool:
-    """Returns True for public or private Discord thread types."""
-    return channel_type in (discord.ChannelType.public_thread, discord.ChannelType.private_thread)
-
-
 def _check_bot_channel_permissions(
     *,
     channel: object,
     channel_id: int,
-    channel_type: discord.ChannelType,
     guild: discord.Guild | None,
 ) -> None:
     """Verifies the bot can view and send messages (or thread messages) in `channel` when role data is available."""
-    resolved_guild = guild if guild is not None else getattr(channel, "guild", None)
-    bot_member = getattr(resolved_guild, "me", None) if resolved_guild is not None else None
-    permissions_for = getattr(channel, "permissions_for", None)
-    if bot_member is None or not callable(permissions_for):
-        return
-
-    perms = permissions_for(bot_member)
-    missing: list[str] = []
-    if getattr(perms, "view_channel", None) is False:
-        missing.append("view_channel")
-    if channel_type is discord.ChannelType.text:
-        if getattr(perms, "send_messages", None) is False:
-            missing.append("send_messages")
-    elif getattr(perms, "send_messages_in_threads", None) is False:
-        missing.append("send_messages_in_threads")
-
+    missing = get_missing_channel_permissions(
+        guild=guild,
+        channel=channel,
+        required_permissions=("view_channel", "send_messages"),
+    )
     if missing:
         raise RotationError.channel_missing_permissions(
             channel_id=channel_id,
-            missing_permissions=tuple(missing),
+            missing_permissions=missing,
         )
 
 
@@ -425,21 +396,19 @@ def validate_rotation_channel(
     if isinstance(channel_id, bool) or not isinstance(channel_id, int) or channel_id <= 0 or channel_id > MAX_BIGINT:
         raise RotationError.channel_invalid_type()
 
-    channel_guild_ids = _extract_channel_guild_ids(channel=resolved)
-    if not channel_guild_ids or any(gid != guild_id for gid in channel_guild_ids):
+    if not channel_belongs_to_guild(channel=resolved, guild_id=guild_id, require_guild_id=True):
         raise RotationError.channel_invalid_type(channel_id=channel_id)
 
     channel_type = getattr(resolved, "type", None)
     if not isinstance(channel_type, discord.ChannelType) or channel_type not in ALLOWED_PARTY_CHANNEL_TYPES:
         raise RotationError.channel_invalid_type(channel_id=channel_id)
 
-    if _is_thread_channel_type(channel_type=channel_type) and getattr(resolved, "locked", False) is True:
+    if is_thread_channel(channel=resolved) and getattr(resolved, "locked", False) is True:
         raise RotationError.channel_locked(channel_id=channel_id)
 
     _check_bot_channel_permissions(
         channel=resolved,
         channel_id=channel_id,
-        channel_type=channel_type,
         guild=guild,
     )
     return channel_id
@@ -456,44 +425,44 @@ async def resolve_rotation_channel(
         raise RotationError.channel_invalid_type()
 
     guild = ctx.guild if ctx.guild is not None else (ctx.bot.get_guild(ctx.guild_id) if ctx.bot is not None else None)
+    resolution = await resolve_guild_channel(
+        guild=guild,
+        channel_id=channel_id,
+        bot=ctx.bot,
+        guild_id=ctx.guild_id,
+        require_messageable=False,
+        require_guild_id=True,
+    )
+    if resolution.status is GuildChannelStatus.OK and resolution.channel is not None:
+        validate_rotation_channel(channel=resolution.channel, guild_id=ctx.guild_id, guild=guild)
+        return resolution.channel  # type: ignore[return-value]
 
-    resolved: object | None = None
-    get_channel_or_thread = getattr(guild, "get_channel_or_thread", None) if guild is not None else None
-    if callable(get_channel_or_thread):
-        resolved = get_channel_or_thread(channel_id)
+    if resolution.status is GuildChannelStatus.NOT_FOUND:
+        raise RotationError.channel_not_found(channel_id=channel_id) from resolution.error
+    if resolution.status is GuildChannelStatus.FORBIDDEN:
+        raise RotationError.channel_missing_permissions(
+            channel_id=channel_id,
+            missing_permissions=("view_channel",),
+        ) from resolution.error
+    if resolution.status in (GuildChannelStatus.WRONG_GUILD, GuildChannelStatus.NOT_MESSAGEABLE):
+        raise RotationError.channel_invalid_type(channel_id=channel_id)
+    if resolution.status is GuildChannelStatus.INVALID_DATA:
+        assert resolution.error is not None
+        raise resolution.error
 
-    if resolved is None:
-        fetch_channel = getattr(ctx.bot, "fetch_channel", None) if ctx.bot is not None else None
-        if not callable(fetch_channel) and guild is not None:
-            fetch_channel = getattr(guild, "fetch_channel", None)
-
-        if callable(fetch_channel):
-            try:
-                resolved = await fetch_channel(channel_id)
-            except discord.NotFound as err:
-                raise RotationError.channel_not_found(channel_id=channel_id) from err
-            except discord.Forbidden as err:
-                raise RotationError.channel_missing_permissions(
-                    channel_id=channel_id,
-                    missing_permissions=("view_channel",),
-                ) from err
-            except discord.HTTPException as err:
-                if err.code == _DISCORD_UNKNOWN_CHANNEL_CODE:
-                    raise RotationError.channel_not_found(channel_id=channel_id) from err
-                if err.code in (_DISCORD_MISSING_ACCESS_CODE, _DISCORD_MISSING_PERMISSIONS_CODE):
-                    raise RotationError.channel_missing_permissions(
-                        channel_id=channel_id,
-                        missing_permissions=("view_channel",),
-                    ) from err
-                if err.code == _DISCORD_THREAD_LOCKED_CODE:
-                    raise RotationError.channel_locked(channel_id=channel_id) from err
-                raise
-
-    if resolved is None:
-        raise RotationError.channel_not_found(channel_id=channel_id)
-
-    validate_rotation_channel(channel=resolved, guild_id=ctx.guild_id, guild=guild)
-    return resolved  # type: ignore[return-value]
+    err = resolution.error
+    if isinstance(err, discord.HTTPException):
+        if err.code == _DISCORD_UNKNOWN_CHANNEL_CODE:
+            raise RotationError.channel_not_found(channel_id=channel_id) from err
+        if err.code in (_DISCORD_MISSING_ACCESS_CODE, _DISCORD_MISSING_PERMISSIONS_CODE):
+            raise RotationError.channel_missing_permissions(
+                channel_id=channel_id,
+                missing_permissions=("view_channel",),
+            ) from err
+        if err.code == _DISCORD_THREAD_LOCKED_CODE:
+            raise RotationError.channel_locked(channel_id=channel_id) from err
+        raise err
+    raise RotationError.channel_not_found(channel_id=channel_id)
 
 
 async def validate_or_resolve_rotation_channel(

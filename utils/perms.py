@@ -1,6 +1,8 @@
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 import discord
+
+from utils.discord import is_thread_channel
 
 
 def _materialize_role_ids(role_ids: Iterable[int | str]) -> set[str]:
@@ -58,3 +60,34 @@ def is_server_admin(*, user: discord.User | discord.Member, admin_role_ids: Iter
     if role_id_set:
         return _user_has_role_id(user=user, role_id_set=role_id_set)
     return has_moderate_members_permission(user=user)
+
+
+def get_missing_channel_permissions(
+    *,
+    guild: discord.Guild | None,
+    channel: object,
+    required_permissions: Sequence[str],
+) -> tuple[str, ...]:
+    """Returns required Discord permission names missing for the bot in `channel`."""
+    if isinstance(required_permissions, str | bytes):
+        raise TypeError("required_permissions must be a sequence of permission names, not a string or bytes")
+
+    resolved_guild = guild if guild is not None else getattr(channel, "guild", None)
+    bot_member = getattr(resolved_guild, "me", None) or getattr(getattr(channel, "guild", None), "me", None)
+    permissions_for = getattr(channel, "permissions_for", None)
+    if bot_member is None or not callable(permissions_for):
+        return ()
+
+    perms = permissions_for(bot_member)
+    if getattr(perms, "administrator", None) is True:
+        return ()
+
+    # Threads gate posting behind send_messages_in_threads rather than send_messages.
+    in_thread = is_thread_channel(channel=channel)
+    effective_permissions = tuple(
+        dict.fromkeys(
+            ("send_messages_in_threads" if in_thread and perm == "send_messages" else perm)
+            for perm in required_permissions
+        )
+    )
+    return tuple(perm for perm in effective_permissions if getattr(perms, perm, None) is False)

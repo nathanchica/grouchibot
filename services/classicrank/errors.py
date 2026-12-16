@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Self
+from typing import Final, Self
 
 from services.classicrank.constants import CLASSICRANK_DEFAULT_WORLD
 from services.errors import ServiceError
@@ -17,6 +17,15 @@ class ClassicRankErrorCode(StrEnum):
     INVALID_RESPONSE = "classicrank_invalid_response"
 
 
+_TRANSIENT_CLASSICRANK_ERROR_CODES: Final[frozenset[ClassicRankErrorCode]] = frozenset(
+    {
+        ClassicRankErrorCode.RATE_LIMITED,
+        ClassicRankErrorCode.UPSTREAM_UNAVAILABLE,
+        ClassicRankErrorCode.INVALID_RESPONSE,
+    }
+)
+
+
 @dataclass(frozen=True, slots=True)
 class ClassicRankErrorContext:
     """Structured metadata attached to ClassicRank API errors."""
@@ -30,6 +39,11 @@ class ClassicRankErrorContext:
 
 class ClassicRankError(ServiceError[ClassicRankErrorCode, ClassicRankErrorContext]):
     """Exception raised for ClassicRank lookup validation, HTTP, and payload failures."""
+
+    @property
+    def is_transient(self) -> bool:
+        """Returns True when this error represents a temporary ClassicRank outage or rate limit."""
+        return self.code in _TRANSIENT_CLASSICRANK_ERROR_CODES
 
     @classmethod
     def invalid_name(cls, *, name: str | None = None, reason: str | None = None) -> Self:

@@ -1,9 +1,9 @@
+import asyncio
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from enum import StrEnum
-from typing import Final, Protocol, cast
+from typing import Final
 
 import discord
 
@@ -11,7 +11,7 @@ from data.classicrank.constants import (
     CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH,
     CLASSICRANK_DEFAULT_WORLD,
 )
-from data.classicrank.models import ClassicRankDailyHistoryRecord
+from data.classicrank.models import ClassicRankDailyHistoryRecord, DailyLevelupPostRecord
 from data.classicrank.mutations import create_classicrank_daily_histories, create_daily_levelup_post
 from data.classicrank.queries import (
     get_classicrank_daily_history_for_day,
@@ -29,11 +29,38 @@ from data.user_characters.models import UserCharacter
 from data.user_characters.queries import get_all_user_characters
 from services.classicrank.actions import lookup_classicrank_characters
 from services.classicrank.client import ClassicRankClient
+from services.classicrank.daily_levelup_types import (
+    DailyHistoryCaptureResult as DailyHistoryCaptureResult,
+)
+from services.classicrank.daily_levelup_types import (
+    DailyLevelupPostResult as DailyLevelupPostResult,
+)
+from services.classicrank.daily_levelup_types import (
+    DailyLevelupPostStatus as DailyLevelupPostStatus,
+)
+from services.classicrank.daily_levelup_types import (
+    DailyLevelupPreview as DailyLevelupPreview,
+)
+from services.classicrank.daily_levelup_types import (
+    GuildDailyLevelups as GuildDailyLevelups,
+)
+from services.classicrank.daily_levelup_types import (
+    RegisteredCharacterEntry as RegisteredCharacterEntry,
+)
+from services.classicrank.daily_levelup_types import (
+    RenderedLevelupPage as RenderedLevelupPage,
+)
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
 from services.common import get_embed_color, resolve_now
-from utils.avatars import resolve_avatar_urls
+from utils.discord import (
+    GuildChannelResolution,
+    GuildChannelStatus,
+    MessageableChannel,
+    resolve_guild_channel,
+)
 from utils.lock import KeyedAsyncLock
-from utils.perms import has_any_role
+from utils.perms import get_missing_channel_permissions, has_any_role
+from utils.user import ResolvedUserProfile, resolve_member_profile
 from views.classicrank.levelup_image import (
     DAILY_LEVELUP_EMBED_TITLE,
     DAILY_LEVELUP_PAGE_SIZE,
@@ -47,82 +74,32 @@ logger = logging.getLogger(__name__)
 # Serialize in-process delivery per (server_id, utc_day) so concurrent passes cannot both send embeds.
 DEFAULT_DAILY_LEVELUP_POST_LOCKS: Final[KeyedAsyncLock[tuple[int, date]]] = KeyedAsyncLock()
 
+# Briefly retry post-send completion writes to reduce the window where Discord succeeded but DB blipped.
+_POST_RECORD_MAX_ATTEMPTS: Final[int] = 3
+_POST_RECORD_RETRY_DELAY_SECONDS: Final[float] = 0.25
 
-@dataclass(frozen=True, slots=True)
-class DailyHistoryCaptureResult:
-    """Summary of a daily ClassicRank character history capture pass."""
-
-    utc_day: date
-    recorded_at: datetime
-    total_characters: int
-    persisted_count: int
-    missing_names: tuple[str, ...] = ()
-    invalid_names: tuple[str, ...] = ()
-    failed_names: tuple[str, ...] = ()
-    error: ClassicRankError | None = None
-
-    @property
-    def is_complete(self) -> bool:
-        """Returns True when all queryable characters completed without transient ClassicRank failures."""
-        return self.error is None and not self.failed_names
+_REQUIRED_ANNOUNCEMENT_PERMISSIONS: Final[tuple[str, ...]] = (
+    "send_messages",
+    "embed_links",
+    "attach_files",
+)
 
 
 @dataclass(frozen=True, slots=True)
-class GuildDailyLevelups:
-    """Computed, sorted, and paginated daily level-up entries for a single Discord server."""
+class _SampleLevelupCharacter:
+    """Sample character row used in admin previews when no real level-ups occurred today."""
 
-    server_id: int
-    utc_day: date
-    rows: tuple[DailyLevelUpRow, ...]
-    pages: tuple[tuple[DailyLevelUpRow, ...], ...]
-
-    @property
-    def total_count(self) -> int:
-        """Returns total number of characters that leveled up in this server."""
-        return len(self.rows)
-
-    @property
-    def page_count(self) -> int:
-        """Returns number of paginated card images required to display `rows`."""
-        return len(self.pages)
+    name: str
+    old_level: int
+    new_level: int
 
 
-class DailyLevelupPostStatus(StrEnum):
-    """Outcome status for attempting daily level-up delivery in a single Discord server."""
-
-    POSTED = "posted"
-    NO_LEVELUPS = "no_levelups"
-    SKIPPED_ALREADY_POSTED = "skipped_already_posted"
-    SKIPPED_INCOMPLETE_CONFIG = "skipped_incomplete_config"
-    SKIPPED_MISSING_CHANNEL = "skipped_missing_channel"
-    SKIPPED_MISSING_PERMISSIONS = "skipped_missing_permissions"
-    FAILED_RENDER = "failed_render"
-    FAILED_SEND = "failed_send"
-    FAILED_ERROR = "failed_error"
-
-
-@dataclass(frozen=True, slots=True)
-class DailyLevelupPostResult:
-    """Summary of a single guild's daily level-up delivery and completion recording pass."""
-
-    server_id: int
-    utc_day: date
-    status: DailyLevelupPostStatus
-    levelup_count: int = 0
-    page_count: int = 0
-    messages_sent: int = 0
-    recorded: bool = False
-    missing_permissions: tuple[str, ...] = ()
-    error: Exception | None = None
-
-    @property
-    def is_completed(self) -> bool:
-        """Returns True when today's server run completed (`POSTED`, `NO_LEVELUPS`, or `SKIPPED_ALREADY_POSTED`)."""
-        return self.status in (
-            DailyLevelupPostStatus.POSTED,
-            DailyLevelupPostStatus.NO_LEVELUPS,
-            DailyLevelupPostStatus.SKIPPED_ALREADY_POSTED,
-        )
+# Sample rows shown to admins when today has no level-ups or no history exists yet.
+_PREVIEW_SAMPLE_CHARACTERS: Final[tuple[_SampleLevelupCharacter, ...]] = (
+    _SampleLevelupCharacter(name="SampleHero", old_level=199, new_level=200),
+    _SampleLevelupCharacter(name="SampleMage", old_level=147, new_level=150),
+    _SampleLevelupCharacter(name="SampleThief", old_level=84, new_level=85),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +111,37 @@ class _EligibleGuildCharacter:
     char_name: str
     char_key: str
     avatar_urls: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _DailyLevelupContext:
+    """Validated UTC timestamp, target UTC day, and normalized ClassicRank world."""
+
+    curr_time: datetime
+    utc_day: date
+    world: str
+
+
+@dataclass(frozen=True, slots=True)
+class _PageDeliveryResult:
+    """Outcome of sending rendered announcement pages sequentially to a Discord channel."""
+
+    messages_sent: int
+    error: Exception | None = None
+
+    @property
+    def succeeded(self) -> bool:
+        """Returns True when every page delivered without a Discord API failure."""
+        return self.error is None
+
+
+@dataclass(slots=True)
+class _DeliveryProgress:
+    """Mutable counters tracked across a locked guild delivery pass for accurate error reporting."""
+
+    levelup_count: int = 0
+    page_count: int = 0
+    messages_sent: int = 0
 
 
 def _resolve_target_day(*, curr_time: datetime, utc_day: date | None) -> date:
@@ -150,28 +158,57 @@ def _resolve_daily_levelup_context(
     curr_time: datetime | None,
     utc_day: date | None,
     world: str,
-) -> tuple[datetime, date, str]:
+) -> _DailyLevelupContext:
     """Resolves and validates UTC timestamp, UTC target date, and normalized world."""
     resolved_now = resolve_now(curr_time=curr_time)
     target_day = _resolve_target_day(curr_time=resolved_now, utc_day=utc_day)
     normalized_world = normalize_classicrank_world(world=world)
-    return resolved_now, target_day, normalized_world
+    return _DailyLevelupContext(
+        curr_time=resolved_now,
+        utc_day=target_day,
+        world=normalized_world,
+    )
 
 
-def _collect_unique_registered_character_names(*, rows: Sequence[UserCharacter]) -> list[str]:
-    """Deduplicates registered character names case-insensitively while preserving order."""
-    names: list[str] = []
+def _extract_registered_character_entry(*, raw_name: str) -> RegisteredCharacterEntry | None:
+    """Returns a `RegisteredCharacterEntry` when `raw_name` fits ClassicRank daily history key limits."""
+    cleaned_name = normalize_classicrank_character_name(name=raw_name)
+    if cleaned_name is None:
+        return None
+    char_key = normalize_classicrank_character_name_key(name=cleaned_name)
+    if not char_key or len(char_key) > CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH:
+        return None
+    return RegisteredCharacterEntry(name=cleaned_name, normalized_key=char_key)
+
+
+def _deduplicate_character_entries(*, raw_names: Iterable[str]) -> list[RegisteredCharacterEntry]:
+    """Normalizes and deduplicates character names by ClassicRank lookup key while preserving order."""
+    entries: list[RegisteredCharacterEntry] = []
     seen_keys: set[str] = set()
-    for row in rows:
-        cleaned = row.name.strip()
-        if not cleaned:
+    for raw_name in raw_names:
+        entry = _extract_registered_character_entry(raw_name=raw_name)
+        if entry is None or entry.normalized_key in seen_keys:
             continue
-        key = normalize_classicrank_character_name_key(name=cleaned)
-        if key in seen_keys:
-            continue
-        seen_keys.add(key)
-        names.append(cleaned)
-    return names
+        seen_keys.add(entry.normalized_key)
+        entries.append(entry)
+    return entries
+
+
+def collect_registered_character_entries(*, rows: Sequence[UserCharacter]) -> list[RegisteredCharacterEntry]:
+    """Extracts and deduplicates `RegisteredCharacterEntry` items from registered character rows."""
+    return _deduplicate_character_entries(raw_names=(row.name for row in rows))
+
+
+def collect_registered_character_keys(*, rows: Sequence[UserCharacter]) -> list[str]:
+    """Deduplicates registered character rows into normalized ClassicRank daily history lookup keys."""
+    return [entry.normalized_key for entry in collect_registered_character_entries(rows=rows)]
+
+
+def _deduplicate_character_names(*, names: Sequence[str]) -> list[str]:
+    """Normalizes and deduplicates raw character names case-insensitively while preserving order."""
+    if isinstance(names, str | bytes) or not isinstance(names, Sequence):
+        raise ValueError("character_names must be a sequence of character names")
+    return [entry.name for entry in _deduplicate_character_entries(raw_names=names)]
 
 
 def _log_capture_classicrank_error(
@@ -200,21 +237,26 @@ async def capture_daily_character_history(
     utc_day: date | None = None,
     world: str = CLASSICRANK_DEFAULT_WORLD,
     client: ClassicRankClient | None = None,
+    character_names: Sequence[str] | None = None,
 ) -> DailyHistoryCaptureResult:
-    """Force-refreshes all registered characters from ClassicRank and inserts missing daily history rows."""
-    resolved_now, target_day, normalized_world = _resolve_daily_levelup_context(
+    """Force-refreshes registered (or specified) characters from ClassicRank and inserts missing daily history rows."""
+    ctx = _resolve_daily_levelup_context(
         curr_time=curr_time,
         utc_day=utc_day,
         world=world,
     )
 
-    # Load every registered character globally so future growth charts stay continuous across all servers.
-    registered_rows = await get_all_user_characters()
-    character_names = _collect_unique_registered_character_names(rows=registered_rows)
-    if not character_names:
+    if character_names is not None:
+        resolved_names = _deduplicate_character_names(names=character_names)
+    else:
+        # Load every registered character globally so future growth charts stay continuous across all servers.
+        registered_rows = await get_all_user_characters()
+        resolved_names = [entry.name for entry in collect_registered_character_entries(rows=registered_rows)]
+
+    if not resolved_names:
         return DailyHistoryCaptureResult(
-            utc_day=target_day,
-            recorded_at=resolved_now,
+            utc_day=ctx.utc_day,
+            recorded_at=ctx.curr_time,
             total_characters=0,
             persisted_count=0,
         )
@@ -222,40 +264,48 @@ async def capture_daily_character_history(
     # Force a live ClassicRank refresh across 20-character batches; partial outages still return resolved chunks.
     try:
         batch_result = await lookup_classicrank_characters(
-            names=character_names,
-            world=normalized_world,
+            names=resolved_names,
+            world=ctx.world,
             force_refresh=True,
-            curr_time=resolved_now,
+            curr_time=ctx.curr_time,
             client=client,
         )
     except ClassicRankError as err:
         _log_capture_classicrank_error(
             err=err,
-            world=normalized_world,
-            total_characters=len(character_names),
+            world=ctx.world,
+            total_characters=len(resolved_names),
             persisted_count=0,
-            failed_count=len(character_names),
+            failed_count=len(resolved_names),
         )
         return DailyHistoryCaptureResult(
-            utc_day=target_day,
-            recorded_at=resolved_now,
-            total_characters=len(character_names),
+            utc_day=ctx.utc_day,
+            recorded_at=ctx.curr_time,
+            total_characters=len(resolved_names),
             persisted_count=0,
-            failed_names=tuple(character_names),
+            failed_names=tuple(resolved_names),
             error=err,
         )
 
-    # Exclude stale DB fallbacks so cached data from an earlier day is never recorded as today's live snapshot.
-    fresh_snapshots = [
-        lookup_result.character for _, lookup_result in batch_result.results if not lookup_result.is_stale
-    ]
+    # Partition fresh API snapshots from stale cache fallbacks so cached data from an earlier day
+    # is never recorded as today's live snapshot, and stale-fallback characters are still reported as failed.
+    fresh_snapshots = []
+    stale_names: list[str] = []
+    for queried_name, lookup_result in batch_result.results:
+        if lookup_result.is_stale:
+            stale_names.append(queried_name)
+        else:
+            fresh_snapshots.append(lookup_result.character)
+
+    failed_names = tuple(dict.fromkeys((*stale_names, *batch_result.failed_names)))
+
     # Insert only missing (world, normalized_name, utc_day) rows so repeat captures on the same UTC day
     # never overwrite a day-one registration seed or an earlier reset baseline.
     persisted_rows = (
         await create_classicrank_daily_histories(
             snapshots=fresh_snapshots,
-            utc_day=target_day,
-            recorded_at=resolved_now,
+            utc_day=ctx.utc_day,
+            recorded_at=ctx.curr_time,
         )
         if fresh_snapshots
         else []
@@ -264,46 +314,32 @@ async def capture_daily_character_history(
     if batch_result.error is not None:
         _log_capture_classicrank_error(
             err=batch_result.error,
-            world=normalized_world,
-            total_characters=len(character_names),
+            world=ctx.world,
+            total_characters=len(resolved_names),
             persisted_count=len(persisted_rows),
-            failed_count=len(batch_result.failed_names),
+            failed_count=len(failed_names),
         )
     else:
         logger.info(
             "Captured daily ClassicRank history for %s (%s): total=%d, persisted=%d, missing=%d, invalid=%d",
-            target_day.isoformat(),
-            normalized_world,
-            len(character_names),
+            ctx.utc_day.isoformat(),
+            ctx.world,
+            len(resolved_names),
             len(persisted_rows),
             len(batch_result.missing_names),
             len(batch_result.invalid_names),
         )
 
     return DailyHistoryCaptureResult(
-        utc_day=target_day,
-        recorded_at=resolved_now,
-        total_characters=len(character_names),
+        utc_day=ctx.utc_day,
+        recorded_at=ctx.curr_time,
+        total_characters=len(resolved_names),
         persisted_count=len(persisted_rows),
         missing_names=batch_result.missing_names,
         invalid_names=batch_result.invalid_names,
-        failed_names=batch_result.failed_names,
+        failed_names=failed_names,
         error=batch_result.error,
     )
-
-
-def _resolve_member_profile_fields(*, member: object, user_id: int) -> tuple[str, tuple[str, ...]]:
-    """Extracts a non-empty display name and ordered avatar URLs for a guild member."""
-    raw_display = getattr(member, "display_name", None)
-    raw_username = getattr(member, "name", None)
-    display_name = ""
-    for candidate in (raw_display, raw_username):
-        if isinstance(candidate, str) and candidate.strip():
-            display_name = candidate.strip()
-            break
-    if not display_name:
-        display_name = f"User {user_id}"
-    return display_name, resolve_avatar_urls(member=member)
 
 
 def _collect_eligible_guild_characters(
@@ -314,7 +350,7 @@ def _collect_eligible_guild_characters(
 ) -> list[_EligibleGuildCharacter]:
     """Filters registered characters to guild members holding at least one configured allowed role."""
     # Cache member lookups and role checks per Discord user so multi-character members are evaluated once.
-    member_cache: dict[int, tuple[str, tuple[str, ...]] | None] = {}
+    member_cache: dict[int, ResolvedUserProfile | None] = {}
     seen_char_keys: set[str] = set()
     eligible: list[_EligibleGuildCharacter] = []
 
@@ -324,31 +360,25 @@ def _collect_eligible_guild_characters(
             if member is None or not has_any_role(user=member, role_ids=allowed_role_ids):
                 member_cache[row.user_id] = None
             else:
-                member_cache[row.user_id] = _resolve_member_profile_fields(member=member, user_id=row.user_id)
+                member_cache[row.user_id] = resolve_member_profile(member=member, user_id=row.user_id)
 
-        profile_fields = member_cache[row.user_id]
-        if profile_fields is None:
+        profile = member_cache[row.user_id]
+        if profile is None:
             continue
 
         # Normalize to NFC keys compatible with classicrank_character_daily_history while keeping original casing.
-        cleaned_name = normalize_classicrank_character_name(name=row.name)
-        if cleaned_name is None:
+        entry = _extract_registered_character_entry(raw_name=row.name)
+        if entry is None or entry.normalized_key in seen_char_keys:
             continue
-        char_key = normalize_classicrank_character_name_key(name=cleaned_name)
-        if not char_key or len(char_key) > CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH:
-            continue
-        if char_key in seen_char_keys:
-            continue
-        seen_char_keys.add(char_key)
+        seen_char_keys.add(entry.normalized_key)
 
-        display_name, avatar_urls = profile_fields
         eligible.append(
             _EligibleGuildCharacter(
                 user_id=row.user_id,
-                display_name=display_name,
-                char_name=cleaned_name,
-                char_key=char_key,
-                avatar_urls=avatar_urls,
+                display_name=profile.display_name,
+                char_name=entry.name,
+                char_key=entry.normalized_key,
+                avatar_urls=profile.avatar_urls,
             )
         )
 
@@ -380,7 +410,7 @@ async def compute_guild_daily_levelups(
     prior_history: Mapping[str, ClassicRankDailyHistoryRecord] | None = None,
 ) -> GuildDailyLevelups:
     """Computes sorted, paginated level-up entries for a guild between prior and `utc_day` snapshots."""
-    _, target_day, normalized_world = _resolve_daily_levelup_context(
+    ctx = _resolve_daily_levelup_context(
         curr_time=curr_time,
         utc_day=utc_day,
         world=world,
@@ -391,7 +421,7 @@ async def compute_guild_daily_levelups(
     # Daily posting is disabled unless at least one allowlisted role is configured.
     allowed_role_ids = tuple(config.allowed_role_ids)
     if not allowed_role_ids:
-        return GuildDailyLevelups(server_id=guild.id, utc_day=target_day, rows=(), pages=())
+        return GuildDailyLevelups(server_id=guild.id, utc_day=ctx.utc_day, rows=(), pages=())
 
     all_characters = registered_rows if registered_rows is not None else await get_all_user_characters()
     eligible_characters = _collect_eligible_guild_characters(
@@ -400,7 +430,7 @@ async def compute_guild_daily_levelups(
         registered_rows=all_characters,
     )
     if not eligible_characters:
-        return GuildDailyLevelups(server_id=guild.id, utc_day=target_day, rows=(), pages=())
+        return GuildDailyLevelups(server_id=guild.id, utc_day=ctx.utc_day, rows=(), pages=())
 
     # Load today's snapshots first; skip the prior-day query when no candidate has a snapshot for today.
     candidate_keys = [entry.char_key for entry in eligible_characters]
@@ -409,21 +439,21 @@ async def compute_guild_daily_levelups(
         if today_history is not None
         else await get_classicrank_daily_history_for_day(
             normalized_names=candidate_keys,
-            utc_day=target_day,
-            world=normalized_world,
+            utc_day=ctx.utc_day,
+            world=ctx.world,
         )
     )
     present_today_keys = [key for key in candidate_keys if key in resolved_today]
     if not present_today_keys:
-        return GuildDailyLevelups(server_id=guild.id, utc_day=target_day, rows=(), pages=())
+        return GuildDailyLevelups(server_id=guild.id, utc_day=ctx.utc_day, rows=(), pages=())
 
     resolved_prior = (
         dict(prior_history)
         if prior_history is not None
         else await get_latest_prior_classicrank_history(
             normalized_names=present_today_keys,
-            before_day=target_day,
-            world=normalized_world,
+            before_day=ctx.utc_day,
+            world=ctx.world,
         )
     )
 
@@ -432,7 +462,7 @@ async def compute_guild_daily_levelups(
     for entry in eligible_characters:
         today_record = resolved_today.get(entry.char_key)
         prior_record = resolved_prior.get(entry.char_key)
-        if today_record is None or prior_record is None or prior_record.utc_day >= target_day:
+        if today_record is None or prior_record is None or prior_record.utc_day >= ctx.utc_day:
             continue
         if today_record.level <= prior_record.level:
             continue
@@ -453,91 +483,10 @@ async def compute_guild_daily_levelups(
     sorted_rows = tuple(levelup_rows)
     return GuildDailyLevelups(
         server_id=guild.id,
-        utc_day=target_day,
+        utc_day=ctx.utc_day,
         rows=sorted_rows,
         pages=_paginate_levelup_rows(rows=sorted_rows),
     )
-
-
-def _is_thread_channel(*, channel: object) -> bool:
-    """Returns True when `channel` represents a Discord thread rather than a base guild channel."""
-    if isinstance(channel, discord.Thread):
-        return True
-    return getattr(channel, "type", None) in (
-        discord.ChannelType.public_thread,
-        discord.ChannelType.private_thread,
-        discord.ChannelType.news_thread,
-    )
-
-
-def _get_missing_channel_permissions(*, guild: discord.Guild, channel: object) -> tuple[str, ...]:
-    """Returns required Discord permission names missing for the bot in `channel`."""
-    bot_member = getattr(guild, "me", None) or getattr(getattr(channel, "guild", None), "me", None)
-    permissions_for = getattr(channel, "permissions_for", None)
-    if bot_member is None or not callable(permissions_for):
-        return ()
-
-    perms = permissions_for(bot_member)
-    if getattr(perms, "administrator", None) is True:
-        return ()
-
-    send_permission = "send_messages_in_threads" if _is_thread_channel(channel=channel) else "send_messages"
-    required_permissions = (send_permission, "embed_links", "attach_files")
-    return tuple(perm for perm in required_permissions if getattr(perms, perm, None) is False)
-
-
-class _MessageableChannel(Protocol):
-    """Minimal protocol for a Discord channel capable of sending an embed with a file attachment."""
-
-    async def send(self, *, embed: discord.Embed, file: discord.File) -> object: ...
-
-
-def _channel_belongs_to_guild(*, channel: object, guild_id: int) -> bool:
-    """Returns False when a resolved channel is private or explicitly reports a different guild ID."""
-    if isinstance(channel, discord.abc.PrivateChannel):
-        return False
-
-    for raw_guild_id in (
-        getattr(channel, "guild_id", None),
-        getattr(getattr(channel, "guild", None), "id", None),
-    ):
-        if isinstance(raw_guild_id, int) and not isinstance(raw_guild_id, bool) and raw_guild_id != guild_id:
-            return False
-    return True
-
-
-async def _resolve_guild_channel(*, guild: discord.Guild, channel_id: int) -> _MessageableChannel | None:
-    """Resolves a target channel from cache or REST API, returning `None` if inaccessible or missing."""
-    channel = guild.get_channel(channel_id)
-    if channel is None:
-        try:
-            channel = await guild.fetch_channel(channel_id)
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException, discord.InvalidData) as err:
-            logger.warning(
-                "Skipping daily level-up post for server %s: failed to resolve channel %s (%s)",
-                guild.id,
-                channel_id,
-                err,
-            )
-            return None
-
-    if channel is None or not callable(getattr(channel, "send", None)):
-        logger.warning(
-            "Skipping daily level-up post for server %s: channel %s is missing or not messageable",
-            guild.id,
-            channel_id,
-        )
-        return None
-
-    # Reject channels belonging to another guild (or private channels) even if returned by a wrapper or cache.
-    if not _channel_belongs_to_guild(channel=channel, guild_id=guild.id):
-        logger.warning(
-            "Skipping daily level-up post for server %s: channel %s does not belong to this server",
-            guild.id,
-            channel_id,
-        )
-        return None
-    return cast(_MessageableChannel, channel)
 
 
 def _resolve_daily_levelup_description(*, message: str | None) -> str:
@@ -578,10 +527,10 @@ async def _render_daily_levelup_pages(
     pages: Sequence[Sequence[DailyLevelUpRow]],
     message: str | None,
     embed_color: int,
-) -> list[tuple[discord.Embed, discord.File]] | None:
+) -> list[RenderedLevelupPage] | None:
     """Renders PNG attachments and embeds for all announcement pages before sending any message."""
     total_pages = len(pages)
-    rendered: list[tuple[discord.Embed, discord.File]] = []
+    rendered: list[RenderedLevelupPage] = []
 
     for page_index, page_rows in enumerate(pages):
         filename = build_daily_levelup_filename(page=page_index)
@@ -608,24 +557,55 @@ async def _render_daily_levelup_pages(
             page=page_index,
             total_pages=total_pages,
         )
-        rendered.append((embed, image_file))
+        rendered.append(RenderedLevelupPage(embed=embed, file=image_file))
 
     return rendered
+
+
+async def _record_daily_levelup_post_with_retry(
+    *,
+    server_id: int,
+    utc_day: date,
+    levelup_count: int,
+    posted_at: datetime,
+) -> DailyLevelupPostRecord | None:
+    """Retries recording a sent daily level-up post briefly so transient DB blips do not leave it unrecorded."""
+    for attempt in range(1, _POST_RECORD_MAX_ATTEMPTS + 1):
+        try:
+            return await create_daily_levelup_post(
+                server_id=server_id,
+                utc_day=utc_day,
+                levelup_count=levelup_count,
+                posted_at=posted_at,
+            )
+        except Exception as err:
+            if attempt >= _POST_RECORD_MAX_ATTEMPTS:
+                raise
+            logger.warning(
+                "Attempt %d/%d failed recording daily level-up post for server %s on %s (%s); retrying",
+                attempt,
+                _POST_RECORD_MAX_ATTEMPTS,
+                server_id,
+                utc_day.isoformat(),
+                err,
+            )
+            await asyncio.sleep(_POST_RECORD_RETRY_DELAY_SECONDS)
+    return None
 
 
 async def _deliver_rendered_pages(
     *,
     guild_id: int,
     channel_id: int,
-    channel: _MessageableChannel,
-    rendered_pages: Sequence[tuple[discord.Embed, discord.File]],
-) -> tuple[int, Exception | None]:
+    channel: MessageableChannel,
+    rendered_pages: Sequence[RenderedLevelupPage],
+) -> _PageDeliveryResult:
     """Sends rendered embeds sequentially to `channel`, stopping on first Discord delivery failure."""
     messages_sent = 0
     total_pages = len(rendered_pages)
-    for page_number, (embed, image_file) in enumerate(rendered_pages, start=1):
+    for page_number, rendered_page in enumerate(rendered_pages, start=1):
         try:
-            await channel.send(embed=embed, file=image_file)
+            await channel.send(embed=rendered_page.embed, file=rendered_page.file)
         except (discord.Forbidden, discord.HTTPException) as err:
             logger.warning(
                 "Failed sending daily level-up page %d/%d for server %s in channel %s (%s)",
@@ -635,9 +615,173 @@ async def _deliver_rendered_pages(
                 channel_id,
                 err,
             )
-            return messages_sent, err
+            return _PageDeliveryResult(messages_sent=messages_sent, error=err)
         messages_sent += 1
-    return messages_sent, None
+    return _PageDeliveryResult(messages_sent=messages_sent)
+
+
+def _log_channel_resolution_failure(*, guild_id: int, resolution: GuildChannelResolution) -> None:
+    """Logs a contextual warning when resolving a guild's daily level-up target channel fails."""
+    if resolution.status is GuildChannelStatus.TRANSIENT_ERROR:
+        logger.warning(
+            "Failed to resolve daily level-up channel %s for server %s (transient=True): %s",
+            resolution.channel_id,
+            guild_id,
+            resolution.error,
+        )
+    elif resolution.status is GuildChannelStatus.WRONG_GUILD:
+        logger.warning(
+            "Skipping daily level-up post for server %s: channel %s does not belong to this server",
+            guild_id,
+            resolution.channel_id,
+        )
+    elif resolution.status is GuildChannelStatus.NOT_MESSAGEABLE or (
+        resolution.status is GuildChannelStatus.NOT_FOUND and resolution.error is None
+    ):
+        logger.warning(
+            "Skipping daily level-up post for server %s: channel %s is missing or not messageable",
+            guild_id,
+            resolution.channel_id,
+        )
+    else:
+        logger.warning(
+            "Skipping daily level-up post for server %s: failed to resolve channel %s (%s)",
+            guild_id,
+            resolution.channel_id,
+            resolution.error,
+        )
+
+
+async def _post_guild_daily_levelups_locked(
+    *,
+    guild: discord.Guild,
+    config: ServerDailyLevelupConfig,
+    ctx: _DailyLevelupContext,
+    registered_rows: Sequence[UserCharacter] | None,
+    today_history: Mapping[str, ClassicRankDailyHistoryRecord] | None,
+    prior_history: Mapping[str, ClassicRankDailyHistoryRecord] | None,
+    progress: _DeliveryProgress,
+) -> DailyLevelupPostResult:
+    """Executes the locked per-guild daily level-up check, render, Discord send, and DB completion write."""
+
+    def _result(
+        *,
+        status: DailyLevelupPostStatus,
+        recorded: bool = False,
+        missing_permissions: tuple[str, ...] = (),
+        error: Exception | None = None,
+    ) -> DailyLevelupPostResult:
+        return DailyLevelupPostResult(
+            server_id=guild.id,
+            utc_day=ctx.utc_day,
+            status=status,
+            levelup_count=progress.levelup_count,
+            page_count=progress.page_count,
+            messages_sent=progress.messages_sent,
+            recorded=recorded,
+            missing_permissions=missing_permissions,
+            error=error,
+        )
+
+    assert config.channel_id is not None
+
+    posted_server_ids = await get_daily_levelup_post_server_ids(utc_day=ctx.utc_day)
+    if guild.id in posted_server_ids:
+        logger.debug(
+            "Skipping daily level-up post for server %s on %s: already posted",
+            guild.id,
+            ctx.utc_day.isoformat(),
+        )
+        return _result(status=DailyLevelupPostStatus.SKIPPED_ALREADY_POSTED)
+
+    # Phase 1: Compute eligible members' level-up diff for today against their latest prior snapshot.
+    diff = await compute_guild_daily_levelups(
+        guild=guild,
+        config=config,
+        utc_day=ctx.utc_day,
+        curr_time=ctx.curr_time,
+        world=ctx.world,
+        registered_rows=registered_rows,
+        today_history=today_history,
+        prior_history=prior_history,
+    )
+    progress.levelup_count = diff.total_count
+    progress.page_count = diff.page_count
+
+    # Record a zero-count completion row when nobody leveled up so restarts never re-evaluate today.
+    if not diff.rows:
+        post_record = await create_daily_levelup_post(
+            server_id=guild.id,
+            utc_day=ctx.utc_day,
+            levelup_count=0,
+            posted_at=ctx.curr_time,
+        )
+        return _result(
+            status=DailyLevelupPostStatus.NO_LEVELUPS,
+            recorded=post_record is not None,
+        )
+
+    # Phase 2: Resolve the configured channel and confirm the bot has send, embed, and file permissions.
+    resolution = await resolve_guild_channel(guild=guild, channel_id=config.channel_id)
+    channel = resolution.messageable_channel
+    if channel is None:
+        _log_channel_resolution_failure(guild_id=guild.id, resolution=resolution)
+        # Surface transient REST errors (429/5xx) as FAILED_ERROR so the scheduler retries within grace.
+        status = (
+            DailyLevelupPostStatus.FAILED_ERROR
+            if resolution.is_transient_error
+            else DailyLevelupPostStatus.SKIPPED_MISSING_CHANNEL
+        )
+        return _result(status=status, error=resolution.error)
+
+    missing_permissions = get_missing_channel_permissions(
+        guild=guild,
+        channel=resolution.channel,
+        required_permissions=_REQUIRED_ANNOUNCEMENT_PERMISSIONS,
+    )
+    if missing_permissions:
+        logger.warning(
+            "Skipping daily level-up post for server %s in channel %s: missing permissions (%s)",
+            guild.id,
+            config.channel_id,
+            ", ".join(missing_permissions),
+        )
+        return _result(
+            status=DailyLevelupPostStatus.SKIPPED_MISSING_PERMISSIONS,
+            missing_permissions=missing_permissions,
+        )
+
+    # Phase 3: Render all page cards upfront before sending, then deliver sequentially and log completion.
+    embed_color = await get_embed_color(guild_id=guild.id)
+    rendered_pages = await _render_daily_levelup_pages(
+        guild_id=guild.id,
+        pages=diff.pages,
+        message=config.message,
+        embed_color=embed_color,
+    )
+    if rendered_pages is None:
+        return _result(status=DailyLevelupPostStatus.FAILED_RENDER)
+
+    delivery = await _deliver_rendered_pages(
+        guild_id=guild.id,
+        channel_id=config.channel_id,
+        channel=channel,
+        rendered_pages=rendered_pages,
+    )
+    progress.messages_sent = delivery.messages_sent
+    if not delivery.succeeded:
+        return _result(status=DailyLevelupPostStatus.FAILED_SEND, error=delivery.error)
+
+    post_record = await _record_daily_levelup_post_with_retry(
+        server_id=guild.id,
+        utc_day=ctx.utc_day,
+        levelup_count=progress.levelup_count,
+        posted_at=ctx.curr_time,
+    )
+    return _result(
+        status=DailyLevelupPostStatus.POSTED,
+        recorded=post_record is not None,
+    )
 
 
 async def post_guild_daily_levelups(
@@ -653,7 +797,7 @@ async def post_guild_daily_levelups(
     locks: KeyedAsyncLock[tuple[int, date]] = DEFAULT_DAILY_LEVELUP_POST_LOCKS,
 ) -> DailyLevelupPostResult:
     """Computes, renders, delivers, and records daily level-up announcements for one Discord guild."""
-    resolved_now, target_day, normalized_world = _resolve_daily_levelup_context(
+    ctx = _resolve_daily_levelup_context(
         curr_time=curr_time,
         utc_day=utc_day,
         world=world,
@@ -666,149 +810,124 @@ async def post_guild_daily_levelups(
         logger.debug("Skipping daily level-up post for server %s: incomplete config", guild.id)
         return DailyLevelupPostResult(
             server_id=guild.id,
-            utc_day=target_day,
+            utc_day=ctx.utc_day,
             status=DailyLevelupPostStatus.SKIPPED_INCOMPLETE_CONFIG,
         )
 
-    levelup_count = 0
-    page_count = 0
-    messages_sent = 0
-
+    progress = _DeliveryProgress()
     try:
         # Hold a per-server/per-day in-process lock across the pre-check, Discord send, and DB completion write
         # so overlapping calls cannot both pass the check before the first finishes recording the day's row.
-        async with locks.acquire((guild.id, target_day)):
-            posted_server_ids = await get_daily_levelup_post_server_ids(utc_day=target_day)
-            if guild.id in posted_server_ids:
-                logger.debug(
-                    "Skipping daily level-up post for server %s on %s: already posted",
-                    guild.id,
-                    target_day.isoformat(),
-                )
-                return DailyLevelupPostResult(
-                    server_id=guild.id,
-                    utc_day=target_day,
-                    status=DailyLevelupPostStatus.SKIPPED_ALREADY_POSTED,
-                )
-
-            # Phase 1: Compute eligible members' level-up diff for today against their latest prior snapshot.
-            diff = await compute_guild_daily_levelups(
+        async with locks.acquire((guild.id, ctx.utc_day)):
+            return await _post_guild_daily_levelups_locked(
                 guild=guild,
                 config=config,
-                utc_day=target_day,
-                curr_time=resolved_now,
-                world=normalized_world,
+                ctx=ctx,
                 registered_rows=registered_rows,
                 today_history=today_history,
                 prior_history=prior_history,
-            )
-            levelup_count = diff.total_count
-            page_count = diff.page_count
-
-            # Record a zero-count completion row when nobody leveled up so restarts never re-evaluate today.
-            if not diff.rows:
-                post_record = await create_daily_levelup_post(
-                    server_id=guild.id,
-                    utc_day=target_day,
-                    levelup_count=0,
-                    posted_at=resolved_now,
-                )
-                return DailyLevelupPostResult(
-                    server_id=guild.id,
-                    utc_day=target_day,
-                    status=DailyLevelupPostStatus.NO_LEVELUPS,
-                    levelup_count=0,
-                    page_count=0,
-                    messages_sent=0,
-                    recorded=post_record is not None,
-                )
-
-            # Phase 2: Resolve the configured channel and confirm the bot has send, embed, and file permissions.
-            channel = await _resolve_guild_channel(guild=guild, channel_id=config.channel_id)
-            if channel is None:
-                return DailyLevelupPostResult(
-                    server_id=guild.id,
-                    utc_day=target_day,
-                    status=DailyLevelupPostStatus.SKIPPED_MISSING_CHANNEL,
-                    levelup_count=levelup_count,
-                    page_count=page_count,
-                )
-
-            missing_permissions = _get_missing_channel_permissions(guild=guild, channel=channel)
-            if missing_permissions:
-                logger.warning(
-                    "Skipping daily level-up post for server %s in channel %s: missing permissions (%s)",
-                    guild.id,
-                    config.channel_id,
-                    ", ".join(missing_permissions),
-                )
-                return DailyLevelupPostResult(
-                    server_id=guild.id,
-                    utc_day=target_day,
-                    status=DailyLevelupPostStatus.SKIPPED_MISSING_PERMISSIONS,
-                    levelup_count=levelup_count,
-                    page_count=page_count,
-                    missing_permissions=missing_permissions,
-                )
-
-            # Phase 3: Render all page cards upfront before sending, then deliver sequentially and log completion.
-            embed_color = await get_embed_color(guild_id=guild.id)
-            rendered_pages = await _render_daily_levelup_pages(
-                guild_id=guild.id,
-                pages=diff.pages,
-                message=config.message,
-                embed_color=embed_color,
-            )
-            if rendered_pages is None:
-                return DailyLevelupPostResult(
-                    server_id=guild.id,
-                    utc_day=target_day,
-                    status=DailyLevelupPostStatus.FAILED_RENDER,
-                    levelup_count=levelup_count,
-                    page_count=page_count,
-                )
-
-            messages_sent, send_error = await _deliver_rendered_pages(
-                guild_id=guild.id,
-                channel_id=config.channel_id,
-                channel=channel,
-                rendered_pages=rendered_pages,
-            )
-            if send_error is not None:
-                return DailyLevelupPostResult(
-                    server_id=guild.id,
-                    utc_day=target_day,
-                    status=DailyLevelupPostStatus.FAILED_SEND,
-                    levelup_count=levelup_count,
-                    page_count=page_count,
-                    messages_sent=messages_sent,
-                    error=send_error,
-                )
-
-            post_record = await create_daily_levelup_post(
-                server_id=guild.id,
-                utc_day=target_day,
-                levelup_count=levelup_count,
-                posted_at=resolved_now,
-            )
-            return DailyLevelupPostResult(
-                server_id=guild.id,
-                utc_day=target_day,
-                status=DailyLevelupPostStatus.POSTED,
-                levelup_count=levelup_count,
-                page_count=page_count,
-                messages_sent=messages_sent,
-                recorded=post_record is not None,
+                progress=progress,
             )
     except Exception as err:
         # Isolate per-server unexpected failures so callers iterating across guilds keep progressing.
         logger.exception("Unexpected error during daily level-up delivery for server %s", guild.id)
         return DailyLevelupPostResult(
             server_id=guild.id,
-            utc_day=target_day,
+            utc_day=ctx.utc_day,
             status=DailyLevelupPostStatus.FAILED_ERROR,
-            levelup_count=levelup_count,
-            page_count=page_count,
-            messages_sent=messages_sent,
+            levelup_count=progress.levelup_count,
+            page_count=progress.page_count,
+            messages_sent=progress.messages_sent,
             error=err,
         )
+
+
+def _resolve_positive_member_id(*, member: object) -> int:
+    """Validates and extracts the invoking admin's positive Discord user ID."""
+    member_id = getattr(member, "id", None)
+    if isinstance(member_id, bool) or not isinstance(member_id, int) or member_id <= 0:
+        raise ValueError("member.id must be a positive integer")
+    return member_id
+
+
+def _build_sample_levelup_rows(*, member: object, member_id: int) -> tuple[DailyLevelUpRow, ...]:
+    """Generates labeled sample level-up rows using the invoking admin's display name and avatar."""
+    profile = resolve_member_profile(member=member, user_id=member_id)
+    return tuple(
+        DailyLevelUpRow(
+            user_id=member_id,
+            display_name=profile.display_name,
+            char_name=sample.name,
+            old_level=sample.old_level,
+            new_level=sample.new_level,
+            avatar_urls=profile.avatar_urls,
+        )
+        for sample in _PREVIEW_SAMPLE_CHARACTERS
+    )
+
+
+async def build_daily_levelup_preview(
+    *,
+    guild: discord.Guild,
+    member: object,
+    config: ServerDailyLevelupConfig | None = None,
+    utc_day: date | None = None,
+    curr_time: datetime | None = None,
+    world: str = CLASSICRANK_DEFAULT_WORLD,
+    registered_rows: Sequence[UserCharacter] | None = None,
+    today_history: Mapping[str, ClassicRankDailyHistoryRecord] | None = None,
+    prior_history: Mapping[str, ClassicRankDailyHistoryRecord] | None = None,
+) -> DailyLevelupPreview | None:
+    """Renders an ephemeral preview using today's live level-up diff or sample rows without recording a post."""
+    ctx = _resolve_daily_levelup_context(
+        curr_time=curr_time,
+        utc_day=utc_day,
+        world=world,
+    )
+    if config is not None and config.server_id != guild.id:
+        raise ValueError("config.server_id must match guild.id")
+    member_id = _resolve_positive_member_id(member=member)
+
+    # Compute today's live diff read-only when allowed roles are configured; fall back to sample rows if empty.
+    diff_rows: tuple[DailyLevelUpRow, ...] = ()
+    diff_pages: tuple[tuple[DailyLevelUpRow, ...], ...] = ()
+    if config is not None and config.allowed_role_ids:
+        diff = await compute_guild_daily_levelups(
+            guild=guild,
+            config=config,
+            utc_day=ctx.utc_day,
+            curr_time=ctx.curr_time,
+            world=ctx.world,
+            registered_rows=registered_rows,
+            today_history=today_history,
+            prior_history=prior_history,
+        )
+        diff_rows = diff.rows
+        diff_pages = diff.pages
+
+    if diff_rows:
+        is_sample = False
+        preview_rows = diff_rows
+        preview_pages = diff_pages
+    else:
+        is_sample = True
+        preview_rows = _build_sample_levelup_rows(member=member, member_id=member_id)
+        preview_pages = _paginate_levelup_rows(rows=preview_rows)
+
+    embed_color = await get_embed_color(guild_id=guild.id)
+    rendered_pages = await _render_daily_levelup_pages(
+        guild_id=guild.id,
+        pages=preview_pages,
+        message=config.message if config is not None else None,
+        embed_color=embed_color,
+    )
+    if rendered_pages is None:
+        return None
+
+    return DailyLevelupPreview(
+        server_id=guild.id,
+        utc_day=ctx.utc_day,
+        is_sample=is_sample,
+        rows=preview_rows,
+        pages=tuple(rendered_pages),
+    )

@@ -18,6 +18,7 @@ from core.maintenance import run_daily_maintenance, run_daily_maintenance_loop
 from core.metrics_hooks import MENTION_STARTED_AT_ATTR, MetricsHooksMixin
 from data.metrics.constants import MetricName, MetricUserType
 from handlers.common import is_mention_command_succeeded
+from services.classicrank.scheduler import run_daily_levelup_loop
 from services.common import COLD_START_RESTRICTION_LOOKUP_SECONDS, check_user_restriction
 from services.errors import DatabaseUnavailableError, RestrictionVerificationError
 from services.metrics import capture_bot_guild_snapshots
@@ -58,6 +59,7 @@ class GrouchiBot(MetricsHooksMixin, commands.Bot):
         self.metrics_collector: MetricsCollector | None = None
         self._background_tasks: set[asyncio.Task[object]] = set()
         self._daily_availability_maintenance_task: asyncio.Task[object] | None = None
+        self._daily_levelup_task: asyncio.Task[object] | None = None
         self.mention_idempotency: IdempotencyGuard[tuple[str, str]] = IdempotencyGuard()
         self.add_check(self._check_user_not_restricted)
 
@@ -152,6 +154,11 @@ class GrouchiBot(MetricsHooksMixin, commands.Bot):
 
         await self.process_commands(after)
 
+    def _track_background_task(self, *, task: asyncio.Task[object]) -> None:
+        """Registers a managed background task for clean cancellation on shutdown."""
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
     async def on_ready(self):
         logger.info("Logged in as %s (ID: %s)", self.user, self.user.id)
         logger.info("Grouchibot is online and ready!")
@@ -161,8 +168,7 @@ class GrouchiBot(MetricsHooksMixin, commands.Bot):
                 self.metrics_collector.capture_snapshot_if_due(),
                 name="grouchibot-metrics-startup-snapshot",
             )
-            self._background_tasks.add(task)
-            task.add_done_callback(self._background_tasks.discard)
+            self._track_background_task(task=task)
         elif (
             self.connect_db
             and not self.enable_metrics
@@ -173,5 +179,13 @@ class GrouchiBot(MetricsHooksMixin, commands.Bot):
                 name="grouchibot-daily-availability-maintenance",
             )
             self._daily_availability_maintenance_task = task
-            self._background_tasks.add(task)
-            task.add_done_callback(self._background_tasks.discard)
+            self._track_background_task(task=task)
+
+        # Guard against duplicate scheduler tasks across Discord gateway reconnects.
+        if self.connect_db and (self._daily_levelup_task is None or self._daily_levelup_task.done()):
+            levelup_task = asyncio.create_task(
+                run_daily_levelup_loop(bot=self, connect_db=self.connect_db),
+                name="grouchibot-daily-levelup-scheduler",
+            )
+            self._daily_levelup_task = levelup_task
+            self._track_background_task(task=levelup_task)

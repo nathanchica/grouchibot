@@ -190,6 +190,7 @@ async def test_on_ready_schedules_fallback_availability_maintenance_only_when_me
     with (
         patch.object(GrouchiBot, "user", new_callable=PropertyMock, return_value=fake_user),
         patch("core.bot.run_daily_maintenance_loop", new=mock_loop),
+        patch("core.bot.run_daily_levelup_loop", new=AsyncMock(return_value=None)),
         patch("core.lifecycle.close_client", new=AsyncMock()),
         patch("core.lifecycle.close_classicrank_client", new=AsyncMock()),
     ):
@@ -219,11 +220,14 @@ async def test_on_ready_schedules_fallback_availability_maintenance_only_when_me
     with (
         patch.object(GrouchiBot, "user", new_callable=PropertyMock, return_value=fake_user),
         patch("core.bot.run_daily_maintenance_loop", new=MagicMock()) as mock_no_db_loop,
+        patch("core.bot.run_daily_levelup_loop", new=MagicMock()) as mock_no_db_levelup_loop,
     ):
         await bot_no_db.on_ready()
     assert bot_no_db._daily_availability_maintenance_task is None
+    assert bot_no_db._daily_levelup_task is None
     assert len(bot_no_db._background_tasks) == 0
     mock_no_db_loop.assert_not_called()
+    mock_no_db_levelup_loop.assert_not_called()
 
     # 3. enable_metrics=True with MetricsCollector -> delegates to snapshot_fn instead of fallback loop
     bot_metrics = GrouchiBot(connect_db=True, enable_error_alerts=False, enable_metrics=True)
@@ -233,12 +237,66 @@ async def test_on_ready_schedules_fallback_availability_maintenance_only_when_me
     with (
         patch.object(GrouchiBot, "user", new_callable=PropertyMock, return_value=fake_user),
         patch("core.bot.run_daily_maintenance_loop", new=MagicMock()) as mock_metrics_loop,
+        patch("core.bot.run_daily_levelup_loop", new=AsyncMock(return_value=None)),
     ):
         await bot_metrics.on_ready()
         await asyncio.gather(*list(bot_metrics._background_tasks))
     collector.capture_snapshot_if_due.assert_awaited_once_with()
     assert bot_metrics._daily_availability_maintenance_task is None
     mock_metrics_loop.assert_not_called()
+
+
+@pytest.mark.parametrize("enable_metrics", [True, False])
+async def test_on_ready_schedules_daily_levelup_scheduler_and_deduplicates_reconnects(enable_metrics: bool):
+    fake_user = MagicMock(id=999)
+    fake_user.__str__ = MagicMock(return_value="GrouchiBot#0001")
+
+    bot = GrouchiBot(connect_db=True, enable_error_alerts=False, enable_metrics=enable_metrics)
+    if enable_metrics:
+        collector = MagicMock()
+        collector.capture_snapshot_if_due = AsyncMock(return_value=True)
+        collector.aclose = AsyncMock()
+        bot.metrics_collector = collector
+
+    loop_started = asyncio.Event()
+    loop_blocker = asyncio.Event()
+
+    async def _fake_levelup_loop(*, bot: GrouchiBot, connect_db: bool) -> None:
+        assert connect_db is True
+        assert bot.connect_db is True
+        loop_started.set()
+        await loop_blocker.wait()
+
+    mock_levelup_loop = MagicMock(side_effect=_fake_levelup_loop)
+    mock_maintenance_loop = AsyncMock(return_value=None)
+
+    with (
+        patch.object(GrouchiBot, "user", new_callable=PropertyMock, return_value=fake_user),
+        patch("core.bot.run_daily_levelup_loop", new=mock_levelup_loop),
+        patch("core.bot.run_daily_maintenance_loop", new=mock_maintenance_loop),
+        patch("core.lifecycle.close_client", new=AsyncMock()),
+        patch("core.lifecycle.close_classicrank_client", new=AsyncMock()),
+    ):
+        try:
+            await bot.on_ready()
+            await asyncio.wait_for(loop_started.wait(), timeout=2.0)
+
+            task = bot._daily_levelup_task
+            assert task is not None
+            assert task in bot._background_tasks
+            assert not task.done()
+            assert mock_levelup_loop.call_count == 1
+
+            # Reconnect on_ready keeps the active scheduler task without spawning a duplicate.
+            await bot.on_ready()
+            assert bot._daily_levelup_task is task
+            assert mock_levelup_loop.call_count == 1
+        finally:
+            await bot.close()
+
+        assert task.done()
+        assert bot._daily_levelup_task is None
+        assert len(bot._background_tasks) == 0
 
 
 async def test_on_message_edit_filters_bots_unchanged_stale_and_processes_recent_edits():

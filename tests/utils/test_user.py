@@ -24,6 +24,7 @@ from utils.user import (
     resolve_display_names,
     resolve_guild_member,
     resolve_guild_member_by_id,
+    resolve_member_profile,
     resolve_reaction_author_id,
     resolve_user_id,
     resolve_user_profiles,
@@ -631,3 +632,28 @@ async def test_resolve_user_profiles_resolves_caches_avatars_shared_cache_and_ra
     assert rl_res["1"] == ResolvedUserProfile(display_name="User 1")
     for uid in range(DISPLAY_NAME_FETCH_CONCURRENCY + 1, total_users + 1):
         assert rl_res[str(uid)] == ResolvedUserProfile(display_name=f"User {uid}")
+
+
+def test_resolve_member_profile_fallbacks() -> None:
+    member = SimpleNamespace(
+        display_name="  DisplayHero  ",
+        name="hero_user",
+        display_avatar=SimpleNamespace(url="https://cdn.example/display.png"),
+        default_avatar=SimpleNamespace(url="https://cdn.example/default.png"),
+    )
+    assert resolve_member_profile(member=member, user_id=42) == ResolvedUserProfile(
+        display_name="DisplayHero",
+        avatar_urls=("https://cdn.example/display.png", "https://cdn.example/default.png"),
+    )
+
+    username_only = SimpleNamespace(display_name="   ", name="  FallbackName  ")
+    assert resolve_member_profile(member=username_only, user_id=42) == ResolvedUserProfile(
+        display_name="FallbackName",
+        avatar_urls=(),
+    )
+
+    bare_member = SimpleNamespace(display_name=None, name="")
+    assert resolve_member_profile(member=bare_member, user_id=42) == ResolvedUserProfile(
+        display_name="User 42",
+        avatar_urls=(),
+    )

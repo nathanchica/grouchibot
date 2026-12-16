@@ -266,6 +266,23 @@ class ResolvedUserProfile:
     avatar_urls: tuple[str, ...] = ()
 
 
+def resolve_member_profile(*, member: object, user_id: int) -> ResolvedUserProfile:
+    """Extracts a non-empty display name (falling back to username or `User <id>`) and avatar URLs."""
+    raw_display = getattr(member, "display_name", None)
+    raw_username = getattr(member, "name", None)
+    display_name = ""
+    for candidate in (raw_display, raw_username):
+        if isinstance(candidate, str) and candidate.strip():
+            display_name = candidate.strip()
+            break
+    if not display_name:
+        display_name = f"User {user_id}"
+    return ResolvedUserProfile(
+        display_name=display_name,
+        avatar_urls=resolve_avatar_urls(member=member),
+    )
+
+
 def _extract_nonempty_display_name(user: object) -> str | None:
     """Returns a stripped non-empty display name from a Discord member/user object, or None."""
     raw = getattr(user, "display_name", None)

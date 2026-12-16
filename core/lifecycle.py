@@ -146,6 +146,7 @@ async def run_startup(bot: "GrouchiBot") -> None:
 
 async def _cancel_background_tasks(bot: "GrouchiBot") -> None:
     bot._daily_availability_maintenance_task = None
+    bot._daily_levelup_task = None
     if bot._background_tasks:
         tasks = list(bot._background_tasks)
         bot._background_tasks.clear()
