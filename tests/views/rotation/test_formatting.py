@@ -242,6 +242,12 @@ def test_format_rotation_error_message_covers_all_codes_and_guards() -> None:
             RotationError.priority_not_roster_member(user_ids=(222, 333)),
             ("<@222>", "<@333>", "/rotation member add"),
         ),
+        (RotationError.already_running(alias="hene"), ("`hene`", "already running")),
+        (RotationError.already_running(), ("already running",)),
+        (RotationError.already_stopped(alias="hene"), ("`hene`", "already stopped")),
+        (RotationError.already_stopped(), ("already stopped",)),
+        (RotationError.no_slots_configured(alias="hene"), ("`hene`", "no slots configured", "/rotation slot add")),
+        (RotationError.no_slots_configured(), ("no slots configured", "/rotation slot add")),
     ]
 
     for err, expected_substrings in cases:

@@ -103,7 +103,7 @@ async def load_rotation_members_page(
         )
 
     target_user_ids = [member.user_id for member in members_page.members]
-    resolved_guild = ctx.guild if ctx.guild is not None else (ctx.bot.get_guild(ctx.guild_id) if ctx.bot else None)
+    resolved_guild = ctx.resolve_guild()
     display_names, first_chars = await asyncio.gather(
         resolve_display_names(
             guild=resolved_guild,
