@@ -55,7 +55,7 @@ Server admins can add or remove characters on another member's list, for example
 | `/characters add <character_name> [@user]` | Looks up a character on ClassicRank and prompts you to confirm before registering it to your account. `user` is admin only (see [Admin Moderation](#admin-moderation)). |
 | `/characters remove <character_name> [@user]` | Removes one of your registered characters by name (with live autocomplete). `user` is admin only (see [Admin Moderation](#admin-moderation)). |
 | `/characters list [@user]` | Lists your registered characters (or another server member's) in insert order with ClassicRank job, level, and profile links when available. |
-| `/characters view <character_name>` | Views a Windia character's photo, job, level, and in-game fame from ClassicRank (with autocomplete from your registered characters). |
+| `/characters view <character_name>` | Views a Windia character's photo, job, level, and in-game fame from ClassicRank (with autocomplete from your registered characters, or your typed name when none match). |
 
 ---
 

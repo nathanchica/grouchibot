@@ -2,7 +2,11 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from handlers.rotation.common import handle_slash_rotation_alias_autocomplete
+from handlers.rotation.common import (
+    handle_slash_rotation_alias_autocomplete,
+    handle_slash_rotation_slot_autocomplete,
+    handle_slash_rotation_team_autocomplete,
+)
 from handlers.rotation.roster import (
     handle_slash_rotation_demote,
     handle_slash_rotation_join,
@@ -19,6 +23,17 @@ from handlers.rotation.rotations import (
     handle_slash_rotation_edit,
     handle_slash_rotation_list,
     handle_slash_rotation_view,
+)
+from handlers.rotation.slots import (
+    handle_slash_rotation_slot_add,
+    handle_slash_rotation_slot_priority,
+    handle_slash_rotation_slot_remove,
+    handle_slash_rotation_slot_rename,
+)
+from handlers.rotation.teams import (
+    handle_slash_rotation_team_add,
+    handle_slash_rotation_team_remove,
+    handle_slash_rotation_team_rename,
 )
 from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES
 from utils.interactions import SlashDeferPolicy, slash_defer_extras
@@ -57,6 +72,14 @@ class RotationCog(
         name="member",
         description="(Leader/Admin) Manage rotation roster members",
     )
+    team = app_commands.Group(
+        name="team",
+        description="(Leader/Admin) Manage rotation teams",
+    )
+    slot = app_commands.Group(
+        name="slot",
+        description="(Leader/Admin) Manage rotation map slots and priorities",
+    )
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -81,6 +104,28 @@ class RotationCog(
             interaction=interaction,
             current=current,
             scope="admin",
+        )
+
+    async def _autocomplete_bound_teams(
+        self,
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[str]]:
+        return await handle_slash_rotation_team_autocomplete(
+            interaction=interaction,
+            current=current,
+            scope="leader_or_admin",
+        )
+
+    async def _autocomplete_bound_slots(
+        self,
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[str]]:
+        return await handle_slash_rotation_slot_autocomplete(
+            interaction=interaction,
+            current=current,
+            scope="leader_or_admin",
         )
 
     @app_commands.command(
@@ -282,6 +327,139 @@ class RotationCog(
     ) -> None:
         """Removes `user` from this channel's rotation roster."""
         await handle_slash_rotation_member_remove(interaction=interaction, user=user)
+
+    @team.command(
+        name="add",
+        description="(Leader/Admin) Add a team to this channel's rotation",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
+    @app_commands.describe(name="Team name (1-50 characters, e.g. Team 1 or ch19)")
+    async def add_rotation_team_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        name: str,
+    ) -> None:
+        """Adds a team named `name` to this channel's rotation."""
+        await handle_slash_rotation_team_add(interaction=interaction, name=name)
+
+    @team.command(
+        name="rename",
+        description="(Leader/Admin) Rename a team in this channel's rotation",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
+    @app_commands.describe(
+        team="Team to rename",
+        name="New team name (1-50 characters)",
+    )
+    @app_commands.autocomplete(team=_autocomplete_bound_teams)
+    async def rename_rotation_team_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        team: str,
+        name: str,
+    ) -> None:
+        """Renames `team` in this channel's rotation to `name`."""
+        await handle_slash_rotation_team_rename(interaction=interaction, team=team, name=name)
+
+    @team.command(
+        name="remove",
+        description="(Leader/Admin) Remove a team from this channel's rotation",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
+    @app_commands.describe(team="Team to remove")
+    @app_commands.autocomplete(team=_autocomplete_bound_teams)
+    async def remove_rotation_team_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        team: str,
+    ) -> None:
+        """Prompts ephemerally to confirm removing `team` from this channel's rotation."""
+        await handle_slash_rotation_team_remove(interaction=interaction, team=team)
+
+    @slot.command(
+        name="add",
+        description="(Leader/Admin) Add a map slot to a team in this rotation",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
+    @app_commands.describe(
+        name="Slot name (1-30 characters, e.g. Top Platform)",
+        team="Team to add the slot to (required when multiple teams exist)",
+    )
+    @app_commands.autocomplete(team=_autocomplete_bound_teams)
+    async def add_rotation_slot_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        name: str,
+        team: str | None = None,
+    ) -> None:
+        """Adds a map slot named `name` to `team` (or the sole team in 1-team rotations)."""
+        await handle_slash_rotation_slot_add(interaction=interaction, name=name, team=team)
+
+    @slot.command(
+        name="rename",
+        description="(Leader/Admin) Rename a map slot in this rotation",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
+    @app_commands.describe(
+        slot="Map slot to rename (or <team>:<slot>)",
+        name="New slot name (1-30 characters)",
+        team="Optional team filter when multiple teams share a slot name",
+    )
+    @app_commands.autocomplete(slot=_autocomplete_bound_slots, team=_autocomplete_bound_teams)
+    async def rename_rotation_slot_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        slot: str,
+        name: str,
+        team: str | None = None,
+    ) -> None:
+        """Renames `slot` in this channel's rotation to `name`."""
+        await handle_slash_rotation_slot_rename(interaction=interaction, slot=slot, name=name, team=team)
+
+    @slot.command(
+        name="remove",
+        description="(Leader/Admin) Remove a map slot from this rotation",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
+    @app_commands.describe(
+        slot="Map slot to remove (or <team>:<slot>)",
+        team="Optional team filter when multiple teams share a slot name",
+    )
+    @app_commands.autocomplete(slot=_autocomplete_bound_slots, team=_autocomplete_bound_teams)
+    async def remove_rotation_slot_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        slot: str,
+        team: str | None = None,
+    ) -> None:
+        """Prompts ephemerally to confirm removing `slot` from this channel's rotation."""
+        await handle_slash_rotation_slot_remove(interaction=interaction, slot=slot, team=team)
+
+    @slot.command(
+        name="priority",
+        description="(Leader/Admin) Configure priority members for a map slot",
+        extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
+    )
+    @app_commands.describe(
+        slot="Map slot to configure priorities for (or <team>:<slot>)",
+        team="Optional team filter when multiple teams share a slot name",
+    )
+    @app_commands.autocomplete(slot=_autocomplete_bound_slots, team=_autocomplete_bound_teams)
+    async def rotation_slot_priority_slash(
+        self,
+        interaction: discord.Interaction,
+        *,
+        slot: str,
+        team: str | None = None,
+    ) -> None:
+        """Opens the ephemeral priority member editor for `slot`."""
+        await handle_slash_rotation_slot_priority(interaction=interaction, slot=slot, team=team)
 
 
 async def setup(bot: commands.Bot) -> None:

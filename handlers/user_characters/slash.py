@@ -7,7 +7,7 @@ from data.metrics.constants import MetricOutcome
 from handlers.common import (
     extract_namespace_user_id,
     mark_command_error_outcome,
-    run_autocomplete_lookup,
+    run_guild_autocomplete_lookup,
     set_command_metric_outcome,
     validate_interaction_guild,
 )
@@ -71,26 +71,23 @@ async def handle_slash_characters_remove_autocomplete(
     current: str,
 ) -> list[app_commands.Choice[str]]:
     """Returns up to 25 registered character autocomplete choices for `/characters remove`."""
-    try:
-        ctx = GuildContext.from_interaction(interaction=interaction)
-    except ValueError:
-        return []
-
     target_id = extract_namespace_user_id(interaction=interaction, param_name="user")
     search_user: int | discord.Member | discord.User = (
         target_id if target_id is not None and target_id != interaction.user.id else interaction.user
     )
-    candidates = await run_autocomplete_lookup(
+    candidates = await run_guild_autocomplete_lookup(
         interaction=interaction,
-        lookup=search_user_character_candidates(
+        log=logger,
+        description=lambda ctx: (
+            f"character autocomplete candidates for user {interaction.user.id} in server {ctx.guild_id}"
+        ),
+        loader=lambda ctx: search_user_character_candidates(
             user=search_user,
             actor=interaction.user,
             ctx=ctx,
             query=current,
             use_cache=True,
         ),
-        log=logger,
-        description=f"character autocomplete candidates for user {interaction.user.id} in server {ctx.guild_id}",
         ignored_exceptions=(AdminPermissionError,),
     )
     if candidates is None:
@@ -105,35 +102,41 @@ async def handle_slash_characters_remove_autocomplete(
     ]
 
 
+def _try_normalize_classicrank_lookup_name(*, raw_name: object) -> str | None:
+    """Normalizes a character name for ClassicRank lookup, returning None when invalid."""
+    try:
+        return normalize_classicrank_lookup_name(raw_name=raw_name)
+    except ClassicRankError:
+        return None
+
+
 async def handle_slash_characters_view_autocomplete(
     *,
     interaction: discord.Interaction,
     current: str,
 ) -> list[app_commands.Choice[str]]:
-    """Returns up to 25 registered character autocomplete choices valid for `/characters view`."""
-    try:
-        ctx = GuildContext.from_interaction(interaction=interaction)
-    except ValueError:
-        return []
-
-    candidates = await run_autocomplete_lookup(
+    """Returns up to 25 character autocomplete choices valid for `/characters view`."""
+    # Phase 1: Look up the caller's registered characters within the guild autocomplete timeout budget.
+    candidates = await run_guild_autocomplete_lookup(
         interaction=interaction,
-        lookup=search_user_character_candidates(
+        log=logger,
+        description=lambda ctx: (
+            f"character view autocomplete candidates for user {interaction.user.id} in server {ctx.guild_id}"
+        ),
+        loader=lambda _ctx: search_user_character_candidates(
             user=interaction.user,
             query=current,
             use_cache=True,
         ),
-        log=logger,
-        description=f"character view autocomplete candidates for user {interaction.user.id} in server {ctx.guild_id}",
     )
     if candidates is None:
         return []
 
+    # Phase 2: Keep only registered names that are valid for ClassicRank URLs (for example, no spaces).
     choices: list[app_commands.Choice[str]] = []
     for char in candidates:
-        try:
-            normalized = normalize_classicrank_lookup_name(raw_name=char.name)
-        except ClassicRankError:
+        normalized = _try_normalize_classicrank_lookup_name(raw_name=char.name)
+        if normalized is None:
             continue
         choices.append(
             app_commands.Choice(
@@ -141,6 +144,13 @@ async def handle_slash_characters_view_autocomplete(
                 value=normalized,
             )
         )
+
+    # Fallback: When no registered character matches, echo valid typed text so users can look up any player.
+    if not choices:
+        normalized_current = _try_normalize_classicrank_lookup_name(raw_name=current)
+        if normalized_current is not None:
+            return [app_commands.Choice(name=normalized_current, value=normalized_current)]
+
     return choices
 
 

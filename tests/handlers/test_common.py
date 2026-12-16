@@ -5,16 +5,22 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
+from discord import app_commands
 from discord.ext import commands
 from sqlalchemy.exc import OperationalError
 
 from command_docs.server_config import SERVER_CONFIG_COMMAND_DOCS
 from data.metrics.constants import MetricOutcome
+from data.party.constants import PartyAccess
 from data.server_config.constants import EmbedColor
 from data.server_config.models import ServerConfig
 from handlers.common import (
     AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS,
+    MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH,
+    MAX_AUTOCOMPLETE_CHOICES,
     authorize_guild_admin_server_config,
+    build_aliased_autocomplete_choices,
+    build_autocomplete_choice,
     extract_namespace_user_id,
     get_command_metric_outcome,
     is_authorized_admin,
@@ -23,6 +29,8 @@ from handlers.common import (
     reply_admin_group_usage,
     reply_mention_usage,
     run_autocomplete_lookup,
+    run_guild_autocomplete_lookup,
+    truncate_autocomplete_label,
     validate_interaction_guild,
     validate_mention_guild,
 )
@@ -406,3 +414,66 @@ async def test_run_autocomplete_lookup_timeout_error_and_ignored_exceptions(capl
     assert len(err_records) == 1
     assert err_records[0].levelno == logging.WARNING
     assert err_records[0].exc_info is not None
+
+
+async def test_shared_autocomplete_choice_and_guild_lookup_helpers():
+    assert MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH == 100
+    assert MAX_AUTOCOMPLETE_CHOICES == 25
+
+    assert truncate_autocomplete_label(label="Short") == "Short"
+    assert truncate_autocomplete_label(label="abc", max_length=1) == "…"
+    capped = truncate_autocomplete_label(label="x" * 120)
+    assert len(capped) == 100
+    assert capped.endswith("…")
+    with pytest.raises(ValueError, match="max_length must be positive"):
+        truncate_autocomplete_label(label="abc", max_length=0)
+
+    choice = build_autocomplete_choice(name="N" * 120, value="val")
+    assert isinstance(choice, app_commands.Choice)
+    assert len(choice.name) == 100
+    assert choice.value == "val"
+
+    entries = [
+        SimpleNamespace(alias="priv", name="Z" * 120, access=PartyAccess.PRIVATE),
+        *[SimpleNamespace(alias=f"a{i}", name=f"Entry {i}", access=PartyAccess.PUBLIC) for i in range(30)],
+    ]
+    choices = build_aliased_autocomplete_choices(entries=entries)
+    assert len(choices) == 25
+    assert choices[0].name.startswith("priv 🔒 - ")
+    assert len(choices[0].name) == 100
+    assert choices[0].value == "priv"
+    assert choices[1] == app_commands.Choice(name="a0 - Entry 0", value="a0")
+    assert build_aliased_autocomplete_choices(entries=entries, limit=0) == []
+
+    test_logger = logging.getLogger("tests.handlers.test_common")
+    dm_ix = MagicMock(spec=discord.Interaction)
+    dm_ix.guild = None
+    dm_ix.guild_id = None
+    loader_called = False
+
+    async def _loader(ctx):
+        nonlocal loader_called
+        loader_called = True
+        return [ctx.guild_id]
+
+    assert (
+        await run_guild_autocomplete_lookup(
+            interaction=dm_ix,
+            log=test_logger,
+            description="dm test",
+            loader=_loader,
+        )
+        is None
+    )
+    assert loader_called is False
+
+    guild_ix = MagicMock(spec=discord.Interaction)
+    guild_ix.guild = None
+    guild_ix.guild_id = 321
+    guild_ix.client = None
+    assert await run_guild_autocomplete_lookup(
+        interaction=guild_ix,
+        log=test_logger,
+        description=lambda ctx: f"server {ctx.guild_id}",
+        loader=_loader,
+    ) == [321]

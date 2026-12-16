@@ -21,12 +21,15 @@ from services.rotation.rotations import (
     ensure_rotation_leader_or_admin,
     load_rotation,
     raise_rotation_not_found,
+    resolve_channel_autocomplete_leader_id,
     to_rotation_ctx,
+    validate_channel_autocomplete_args,
 )
 from services.rotation.types import (
     CreateRotationTeamOutcome,
     DeleteRotationTeamOutcome,
     RenameRotationTeamOutcome,
+    RotationChannelAutocompleteScope,
     RotationRef,
     TeamAutocompleteCandidate,
     TeamDeleteContext,
@@ -218,24 +221,35 @@ async def load_team_autocomplete_candidates(
     *,
     ctx: GuildContext,
     channel_id: int,
+    user: discord.User | discord.Member | None = None,
+    scope: RotationChannelAutocompleteScope = "all",
     query: str = "",
     limit: int = MAX_ROTATION_TEAMS,
 ) -> list[TeamAutocompleteCandidate]:
     """Returns matching team autocomplete candidates for a bound rotation channel."""
-    if isinstance(limit, bool) or limit <= 0:
-        raise ValueError("limit must be positive")
-    effective_limit = min(limit, MAX_ROTATION_TEAMS)
+    effective_limit = validate_channel_autocomplete_args(
+        user=user,
+        scope=scope,
+        limit=limit,
+        max_limit=MAX_ROTATION_TEAMS,
+    )
 
     # Fast-exit when the channel is not bound to a rotation in the server's channel binding cache.
     binding = await get_cached_channel_binding(server_id=ctx.guild_id, channel_id=channel_id)
     if binding is None or not binding.is_rotation:
         return []
 
+    leader_user_id = await resolve_channel_autocomplete_leader_id(
+        ctx=ctx,
+        user=user,
+        scope=scope,
+    )
     entries = await search_rotation_teams_autocomplete(
         server_id=ctx.guild_id,
         channel_id=channel_id,
         query=query,
         limit=effective_limit,
+        leader_user_id=leader_user_id,
     )
     return [
         TeamAutocompleteCandidate(

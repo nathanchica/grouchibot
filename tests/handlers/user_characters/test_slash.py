@@ -473,6 +473,44 @@ async def test_handle_slash_characters_view_autocomplete_cases():
     )
     assert [(c.name, c.value) for c in choices] == [("Asianeu", "Asianeu")]
 
+    # Unregistered valid input echoes the normalized typed name when no registered choice matches
+    for raw_query, expected_name in (
+        ("Outsider", "Outsider"),
+        ("  Outsider  ", "Outsider"),
+    ):
+        with patch(
+            "handlers.user_characters.slash.search_user_character_candidates",
+            new=AsyncMock(return_value=[]),
+        ):
+            fallback_choices = await handle_slash_characters_view_autocomplete(
+                interaction=guild_interaction,
+                current=raw_query,
+            )
+        assert [(c.name, c.value) for c in fallback_choices] == [(expected_name, expected_name)]
+
+    # If only invalid registered names (such as spaced names) match query, valid typed input still echoes
+    with patch(
+        "handlers.user_characters.slash.search_user_character_candidates",
+        new=AsyncMock(return_value=[spaced_char]),
+    ):
+        spaced_fallback = await handle_slash_characters_view_autocomplete(
+            interaction=guild_interaction,
+            current="Dark",
+        )
+    assert [(c.name, c.value) for c in spaced_fallback] == [("Dark", "Dark")]
+
+    # Blank or invalid ClassicRank typed inputs return [] instead of suggesting invalid choices
+    for invalid_query in ("", "   ", "Dark Knight", "foo/bar", "x" * 26):
+        with patch(
+            "handlers.user_characters.slash.search_user_character_candidates",
+            new=AsyncMock(return_value=[]),
+        ):
+            invalid_choices = await handle_slash_characters_view_autocomplete(
+                interaction=guild_interaction,
+                current=invalid_query,
+            )
+        assert invalid_choices == []
+
     error_interaction = _make_interaction(guild_id=111)
     with patch(
         "handlers.user_characters.slash.search_user_character_candidates",

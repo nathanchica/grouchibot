@@ -290,6 +290,7 @@ class SearchRotationTeamsInput(DataInputModel):
     channel_id: SnowflakeId
     query: str = ""
     limit: Annotated[int, Field(ge=1, le=MAX_ROTATION_TEAMS)] = MAX_ROTATION_TEAMS
+    leader_user_id: SnowflakeId | None = None
 
 
 class SearchRotationSlotsInput(DataInputModel):
@@ -299,6 +300,7 @@ class SearchRotationSlotsInput(DataInputModel):
     channel_id: SnowflakeId
     query: str = ""
     limit: Annotated[int, Field(ge=1, le=MAX_TEAM_SLOTS)] = MAX_TEAM_SLOTS
+    leader_user_id: SnowflakeId | None = None
 
 
 class CreateRotationTeamInput(DataInputModel):

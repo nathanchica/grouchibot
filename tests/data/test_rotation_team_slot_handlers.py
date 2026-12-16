@@ -581,8 +581,30 @@ async def test_team_slot_query_handlers(monkeypatch: pytest.MonkeyPatch):
     assert await get_rotation_team_slots(rotation_id=rid, server_id=111, team_id=tid, as_of_utc=now) == [slot_summary]
     assert await get_rotation_slots(rotation_id=rid, server_id=111) == [team_obj]
     assert await get_rotation_slot(rotation_id=rid, server_id=111, slot_id=sid) is slot_obj
-    assert await search_rotation_teams_autocomplete(server_id=111, channel_id=555, query="ch") == team_ac
-    assert await search_rotation_slots_autocomplete(server_id=111, channel_id=555, query="top") == slot_ac
+    assert (
+        await search_rotation_teams_autocomplete(
+            server_id=111,
+            channel_id=555,
+            query="ch",
+            leader_user_id=222,
+        )
+        == team_ac
+    )
+    assert team_slot_executors.select_rotation_teams_autocomplete.await_args.kwargs["leader_user_id"] == 222
+    assert (
+        await search_rotation_slots_autocomplete(
+            server_id=111,
+            channel_id=555,
+            query="top",
+            leader_user_id=222,
+        )
+        == slot_ac
+    )
+    assert team_slot_executors.select_rotation_slots_autocomplete.await_args.kwargs["leader_user_id"] == 222
+    with pytest.raises(ValidationError):
+        await search_rotation_teams_autocomplete(server_id=111, channel_id=555, leader_user_id=0)
+    with pytest.raises(ValidationError):
+        await search_rotation_slots_autocomplete(server_id=111, channel_id=555, leader_user_id=True)
 
     insp_team = RotationTeamSummary(team_id=tid, name="CH19", sort_order=1, slot_count=1)
     insp_summary = RotationSummary(

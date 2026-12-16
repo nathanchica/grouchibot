@@ -58,6 +58,7 @@ def normalize_rotation_id(value: object) -> RotationId:
 DEFAULT_ROTATION_LOCKS: Final[KeyedAsyncLock[int]] = KeyedAsyncLock()
 
 RotationAutocompleteScope = Literal["all", "admin"]
+RotationChannelAutocompleteScope = Literal["all", "leader_or_admin"]
 
 
 @dataclass(frozen=True, slots=True)

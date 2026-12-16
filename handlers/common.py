@@ -1,14 +1,17 @@
 import asyncio
 import logging
-from collections.abc import Awaitable
-from typing import Final
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Final, Protocol
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 from data.metrics.constants import MetricOutcome
+from data.party.constants import PartyAccess
 from data.server_config.models import ServerConfig
 from services.common import authorize_server_admin, get_embed_color
+from services.context import GuildContext
 from services.errors import AdminPermissionError, is_database_error
 from utils.constants import ADMIN_PERMISSION_ERROR, GUILD_ONLY_ERROR, SERVER_CONFIG_LOAD_ERROR
 from utils.documentation import CommandDoc, build_command_usage_embed, get_bot_mention_label
@@ -27,6 +30,16 @@ _COMMAND_METRIC_OUTCOME_KEY: Final[str] = "_grouchibot_command_metric_outcome"
 
 # Reserve 0.75s for interaction_check restriction lookups so the combined autocomplete budget stays at 2.0s.
 AUTOCOMPLETE_LOOKUP_TIMEOUT_SECONDS: Final[float] = 1.25
+MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH: Final[int] = 100
+MAX_AUTOCOMPLETE_CHOICES: Final[int] = 25
+
+
+class AliasedAutocompleteEntry(Protocol):
+    """Minimal projection for building `alias [🔒] - Name` autocomplete choices."""
+
+    alias: str
+    name: str
+    access: PartyAccess
 
 
 def mark_mention_command_succeeded(*, context: commands.Context) -> None:
@@ -102,6 +115,68 @@ async def run_autocomplete_lookup[T](
         mark_command_error_outcome(target=interaction, exc=err)
         log.warning("Failed to load %s", description, exc_info=True)
         return None
+
+
+async def run_guild_autocomplete_lookup[T](
+    *,
+    interaction: discord.Interaction,
+    log: logging.Logger,
+    description: str | Callable[[GuildContext], str],
+    loader: Callable[[GuildContext], Awaitable[T]],
+    ignored_exceptions: tuple[type[BaseException], ...] = (),
+    timeout: float | None = None,
+) -> T | None:
+    """Extracts `GuildContext` and runs a timed autocomplete lookup, returning None on DMs or errors."""
+    try:
+        ctx = GuildContext.from_interaction(interaction=interaction)
+    except ValueError:
+        return None
+
+    resolved_description = description(ctx) if callable(description) else description
+    return await run_autocomplete_lookup(
+        interaction=interaction,
+        lookup=loader(ctx),
+        log=log,
+        description=resolved_description,
+        ignored_exceptions=ignored_exceptions,
+        timeout=timeout,
+    )
+
+
+def truncate_autocomplete_label(
+    *,
+    label: str,
+    max_length: int = MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH,
+) -> str:
+    """Caps an autocomplete choice label at Discord's 100-character limit with an ellipsis."""
+    if isinstance(max_length, bool) or max_length <= 0:
+        raise ValueError("max_length must be positive")
+    if len(label) <= max_length:
+        return label
+    if max_length == 1:
+        return "…"
+    return f"{label[: max_length - 1]}…"
+
+
+def build_autocomplete_choice(*, name: str, value: str) -> app_commands.Choice[str]:
+    """Builds a `Choice` whose display label is capped at Discord's 100-character limit."""
+    return app_commands.Choice(name=truncate_autocomplete_label(label=name), value=value)
+
+
+def build_aliased_autocomplete_choices(
+    *,
+    entries: Sequence[AliasedAutocompleteEntry],
+    limit: int = MAX_AUTOCOMPLETE_CHOICES,
+) -> list[app_commands.Choice[str]]:
+    """Builds up to 25 Discord autocomplete choices displaying `alias [🔒] - Name`."""
+    if isinstance(limit, bool) or limit <= 0:
+        return []
+    effective_limit = min(limit, MAX_AUTOCOMPLETE_CHOICES)
+    choices: list[app_commands.Choice[str]] = []
+    for entry in entries[:effective_limit]:
+        lock = " 🔒" if entry.access == PartyAccess.PRIVATE else ""
+        choices.append(build_autocomplete_choice(name=f"{entry.alias}{lock} - {entry.name}", value=entry.alias))
+    return choices
 
 
 def extract_namespace_user_id(*, interaction: discord.Interaction, param_name: str = "user") -> int | None:
