@@ -14,7 +14,6 @@ from views.roster import (
     DEFAULT_ROSTER_PAGE_SIZE,
     MAX_ROSTER_SELECT_OPTIONS,
     MAX_ROSTER_USER_DISPLAY_NAME_LENGTH,
-    ROSTER_DETAIL_INDENT,
     ROSTER_INDEX_PAD_CHAR,
     ROSTER_SELECT_TEXT_MAX_LENGTH,
     CharacterRosterEntry,
@@ -25,6 +24,10 @@ from views.roster import (
     format_character_roster_row,
     format_character_roster_select_option,
 )
+
+INDENT_1 = f"`{ROSTER_INDEX_PAD_CHAR}` "
+INDENT_2 = f"`{ROSTER_INDEX_PAD_CHAR * 2}` "
+INDENT_3 = f"`{ROSTER_INDEX_PAD_CHAR * 3}` "
 
 
 def _collect_text(item: object) -> str:
@@ -99,7 +102,7 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             badge="Leader",
         )
         == f"`{ROSTER_INDEX_PAD_CHAR}1` **\\[Hero\\]\\* @\u200bhere** • \\[Warrior\\]\\* @\u200bhere Lv. 145\n"
-        f"{ROSTER_DETAIL_INDENT}[Alice](https://discord.com/users/100) (Leader)"
+        f"{INDENT_2}[Alice](https://discord.com/users/100) (Leader)"
     )
     assert (
         format_character_roster_row(
@@ -111,7 +114,7 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             index=16,
         )
         == "`16` **Gyubee** • Wizard (Ice/Lightning) Lv. 88\n"
-        f"{ROSTER_DETAIL_INDENT}[brandon | Gyubee](https://discord.com/users/101)"
+        f"{INDENT_2}[brandon | Gyubee](https://discord.com/users/101)"
     )
     assert (
         format_character_roster_row(
@@ -124,7 +127,7 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             index_width=2,
         )
         == f"`{ROSTER_INDEX_PAD_CHAR}3` **Hero** • Lv. 145\n"
-        f"{ROSTER_DETAIL_INDENT}[Alice](https://discord.com/users/100) (\\[Boss\\]\\* @\u200bhere)"
+        f"{INDENT_2}[Alice](https://discord.com/users/100) (\\[Boss\\]\\* @\u200bhere)"
     )
     assert (
         format_character_roster_row(
@@ -137,7 +140,7 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             index_width=1,
         )
         == "`1` **Hero** • Lv. 145\n"
-        f"{ROSTER_DETAIL_INDENT}[Alice](https://discord.com/users/100)"
+        f"{INDENT_1}[Alice](https://discord.com/users/100)"
     )
     assert (
         format_character_roster_row(
@@ -148,7 +151,7 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             character_level=None,
         )
         == f"`{ROSTER_INDEX_PAD_CHAR}1` **Hero** • Paladin\n"
-        f"{ROSTER_DETAIL_INDENT}[PaladinUser](https://discord.com/users/150)"
+        f"{INDENT_2}[PaladinUser](https://discord.com/users/150)"
     )
     assert (
         format_character_roster_row(
@@ -159,7 +162,7 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             character_level=0,
         )
         == f"`{ROSTER_INDEX_PAD_CHAR}1` **Novice** • Beginner Lv. 0\n"
-        f"{ROSTER_DETAIL_INDENT}[ZeroUser](https://discord.com/users/175)"
+        f"{INDENT_2}[ZeroUser](https://discord.com/users/175)"
     )
     assert (
         format_character_roster_row(
@@ -169,7 +172,7 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             character_level=None,
         )
         == f"`{ROSTER_INDEX_PAD_CHAR}1` **Unscanned**\n"
-        f"{ROSTER_DETAIL_INDENT}[Bob](https://discord.com/users/200)"
+        f"{INDENT_2}[Bob](https://discord.com/users/200)"
     )
     assert (
         format_character_roster_row(
@@ -180,7 +183,7 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             character_level=150,
         )
         == f"`{ROSTER_INDEX_PAD_CHAR}1` *No character registered*\n"
-        f"{ROSTER_DETAIL_INDENT}[Cara](https://discord.com/users/300)"
+        f"{INDENT_2}[Cara](https://discord.com/users/300)"
     )
     assert (
         format_character_roster_row(
@@ -191,7 +194,7 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             character_level=150,
         )
         == f"`{ROSTER_INDEX_PAD_CHAR}1` **Line1 Line2** • Hero Lv. 150\n"
-        f"{ROSTER_DETAIL_INDENT}[Dora](https://discord.com/users/301)"
+        f"{INDENT_2}[Dora](https://discord.com/users/301)"
     )
 
     assert (
@@ -220,7 +223,7 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
         character_name="Hero",
     )
     assert (
-        f"`{ROSTER_INDEX_PAD_CHAR}1` **Hero**\n{ROSTER_DETAIL_INDENT}[{exact_32_name}](https://discord.com/users/350)"
+        f"`{ROSTER_INDEX_PAD_CHAR}1` **Hero**\n{INDENT_2}[{exact_32_name}](https://discord.com/users/350)"
         == exact_32_row
     )
 
@@ -229,7 +232,7 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
         display_name="B" * (MAX_ROSTER_USER_DISPLAY_NAME_LENGTH + 8),
         character_name="Hero",
     )
-    over_32_label = over_32_row.split(f"{ROSTER_DETAIL_INDENT}[", 1)[1].split("](https://discord.com/users/351)", 1)[0]
+    over_32_label = over_32_row.split(f"{INDENT_2}[", 1)[1].split("](https://discord.com/users/351)", 1)[0]
     assert len(over_32_label) <= MAX_ROSTER_USER_DISPLAY_NAME_LENGTH
     assert over_32_label.endswith("…")
 
@@ -276,8 +279,8 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
         start_index=1,
     )
     assert single_digit_entries == (
-        f"`{ROSTER_INDEX_PAD_CHAR}1` **Char1**\n{ROSTER_DETAIL_INDENT}[A](https://discord.com/users/1)\n"
-        f"`{ROSTER_INDEX_PAD_CHAR}2` **Char2**\n{ROSTER_DETAIL_INDENT}[B](https://discord.com/users/2)"
+        f"`{ROSTER_INDEX_PAD_CHAR}1` **Char1**\n{INDENT_2}[A](https://discord.com/users/1)\n"
+        f"`{ROSTER_INDEX_PAD_CHAR}2` **Char2**\n{INDENT_2}[B](https://discord.com/users/2)"
     )
 
     two_digit_entries = format_character_roster_entries(
@@ -289,8 +292,8 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
         start_index=9,
     )
     assert two_digit_entries == (
-        f"`{ROSTER_INDEX_PAD_CHAR}9` **CharA**\n{ROSTER_DETAIL_INDENT}[A](https://discord.com/users/1)\n"
-        f"`10` **CharB**\n{ROSTER_DETAIL_INDENT}[B](https://discord.com/users/2)"
+        f"`{ROSTER_INDEX_PAD_CHAR}9` **CharA**\n{INDENT_2}[A](https://discord.com/users/1)\n"
+        f"`10` **CharB**\n{INDENT_2}[B](https://discord.com/users/2)"
     )
 
     three_digit_entries = format_character_roster_entries(
@@ -302,8 +305,8 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
         start_index=99,
     )
     assert three_digit_entries == (
-        f"`{ROSTER_INDEX_PAD_CHAR}99` **Char99**\n{ROSTER_DETAIL_INDENT}[A](https://discord.com/users/1)\n"
-        f"`100` **Char100**\n{ROSTER_DETAIL_INDENT}[B](https://discord.com/users/2)"
+        f"`{ROSTER_INDEX_PAD_CHAR}99` **Char99**\n{INDENT_3}[A](https://discord.com/users/1)\n"
+        f"`100` **Char100**\n{INDENT_3}[B](https://discord.com/users/2)"
     )
 
     empty_with_heading = format_character_roster_entries(
@@ -476,12 +479,9 @@ async def test_character_roster_view_pagination_guards_and_timeouts(
         assert "Page 1 of 3 • 31 characters" in page0_text
         assert (
             f"`{ROSTER_INDEX_PAD_CHAR}1` **Char1** • Hero Lv. 199\n"
-            f"{ROSTER_DETAIL_INDENT}[Player1](https://discord.com/users/1001)" in page0_text
+            f"{INDENT_2}[Player1](https://discord.com/users/1001)" in page0_text
         )
-        assert (
-            f"`15` **Char15** • Hero Lv. 185\n{ROSTER_DETAIL_INDENT}[Player15](https://discord.com/users/1015)"
-            in page0_text
-        )
+        assert f"`15` **Char15** • Hero Lv. 185\n{INDENT_2}[Player15](https://discord.com/users/1015)" in page0_text
         assert "Char16" not in page0_text
 
         monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
@@ -533,14 +533,8 @@ async def test_character_roster_view_pagination_guards_and_timeouts(
         assert view.next_button.disabled is False
         assert "Page 2 of 3 • 31 characters" in _collect_text(view.container)
         page1_text = _collect_text(view.container)
-        assert (
-            f"`16` **Char16** • Hero Lv. 184\n{ROSTER_DETAIL_INDENT}[Player16](https://discord.com/users/1016)"
-            in page1_text
-        )
-        assert (
-            f"`30` **Char30** • Hero Lv. 170\n{ROSTER_DETAIL_INDENT}[Player30](https://discord.com/users/1030)"
-            in page1_text
-        )
+        assert f"`16` **Char16** • Hero Lv. 184\n{INDENT_2}[Player16](https://discord.com/users/1016)" in page1_text
+        assert f"`30` **Char30** • Hero Lv. 170\n{INDENT_2}[Player30](https://discord.com/users/1030)" in page1_text
 
         next_inter_2 = _make_interaction(user_id=100)
         await view.next_button.callback(next_inter_2)  # type: ignore[arg-type]
@@ -548,9 +542,8 @@ async def test_character_roster_view_pagination_guards_and_timeouts(
         assert view.prev_button.disabled is False
         assert view.next_button.disabled is True
         assert "Page 3 of 3 • 31 characters" in _collect_text(view.container)
-        assert (
-            f"`31` **Char31** • Hero Lv. 169\n{ROSTER_DETAIL_INDENT}[Player31](https://discord.com/users/1031)"
-            in _collect_text(view.container)
+        assert f"`31` **Char31** • Hero Lv. 169\n{INDENT_2}[Player31](https://discord.com/users/1031)" in _collect_text(
+            view.container
         )
 
         prev_inter = _make_interaction(user_id=100)

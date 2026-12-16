@@ -26,8 +26,6 @@ DEFAULT_ROSTER_PAGE_SIZE: Final[int] = 15
 ROSTER_VIEW_TIMEOUT_SECONDS: Final[float] = 300.0
 DEFAULT_EMPTY_CHARACTER_LABEL: Final[str] = "*No character registered*"
 MAX_ROSTER_USER_DISPLAY_NAME_LENGTH: Final[int] = 32
-# Em-space gives a slightly wider bottom-line indent than en-space and is preserved by Discord.
-ROSTER_DETAIL_INDENT: Final[str] = "\u2003"
 # Non-breaking space keeps exact 1-digit monospace width without being stripped by Discord inline code.
 ROSTER_INDEX_PAD_CHAR: Final[str] = "\u00a0"
 ROSTER_MIN_INDEX_WIDTH: Final[int] = 2
@@ -281,7 +279,8 @@ def format_character_roster_row(
     padded_index = str(row_index).rjust(width, ROSTER_INDEX_PAD_CHAR)
     header_line = f"`{padded_index}` {top_text}"
 
-    # Line 2: Em-space indent + clickable Discord profile link + optional role badge (e.g., Leader).
+    # Line 2: Code-block indent matching line 1's index width + clickable Discord profile link + optional role badge.
+    detail_indent = f"`{ROSTER_INDEX_PAD_CHAR * width}` "
     profile_link = format_user_profile_link(
         user_id=user_id,
         display_name=display_name,
@@ -291,7 +290,7 @@ def format_character_roster_row(
     badge_suffix = (
         f" ({escape_discord_text(text=normalized_badge, escape_brackets=True)})" if normalized_badge is not None else ""
     )
-    return f"{header_line}\n{ROSTER_DETAIL_INDENT}{profile_link}{badge_suffix}"
+    return f"{header_line}\n{detail_indent}{profile_link}{badge_suffix}"
 
 
 def format_character_roster_entries(

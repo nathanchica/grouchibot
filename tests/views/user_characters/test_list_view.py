@@ -16,7 +16,6 @@ from views import common as common_views
 from views.common import CALLER_ONLY_USER_CONTROL_ERROR, ViewContext, format_timeout_notice
 from views.roster import (
     MAX_ROSTER_SELECT_OPTIONS,
-    ROSTER_DETAIL_INDENT,
     CharacterRosterEntry,
     CharacterRosterView,
 )
@@ -225,10 +224,10 @@ async def test_build_server_characters_list_view_empty_single_and_paginated() ->
         assert "## \\[Windia\\]\\* Guild" in page0_text
         assert SERVER_CHARACTERS_LIST_TITLE not in page0_text
         assert (
-            f"`\u00a01` **HeroMain** • Hero Lv. 180\n"
-            f"{ROSTER_DETAIL_INDENT}[Alice](https://discord.com/users/100)\n"
-            f"`\u00a02` **BishopMain** • Bishop Lv. 150\n"
-            f"{ROSTER_DETAIL_INDENT}[Bob](https://discord.com/users/200)"
+            "`\u00a01` **HeroMain** • Hero Lv. 180\n"
+            "`\u00a0\u00a0` [Alice](https://discord.com/users/100)\n"
+            "`\u00a02` **BishopMain** • Bishop Lv. 150\n"
+            "`\u00a0\u00a0` [Bob](https://discord.com/users/200)"
         ) in page0_text
         assert "Page 1 of 2 • 4 characters" in page0_text
         assert [opt.label for opt in populated_view.character_select.options] == [
@@ -242,10 +241,10 @@ async def test_build_server_characters_list_view_empty_single_and_paginated() ->
         page1_text = _collect_text(populated_view.container)
         assert "## \\[Windia\\]\\* Guild" in page1_text
         assert (
-            f"`\u00a03` **PriestAlt** • Priest Lv. 120\n"
-            f"{ROSTER_DETAIL_INDENT}[Alice](https://discord.com/users/100)\n"
-            f"`\u00a04` **Unscanned**\n"
-            f"{ROSTER_DETAIL_INDENT}[Cara](https://discord.com/users/300)"
+            "`\u00a03` **PriestAlt** • Priest Lv. 120\n"
+            "`\u00a0\u00a0` [Alice](https://discord.com/users/100)\n"
+            "`\u00a04` **Unscanned**\n"
+            "`\u00a0\u00a0` [Cara](https://discord.com/users/300)"
         ) in page1_text
         assert "Page 2 of 2 • 4 characters" in page1_text
         assert [opt.label for opt in populated_view.character_select.options] == [
