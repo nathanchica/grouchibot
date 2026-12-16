@@ -38,6 +38,7 @@ from services.rotation.rotations import (
     to_rotation_ctx,
     validate_channel_autocomplete_args,
 )
+from services.rotation.scheduling import recompute_rotation_if_running_locked
 from services.rotation.types import (
     CreateRotationSlotOutcome,
     DeleteRotationSlotOutcome,
@@ -106,13 +107,14 @@ async def add_rotation_slot(
                 )
             target_team = resolve_rotation_team(teams=loaded.teams, raw_team=team)
 
+        locked_now = resolve_now(curr_time=rotation_ctx.curr_time)
         try:
             res = await create_rotation_slot(
                 rotation_id=loaded.id,
                 server_id=rotation_ctx.guild_id,
                 team_id=target_team.id,
                 name=validated_name,
-                curr_time=resolve_now(curr_time=rotation_ctx.curr_time),
+                curr_time=locked_now,
             )
         except DuplicateRecordError as err:
             raise RotationError.slot_already_exists(
@@ -134,10 +136,18 @@ async def add_rotation_slot(
                 alias=loaded.party.alias,
             )
 
+        updated = await recompute_rotation_if_running_locked(
+            ctx=rotation_ctx,
+            rotation=res.rotation,
+            now_utc=locked_now,
+        )
+        updated_team = next((item for item in updated.teams if item.id == res.team.id), res.team)
+        updated_slot = next((item for item in updated_team.slots if item.id == res.slot.id), res.slot)
+
     return CreateRotationSlotOutcome(
-        rotation=res.rotation,
-        team=res.team,
-        slot=res.slot,
+        rotation=updated,
+        team=updated_team,
+        slot=updated_slot,
     )
 
 
@@ -258,12 +268,13 @@ async def delete_rotation_slot(
         )
         priority_count = len(resolved_slot.priorities)
 
+        locked_now = resolve_now(curr_time=rotation_ctx.curr_time)
         try:
             res = await delete_rotation_slot_record(
                 rotation_id=loaded.id,
                 server_id=rotation_ctx.guild_id,
                 slot_id=resolved_slot.id,
-                curr_time=resolve_now(curr_time=rotation_ctx.curr_time),
+                curr_time=locked_now,
             )
         except RotationLastSlotGuardError as err:
             raise RotationError.last_slot_running(
@@ -279,9 +290,16 @@ async def delete_rotation_slot(
                 alias=loaded.party.alias,
             )
 
+        updated = await recompute_rotation_if_running_locked(
+            ctx=rotation_ctx,
+            rotation=res.rotation,
+            now_utc=locked_now,
+        )
+        updated_team = next((item for item in updated.teams if item.id == res.team.id), res.team)
+
     return DeleteRotationSlotOutcome(
-        rotation=res.rotation,
-        team=res.team,
+        rotation=updated,
+        team=updated_team,
         deleted_slot=res.deleted_slot,
         deleted_priority_count=priority_count,
     )
@@ -356,13 +374,14 @@ async def update_slot_priorities(
             raw_slot=SlotRef.by_id(slot_id),
         )
 
+        locked_now = resolve_now(curr_time=rotation_ctx.curr_time)
         try:
             res = await set_rotation_slot_priorities(
                 rotation_id=loaded.id,
                 server_id=rotation_ctx.guild_id,
                 slot_id=resolved_slot.id,
                 user_ids=deduped_ids,
-                curr_time=resolve_now(curr_time=rotation_ctx.curr_time),
+                curr_time=locked_now,
             )
         except RotationPriorityNonMemberError as err:
             raise RotationError.priority_not_roster_member(
@@ -387,7 +406,16 @@ async def update_slot_priorities(
                 alias=loaded.party.alias,
             )
 
-        updated_team = next((item for item in res.rotation.teams if item.id == resolved_team.id), resolved_team)
+        updated = res.rotation
+        if set(res.priority_user_ids) != set(res.previous_priority_user_ids):
+            updated = await recompute_rotation_if_running_locked(
+                ctx=rotation_ctx,
+                rotation=updated,
+                now_utc=locked_now,
+            )
+
+        updated_team = next((item for item in updated.teams if item.id == resolved_team.id), resolved_team)
+        updated_slot = next((item for item in updated_team.slots if item.id == res.slot.id), res.slot)
 
     display_names = await _resolve_guild_display_names(
         ctx=rotation_ctx,
@@ -395,9 +423,9 @@ async def update_slot_priorities(
         existing=existing_display_names,
     )
     return UpdateSlotPrioritiesOutcome(
-        rotation=res.rotation,
+        rotation=updated,
         team=updated_team,
-        slot=res.slot,
+        slot=updated_slot,
         priority_user_ids=res.priority_user_ids,
         previous_priority_user_ids=res.previous_priority_user_ids,
         display_names=display_names,

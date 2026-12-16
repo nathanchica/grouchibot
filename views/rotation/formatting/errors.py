@@ -211,6 +211,8 @@ def format_rotation_error_message(*, error: RotationError) -> str:
                 "slot_rename": "rename slots in",
                 "slot_delete": "delete slots from",
                 "slot_priority": "manage slot priorities in",
+                "start": "start",
+                "stop": "stop",
             }
             action_phrase = action_labels.get(ctx.action or "", ctx.action or "manage")
             if ctx.is_leaderless and ctx.alias is not None:

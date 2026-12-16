@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from enum import IntEnum, StrEnum
 from typing import Final, assert_never
@@ -42,6 +42,9 @@ from data.availability.types import (
 )
 from data.availability.types import (
     OverrideAvailabilityWindow as OverrideAvailabilityWindow,
+)
+from data.availability.types import (
+    UserAvailabilityBatchEntry as UserAvailabilityBatchEntry,
 )
 from data.availability.types import (
     UserAvailabilitySnapshot as UserAvailabilitySnapshot,
@@ -320,6 +323,7 @@ class ProjectedUsersAvailability:
     missing_timezone_user_ids: frozenset[int]
     no_availability_user_ids: frozenset[int]
     paused_user_ids: frozenset[int] = frozenset()
+    entries_by_user: dict[int, UserAvailabilityBatchEntry] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

@@ -6,7 +6,8 @@ from uuid import UUID, uuid4
 import discord
 import pytest
 
-from data.availability.types import WeeklyAvailabilityWindow
+from data.availability.constants import AvailabilityOverrideMode
+from data.availability.types import AvailabilityOverride, OverrideAvailabilityWindow, WeeklyAvailabilityWindow
 from data.classicrank.models import ClassicRankCharacterRecord
 from data.common.errors import RotationNoSlotsError, RotationStatusConflictError
 from data.metrics.constants import MetricName, MetricUserType
@@ -25,10 +26,12 @@ from data.rotation.types import (
 )
 from data.timeout.models import UserTimeout
 from services.availability import projection as availability_projection
+from services.rotation import lifecycle as rotation_lifecycle
 from services.rotation import scheduling as rotation_scheduling
 from services.rotation.errors import RotationError, RotationErrorCode
-from services.rotation.scheduling import (
+from services.rotation.lifecycle import (
     auto_stop_unreachable_rotation,
+    is_unreachable_channel_error,
     start_server_rotation,
     stop_server_rotation,
 )
@@ -230,14 +233,15 @@ def _patch_start_stop_deps(
     monkeypatch.setattr(rotation_scheduling, "get_cached_server_timeouts", harness.get_cached_server_timeouts)
     monkeypatch.setattr(rotation_scheduling, "get_cached_server_config", store.get_server_config)
     monkeypatch.setattr(rotation_scheduling, "get_first_user_characters", store.get_first_user_characters)
+    monkeypatch.setattr(rotation_lifecycle, "get_first_user_characters", store.get_first_user_characters)
     monkeypatch.setattr(availability_projection, "get_users_availability", store.get_users_availability)
-    monkeypatch.setattr(rotation_scheduling, "get_rotation_scheduling_snapshot", harness.get_scheduling_snapshot)
-    monkeypatch.setattr(rotation_scheduling, "start_rotation_schedule", harness.start_rotation_schedule)
-    monkeypatch.setattr(rotation_scheduling, "stop_rotation_schedule", harness.stop_rotation_schedule)
+    monkeypatch.setattr(rotation_lifecycle, "get_rotation_scheduling_snapshot", harness.get_scheduling_snapshot)
+    monkeypatch.setattr(rotation_lifecycle, "start_rotation_schedule", harness.start_rotation_schedule)
+    monkeypatch.setattr(rotation_lifecycle, "stop_rotation_schedule", harness.stop_rotation_schedule)
 
     metrics: list[dict[str, object]] = []
     monkeypatch.setattr(
-        rotation_scheduling,
+        rotation_lifecycle,
         "increment_metric",
         lambda **kwargs: metrics.append(kwargs),
     )
@@ -245,8 +249,45 @@ def _patch_start_stop_deps(
     display_names_mock = AsyncMock(
         side_effect=lambda *, guild, bot, user_ids, existing=None: {str(uid): f"Name {uid}" for uid in user_ids}
     )
-    monkeypatch.setattr(rotation_scheduling, "resolve_display_names", display_names_mock)
+    monkeypatch.setattr(rotation_lifecycle, "resolve_display_names", display_names_mock)
     return metrics, display_names_mock
+
+
+def _make_http_exception(*, cls: type[discord.HTTPException], status: int, code: int) -> discord.HTTPException:
+    response = MagicMock()
+    response.status = status
+    response.reason = "Error"
+    return cls(response, {"code": code, "message": "Discord API error"})
+
+
+def test_is_unreachable_channel_error_matrix() -> None:
+    assert is_unreachable_channel_error(
+        exc=_make_http_exception(cls=discord.NotFound, status=404, code=10003),
+    )
+    assert is_unreachable_channel_error(
+        exc=_make_http_exception(cls=discord.Forbidden, status=403, code=50001),
+    )
+    assert is_unreachable_channel_error(
+        exc=_make_http_exception(cls=discord.Forbidden, status=403, code=50013),
+    )
+    assert is_unreachable_channel_error(
+        exc=_make_http_exception(cls=discord.HTTPException, status=400, code=50083),
+    )
+
+    # Non-channel Discord HTTP errors and generic exceptions must not trigger auto-stop.
+    assert not is_unreachable_channel_error(
+        exc=_make_http_exception(cls=discord.NotFound, status=404, code=10008),
+    )
+    assert not is_unreachable_channel_error(
+        exc=_make_http_exception(cls=discord.Forbidden, status=403, code=50007),
+    )
+    assert not is_unreachable_channel_error(
+        exc=_make_http_exception(cls=discord.HTTPException, status=500, code=0),
+    )
+    assert not is_unreachable_channel_error(
+        exc=_make_http_exception(cls=discord.HTTPException, status=429, code=0),
+    )
+    assert not is_unreachable_channel_error(exc=RuntimeError("network glitch"))
 
 
 def _make_slot(
@@ -377,7 +418,31 @@ async def test_start_server_rotation_preconditions_and_channel_validation(monkey
         await start_server_rotation(ctx=ctx, actor=members[0], rotation=RotationRef.by_id(rot_running.id))
     assert running_err.value.code is RotationErrorCode.ALREADY_RUNNING
 
-    # Uncached archived unlocked thread resolves via bot.fetch_channel fallback and starts cleanly!
+    # Locked thread -> CHANNEL_LOCKED.
+    locked_thread = make_thread_channel(channel_id=CHANNEL_ID_1, archived=False, locked=True)
+    guild_locked = make_guild_with_roles(members=members, channels=(locked_thread,))
+    guild_locked.chunked = True
+    with pytest.raises(RotationError) as locked_err:
+        await start_server_rotation(
+            ctx=_make_ctx(guild=guild_locked),
+            actor=members[0],
+            rotation=RotationRef.by_id(rot.id),
+        )
+    assert locked_err.value.code is RotationErrorCode.CHANNEL_LOCKED
+
+    # Missing view/send permissions -> CHANNEL_MISSING_PERMISSIONS.
+    restricted_channel = make_text_channel(channel_id=CHANNEL_ID_1, send_messages=False)
+    guild_no_perms = make_guild_with_roles(members=members, channels=(restricted_channel,))
+    guild_no_perms.chunked = True
+    with pytest.raises(RotationError) as perms_err:
+        await start_server_rotation(
+            ctx=_make_ctx(guild=guild_no_perms),
+            actor=members[0],
+            rotation=RotationRef.by_id(rot.id),
+        )
+    assert perms_err.value.code is RotationErrorCode.CHANNEL_MISSING_PERMISSIONS
+
+    # Uncached archived unlocked thread resolves via bot.fetch_channel fallback outside the server lock and starts!
     archived_thread = make_thread_channel(channel_id=CHANNEL_ID_1, archived=True, locked=False)
     seed_eligible_user(
         store=store,
@@ -389,15 +454,82 @@ async def test_start_server_rotation_preconditions_and_channel_validation(monkey
     )
     guild_uncached = make_guild_with_roles(members=members, channels=())
     guild_uncached.chunked = True
-    bot = MagicMock(spec=discord.Client)
-    bot.get_guild = MagicMock(return_value=guild_uncached)
-    bot.fetch_channel = AsyncMock(return_value=archived_thread)
+    ctx_uncached = _make_ctx(guild=guild_uncached)
+    fetch_lock_states: list[bool] = []
+
+    async def _fetch_archived_thread(channel_id: int) -> discord.Thread:
+        fetch_lock_states.append(ctx_uncached.locks.is_locked(GUILD_ID))
+        assert channel_id == CHANNEL_ID_1
+        return archived_thread
+
+    ctx_uncached.bot.fetch_channel = AsyncMock(side_effect=_fetch_archived_thread)
     outcome = await start_server_rotation(
-        ctx=_make_ctx(guild=guild_uncached, bot=bot),
+        ctx=ctx_uncached,
         actor=members[0],
         rotation=RotationRef.by_id(rot.id),
     )
-    bot.fetch_channel.assert_awaited_once_with(CHANNEL_ID_1)
+    ctx_uncached.bot.fetch_channel.assert_awaited_once_with(CHANNEL_ID_1)
+    assert fetch_lock_states == [False]
+    assert outcome.rotation.status is RotationStatus.RUNNING
+
+
+async def test_start_server_rotation_revalidates_moved_channel_outside_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = InMemoryRotationDataStore(admin_role_ids=(ADMIN_ROLE_ID,))
+    store.server_configs[GUILD_ID] = make_server_config(server_id=GUILD_ID, admin_role_ids=(ADMIN_ROLE_ID,))
+    harness = _StartStopDataHarness(store=store)
+    _patch_start_stop_deps(monkeypatch=monkeypatch, harness=harness)
+
+    moved_channel_id = CHANNEL_ID_1 + 100
+    rot = _make_stopped_rotation()
+    store.rotations[rot.id] = rot
+
+    members = [make_member(user_id=LEADER_ID), make_member(user_id=USER_2_ID)]
+    seed_eligible_user(
+        store=store,
+        user_id=USER_2_ID,
+        character_name="Runner",
+        curr_time=NOW,
+        timezone="UTC",
+        weekly_windows=ALL_DAY_UTC,
+    )
+    guild = make_guild_with_roles(members=members, channels=())
+    guild.chunked = True
+    ctx = _make_ctx(guild=guild)
+
+    # Simulate the bound channel changing between the pre-lock load_rotation and the locked snapshot read.
+    orig_get_snapshot = harness.get_scheduling_snapshot
+    moved_once = False
+
+    async def _moving_snapshot(**kwargs: object) -> RotationSchedulingSnapshot | None:
+        nonlocal moved_once
+        if not moved_once:
+            moved_once = True
+            rot.party.channel_id = moved_channel_id
+        return await orig_get_snapshot(**kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(rotation_lifecycle, "get_rotation_scheduling_snapshot", _moving_snapshot)
+
+    fetched_channels: list[tuple[int, bool]] = []
+    threads = {
+        CHANNEL_ID_1: make_thread_channel(channel_id=CHANNEL_ID_1, archived=True, locked=False),
+        moved_channel_id: make_thread_channel(channel_id=moved_channel_id, archived=True, locked=False),
+    }
+
+    async def _track_fetch(channel_id: int) -> discord.Thread:
+        fetched_channels.append((channel_id, ctx.locks.is_locked(GUILD_ID)))
+        return threads[channel_id]
+
+    ctx.bot.fetch_channel = AsyncMock(side_effect=_track_fetch)
+
+    outcome = await start_server_rotation(
+        ctx=ctx,
+        actor=members[0],
+        rotation=RotationRef.by_id(rot.id),
+    )
+
+    assert fetched_channels == [(CHANNEL_ID_1, False), (moved_channel_id, False)]
     assert outcome.rotation.status is RotationStatus.RUNNING
 
 
@@ -467,7 +599,7 @@ async def test_start_server_rotation_seeds_auto_fill_mentions_and_names_outside_
         user_ids: tuple[int, ...] = kwargs["user_ids"]  # type: ignore[assignment]
         return {str(uid): f"Display {uid}" for uid in user_ids}
 
-    monkeypatch.setattr(rotation_scheduling, "resolve_display_names", _track_lock_resolve_names)
+    monkeypatch.setattr(rotation_lifecycle, "resolve_display_names", _track_lock_resolve_names)
 
     outcome = await start_server_rotation(ctx=ctx, actor=members[0], rotation=RotationRef.by_alias("alpha"))
 
@@ -892,7 +1024,7 @@ async def test_auto_stop_unreachable_rotation_idempotency_logging_and_metrics(
     ctx = _make_ctx(guild=guild)
 
     # Running rotation -> auto-stopped, warning logged with reason, system metric incremented.
-    with caplog.at_level(logging.WARNING, logger=rotation_scheduling.__name__):
+    with caplog.at_level(logging.WARNING, logger=rotation_lifecycle.__name__):
         outcome = await auto_stop_unreachable_rotation(
             ctx=ctx,
             rotation_id=rot_running.id,
@@ -935,3 +1067,238 @@ async def test_auto_stop_unreachable_rotation_idempotency_logging_and_metrics(
     assert missing_outcome.alias is None
     assert missing_outcome.channel_id is None
     assert metrics == []
+
+
+async def test_start_server_rotation_unchunked_guild_seed_and_historical_fairness_and_single_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = InMemoryRotationDataStore(admin_role_ids=(ADMIN_ROLE_ID,))
+    store.server_configs[GUILD_ID] = make_server_config(server_id=GUILD_ID, admin_role_ids=(ADMIN_ROLE_ID,))
+    harness = _StartStopDataHarness(store=store)
+    _patch_start_stop_deps(monkeypatch=monkeypatch, harness=harness)
+
+    # Track cache/DB calls to verify start_server_rotation avoids redundant eligibility/character loads
+    # and scopes unbounded future overrides + paused reads strictly to seeded user IDs.
+    timeout_calls = 0
+    avail_calls: list[dict[str, object]] = []
+    db_avail_calls: list[dict[str, object]] = []
+    first_char_calls = 0
+
+    orig_timeouts = harness.get_cached_server_timeouts
+    orig_resolve_avail = rotation_lifecycle.resolve_users_availability_in_utc
+    orig_store_avail = store.get_users_availability
+    orig_store_chars = store.get_first_user_characters
+
+    async def _counting_timeouts(*, server_id: int, curr_time: datetime) -> dict[int, UserTimeout]:
+        nonlocal timeout_calls
+        timeout_calls += 1
+        return await orig_timeouts(server_id=server_id, curr_time=curr_time)
+
+    async def _counting_avail(**kwargs: object):
+        avail_calls.append(dict(kwargs))
+        return await orig_resolve_avail(**kwargs)  # type: ignore[arg-type]
+
+    async def _counting_db_avail(**kwargs: object):
+        db_avail_calls.append(dict(kwargs))
+        return await orig_store_avail(**kwargs)  # type: ignore[arg-type]
+
+    async def _counting_chars(**kwargs: object):
+        nonlocal first_char_calls
+        first_char_calls += 1
+        return await orig_store_chars(**kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(rotation_scheduling, "get_cached_server_timeouts", _counting_timeouts)
+    monkeypatch.setattr(rotation_lifecycle, "resolve_users_availability_in_utc", _counting_avail)
+    monkeypatch.setattr(rotation_scheduling, "resolve_users_availability_in_utc", _counting_avail)
+    monkeypatch.setattr(availability_projection, "get_users_availability", _counting_db_avail)
+    monkeypatch.setattr(rotation_lifecycle, "get_first_user_characters", _counting_chars)
+    monkeypatch.setattr(rotation_scheduling, "get_first_user_characters", _counting_chars)
+    monkeypatch.setattr(
+        rotation_lifecycle,
+        "evaluate_rotation_prerequisites",
+        AsyncMock(side_effect=AssertionError("unexpected duplicate evaluate_rotation_prerequisites DB query")),
+    )
+
+    rot = _make_stopped_rotation(
+        slots_per_team=(2,),
+        member_ids=(LEADER_ID, USER_2_ID, USER_3_ID, USER_4_ID),
+    )
+    # Slot 0: Uncached member USER_2 seeded while guild.chunked=False -> must NOT be skipped as departed.
+    rot.teams[0].slots[0].seeded_user_id = USER_2_ID
+    rot.teams[0].slots[0].seeded_duration_seconds = 3600
+    # Slot 1: Unseeded; USER_3 (lv 200, 0 recent hours) vs USER_4 (lv 250, 10h historical shift) -> USER_3 wins!
+    store.rotations[rot.id] = rot
+
+    for uid, name, level in (
+        (USER_2_ID, "UnchunkedSeed", 50),
+        (USER_3_ID, "LowRecent", 200),
+        (USER_4_ID, "HighPast", 250),
+    ):
+        seed_eligible_user(
+            store=store,
+            user_id=uid,
+            character_name=name,
+            curr_time=NOW,
+            timezone="UTC",
+            weekly_windows=ALL_DAY_UTC,
+        )
+        store.classicrank_by_key[name.lower()] = ClassicRankCharacterRecord(
+            world="global",
+            normalized_name=name.lower(),
+            name=name,
+            display_name=name,
+            level=level,
+            fame=10,
+            fetched_at=NOW,
+        )
+
+    harness.historical_shifts = [
+        RotationShift(
+            id=uuid4(),
+            rotation_id=rot.id,
+            server_id=GUILD_ID,
+            slot_id=rot.teams[0].slots[1].id,
+            user_id=USER_4_ID,
+            start_utc=NOW - timedelta(days=2),
+            end_utc=NOW - timedelta(days=2) + timedelta(hours=10),
+            source=RotationShiftSource.AUTO,
+            checkin_status=RotationCheckinStatus.NOT_REQUIRED,
+        )
+    ]
+
+    # Omit USER_2 from discord_members while guild.chunked = False.
+    guild = make_guild_with_roles(
+        members=[make_member(user_id=LEADER_ID), make_member(user_id=USER_3_ID), make_member(user_id=USER_4_ID)],
+        channels=(make_text_channel(channel_id=CHANNEL_ID_1),),
+    )
+    guild.chunked = False
+
+    outcome = await start_server_rotation(
+        ctx=_make_ctx(guild=guild),
+        actor=make_member(user_id=LEADER_ID),
+        rotation=RotationRef.by_id(rot.id),
+    )
+
+    assert outcome.skipped_seeds == ()
+    assert outcome.initial_assignments[0].user_id == USER_2_ID
+    assert outcome.initial_assignments[0].was_seeded is True
+    assert outcome.initial_assignments[1].user_id == USER_3_ID
+    assert outcome.initial_assignments[1].was_seeded is False
+    assert timeout_calls == 1
+    assert first_char_calls == 1
+    assert len(avail_calls) == 2
+    assert len(db_avail_calls) == 2
+
+    non_seeded_call = next(call for call in avail_calls if not call.get("include_future_overrides", False))
+    seeded_call = next(call for call in avail_calls if call.get("include_future_overrides", False))
+    assert set(non_seeded_call["user_ids"]) == {LEADER_ID, USER_3_ID, USER_4_ID}  # type: ignore[arg-type]
+    assert non_seeded_call.get("include_paused", False) is False
+    assert set(seeded_call["user_ids"]) == {USER_2_ID}  # type: ignore[arg-type]
+    assert seeded_call.get("include_paused", False) is True
+
+    db_non_seeded_call = next(call for call in db_avail_calls if call.get("override_end_date") is not None)
+    db_seeded_call = next(call for call in db_avail_calls if call.get("override_end_date") is None)
+    assert set(db_non_seeded_call["user_ids"]) == {LEADER_ID, USER_3_ID, USER_4_ID}  # type: ignore[arg-type]
+    assert db_non_seeded_call.get("include_paused", False) is False
+    assert set(db_seeded_call["user_ids"]) == {USER_2_ID}  # type: ignore[arg-type]
+    assert db_seeded_call.get("include_paused", False) is True
+
+
+async def test_start_server_rotation_reuses_snapshots_for_paused_and_future_override_seeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = InMemoryRotationDataStore(admin_role_ids=(ADMIN_ROLE_ID,))
+    store.server_configs[GUILD_ID] = make_server_config(server_id=GUILD_ID, admin_role_ids=(ADMIN_ROLE_ID,))
+    harness = _StartStopDataHarness(store=store)
+    _patch_start_stop_deps(monkeypatch=monkeypatch, harness=harness)
+    monkeypatch.setattr(
+        rotation_lifecycle,
+        "evaluate_rotation_prerequisites",
+        AsyncMock(side_effect=AssertionError("unexpected duplicate evaluate_rotation_prerequisites DB query")),
+    )
+
+    rot_id = uuid4()
+    team_id = uuid4()
+    # Slot 0: paused with weekly windows -> AVAILABILITY_PAUSED.
+    # Slot 1: paused with empty schedule -> MISSING_AVAILABILITY.
+    # Slot 2: unpaused with only an override 10 days out -> eligible via 1h off-schedule fallback.
+    slots = [
+        _make_slot(team_id=team_id, name="PausedWithSchedule", sort_order=0, seeded_user_id=USER_2_ID),
+        _make_slot(team_id=team_id, name="PausedEmpty", sort_order=1, seeded_user_id=USER_3_ID),
+        _make_slot(team_id=team_id, name="FutureOverride", sort_order=2, seeded_user_id=USER_4_ID),
+    ]
+    team = make_rotation_team(
+        id=team_id, rotation_id=rot_id, name="Alpha", sort_order=0, slots=slots, created_at=NOW, updated_at=NOW
+    )
+    members_data = tuple(
+        make_party_member(party_id=rot_id, user_id=uid, joined_at=NOW - timedelta(days=2))
+        for uid in (LEADER_ID, USER_2_ID, USER_3_ID, USER_4_ID)
+    )
+    rot = make_rotation(
+        id=rot_id,
+        server_id=GUILD_ID,
+        name="Parity",
+        alias="parity",
+        channel_id=CHANNEL_ID_1,
+        leader_ids=(LEADER_ID,),
+        members=members_data,
+        status=RotationStatus.STOPPED,
+        teams=[team],
+        created_at=NOW - timedelta(days=2),
+        updated_at=NOW,
+    )
+    store.rotations[rot.id] = rot
+
+    seed_eligible_user(
+        store=store,
+        user_id=USER_2_ID,
+        character_name="PausedSched",
+        curr_time=NOW,
+        timezone="UTC",
+        weekly_windows=ALL_DAY_UTC,
+        is_paused=True,
+    )
+    seed_eligible_user(
+        store=store,
+        user_id=USER_3_ID,
+        character_name="PausedEmpty",
+        curr_time=NOW,
+        timezone="UTC",
+        weekly_windows=(),
+        is_paused=True,
+    )
+    seed_eligible_user(
+        store=store,
+        user_id=USER_4_ID,
+        character_name="FutureOv",
+        curr_time=NOW,
+        timezone="UTC",
+        weekly_windows=(),
+        overrides=(
+            AvailabilityOverride(
+                override_date=(NOW + timedelta(days=10)).date(),
+                override_mode=AvailabilityOverrideMode.REPLACE,
+                windows=(OverrideAvailabilityWindow(start_minute=600, end_minute=720),),
+            ),
+        ),
+    )
+
+    members = [make_member(user_id=uid) for uid in (LEADER_ID, USER_2_ID, USER_3_ID, USER_4_ID)]
+    guild = make_guild_with_roles(members=members, channels=(make_text_channel(channel_id=CHANNEL_ID_1),))
+    guild.chunked = True
+
+    outcome = await start_server_rotation(
+        ctx=_make_ctx(guild=guild),
+        actor=members[0],
+        rotation=RotationRef.by_id(rot.id),
+    )
+
+    skipped_by_slot = {w.slot_name: w for w in outcome.skipped_seeds}
+    assert skipped_by_slot["PausedWithSchedule"].missing_prerequisites == (
+        RotationPrerequisiteFailure.AVAILABILITY_PAUSED,
+    )
+    assert skipped_by_slot["PausedEmpty"].missing_prerequisites == (RotationPrerequisiteFailure.MISSING_AVAILABILITY,)
+    assert "FutureOverride" not in skipped_by_slot
+    assert outcome.initial_assignments[2].user_id == USER_4_ID
+    assert outcome.initial_assignments[2].was_seeded is True
+    assert outcome.initial_assignments[2].end_utc == NOW + timedelta(hours=1)

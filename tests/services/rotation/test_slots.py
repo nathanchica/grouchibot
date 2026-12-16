@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 
 import services.rotation.rotations as rotations_service
+import services.rotation.scheduling as rotation_scheduling
 import services.rotation.slots as slots_service
 from data.common.errors import (
     DuplicateRecordError,
@@ -308,6 +309,8 @@ async def test_rename_and_delete_rotation_slot_and_running_last_slot_guard(
     )
     assert del_ctx.priority_count == 1
 
+    recompute_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(rotation_scheduling, "recompute_running_rotation_locked", recompute_mock)
     monkeypatch.setattr(
         slots_service,
         "delete_rotation_slot_record",
@@ -327,6 +330,7 @@ async def test_rename_and_delete_rotation_slot_and_running_last_slot_guard(
     )
     assert deleted.deleted_slot.id == slot2.id
     assert deleted.deleted_priority_count == 1
+    recompute_mock.assert_awaited_once()
 
 
 async def test_slot_priorities_editor_and_update_validates_and_resolves_names(
