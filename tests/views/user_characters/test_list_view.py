@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import discord
 
@@ -81,7 +82,11 @@ async def test_build_server_characters_list_view_empty_populated_and_paginated()
         ),
     )
     populated_view = build_server_characters_list_view(
-        view_ctx=view_ctx,
+        view_ctx=ViewContext(
+            author_id=222,
+            embed_color=0x336699,
+            guild=SimpleNamespace(id=111, name="[Windia]*\x07\nGuild"),  # type: ignore[arg-type]
+        ),
         snapshot=ServerCharactersSnapshot(server_id=111, entries=entries),
         page_size=2,
     )
@@ -89,6 +94,8 @@ async def test_build_server_characters_list_view_empty_populated_and_paginated()
         assert populated_view.total_pages == 2
         assert populated_view.is_finished() is False
         page0_text = _collect_text(populated_view.container)
+        assert "## \\[Windia\\]\\* Guild" in page0_text
+        assert SERVER_CHARACTERS_LIST_TITLE not in page0_text
         assert (
             "**1.** [Alice](https://discord.com/users/100)\n"
             "\u2002HeroMain • Hero Lv. 180\n"
@@ -100,6 +107,7 @@ async def test_build_server_characters_list_view_empty_populated_and_paginated()
 
         populated_view.set_page(page=1)
         page1_text = _collect_text(populated_view.container)
+        assert "## \\[Windia\\]\\* Guild" in page1_text
         assert (
             "**3.** [Alice](https://discord.com/users/100)\n"
             "\u2002PriestAlt • Priest Lv. 120\n"

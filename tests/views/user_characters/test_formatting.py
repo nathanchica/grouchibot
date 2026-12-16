@@ -31,6 +31,8 @@ from views.roster import CharacterRosterEntry
 from views.user_characters.formatting import (
     CHARACTER_REGISTER_CONFIRM_PROMPT,
     MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH,
+    SERVER_CHARACTERS_HEADER_NAME_MAX_LENGTH,
+    SERVER_CHARACTERS_LIST_TITLE,
     USER_CHARACTERS_EMBED_COLOR,
     build_server_characters_roster_entries,
     build_user_characters_list_embed,
@@ -42,6 +44,7 @@ from views.user_characters.formatting import (
     format_character_view_footer,
     format_character_view_header,
     format_classicrank_error_message,
+    format_server_characters_list_header,
     format_unverified_character_header,
     format_user_character_list_entry,
     format_user_characters_error_message,
@@ -741,3 +744,25 @@ def test_build_server_characters_roster_entries() -> None:
             character_level=None,
         ),
     ]
+
+
+def test_format_server_characters_list_header() -> None:
+    assert format_server_characters_list_header(guild=None) == SERVER_CHARACTERS_LIST_TITLE
+    assert format_server_characters_list_header(guild=SimpleNamespace(name="   ")) == SERVER_CHARACTERS_LIST_TITLE  # type: ignore[arg-type]
+    assert format_server_characters_list_header(guild=SimpleNamespace(name=123)) == SERVER_CHARACTERS_LIST_TITLE  # type: ignore[arg-type]
+    assert (
+        format_server_characters_list_header(guild=SimpleNamespace(name="Windia Guild"))  # type: ignore[arg-type]
+        == "## Windia Guild"
+    )
+    assert (
+        format_server_characters_list_header(guild=SimpleNamespace(name="[Windia]*\x07\n@everyone"))  # type: ignore[arg-type]
+        == "## \\[Windia\\]\\* @\u200beveryone"
+    )
+
+    long_header = format_server_characters_list_header(
+        guild=SimpleNamespace(name="*" * 80),  # type: ignore[arg-type]
+    )
+    assert long_header.startswith("## ")
+    long_name_part = long_header.removeprefix("## ")
+    assert len(long_name_part) <= SERVER_CHARACTERS_HEADER_NAME_MAX_LENGTH
+    assert long_name_part.endswith("…")
