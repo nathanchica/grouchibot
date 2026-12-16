@@ -8,6 +8,8 @@ from uuid import UUID
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
 from data.common.types import UnsetType
+from utils.constants import MAX_BIGINT as MAX_BIGINT
+from utils.constants import MIN_BIGINT as MIN_BIGINT
 from utils.emoji import normalize_emoji
 
 
@@ -29,10 +31,6 @@ def validate_positive_snowflake(*, value: int, field_name: str) -> None:
     """Checks that a Discord snowflake ID is a whole number greater than zero."""
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError(f"{field_name} must be a positive integer")
-
-
-MIN_BIGINT: Final[int] = -(1 << 63)
-MAX_BIGINT: Final[int] = (1 << 63) - 1
 
 
 class DataInputModel(BaseModel):

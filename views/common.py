@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Final, Self, assert_never
@@ -636,3 +637,34 @@ async def safe_edit_layout_view(
         await interaction.edit_original_response(view=view, allowed_mentions=discord.AllowedMentions.none())
     except (discord.NotFound, discord.HTTPException):
         logger.debug("Could not edit %s original response", context_label)
+
+
+def build_default_channel_values(*, channel_id: int | None) -> list[discord.SelectDefaultValue]:
+    """Builds the default selection list for a Discord `ChannelSelect` from a persisted channel ID."""
+    if channel_id is None:
+        return []
+    # Pass the ID directly without checking the guild cache so uncached private or archived threads stay selected.
+    return [discord.SelectDefaultValue(id=channel_id, type=discord.SelectDefaultValueType.channel)]
+
+
+def build_default_role_values(
+    *,
+    role_ids: Sequence[int | str],
+    guild: discord.Guild | None,
+    limit: int = 25,
+) -> list[discord.SelectDefaultValue]:
+    """Builds up to `limit` default role selections while filtering out roles deleted from `guild`."""
+    defaults: list[discord.SelectDefaultValue] = []
+    for role_id in role_ids:
+        if isinstance(role_id, int) and not isinstance(role_id, bool):
+            numeric_id = role_id
+        elif isinstance(role_id, str) and role_id.isascii() and role_id.isdigit():
+            numeric_id = int(role_id)
+        else:
+            continue
+        if guild is not None and guild.get_role(numeric_id) is None:
+            continue
+        defaults.append(discord.SelectDefaultValue(id=numeric_id, type=discord.SelectDefaultValueType.role))
+        if len(defaults) >= limit:
+            break
+    return defaults

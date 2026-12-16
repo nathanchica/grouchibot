@@ -3,19 +3,24 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 from discord.ext import commands
 
-from command_docs.server_config import SERVER_CONFIG_COMMAND_DOCS
+from command_docs.server_config import DAILY_LEVELUP_CONFIG_COMMAND_DOCS, SERVER_CONFIG_COMMAND_DOCS
 from data.server_config.constants import EmbedColor
 from handlers.common import is_mention_command_succeeded
 from handlers.server_config import (
+    handle_daily_levelup_config_usage,
+    handle_edit_daily_levelup_config,
     handle_edit_server_config,
+    handle_reset_daily_levelup_config,
     handle_reset_server_config,
     handle_server_config_usage,
+    handle_show_daily_levelup_config,
     handle_show_server_config,
 )
-from tests.factories import make_server_config
+from tests.factories import make_daily_levelup_config, make_server_config
+from views.server_config.daily_levelup_editor import DailyLevelupConfigEditView
 from views.server_config.editor import ServerConfigEditView
 from views.server_config.formatting import SELF_LOCKOUT_ERROR
-from views.server_config.reset import ServerConfigResetConfirmView
+from views.server_config.reset import DailyLevelupResetConfirmView, ServerConfigResetConfirmView
 
 
 def _make_role(role_id: int, name: str) -> MagicMock:
@@ -119,8 +124,19 @@ async def test_handle_show_server_config_replies_with_formatted_config_embed():
         fame_emoji_id="555001",
         defame_emoji_id="999999",
     )
+    daily_config = make_daily_levelup_config(
+        server_id=111,
+        channel_id=777,
+        allowed_role_ids=[999],
+    )
 
-    with patch("handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)):
+    with (
+        patch("handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=config)),
+        patch(
+            "handlers.server_config.get_server_daily_levelup_config",
+            new=AsyncMock(return_value=daily_config),
+        ),
+    ):
         await handle_show_server_config(context=context)
 
     args, kwargs = _assert_non_pinging_reply(context)
@@ -138,6 +154,7 @@ async def test_handle_show_server_config_replies_with_formatted_config_embed():
         "Party Divider Role",
         "Fame Emoji (+1)",
         "Defame Emoji (-1)",
+        "Daily Level-Up",
     ]
     assert "`gold` (`#F1C40F`)" in fields["Embed Color"]
     assert "<@&999>" in fields["Admin Roles"]
@@ -146,6 +163,8 @@ async def test_handle_show_server_config_replies_with_formatted_config_embed():
     assert "Not set" in fields["Party Divider Role"]
     assert "<:customstar:555001>" in fields["Fame Emoji (+1)"]
     assert "unavailable in this server" in fields["Defame Emoji (-1)"]
+    assert "Active (<#777>, 1 role)" in fields["Daily Level-Up"]
+    assert "config dailylevelup show" in fields["Daily Level-Up"]
     assert is_mention_command_succeeded(context=context) is True
 
 
@@ -259,3 +278,154 @@ async def test_handle_reset_server_config_sends_confirmation_prompt_and_binds_me
     ):
         await handle_reset_server_config(context=failed_reply_context)
     assert is_mention_command_succeeded(context=failed_reply_context) is False
+
+
+async def test_handle_daily_levelup_config_usage_delegates_to_reply_admin_group_usage():
+    bot = _make_bot()
+    context = _make_context()
+
+    with patch("handlers.server_config.reply_admin_group_usage", new=AsyncMock()) as mock_usage:
+        await handle_daily_levelup_config_usage(bot=bot, context=context)
+
+    mock_usage.assert_awaited_once_with(
+        bot=bot,
+        context=context,
+        doc=DAILY_LEVELUP_CONFIG_COMMAND_DOCS,
+        command_path="config dailylevelup",
+    )
+
+
+async def test_handle_show_daily_levelup_config_returns_early_when_unauthorized():
+    context = _make_context()
+
+    with patch(
+        "handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=None)
+    ) as mock_auth:
+        await handle_show_daily_levelup_config(context=context)
+
+    mock_auth.assert_awaited_once_with(context=context)
+    context.reply.assert_not_awaited()
+    assert is_mention_command_succeeded(context=context) is False
+
+
+async def test_handle_show_daily_levelup_config_formats_embed_and_permission_warnings():
+    context = _make_context()
+    server_config = make_server_config(server_id=111, embed_color=EmbedColor.TEAL, admin_role_ids=[999])
+    daily_config = make_daily_levelup_config(
+        server_id=111,
+        channel_id=777,
+        allowed_role_ids=[999],
+        message="Custom greeting!",
+    )
+
+    with (
+        patch("handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=server_config)),
+        patch(
+            "handlers.server_config.get_server_daily_levelup_config",
+            new=AsyncMock(return_value=daily_config),
+        ),
+        patch(
+            "handlers.server_config.resolve_daily_levelup_missing_channel_permissions",
+            new=AsyncMock(return_value=("attach_files",)),
+        ),
+    ):
+        await handle_show_daily_levelup_config(context=context)
+
+    args, kwargs = _assert_non_pinging_reply(context)
+    assert args == ()
+    embed = kwargs["embed"]
+    assert isinstance(embed, discord.Embed)
+    assert embed.title == "Daily Level-Up Configuration"
+    assert embed.color is not None and embed.color.value == EmbedColor.TEAL.hex_value
+    fields = {field.name: field.value for field in embed.fields}
+    assert "Active" in fields["Status"]
+    assert fields["Announcement Channel"] == "<#777>"
+    assert fields["Allowed Roles"] == "<@&999>"
+    assert fields["Message"] == "Custom greeting!"
+    assert "Attach Files" in fields["Channel Permissions Warning"]
+    assert is_mention_command_succeeded(context=context) is True
+
+
+async def test_handle_edit_daily_levelup_config_returns_early_when_unauthorized():
+    bot = _make_bot()
+    context = _make_context()
+
+    with patch(
+        "handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=None)
+    ) as mock_auth:
+        await handle_edit_daily_levelup_config(bot=bot, context=context)
+
+    mock_auth.assert_awaited_once_with(context=context)
+    context.reply.assert_not_awaited()
+    assert is_mention_command_succeeded(context=context) is False
+
+
+async def test_handle_edit_daily_levelup_config_replies_with_editor_and_binds_message():
+    bot = _make_bot()
+    sent_message = MagicMock(spec=discord.Message)
+    context = _make_context(reply_message=sent_message)
+    server_config = make_server_config(server_id=111, embed_color=EmbedColor.BLURPLE, admin_role_ids=[999])
+    daily_config = make_daily_levelup_config(server_id=111, channel_id=777, allowed_role_ids=[999])
+
+    with (
+        patch("handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=server_config)),
+        patch(
+            "handlers.server_config.get_server_daily_levelup_config",
+            new=AsyncMock(return_value=daily_config),
+        ),
+        patch(
+            "handlers.server_config.resolve_daily_levelup_missing_channel_permissions",
+            new=AsyncMock(return_value=("embed_links",)),
+        ),
+    ):
+        await handle_edit_daily_levelup_config(bot=bot, context=context)
+
+    _, kwargs = _assert_non_pinging_reply(context)
+    view = kwargs["view"]
+    assert isinstance(view, DailyLevelupConfigEditView)
+    assert view.author_id == context.author.id
+    assert view.config == daily_config
+    assert view.missing_permissions == ("embed_links",)
+    assert view.bot is bot
+    assert view.message is sent_message
+    assert view.container.accent_color == EmbedColor.BLURPLE.hex_value
+    assert is_mention_command_succeeded(context=context) is True
+
+
+async def test_handle_reset_daily_levelup_config_returns_early_when_unauthorized():
+    context = _make_context()
+
+    with patch(
+        "handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=None)
+    ) as mock_auth:
+        await handle_reset_daily_levelup_config(context=context)
+
+    mock_auth.assert_awaited_once_with(context=context)
+    context.reply.assert_not_awaited()
+    assert is_mention_command_succeeded(context=context) is False
+
+
+async def test_handle_reset_daily_levelup_config_sends_confirmation_prompt_and_binds_message():
+    sent_message = MagicMock(spec=discord.Message)
+    context = _make_context(reply_message=sent_message)
+    server_config = make_server_config(server_id=111, embed_color=EmbedColor.RED, admin_role_ids=[999])
+    daily_config = make_daily_levelup_config(server_id=111, channel_id=777, allowed_role_ids=[999])
+
+    with (
+        patch("handlers.server_config.authorize_guild_admin_server_config", new=AsyncMock(return_value=server_config)),
+        patch(
+            "handlers.server_config.get_server_daily_levelup_config",
+            new=AsyncMock(return_value=daily_config),
+        ),
+    ):
+        await handle_reset_daily_levelup_config(context=context)
+
+    _, kwargs = _assert_non_pinging_reply(context)
+    embed = kwargs["embed"]
+    assert isinstance(embed, discord.Embed)
+    assert embed.title == "Reset Daily Level-Up Settings?"
+    assert embed.color is not None and embed.color.value == EmbedColor.RED.hex_value
+    view = kwargs["view"]
+    assert isinstance(view, DailyLevelupResetConfirmView)
+    assert view.message is sent_message
+    assert is_mention_command_succeeded(context=context) is True

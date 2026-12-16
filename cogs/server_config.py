@@ -1,9 +1,13 @@
 from discord.ext import commands
 
 from handlers.server_config import (
+    handle_daily_levelup_config_usage,
+    handle_edit_daily_levelup_config,
     handle_edit_server_config,
+    handle_reset_daily_levelup_config,
     handle_reset_server_config,
     handle_server_config_usage,
+    handle_show_daily_levelup_config,
     handle_show_server_config,
 )
 
@@ -31,8 +35,33 @@ class ServerConfigCog(commands.Cog):
 
     @config_group.command(name="reset")
     async def reset_config(self, context: commands.Context) -> None:
-        """Prompts for confirmation before resetting all server settings to defaults."""
+        """Prompts for confirmation before resetting core server settings to defaults."""
         await handle_reset_server_config(context=context)
+
+    @config_group.group(
+        name="dailylevelup",
+        aliases=["levelup"],
+        invoke_without_command=True,
+        case_insensitive=True,
+    )
+    async def daily_levelup_group(self, context: commands.Context) -> None:
+        """Displays available daily level-up configuration subcommands."""
+        await handle_daily_levelup_config_usage(bot=self.bot, context=context)
+
+    @daily_levelup_group.command(name="show", aliases=["view"])
+    async def show_daily_levelup_config(self, context: commands.Context) -> None:
+        """Displays the server's current daily level-up configuration."""
+        await handle_show_daily_levelup_config(context=context)
+
+    @daily_levelup_group.command(name="edit", aliases=["ui"])
+    async def edit_daily_levelup_config(self, context: commands.Context) -> None:
+        """Opens an interactive Discord UI panel for configuring daily level-up announcements."""
+        await handle_edit_daily_levelup_config(bot=self.bot, context=context)
+
+    @daily_levelup_group.command(name="reset")
+    async def reset_daily_levelup_config(self, context: commands.Context) -> None:
+        """Prompts for confirmation before resetting daily level-up settings."""
+        await handle_reset_daily_levelup_config(context=context)
 
 
 async def setup(bot: commands.Bot) -> None:

@@ -10,9 +10,8 @@ from services.context import GuildContext
 from services.server_config.errors import ServerConfigError
 from tests.factories import make_server_config
 from utils.constants import GENERIC_ERROR
-from views.common import ViewContext
+from views.common import ViewContext, build_default_role_values
 from views.server_config import controls as controls_module
-from views.server_config.controls import _build_default_role_values
 from views.server_config.editor import ServerConfigEditView
 from views.server_config.formatting import MAX_ROLE_SELECT_VALUES, SERVER_CONFIG_SAVE_ERROR
 
@@ -78,7 +77,7 @@ def test_build_default_role_values_filters_missing_non_digits_and_caps_at_25() -
     guild = _make_guild(valid_role_ids=valid_ids)
     role_ids = ["bad", "999", *[str(i) for i in range(100, 135)]]
 
-    defaults = _build_default_role_values(role_ids=role_ids, guild=guild)
+    defaults = build_default_role_values(role_ids=role_ids, guild=guild, limit=MAX_ROLE_SELECT_VALUES)
 
     assert len(defaults) == MAX_ROLE_SELECT_VALUES
     assert defaults[0].id == 100

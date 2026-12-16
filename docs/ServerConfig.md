@@ -24,9 +24,13 @@ Mention the bot followed by `config`. Commands are case-insensitive.
 | Command | Aliases | What it does |
 | :--- | :--- | :--- |
 | `@grouchibot config` | *(none)* | Shows the command usage tree and brief descriptions. |
-| `@grouchibot config show` | `view` | Displays a vertical summary of your server's current settings. |
-| `@grouchibot config edit` | `ui` | Opens an interactive editor card to change settings. |
-| `@grouchibot config reset` | *(none)* | Prompts for confirmation, then resets all settings to defaults. |
+| `@grouchibot config show` | `view` | Displays a vertical summary of your server's current settings (plus a compact Daily Level-Up status line). |
+| `@grouchibot config edit` | `ui` | Opens an interactive editor card to change core server settings. |
+| `@grouchibot config reset` | *(none)* | Prompts for confirmation, then resets core server settings to defaults (does **not** touch Daily Level-Up settings). |
+| `@grouchibot config dailylevelup` | `levelup` | Shows the Daily Level-Up configuration subcommand tree. |
+| `@grouchibot config dailylevelup show` | `view` | Shows the server's Daily Level-Up status, channel, allowed roles, and message. |
+| `@grouchibot config dailylevelup edit` | `ui` | Opens an interactive editor card for Daily Level-Up settings and card preview. |
+| `@grouchibot config dailylevelup reset` | *(none)* | Prompts for confirmation, then clears only Daily Level-Up settings. |
 
 ---
 
@@ -90,10 +94,27 @@ Running `@grouchibot config edit` (or `@grouchibot config ui`) posts a vertical 
 
 ## Resetting Configuration (`@grouchibot config reset`)
 
-Running `@grouchibot config reset` shows a summary of your current settings alongside the defaults they will revert to:
+Running `@grouchibot config reset` shows a summary of your current core settings alongside the defaults they will revert to:
 
 - Click **Confirm Reset** to reset Embed Color to `aqua`, Admin Roles to `None`, Blocked Roles to `None`, Party Divider Role to `Not set`, and both Fame/Defame Emojis to `Not set`.
 - Click **Cancel** to abort without changing anything.
+- **Daily Level-Up settings are kept separate:** `@grouchibot config reset` does not clear your Daily Level-Up channel, allowed roles, or message. Use `@grouchibot config dailylevelup reset` (or **Reset** inside `@grouchibot config dailylevelup edit`) when you only want to reset Daily Level-Up settings.
+
+---
+
+## Daily Level-Up Announcements (`@grouchibot config dailylevelup`)
+
+Server admins can configure daily `00:00 UTC` level-up summary posts using `@grouchibot config dailylevelup` (alias: `levelup`). See the [Daily Level-Up Announcements Guide](DailyLevelUp.md) for how character tracking, pagination, and scheduling work.
+
+Running `@grouchibot config dailylevelup edit` (or `ui`) opens a dedicated interactive card with:
+
+1. **Announcement Channel dropdown:** Select a text channel, announcement channel, or thread (or clear it to disable posting). The editor warns you if the bot lacks **Send Messages** (or **Send Messages in Threads**), **Embed Links**, or **Attach Files** in that channel.
+2. **Allowed Roles dropdown:** Select up to **25** roles whose members are eligible for the daily post (including `@everyone` if you want all members included).
+   - Both a channel **and** at least one allowed role are required for daily posts to be **Active**. If one is missing, the card displays an **Incomplete** status note.
+3. **Edit Message button:** Opens a modal to set a custom greeting (up to 500 characters, supporting standard and server emojis) or clear it back to `"Gz to our guildies who've leveled up"`.
+4. **Preview button:** Renders an ephemeral preview of today's live level-up card (or labeled sample rows if nobody leveled up yet today) using your server's embed color and custom message without posting to the channel or recording a daily post.
+5. **Reset button:** Prompts for ephemeral confirmation and clears only Daily Level-Up settings (disabling daily posts without affecting core server settings).
+6. **Done button:** Closes the editor and disables its controls.
 
 ---
 

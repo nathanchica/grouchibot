@@ -6,6 +6,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevelupRole
 from data.party.constants import PartyAccess, PartyCategory, PartyKind, PartyMembershipType
 from data.party.models import Party, PartyLeader, PartyMember
 from data.rotation.constants import ROTATION_DEFAULT_TEAM_NAME, RotationStatus
@@ -55,6 +56,35 @@ def make_server_config(
         party_divider_role_id=party_divider_role_id,
         fame_emoji_id=fame_emoji_id,
         defame_emoji_id=defame_emoji_id,
+        roles=roles,
+        created_at=created_at,
+        updated_at=updated_at,
+    )
+
+
+def make_daily_levelup_config(
+    *,
+    server_id: int = 111,
+    channel_id: int | None = None,
+    allowed_role_ids: tuple[int, ...] | list[int] = (),
+    message: str | None = None,
+    created_at: datetime = _DEFAULT_CREATED_AT,
+    updated_at: datetime = _DEFAULT_CREATED_AT,
+) -> ServerDailyLevelupConfig:
+    """Builds an in-memory `ServerDailyLevelupConfig` ORM model with explicit defaults and roles."""
+    roles = [
+        ServerDailyLevelupRole(
+            server_id=server_id,
+            role_id=role_id,
+            sort_order=idx,
+            created_at=created_at,
+        )
+        for idx, role_id in enumerate(allowed_role_ids)
+    ]
+    return ServerDailyLevelupConfig(
+        server_id=server_id,
+        channel_id=channel_id,
+        message=message,
         roles=roles,
         created_at=created_at,
         updated_at=updated_at,

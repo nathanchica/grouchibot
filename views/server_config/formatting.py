@@ -3,6 +3,7 @@ from typing import Final, assert_never
 
 import discord
 
+from data.daily_levelup.constants import DAILY_LEVELUP_MAX_ALLOWED_ROLES, DAILY_LEVELUP_MESSAGE_MAX_LENGTH
 from data.server_config.constants import DEFAULT_EMBED_COLOR
 from data.server_config.models import ServerConfig
 from services.server_config.errors import ServerConfigError, ServerConfigErrorCode, ServerConfigErrorContext
@@ -31,25 +32,31 @@ def format_emoji_display(*, emoji_value: str | None, guild: discord.Guild | None
     return emoji_value
 
 
-def _format_role_ids_display(
+def format_role_ids_display(
     *,
     role_ids: Sequence[int | str],
     guild: discord.Guild | None,
     empty_display: str,
+    show_everyone_label: bool = False,
 ) -> str:
-    """Formats configured role IDs for display in config embeds and views."""
+    """Formats configured role IDs for display in config embeds and views without pinging."""
     if not role_ids:
         return empty_display
     formatted: list[str] = []
     for role_id in role_ids:
-        if isinstance(role_id, int):
+        if isinstance(role_id, int) and not isinstance(role_id, bool):
             numeric_id: int | None = role_id
-        elif isinstance(role_id, str) and role_id.isdigit():
+        elif isinstance(role_id, str) and role_id.isascii() and role_id.isdigit():
             numeric_id = int(role_id)
         else:
             numeric_id = None
-        if guild is not None and numeric_id is not None and guild.get_role(numeric_id) is None:
-            formatted.append(f"Deleted role (`{role_id}`)")
+        if guild is not None and numeric_id is not None:
+            if show_everyone_label and numeric_id == guild.id:
+                formatted.append("@everyone")
+            elif guild.get_role(numeric_id) is None:
+                formatted.append(f"Deleted role (`{role_id}`)")
+            else:
+                formatted.append(f"<@&{role_id}>")
         else:
             formatted.append(f"<@&{role_id}>")
     return ", ".join(formatted)
@@ -57,7 +64,7 @@ def _format_role_ids_display(
 
 def format_admin_roles_display(*, role_ids: Sequence[int | str], guild: discord.Guild | None) -> str:
     """Formats configured admin role IDs for display in config embeds."""
-    return _format_role_ids_display(
+    return format_role_ids_display(
         role_ids=role_ids,
         guild=guild,
         empty_display="None *(defaults to Moderate Members / Administrator)*",
@@ -66,7 +73,7 @@ def format_admin_roles_display(*, role_ids: Sequence[int | str], guild: discord.
 
 def format_blocked_roles_display(*, role_ids: Sequence[int | str], guild: discord.Guild | None) -> str:
     """Formats configured blocked role IDs for display in config embeds and views."""
-    return _format_role_ids_display(
+    return format_role_ids_display(
         role_ids=role_ids,
         guild=guild,
         empty_display="None",
@@ -167,6 +174,14 @@ def format_server_config_error_message(*, error: ServerConfigError) -> str:
                 f"Cannot set <@&{ctx.role_id}> as the party divider role because it is at or above my highest role "
                 f"(<@&{ctx.bot_top_role_id}>). Move my role above it in Server Settings → Roles, then try again."
             )
+        case ServerConfigErrorCode.DAILY_LEVELUP_CHANNEL_INVALID:
+            return "Please select a text channel, announcement channel, or thread from this server."
+        case ServerConfigErrorCode.DAILY_LEVELUP_MESSAGE_TOO_LONG:
+            max_length = ctx.max_length or DAILY_LEVELUP_MESSAGE_MAX_LENGTH
+            return f"Daily level-up message must be at most {max_length} characters."
+        case ServerConfigErrorCode.DAILY_LEVELUP_TOO_MANY_ROLES:
+            max_roles = ctx.max_roles or DAILY_LEVELUP_MAX_ALLOWED_ROLES
+            return f"You can select at most {max_roles} allowed roles."
         case _:
             assert_never(error.code)
 
@@ -177,6 +192,7 @@ def build_server_config_embed(
     guild: discord.Guild | None,
     title: str = "Server Configuration",
     description: str | None = None,
+    daily_levelup_status: str | None = None,
 ) -> discord.Embed:
     """Builds a summary embed displaying a server's configured settings."""
     embed = discord.Embed(
@@ -214,6 +230,12 @@ def build_server_config_embed(
         value=format_emoji_display(emoji_value=config.defame_emoji_id, guild=guild),
         inline=False,
     )
+    if daily_levelup_status is not None:
+        embed.add_field(
+            name="Daily Level-Up",
+            value=daily_levelup_status,
+            inline=False,
+        )
     return embed
 
 
@@ -222,11 +244,12 @@ def build_server_config_reset_prompt_embed(
     config: ServerConfig,
     guild: discord.Guild | None,
 ) -> discord.Embed:
-    """Builds the confirmation prompt embed for resetting all server configuration settings."""
+    """Builds the confirmation prompt embed for resetting core server configuration settings."""
     return discord.Embed(
         title="Reset Server Configuration?",
         description=(
-            "This will reset all server settings back to their defaults.\n\n"
+            "This will reset core server settings back to their defaults. "
+            "Daily level-up settings are not affected.\n\n"
             f"- **Embed Color:** `{config.embed_color.value}` → `{DEFAULT_EMBED_COLOR.value}`\n"
             f"- **Admin Roles:** {format_admin_roles_display(role_ids=config.admin_role_ids, guild=guild)} "
             "→ `None`\n"

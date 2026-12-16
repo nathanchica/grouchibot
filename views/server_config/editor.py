@@ -10,7 +10,7 @@ from services.context import GuildContext
 from services.server_config.actions import process_emoji_picker_reaction
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR, SERVER_CONFIG_LOAD_ERROR
 from utils.emoji import extract_reaction_emoji
-from views.common import ViewContext, ViewContextMixin, format_user_restriction_notice
+from views.common import ViewContext, ViewContextMixin, format_user_restriction_notice, safe_edit_layout_view
 from views.server_config.controls import (
     AdminRolesSelect,
     BlockedRolesSelect,
@@ -371,12 +371,13 @@ class ServerConfigEditView(ViewContextMixin, discord.ui.LayoutView):
             return
 
     async def _safe_edit_view(self) -> None:
-        if self.message is None:
-            return
-        try:
-            await self.message.edit(view=self, allowed_mentions=discord.AllowedMentions.none())
-        except (discord.NotFound, discord.HTTPException):
-            logger.debug("Could not edit config editor message %s", getattr(self.message, "id", None))
+        await safe_edit_layout_view(
+            view=self,
+            is_ephemeral=False,
+            message=self.message,
+            interaction=None,
+            context_label="config editor",
+        )
 
     def sync_from_config(
         self,

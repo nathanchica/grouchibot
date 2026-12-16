@@ -78,7 +78,7 @@ DEFAULT_DAILY_LEVELUP_POST_LOCKS: Final[KeyedAsyncLock[tuple[int, date]]] = Keye
 _POST_RECORD_MAX_ATTEMPTS: Final[int] = 3
 _POST_RECORD_RETRY_DELAY_SECONDS: Final[float] = 0.25
 
-_REQUIRED_ANNOUNCEMENT_PERMISSIONS: Final[tuple[str, ...]] = (
+DAILY_LEVELUP_REQUIRED_PERMISSIONS: Final[tuple[str, ...]] = (
     "send_messages",
     "embed_links",
     "attach_files",
@@ -737,7 +737,7 @@ async def _post_guild_daily_levelups_locked(
     missing_permissions = get_missing_channel_permissions(
         guild=guild,
         channel=resolution.channel,
-        required_permissions=_REQUIRED_ANNOUNCEMENT_PERMISSIONS,
+        required_permissions=DAILY_LEVELUP_REQUIRED_PERMISSIONS,
     )
     if missing_permissions:
         logger.warning(
