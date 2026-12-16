@@ -1,12 +1,18 @@
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID
 
 from data.common.validators import ensure_utc_datetime
 from data.party.constants import PartyAccess, PartyKind
 from data.party.models import PartyMember
-from data.rotation.constants import MAX_STICKY_CLAIMABLE_GAPS, RotationCheckinStatus, RotationStatus
-from data.rotation.models import Rotation, RotationSlot, RotationTeam
+from data.rotation.constants import (
+    MAX_SHIFT_DURATION_HOURS,
+    MAX_STICKY_CLAIMABLE_GAPS,
+    RotationCheckinStatus,
+    RotationShiftSource,
+    RotationStatus,
+)
+from data.rotation.models import Rotation, RotationOptOut, RotationShift, RotationSlot, RotationTeam
 
 
 def _validate_positive_snowflake(value: int, *, field_name: str) -> None:
@@ -386,3 +392,99 @@ class SetRotationSlotPrioritiesResult:
     slot: RotationSlot
     priority_user_ids: tuple[int, ...]
     previous_priority_user_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RotationShiftWrite:
+    """Immutable descriptor for a new rotation shift row to insert."""
+
+    slot_id: UUID
+    user_id: int
+    start_utc: datetime
+    end_utc: datetime
+    source: RotationShiftSource
+    checkin_status: RotationCheckinStatus
+
+    def __post_init__(self) -> None:
+        _validate_positive_snowflake(self.user_id, field_name="user_id")
+        if not isinstance(self.source, RotationShiftSource):
+            raise ValueError("source must be a RotationShiftSource value")
+        if not isinstance(self.checkin_status, RotationCheckinStatus):
+            raise ValueError("checkin_status must be a RotationCheckinStatus value")
+
+        start_utc = ensure_utc_datetime(self.start_utc)
+        end_utc = ensure_utc_datetime(self.end_utc)
+        if end_utc <= start_utc:
+            raise ValueError("end_utc must be after start_utc")
+        if end_utc - start_utc > timedelta(hours=MAX_SHIFT_DURATION_HOURS):
+            raise ValueError(f"Shift duration cannot exceed {MAX_SHIFT_DURATION_HOURS} hours")
+
+        # Frozen dataclasses block normal assignment, so update normalized UTC timestamps via object.__setattr__.
+        object.__setattr__(self, "start_utc", start_utc)
+        object.__setattr__(self, "end_utc", end_utc)
+
+
+@dataclass(frozen=True, slots=True)
+class RotationShiftEndUpdate:
+    """Immutable descriptor for trimming or extending an existing shift's end_utc in place."""
+
+    shift_id: UUID
+    new_end_utc: datetime
+
+    def __post_init__(self) -> None:
+        new_end_utc = ensure_utc_datetime(self.new_end_utc)
+        object.__setattr__(self, "new_end_utc", new_end_utc)
+
+
+@dataclass(frozen=True, slots=True)
+class RotationSchedulingSnapshot:
+    """Batch-loaded scheduling snapshot for a rotation and its server-wide shift context."""
+
+    rotation: Rotation
+    rotation_shifts: tuple[RotationShift, ...] = ()
+    other_running_server_shifts: tuple[RotationShift, ...] = ()
+    opt_outs: tuple[RotationOptOut, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class RunningRotationRef:
+    """Lightweight reference to a running rotation ordered deterministically by start time."""
+
+    rotation_id: UUID
+    started_at: datetime | None
+
+    def __post_init__(self) -> None:
+        if self.started_at is not None:
+            object.__setattr__(self, "started_at", ensure_utc_datetime(self.started_at))
+
+
+@dataclass(frozen=True, slots=True)
+class SyncRotationShiftsResult:
+    """Outcome of applying a GiST-safe shift diff and optional horizon update to a running rotation."""
+
+    rotation: Rotation
+    deleted_count: int
+    updated_count: int
+    inserted_shifts: tuple[RotationShift, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class StartRotationResult:
+    """Outcome of atomically starting a rotation, clearing seeds, and inserting initial shifts."""
+
+    rotation: Rotation
+    cleared_seed_slot_ids: tuple[UUID, ...] = ()
+    inserted_shifts: tuple[RotationShift, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class StopRotationResult:
+    """Outcome of atomically stopping a rotation, truncating active shifts, and cleaning up state."""
+
+    rotation: Rotation
+    was_running: bool
+    truncated_shift_count: int = 0
+    deleted_future_shift_count: int = 0
+    cancelled_fill_request_ids: tuple[UUID, ...] = ()
+    deleted_opt_out_count: int = 0
+    previous_sticky_message_id: int | None = None
