@@ -114,6 +114,7 @@ class RotationCog(
         return await handle_slash_rotation_team_autocomplete(
             interaction=interaction,
             current=current,
+            scope="leader_or_admin",
         )
 
     async def _autocomplete_bound_slots(
@@ -124,6 +125,7 @@ class RotationCog(
         return await handle_slash_rotation_slot_autocomplete(
             interaction=interaction,
             current=current,
+            scope="leader_or_admin",
         )
 
     @app_commands.command(

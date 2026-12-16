@@ -43,6 +43,7 @@ from services.rotation.types import (
     EditRotationResult,
     RotationActionContext,
     RotationAutocompleteScope,
+    RotationChannelAutocompleteScope,
     RotationDeleteContext,
     RotationEditContext,
     RotationId,
@@ -313,6 +314,39 @@ async def load_rotation_autocomplete_candidates(
         status=status,
     )
     return list(list_page.entries)
+
+
+def validate_channel_autocomplete_args(
+    *,
+    user: discord.User | discord.Member | None,
+    scope: RotationChannelAutocompleteScope,
+    limit: int,
+    max_limit: int,
+) -> int:
+    """Validates channel-scoped autocomplete `scope`, `user`, and `limit`, returning the clamped limit."""
+    if scope not in ("all", "leader_or_admin"):
+        raise ValueError(f"Unsupported channel autocomplete scope {scope!r}")
+    if scope == "leader_or_admin" and user is None:
+        raise ValueError("user is required when scope is 'leader_or_admin'")
+    if isinstance(limit, bool) or limit <= 0:
+        raise ValueError("limit must be positive")
+    return min(limit, max_limit)
+
+
+async def resolve_channel_autocomplete_leader_id(
+    *,
+    ctx: GuildContext,
+    user: discord.User | discord.Member | None,
+    scope: RotationChannelAutocompleteScope,
+) -> int | None:
+    """Returns a `PartyLeader` filter user ID when `scope` requires leader or server admin access."""
+    if scope == "all":
+        return None
+    assert user is not None
+    # Server admins can manage every rotation in the guild; non-admins must be a leader of the bound rotation.
+    if await is_actor_server_admin(ctx=ctx, actor=user):
+        return None
+    return user.id
 
 
 async def create_server_rotation(

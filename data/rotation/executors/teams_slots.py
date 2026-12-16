@@ -1,14 +1,15 @@
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, exists, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from data.party.constants import PartyKind, PartyMembershipType
-from data.party.models import Party, PartyMember
+from data.party.models import Party, PartyLeader, PartyMember
 from data.rotation.constants import MAX_ROTATION_TEAMS, MAX_TEAM_SLOTS, RotationStatus
 from data.rotation.executors.common import (
     _escape_like_prefix,
@@ -245,6 +246,30 @@ async def select_rotation_slot(
     return await session.scalar(statement)
 
 
+def _bound_rotation_autocomplete_filters(
+    *,
+    server_id: int,
+    channel_id: int,
+    leader_user_id: int | None = None,
+) -> list[Any]:
+    """Builds shared channel-bound rotation filters with an optional PartyLeader membership check."""
+    filters: list[Any] = [
+        Party.server_id == server_id,
+        Party.channel_id == channel_id,
+        Party.channel_id.is_not(None),
+        Party.party_kind == PartyKind.ROTATION,
+    ]
+    if leader_user_id is not None:
+        # Restrict autocomplete results to rotations where the caller is an explicit PartyLeader.
+        filters.append(
+            exists().where(
+                PartyLeader.party_id == Rotation.id,
+                PartyLeader.user_id == leader_user_id,
+            )
+        )
+    return filters
+
+
 async def select_rotation_teams_autocomplete(
     *,
     session: AsyncSession,
@@ -252,6 +277,7 @@ async def select_rotation_teams_autocomplete(
     channel_id: int,
     query: str = "",
     limit: int = MAX_ROTATION_TEAMS,
+    leader_user_id: int | None = None,
 ) -> list[RotationTeamAutocompleteEntry]:
     """Selects channel-scoped team autocomplete candidates matching `query` case-insensitively.
 
@@ -261,6 +287,7 @@ async def select_rotation_teams_autocomplete(
         channel_id: Bound Discord text channel or thread ID.
         query: Optional case-insensitive substring filter matched against team names.
         limit: Maximum number of entries to return.
+        leader_user_id: Optional Discord user ID required to exist in `party_leaders` for the rotation.
 
     Returns:
         List of `RotationTeamAutocompleteEntry` records ordered by `sort_order` ascending.
@@ -276,10 +303,11 @@ async def select_rotation_teams_autocomplete(
         .join(Rotation, Rotation.id == RotationTeam.rotation_id)
         .join(Party, Party.id == Rotation.id)
         .where(
-            Party.server_id == server_id,
-            Party.channel_id == channel_id,
-            Party.channel_id.is_not(None),
-            Party.party_kind == PartyKind.ROTATION,
+            *_bound_rotation_autocomplete_filters(
+                server_id=server_id,
+                channel_id=channel_id,
+                leader_user_id=leader_user_id,
+            )
         )
     )
     cleaned_query = query.strip()
@@ -305,6 +333,7 @@ async def select_rotation_slots_autocomplete(
     channel_id: int,
     query: str = "",
     limit: int = MAX_TEAM_SLOTS,
+    leader_user_id: int | None = None,
 ) -> tuple[int, list[RotationSlotAutocompleteEntry]]:
     """Selects channel-scoped slot autocomplete candidates and total team count for `(server_id, channel_id)`.
 
@@ -314,6 +343,7 @@ async def select_rotation_slots_autocomplete(
         channel_id: Bound Discord text channel or thread ID.
         query: Optional case-insensitive substring filter matched against team and slot names.
         limit: Maximum number of entries to return.
+        leader_user_id: Optional Discord user ID required to exist in `party_leaders` for the rotation.
 
     Returns:
         Tuple of `(total_team_count, entries)` ordered by team and slot `sort_order` ascending.
@@ -325,10 +355,11 @@ async def select_rotation_slots_autocomplete(
         select(Rotation.id, _rotation_team_count_subquery().label("team_count"))
         .join(Party, Party.id == Rotation.id)
         .where(
-            Party.server_id == server_id,
-            Party.channel_id == channel_id,
-            Party.channel_id.is_not(None),
-            Party.party_kind == PartyKind.ROTATION,
+            *_bound_rotation_autocomplete_filters(
+                server_id=server_id,
+                channel_id=channel_id,
+                leader_user_id=leader_user_id,
+            )
         )
     )
     rotation_row = (await session.execute(rotation_statement)).one_or_none()

@@ -1,16 +1,17 @@
 import logging
 from collections.abc import Awaitable, Callable, Sequence
-from typing import Final
 
 import discord
 from discord import app_commands
 
 from data.metrics.constants import MetricOutcome
-from data.party.constants import PartyAccess
 from data.rotation.types import RotationListEntry
 from handlers.common import (
+    MAX_AUTOCOMPLETE_CHOICES,
+    build_aliased_autocomplete_choices,
+    build_autocomplete_choice,
     mark_command_error_outcome,
-    run_autocomplete_lookup,
+    run_guild_autocomplete_lookup,
     set_command_metric_outcome,
     validate_interaction_guild,
 )
@@ -26,6 +27,7 @@ from services.rotation.slots import load_slot_autocomplete_candidates
 from services.rotation.teams import load_team_autocomplete_candidates
 from services.rotation.types import (
     RotationAutocompleteScope,
+    RotationChannelAutocompleteScope,
     RotationRef,
     SlotAutocompleteResult,
     TeamAutocompleteCandidate,
@@ -41,9 +43,6 @@ from views.rotation.formatting.errors import format_rotation_error_message
 from views.rotation.formatting.notices import build_rotation_notice_embed
 
 logger = logging.getLogger(__name__)
-
-MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH: Final[int] = 100
-MAX_AUTOCOMPLETE_CHOICES: Final[int] = 25
 
 
 def resolve_interaction_channel_id(*, interaction: discord.Interaction) -> int | None:
@@ -112,21 +111,12 @@ async def send_ephemeral_embed(
     )
 
 
-def _truncate_autocomplete_label(*, label: str) -> str:
-    """Caps an autocomplete choice label at Discord's 100-character limit with an ellipsis."""
-    if len(label) <= MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH:
-        return label
-    return f"{label[: MAX_AUTOCOMPLETE_CHOICE_NAME_LENGTH - 1]}…"
-
-
 def build_rotation_autocomplete_choices(*, entries: Sequence[RotationListEntry]) -> list[app_commands.Choice[str]]:
     """Builds up to 25 Discord autocomplete choices displaying `alias [🔒] - Name`."""
-    choices: list[app_commands.Choice[str]] = []
-    for entry in entries[:MAX_ROTATION_AUTOCOMPLETE_RESULTS]:
-        lock = " 🔒" if entry.access == PartyAccess.PRIVATE else ""
-        label = _truncate_autocomplete_label(label=f"{entry.alias}{lock} - {entry.name}")
-        choices.append(app_commands.Choice(name=label, value=entry.alias))
-    return choices
+    return build_aliased_autocomplete_choices(
+        entries=entries,
+        limit=MAX_ROTATION_AUTOCOMPLETE_RESULTS,
+    )
 
 
 def build_team_autocomplete_choices(
@@ -135,11 +125,7 @@ def build_team_autocomplete_choices(
 ) -> list[app_commands.Choice[str]]:
     """Builds up to 25 Discord autocomplete choices for teams in the bound channel's rotation."""
     return [
-        app_commands.Choice(
-            name=_truncate_autocomplete_label(label=entry.name),
-            value=entry.name,
-        )
-        for entry in entries[:MAX_AUTOCOMPLETE_CHOICES]
+        build_autocomplete_choice(name=entry.name, value=entry.name) for entry in entries[:MAX_AUTOCOMPLETE_CHOICES]
     ]
 
 
@@ -149,13 +135,13 @@ def build_slot_autocomplete_choices(*, result: SlotAutocompleteResult) -> list[a
     for entry in result.entries[:MAX_AUTOCOMPLETE_CHOICES]:
         if result.is_multi_team:
             # Multi-team rotations encode the immutable slot UUID as value so duplicate or ':' names never collide.
-            label = _truncate_autocomplete_label(label=f"[{entry.team_name}] {entry.slot_name}")
+            label = f"[{entry.team_name}] {entry.slot_name}"
             value = str(entry.slot_id)
         else:
             # Single-team rotations pass the clean slot name directly for readable UX.
-            label = _truncate_autocomplete_label(label=entry.slot_name)
+            label = entry.slot_name
             value = entry.slot_name
-        choices.append(app_commands.Choice(name=label, value=value))
+        choices.append(build_autocomplete_choice(name=label, value=value))
     return choices
 
 
@@ -166,22 +152,16 @@ async def _run_channel_autocomplete[T](
     loader: Callable[[GuildContext, int], Awaitable[T]],
 ) -> T | None:
     """Runs a channel-scoped autocomplete lookup inside the 1.25s budget, returning None if invalid or timed out."""
-    # Step 1: Require a guild context and channel ID before scheduling any cache/DB lookup.
-    try:
-        ctx = GuildContext.from_interaction(interaction=interaction)
-    except ValueError:
-        return None
-
+    # Require a positive channel ID before creating any lookup coroutine or hitting the timeout wrapper.
     channel_id = resolve_interaction_channel_id(interaction=interaction)
     if channel_id is None:
         return None
 
-    # Step 2: Execute the lookup under the shared 1.25s autocomplete timeout guard.
-    return await run_autocomplete_lookup(
+    return await run_guild_autocomplete_lookup(
         interaction=interaction,
-        lookup=loader(ctx, channel_id),
         log=logger,
-        description=f"{target_label} (server={ctx.guild_id}, channel={channel_id})",
+        description=lambda ctx: f"{target_label} (server={ctx.guild_id}, channel={channel_id})",
+        loader=lambda ctx: loader(ctx, channel_id),
     )
 
 
@@ -192,21 +172,16 @@ async def handle_slash_rotation_alias_autocomplete(
     scope: RotationAutocompleteScope,
 ) -> list[app_commands.Choice[str]]:
     """Returns up to 25 rotation alias autocomplete choices within the 1.25s lookup budget."""
-    try:
-        ctx = GuildContext.from_interaction(interaction=interaction)
-    except ValueError:
-        return []
-
-    entries = await run_autocomplete_lookup(
+    entries = await run_guild_autocomplete_lookup(
         interaction=interaction,
-        lookup=load_rotation_autocomplete_candidates(
+        log=logger,
+        description=lambda ctx: f"rotation autocomplete candidates (scope={scope}, server={ctx.guild_id})",
+        loader=lambda ctx: load_rotation_autocomplete_candidates(
             ctx=ctx,
             user=interaction.user,
             scope=scope,
             prefix=current,
         ),
-        log=logger,
-        description=f"rotation autocomplete candidates (scope={scope}, server={ctx.guild_id})",
     )
     if entries is None:
         return []
@@ -217,6 +192,7 @@ async def handle_slash_rotation_team_autocomplete(
     *,
     interaction: discord.Interaction,
     current: str,
+    scope: RotationChannelAutocompleteScope = "leader_or_admin",
 ) -> list[app_commands.Choice[str]]:
     """Returns up to 25 team autocomplete choices for the interaction's bound rotation channel."""
     entries = await _run_channel_autocomplete(
@@ -225,6 +201,8 @@ async def handle_slash_rotation_team_autocomplete(
         loader=lambda ctx, channel_id: load_team_autocomplete_candidates(
             ctx=ctx,
             channel_id=channel_id,
+            user=interaction.user,
+            scope=scope,
             query=current,
         ),
     )
@@ -237,6 +215,7 @@ async def handle_slash_rotation_slot_autocomplete(
     *,
     interaction: discord.Interaction,
     current: str,
+    scope: RotationChannelAutocompleteScope = "leader_or_admin",
 ) -> list[app_commands.Choice[str]]:
     """Returns up to 25 slot autocomplete choices for the interaction's bound rotation channel."""
     result = await _run_channel_autocomplete(
@@ -245,6 +224,8 @@ async def handle_slash_rotation_slot_autocomplete(
         loader=lambda ctx, channel_id: load_slot_autocomplete_candidates(
             ctx=ctx,
             channel_id=channel_id,
+            user=interaction.user,
+            scope=scope,
             query=current,
         ),
     )

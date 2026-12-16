@@ -7,13 +7,13 @@ import pytest
 from discord import app_commands
 
 from data.metrics.constants import MetricOutcome
-from data.party.constants import PartyAccess
+from data.party.constants import PartyAccess, PartyKind
 from data.rotation.constants import (
     ROTATION_SLOT_NAME_MAX_LENGTH,
     ROTATION_TEAM_NAME_MAX_LENGTH,
     RotationStatus,
 )
-from data.rotation.types import RotationListEntry, RotationSlotAutocompleteEntry
+from data.rotation.types import CachedChannelBinding, RotationListEntry, RotationSlotAutocompleteEntry
 from handlers.common import get_command_metric_outcome
 from handlers.rotation.common import (
     handle_slash_rotation_alias_autocomplete,
@@ -144,16 +144,41 @@ async def test_team_autocomplete_formatting_fast_exit_and_timeout(caplog: pytest
     assert choices[0].value == "T" * 120
     assert choices[1] == app_commands.Choice(name="ch1", value="ch1")
     assert mock_load.await_args.kwargs["channel_id"] == 888
+    assert mock_load.await_args.kwargs["user"] is ix.user
+    assert mock_load.await_args.kwargs["scope"] == "leader_or_admin"
     assert mock_load.await_args.kwargs["query"] == "ch"
 
-    # Unbound channel fast-exit returns [] with zero DB autocomplete query calls.
+    # Unbound channel fast-exit returns [] with zero DB autocomplete query or admin checks.
     unbound_ix = make_interaction(channel_id=999)
     with (
         patch("services.rotation.teams.get_cached_channel_binding", new=AsyncMock(return_value=None)),
+        patch("services.rotation.rotations.is_actor_server_admin", new=AsyncMock()) as mock_admin,
         patch("services.rotation.teams.search_rotation_teams_autocomplete", new=AsyncMock()) as mock_search,
     ):
         assert await handle_slash_rotation_team_autocomplete(interaction=unbound_ix, current="ch") == []
+    mock_admin.assert_not_awaited()
     mock_search.assert_not_awaited()
+
+    # Non-leader/non-admin in a bound rotation channel queries with leader_user_id and gets [] when unauthorized.
+    bound_ix = make_interaction(channel_id=555, actor_id=333)
+    bound_binding = CachedChannelBinding(
+        server_id=111,
+        channel_id=555,
+        party_id=uuid4(),
+        party_kind=PartyKind.ROTATION,
+        alias="hene",
+        rotation_status=RotationStatus.STOPPED,
+    )
+    with (
+        patch("services.rotation.teams.get_cached_channel_binding", new=AsyncMock(return_value=bound_binding)),
+        patch("services.rotation.rotations.is_actor_server_admin", new=AsyncMock(return_value=False)),
+        patch(
+            "services.rotation.teams.search_rotation_teams_autocomplete",
+            new=AsyncMock(return_value=[]),
+        ) as mock_search,
+    ):
+        assert await handle_slash_rotation_team_autocomplete(interaction=bound_ix, current="ch") == []
+    assert mock_search.await_args.kwargs["leader_user_id"] == 333
 
     # Timeout marks DB_ERROR; unexpected error marks ERROR.
     timeout_ix = make_interaction()
@@ -215,6 +240,8 @@ async def test_slot_autocomplete_single_vs_multi_team_fast_exit_and_timeout(capl
 
     assert len(single_choices) == 25
     assert single_choices[0] == app_commands.Choice(name="Slot 0", value="Slot 0")
+    assert mock_single.await_args.kwargs["user"] is single_ix.user
+    assert mock_single.await_args.kwargs["scope"] == "leader_or_admin"
     assert mock_single.await_args.kwargs["query"] == "Slot"
 
     # Multi-team rotation emits `[team] slot` labels (<= 83 chars at max lengths) and UUID values.
@@ -267,14 +294,37 @@ async def test_slot_autocomplete_single_vs_multi_team_fast_exit_and_timeout(capl
     assert len(multi_choices[0].value) == 36
     assert multi_choices[1].name == "[Team:Alpha] Top:Left"
 
-    # Unbound channel fast-exit returns [] with zero DB autocomplete query calls.
+    # Unbound channel fast-exit returns [] with zero DB autocomplete query or admin checks.
     unbound_ix = make_interaction(channel_id=999)
     with (
         patch("services.rotation.slots.get_cached_channel_binding", new=AsyncMock(return_value=None)),
+        patch("services.rotation.rotations.is_actor_server_admin", new=AsyncMock()) as mock_admin,
         patch("services.rotation.slots.search_rotation_slots_autocomplete", new=AsyncMock()) as mock_search,
     ):
         assert await handle_slash_rotation_slot_autocomplete(interaction=unbound_ix, current="top") == []
+    mock_admin.assert_not_awaited()
     mock_search.assert_not_awaited()
+
+    # Non-leader/non-admin in a bound rotation channel queries with leader_user_id and gets [] when unauthorized.
+    bound_ix = make_interaction(channel_id=555, actor_id=333)
+    bound_binding = CachedChannelBinding(
+        server_id=111,
+        channel_id=555,
+        party_id=uuid4(),
+        party_kind=PartyKind.ROTATION,
+        alias="hene",
+        rotation_status=RotationStatus.STOPPED,
+    )
+    with (
+        patch("services.rotation.slots.get_cached_channel_binding", new=AsyncMock(return_value=bound_binding)),
+        patch("services.rotation.rotations.is_actor_server_admin", new=AsyncMock(return_value=False)),
+        patch(
+            "services.rotation.slots.search_rotation_slots_autocomplete",
+            new=AsyncMock(return_value=(0, [])),
+        ) as mock_search,
+    ):
+        assert await handle_slash_rotation_slot_autocomplete(interaction=bound_ix, current="top") == []
+    assert mock_search.await_args.kwargs["leader_user_id"] == 333
 
     # Timeout marks DB_ERROR; unexpected error marks ERROR.
     timeout_ix = make_interaction()

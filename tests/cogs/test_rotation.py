@@ -255,7 +255,11 @@ async def test_autocomplete_callbacks_delegate_to_handler():
     ) as mock_team_ac:
         team_result = await cog._autocomplete_bound_teams(interaction, "ch")
     assert team_result == team_sentinel
-    mock_team_ac.assert_awaited_once_with(interaction=interaction, current="ch")
+    mock_team_ac.assert_awaited_once_with(
+        interaction=interaction,
+        current="ch",
+        scope="leader_or_admin",
+    )
 
     slot_sentinel = [app_commands.Choice(name="Top", value="Top")]
     with patch(
@@ -264,7 +268,11 @@ async def test_autocomplete_callbacks_delegate_to_handler():
     ) as mock_slot_ac:
         slot_result = await cog._autocomplete_bound_slots(interaction, "To")
     assert slot_result == slot_sentinel
-    mock_slot_ac.assert_awaited_once_with(interaction=interaction, current="To")
+    mock_slot_ac.assert_awaited_once_with(
+        interaction=interaction,
+        current="To",
+        scope="leader_or_admin",
+    )
 
 
 async def test_slash_callbacks_delegate_to_handlers():

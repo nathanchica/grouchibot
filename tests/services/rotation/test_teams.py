@@ -369,4 +369,37 @@ async def test_load_team_autocomplete_candidates_fast_exits_and_maps_results(
         channel_id=CHANNEL_ID_1,
         query="tea",
         limit=MAX_ROTATION_TEAMS,
+        leader_user_id=None,
     )
+
+    # leader_or_admin scope validates user/scope and applies leader_user_id for non-admins.
+    with pytest.raises(ValueError, match="Unsupported channel autocomplete scope"):
+        await load_team_autocomplete_candidates(ctx=ctx, channel_id=CHANNEL_ID_1, scope="admin")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="user is required"):
+        await load_team_autocomplete_candidates(ctx=ctx, channel_id=CHANNEL_ID_1, scope="leader_or_admin")
+
+    non_admin = make_member(user_id=USER_2_ID)
+    admin_spy = AsyncMock(return_value=False)
+    monkeypatch.setattr(rotations_service, "is_actor_server_admin", admin_spy)
+    search_mock.reset_mock()
+    await load_team_autocomplete_candidates(
+        ctx=ctx,
+        channel_id=CHANNEL_ID_1,
+        user=non_admin,
+        scope="leader_or_admin",
+        query="ch",
+    )
+    admin_spy.assert_awaited_once_with(ctx=ctx, actor=non_admin)
+    assert search_mock.await_args.kwargs["leader_user_id"] == USER_2_ID
+
+    admin_user = make_member(user_id=ADMIN_ID, role_ids=(ADMIN_ROLE_ID,))
+    monkeypatch.setattr(rotations_service, "is_actor_server_admin", AsyncMock(return_value=True))
+    search_mock.reset_mock()
+    await load_team_autocomplete_candidates(
+        ctx=ctx,
+        channel_id=CHANNEL_ID_1,
+        user=admin_user,
+        scope="leader_or_admin",
+        query="ch",
+    )
+    assert search_mock.await_args.kwargs["leader_user_id"] is None

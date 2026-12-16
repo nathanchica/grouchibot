@@ -296,18 +296,30 @@ async def test_select_rotation_teams_and_slots_autocomplete():
         channel_id=555,
         query="100%_\\",
         limit=10,
+        leader_user_id=222,
     )
     assert team_entries == [RotationTeamAutocompleteEntry(team_id=tid, name="CH19", sort_order=1)]
     team_ac_sql, team_ac_params = _compile_pg(session.execute.await_args.args[0])
     assert PartyKind.ROTATION in team_ac_params.values()
     assert "%100\\%\\_\\\\%" in team_ac_params.values()
+    assert 222 in team_ac_params.values()
+    assert "EXISTS" in team_ac_sql
+    assert "party_leaders" in team_ac_sql
     assert "ILIKE" in team_ac_sql
 
     session.execute.reset_mock()
     rot_res = MagicMock()
     rot_res.one_or_none.return_value = None
     session.execute.return_value = rot_res
-    assert await select_rotation_slots_autocomplete(session=session, server_id=111, channel_id=555) == (0, [])
+    assert await select_rotation_slots_autocomplete(
+        session=session,
+        server_id=111,
+        channel_id=555,
+        leader_user_id=222,
+    ) == (0, [])
+    slot_rot_sql, slot_rot_params = _compile_pg(session.execute.await_args.args[0])
+    assert 222 in slot_rot_params.values()
+    assert "party_leaders" in slot_rot_sql
 
     session.execute.reset_mock()
     rot_found = MagicMock()

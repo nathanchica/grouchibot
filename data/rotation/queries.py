@@ -289,6 +289,7 @@ async def search_rotation_teams_autocomplete(
     channel_id: SnowflakeInput,
     query: str = "",
     limit: int = MAX_ROTATION_TEAMS,
+    leader_user_id: SnowflakeInput | None = None,
 ) -> list[RotationTeamAutocompleteEntry]:
     """Searches teams in the rotation bound to `(server_id, channel_id)` for slash autocomplete.
 
@@ -297,6 +298,7 @@ async def search_rotation_teams_autocomplete(
         channel_id: Bound Discord text channel or thread ID.
         query: Optional case-insensitive substring filter matched against team names.
         limit: Maximum number of entries to return.
+        leader_user_id: Optional Discord user ID required to exist in `party_leaders` for the rotation.
 
     Returns:
         List of `RotationTeamAutocompleteEntry` records ordered by `sort_order` ascending.
@@ -306,6 +308,7 @@ async def search_rotation_teams_autocomplete(
         channel_id=channel_id,
         query=query,
         limit=limit,
+        leader_user_id=leader_user_id,
     )
 
 
@@ -315,6 +318,7 @@ async def search_rotation_slots_autocomplete(
     channel_id: SnowflakeInput,
     query: str = "",
     limit: int = MAX_TEAM_SLOTS,
+    leader_user_id: SnowflakeInput | None = None,
 ) -> tuple[int, list[RotationSlotAutocompleteEntry]]:
     """Searches slots in the rotation bound to `(server_id, channel_id)` for slash autocomplete.
 
@@ -323,6 +327,7 @@ async def search_rotation_slots_autocomplete(
         channel_id: Bound Discord text channel or thread ID.
         query: Optional case-insensitive substring filter matched against team and slot names.
         limit: Maximum number of entries to return.
+        leader_user_id: Optional Discord user ID required to exist in `party_leaders` for the rotation.
 
     Returns:
         Tuple of `(total_team_count, entries)` ordered by team and slot `sort_order` ascending.
@@ -332,4 +337,5 @@ async def search_rotation_slots_autocomplete(
         channel_id=channel_id,
         query=query,
         limit=limit,
+        leader_user_id=leader_user_id,
     )

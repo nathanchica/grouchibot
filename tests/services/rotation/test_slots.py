@@ -463,6 +463,42 @@ async def test_load_slot_autocomplete_and_team_inspector(
     auto_res = await load_slot_autocomplete_candidates(ctx=ctx, channel_id=CHANNEL_ID_1, query="m")
     assert auto_res.is_multi_team is True
     assert len(auto_res.entries) == 1
+    assert search_mock.await_args.kwargs["leader_user_id"] is None
+
+    # leader_or_admin scope validates user/scope and applies leader_user_id for non-admins.
+    with pytest.raises(ValueError, match="Unsupported channel autocomplete scope"):
+        await load_slot_autocomplete_candidates(ctx=ctx, channel_id=CHANNEL_ID_1, scope="admin")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="user is required"):
+        await load_slot_autocomplete_candidates(ctx=ctx, channel_id=CHANNEL_ID_1, scope="leader_or_admin")
+
+    non_admin = make_member(user_id=USER_2_ID)
+    monkeypatch.setattr(rotations_service, "is_actor_server_admin", AsyncMock(return_value=False))
+    search_mock.reset_mock()
+    search_mock.return_value = (0, [])
+    denied_res = await load_slot_autocomplete_candidates(
+        ctx=ctx,
+        channel_id=CHANNEL_ID_1,
+        user=non_admin,
+        scope="leader_or_admin",
+        query="m",
+    )
+    assert denied_res.is_multi_team is False
+    assert denied_res.entries == ()
+    assert search_mock.await_args.kwargs["leader_user_id"] == USER_2_ID
+
+    admin_user = make_member(user_id=ADMIN_ID, role_ids=(ADMIN_ROLE_ID,))
+    monkeypatch.setattr(rotations_service, "is_actor_server_admin", AsyncMock(return_value=True))
+    search_mock.reset_mock()
+    search_mock.return_value = (2, [])
+    admin_res = await load_slot_autocomplete_candidates(
+        ctx=ctx,
+        channel_id=CHANNEL_ID_1,
+        user=admin_user,
+        scope="leader_or_admin",
+        query="m",
+    )
+    assert admin_res.is_multi_team is True
+    assert search_mock.await_args.kwargs["leader_user_id"] is None
 
     # Team inspector resolves leaders + seeded/active holders via one atomic snapshot query.
     rot_id = uuid4()

@@ -8,7 +8,7 @@ from data.metrics.constants import MetricOutcome
 from handlers.common import (
     extract_namespace_user_id,
     mark_command_error_outcome,
-    run_autocomplete_lookup,
+    run_guild_autocomplete_lookup,
     set_command_metric_outcome,
     validate_interaction_guild,
 )
@@ -93,15 +93,12 @@ async def handle_slash_party_alias_autocomplete(
     exclude_alias: str | None = None,
 ) -> list[app_commands.Choice[str]]:
     """Returns up to 25 context-aware party alias autocomplete choices for the active guild."""
-    try:
-        ctx = GuildContext.from_interaction(interaction=interaction)
-    except ValueError:
-        return []
-
     normalized_exclude = exclude_alias.strip().lower() if exclude_alias is not None else ""
-    entries = await run_autocomplete_lookup(
+    entries = await run_guild_autocomplete_lookup(
         interaction=interaction,
-        lookup=load_party_autocomplete_candidates(
+        log=logger,
+        description=lambda ctx: f"party autocomplete candidates (scope={scope}, server={ctx.guild_id})",
+        loader=lambda ctx: load_party_autocomplete_candidates(
             ctx=ctx,
             user=interaction.user,
             scope=scope,
@@ -109,8 +106,6 @@ async def handle_slash_party_alias_autocomplete(
             member_user_id=member_user_id,
             exclude_alias=normalized_exclude or None,
         ),
-        log=logger,
-        description=f"party autocomplete candidates (scope={scope}, server={ctx.guild_id})",
     )
     if entries is None:
         return []

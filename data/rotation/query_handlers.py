@@ -396,6 +396,7 @@ async def handle_search_rotation_teams_autocomplete(
     channel_id: SnowflakeInput,
     query: str = "",
     limit: int = MAX_ROTATION_TEAMS,
+    leader_user_id: SnowflakeInput | None = None,
 ) -> list[RotationTeamAutocompleteEntry]:
     """Validates args and searches channel-bound rotation teams for autocomplete."""
     params = SearchRotationTeamsInput(
@@ -403,6 +404,7 @@ async def handle_search_rotation_teams_autocomplete(
         channel_id=channel_id,
         query=query,
         limit=limit,
+        leader_user_id=leader_user_id,
     )
 
     async def _read(session: AsyncSession) -> list[RotationTeamAutocompleteEntry]:
@@ -412,6 +414,7 @@ async def handle_search_rotation_teams_autocomplete(
             channel_id=params.channel_id,
             query=params.query,
             limit=params.limit,
+            leader_user_id=params.leader_user_id,
         )
 
     return await run_read(_read)
@@ -423,6 +426,7 @@ async def handle_search_rotation_slots_autocomplete(
     channel_id: SnowflakeInput,
     query: str = "",
     limit: int = MAX_TEAM_SLOTS,
+    leader_user_id: SnowflakeInput | None = None,
 ) -> tuple[int, list[RotationSlotAutocompleteEntry]]:
     """Validates args and searches channel-bound rotation slots for autocomplete."""
     params = SearchRotationSlotsInput(
@@ -430,6 +434,7 @@ async def handle_search_rotation_slots_autocomplete(
         channel_id=channel_id,
         query=query,
         limit=limit,
+        leader_user_id=leader_user_id,
     )
 
     async def _read(session: AsyncSession) -> tuple[int, list[RotationSlotAutocompleteEntry]]:
@@ -439,6 +444,7 @@ async def handle_search_rotation_slots_autocomplete(
             channel_id=params.channel_id,
             query=params.query,
             limit=params.limit,
+            leader_user_id=params.leader_user_id,
         )
 
     return await run_read(_read)
