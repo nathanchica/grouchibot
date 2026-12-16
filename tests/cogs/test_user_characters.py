@@ -5,6 +5,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from cogs.user_characters import UserCharactersCog, setup
+from utils.interactions import SLASH_DEFER_POLICY_EXTRA_KEY, SlashDeferPolicy
 
 
 def _make_bot() -> MagicMock:
@@ -27,6 +28,7 @@ async def test_setup_registers_user_characters_cog_slash_group_autocomplete_and_
 
     add_cmd = slash_group.get_command("add")
     assert isinstance(add_cmd, app_commands.Command)
+    assert add_cmd.extras[SLASH_DEFER_POLICY_EXTRA_KEY] is SlashDeferPolicy.EPHEMERAL
     assert [(p.name, p.required, p.type) for p in add_cmd.parameters] == [
         ("character_name", True, discord.AppCommandOptionType.string),
         ("user", False, discord.AppCommandOptionType.user),
@@ -34,6 +36,7 @@ async def test_setup_registers_user_characters_cog_slash_group_autocomplete_and_
 
     remove_cmd = slash_group.get_command("remove")
     assert isinstance(remove_cmd, app_commands.Command)
+    assert remove_cmd.extras[SLASH_DEFER_POLICY_EXTRA_KEY] is SlashDeferPolicy.EPHEMERAL
     assert [(p.name, p.required, p.type) for p in remove_cmd.parameters] == [
         ("character_name", True, discord.AppCommandOptionType.string),
         ("user", False, discord.AppCommandOptionType.user),
@@ -42,12 +45,14 @@ async def test_setup_registers_user_characters_cog_slash_group_autocomplete_and_
 
     list_cmd = slash_group.get_command("list")
     assert isinstance(list_cmd, app_commands.Command)
+    assert list_cmd.extras[SLASH_DEFER_POLICY_EXTRA_KEY] is SlashDeferPolicy.PUBLIC
     assert [(p.name, p.required, p.type) for p in list_cmd.parameters] == [
         ("user", False, discord.AppCommandOptionType.user),
     ]
 
     view_cmd = slash_group.get_command("view")
     assert isinstance(view_cmd, app_commands.Command)
+    assert view_cmd.extras[SLASH_DEFER_POLICY_EXTRA_KEY] is SlashDeferPolicy.PUBLIC
     assert [(p.name, p.required, p.type) for p in view_cmd.parameters] == [
         ("character_name", True, discord.AppCommandOptionType.string),
     ]

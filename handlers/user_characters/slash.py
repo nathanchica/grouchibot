@@ -28,11 +28,12 @@ from services.user_characters.actions import (
 from services.user_characters.errors import UserCharactersError
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import (
+    edit_ephemeral_deferred_error,
+    edit_original_view,
     ensure_interaction_deferred,
     get_interaction_deferred_mode,
     send_deferred_ephemeral_notice,
     send_ephemeral_followup_error,
-    send_followup_view,
 )
 from views.common import ViewContext
 from views.user_characters.character_view import CharacterView
@@ -178,7 +179,7 @@ async def handle_slash_characters_add(
             return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await ensure_interaction_deferred(interaction=interaction)
+    await ensure_interaction_deferred(interaction=interaction, ephemeral=True)
     try:
         prepared = await prepare_add_user_character(
             user=target if target is not None else interaction.user,
@@ -189,11 +190,11 @@ async def handle_slash_characters_add(
         embed_color = await get_embed_color(guild_id=ctx.guild_id)
     except AdminPermissionError:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await send_ephemeral_followup_error(interaction=interaction, message=ADMIN_PERMISSION_ERROR)
+        await edit_ephemeral_deferred_error(interaction=interaction, message=ADMIN_PERMISSION_ERROR)
         return
     except UserCharactersError as err:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await send_ephemeral_followup_error(
+        await edit_ephemeral_deferred_error(
             interaction=interaction,
             message=format_user_characters_error_message(error=err, target_user_id=target_user_id),
         )
@@ -205,7 +206,7 @@ async def handle_slash_characters_add(
             target_user_id if target_user_id is not None else interaction.user.id,
             ctx.guild_id,
         )
-        await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
+        await edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
     view_ctx = ViewContext.from_interaction(
@@ -215,9 +216,11 @@ async def handle_slash_characters_add(
     view = CharacterRegisterConfirmView(
         view_ctx=view_ctx,
         prepared=prepared,
+        is_ephemeral=True,
+        interaction=interaction,
         target_user=target,
     )
-    view.message = await send_followup_view(interaction=interaction, view=view)
+    await edit_original_view(interaction=interaction, view=view)
 
 
 async def handle_slash_characters_remove(
@@ -244,7 +247,7 @@ async def handle_slash_characters_remove(
             return
 
     ctx = GuildContext.from_interaction(interaction=interaction)
-    await ensure_interaction_deferred(interaction=interaction)
+    await ensure_interaction_deferred(interaction=interaction, ephemeral=True)
     try:
         result = await remove_user_character(
             user=target if target is not None else interaction.user,
@@ -254,11 +257,11 @@ async def handle_slash_characters_remove(
         )
     except AdminPermissionError:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await send_ephemeral_followup_error(interaction=interaction, message=ADMIN_PERMISSION_ERROR)
+        await edit_ephemeral_deferred_error(interaction=interaction, message=ADMIN_PERMISSION_ERROR)
         return
     except UserCharactersError as err:
         set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
-        await send_ephemeral_followup_error(
+        await edit_ephemeral_deferred_error(
             interaction=interaction,
             message=format_user_characters_error_message(error=err, target_user_id=target_user_id),
         )
@@ -270,11 +273,11 @@ async def handle_slash_characters_remove(
             target_user_id if target_user_id is not None else interaction.user.id,
             ctx.guild_id,
         )
-        await send_ephemeral_followup_error(interaction=interaction, message=GENERIC_ERROR)
+        await edit_ephemeral_deferred_error(interaction=interaction, message=GENERIC_ERROR)
         return
 
-    await interaction.followup.send(
-        format_character_removed_message(result=result, target_user_id=target_user_id),
+    await interaction.edit_original_response(
+        content=format_character_removed_message(result=result, target_user_id=target_user_id),
         allowed_mentions=discord.AllowedMentions.none(),
     )
 
