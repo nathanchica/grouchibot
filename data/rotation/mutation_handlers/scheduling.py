@@ -2,17 +2,10 @@ from collections.abc import Iterable, Sequence
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.client import ClientCacheScope
-from data.common.errors import (
-    RotationNoSlotsError,
-    RotationShiftConflictError,
-    RotationStatusConflictError,
-    get_pg_constraint_name,
-    is_exclusion_violation,
-)
+from data.common.errors import RotationNoSlotsError
 from data.common.types import UNSET, SnowflakeInput, UUIDInput
 from data.rotation.cache import set_cached_rotation_status
 from data.rotation.constants import RotationStatus
@@ -20,7 +13,9 @@ from data.rotation.executors import scheduling as scheduling_executors
 from data.rotation.models import RotationShift
 from data.rotation.mutation_handlers.common import (
     LockedRotationContext,
+    guard_shift_exclusion_errors,
     reload_rotation_after_write,
+    require_rotation_status,
     run_locked_rotation_tx,
 )
 from data.rotation.types import (
@@ -37,13 +32,6 @@ from data.rotation.validators import (
 )
 
 
-def _translate_shift_exclusion_error(*, err: IntegrityError) -> RotationShiftConflictError | None:
-    """Translates PostgreSQL `23P01` exclusion violations on `rotation_shifts` into `RotationShiftConflictError`."""
-    if not is_exclusion_violation(exc=err):
-        return None
-    return RotationShiftConflictError(constraint_name=get_pg_constraint_name(exc=err))
-
-
 async def _apply_shift_diff_or_raise_conflict(
     *,
     session: AsyncSession,
@@ -55,7 +43,7 @@ async def _apply_shift_diff_or_raise_conflict(
     new_shifts: Sequence[RotationShiftWrite] = (),
 ) -> tuple[int, int, list[RotationShift]]:
     """Applies a shift diff and translates PostgreSQL `23P01` exclusion errors into `RotationShiftConflictError`."""
-    try:
+    with guard_shift_exclusion_errors():
         return await scheduling_executors.apply_rotation_shift_diff(
             session=session,
             rotation_id=rotation_id,
@@ -65,11 +53,6 @@ async def _apply_shift_diff_or_raise_conflict(
             end_updates=end_updates,
             new_shifts=new_shifts,
         )
-    except IntegrityError as err:
-        translated = _translate_shift_exclusion_error(err=err)
-        if translated is not None:
-            raise translated from err
-        raise
 
 
 async def handle_sync_rotation_shifts(
@@ -95,11 +78,7 @@ async def handle_sync_rotation_shifts(
 
     async def _operation(ctx: LockedRotationContext) -> SyncRotationShiftsResult:
         # Step 1: Ensure only running rotations accept live shift sync diffs.
-        if ctx.rotation.status is not RotationStatus.RUNNING:
-            raise RotationStatusConflictError(
-                current_status=ctx.rotation.status,
-                expected_status=RotationStatus.RUNNING,
-            )
+        require_rotation_status(rotation=ctx.rotation, expected_status=RotationStatus.RUNNING)
 
         # Step 2: Apply deletes, trims, extensions, and inserts in GiST-safe order.
         deleted_count, updated_count, inserted_shifts = await _apply_shift_diff_or_raise_conflict(
@@ -170,11 +149,7 @@ async def handle_start_rotation_schedule(
 
     async def _operation(ctx: LockedRotationContext) -> StartRotationResult:
         # Step 1: Guard lifecycle state and ensure at least one slot exists before writing shifts.
-        if ctx.rotation.status is not RotationStatus.STOPPED:
-            raise RotationStatusConflictError(
-                current_status=ctx.rotation.status,
-                expected_status=RotationStatus.STOPPED,
-            )
+        require_rotation_status(rotation=ctx.rotation, expected_status=RotationStatus.STOPPED)
 
         total_slots = sum(len(team.slots) for team in ctx.rotation.teams)
         if total_slots < 1:
@@ -263,10 +238,7 @@ async def handle_stop_rotation_schedule(
     async def _operation(ctx: LockedRotationContext) -> StopRotationResult:
         if ctx.rotation.status is RotationStatus.STOPPED:
             if not params.allow_already_stopped:
-                raise RotationStatusConflictError(
-                    current_status=ctx.rotation.status,
-                    expected_status=RotationStatus.RUNNING,
-                )
+                require_rotation_status(rotation=ctx.rotation, expected_status=RotationStatus.RUNNING)
             return StopRotationResult(
                 rotation=ctx.rotation,
                 was_running=False,

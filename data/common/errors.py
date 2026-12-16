@@ -1,5 +1,6 @@
-from datetime import date
+from datetime import date, datetime
 from typing import Final, Literal
+from uuid import UUID
 
 from psycopg import errors as psycopg_errors
 from sqlalchemy.exc import (
@@ -288,6 +289,73 @@ class RotationShiftConflictError(ValueError):
         else:
             message = "Shift write conflicts with existing scheduled shift"
         super().__init__(message)
+
+
+class RotationSlotSeedConflictError(ValueError):
+    """Raised when pre-seeding a slot with a user who is already seeded on another slot in the rotation."""
+
+    def __init__(
+        self,
+        *,
+        user_id: int,
+        existing_slot_id: UUID,
+        existing_slot_name: str,
+        existing_team_name: str,
+    ) -> None:
+        self.user_id = user_id
+        self.existing_slot_id = existing_slot_id
+        self.existing_slot_name = existing_slot_name
+        self.existing_team_name = existing_team_name
+        super().__init__(
+            f"User '{user_id}' is already seeded on slot '{existing_slot_name}' in team '{existing_team_name}'"
+        )
+
+
+class RotationShiftOverlapError(ValueError):
+    """Raised when a manual slot override would overlap an existing shift for the user on the same server."""
+
+    def __init__(
+        self,
+        *,
+        user_id: int,
+        conflict_rotation_id: UUID,
+        conflict_alias: str,
+        conflict_team_name: str,
+        conflict_slot_name: str,
+        conflict_start_utc: datetime,
+        conflict_end_utc: datetime,
+        is_same_rotation: bool,
+    ) -> None:
+        self.user_id = user_id
+        self.conflict_rotation_id = conflict_rotation_id
+        self.conflict_alias = conflict_alias
+        self.conflict_team_name = conflict_team_name
+        self.conflict_slot_name = conflict_slot_name
+        self.conflict_start_utc = conflict_start_utc
+        self.conflict_end_utc = conflict_end_utc
+        self.is_same_rotation = is_same_rotation
+        super().__init__(
+            f"User '{user_id}' already holds an overlapping shift on '{conflict_alias}' "
+            f"({conflict_team_name} / {conflict_slot_name})"
+        )
+
+
+class RotationSlotAlreadyOpenError(ValueError):
+    """Raised when attempting to unassign a slot that already has no scheduled shift at the target time."""
+
+    def __init__(self, *, slot_id: UUID, target_utc: datetime) -> None:
+        self.slot_id = slot_id
+        self.target_utc = target_utc
+        super().__init__(f"Slot '{slot_id}' has no scheduled shift at {target_utc.isoformat()}")
+
+
+class RotationSwapNoActiveHolderError(ValueError):
+    """Raised when neither slot in a swap has an active shift holder at the current time."""
+
+    def __init__(self, *, slot_a_id: UUID, slot_b_id: UUID) -> None:
+        self.slot_a_id = slot_a_id
+        self.slot_b_id = slot_b_id
+        super().__init__(f"Neither slot '{slot_a_id}' nor '{slot_b_id}' has an active shift holder")
 
 
 def get_pg_sqlstate(*, exc: BaseException) -> str | None:

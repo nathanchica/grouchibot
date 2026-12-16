@@ -16,6 +16,7 @@ from data.common.validators import ensure_utc_datetime
 from data.party.constants import PartyMembershipType
 from data.party.models import PartyMember
 from data.rotation.constants import RotationStatus
+from data.rotation.grid import SHIFT_STEP
 from data.rotation.models import Rotation, RotationOptOut, RotationShift
 from data.rotation.mutations import sync_rotation_shifts
 from data.rotation.queries import get_rotation_scheduling_snapshot
@@ -40,7 +41,6 @@ from services.rotation.engine import (
     compute_rotation_schedule,
 )
 from services.rotation.grid import (
-    SHIFT_STEP,
     compute_default_recompute_start_utc,
     compute_horizon_end_utc,
     intervals_to_portion,

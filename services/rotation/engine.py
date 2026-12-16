@@ -13,7 +13,8 @@ from data.rotation.constants import (
     RotationCheckinStatus,
     RotationShiftSource,
 )
-from services.rotation.grid import build_schedule_blocks, is_on_30m_grid, round_nearest_30m
+from data.rotation.grid import is_on_30m_grid, round_nearest_30m
+from services.rotation.grid import build_schedule_blocks
 
 ROTATION_MIN_AUTO_SHIFT_MINUTES: Final[int] = 60
 ROTATION_START_IMMINENT_MINUTES: Final[int] = 10

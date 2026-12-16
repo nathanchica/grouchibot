@@ -1,4 +1,5 @@
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
@@ -10,14 +11,28 @@ from data.client import ClientCacheScope
 from data.common.errors import (
     DuplicateRecordError,
     PartyChannelAlreadyAssignedError,
+    RotationShiftConflictError,
+    RotationStatusConflictError,
+    get_pg_constraint_name,
+    is_exclusion_violation,
     is_unique_violation,
 )
 from data.common.retry import run_transaction
 from data.common.types import UNSET, UnsetType
 from data.rotation.cache import run_rotation_channel_mutation
+from data.rotation.constants import RotationStatus
 from data.rotation.executors import common as common_executors
 from data.rotation.executors import rotations as rotation_executors
 from data.rotation.models import Rotation, RotationSlot, RotationTeam
+
+
+@dataclass(frozen=True, slots=True)
+class LockedRotationContext:
+    """Holds the locked `Rotation` row and active session for a single transaction."""
+
+    session: AsyncSession
+    curr_time: datetime
+    rotation: Rotation
 
 
 def translate_rotation_unique_error(
@@ -78,6 +93,34 @@ def translate_slot_unique_error(
     return None
 
 
+def translate_shift_exclusion_error(*, err: IntegrityError) -> RotationShiftConflictError | None:
+    """Translates PostgreSQL `23P01` exclusion violations on `rotation_shifts` into `RotationShiftConflictError`."""
+    if not is_exclusion_violation(exc=err):
+        return None
+    return RotationShiftConflictError(constraint_name=get_pg_constraint_name(exc=err))
+
+
+@contextmanager
+def guard_shift_exclusion_errors() -> Iterator[None]:
+    """Translates PostgreSQL `23P01` shift exclusion violations into `RotationShiftConflictError`."""
+    try:
+        yield
+    except IntegrityError as err:
+        translated = translate_shift_exclusion_error(err=err)
+        if translated is not None:
+            raise translated from err
+        raise
+
+
+def require_rotation_status(*, rotation: Rotation, expected_status: RotationStatus) -> None:
+    """Raises `RotationStatusConflictError` when `rotation.status` does not match `expected_status`."""
+    if rotation.status is not expected_status:
+        raise RotationStatusConflictError(
+            current_status=rotation.status,
+            expected_status=expected_status,
+        )
+
+
 def find_team_by_id(*, rotation: Rotation, team_id: UUID) -> RotationTeam | None:
     """Finds a `RotationTeam` inside `rotation.teams` by UUID."""
     for team in rotation.teams:
@@ -93,15 +136,6 @@ def find_slot_by_id(*, rotation: Rotation, slot_id: UUID) -> tuple[RotationTeam,
             if slot.id == slot_id:
                 return team, slot
     return None
-
-
-@dataclass(frozen=True, slots=True)
-class LockedRotationContext:
-    """Holds the locked `Rotation` row and active session for a single transaction."""
-
-    session: AsyncSession
-    curr_time: datetime
-    rotation: Rotation
 
 
 async def run_locked_rotation_tx[T](

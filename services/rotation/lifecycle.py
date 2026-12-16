@@ -13,6 +13,11 @@ from data.common.errors import RotationNoSlotsError, RotationStatusConflictError
 from data.metrics.constants import MetricName, MetricUserType
 from data.party.constants import PartyMembershipType
 from data.rotation.constants import RotationCheckinStatus, RotationShiftSource, RotationStatus
+from data.rotation.grid import (
+    SHIFT_STEP,
+    floor_30m,
+    round_nearest_30m,
+)
 from data.rotation.models import Rotation, RotationShift, RotationSlot, RotationTeam
 from data.rotation.mutations import start_rotation_schedule, stop_rotation_schedule
 from data.rotation.queries import get_rotation_scheduling_snapshot
@@ -34,11 +39,8 @@ from services.rotation.engine import (
 )
 from services.rotation.errors import RotationError
 from services.rotation.grid import (
-    SHIFT_STEP,
     compute_horizon_end_utc,
-    floor_30m,
     intervals_to_portion,
-    round_nearest_30m,
 )
 from services.rotation.prerequisites import (
     evaluate_rotation_prerequisites,

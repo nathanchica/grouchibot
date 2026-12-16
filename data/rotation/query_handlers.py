@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +15,9 @@ from data.rotation.constants import (
 )
 from data.rotation.executors import (
     common as common_executors,
+)
+from data.rotation.executors import (
+    overrides as override_executors,
 )
 from data.rotation.executors import (
     roster as roster_executors,
@@ -38,8 +42,10 @@ from data.rotation.types import (
     RotationTeamAutocompleteEntry,
     RotationTeamInspectorSnapshot,
     RunningRotationRef,
+    UserShiftOverlapConflict,
 )
 from data.rotation.validators import (
+    FindUserShiftOverlapInput,
     GetRotationInput,
     GetRotationMembersInput,
     GetRotationSchedulingSnapshotInput,
@@ -526,6 +532,39 @@ async def handle_get_running_rotations_for_server(
         return await scheduling_executors.select_running_rotations_for_server(
             session=session,
             server_id=params.server_id,
+        )
+
+    return await run_read(_read)
+
+
+async def handle_find_user_shift_overlap_conflict(
+    *,
+    server_id: SnowflakeInput,
+    user_id: SnowflakeInput,
+    start_utc: datetime,
+    end_utc: datetime,
+    exclude_rotation_id: UUIDInput | None = None,
+    exclude_slot_ids: Iterable[UUIDInput] = (),
+) -> UserShiftOverlapConflict | None:
+    """Validates window bounds and finds the earliest overlapping running shift in `server_id`."""
+    params = FindUserShiftOverlapInput(
+        server_id=server_id,
+        user_id=user_id,
+        start_utc=start_utc,
+        end_utc=end_utc,
+        exclude_rotation_id=exclude_rotation_id,
+        exclude_slot_ids=exclude_slot_ids,
+    )
+
+    async def _read(session: AsyncSession) -> UserShiftOverlapConflict | None:
+        return await override_executors.select_user_shift_overlap_conflict(
+            session=session,
+            server_id=params.server_id,
+            user_id=params.user_id,
+            start_utc=params.start_utc,
+            end_utc=params.end_utc,
+            exclude_rotation_id=params.exclude_rotation_id,
+            exclude_slot_ids=params.exclude_slot_ids,
         )
 
     return await run_read(_read)

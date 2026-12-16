@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from datetime import datetime
 
 from data.common.types import SnowflakeInput, UUIDInput
@@ -10,6 +11,7 @@ from data.rotation.constants import (
 )
 from data.rotation.models import Rotation, RotationSlot, RotationTeam
 from data.rotation.query_handlers import (
+    handle_find_user_shift_overlap_conflict,
     handle_get_rotation,
     handle_get_rotation_members,
     handle_get_rotation_scheduling_snapshot,
@@ -34,6 +36,7 @@ from data.rotation.types import (
     RotationTeamAutocompleteEntry,
     RotationTeamInspectorSnapshot,
     RunningRotationRef,
+    UserShiftOverlapConflict,
 )
 
 
@@ -390,3 +393,35 @@ async def get_running_rotations_for_server(
         List of `RunningRotationRef` entries ordered by `started_at` ascending then `id`.
     """
     return await handle_get_running_rotations_for_server(server_id=server_id)
+
+
+async def find_user_shift_overlap_conflict(
+    *,
+    server_id: SnowflakeInput,
+    user_id: SnowflakeInput,
+    start_utc: datetime,
+    end_utc: datetime,
+    exclude_rotation_id: UUIDInput | None = None,
+    exclude_slot_ids: Iterable[UUIDInput] = (),
+) -> UserShiftOverlapConflict | None:
+    """Finds the earliest running shift in `server_id` overlapping `[start_utc, end_utc)` for `user_id`.
+
+    Args:
+        server_id: Server Discord snowflake ID.
+        user_id: Target user Discord snowflake ID.
+        start_utc: Inclusive start of the candidate interval in UTC.
+        end_utc: Exclusive end of the candidate interval in UTC.
+        exclude_rotation_id: Optional rotation UUID scoping `exclude_slot_ids`.
+        exclude_slot_ids: Optional iterable of slot UUIDs to exclude from conflict detection.
+
+    Returns:
+        A `UserShiftOverlapConflict` for the earliest conflicting running shift, or `None`.
+    """
+    return await handle_find_user_shift_overlap_conflict(
+        server_id=server_id,
+        user_id=user_id,
+        start_utc=start_utc,
+        end_utc=end_utc,
+        exclude_rotation_id=exclude_rotation_id,
+        exclude_slot_ids=exclude_slot_ids,
+    )

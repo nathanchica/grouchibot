@@ -5,44 +5,11 @@ from typing import Final
 import portion
 
 from data.common.validators import ensure_utc_datetime
-from data.rotation.constants import SHIFT_STEP_MINUTES
+from data.rotation.constants import ROTATION_CHECKIN_LEAD_MINUTES
+from data.rotation.grid import SHIFT_STEP, ceil_30m, floor_30m
 
 ROTATION_HORIZON_HOURS: Final[int] = 24
-ROTATION_RECOMPUTE_LEAD_MINUTES: Final[int] = 15
-
-SHIFT_STEP: Final[timedelta] = timedelta(minutes=SHIFT_STEP_MINUTES)
-_HALF_STEP: Final[timedelta] = timedelta(minutes=SHIFT_STEP_MINUTES // 2)
-
-
-def is_on_30m_grid(*, ts: datetime) -> bool:
-    """Returns True when `ts` falls exactly on a `:00` or `:30` UTC boundary."""
-    utc = ensure_utc_datetime(ts)
-    return floor_30m(ts=utc) == utc
-
-
-def floor_30m(*, ts: datetime) -> datetime:
-    """Rounds a timestamp down to the nearest `:00` or `:30` UTC boundary."""
-    utc = ensure_utc_datetime(ts)
-    floored_minute = 0 if utc.minute < SHIFT_STEP_MINUTES else SHIFT_STEP_MINUTES
-    return utc.replace(minute=floored_minute, second=0, microsecond=0)
-
-
-def ceil_30m(*, ts: datetime) -> datetime:
-    """Rounds a timestamp up to the next `:00` or `:30` UTC boundary unless already aligned."""
-    utc = ensure_utc_datetime(ts)
-    floored = floor_30m(ts=utc)
-    if floored == utc:
-        return utc
-    return floored + SHIFT_STEP
-
-
-def round_nearest_30m(*, ts: datetime) -> datetime:
-    """Snaps a timestamp to the nearest `:00` or `:30` UTC boundary, rounding `:15`/`:45` ties up."""
-    utc = ensure_utc_datetime(ts)
-    floored = floor_30m(ts=utc)
-    if utc - floored >= _HALF_STEP:
-        return floored + SHIFT_STEP
-    return floored
+ROTATION_RECOMPUTE_LEAD_MINUTES: Final[int] = ROTATION_CHECKIN_LEAD_MINUTES
 
 
 def compute_horizon_end_utc(*, now_utc: datetime) -> datetime:
