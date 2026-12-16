@@ -90,10 +90,10 @@ async def test_build_server_characters_list_view_empty_populated_and_paginated()
         assert populated_view.is_finished() is False
         page0_text = _collect_text(populated_view.container)
         assert (
-            "• [Alice](https://discord.com/users/100)\n"
-            "\u2003HeroMain (Hero Lv. 180)\n"
-            "• [Bob](https://discord.com/users/200)\n"
-            "\u2003BishopMain (Bishop Lv. 150)"
+            "**1.** [Alice](https://discord.com/users/100)\n"
+            "\u2002HeroMain • Hero Lv. 180\n"
+            "**2.** [Bob](https://discord.com/users/200)\n"
+            "\u2002BishopMain • Bishop Lv. 150"
         ) in page0_text
         assert "Page 1 of 2 • 4 characters" in page0_text
         assert "\u2014" not in page0_text
@@ -101,10 +101,10 @@ async def test_build_server_characters_list_view_empty_populated_and_paginated()
         populated_view.set_page(page=1)
         page1_text = _collect_text(populated_view.container)
         assert (
-            "• [Alice](https://discord.com/users/100)\n"
-            "\u2003PriestAlt (Priest Lv. 120)\n"
-            "• [Cara](https://discord.com/users/300)\n"
-            "\u2003Unscanned"
+            "**3.** [Alice](https://discord.com/users/100)\n"
+            "\u2002PriestAlt • Priest Lv. 120\n"
+            "**4.** [Cara](https://discord.com/users/300)\n"
+            "\u2002Unscanned"
         ) in page1_text
         assert "Page 2 of 2 • 4 characters" in page1_text
         assert "\u2014" not in page1_text

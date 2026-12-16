@@ -12,6 +12,7 @@ from views import common as common_views
 from views.common import CALLER_ONLY_USER_CONTROL_ERROR, ViewContext, format_timeout_notice
 from views.roster import (
     DEFAULT_ROSTER_PAGE_SIZE,
+    MAX_ROSTER_USER_DISPLAY_NAME_LENGTH,
     CharacterRosterEntry,
     CharacterRosterView,
     format_character_roster_entries,
@@ -90,8 +91,20 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             character_level=145,
             badge="Leader",
         )
-        == "• [Alice](https://discord.com/users/100) (Leader)\n"
-        "\u2003\\[Hero\\]\\* @\u200bhere (\\[Warrior\\]\\* @\u200bhere Lv. 145)"
+        == "**1.** [Alice](https://discord.com/users/100) (Leader)\n"
+        "\u2002\\[Hero\\]\\* @\u200bhere • \\[Warrior\\]\\* @\u200bhere Lv. 145"
+    )
+    assert (
+        format_character_roster_row(
+            user_id=101,
+            display_name="brandon | Gyubee",
+            character_name="Gyubee",
+            character_job="Wizard (Ice/Lightning)",
+            character_level=88,
+            index=16,
+        )
+        == "**16.** [brandon | Gyubee](https://discord.com/users/101)\n"
+        "\u2002Gyubee • Wizard (Ice/Lightning) Lv. 88"
     )
     assert (
         format_character_roster_row(
@@ -101,7 +114,7 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             character_level=145,
             badge="[Boss]* @here",
         )
-        == "• [Alice](https://discord.com/users/100) (\\[Boss\\]\\* @\u200bhere)\n\u2003Hero (Lv. 145)"
+        == "**1.** [Alice](https://discord.com/users/100) (\\[Boss\\]\\* @\u200bhere)\n\u2002Hero • Lv. 145"
     )
     assert (
         format_character_roster_row(
@@ -112,7 +125,7 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             character_level=145,
             badge="   ",
         )
-        == "• [Alice](https://discord.com/users/100)\n\u2003Hero (Lv. 145)"
+        == "**1.** [Alice](https://discord.com/users/100)\n\u2002Hero • Lv. 145"
     )
     assert (
         format_character_roster_row(
@@ -122,7 +135,7 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             character_job="Paladin",
             character_level=None,
         )
-        == "• [PaladinUser](https://discord.com/users/150)\n\u2003Hero (Paladin)"
+        == "**1.** [PaladinUser](https://discord.com/users/150)\n\u2002Hero • Paladin"
     )
     assert (
         format_character_roster_row(
@@ -132,7 +145,7 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             character_job="Beginner",
             character_level=0,
         )
-        == "• [ZeroUser](https://discord.com/users/175)\n\u2003Novice (Beginner Lv. 0)"
+        == "**1.** [ZeroUser](https://discord.com/users/175)\n\u2002Novice • Beginner Lv. 0"
     )
     assert (
         format_character_roster_row(
@@ -141,7 +154,7 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             character_name="Unscanned",
             character_level=None,
         )
-        == "• [Bob](https://discord.com/users/200)\n\u2003Unscanned"
+        == "**1.** [Bob](https://discord.com/users/200)\n\u2002Unscanned"
     )
     assert (
         format_character_roster_row(
@@ -151,8 +164,25 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
             character_job="Hero",
             character_level=150,
         )
-        == "• [Cara](https://discord.com/users/300)\n\u2003*No character registered*"
+        == "**1.** [Cara](https://discord.com/users/300)\n\u2002*No character registered*"
     )
+
+    exact_32_name = "A" * MAX_ROSTER_USER_DISPLAY_NAME_LENGTH
+    exact_32_row = format_character_roster_row(
+        user_id=350,
+        display_name=exact_32_name,
+        character_name="Hero",
+    )
+    assert f"**1.** [{exact_32_name}](https://discord.com/users/350)\n\u2002Hero" == exact_32_row
+
+    over_32_row = format_character_roster_row(
+        user_id=351,
+        display_name="B" * (MAX_ROSTER_USER_DISPLAY_NAME_LENGTH + 8),
+        character_name="Hero",
+    )
+    over_32_label = over_32_row.split("**1.** [", 1)[1].split("](https://discord.com/users/351)", 1)[0]
+    assert len(over_32_label) <= MAX_ROSTER_USER_DISPLAY_NAME_LENGTH
+    assert over_32_label.endswith("…")
 
     long_job_row = format_character_roster_row(
         user_id=400,
@@ -161,9 +191,36 @@ def test_roster_formatting_helpers_and_no_em_dash() -> None:
         character_job="*" * 80,
         character_level=99,
     )
-    long_job_part = long_job_row.split("\n\u2003LongJobChar (", 1)[1].rsplit(" Lv. 99)", 1)[0]
+    long_job_part = long_job_row.split("\n\u2002LongJobChar • ", 1)[1].rsplit(" Lv. 99", 1)[0]
     assert len(long_job_part) <= CLASSICRANK_TEXT_FIELD_MAX_LENGTH
     assert long_job_part.endswith("…")
+
+    for bad_index in (0, -1, True):
+        with pytest.raises(ValueError, match="index must be positive"):
+            format_character_roster_row(
+                user_id=100,
+                display_name="Alice",
+                character_name="Hero",
+                index=bad_index,  # type: ignore[arg-type]
+            )
+        with pytest.raises(ValueError, match="start_index must be positive"):
+            format_character_roster_entries(
+                entries=(),
+                empty_text="*Empty*",
+                start_index=bad_index,  # type: ignore[arg-type]
+            )
+
+    numbered_entries = format_character_roster_entries(
+        entries=(
+            CharacterRosterEntry(user_id=1, display_name="A", character_name="CharA"),
+            CharacterRosterEntry(user_id=2, display_name="B", character_name="CharB"),
+        ),
+        empty_text="*Empty*",
+        start_index=16,
+    )
+    assert numbered_entries == (
+        "**16.** [A](https://discord.com/users/1)\n\u2002CharA\n**17.** [B](https://discord.com/users/2)\n\u2002CharB"
+    )
 
     empty_with_heading = format_character_roster_entries(
         entries=(),
@@ -270,7 +327,8 @@ async def test_character_roster_view_pagination_guards_and_timeouts(
 
         page0_text = _collect_text(view.container)
         assert "Page 1 of 3 • 31 characters" in page0_text
-        assert "• [Player1](https://discord.com/users/1001)\n\u2003Char1 (Hero Lv. 199)" in page0_text
+        assert "**1.** [Player1](https://discord.com/users/1001)\n\u2002Char1 • Hero Lv. 199" in page0_text
+        assert "**15.** [Player15](https://discord.com/users/1015)\n\u2002Char15 • Hero Lv. 185" in page0_text
         assert "Char16" not in page0_text
 
         monkeypatch.setattr(common_views, "check_user_restriction", AsyncMock(return_value=None))
@@ -321,7 +379,9 @@ async def test_character_roster_view_pagination_guards_and_timeouts(
         assert view.prev_button.disabled is False
         assert view.next_button.disabled is False
         assert "Page 2 of 3 • 31 characters" in _collect_text(view.container)
-        assert "Char16 (Hero Lv. 184)" in _collect_text(view.container)
+        page1_text = _collect_text(view.container)
+        assert "**16.** [Player16](https://discord.com/users/1016)\n\u2002Char16 • Hero Lv. 184" in page1_text
+        assert "**30.** [Player30](https://discord.com/users/1030)\n\u2002Char30 • Hero Lv. 170" in page1_text
 
         next_inter_2 = _make_interaction(user_id=100)
         await view.next_button.callback(next_inter_2)  # type: ignore[arg-type]
@@ -329,7 +389,9 @@ async def test_character_roster_view_pagination_guards_and_timeouts(
         assert view.prev_button.disabled is False
         assert view.next_button.disabled is True
         assert "Page 3 of 3 • 31 characters" in _collect_text(view.container)
-        assert "Char31 (Hero Lv. 169)" in _collect_text(view.container)
+        assert "**31.** [Player31](https://discord.com/users/1031)\n\u2002Char31 • Hero Lv. 169" in _collect_text(
+            view.container
+        )
 
         prev_inter = _make_interaction(user_id=100)
         await view.prev_button.callback(prev_inter)  # type: ignore[arg-type]
