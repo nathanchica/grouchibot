@@ -27,9 +27,12 @@ from services.user_characters.types import (
     CharacterAddLookupStatus,
     PrepareAddUserCharacterResult,
     RemoveUserCharacterResult,
+    ServerCharacterEntry,
+    ServerCharactersSnapshot,
     UserCharactersSnapshot,
 )
 from utils.constants import GUILD_ONLY_ERROR
+from views.roster import CharacterRosterView
 from views.user_characters.character_view import CharacterView
 from views.user_characters.confirm_view import CharacterRegisterConfirmView
 from views.user_characters.formatting import (
@@ -230,7 +233,73 @@ async def test_handle_mention_characters_add_remove_and_list():
     assert mock_remove.await_args.kwargs["raw_name"] == "Hero"
     assert remove_context.reply.await_args.args == (format_character_removed_message(result=remove_res),)
 
-    # List self
+    # List server characters when no target user is mentioned
+    list_server_context = _make_context(in_guild=True, actor_id=222)
+    server_snap = ServerCharactersSnapshot(
+        server_id=111,
+        entries=tuple(
+            ServerCharacterEntry(
+                user_id=222 + i,
+                display_name=f"Player{i}",
+                character=UserCharacter(
+                    id=i + 1,
+                    user_id=222 + i,
+                    name=f"Char{i}",
+                    normalized_name=f"char{i}",
+                    created_at=t0,
+                ),
+                classicrank_character=ClassicRankCharacter(
+                    world="windia",
+                    name=f"Char{i}",
+                    display_name=f"Char{i}",
+                    level=180 - i,
+                    fame=10,
+                ),
+            )
+            for i in range(16)
+        ),
+    )
+    with (
+        patch(
+            "handlers.user_characters.mention.load_server_characters",
+            new=AsyncMock(return_value=server_snap),
+        ) as mock_server_load,
+        patch(
+            "handlers.user_characters.mention.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
+        ),
+    ):
+        await handle_mention_characters(bot=bot, context=list_server_context, args="list")
+    mock_server_load.assert_awaited_once()
+    assert isinstance(mock_server_load.await_args.kwargs["ctx"], GuildContext)
+    assert mock_server_load.await_args.kwargs["ctx"].guild_id == 111
+    assert get_mention_metric_command(context=list_server_context) == "characters.list"
+    assert is_mention_command_succeeded(context=list_server_context) is True
+    assert "embed" not in list_server_context.reply.await_args.kwargs
+    sent_roster_view = list_server_context.reply.await_args.kwargs["view"]
+    assert isinstance(sent_roster_view, CharacterRosterView)
+    assert sent_roster_view.message is list_server_context.reply.return_value
+    assert sent_roster_view.total_pages == 2
+    sent_roster_view.stop()
+
+    # Server list delivery failure stops the view and sets ERROR
+    failed_server_context = _make_context(in_guild=True, actor_id=222)
+    failed_server_context.reply = AsyncMock(return_value=None)
+    with (
+        patch("handlers.user_characters.mention.load_server_characters", new=AsyncMock(return_value=server_snap)),
+        patch(
+            "handlers.user_characters.mention.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
+        ),
+    ):
+        await handle_mention_characters(bot=bot, context=failed_server_context, args="list")
+    assert get_command_metric_outcome(target=failed_server_context) is MetricOutcome.ERROR
+    assert is_mention_command_succeeded(context=failed_server_context) is False
+    failed_roster_view = failed_server_context.reply.await_args.kwargs["view"]
+    assert isinstance(failed_roster_view, CharacterRosterView)
+    assert failed_roster_view.is_finished() is True
+
+    # List self via explicit mention
     list_self_context = _make_context(in_guild=True, actor_id=222)
     self_lookup = ClassicRankBatchLookupResult(
         results=(
@@ -261,7 +330,12 @@ async def test_handle_mention_characters_add_remove_and_list():
         ),
         classicrank_lookup=self_lookup,
     )
+    parsed_self = ParsedUserCharactersMentionCommand(action="list", target_member=list_self_context.author)
     with (
+        patch(
+            "handlers.user_characters.mention.resolve_user_characters_mention_command",
+            new=AsyncMock(return_value=parsed_self),
+        ),
         patch(
             "handlers.user_characters.mention.load_user_characters",
             new=AsyncMock(return_value=self_snap),
@@ -271,7 +345,7 @@ async def test_handle_mention_characters_add_remove_and_list():
             new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
         ),
     ):
-        await handle_mention_characters(bot=bot, context=list_self_context, args="list")
+        await handle_mention_characters(bot=bot, context=list_self_context, args="list <@222000000000000001>")
     mock_load.assert_awaited_once()
     assert mock_load.await_args.kwargs["user"] is list_self_context.author
     assert mock_load.await_args.kwargs["use_cache"] is True

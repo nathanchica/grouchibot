@@ -8,7 +8,8 @@ from data.rotation.constants import (
     RotationStatus,
 )
 from data.server_config.constants import DEFAULT_EMBED_COLOR
-from views.party.formatting import format_party_pagination_footer, format_party_title
+from views.party.formatting import format_party_title
+from views.roster import format_pagination_footer
 
 ROTATION_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
 ROTATION_VIEW_TIMEOUT_SECONDS: Final[float] = 300.0
@@ -78,7 +79,7 @@ def format_rotation_pagination_footer(
     plural: str,
 ) -> str:
     """Formats the compact `-# Page X of Y` footer line for paginated rotation LayoutViews."""
-    return format_party_pagination_footer(
+    return format_pagination_footer(
         page=page,
         total_pages=total_pages,
         total_count=total_count,

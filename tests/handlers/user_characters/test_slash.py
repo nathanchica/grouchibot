@@ -34,9 +34,12 @@ from services.user_characters.types import (
     CharacterAddLookupStatus,
     PrepareAddUserCharacterResult,
     RemoveUserCharacterResult,
+    ServerCharacterEntry,
+    ServerCharactersSnapshot,
     UserCharactersSnapshot,
 )
 from utils.constants import GENERIC_ERROR, GUILD_ONLY_ERROR
+from views.roster import CharacterRosterView
 from views.user_characters.character_view import CharacterView
 from views.user_characters.confirm_view import CharacterRegisterConfirmView
 from views.user_characters.formatting import (
@@ -363,6 +366,97 @@ async def test_handle_slash_characters_list_cases():
     assert get_command_metric_outcome(target=dm_interaction) is MetricOutcome.REJECTED
 
     t0 = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+
+    # Omitting `user` lists all characters registered in the server via CharacterRosterView.
+    server_snap = ServerCharactersSnapshot(
+        server_id=111,
+        entries=tuple(
+            ServerCharacterEntry(
+                user_id=222 + i,
+                display_name=f"Player{i}",
+                character=UserCharacter(
+                    id=i + 1,
+                    user_id=222 + i,
+                    name=f"Char{i}",
+                    normalized_name=f"char{i}",
+                    created_at=t0,
+                ),
+                classicrank_character=ClassicRankCharacter(
+                    world="windia",
+                    name=f"Char{i}",
+                    display_name=f"Char{i}",
+                    level=180 - i,
+                    fame=10,
+                ),
+            )
+            for i in range(16)
+        ),
+    )
+    server_interaction = _make_interaction(guild_id=111, actor_id=222)
+    sent_msg = MagicMock(spec=discord.Message)
+    server_interaction.followup.send = AsyncMock(return_value=sent_msg)
+    with (
+        patch(
+            "handlers.user_characters.slash.load_server_characters",
+            new=AsyncMock(return_value=server_snap),
+        ) as mock_server_load,
+        patch(
+            "handlers.user_characters.slash.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
+        ) as mock_color,
+    ):
+        await handle_slash_characters_list(interaction=server_interaction)
+
+    server_interaction.response.defer.assert_awaited_once_with()
+    mock_server_load.assert_awaited_once()
+    assert isinstance(mock_server_load.await_args.kwargs["ctx"], GuildContext)
+    assert mock_server_load.await_args.kwargs["ctx"].guild_id == 111
+    mock_color.assert_awaited_once_with(guild_id=111)
+    server_kwargs = _assert_allowed_mentions_none(server_interaction.followup.send)
+    assert server_kwargs["wait"] is True
+    assert "embed" not in server_kwargs
+    roster_view = server_kwargs["view"]
+    assert isinstance(roster_view, CharacterRosterView)
+    assert roster_view.embed_color == EmbedColor.BLURPLE.hex_value
+    assert roster_view.message is sent_msg
+    assert roster_view.total_count == 16
+    assert roster_view.total_pages == 2
+    roster_view.stop()
+
+    # Followup send failure stops the server roster view and propagates.
+    send_fail_interaction = _make_interaction(guild_id=111, actor_id=222)
+    send_fail_interaction.followup.send = AsyncMock(side_effect=RuntimeError("discord send failed"))
+    with (
+        patch("handlers.user_characters.slash.load_server_characters", new=AsyncMock(return_value=server_snap)),
+        patch(
+            "handlers.user_characters.slash.get_embed_color",
+            new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
+        ),
+    ):
+        try:
+            await handle_slash_characters_list(interaction=send_fail_interaction)
+        except RuntimeError as exc:
+            assert str(exc) == "discord send failed"
+        else:
+            raise AssertionError("Expected RuntimeError from followup.send")
+    failed_roster_view = send_fail_interaction.followup.send.await_args.kwargs["view"]
+    assert isinstance(failed_roster_view, CharacterRosterView)
+    assert failed_roster_view.is_finished() is True
+
+    # Server characters DB error marks DB_ERROR and sends ephemeral followup error.
+    server_err_interaction = _make_interaction(guild_id=111, actor_id=222)
+    with (
+        patch(
+            "handlers.user_characters.slash.load_server_characters",
+            new=AsyncMock(side_effect=DatabaseUnavailableError("db down")),
+        ),
+        patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
+    ):
+        await handle_slash_characters_list(interaction=server_err_interaction)
+    assert get_command_metric_outcome(target=server_err_interaction) is MetricOutcome.DB_ERROR
+    mock_err_followup.assert_awaited_once_with(interaction=server_err_interaction, message=GENERIC_ERROR)
+
+    # Explicitly passing `user=self` preserves the per-user embed with `is_self=True`.
     self_lookup = ClassicRankBatchLookupResult(
         results=(
             (
@@ -402,7 +496,7 @@ async def test_handle_slash_characters_list_cases():
             new=AsyncMock(return_value=EmbedColor.BLURPLE.hex_value),
         ) as mock_color,
     ):
-        await handle_slash_characters_list(interaction=self_interaction)
+        await handle_slash_characters_list(interaction=self_interaction, user=self_interaction.user)
 
     self_interaction.response.defer.assert_awaited_once_with()
     mock_load.assert_awaited_once()
@@ -456,7 +550,7 @@ async def test_handle_slash_characters_list_cases():
         ),
         patch("handlers.user_characters.slash.send_ephemeral_followup_error", new=AsyncMock()) as mock_err_followup,
     ):
-        await handle_slash_characters_list(interaction=err_interaction)
+        await handle_slash_characters_list(interaction=err_interaction, user=other_member)
     assert get_command_metric_outcome(target=err_interaction) is MetricOutcome.DB_ERROR
     mock_err_followup.assert_awaited_once_with(interaction=err_interaction, message=GENERIC_ERROR)
 

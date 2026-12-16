@@ -47,6 +47,7 @@ from views.common import (
     safe_edit_layout_view,
     sanitize_db_error_message,
 )
+from views.roster import build_character_roster_items
 from views.rotation.formatting.cards import (
     build_rotation_info_sections,
     build_rotation_team_inspector_sections,
@@ -58,7 +59,6 @@ from views.rotation.formatting.common import (
     ROTATION_MEMBERS_PAGE_SIZE,
     ROTATION_NO_LONGER_EXISTS_ERROR,
     ROTATION_VIEW_TIMEOUT_SECONDS,
-    format_rotation_pagination_footer,
 )
 from views.rotation.formatting.errors import format_rotation_error_message
 from views.rotation.formatting.notices import (
@@ -788,20 +788,19 @@ class RotationInfoView(ViewContextMixin, discord.ui.LayoutView):
             page=self.members_page,
             entries=self.roster_entries,
         )
-        footer_text = format_rotation_pagination_footer(
+        items = build_character_roster_items(
+            header_text=header_text,
+            roster_text=roster_text,
             page=self.page,
             total_pages=self.total_pages,
             total_count=self.members_page.total_count,
             singular="member",
             plural="members",
+            action_row=self._build_active_action_row(),
+            show_footer_when_empty=True,
         )
         self.container = discord.ui.Container(
-            discord.ui.TextDisplay(header_text),
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            discord.ui.TextDisplay(roster_text),
-            discord.ui.TextDisplay(footer_text),
-            discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-            self._build_active_action_row(),
+            *items,
             accent_color=self.embed_color,
         )
         self.clear_items()

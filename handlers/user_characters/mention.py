@@ -17,6 +17,7 @@ from services.common import get_embed_color
 from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.user_characters.actions import (
+    load_server_characters,
     load_user_characters,
     prepare_add_user_character,
     remove_user_character,
@@ -35,6 +36,7 @@ from views.common import ViewContext
 from views.user_characters.character_view import CharacterView
 from views.user_characters.confirm_view import CharacterRegisterConfirmView
 from views.user_characters.formatting import (
+    build_server_characters_list_view,
     build_user_characters_list_embed,
     format_character_removed_message,
     format_classicrank_error_message,
@@ -69,7 +71,30 @@ async def _dispatch_mention_characters_action(
     ctx = GuildContext.from_command(context=context, bot=bot)
 
     if action == "list":
-        target = command.target_member if command.target_member is not None else context.author
+        # Branch 1: No target user mentioned -> show paginated server-wide character roster ordered by level.
+        if command.target_member is None:
+            server_snapshot = await load_server_characters(ctx=ctx)
+            embed_color = await get_embed_color(guild_id=ctx.guild_id)
+            view_ctx = ViewContext.from_command(
+                context=context,
+                bot=bot,
+                embed_color=embed_color,
+            )
+            view = build_server_characters_list_view(
+                view_ctx=view_ctx,
+                snapshot=server_snapshot,
+            )
+            sent = await send_non_pinging_reply(context=context, view=view)
+            if sent is None:
+                view.stop()
+                set_command_metric_outcome(target=context, outcome=MetricOutcome.ERROR)
+                return
+            view.message = sent
+            mark_mention_command_succeeded(context=context)
+            return
+
+        # Branch 2: Target member mentioned -> show that member's registered characters in insert order.
+        target = command.target_member
         is_self = target.id == context.author.id
         snapshot = await load_user_characters(
             user=target,

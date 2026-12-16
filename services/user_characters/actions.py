@@ -7,6 +7,10 @@ import discord
 
 from data.classicrank.cache import peek_cached_classicrank_character
 from data.classicrank.mutations import create_classicrank_daily_history
+from data.classicrank.validators import (
+    normalize_bounded_classicrank_name,
+    normalize_classicrank_character_name_key,
+)
 from data.common.errors import (
     DuplicateRecordError,
     UserCharacterAlreadyRegisteredError,
@@ -20,11 +24,16 @@ from data.user_characters.constants import (
 )
 from data.user_characters.models import UserCharacter
 from data.user_characters.mutations import create_user_character, delete_user_character
-from data.user_characters.queries import get_user_character_by_name, get_user_characters
+from data.user_characters.queries import (
+    get_all_user_characters,
+    get_user_character_by_name,
+    get_user_characters,
+)
 from data.user_characters.validators import normalize_character_name, normalize_character_name_key
 from services.classicrank.actions import is_snapshot_fresh, lookup_classicrank_character, lookup_classicrank_characters
 from services.classicrank.constants import CLASSICRANK_DEFAULT_WORLD, CLASSICRANK_SNAPSHOT_TTL_SECONDS
 from services.classicrank.errors import ClassicRankError, ClassicRankErrorCode
+from services.classicrank.snapshots import load_cached_classicrank_characters
 from services.classicrank.types import ClassicRankBatchLookupResult, ClassicRankCharacter, ClassicRankLookupResult
 from services.common import authorize_server_admin, resolve_action_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
@@ -35,9 +44,11 @@ from services.user_characters.types import (
     CharacterAddLookupStatus,
     PrepareAddUserCharacterResult,
     RemoveUserCharacterResult,
+    ServerCharacterEntry,
+    ServerCharactersSnapshot,
     UserCharactersSnapshot,
 )
-from utils.user import is_bot_or_system_user
+from utils.user import is_bot_or_system_user, resolve_member_profile
 
 logger = logging.getLogger(__name__)
 MAX_CHARACTER_AUTOCOMPLETE_RESULTS: Final[int] = 25
@@ -195,6 +206,88 @@ async def load_user_characters(
         characters=tuple(characters),
         max_characters=USER_MAX_CHARACTERS,
         classicrank_lookup=classicrank_lookup,
+    )
+
+
+def _server_character_sort_key(entry: ServerCharacterEntry) -> tuple[int, int, str, str, int]:
+    """Sorts leveled characters first (level descending), then by display name, character name, and user ID."""
+    has_level_rank = 0 if entry.character_level is not None else 1
+    level_desc = -entry.character_level if entry.character_level is not None else 0
+    return (
+        has_level_rank,
+        level_desc,
+        entry.display_name.casefold(),
+        entry.character_name.casefold(),
+        entry.user_id,
+    )
+
+
+async def load_server_characters(
+    *,
+    ctx: GuildContext,
+    world: str = CLASSICRANK_DEFAULT_WORLD,
+) -> ServerCharactersSnapshot:
+    """Loads all registered characters belonging to current guild members, sorted by cached level descending."""
+    guild = ctx.guild if ctx.guild is not None else (ctx.bot.get_guild(ctx.guild_id) if ctx.bot is not None else None)
+    if guild is None:
+        logger.warning("Cannot load server characters for guild %s without a resolved guild object", ctx.guild_id)
+        return ServerCharactersSnapshot(server_id=ctx.guild_id)
+
+    # Phase 1: Load all global character registrations and filter down to current non-bot members of this guild.
+    all_characters = await get_all_user_characters()
+    if not all_characters:
+        return ServerCharactersSnapshot(server_id=ctx.guild_id)
+
+    member_display_names: dict[int, str | None] = {}
+    guild_rows: list[tuple[UserCharacter, str]] = []
+    for row in all_characters:
+        if row.user_id not in member_display_names:
+            member = guild.get_member(row.user_id)
+            if member is None or is_bot_or_system_user(member):
+                member_display_names[row.user_id] = None
+            else:
+                member_display_names[row.user_id] = resolve_member_profile(
+                    member=member,
+                    user_id=row.user_id,
+                ).display_name
+
+        display_name = member_display_names[row.user_id]
+        if display_name is None:
+            continue
+        guild_rows.append((row, display_name))
+
+    if not guild_rows:
+        return ServerCharactersSnapshot(server_id=ctx.guild_id)
+
+    # Phase 2: Enrich guild characters with cached ClassicRank snapshots (L1 cache + PostgreSQL, no live API calls).
+    cached_cr_by_key = await load_cached_classicrank_characters(
+        character_names=[row.name for row, _ in guild_rows],
+        world=world,
+        log_context=f"server {ctx.guild_id} character list",
+    )
+
+    # Phase 3: Build entries, attach matching ClassicRank profiles, and sort by level descending.
+    entries: list[ServerCharacterEntry] = []
+    for row, display_name in guild_rows:
+        bounded_name = normalize_bounded_classicrank_name(name=row.name)
+        cr_record = (
+            cached_cr_by_key.get(normalize_classicrank_character_name_key(name=bounded_name))
+            if bounded_name is not None
+            else None
+        )
+        entries.append(
+            ServerCharacterEntry(
+                user_id=row.user_id,
+                display_name=display_name,
+                character=row,
+                classicrank_character=cr_record.to_character() if cr_record is not None else None,
+            )
+        )
+
+    entries.sort(key=_server_character_sort_key)
+    return ServerCharactersSnapshot(
+        server_id=ctx.guild_id,
+        entries=tuple(entries),
     )
 
 

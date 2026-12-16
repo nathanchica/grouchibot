@@ -24,6 +24,11 @@ from views.party.formatting import (
     format_party_member_name,
     format_party_profile_link,
 )
+from views.roster import (
+    CharacterRosterEntry,
+    format_character_roster_entries,
+    format_character_roster_row,
+)
 from views.rotation.formatting.common import (
     LEADERLESS_ROTATION_NOTICE,
     MAX_LAYOUT_VIEW_TEXT_CHARS,
@@ -461,20 +466,13 @@ def build_rotation_team_inspector_sections(
 
 def format_rotation_roster_entry(*, entry: RotationRosterMemberEntry) -> str:
     """Formats one roster row with masked profile link, optional leader tag, active character, and level."""
-    profile_link = format_party_profile_link(
+    return format_character_roster_row(
         user_id=entry.member.user_id,
         display_name=entry.display_name,
+        character_name=entry.character_name,
+        character_level=entry.character_level,
+        badge="Leader" if entry.is_leader else None,
     )
-    leader_badge = " (Leader)" if entry.is_leader else ""
-    if entry.character_name is None:
-        char_part = "*No character registered*"
-    else:
-        escaped_char = escape_discord_text(text=entry.character_name, escape_brackets=True)
-        if entry.character_level is not None:
-            char_part = f"{escaped_char} (Lv. {entry.character_level})"
-        else:
-            char_part = escaped_char
-    return f"• {profile_link}{leader_badge}: {char_part}"
 
 
 def format_rotation_members_roster(
@@ -483,10 +481,25 @@ def format_rotation_members_roster(
     entries: Sequence[RotationRosterMemberEntry],
 ) -> str:
     """Formats the paginated 15-member roster section for `RotationInfoView`'s roster mode."""
-    if page.total_count <= 0 or not entries:
-        return "### Roster\n*No roster members in this rotation.*"
-    rows = [format_rotation_roster_entry(entry=entry) for entry in entries]
-    return "### Roster\n" + "\n".join(rows)
+    roster_entries = (
+        [
+            CharacterRosterEntry(
+                user_id=entry.member.user_id,
+                display_name=entry.display_name,
+                character_name=entry.character_name,
+                character_level=entry.character_level,
+                badge="Leader" if entry.is_leader else None,
+            )
+            for entry in entries
+        ]
+        if page.total_count > 0 and entries
+        else ()
+    )
+    return format_character_roster_entries(
+        entries=roster_entries,
+        empty_text="*No roster members in this rotation.*",
+        heading="### Roster",
+    )
 
 
 def format_rotation_list_row(*, entry: RotationListEntry) -> str:

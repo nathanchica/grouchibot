@@ -48,6 +48,34 @@ class UserCharactersSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class ServerCharacterEntry:
+    """Single registered character belonging to a server member, enriched with optional ClassicRank data."""
+
+    user_id: int
+    display_name: str
+    character: UserCharacter
+    classicrank_character: ClassicRankCharacter | None = None
+
+    @property
+    def character_name(self) -> str:
+        """Returns the registered character name."""
+        return self.character.name
+
+    @property
+    def character_level(self) -> int | None:
+        """Returns the cached ClassicRank level, or None when uncached."""
+        return self.classicrank_character.level if self.classicrank_character is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class ServerCharactersSnapshot:
+    """All registered characters belonging to current members of a Discord server."""
+
+    server_id: int
+    entries: tuple[ServerCharacterEntry, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class AddUserCharacterResult:
     """Outcome of registering a new character for a user."""
 
