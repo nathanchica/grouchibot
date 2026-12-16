@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Final
 
-import portion as P
+import portion
 
 from data.common.validators import ensure_utc_datetime
 from data.rotation.constants import SHIFT_STEP_MINUTES
@@ -17,7 +17,7 @@ _HALF_STEP: Final[timedelta] = timedelta(minutes=SHIFT_STEP_MINUTES // 2)
 def is_on_30m_grid(*, ts: datetime) -> bool:
     """Returns True when `ts` falls exactly on a `:00` or `:30` UTC boundary."""
     utc = ensure_utc_datetime(ts)
-    return utc.minute in (0, 30) and utc.second == 0 and utc.microsecond == 0
+    return floor_30m(ts=utc) == utc
 
 
 def floor_30m(*, ts: datetime) -> datetime:
@@ -79,14 +79,14 @@ def build_schedule_blocks(
     return tuple(blocks)
 
 
-def intervals_to_portion(*, intervals: Sequence[tuple[datetime, datetime]]) -> P.Interval:
+def intervals_to_portion(*, intervals: Sequence[tuple[datetime, datetime]]) -> portion.Interval:
     """Builds a coalesced `portion` interval union from half-open `(start_utc, end_utc)` pairs."""
-    combined = P.empty()
+    combined = portion.empty()
     for raw_start, raw_end in intervals:
         start = ensure_utc_datetime(raw_start)
         end = ensure_utc_datetime(raw_end)
         if end > start:
-            combined |= P.closedopen(start, end)
+            combined |= portion.closedopen(start, end)
     return combined
 
 
@@ -102,7 +102,7 @@ def compute_open_gaps(
     if start >= end:
         return ()
 
-    open_interval = P.closedopen(start, end) - intervals_to_portion(intervals=occupied)
+    open_interval = portion.closedopen(start, end) - intervals_to_portion(intervals=occupied)
     if open_interval.empty:
         return ()
     return tuple((atomic.lower, atomic.upper) for atomic in open_interval)
