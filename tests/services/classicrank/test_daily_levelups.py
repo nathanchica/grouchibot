@@ -19,7 +19,10 @@ from services.classicrank.client import ClassicRankClient
 from services.classicrank.daily_levelups import (
     DailyHistoryCaptureResult,
     DailyLevelupPostStatus,
+    DailyLevelupPreview,
+    build_daily_levelup_preview,
     capture_daily_character_history,
+    collect_registered_character_keys,
     compute_guild_daily_levelups,
     post_guild_daily_levelups,
 )
@@ -1196,3 +1199,166 @@ async def test_post_guild_daily_levelups_skips_already_posted_and_serializes_con
     )
     assert recovered_res.status is DailyLevelupPostStatus.POSTED
     assert 111 in posted_ids
+
+
+def test_collect_registered_character_keys_normalizes_deduplicates_and_filters() -> None:
+    now = datetime(2026, 12, 15, 0, 0, 0, tzinfo=UTC)
+    rows = [
+        _make_user_character(char_id=1, user_id=1, name="  Hero ", created_at=now),
+        _make_user_character(char_id=2, user_id=2, name="hero", created_at=now),
+        _make_user_character(char_id=3, user_id=3, name="   ", created_at=now),
+        _make_user_character(char_id=4, user_id=4, name="x" * 80, created_at=now),
+        _make_user_character(char_id=5, user_id=5, name="Bishop", created_at=now),
+    ]
+    assert collect_registered_character_keys(rows=rows) == ["hero", "bishop"]
+
+
+async def test_build_daily_levelup_preview_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    curr_time = datetime(2026, 12, 15, 0, 10, 0, tzinfo=UTC)
+    admin = _make_member(user_id=42, display_name="AdminUser")
+    guild = _make_guild(server_id=111, members={42: admin})
+    monkeypatch.setattr(daily_levelups, "get_embed_color", AsyncMock(return_value=0xFF8800))
+
+    with pytest.raises(ValueError, match="utc_day must be a date"):
+        await build_daily_levelup_preview(
+            guild=guild,
+            member=admin,
+            utc_day=curr_time,  # type: ignore[arg-type]
+            curr_time=curr_time,
+        )
+
+    with pytest.raises(ValueError, match="world"):
+        await build_daily_levelup_preview(guild=guild, member=admin, curr_time=curr_time, world="bad world!")
+
+    wrong_config = _make_daily_levelup_config(server_id=999, channel_id=222, allowed_role_ids=(333,))
+    with pytest.raises(ValueError, match="server_id"):
+        await build_daily_levelup_preview(guild=guild, member=admin, config=wrong_config, curr_time=curr_time)
+
+    invalid_member = MagicMock(spec=discord.Member)
+    invalid_member.id = 0
+    with pytest.raises(ValueError, match=r"member\.id"):
+        await build_daily_levelup_preview(guild=guild, member=invalid_member, curr_time=curr_time)
+
+
+async def test_build_daily_levelup_preview_sample_and_live_diff_without_db_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    curr_time = datetime(2026, 12, 15, 14, 0, 0, tzinfo=UTC)
+    today = date(2026, 12, 15)
+    yesterday = date(2026, 12, 14)
+
+    admin = _make_member(
+        user_id=77,
+        display_name="GuildMaster",
+        role_ids=(),
+        avatar_url="https://cdn.example.com/admin.png",
+    )
+    guild = _make_guild(server_id=111, members={77: admin})
+
+    create_post_mock = AsyncMock()
+    post_server_ids_mock = AsyncMock()
+    monkeypatch.setattr(daily_levelups, "create_daily_levelup_post", create_post_mock)
+    monkeypatch.setattr(daily_levelups, "get_daily_levelup_post_server_ids", post_server_ids_mock)
+    monkeypatch.setattr(daily_levelups, "get_embed_color", AsyncMock(return_value=0x336699))
+
+    render_calls: list[dict[str, object]] = []
+
+    async def _fake_render_image(
+        *,
+        rows: tuple[object, ...],
+        embed_color: int,
+        page: int,
+        filename: str,
+    ) -> MagicMock:
+        render_calls.append({"rows": rows, "embed_color": embed_color, "page": page, "filename": filename})
+        return MagicMock(spec=discord.File, filename=filename)
+
+    monkeypatch.setattr(daily_levelups, "build_daily_levelup_image_file", _fake_render_image)
+
+    # 1. Unconfigured server (config=None) generates sample rows using invoking admin's profile and default copy.
+    sample_none = await build_daily_levelup_preview(guild=guild, member=admin, config=None, curr_time=curr_time)
+    assert isinstance(sample_none, DailyLevelupPreview)
+    assert sample_none.is_sample is True
+    assert sample_none.server_id == 111
+    assert sample_none.utc_day == today
+    assert sample_none.page_count == 1
+    assert len(sample_none.rows) == 3
+    assert all(row.user_id == 77 for row in sample_none.rows)
+    assert all(row.display_name == "GuildMaster" for row in sample_none.rows)
+    assert all("https://cdn.example.com/admin.png" in row.avatar_urls for row in sample_none.rows)
+    assert [row.char_name for row in sample_none.rows] == ["SampleHero", "SampleMage", "SampleThief"]
+    assert sample_none.embed.title == DAILY_LEVELUP_EMBED_TITLE
+    assert sample_none.embed.description == DEFAULT_DAILY_LEVELUP_MESSAGE
+    assert sample_none.embed.color is not None and sample_none.embed.color.value == 0x336699
+    assert sample_none.embed.image.url == "attachment://daily_levelups_p1.png"
+    assert sample_none.embed.footer.text is None
+    assert sample_none.file.filename == "daily_levelups_p1.png"
+
+    # 2. Custom message with no history / zero real level-ups falls back to sample rows showing custom message.
+    render_calls.clear()
+    config = _make_daily_levelup_config(
+        server_id=111,
+        channel_id=222,
+        message="Congrats guild <:star:1>!",
+        allowed_role_ids=(333,),
+    )
+    monkeypatch.setattr(daily_levelups, "get_all_user_characters", AsyncMock(return_value=[]))
+    sample_custom = await build_daily_levelup_preview(guild=guild, member=admin, config=config, curr_time=curr_time)
+    assert sample_custom is not None
+    assert sample_custom.is_sample is True
+    assert sample_custom.embed.description == "Congrats guild <:star:1>!"
+
+    # 3. Real multi-page level-ups render real diff without touching daily_levelup_posts.
+    render_calls.clear()
+    members = {idx: _make_member(user_id=idx, display_name=f"Member{idx:02d}", role_ids=(333,)) for idx in range(1, 18)}
+    rows = [
+        _make_user_character(char_id=idx, user_id=idx, name=f"Char{idx:02d}", created_at=curr_time)
+        for idx in range(1, 18)
+    ]
+    today_map = {
+        f"char{idx:02d}": _make_history_record(name=f"Char{idx:02d}", utc_day=today, level=60 + idx)
+        for idx in range(1, 18)
+    }
+    prior_map = {
+        f"char{idx:02d}": _make_history_record(name=f"Char{idx:02d}", utc_day=yesterday, level=50)
+        for idx in range(1, 18)
+    }
+    live_guild = _make_guild(server_id=111, members=members)
+
+    live_preview = await build_daily_levelup_preview(
+        guild=live_guild,
+        member=admin,
+        config=config,
+        curr_time=curr_time,
+        registered_rows=rows,
+        today_history=today_map,
+        prior_history=prior_map,
+    )
+    assert live_preview is not None
+    assert live_preview.is_sample is False
+    assert len(live_preview.rows) == 17
+    assert live_preview.page_count == 2
+    assert live_preview.pages[0][0].footer.text == "Page 1/2"
+    assert live_preview.pages[1][0].footer.text == "Page 2/2"
+    assert live_preview.pages[1][1].filename == "daily_levelups_p2.png"
+
+    # 4. Render failure returns None cleanly.
+    monkeypatch.setattr(daily_levelups, "build_daily_levelup_image_file", AsyncMock(return_value=None))
+    assert await build_daily_levelup_preview(guild=guild, member=admin, config=None, curr_time=curr_time) is None
+
+    create_post_mock.assert_not_awaited()
+    post_server_ids_mock.assert_not_awaited()
+
+
+async def test_build_daily_levelup_preview_renders_valid_png_end_to_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    curr_time = datetime(2026, 12, 15, 14, 0, 0, tzinfo=UTC)
+    admin = _make_member(user_id=77, display_name="GuildMaster", role_ids=())
+    guild = _make_guild(server_id=111, members={77: admin})
+    monkeypatch.setattr(daily_levelups, "get_embed_color", AsyncMock(return_value=0x336699))
+
+    preview = await build_daily_levelup_preview(guild=guild, member=admin, config=None, curr_time=curr_time)
+    assert preview is not None
+    assert preview.is_sample is True
+    assert preview.file.fp.read(8) == b"\x89PNG\r\n\x1a\n"

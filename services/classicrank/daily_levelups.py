@@ -47,6 +47,13 @@ logger = logging.getLogger(__name__)
 # Serialize in-process delivery per (server_id, utc_day) so concurrent passes cannot both send embeds.
 DEFAULT_DAILY_LEVELUP_POST_LOCKS: Final[KeyedAsyncLock[tuple[int, date]]] = KeyedAsyncLock()
 
+# Sample rows shown to admins when today has no level-ups or no history exists yet.
+_PREVIEW_SAMPLE_CHARACTERS: Final[tuple[tuple[str, int, int], ...]] = (
+    ("SampleHero", 199, 200),
+    ("SampleMage", 147, 150),
+    ("SampleThief", 84, 85),
+)
+
 
 @dataclass(frozen=True, slots=True)
 class DailyHistoryCaptureResult:
@@ -126,6 +133,32 @@ class DailyLevelupPostResult:
 
 
 @dataclass(frozen=True, slots=True)
+class DailyLevelupPreview:
+    """Rendered daily level-up preview payload using today's live rows or labeled sample rows."""
+
+    server_id: int
+    utc_day: date
+    is_sample: bool
+    rows: tuple[DailyLevelUpRow, ...]
+    pages: tuple[tuple[discord.Embed, discord.File], ...]
+
+    @property
+    def page_count(self) -> int:
+        """Returns the number of rendered announcement pages in this preview."""
+        return len(self.pages)
+
+    @property
+    def embed(self) -> discord.Embed:
+        """Returns the first page's announcement embed for quick single-page inspection."""
+        return self.pages[0][0]
+
+    @property
+    def file(self) -> discord.File:
+        """Returns the first page's rendered PNG attachment for quick single-page inspection."""
+        return self.pages[0][1]
+
+
+@dataclass(frozen=True, slots=True)
 class _EligibleGuildCharacter:
     """Intermediate character-to-member binding eligible for a guild's daily level-up card."""
 
@@ -156,6 +189,33 @@ def _resolve_daily_levelup_context(
     target_day = _resolve_target_day(curr_time=resolved_now, utc_day=utc_day)
     normalized_world = normalize_classicrank_world(world=world)
     return resolved_now, target_day, normalized_world
+
+
+def _extract_registered_character_pair(*, raw_name: str) -> tuple[str, str] | None:
+    """Returns `(trimmed_name, normalized_key)` when `raw_name` fits ClassicRank daily history key limits."""
+    cleaned_name = normalize_classicrank_character_name(name=raw_name)
+    if cleaned_name is None:
+        return None
+    char_key = normalize_classicrank_character_name_key(name=cleaned_name)
+    if not char_key or len(char_key) > CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH:
+        return None
+    return cleaned_name, char_key
+
+
+def collect_registered_character_keys(*, rows: Sequence[UserCharacter]) -> list[str]:
+    """Deduplicates registered character rows into normalized ClassicRank daily history lookup keys."""
+    keys: list[str] = []
+    seen_keys: set[str] = set()
+    for row in rows:
+        parsed = _extract_registered_character_pair(raw_name=row.name)
+        if parsed is None:
+            continue
+        _, char_key = parsed
+        if char_key in seen_keys:
+            continue
+        seen_keys.add(char_key)
+        keys.append(char_key)
+    return keys
 
 
 def _collect_unique_registered_character_names(*, rows: Sequence[UserCharacter]) -> list[str]:
@@ -331,12 +391,10 @@ def _collect_eligible_guild_characters(
             continue
 
         # Normalize to NFC keys compatible with classicrank_character_daily_history while keeping original casing.
-        cleaned_name = normalize_classicrank_character_name(name=row.name)
-        if cleaned_name is None:
+        parsed = _extract_registered_character_pair(raw_name=row.name)
+        if parsed is None:
             continue
-        char_key = normalize_classicrank_character_name_key(name=cleaned_name)
-        if not char_key or len(char_key) > CLASSICRANK_CHARACTER_NORMALIZED_NAME_MAX_LENGTH:
-            continue
+        cleaned_name, char_key = parsed
         if char_key in seen_char_keys:
             continue
         seen_char_keys.add(char_key)
@@ -812,3 +870,94 @@ async def post_guild_daily_levelups(
             messages_sent=messages_sent,
             error=err,
         )
+
+
+def _resolve_positive_member_id(*, member: object) -> int:
+    """Validates and extracts the invoking admin's positive Discord user ID."""
+    member_id = getattr(member, "id", None)
+    if isinstance(member_id, bool) or not isinstance(member_id, int) or member_id <= 0:
+        raise ValueError("member.id must be a positive integer")
+    return member_id
+
+
+def _build_sample_levelup_rows(*, member: object, member_id: int) -> tuple[DailyLevelUpRow, ...]:
+    """Generates labeled sample level-up rows using the invoking admin's display name and avatar."""
+    display_name, avatar_urls = _resolve_member_profile_fields(member=member, user_id=member_id)
+    return tuple(
+        DailyLevelUpRow(
+            user_id=member_id,
+            display_name=display_name,
+            char_name=sample_char_name,
+            old_level=old_level,
+            new_level=new_level,
+            avatar_urls=avatar_urls,
+        )
+        for sample_char_name, old_level, new_level in _PREVIEW_SAMPLE_CHARACTERS
+    )
+
+
+async def build_daily_levelup_preview(
+    *,
+    guild: discord.Guild,
+    member: object,
+    config: ServerDailyLevelupConfig | None = None,
+    utc_day: date | None = None,
+    curr_time: datetime | None = None,
+    world: str = CLASSICRANK_DEFAULT_WORLD,
+    registered_rows: Sequence[UserCharacter] | None = None,
+    today_history: Mapping[str, ClassicRankDailyHistoryRecord] | None = None,
+    prior_history: Mapping[str, ClassicRankDailyHistoryRecord] | None = None,
+) -> DailyLevelupPreview | None:
+    """Renders an ephemeral preview using today's live level-up diff or sample rows without recording a post."""
+    resolved_now, target_day, normalized_world = _resolve_daily_levelup_context(
+        curr_time=curr_time,
+        utc_day=utc_day,
+        world=world,
+    )
+    if config is not None and config.server_id != guild.id:
+        raise ValueError("config.server_id must match guild.id")
+    member_id = _resolve_positive_member_id(member=member)
+
+    # Compute today's live diff read-only when allowed roles are configured; fall back to sample rows if empty.
+    diff_rows: tuple[DailyLevelUpRow, ...] = ()
+    diff_pages: tuple[tuple[DailyLevelUpRow, ...], ...] = ()
+    if config is not None and config.allowed_role_ids:
+        diff = await compute_guild_daily_levelups(
+            guild=guild,
+            config=config,
+            utc_day=target_day,
+            curr_time=resolved_now,
+            world=normalized_world,
+            registered_rows=registered_rows,
+            today_history=today_history,
+            prior_history=prior_history,
+        )
+        diff_rows = diff.rows
+        diff_pages = diff.pages
+
+    if diff_rows:
+        is_sample = False
+        preview_rows = diff_rows
+        preview_pages = diff_pages
+    else:
+        is_sample = True
+        preview_rows = _build_sample_levelup_rows(member=member, member_id=member_id)
+        preview_pages = _paginate_levelup_rows(rows=preview_rows)
+
+    embed_color = await get_embed_color(guild_id=guild.id)
+    rendered_pages = await _render_daily_levelup_pages(
+        guild_id=guild.id,
+        pages=preview_pages,
+        message=config.message if config is not None else None,
+        embed_color=embed_color,
+    )
+    if rendered_pages is None:
+        return None
+
+    return DailyLevelupPreview(
+        server_id=guild.id,
+        utc_day=target_day,
+        is_sample=is_sample,
+        rows=preview_rows,
+        pages=tuple(rendered_pages),
+    )
