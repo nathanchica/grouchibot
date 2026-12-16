@@ -409,8 +409,31 @@ def build_rotation_team_inspector_sections(
     return header_text, truncate_section_to_budget(text=team_text, max_chars=remaining_for_team)
 
 
-def format_rotation_roster_entry(*, entry: RotationRosterMemberEntry, index: int = 1) -> str:
-    """Formats one numbered two-line roster row with profile link, optional leader tag, character, job, and level."""
+def build_rotation_roster_entries(
+    *,
+    entries: Sequence[RotationRosterMemberEntry],
+) -> list[CharacterRosterEntry]:
+    """Converts `RotationRosterMemberEntry` rows into `CharacterRosterEntry` rows for roster and select rendering."""
+    return [
+        CharacterRosterEntry(
+            user_id=entry.member.user_id,
+            display_name=entry.display_name,
+            character_name=entry.character_name,
+            character_job=entry.character_job,
+            character_level=entry.character_level,
+            badge="Leader" if entry.is_leader else None,
+        )
+        for entry in entries
+    ]
+
+
+def format_rotation_roster_entry(
+    *,
+    entry: RotationRosterMemberEntry,
+    index: int = 1,
+    index_width: int | None = None,
+) -> str:
+    """Formats one code-numbered two-line roster row with character first and indented profile link + leader tag."""
     return format_character_roster_row(
         user_id=entry.member.user_id,
         display_name=entry.display_name,
@@ -419,6 +442,7 @@ def format_rotation_roster_entry(*, entry: RotationRosterMemberEntry, index: int
         character_level=entry.character_level,
         badge="Leader" if entry.is_leader else None,
         index=index,
+        index_width=index_width,
     )
 
 
@@ -428,21 +452,7 @@ def format_rotation_members_roster(
     entries: Sequence[RotationRosterMemberEntry],
 ) -> str:
     """Formats the paginated 15-member roster section for `RotationInfoView`'s roster mode."""
-    roster_entries = (
-        [
-            CharacterRosterEntry(
-                user_id=entry.member.user_id,
-                display_name=entry.display_name,
-                character_name=entry.character_name,
-                character_job=entry.character_job,
-                character_level=entry.character_level,
-                badge="Leader" if entry.is_leader else None,
-            )
-            for entry in entries
-        ]
-        if page.total_count > 0 and entries
-        else ()
-    )
+    roster_entries = build_rotation_roster_entries(entries=entries) if page.total_count > 0 and entries else ()
     start_index = max(0, page.page) * max(1, page.page_size) + 1
     return format_character_roster_entries(
         entries=roster_entries,

@@ -42,6 +42,7 @@ from views.common import (
     defer_and_authorize_guild_user_interaction,
     format_duration_error,
     format_pagination_footer,
+    format_select_option_text,
     format_timeout_notice,
     format_user_display_name,
     format_user_profile_link,
@@ -763,3 +764,45 @@ def test_shared_user_display_pagination_and_card_helpers() -> None:
     assert len(items_with_row) == 6
     assert isinstance(items_with_row[4], discord.ui.Separator)
     assert items_with_row[5] is action_row
+
+    select_row = discord.ui.ActionRow(discord.ui.Select(options=[discord.SelectOption(label="A", value="a")]))
+    button_row = discord.ui.ActionRow(discord.ui.Button(label="Next"))
+    items_with_rows = build_paginated_card_items(
+        header_text="## Header",
+        body_text="Body",
+        page=0,
+        total_pages=2,
+        total_count=20,
+        singular="item",
+        plural="items",
+        action_rows=(select_row, button_row),
+    )
+    assert len(items_with_rows) == 7
+    assert isinstance(items_with_rows[4], discord.ui.Separator)
+    assert items_with_rows[5] is select_row
+    assert items_with_rows[6] is button_row
+
+    with pytest.raises(ValueError, match="Cannot specify both action_row and action_rows"):
+        build_paginated_card_items(
+            header_text="## Header",
+            body_text="Body",
+            page=0,
+            total_pages=2,
+            total_count=20,
+            singular="item",
+            plural="items",
+            action_row=action_row,
+            action_rows=(select_row,),
+        )
+
+    assert format_select_option_text(text="  Hello\n  World  ", fallback="Default") == "Hello World"
+    assert format_select_option_text(text="   \u200b  ", fallback="  Fallback Label  ") == "Fallback Label"
+    assert format_select_option_text(text="A" * 120, fallback="Fallback") == ("A" * 99) + "…"
+    assert format_select_option_text(text="Long", fallback="Fallback", max_length=1) == "…"
+    for bad_max_len in (0, -1, True):
+        with pytest.raises(ValueError, match="max_length must be positive"):
+            format_select_option_text(
+                text="Hello",
+                fallback="Fallback",
+                max_length=bad_max_len,  # type: ignore[arg-type]
+            )

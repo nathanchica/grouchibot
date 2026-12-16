@@ -62,6 +62,8 @@ _UI_METRIC_RECORDED_KEY: Final[str] = "_grouchibot_ui_metric_recorded"
 CALLER_ONLY_CONTROL_ERROR: Final[str] = "Only the admin who ran this command can use these controls."
 CALLER_ONLY_USER_CONTROL_ERROR: Final[str] = "Only the user who ran this command can use these controls."
 MAX_USER_DISPLAY_NAME_LENGTH: Final[int] = 16
+DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH: Final[int] = 100
+MAX_DISCORD_SELECT_OPTIONS: Final[int] = 25
 
 
 @dataclass(frozen=True, slots=True)
@@ -683,6 +685,22 @@ def require_positive_int(*, value: object, name: str) -> int:
     return value
 
 
+def format_select_option_text(
+    *,
+    text: str,
+    fallback: str,
+    max_length: int = DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH,
+) -> str:
+    """Normalizes and caps plain Discord SelectOption label or description text at `max_length` characters."""
+    require_positive_int(value=max_length, name="max_length")
+    normalized = normalize_single_line(text=text) or normalize_single_line(text=fallback) or fallback
+    if len(normalized) <= max_length:
+        return normalized
+    if max_length == 1:
+        return "…"
+    return f"{normalized[: max_length - 1]}…"
+
+
 def format_user_display_name(
     *,
     user_id: str | int,
@@ -740,9 +758,13 @@ def build_paginated_card_items(
     singular: str,
     plural: str,
     action_row: discord.ui.ActionRow | None = None,
+    action_rows: Sequence[discord.ui.ActionRow] = (),
     show_footer_when_empty: bool = False,
 ) -> list[discord.ui.Item]:
     """Builds the ordered Components V2 container items for a paginated card."""
+    if action_row is not None and action_rows:
+        raise ValueError("Cannot specify both action_row and action_rows")
+
     items: list[discord.ui.Item] = [
         discord.ui.TextDisplay(header_text),
         discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
@@ -760,11 +782,12 @@ def build_paginated_card_items(
                 )
             )
         )
-    if action_row is not None:
+    resolved_rows = (action_row,) if action_row is not None else tuple(action_rows)
+    if resolved_rows:
         items.extend(
             (
                 discord.ui.Separator(visible=True, spacing=discord.SeparatorSpacing.small),
-                action_row,
+                *resolved_rows,
             )
         )
     return items
