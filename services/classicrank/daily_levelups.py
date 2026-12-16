@@ -485,13 +485,27 @@ class _MessageableChannel(Protocol):
     async def send(self, *, embed: discord.Embed, file: discord.File) -> object: ...
 
 
+def _channel_belongs_to_guild(*, channel: object, guild_id: int) -> bool:
+    """Returns False when a resolved channel is private or explicitly reports a different guild ID."""
+    if isinstance(channel, discord.abc.PrivateChannel):
+        return False
+
+    for raw_guild_id in (
+        getattr(channel, "guild_id", None),
+        getattr(getattr(channel, "guild", None), "id", None),
+    ):
+        if isinstance(raw_guild_id, int) and not isinstance(raw_guild_id, bool) and raw_guild_id != guild_id:
+            return False
+    return True
+
+
 async def _resolve_guild_channel(*, guild: discord.Guild, channel_id: int) -> _MessageableChannel | None:
     """Resolves a target channel from cache or REST API, returning `None` if inaccessible or missing."""
     channel = guild.get_channel(channel_id)
     if channel is None:
         try:
             channel = await guild.fetch_channel(channel_id)
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException) as err:
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException, discord.InvalidData) as err:
             logger.warning(
                 "Skipping daily level-up post for server %s: failed to resolve channel %s (%s)",
                 guild.id,
@@ -503,6 +517,15 @@ async def _resolve_guild_channel(*, guild: discord.Guild, channel_id: int) -> _M
     if channel is None or not callable(getattr(channel, "send", None)):
         logger.warning(
             "Skipping daily level-up post for server %s: channel %s is missing or not messageable",
+            guild.id,
+            channel_id,
+        )
+        return None
+
+    # Reject channels belonging to another guild (or private channels) even if returned by a wrapper or cache.
+    if not _channel_belongs_to_guild(channel=channel, guild_id=guild.id):
+        logger.warning(
+            "Skipping daily level-up post for server %s: channel %s does not belong to this server",
             guild.id,
             channel_id,
         )

@@ -838,7 +838,60 @@ async def test_post_guild_daily_levelups_channel_fallback_permissions_and_failur
     assert create_post_mock.await_count == 0
     assert any("failed to resolve channel 999" in rec.message for rec in caplog.records)
 
+    # Cross-guild channel IDs from Guild.fetch_channel (InvalidData) or channel.guild mismatch skip cleanly.
+    caplog.clear()
+    cross_guild_fetch = _make_guild(server_id=111, members={1: member_1}, channel=None)
+    cross_guild_fetch.fetch_channel = AsyncMock(
+        side_effect=discord.InvalidData("Guild ID resolved to a different guild")
+    )
+    with caplog.at_level(logging.WARNING, logger="services.classicrank.daily_levelups"):
+        invalid_data_res = await post_guild_daily_levelups(
+            guild=cross_guild_fetch,
+            config=cfg_1,
+            curr_time=curr_time,
+            registered_rows=rows,
+            today_history=today_map,
+            prior_history=prior_map,
+        )
+    assert invalid_data_res.status is DailyLevelupPostStatus.SKIPPED_MISSING_CHANNEL
+    assert create_post_mock.await_count == 0
+    assert any("failed to resolve channel 999" in rec.message for rec in caplog.records)
+
+    caplog.clear()
+    foreign_channel = _make_channel(channel_id=888)
+    foreign_channel.guild = MagicMock(id=999)
+    foreign_channel_guild = _make_guild(server_id=111, members={1: member_1}, channel=None)
+    foreign_channel_guild.fetch_channel = AsyncMock(return_value=foreign_channel)
+    with caplog.at_level(logging.WARNING, logger="services.classicrank.daily_levelups"):
+        foreign_res = await post_guild_daily_levelups(
+            guild=foreign_channel_guild,
+            config=_make_daily_levelup_config(server_id=111, channel_id=888, allowed_role_ids=(333,)),
+            curr_time=curr_time,
+            registered_rows=rows,
+            today_history=today_map,
+            prior_history=prior_map,
+        )
+    assert foreign_res.status is DailyLevelupPostStatus.SKIPPED_MISSING_CHANNEL
+    foreign_channel.send.assert_not_awaited()
+    assert create_post_mock.await_count == 0
+    assert any("does not belong to this server" in rec.message for rec in caplog.records)
+
+    dm_channel = MagicMock(spec=discord.DMChannel)
+    dm_guild = _make_guild(server_id=111, members={1: member_1}, channel=None)
+    dm_guild.fetch_channel = AsyncMock(return_value=dm_channel)
+    dm_res = await post_guild_daily_levelups(
+        guild=dm_guild,
+        config=_make_daily_levelup_config(server_id=111, channel_id=889, allowed_role_ids=(333,)),
+        curr_time=curr_time,
+        registered_rows=rows,
+        today_history=today_map,
+        prior_history=prior_map,
+    )
+    assert dm_res.status is DailyLevelupPostStatus.SKIPPED_MISSING_CHANNEL
+    dm_channel.send.assert_not_awaited()
+
     fetched_channel = _make_channel(channel_id=777)
+    fetched_channel.guild = MagicMock(id=222)
     fetched_guild = _make_guild(server_id=222, members={2: member_2}, channel=None)
     fetched_guild.fetch_channel = AsyncMock(return_value=fetched_channel)
     cfg_2 = _make_daily_levelup_config(server_id=222, channel_id=777, allowed_role_ids=(333,))
