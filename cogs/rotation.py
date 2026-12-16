@@ -7,6 +7,11 @@ from handlers.rotation.common import (
     handle_slash_rotation_slot_autocomplete,
     handle_slash_rotation_team_autocomplete,
 )
+from handlers.rotation.lifecycle import (
+    handle_rotation_channel_or_thread_deleted,
+    handle_slash_rotation_start,
+    handle_slash_rotation_stop,
+)
 from handlers.rotation.roster import (
     handle_slash_rotation_demote,
     handle_slash_rotation_join,
@@ -249,6 +254,24 @@ class RotationCog(
         await handle_slash_rotation_delete(interaction=interaction, alias=alias)
 
     @app_commands.command(
+        name="start",
+        description="(Leader/Admin) Start this channel's rotation and build its 24-hour schedule",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC_IN_BOUND_ROTATION),
+    )
+    async def start_rotation_slash(self, interaction: discord.Interaction) -> None:
+        """Starts this channel's rotation, consumes pre-start seeds, and posts the 24-hour schedule."""
+        await handle_slash_rotation_start(bot=self.bot, interaction=interaction)
+
+    @app_commands.command(
+        name="stop",
+        description="(Leader/Admin) Stop this channel's running rotation",
+        extras=slash_defer_extras(SlashDeferPolicy.PUBLIC_IN_BOUND_ROTATION),
+    )
+    async def stop_rotation_slash(self, interaction: discord.Interaction) -> None:
+        """Stops this channel's running rotation and posts a public confirmation card."""
+        await handle_slash_rotation_stop(bot=self.bot, interaction=interaction)
+
+    @app_commands.command(
         name="join",
         description="Join this channel's rotation roster",
         extras=slash_defer_extras(SlashDeferPolicy.EPHEMERAL),
@@ -460,6 +483,39 @@ class RotationCog(
     ) -> None:
         """Opens the ephemeral priority member editor for `slot`."""
         await handle_slash_rotation_slot_priority(interaction=interaction, slot=slot, team=team)
+
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
+        """Auto-stops a running rotation in O(1) memory when its bound guild channel is deleted."""
+        await handle_rotation_channel_or_thread_deleted(
+            bot=self.bot,
+            guild_id=getattr(getattr(channel, "guild", None), "id", None),
+            channel_id=channel.id,
+            reason="channel_deleted",
+        )
+
+    @commands.Cog.listener()
+    async def on_thread_delete(self, thread: discord.Thread) -> None:
+        """Auto-stops a running rotation in O(1) memory when its bound cached thread is deleted."""
+        await handle_rotation_channel_or_thread_deleted(
+            bot=self.bot,
+            guild_id=getattr(getattr(thread, "guild", None), "id", None),
+            channel_id=thread.id,
+            reason="thread_deleted",
+        )
+
+    @commands.Cog.listener()
+    async def on_raw_thread_delete(self, payload: discord.RawThreadDeleteEvent) -> None:
+        """Auto-stops a running rotation when an uncached or archived bound thread is deleted."""
+        # Cached thread deletes are already dispatched to `on_thread_delete`.
+        if payload.thread is not None:
+            return
+        await handle_rotation_channel_or_thread_deleted(
+            bot=self.bot,
+            guild_id=payload.guild_id,
+            channel_id=payload.thread_id,
+            reason="thread_deleted",
+        )
 
 
 async def setup(bot: commands.Bot) -> None:
