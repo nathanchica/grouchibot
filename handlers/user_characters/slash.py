@@ -102,12 +102,21 @@ async def handle_slash_characters_remove_autocomplete(
     ]
 
 
+def _try_normalize_classicrank_lookup_name(*, raw_name: object) -> str | None:
+    """Normalizes a character name for ClassicRank lookup, returning None when invalid."""
+    try:
+        return normalize_classicrank_lookup_name(raw_name=raw_name)
+    except ClassicRankError:
+        return None
+
+
 async def handle_slash_characters_view_autocomplete(
     *,
     interaction: discord.Interaction,
     current: str,
 ) -> list[app_commands.Choice[str]]:
-    """Returns up to 25 registered character autocomplete choices valid for `/characters view`."""
+    """Returns up to 25 character autocomplete choices valid for `/characters view`."""
+    # Phase 1: Look up the caller's registered characters within the guild autocomplete timeout budget.
     candidates = await run_guild_autocomplete_lookup(
         interaction=interaction,
         log=logger,
@@ -123,11 +132,11 @@ async def handle_slash_characters_view_autocomplete(
     if candidates is None:
         return []
 
+    # Phase 2: Keep only registered names that are valid for ClassicRank URLs (for example, no spaces).
     choices: list[app_commands.Choice[str]] = []
     for char in candidates:
-        try:
-            normalized = normalize_classicrank_lookup_name(raw_name=char.name)
-        except ClassicRankError:
+        normalized = _try_normalize_classicrank_lookup_name(raw_name=char.name)
+        if normalized is None:
             continue
         choices.append(
             app_commands.Choice(
@@ -135,6 +144,13 @@ async def handle_slash_characters_view_autocomplete(
                 value=normalized,
             )
         )
+
+    # Fallback: When no registered character matches, echo valid typed text so users can look up any player.
+    if not choices:
+        normalized_current = _try_normalize_classicrank_lookup_name(raw_name=current)
+        if normalized_current is not None:
+            return [app_commands.Choice(name=normalized_current, value=normalized_current)]
+
     return choices
 
 
