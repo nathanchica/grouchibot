@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from datetime import date, timedelta
 
-import portion as P
+import portion
 
 from services.availability.types import (
     DAYS_PER_WEEK,
@@ -35,7 +35,7 @@ class OverrideSpanExceedsDayError(ValueError):
 
 def _extract_windows_from_day_intervals(
     *,
-    day_intervals: Sequence[P.Interval],
+    day_intervals: Sequence[portion.Interval],
 ) -> tuple[LocalAvailabilityWindow, ...]:
     windows: list[LocalAvailabilityWindow] = []
     for day in range(DAYS_PER_WEEK):
@@ -58,15 +58,15 @@ def normalize_local_windows(
     raw_windows: Sequence[RawLocalWindow],
 ) -> tuple[LocalAvailabilityWindow, ...]:
     """Splits overnight ranges across day boundaries and coalesces intervals per weekday."""
-    day_intervals: list[P.Interval] = [P.empty() for _ in range(DAYS_PER_WEEK)]
+    day_intervals: list[portion.Interval] = [portion.empty() for _ in range(DAYS_PER_WEEK)]
     for raw in raw_windows:
         end_minute = MINUTES_PER_DAY if raw.end_minute == 0 else raw.end_minute
         if raw.start_minute < end_minute:
-            day_intervals[raw.day_of_week] |= P.closedopen(raw.start_minute, end_minute)
+            day_intervals[raw.day_of_week] |= portion.closedopen(raw.start_minute, end_minute)
         else:
-            day_intervals[raw.day_of_week] |= P.closedopen(raw.start_minute, MINUTES_PER_DAY)
+            day_intervals[raw.day_of_week] |= portion.closedopen(raw.start_minute, MINUTES_PER_DAY)
             next_day = (raw.day_of_week + 1) % DAYS_PER_WEEK
-            day_intervals[next_day] |= P.closedopen(0, end_minute)
+            day_intervals[next_day] |= portion.closedopen(0, end_minute)
 
     return _extract_windows_from_day_intervals(day_intervals=day_intervals)
 
@@ -76,9 +76,9 @@ def coalesce_local_windows(
     windows: Sequence[LocalAvailabilityWindow],
 ) -> tuple[LocalAvailabilityWindow, ...]:
     """Merges overlapping or adjacent same-day windows into sorted disjoint canonical intervals."""
-    day_intervals: list[P.Interval] = [P.empty() for _ in range(DAYS_PER_WEEK)]
+    day_intervals: list[portion.Interval] = [portion.empty() for _ in range(DAYS_PER_WEEK)]
     for window in windows:
-        day_intervals[window.day_of_week] |= P.closedopen(window.start_minute, window.end_minute)
+        day_intervals[window.day_of_week] |= portion.closedopen(window.start_minute, window.end_minute)
     return _extract_windows_from_day_intervals(day_intervals=day_intervals)
 
 
@@ -116,7 +116,7 @@ def group_identical_schedule_days(
     )
 
 
-def _extract_override_windows(*, interval: P.Interval) -> tuple[OverrideAvailabilityWindow, ...]:
+def _extract_override_windows(*, interval: portion.Interval) -> tuple[OverrideAvailabilityWindow, ...]:
     if interval.empty:
         return ()
     windows: list[OverrideAvailabilityWindow] = []
@@ -134,7 +134,7 @@ def normalize_override_windows(
     raw_windows: Sequence[RawOverrideWindow],
 ) -> tuple[OverrideAvailabilityWindow, ...]:
     """Anchors same-day/overnight override ranges to `[start, end)` (`end <= 2880`) and coalesces them."""
-    combined = P.empty()
+    combined = portion.empty()
     for raw in raw_windows:
         if raw.end_minute == 0:
             resolved_end = MINUTES_PER_DAY
@@ -142,7 +142,7 @@ def normalize_override_windows(
             resolved_end = raw.end_minute
         else:
             resolved_end = raw.end_minute + MINUTES_PER_DAY
-        combined |= P.closedopen(raw.start_minute, resolved_end)
+        combined |= portion.closedopen(raw.start_minute, resolved_end)
     return _extract_override_windows(interval=combined)
 
 
@@ -151,13 +151,13 @@ def coalesce_override_windows(
     windows: Sequence[OverrideAvailabilityWindow],
 ) -> tuple[OverrideAvailabilityWindow, ...]:
     """Validates and merges overlapping or adjacent override windows, enforcing the 24h max span."""
-    combined = P.empty()
+    combined = portion.empty()
     for window in windows:
         start, end = validate_override_window_bounds(
             start_minute=window.start_minute,
             end_minute=window.end_minute,
         )
-        combined |= P.closedopen(start, end)
+        combined |= portion.closedopen(start, end)
     return _extract_override_windows(interval=combined)
 
 

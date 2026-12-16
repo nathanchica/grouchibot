@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict
 
 from data.classicrank.types import ClassicRankCharacter
 from data.common.types import UNSET
+from data.common.validators import validate_positive_snowflake
 from data.party.constants import PartyAccess
 from data.party.models import PartyMember
 from data.party.validators import (
@@ -83,10 +84,8 @@ class RotationRef:
             raise ValueError("Exactly one of rotation_id, alias, or channel_id must be provided")
         if self.rotation_id is not None and not isinstance(self.rotation_id, UUID):
             object.__setattr__(self, "rotation_id", normalize_rotation_id(self.rotation_id))
-        if self.channel_id is not None and (
-            isinstance(self.channel_id, bool) or not isinstance(self.channel_id, int) or self.channel_id <= 0
-        ):
-            raise ValueError("channel_id must be a positive integer")
+        if self.channel_id is not None:
+            validate_positive_snowflake(value=self.channel_id, field_name="channel_id")
 
     @classmethod
     def by_id(cls, rotation_id: RotationId | str) -> Self:

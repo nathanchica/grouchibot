@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID
 
-from data.common.validators import ensure_utc_datetime
+from data.common.validators import ensure_utc_datetime, validate_positive_snowflake
 from data.party.constants import PartyAccess, PartyKind
 from data.party.models import PartyMember
 from data.rotation.constants import (
@@ -13,12 +13,6 @@ from data.rotation.constants import (
     RotationStatus,
 )
 from data.rotation.models import Rotation, RotationOptOut, RotationShift, RotationSlot, RotationTeam
-
-
-def _validate_positive_snowflake(value: int, *, field_name: str) -> None:
-    """Checks that a Discord ID is a whole number greater than zero."""
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ValueError(f"{field_name} must be a positive integer")
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,8 +36,8 @@ class CachedChannelBinding:
     rotation_status: RotationStatus | None = None
 
     def __post_init__(self) -> None:
-        _validate_positive_snowflake(self.server_id, field_name="server_id")
-        _validate_positive_snowflake(self.channel_id, field_name="channel_id")
+        validate_positive_snowflake(value=self.server_id, field_name="server_id")
+        validate_positive_snowflake(value=self.channel_id, field_name="channel_id")
         if not isinstance(self.alias, str) or not self.alias:
             raise ValueError("alias must be a non-empty string")
         if not isinstance(self.party_kind, PartyKind):
@@ -120,10 +114,10 @@ class StickyChannelState:
     has_multiple_teams: bool = False
 
     def __post_init__(self) -> None:
-        _validate_positive_snowflake(self.server_id, field_name="server_id")
-        _validate_positive_snowflake(self.channel_id, field_name="channel_id")
-        _validate_positive_snowflake(self.sticky_message_id, field_name="sticky_message_id")
-        _validate_positive_snowflake(self.last_seen_message_id, field_name="last_seen_message_id")
+        validate_positive_snowflake(value=self.server_id, field_name="server_id")
+        validate_positive_snowflake(value=self.channel_id, field_name="channel_id")
+        validate_positive_snowflake(value=self.sticky_message_id, field_name="sticky_message_id")
+        validate_positive_snowflake(value=self.last_seen_message_id, field_name="last_seen_message_id")
         if len(self.claimable_gaps) > MAX_STICKY_CLAIMABLE_GAPS:
             raise ValueError(f"claimable_gaps cannot exceed {MAX_STICKY_CLAIMABLE_GAPS} entries")
 
@@ -283,9 +277,9 @@ class VacatedRotationShift:
     checkin_message_id: int | None = None
 
     def __post_init__(self) -> None:
-        _validate_positive_snowflake(self.user_id, field_name="user_id")
+        validate_positive_snowflake(value=self.user_id, field_name="user_id")
         if self.checkin_message_id is not None:
-            _validate_positive_snowflake(self.checkin_message_id, field_name="checkin_message_id")
+            validate_positive_snowflake(value=self.checkin_message_id, field_name="checkin_message_id")
         orig_start = ensure_utc_datetime(self.original_start_utc)
         orig_end = ensure_utc_datetime(self.original_end_utc)
         vac_start = ensure_utc_datetime(self.vacated_start_utc)
@@ -408,7 +402,7 @@ class RotationShiftWrite:
     def __post_init__(self) -> None:
         if not isinstance(self.slot_id, UUID):
             raise ValueError("slot_id must be a UUID")
-        _validate_positive_snowflake(self.user_id, field_name="user_id")
+        validate_positive_snowflake(value=self.user_id, field_name="user_id")
         if not isinstance(self.source, RotationShiftSource):
             raise ValueError("source must be a RotationShiftSource value")
         if not isinstance(self.checkin_status, RotationCheckinStatus):

@@ -25,6 +25,12 @@ def ensure_utc_datetime(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+def validate_positive_snowflake(*, value: int, field_name: str) -> None:
+    """Checks that a Discord snowflake ID is a whole number greater than zero."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{field_name} must be a positive integer")
+
+
 MIN_BIGINT: Final[int] = -(1 << 63)
 MAX_BIGINT: Final[int] = (1 << 63) - 1
 

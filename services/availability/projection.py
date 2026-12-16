@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Final
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-import portion as P
+import portion
 
 from data.availability.queries import get_users_availability
 from data.common.validators import ensure_utc_datetime
@@ -175,7 +175,7 @@ def project_user_availability_in_utc(
 
     overrides_by_date = {override.override_date: override for override in overrides}
 
-    combined = P.empty()
+    combined = portion.empty()
     curr_date = start_local_date
     while curr_date <= end_local_date:
         day_ranges = _resolve_local_day_minute_ranges(
@@ -197,11 +197,11 @@ def project_user_availability_in_utc(
                 is_end=True,
             )
             if interval_start < interval_end:
-                combined |= P.closedopen(interval_start, interval_end)
+                combined |= portion.closedopen(interval_start, interval_end)
 
         curr_date += timedelta(days=1)
 
-    clipped = combined & P.closedopen(start_utc, end_utc)
+    clipped = combined & portion.closedopen(start_utc, end_utc)
     if clipped.empty:
         return ()
     return tuple(UtcAvailabilityInterval(start_utc=atomic.lower, end_utc=atomic.upper) for atomic in clipped)
@@ -217,18 +217,18 @@ def _local_end_minute(*, instant_utc: datetime, tz: ZoneInfo) -> int:
 
 def _slice_utc_interval_into_display_day(
     *,
-    combined_utc: P.Interval,
+    combined_utc: portion.Interval,
     day: date,
     tz: ZoneInfo,
 ) -> tuple[ProjectedDisplayWindow, ...]:
     next_day = day + timedelta(days=1)
     day_start_utc = resolve_local_midnight_to_utc(local_date=day, tz=tz)
     day_end_utc = resolve_local_midnight_to_utc(local_date=next_day, tz=tz)
-    day_clipped = combined_utc & P.closedopen(day_start_utc, day_end_utc)
+    day_clipped = combined_utc & portion.closedopen(day_start_utc, day_end_utc)
     if day_clipped.empty:
         return ()
 
-    minute_intervals = P.empty()
+    minute_intervals = portion.empty()
     for atomic in day_clipped:
         a_utc: datetime = atomic.lower
         b_utc: datetime = atomic.upper
@@ -249,13 +249,13 @@ def _slice_utc_interval_into_display_day(
             fold_utc = _find_offset_transition_utc(start_utc=a_utc, end_utc=b_utc, tz=tz)
             pre_fold_end = _local_end_minute(instant_utc=fold_utc - timedelta(microseconds=1), tz=tz)
             if start_min < pre_fold_end:
-                minute_intervals |= P.closedopen(start_min, pre_fold_end)
+                minute_intervals |= portion.closedopen(start_min, pre_fold_end)
             post_fold_local = fold_utc.astimezone(tz)
             post_fold_start = post_fold_local.hour * 60 + post_fold_local.minute
             if post_fold_start < end_min:
-                minute_intervals |= P.closedopen(post_fold_start, end_min)
+                minute_intervals |= portion.closedopen(post_fold_start, end_min)
         elif start_min < end_min:
-            minute_intervals |= P.closedopen(start_min, end_min)
+            minute_intervals |= portion.closedopen(start_min, end_min)
 
     if minute_intervals.empty:
         return ()
@@ -264,10 +264,10 @@ def _slice_utc_interval_into_display_day(
     )
 
 
-def _intervals_to_portion(*, intervals: Sequence[UtcAvailabilityInterval]) -> P.Interval:
-    combined = P.empty()
+def _intervals_to_portion(*, intervals: Sequence[UtcAvailabilityInterval]) -> portion.Interval:
+    combined = portion.empty()
     for interval in intervals:
-        combined |= P.closedopen(interval.start_utc, interval.end_utc)
+        combined |= portion.closedopen(interval.start_utc, interval.end_utc)
     return combined
 
 
