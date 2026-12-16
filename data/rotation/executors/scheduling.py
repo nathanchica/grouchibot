@@ -5,7 +5,9 @@ from uuid import UUID, uuid4
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from data.common.types import UNSET, UnsetType
 from data.common.validators import ensure_utc_datetime
+from data.party.models import Party
 from data.rotation.constants import (
     MAX_SHIFT_DURATION_HOURS,
     RotationCheckinStatus,
@@ -527,3 +529,54 @@ async def delete_opt_outs_for_rotation(
     )
     result = await session.execute(statement)
     return int(result.rowcount or 0)
+
+
+async def update_rotation_lifecycle_state(
+    *,
+    session: AsyncSession,
+    rotation_id: UUID,
+    curr_time: datetime,
+    status: RotationStatus | UnsetType = UNSET,
+    started_at: datetime | UnsetType | None = UNSET,
+    horizon_end_utc: datetime | UnsetType | None = UNSET,
+    sticky_message_id: int | UnsetType | None = UNSET,
+    touch_party: bool = True,
+) -> None:
+    """Updates lifecycle status, schedule timestamps, and sticky state on `rotations`.
+
+    Args:
+        session: Active SQLAlchemy async session inside a transaction.
+        rotation_id: Normalized rotation UUID primary key.
+        curr_time: Current UTC timestamp written to `updated_at`.
+        status: Optional new `RotationStatus`, or `UNSET` to leave unchanged.
+        started_at: Optional start timestamp (or `None`), or `UNSET` to leave unchanged.
+        horizon_end_utc: Optional schedule horizon end timestamp (or `None`), or `UNSET` to leave unchanged.
+        sticky_message_id: Optional sticky message ID (or `None`), or `UNSET` to leave unchanged.
+        touch_party: Whether to also update `parties.updated_at`.
+
+    Returns:
+        `None`.
+    """
+    rotation_values: dict[str, object] = {"updated_at": curr_time}
+    if not isinstance(status, UnsetType):
+        rotation_values["status"] = status
+    if not isinstance(started_at, UnsetType):
+        rotation_values["started_at"] = started_at
+    if not isinstance(horizon_end_utc, UnsetType):
+        rotation_values["horizon_end_utc"] = horizon_end_utc
+    if not isinstance(sticky_message_id, UnsetType):
+        rotation_values["sticky_message_id"] = sticky_message_id
+
+    await session.execute(
+        update(Rotation)
+        .where(Rotation.id == rotation_id)
+        .values(**rotation_values)
+        .execution_options(synchronize_session=False)
+    )
+    if touch_party:
+        await session.execute(
+            update(Party)
+            .where(Party.id == rotation_id)
+            .values(updated_at=curr_time)
+            .execution_options(synchronize_session=False)
+        )

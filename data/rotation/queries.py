@@ -12,6 +12,7 @@ from data.rotation.models import Rotation, RotationSlot, RotationTeam
 from data.rotation.query_handlers import (
     handle_get_rotation,
     handle_get_rotation_members,
+    handle_get_rotation_scheduling_snapshot,
     handle_get_rotation_slot,
     handle_get_rotation_slots,
     handle_get_rotation_summary,
@@ -19,17 +20,20 @@ from data.rotation.query_handlers import (
     handle_get_rotation_team_slots,
     handle_get_rotation_teams,
     handle_get_rotations,
+    handle_get_running_rotations_for_server,
     handle_search_rotation_slots_autocomplete,
     handle_search_rotation_teams_autocomplete,
 )
 from data.rotation.types import (
     RotationListPage,
     RotationMembersPage,
+    RotationSchedulingSnapshot,
     RotationSlotAutocompleteEntry,
     RotationSlotSummary,
     RotationSummary,
     RotationTeamAutocompleteEntry,
     RotationTeamInspectorSnapshot,
+    RunningRotationRef,
 )
 
 
@@ -339,3 +343,50 @@ async def search_rotation_slots_autocomplete(
         limit=limit,
         leader_user_id=leader_user_id,
     )
+
+
+async def get_rotation_scheduling_snapshot(
+    *,
+    rotation_id: UUIDInput,
+    server_id: SnowflakeInput,
+    window_start_utc: datetime,
+    window_end_utc: datetime,
+    history_start_utc: datetime,
+    probe_end_utc: datetime,
+) -> RotationSchedulingSnapshot | None:
+    """Batch-loads a rotation and its scheduling context in one read transaction.
+
+    Args:
+        rotation_id: Rotation UUID primary key.
+        server_id: Server Discord snowflake ID.
+        window_start_utc: Inclusive start of the active scheduling window in UTC.
+        window_end_utc: Exclusive end of the active scheduling horizon in UTC.
+        history_start_utc: Inclusive start of the historical fairness window in UTC.
+        probe_end_utc: Exclusive end of the `+30m` horizon lookahead probe in UTC.
+
+    Returns:
+        A `RotationSchedulingSnapshot`, or `None` if no matching rotation exists.
+    """
+    return await handle_get_rotation_scheduling_snapshot(
+        rotation_id=rotation_id,
+        server_id=server_id,
+        window_start_utc=window_start_utc,
+        window_end_utc=window_end_utc,
+        history_start_utc=history_start_utc,
+        probe_end_utc=probe_end_utc,
+    )
+
+
+async def get_running_rotations_for_server(
+    *,
+    server_id: SnowflakeInput,
+) -> list[RunningRotationRef]:
+    """Lists all running rotations in `server_id` ordered deterministically by start time.
+
+    Args:
+        server_id: Server Discord snowflake ID.
+
+    Returns:
+        List of `RunningRotationRef` entries ordered by `started_at` ascending then `id`.
+    """
+    return await handle_get_running_rotations_for_server(server_id=server_id)

@@ -24,6 +24,7 @@ from data.rotation.executors.scheduling import (
     select_rotation_shifts_in_window,
     select_running_rotations_for_server,
     truncate_and_delete_shifts_on_stop,
+    update_rotation_lifecycle_state,
 )
 from data.rotation.models import RotationShift
 from data.rotation.types import RotationShiftEndUpdate, RotationShiftWrite, RunningRotationRef
@@ -374,3 +375,34 @@ async def test_stop_cleanup_executors() -> None:
     opt_del_sql, opt_del_params = _compile_pg(session.execute.await_args_list[-1].args[0])
     assert "DELETE FROM rotation_opt_outs" in opt_del_sql
     assert list(opt_del_params.values()) == [rid]
+
+
+async def test_update_rotation_lifecycle_state_compiles_expected_updates() -> None:
+    rid = uuid4()
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+    horizon = now + timedelta(hours=24)
+    session = _mock_session()
+
+    await update_rotation_lifecycle_state(
+        session=session,
+        rotation_id=rid,
+        curr_time=now,
+        status=RotationStatus.RUNNING,
+        started_at=now,
+        horizon_end_utc=horizon,
+        sticky_message_id=None,
+        touch_party=True,
+    )
+
+    assert session.execute.await_count == 2
+    rot_sql, rot_params = _compile_pg(session.execute.await_args_list[0].args[0])
+    assert "UPDATE rotations" in rot_sql
+    assert rot_params["status"] == RotationStatus.RUNNING
+    assert rot_params["started_at"] == now
+    assert rot_params["horizon_end_utc"] == horizon
+    assert rot_params["sticky_message_id"] is None
+    assert rot_params["updated_at"] == now
+
+    party_sql, party_params = _compile_pg(session.execute.await_args_list[1].args[0])
+    assert "UPDATE parties" in party_sql
+    assert list(party_params.values()) == [now, rid]
