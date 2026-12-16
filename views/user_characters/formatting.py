@@ -32,6 +32,7 @@ from services.user_characters.types import (
 from utils.constants import GUILD_ONLY_ERROR
 from utils.text import (
     escape_discord_text,
+    format_bounded_discord_text,
     format_code_preview,
     normalize_single_line,
 )
@@ -39,6 +40,7 @@ from views.roster import DEFAULT_ROSTER_PAGE_SIZE, CharacterRosterEntry
 
 USER_CHARACTERS_EMBED_COLOR: Final[int] = DEFAULT_EMBED_COLOR.hex_value
 SERVER_CHARACTERS_LIST_TITLE: Final[str] = "## Server Characters"
+SERVER_CHARACTERS_HEADER_NAME_MAX_LENGTH: Final[int] = 100
 SERVER_CHARACTERS_EMPTY_MESSAGE: Final[str] = (
     "No characters have been registered in this server yet.\nUse `/characters add <name>` to add one."
 )
@@ -181,6 +183,21 @@ def build_user_characters_list_embed(
     embed.set_author(name=f"{display_name}'s Characters", icon_url=icon_url)
     embed.set_footer(text=f"{len(snapshot.characters)}/{snapshot.max_characters} characters")
     return embed
+
+
+def format_server_characters_list_header(*, guild: discord.Guild | None) -> str:
+    """Formats the server characters list heading using the guild name, falling back to `Server Characters`."""
+    raw_name = getattr(guild, "name", None) if guild is not None else None
+    normalized = normalize_single_line(text=raw_name) if isinstance(raw_name, str) else None
+    if normalized is None:
+        return SERVER_CHARACTERS_LIST_TITLE
+
+    escaped = format_bounded_discord_text(
+        text=normalized,
+        max_length=SERVER_CHARACTERS_HEADER_NAME_MAX_LENGTH,
+        escape_brackets=True,
+    )
+    return f"## {escaped}" if escaped else SERVER_CHARACTERS_LIST_TITLE
 
 
 def build_server_characters_roster_entries(

@@ -426,8 +426,8 @@ def build_rotation_team_inspector_sections(
     return header_text, _truncate_section_to_budget(text=team_text, max_chars=remaining_for_team)
 
 
-def format_rotation_roster_entry(*, entry: RotationRosterMemberEntry) -> str:
-    """Formats one two-line roster row with masked profile link, optional leader tag, character, job, and level."""
+def format_rotation_roster_entry(*, entry: RotationRosterMemberEntry, index: int = 1) -> str:
+    """Formats one numbered two-line roster row with profile link, optional leader tag, character, job, and level."""
     return format_character_roster_row(
         user_id=entry.member.user_id,
         display_name=entry.display_name,
@@ -435,6 +435,7 @@ def format_rotation_roster_entry(*, entry: RotationRosterMemberEntry) -> str:
         character_job=entry.character_job,
         character_level=entry.character_level,
         badge="Leader" if entry.is_leader else None,
+        index=index,
     )
 
 
@@ -459,10 +460,12 @@ def format_rotation_members_roster(
         if page.total_count > 0 and entries
         else ()
     )
+    start_index = max(0, page.page) * max(1, page.page_size) + 1
     return format_character_roster_entries(
         entries=roster_entries,
         empty_text="*No roster members in this rotation.*",
         heading="### Roster",
+        start_index=start_index,
     )
 
 

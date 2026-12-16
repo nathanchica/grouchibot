@@ -393,6 +393,7 @@ async def test_handle_slash_characters_list_cases():
         ),
     )
     server_interaction = _make_interaction(guild_id=111, actor_id=222)
+    server_interaction.guild.name = "Windia Guild"
     sent_msg = MagicMock(spec=discord.Message)
     server_interaction.followup.send = AsyncMock(return_value=sent_msg)
     with (
@@ -417,6 +418,7 @@ async def test_handle_slash_characters_list_cases():
     assert "embed" not in server_kwargs
     roster_view = server_kwargs["view"]
     assert isinstance(roster_view, CharacterRosterView)
+    assert roster_view.header_text == "## Windia Guild"
     assert roster_view.embed_color == EmbedColor.BLURPLE.hex_value
     assert roster_view.message is sent_msg
     assert roster_view.total_count == 16

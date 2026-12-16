@@ -9,7 +9,6 @@ from data.classicrank.constants import CLASSICRANK_TEXT_FIELD_MAX_LENGTH
 from utils.text import escape_discord_text, format_bounded_discord_text, normalize_single_line
 from views.common import (
     CALLER_ONLY_USER_CONTROL_ERROR,
-    MAX_USER_DISPLAY_NAME_LENGTH,
     ViewContext,
     ViewContextMixin,
     build_paginated_card_items,
@@ -23,9 +22,10 @@ from views.common import (
 DEFAULT_ROSTER_PAGE_SIZE: Final[int] = 15
 ROSTER_VIEW_TIMEOUT_SECONDS: Final[float] = 300.0
 DEFAULT_EMPTY_CHARACTER_LABEL: Final[str] = "*No character registered*"
-# Discord collapses/strips leading ASCII spaces and breaks markdown `- ` lists on non-bullet continuation lines,
-# whereas an em-space stays visually indented under `• ` and avoids block-markdown triggers (`-`, `#`, `>`).
-ROSTER_DETAIL_INDENT: Final[str] = "\u2003"
+MAX_ROSTER_USER_DISPLAY_NAME_LENGTH: Final[int] = 32
+# Discord strips leading ASCII spaces; an en-space gives a tighter indent under numbered prefixes
+# and prevents block-markdown triggers (`-`, `#`, `>`) at the start of line 2.
+ROSTER_DETAIL_INDENT: Final[str] = "\u2002"
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +81,7 @@ class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
         plural: str = "characters",
         body_heading: str | None = None,
         empty_character_label: str = DEFAULT_EMPTY_CHARACTER_LABEL,
-        max_user_name_length: int = MAX_USER_DISPLAY_NAME_LENGTH,
+        max_user_name_length: int = MAX_ROSTER_USER_DISPLAY_NAME_LENGTH,
         show_footer_when_empty: bool = False,
         page_size: int = DEFAULT_ROSTER_PAGE_SIZE,
         is_ephemeral: bool = False,
@@ -168,6 +168,7 @@ class CharacterRosterView(ViewContextMixin, discord.ui.LayoutView):
             heading=self.body_heading,
             empty_character_label=self.empty_character_label,
             max_user_name_length=self.max_user_name_length,
+            start_index=start + 1,
         )
         items = build_paginated_card_items(
             header_text=self.header_text,
@@ -222,10 +223,12 @@ def format_character_roster_row(
     character_job: str | None = None,
     character_level: int | None = None,
     badge: str | None = None,
+    index: int = 1,
     empty_character_label: str = DEFAULT_EMPTY_CHARACTER_LABEL,
-    max_user_name_length: int = MAX_USER_DISPLAY_NAME_LENGTH,
+    max_user_name_length: int = MAX_ROSTER_USER_DISPLAY_NAME_LENGTH,
 ) -> str:
-    """Formats one two-line roster row with masked profile link on line 1 and character, job, and level on line 2."""
+    """Formats one numbered two-line roster row with masked profile link on line 1 and character details on line 2."""
+    row_index = require_positive_int(value=index, name="index")
     profile_link = format_user_profile_link(
         user_id=user_id,
         display_name=display_name,
@@ -235,10 +238,10 @@ def format_character_roster_row(
     badge_suffix = (
         f" ({escape_discord_text(text=normalized_badge, escape_brackets=True)})" if normalized_badge is not None else ""
     )
-    # Line 1: Bulleted Discord profile link with optional role badge.
-    header_line = f"• {profile_link}{badge_suffix}"
+    # Line 1: Numbered Discord profile link with optional role badge.
+    header_line = f"**{row_index}.** {profile_link}{badge_suffix}"
 
-    # Line 2: Indented character name with optional job and level, or empty-state label.
+    # Line 2: Indented character name with optional bullet-separated job and level, or empty-state label.
     if character_name is None:
         detail_text = empty_character_label
     else:
@@ -247,7 +250,7 @@ def format_character_roster_row(
             character_job=character_job,
             character_level=character_level,
         )
-        detail_text = f"{escaped_char} ({details})" if details is not None else escaped_char
+        detail_text = f"{escaped_char} • {details}" if details is not None else escaped_char
     return f"{header_line}\n{ROSTER_DETAIL_INDENT}{detail_text}"
 
 
@@ -257,9 +260,11 @@ def format_character_roster_entries(
     empty_text: str,
     heading: str | None = None,
     empty_character_label: str = DEFAULT_EMPTY_CHARACTER_LABEL,
-    max_user_name_length: int = MAX_USER_DISPLAY_NAME_LENGTH,
+    max_user_name_length: int = MAX_ROSTER_USER_DISPLAY_NAME_LENGTH,
+    start_index: int = 1,
 ) -> str:
     """Formats a sequence of `CharacterRosterEntry` rows with an optional section heading."""
+    resolved_start = require_positive_int(value=start_index, name="start_index")
     if not entries:
         return f"{heading}\n{empty_text}" if heading is not None else empty_text
     rows = [
@@ -270,10 +275,11 @@ def format_character_roster_entries(
             character_job=entry.character_job,
             character_level=entry.character_level,
             badge=entry.badge,
+            index=row_index,
             empty_character_label=empty_character_label,
             max_user_name_length=max_user_name_length,
         )
-        for entry in entries
+        for row_index, entry in enumerate(entries, start=resolved_start)
     ]
     body = "\n".join(rows)
     return f"{heading}\n{body}" if heading is not None else body

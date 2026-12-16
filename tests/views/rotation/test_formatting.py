@@ -457,13 +457,30 @@ def test_format_rotation_card_roster_and_list_sections() -> None:
         total_pages=1,
     )
     roster_text = format_rotation_members_roster(page=roster_page, entries=entries)
-    assert "• [Alice](https://discord.com/users/100) (Leader)\n\u2003HeroMain (Hero Lv. 145)" in roster_text
-    assert "• [Bob](https://discord.com/users/200)\n\u2003UnscannedChar" in roster_text
-    assert "• [Cara](https://discord.com/users/300)\n\u2003*No character registered*" in roster_text
+    assert "**1.** [Alice](https://discord.com/users/100) (Leader)\n\u2002HeroMain • Hero Lv. 145" in roster_text
+    assert "**2.** [Bob](https://discord.com/users/200)\n\u2002UnscannedChar" in roster_text
+    assert "**3.** [Cara](https://discord.com/users/300)\n\u2002*No character registered*" in roster_text
     assert (
         format_rotation_roster_entry(entry=entries[0])
-        == "• [Alice](https://discord.com/users/100) (Leader)\n\u2003HeroMain (Hero Lv. 145)"
+        == "**1.** [Alice](https://discord.com/users/100) (Leader)\n\u2002HeroMain • Hero Lv. 145"
     )
+    assert (
+        format_rotation_roster_entry(entry=entries[0], index=16)
+        == "**16.** [Alice](https://discord.com/users/100) (Leader)\n\u2002HeroMain • Hero Lv. 145"
+    )
+    roster_page_2 = RotationMembersPage(
+        members=tuple(entry.member for entry in entries),
+        page=1,
+        page_size=15,
+        total_count=18,
+        total_pages=2,
+    )
+    roster_text_page_2 = format_rotation_members_roster(page=roster_page_2, entries=entries)
+    assert (
+        "**16.** [Alice](https://discord.com/users/100) (Leader)\n\u2002HeroMain • Hero Lv. 145" in roster_text_page_2
+    )
+    assert "**17.** [Bob](https://discord.com/users/200)\n\u2002UnscannedChar" in roster_text_page_2
+    assert "**18.** [Cara](https://discord.com/users/300)\n\u2002*No character registered*" in roster_text_page_2
     _assert_no_em_dash(roster_text)
 
     empty_list = RotationListPage(entries=(), page=0, page_size=25, total_count=0, total_pages=1)

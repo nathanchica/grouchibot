@@ -348,7 +348,7 @@ async def test_rotation_info_view_roster_pagination_and_timeout(monkeypatch: pyt
         assert view.prev_button.disabled is True
         assert view.next_button.disabled is False
         roster_text = _collect_text(view.container)
-        assert "• [Player0](https://discord.com/users/200) (Leader)\n\u2003Char0 (Hero Lv. 150)" in roster_text
+        assert "**1.** [Player0](https://discord.com/users/200) (Leader)\n\u2002Char0 • Hero Lv. 150" in roster_text
         assert "Page 1 of 2" in roster_text
 
         # Caller advances to page 1.
@@ -357,7 +357,9 @@ async def test_rotation_info_view_roster_pagination_and_timeout(monkeypatch: pyt
         assert view.page == 1
         assert view.prev_button.disabled is False
         assert view.next_button.disabled is True
-        assert "• [Player1](https://discord.com/users/201)\n\u2003Char1 (Lv. 151)" in _collect_text(view.container)
+        assert "**16.** [Player1](https://discord.com/users/201)\n\u2002Char1 • Lv. 151" in _collect_text(
+            view.container
+        )
 
         # Caller returns to info mode.
         back_inter = _make_interaction(user_id=100)
@@ -797,3 +799,46 @@ def test_worst_case_rotation_info_view_stays_strictly_under_4000_chars() -> None
         assert _has_select(inspector_view.container) is True
     finally:
         inspector_view.stop()
+
+    # 4. Roster mode on page 67 with 15 worst-case entries (32-char names, Leader badge, 25-char chars, 80-char jobs).
+    now = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+    worst_members = tuple(
+        make_party_member(party_id=rot_id, user_id=100_000_000_000_000_000 + idx, joined_at=now) for idx in range(15)
+    )
+    worst_roster_entries = tuple(
+        RotationRosterMemberEntry(
+            member=member,
+            display_name="*" * 32,
+            is_leader=True,
+            character_name="*" * 25,
+            character_level=200,
+            classicrank_character=ClassicRankCharacter(
+                world="windia",
+                name="*" * 25,
+                display_name="*" * 25,
+                level=200,
+                job="*" * 80,
+                fame=10,
+            ),
+        )
+        for member in worst_members
+    )
+    worst_roster_page = RotationMembersPage(
+        members=worst_members,
+        page=66,
+        page_size=15,
+        total_count=1000,
+        total_pages=67,
+    )
+    roster_view = RotationInfoView(
+        view_ctx=ViewContext(author_id=100, embed_color=0x112233),
+        summary=summary_625,
+        display_names=leader_names,
+        members_page=worst_roster_page,
+        roster_entries=worst_roster_entries,
+        mode="roster",
+    )
+    try:
+        assert roster_view.content_length() < 4000
+    finally:
+        roster_view.stop()

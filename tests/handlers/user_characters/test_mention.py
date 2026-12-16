@@ -259,6 +259,7 @@ async def test_handle_mention_characters_add_remove_and_list():
             for i in range(16)
         ),
     )
+    list_server_context.guild.name = "Windia Guild"
     with (
         patch(
             "handlers.user_characters.mention.load_server_characters",
@@ -278,6 +279,7 @@ async def test_handle_mention_characters_add_remove_and_list():
     assert "embed" not in list_server_context.reply.await_args.kwargs
     sent_roster_view = list_server_context.reply.await_args.kwargs["view"]
     assert isinstance(sent_roster_view, CharacterRosterView)
+    assert sent_roster_view.header_text == "## Windia Guild"
     assert sent_roster_view.message is list_server_context.reply.return_value
     assert sent_roster_view.total_pages == 2
     sent_roster_view.stop()
