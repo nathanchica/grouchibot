@@ -1,7 +1,9 @@
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import datetime
+from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.client import ClientCacheScope
 from data.common.errors import (
@@ -11,11 +13,11 @@ from data.common.errors import (
     get_pg_constraint_name,
     is_exclusion_violation,
 )
-from data.common.types import SnowflakeInput, UUIDInput
+from data.common.types import UNSET, SnowflakeInput, UUIDInput
 from data.rotation.cache import set_cached_rotation_status
 from data.rotation.constants import RotationStatus
-from data.rotation.executors import common as common_executors
 from data.rotation.executors import scheduling as scheduling_executors
+from data.rotation.models import RotationShift
 from data.rotation.mutation_handlers.common import (
     LockedRotationContext,
     reload_rotation_after_write,
@@ -42,6 +44,34 @@ def _translate_shift_exclusion_error(*, err: IntegrityError) -> RotationShiftCon
     return RotationShiftConflictError(constraint_name=get_pg_constraint_name(exc=err))
 
 
+async def _apply_shift_diff_or_raise_conflict(
+    *,
+    session: AsyncSession,
+    rotation_id: UUID,
+    server_id: int,
+    curr_time: datetime,
+    delete_shift_ids: Sequence[UUID] = (),
+    end_updates: Sequence[RotationShiftEndUpdate] = (),
+    new_shifts: Sequence[RotationShiftWrite] = (),
+) -> tuple[int, int, list[RotationShift]]:
+    """Applies a shift diff and translates PostgreSQL `23P01` exclusion errors into `RotationShiftConflictError`."""
+    try:
+        return await scheduling_executors.apply_rotation_shift_diff(
+            session=session,
+            rotation_id=rotation_id,
+            server_id=server_id,
+            curr_time=curr_time,
+            delete_shift_ids=delete_shift_ids,
+            end_updates=end_updates,
+            new_shifts=new_shifts,
+        )
+    except IntegrityError as err:
+        translated = _translate_shift_exclusion_error(err=err)
+        if translated is not None:
+            raise translated from err
+        raise
+
+
 async def handle_sync_rotation_shifts(
     *,
     rotation_id: UUIDInput,
@@ -64,44 +94,43 @@ async def handle_sync_rotation_shifts(
     )
 
     async def _operation(ctx: LockedRotationContext) -> SyncRotationShiftsResult:
+        # Step 1: Ensure only running rotations accept live shift sync diffs.
         if ctx.rotation.status is not RotationStatus.RUNNING:
             raise RotationStatusConflictError(
                 current_status=ctx.rotation.status,
                 expected_status=RotationStatus.RUNNING,
             )
 
-        try:
-            deleted_count, updated_count, inserted_shifts = await scheduling_executors.apply_rotation_shift_diff(
-                session=ctx.session,
-                rotation_id=params.rotation_id,
-                server_id=params.server_id,
-                curr_time=params.curr_time,
-                delete_shift_ids=params.delete_shift_ids,
-                end_updates=params.end_updates,
-                new_shifts=params.new_shifts,
-            )
-        except IntegrityError as err:
-            translated = _translate_shift_exclusion_error(err=err)
-            if translated is not None:
-                raise translated from err
-            raise
+        # Step 2: Apply deletes, trims, extensions, and inserts in GiST-safe order.
+        deleted_count, updated_count, inserted_shifts = await _apply_shift_diff_or_raise_conflict(
+            session=ctx.session,
+            rotation_id=params.rotation_id,
+            server_id=params.server_id,
+            curr_time=params.curr_time,
+            delete_shift_ids=params.delete_shift_ids,
+            end_updates=params.end_updates,
+            new_shifts=params.new_shifts,
+        )
 
-        if params.horizon_end_utc is not None:
-            await scheduling_executors.update_rotation_lifecycle_state(
-                session=ctx.session,
-                rotation_id=params.rotation_id,
-                curr_time=params.curr_time,
-                horizon_end_utc=params.horizon_end_utc,
-                touch_party=True,
-            )
-        else:
-            await common_executors.touch_rotation_updated_at(
-                session=ctx.session,
-                rotation_id=params.rotation_id,
-                curr_time=params.curr_time,
-                touch_party=True,
+        # Step 3: Short-circuit on pure no-op calls so we skip unnecessary timestamp writes and reloads.
+        if deleted_count == 0 and updated_count == 0 and not inserted_shifts and params.horizon_end_utc is None:
+            return SyncRotationShiftsResult(
+                rotation=ctx.rotation,
+                deleted_count=0,
+                updated_count=0,
+                inserted_shifts=(),
             )
 
+        # Step 4: Update horizon_end_utc (when provided) and touch updated_at on both rotation and party.
+        await scheduling_executors.update_rotation_lifecycle_state(
+            session=ctx.session,
+            rotation_id=params.rotation_id,
+            curr_time=params.curr_time,
+            horizon_end_utc=params.horizon_end_utc if params.horizon_end_utc is not None else UNSET,
+            touch_party=True,
+        )
+
+        # Step 5: Expire and reload the rotation graph so callers see committed DB state.
         refreshed = await reload_rotation_after_write(
             session=ctx.session,
             server_id=params.server_id,
@@ -167,19 +196,13 @@ async def handle_start_rotation_schedule(
         if deleted_stray > 0:
             await ctx.session.flush()
 
-        try:
-            _, _, inserted_shifts = await scheduling_executors.apply_rotation_shift_diff(
-                session=ctx.session,
-                rotation_id=params.rotation_id,
-                server_id=params.server_id,
-                curr_time=params.started_at,
-                new_shifts=params.new_shifts,
-            )
-        except IntegrityError as err:
-            translated = _translate_shift_exclusion_error(err=err)
-            if translated is not None:
-                raise translated from err
-            raise
+        _, _, inserted_shifts = await _apply_shift_diff_or_raise_conflict(
+            session=ctx.session,
+            rotation_id=params.rotation_id,
+            server_id=params.server_id,
+            curr_time=params.started_at,
+            new_shifts=params.new_shifts,
+        )
 
         # Step 4: Flip rotation status to running and record start/horizon timestamps.
         await scheduling_executors.update_rotation_lifecycle_state(
@@ -247,7 +270,7 @@ async def handle_stop_rotation_schedule(
             return StopRotationResult(
                 rotation=ctx.rotation,
                 was_running=False,
-                previous_sticky_message_id=ctx.rotation.sticky_message_id,
+                previous_sticky_message_id=None,
             )
 
         previous_sticky_message_id = ctx.rotation.sticky_message_id

@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 from datetime import datetime, timedelta
+from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import delete, insert, select, update
@@ -212,12 +213,20 @@ async def _partition_shift_end_updates(
     session: AsyncSession,
     rotation_id: UUID,
     end_updates: Sequence[RotationShiftEndUpdate],
+    delete_shift_ids: set[UUID] | frozenset[UUID] = frozenset(),
 ) -> tuple[list[RotationShiftEndUpdate], list[RotationShiftEndUpdate]]:
     """Loads existing shift bounds and splits end-time edits into shrink vs. extend batches."""
     if not end_updates:
         return [], []
 
+    # Phase 1: Reject duplicate or deleted shift IDs so each row has one unambiguous action.
     update_ids = [item.shift_id for item in end_updates]
+    if len(set(update_ids)) != len(update_ids):
+        raise ValueError("end_updates cannot contain duplicate shift_id values")
+    if set(update_ids) & delete_shift_ids:
+        raise ValueError("shift_id cannot appear in both delete_shift_ids and end_updates")
+
+    # Phase 2: Batch-load existing bounds scoped to rotation_id to verify ownership.
     existing_stmt = select(
         RotationShift.id,
         RotationShift.start_utc,
@@ -235,6 +244,7 @@ async def _partition_shift_end_updates(
     extend_updates: list[RotationShiftEndUpdate] = []
     max_duration = timedelta(hours=MAX_SHIFT_DURATION_HOURS)
 
+    # Phase 3: Validate duration bounds and split into shrink vs. extend (skipping unchanged rows).
     for item in end_updates:
         bounds = existing_by_id.get(item.shift_id)
         if bounds is None:
@@ -309,16 +319,18 @@ async def apply_rotation_shift_diff(
     if not delete_shift_ids and not end_updates and not new_shifts:
         return 0, 0, []
 
+    unique_delete_ids = list(dict.fromkeys(delete_shift_ids))
+
     # Step 1: Load existing bounds for end_updates so we verify ownership and split shrink vs. extend.
     shrink_updates, extend_updates = await _partition_shift_end_updates(
         session=session,
         rotation_id=rotation_id,
         end_updates=end_updates,
+        delete_shift_ids=set(unique_delete_ids),
     )
 
     # Step 2: Free occupied time windows first by deleting replaced shifts and shrinking trimmed shifts.
     deleted_count = 0
-    unique_delete_ids = list(dict.fromkeys(delete_shift_ids))
     if unique_delete_ids:
         delete_stmt = (
             delete(RotationShift)
@@ -355,43 +367,25 @@ async def apply_rotation_shift_diff(
 
     inserted_shifts: list[RotationShift] = []
     if new_shifts:
-        insert_rows: list[dict[str, object]] = []
+        insert_rows: list[dict[str, Any]] = []
         for item in new_shifts:
-            shift_id = uuid4()
-            insert_rows.append(
-                {
-                    "id": shift_id,
-                    "rotation_id": rotation_id,
-                    "slot_id": item.slot_id,
-                    "server_id": server_id,
-                    "user_id": item.user_id,
-                    "start_utc": item.start_utc,
-                    "end_utc": item.end_utc,
-                    "source": item.source,
-                    "checkin_status": item.checkin_status,
-                    "checkin_message_id": None,
-                    "checkin_pinged_at": None,
-                    "created_at": curr_time,
-                    "updated_at": curr_time,
-                }
-            )
-            inserted_shifts.append(
-                RotationShift(
-                    id=shift_id,
-                    rotation_id=rotation_id,
-                    slot_id=item.slot_id,
-                    server_id=server_id,
-                    user_id=item.user_id,
-                    start_utc=item.start_utc,
-                    end_utc=item.end_utc,
-                    source=item.source,
-                    checkin_status=item.checkin_status,
-                    checkin_message_id=None,
-                    checkin_pinged_at=None,
-                    created_at=curr_time,
-                    updated_at=curr_time,
-                )
-            )
+            row: dict[str, Any] = {
+                "id": uuid4(),
+                "rotation_id": rotation_id,
+                "slot_id": item.slot_id,
+                "server_id": server_id,
+                "user_id": item.user_id,
+                "start_utc": item.start_utc,
+                "end_utc": item.end_utc,
+                "source": item.source,
+                "checkin_status": item.checkin_status,
+                "checkin_message_id": None,
+                "checkin_pinged_at": None,
+                "created_at": curr_time,
+                "updated_at": curr_time,
+            }
+            insert_rows.append(row)
+            inserted_shifts.append(RotationShift(**row))
         await session.execute(insert(RotationShift).values(insert_rows))
 
     if extend_updates or new_shifts:

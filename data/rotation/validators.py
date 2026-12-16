@@ -439,6 +439,8 @@ class SyncRotationShiftsInput(DataInputModel):
 
     @model_validator(mode="after")
     def _validate_shift_diff(self) -> "SyncRotationShiftsInput":
+        if self.horizon_end_utc is not None and self.horizon_end_utc <= self.curr_time:
+            raise ValueError("horizon_end_utc must be after curr_time")
         # Reject duplicate or conflicting shift IDs before hitting PostgreSQL so diff ordering stays unambiguous.
         update_ids = [item.shift_id for item in self.end_updates]
         if len(set(update_ids)) != len(update_ids):

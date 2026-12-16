@@ -15,6 +15,7 @@ from data.common.errors import (
     RotationShiftConflictError,
     RotationStatusConflictError,
 )
+from data.common.types import UNSET
 from data.party.constants import PartyAccess, PartyCategory, PartyKind
 from data.party.models import Party
 from data.rotation import cache as rotation_cache
@@ -76,9 +77,9 @@ def _fake_client(monkeypatch: pytest.MonkeyPatch) -> _StatefulFakeSession:
     return fake_session
 
 
-def _pg_exclusion_integrity_error(*, constraint_name: str) -> IntegrityError:
+def _pg_integrity_error(*, sqlstate: str, constraint_name: str) -> IntegrityError:
     orig = SimpleNamespace(
-        sqlstate=PG_EXCLUSION_VIOLATION_SQLSTATE,
+        sqlstate=sqlstate,
         diag=SimpleNamespace(constraint_name=constraint_name),
     )
     return IntegrityError("INSERT/UPDATE", {}, orig)  # type: ignore[arg-type]
@@ -314,7 +315,12 @@ async def test_start_rotation_schedule_guards_and_23p01_translation(monkeypatch:
     monkeypatch.setattr(
         scheduling_executors,
         "apply_rotation_shift_diff",
-        AsyncMock(side_effect=_pg_exclusion_integrity_error(constraint_name="excl_rotation_shifts_server_user_time")),
+        AsyncMock(
+            side_effect=_pg_integrity_error(
+                sqlstate=PG_EXCLUSION_VIOLATION_SQLSTATE,
+                constraint_name="excl_rotation_shifts_server_user_time",
+            )
+        ),
     )
     with pytest.raises(RotationShiftConflictError) as conflict_exc:
         await start_rotation_schedule(
@@ -324,6 +330,22 @@ async def test_start_rotation_schedule_guards_and_23p01_translation(monkeypatch:
             horizon_end_utc=horizon,
         )
     assert conflict_exc.value.constraint_name == "excl_rotation_shifts_server_user_time"
+
+    # Non-23P01 IntegrityError (for example 23503 foreign-key violation) must propagate untranslated.
+    monkeypatch.setattr(
+        scheduling_executors,
+        "apply_rotation_shift_diff",
+        AsyncMock(
+            side_effect=_pg_integrity_error(sqlstate="23503", constraint_name="fk_rotation_shifts_rotation_slot")
+        ),
+    )
+    with pytest.raises(IntegrityError):
+        await start_rotation_schedule(
+            rotation_id=stopped_rot.id,
+            server_id=111,
+            started_at=now,
+            horizon_end_utc=horizon,
+        )
 
 
 async def test_stop_rotation_schedule_happy_path_and_idempotency(
@@ -405,6 +427,10 @@ async def test_stop_rotation_schedule_happy_path_and_idempotency(
     assert cached.rotation_status is RotationStatus.STOPPED
     assert rotation_cache.peek_sticky_channel_state(channel_id=555) is None
 
+    # Missing rotation returns None.
+    monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=None))
+    assert await stop_rotation_schedule(rotation_id=uuid4(), server_id=111, curr_time=now) is None
+
     # Already stopped with allow_already_stopped=False raises RotationStatusConflictError.
     monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=stopped_rot))
     with pytest.raises(RotationStatusConflictError):
@@ -416,18 +442,24 @@ async def test_stop_rotation_schedule_happy_path_and_idempotency(
         )
 
     # Already stopped with allow_already_stopped=True returns a clean was_running=False no-op.
+    stopped_with_sticky = _make_rotation(curr_time=now, status=RotationStatus.STOPPED, sticky_message_id=987654)
+    monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=stopped_with_sticky))
     noop_result = await stop_rotation_schedule(
-        rotation_id=stopped_rot.id,
+        rotation_id=stopped_with_sticky.id,
         server_id=111,
         curr_time=now,
         allow_already_stopped=True,
     )
     assert noop_result is not None
     assert noop_result.was_running is False
-    assert noop_result.rotation is stopped_rot
+    assert noop_result.rotation is stopped_with_sticky
+    assert noop_result.previous_sticky_message_id is None
 
 
-async def test_sync_rotation_shifts_happy_path_guards_and_23p01(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_sync_rotation_shifts_happy_path_guards_and_23p01(
+    monkeypatch: pytest.MonkeyPatch,
+    _fake_client: _StatefulFakeSession,
+) -> None:
     now = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
     stopped_rot = _make_rotation(curr_time=now, status=RotationStatus.STOPPED)
     running_rot = _make_rotation(curr_time=now, status=RotationStatus.RUNNING)
@@ -441,18 +473,32 @@ async def test_sync_rotation_shifts_happy_path_guards_and_23p01(monkeypatch: pyt
 
     inserted = MagicMock(spec=RotationShift)
     monkeypatch.setattr(common_executors, "lock_rotation_for_update", AsyncMock(return_value=running_rot))
+    update_lifecycle = AsyncMock()
+    monkeypatch.setattr(scheduling_executors, "update_rotation_lifecycle_state", update_lifecycle)
+    monkeypatch.setattr(rotation_executors, "select_rotation", AsyncMock(return_value=running_rot))
+
+    # Pure no-op diff with no horizon change short-circuits without DB writes or reload.
+    monkeypatch.setattr(
+        scheduling_executors,
+        "apply_rotation_shift_diff",
+        AsyncMock(return_value=(0, 0, [])),
+    )
+    noop_sync = await sync_rotation_shifts(rotation_id=running_rot.id, server_id=111, curr_time=now)
+    assert noop_sync is not None
+    assert noop_sync.rotation is running_rot
+    assert noop_sync.deleted_count == 0
+    assert noop_sync.updated_count == 0
+    assert noop_sync.inserted_shifts == ()
+    assert update_lifecycle.await_count == 0
+    assert _fake_client.expired_all_calls == 0
+
     monkeypatch.setattr(
         scheduling_executors,
         "apply_rotation_shift_diff",
         AsyncMock(return_value=(2, 1, [inserted])),
     )
-    touch_updated = AsyncMock()
-    update_lifecycle = AsyncMock()
-    monkeypatch.setattr(common_executors, "touch_rotation_updated_at", touch_updated)
-    monkeypatch.setattr(scheduling_executors, "update_rotation_lifecycle_state", update_lifecycle)
-    monkeypatch.setattr(rotation_executors, "select_rotation", AsyncMock(return_value=running_rot))
 
-    # Without horizon_end_utc -> calls touch_rotation_updated_at.
+    # Without horizon_end_utc -> calls update_rotation_lifecycle_state with horizon_end_utc=UNSET.
     res_no_horizon = await sync_rotation_shifts(
         rotation_id=running_rot.id,
         server_id=111,
@@ -464,8 +510,9 @@ async def test_sync_rotation_shifts_happy_path_guards_and_23p01(monkeypatch: pyt
     assert res_no_horizon.deleted_count == 2
     assert res_no_horizon.updated_count == 1
     assert res_no_horizon.inserted_shifts == (inserted,)
-    assert touch_updated.await_count == 1
-    assert update_lifecycle.await_count == 0
+    assert update_lifecycle.await_count == 1
+    assert update_lifecycle.await_args.kwargs["horizon_end_utc"] is UNSET
+    assert _fake_client.expired_all_calls == 1
 
     # With horizon_end_utc -> updates horizon_end_utc via update_rotation_lifecycle_state.
     new_horizon = now + timedelta(hours=25)
@@ -476,14 +523,19 @@ async def test_sync_rotation_shifts_happy_path_guards_and_23p01(monkeypatch: pyt
         horizon_end_utc=new_horizon,
     )
     assert res_with_horizon is not None
-    assert update_lifecycle.await_count == 1
+    assert update_lifecycle.await_count == 2
     assert update_lifecycle.await_args.kwargs["horizon_end_utc"] == new_horizon
 
     # 23P01 translation on sync_rotation_shifts.
     monkeypatch.setattr(
         scheduling_executors,
         "apply_rotation_shift_diff",
-        AsyncMock(side_effect=_pg_exclusion_integrity_error(constraint_name="excl_rotation_shifts_slot_time")),
+        AsyncMock(
+            side_effect=_pg_integrity_error(
+                sqlstate=PG_EXCLUSION_VIOLATION_SQLSTATE,
+                constraint_name="excl_rotation_shifts_slot_time",
+            )
+        ),
     )
     with pytest.raises(RotationShiftConflictError) as conflict_exc:
         await sync_rotation_shifts(
@@ -492,3 +544,18 @@ async def test_sync_rotation_shifts_happy_path_guards_and_23p01(monkeypatch: pyt
             curr_time=now,
         )
     assert conflict_exc.value.constraint_name == "excl_rotation_shifts_slot_time"
+
+    # Non-23P01 IntegrityError propagates untranslated.
+    monkeypatch.setattr(
+        scheduling_executors,
+        "apply_rotation_shift_diff",
+        AsyncMock(
+            side_effect=_pg_integrity_error(sqlstate="23503", constraint_name="fk_rotation_shifts_rotation_slot")
+        ),
+    )
+    with pytest.raises(IntegrityError):
+        await sync_rotation_shifts(
+            rotation_id=running_rot.id,
+            server_id=111,
+            curr_time=now,
+        )

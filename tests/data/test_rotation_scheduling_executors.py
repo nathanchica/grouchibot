@@ -277,6 +277,21 @@ async def test_apply_rotation_shift_diff_executes_in_gist_safe_order() -> None:
     assert shrink_id in update_calls[0][1].values()
     assert extend_id in update_calls[1][1].values()
 
+    insert_calls = [
+        _compile_pg(call.args[0])
+        for call in session.execute.await_args_list
+        if _compile_pg(call.args[0])[0].startswith("INSERT INTO rotation_shifts")
+    ]
+    assert len(insert_calls) == 1
+    _, insert_params = insert_calls[0]
+    assert inserted[0].id in insert_params.values()
+    assert rid in insert_params.values()
+    assert slot_id in insert_params.values()
+    assert 111 in insert_params.values()
+    assert 999 in insert_params.values()
+    assert RotationShiftSource.AUTO in insert_params.values()
+    assert RotationCheckinStatus.PENDING in insert_params.values()
+
 
 async def test_apply_rotation_shift_diff_validates_ownership_and_duration() -> None:
     rid = uuid4()
@@ -324,6 +339,28 @@ async def test_apply_rotation_shift_diff_validates_ownership_and_duration() -> N
             server_id=111,
             curr_time=now,
             end_updates=[RotationShiftEndUpdate(shift_id=shift_id, new_end_utc=now + timedelta(hours=19))],
+        )
+
+    with pytest.raises(ValueError, match="duplicate shift_id"):
+        await apply_rotation_shift_diff(
+            session=session,
+            rotation_id=rid,
+            server_id=111,
+            curr_time=now,
+            end_updates=[
+                RotationShiftEndUpdate(shift_id=shift_id, new_end_utc=now + timedelta(hours=2)),
+                RotationShiftEndUpdate(shift_id=shift_id, new_end_utc=now + timedelta(hours=3)),
+            ],
+        )
+
+    with pytest.raises(ValueError, match="both delete_shift_ids and end_updates"):
+        await apply_rotation_shift_diff(
+            session=session,
+            rotation_id=rid,
+            server_id=111,
+            curr_time=now,
+            delete_shift_ids=[shift_id],
+            end_updates=[RotationShiftEndUpdate(shift_id=shift_id, new_end_utc=now + timedelta(hours=2))],
         )
 
 

@@ -406,6 +406,8 @@ class RotationShiftWrite:
     checkin_status: RotationCheckinStatus
 
     def __post_init__(self) -> None:
+        if not isinstance(self.slot_id, UUID):
+            raise ValueError("slot_id must be a UUID")
         _validate_positive_snowflake(self.user_id, field_name="user_id")
         if not isinstance(self.source, RotationShiftSource):
             raise ValueError("source must be a RotationShiftSource value")
@@ -432,6 +434,8 @@ class RotationShiftEndUpdate:
     new_end_utc: datetime
 
     def __post_init__(self) -> None:
+        if not isinstance(self.shift_id, UUID):
+            raise ValueError("shift_id must be a UUID")
         new_end_utc = ensure_utc_datetime(self.new_end_utc)
         object.__setattr__(self, "new_end_utc", new_end_utc)
 

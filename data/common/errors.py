@@ -312,31 +312,40 @@ def get_pg_constraint_name(*, exc: BaseException) -> str | None:
     return None
 
 
-def is_unique_violation(*, exc: BaseException, constraint_name: str | None = None) -> bool:
-    """Returns True when `exc` is a PostgreSQL unique violation (SQLSTATE `23505`), optionally matching constraint."""
-    if get_pg_sqlstate(exc=exc) != PG_UNIQUE_VIOLATION_SQLSTATE:
+def _is_pg_violation(*, exc: BaseException, sqlstate: str, constraint_name: str | None = None) -> bool:
+    """Returns True when `exc` matches `sqlstate` and (if provided) `constraint_name`."""
+    if get_pg_sqlstate(exc=exc) != sqlstate:
         return False
     if constraint_name is None:
         return True
     return get_pg_constraint_name(exc=exc) == constraint_name
+
+
+def is_unique_violation(*, exc: BaseException, constraint_name: str | None = None) -> bool:
+    """Returns True when `exc` is a PostgreSQL unique violation (SQLSTATE `23505`), optionally matching constraint."""
+    return _is_pg_violation(
+        exc=exc,
+        sqlstate=PG_UNIQUE_VIOLATION_SQLSTATE,
+        constraint_name=constraint_name,
+    )
 
 
 def is_check_violation(*, exc: BaseException, constraint_name: str | None = None) -> bool:
     """Returns True when `exc` is a PostgreSQL check violation (SQLSTATE `23514`), optionally matching constraint."""
-    if get_pg_sqlstate(exc=exc) != PG_CHECK_VIOLATION_SQLSTATE:
-        return False
-    if constraint_name is None:
-        return True
-    return get_pg_constraint_name(exc=exc) == constraint_name
+    return _is_pg_violation(
+        exc=exc,
+        sqlstate=PG_CHECK_VIOLATION_SQLSTATE,
+        constraint_name=constraint_name,
+    )
 
 
 def is_exclusion_violation(*, exc: BaseException, constraint_name: str | None = None) -> bool:
     """Returns True when `exc` is a PostgreSQL exclusion violation (`23P01`), optionally matching constraint."""
-    if get_pg_sqlstate(exc=exc) != PG_EXCLUSION_VIOLATION_SQLSTATE:
-        return False
-    if constraint_name is None:
-        return True
-    return get_pg_constraint_name(exc=exc) == constraint_name
+    return _is_pg_violation(
+        exc=exc,
+        sqlstate=PG_EXCLUSION_VIOLATION_SQLSTATE,
+        constraint_name=constraint_name,
+    )
 
 
 def is_database_error(*, exc: BaseException) -> bool:

@@ -65,6 +65,36 @@ def test_rotation_shift_write_normalizes_utc_and_enforces_duration_bounds() -> N
             checkin_status=RotationCheckinStatus.PENDING,
         )
 
+    with pytest.raises(ValueError, match="slot_id must be a UUID"):
+        RotationShiftWrite(
+            slot_id="not-a-uuid",  # type: ignore[arg-type]
+            user_id=123456,
+            start_utc=start_est,
+            end_utc=start_est + timedelta(hours=1),
+            source=RotationShiftSource.AUTO,
+            checkin_status=RotationCheckinStatus.PENDING,
+        )
+
+    with pytest.raises(ValueError, match="source must be a RotationShiftSource value"):
+        RotationShiftWrite(
+            slot_id=uuid4(),
+            user_id=123456,
+            start_utc=start_est,
+            end_utc=start_est + timedelta(hours=1),
+            source="auto",  # type: ignore[arg-type]
+            checkin_status=RotationCheckinStatus.PENDING,
+        )
+
+    with pytest.raises(ValueError, match="checkin_status must be a RotationCheckinStatus value"):
+        RotationShiftWrite(
+            slot_id=uuid4(),
+            user_id=123456,
+            start_utc=start_est,
+            end_utc=start_est + timedelta(hours=1),
+            source=RotationShiftSource.AUTO,
+            checkin_status="pending",  # type: ignore[arg-type]
+        )
+
 
 def test_rotation_shift_end_update_and_running_ref_normalize_utc() -> None:
     est = timezone(timedelta(hours=-5))
@@ -72,6 +102,9 @@ def test_rotation_shift_end_update_and_running_ref_normalize_utc() -> None:
 
     update = RotationShiftEndUpdate(shift_id=uuid4(), new_end_utc=ts)
     assert update.new_end_utc == datetime(2026, 12, 16, 15, 0, tzinfo=UTC)
+
+    with pytest.raises(ValueError, match="shift_id must be a UUID"):
+        RotationShiftEndUpdate(shift_id="not-a-uuid", new_end_utc=ts)  # type: ignore[arg-type]
 
     ref_with_ts = RunningRotationRef(rotation_id=uuid4(), started_at=ts)
     assert ref_with_ts.started_at == datetime(2026, 12, 16, 15, 0, tzinfo=UTC)
@@ -168,6 +201,37 @@ def test_sync_rotation_shifts_input_validates_disjoint_and_unique_ids() -> None:
             delete_shift_ids=[upd_id],
             end_updates=[RotationShiftEndUpdate(shift_id=upd_id, new_end_utc=now + timedelta(hours=3))],
         )
+
+    with pytest.raises(ValidationError, match="horizon_end_utc must be after curr_time"):
+        SyncRotationShiftsInput(
+            rotation_id=uuid4(),
+            server_id=222,
+            curr_time=now,
+            horizon_end_utc=now,
+        )
+
+    for bad_iterable in ("not-an-iterable", {"a": 1}, 42):
+        with pytest.raises(ValidationError, match="must be an iterable"):
+            SyncRotationShiftsInput(
+                rotation_id=uuid4(),
+                server_id=222,
+                curr_time=now,
+                delete_shift_ids=bad_iterable,  # type: ignore[arg-type]
+            )
+        with pytest.raises(ValidationError, match="must be an iterable"):
+            SyncRotationShiftsInput(
+                rotation_id=uuid4(),
+                server_id=222,
+                curr_time=now,
+                end_updates=bad_iterable,  # type: ignore[arg-type]
+            )
+        with pytest.raises(ValidationError, match="must be an iterable"):
+            SyncRotationShiftsInput(
+                rotation_id=uuid4(),
+                server_id=222,
+                curr_time=now,
+                new_shifts=bad_iterable,  # type: ignore[arg-type]
+            )
 
 
 def test_start_stop_and_running_rotations_validators() -> None:
