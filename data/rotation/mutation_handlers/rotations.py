@@ -20,8 +20,8 @@ from data.rotation.executors import rotations as rotation_executors
 from data.rotation.models import Rotation, RotationTeam
 from data.rotation.mutation_handlers.common import (
     LockedRotationContext,
-    reload_rotation_after_write,
     run_locked_rotation_tx,
+    touch_and_reload_rotation,
     translate_rotation_unique_error,
 )
 from data.rotation.validators import (
@@ -217,18 +217,13 @@ async def handle_update_rotation(
                 f"server_id={params.server_id}"
             )
 
-        await common_executors.touch_rotation_updated_at(
+        return await touch_and_reload_rotation(
             session=ctx.session,
+            server_id=params.server_id,
             rotation_id=params.rotation_id,
             curr_time=params.curr_time,
             touch_party=False,
             clear_sticky_message_id=channel_changed,
-        )
-
-        return await reload_rotation_after_write(
-            session=ctx.session,
-            server_id=params.server_id,
-            rotation_id=params.rotation_id,
         )
 
     touches_channel_cache = not isinstance(params.channel_id, UnsetType) or not isinstance(params.alias, UnsetType)

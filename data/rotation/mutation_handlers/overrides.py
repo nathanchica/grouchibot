@@ -2,7 +2,6 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy.exc import NoResultFound
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.errors import (
     RotationPriorityNonMemberError,
@@ -11,7 +10,6 @@ from data.common.errors import (
 )
 from data.common.types import SnowflakeInput, UUIDInput
 from data.rotation.constants import RotationStatus
-from data.rotation.executors import common as common_executors
 from data.rotation.executors import overrides as override_executors
 from data.rotation.executors import teams_slots as team_slot_executors
 from data.rotation.models import Rotation, RotationSlot, RotationTeam
@@ -19,9 +17,9 @@ from data.rotation.mutation_handlers.common import (
     LockedRotationContext,
     find_slot_by_id,
     guard_shift_exclusion_errors,
-    reload_rotation_after_write,
     require_rotation_status,
     run_locked_rotation_tx,
+    touch_and_reload_rotation,
 )
 from data.rotation.types import (
     ApplyRotationSlotAssignResult,
@@ -45,27 +43,6 @@ def _require_slot(*, rotation: Rotation, slot_id: UUID, context_label: str) -> t
     if found is None:
         raise NoResultFound(f"Slot missing after {context_label} for slot_id={slot_id}")
     return found
-
-
-async def _touch_and_reload_rotation(
-    *,
-    session: AsyncSession,
-    server_id: int,
-    rotation_id: UUID,
-    curr_time: datetime,
-) -> Rotation:
-    """Updates rotation and party `updated_at` timestamps and reloads the full rotation graph."""
-    await common_executors.touch_rotation_updated_at(
-        session=session,
-        rotation_id=rotation_id,
-        curr_time=curr_time,
-        touch_party=True,
-    )
-    return await reload_rotation_after_write(
-        session=session,
-        server_id=server_id,
-        rotation_id=rotation_id,
-    )
 
 
 async def handle_set_rotation_slot_seed(
@@ -141,7 +118,7 @@ async def handle_set_rotation_slot_seed(
         if not updated:
             return None
 
-        refreshed = await _touch_and_reload_rotation(
+        refreshed = await touch_and_reload_rotation(
             session=ctx.session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
@@ -215,7 +192,7 @@ async def handle_clear_rotation_slot_seed(
             return None
 
         # Phase 3: Touch timestamps and reload the updated rotation.
-        refreshed = await _touch_and_reload_rotation(
+        refreshed = await touch_and_reload_rotation(
             session=ctx.session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
@@ -309,7 +286,7 @@ async def handle_apply_rotation_slot_assign(
                 slot_name=target_slot.name,
             )
 
-        refreshed = await _touch_and_reload_rotation(
+        refreshed = await touch_and_reload_rotation(
             session=ctx.session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
@@ -376,7 +353,7 @@ async def handle_apply_rotation_slot_unassign(
         )
 
         # Phase 3: Touch timestamps and reload the updated rotation.
-        refreshed = await _touch_and_reload_rotation(
+        refreshed = await touch_and_reload_rotation(
             session=ctx.session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
@@ -453,7 +430,7 @@ async def handle_apply_rotation_slot_swap(
             )
 
         # Phase 3: Touch timestamps and reload both swapped slots.
-        refreshed = await _touch_and_reload_rotation(
+        refreshed = await touch_and_reload_rotation(
             session=ctx.session,
             server_id=params.server_id,
             rotation_id=params.rotation_id,
