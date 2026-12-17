@@ -23,6 +23,11 @@ from data.rotation.mutation_handlers.rotations import (
     handle_delete_rotation,
     handle_update_rotation,
 )
+from data.rotation.mutation_handlers.scheduler import (
+    handle_prune_rotation_history,
+    handle_run_rotation_startup_catch_up,
+    handle_update_rotation_sticky_message_id,
+)
 from data.rotation.mutation_handlers.scheduling import (
     handle_start_rotation_schedule,
     handle_stop_rotation_schedule,
@@ -52,8 +57,10 @@ from data.rotation.types import (
     RemoveRotationMemberResult,
     RenameRotationSlotResult,
     RenameRotationTeamResult,
+    RotationHistoricalPruneResult,
     RotationShiftEndUpdate,
     RotationShiftWrite,
+    RotationStartupCatchUpResult,
     SetRotationSlotPrioritiesResult,
     SetRotationSlotSeedResult,
     StartRotationResult,
@@ -736,5 +743,62 @@ async def vacate_rotation_shifts_for_users(
         rotation_id=rotation_id,
         server_id=server_id,
         user_ids=user_ids,
+        curr_time=curr_time,
+    )
+
+
+async def run_rotation_startup_catch_up(
+    *,
+    curr_time: datetime,
+) -> RotationStartupCatchUpResult:
+    """Expires past-due active fill requests and flips missed pending check-ins to `not_required`.
+
+    Args:
+        curr_time: Current UTC startup timestamp.
+
+    Returns:
+        A `RotationStartupCatchUpResult` containing expired fill prompt references and the
+        count of skipped pending check-in shifts.
+    """
+    return await handle_run_rotation_startup_catch_up(curr_time=curr_time)
+
+
+async def prune_rotation_history(
+    *,
+    curr_time: datetime,
+) -> RotationHistoricalPruneResult:
+    """Prunes expired shifts (> 7 days), terminal fill requests (> 24 hours), and ended opt-outs.
+
+    Args:
+        curr_time: Current UTC maintenance timestamp.
+
+    Returns:
+        A `RotationHistoricalPruneResult` summarizing deleted row counts.
+    """
+    return await handle_prune_rotation_history(curr_time=curr_time)
+
+
+async def update_rotation_sticky_message_id(
+    *,
+    rotation_id: UUIDInput,
+    server_id: SnowflakeInput,
+    sticky_message_id: SnowflakeInput | None,
+    curr_time: datetime,
+) -> bool:
+    """Persists or clears `Rotation.sticky_message_id` for a server's rotation.
+
+    Args:
+        rotation_id: Rotation UUID primary key.
+        server_id: Server Discord snowflake ID.
+        sticky_message_id: Discord message ID of the live sticky claim board, or `None` to clear.
+        curr_time: Current UTC timestamp written to `updated_at`.
+
+    Returns:
+        `True` if the rotation row existed in `server_id` and was updated, otherwise `False`.
+    """
+    return await handle_update_rotation_sticky_message_id(
+        rotation_id=rotation_id,
+        server_id=server_id,
+        sticky_message_id=sticky_message_id,
         curr_time=curr_time,
     )

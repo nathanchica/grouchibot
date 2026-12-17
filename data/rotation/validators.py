@@ -607,3 +607,20 @@ class VacateRotationShiftsForUsersInput(DataInputModel):
     server_id: SnowflakeId
     user_ids: Annotated[UniqueSnowflakes, Field(min_length=1)]
     curr_time: UtcDatetime
+
+
+class UpdateRotationStickyMessageInput(DataInputModel):
+    """Validated input parameters for persisting or clearing a rotation's sticky message ID."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    sticky_message_id: SnowflakeId | None
+    curr_time: UtcDatetime
+
+
+class GetRotationStickySnapshotInput(DataInputModel):
+    """Validated input parameters for loading a rotation's sticky claim board snapshot."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    curr_time: UtcDatetime
