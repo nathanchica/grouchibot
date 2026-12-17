@@ -8,6 +8,7 @@ from data.timeout.cache import clear_user_timeout_cache
 from services.classicrank.actions import clear_classicrank_caches
 from services.classicrank.client import close_classicrank_client
 from services.party.scheduler import set_party_expiration_scheduler
+from services.rotation_hooks import clear_rotation_hook_listeners
 from utils.experimentation import FeatureFlag
 from utils.metrics import set_metrics_collector
 
@@ -46,6 +47,14 @@ def _reset_party_expiration_scheduler() -> Iterator[None]:
     set_party_expiration_scheduler(None)
     yield
     set_party_expiration_scheduler(None)
+
+
+@pytest.fixture(autouse=True)
+def _reset_rotation_hook_listeners() -> Iterator[None]:
+    """Ensures no global rotation hook listeners leak across tests."""
+    clear_rotation_hook_listeners()
+    yield
+    clear_rotation_hook_listeners()
 
 
 @pytest.fixture(autouse=True)

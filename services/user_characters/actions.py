@@ -34,6 +34,7 @@ from services.classicrank.types import ClassicRankBatchLookupResult, ClassicRank
 from services.common import authorize_server_admin, resolve_action_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.metrics import record_user_scoped_metric
+from services.rotation_hooks import notify_rotation_user_updated
 from services.user_characters.errors import UserCharactersError
 from services.user_characters.types import (
     AddUserCharacterResult,
@@ -490,6 +491,7 @@ async def add_user_character(
             user_id,
             ctx.guild_id,
         )
+    notify_rotation_user_updated(user_id=user_id)
     return AddUserCharacterResult(character=saved)
 
 
@@ -530,6 +532,7 @@ async def remove_user_character(
             user_id,
             ctx.guild_id,
         )
+    notify_rotation_user_updated(user_id=user_id)
     return RemoveUserCharacterResult(character=deleted)
 
 

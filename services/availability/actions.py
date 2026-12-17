@@ -56,6 +56,7 @@ from services.availability.types import (
 from services.common import authorize_server_admin, resolve_action_now, resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.metrics import record_user_scoped_metric
+from services.rotation_hooks import notify_rotation_user_updated
 from utils.lock import KeyedAsyncLock
 from utils.metrics import increment_metric
 from utils.timezone import TimezoneInfo, get_timezone_info
@@ -413,6 +414,7 @@ async def _commit_weekly_windows(
             user=user,
             ctx=ctx,
         )
+        notify_rotation_user_updated(user_id=user_id)
 
     return _build_save_availability_result(result=result, tz_info=tz_info)
 
@@ -441,6 +443,7 @@ async def _commit_special_overrides(
             user=user,
             ctx=ctx,
         )
+        notify_rotation_user_updated(user_id=user_id)
 
     return _build_save_availability_result(result=result, tz_info=tz_info)
 
@@ -554,6 +557,7 @@ async def clear_user_availability(
             user=user,
             ctx=ctx,
         )
+        notify_rotation_user_updated(user_id=user_id)
 
     return result
 
@@ -655,6 +659,7 @@ async def _update_availability_pause_state(
                 user_id,
                 ctx.guild_id,
             )
+        notify_rotation_user_updated(user_id=user_id)
 
     return UpdateAvailabilityPauseResult(
         user_id=user_id,

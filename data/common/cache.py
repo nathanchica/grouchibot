@@ -100,6 +100,25 @@ class AuthoritativeCache[K: Hashable, V]:
         """Synchronously returns `(found, value)` for `key` in the active scope, or `(False, None)`."""
         return self._lookup_in_scope(scope=client.get_client_cache_scope(), key=key)
 
+    def peek_active_entries(
+        self,
+        *,
+        scope: ClientCacheScope | None = None,
+    ) -> list[tuple[K, V]]:
+        """Synchronously returns `(key, value)` pairs currently stored in the active scope without mutating cache."""
+        active_scope = self._matches_active_scope(scope=scope)
+        if active_scope is None:
+            return []
+
+        if self._loaded_scope == active_scope:
+            return list(self._entries.items())
+
+        return [
+            (fallback_key[1], value)
+            for fallback_key, value in self._fallback.items()
+            if fallback_key[0] == active_scope
+        ]
+
     async def load_all(self, *, loader: Callable[[], Awaitable[Mapping[K, V]]]) -> bool:
         """Loads the authoritative snapshot for the active client scope, returning False if scope changed."""
         scope = client.get_client_cache_scope()

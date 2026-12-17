@@ -184,6 +184,23 @@ def delete_cached_user_timeout(
     return _user_timeout_cache.update_if_cached(server_id, updater=_apply, scope=scope)
 
 
+def peek_cached_expired_user_timeouts(
+    *,
+    curr_time: datetime,
+    scope: ClientCacheScope | None = None,
+) -> list[tuple[int, int]]:
+    """Returns sorted `(server_id, user_id)` pairs for cached timeouts expired at or before `curr_time`."""
+    resolved_curr_time = ensure_utc_datetime(curr_time)
+    expired: list[tuple[int, int]] = []
+    # Read active-scope entries without mutating cache state or clearing inflight markers.
+    for server_id, entry in _user_timeout_cache.peek_active_entries(scope=scope):
+        for user_id, item in entry.timeouts.items():
+            if item.expires_at <= resolved_curr_time:
+                expired.append((server_id, user_id))
+    expired.sort()
+    return expired
+
+
 def prune_cached_expired_user_timeouts(
     *,
     curr_time: datetime,

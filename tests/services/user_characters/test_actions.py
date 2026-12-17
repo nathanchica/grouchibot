@@ -1318,3 +1318,44 @@ async def test_load_server_characters_filters_enriches_and_sorts(
     ]
     # `get_member` is called once per unique user_id (cached across Alice's 3 and Bob's 2 characters).
     assert resolved_guild.get_member.call_count == 4
+
+
+async def test_user_character_mutations_notify_rotation_hooks_on_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from services.rotation_hooks import register_rotation_hook_listeners
+
+    t0 = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+    events: list[tuple[int, int | None]] = []
+    register_rotation_hook_listeners(on_user_updated=lambda uid, sid: events.append((uid, sid)))
+
+    saved_char = UserCharacter(id=1, user_id=222, name="Hero", normalized_name="hero")
+    target_char = UserCharacter(id=2, user_id=333, name="Bishop", normalized_name="bishop")
+    monkeypatch.setattr(actions, "create_user_character", AsyncMock(return_value=saved_char))
+    monkeypatch.setattr(
+        actions,
+        "delete_user_character",
+        AsyncMock(side_effect=[saved_char, None]),
+    )
+
+    await actions.add_user_character(user=222, raw_name="Hero", curr_time=t0)
+    await actions.remove_user_character(user=222, raw_name="Hero")
+    with pytest.raises(UserCharactersError) as missing_exc:
+        await actions.remove_user_character(user=222, raw_name="Hero")
+    assert missing_exc.value.code is UserCharactersErrorCode.CHARACTER_NOT_FOUND
+
+    # Admin-add notifies the target owner_user_id, and capacity/duplicate error skips notification.
+    admin_ctx = GuildContext(guild_id=111, curr_time=t0)
+    admin_actor = MagicMock(spec=discord.Member, id=999, bot=False, system=False)
+    target_member = MagicMock(spec=discord.Member, id=333, bot=False, system=False)
+    target_member.guild = SimpleNamespace(id=111)
+    monkeypatch.setattr(actions, "authorize_server_admin", AsyncMock())
+    monkeypatch.setattr(actions, "create_user_character", AsyncMock(return_value=target_char))
+    await actions.add_user_character(user=target_member, raw_name="Bishop", ctx=admin_ctx, actor=admin_actor)
+
+    monkeypatch.setattr(actions, "create_user_character", AsyncMock(side_effect=DuplicateRecordError("dup")))
+    with pytest.raises(UserCharactersError) as dup_exc:
+        await actions.add_user_character(user=222, raw_name="Hero", curr_time=t0)
+    assert dup_exc.value.code is UserCharactersErrorCode.ALREADY_EXISTS
+
+    assert events == [(222, None), (222, None), (333, None)]

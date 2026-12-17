@@ -674,3 +674,132 @@ async def test_pause_and_unpause_user_availability_self_admin_and_locks(
         actions.unpause_user_availability(user=222, curr_time=t0, locks=locks),
     )
     assert max_concurrent == 1
+
+
+async def test_availability_mutations_notify_rotation_hooks_only_when_changed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from services.rotation_hooks import register_rotation_hook_listeners
+
+    t0 = datetime(2026, 12, 10, 18, 0, tzinfo=UTC)
+    events: list[tuple[int, int | None]] = []
+    register_rotation_hook_listeners(on_user_updated=lambda uid, sid: events.append((uid, sid)))
+
+    weekly = (WeeklyAvailabilityWindow(day_of_week=1, start_minute=600, end_minute=720),)
+    tz_info = get_timezone_info(iana="UTC", curr_time=t0)
+    monkeypatch.setattr(actions, "get_user_settings", AsyncMock(return_value=UserSettings(user_id=222, timezone="UTC")))
+    monkeypatch.setattr(
+        actions,
+        "get_user_availability",
+        AsyncMock(return_value=UserAvailabilitySnapshot(user_id=222, weekly_windows=weekly)),
+    )
+
+    # Weekly save: changed=True fires, changed=False does not.
+    monkeypatch.setattr(
+        actions.data_mutations,
+        "replace_weekly_availability",
+        AsyncMock(
+            side_effect=[
+                ReplaceWeeklyAvailabilityResult(
+                    availability=UserAvailabilitySnapshot(user_id=222, weekly_windows=weekly),
+                    changed=True,
+                ),
+                ReplaceWeeklyAvailabilityResult(
+                    availability=UserAvailabilitySnapshot(user_id=222, weekly_windows=weekly),
+                    changed=False,
+                ),
+            ]
+        ),
+    )
+    prep_weekly = PreparedWeeklyAvailability(
+        timezone_info=tz_info,
+        weekly_windows=(LocalAvailabilityWindow(1, 600, 720),),
+        total_weekly_minutes=120,
+    )
+    await actions.save_prepared_weekly_availability(user=222, prepared=prep_weekly, curr_time=t0)
+    await actions.save_prepared_weekly_availability(user=222, prepared=prep_weekly, curr_time=t0)
+    assert events == [(222, None)]
+
+    # Special override save: changed=True fires, changed=False does not.
+    ov = (AvailabilityOverride(date(2026, 12, 15), AvailabilityOverrideMode.REPLACE, ()),)
+    monkeypatch.setattr(
+        actions.data_mutations,
+        "replace_availability_overrides",
+        AsyncMock(
+            side_effect=[
+                ReplaceAvailabilityOverridesResult(
+                    availability=UserAvailabilitySnapshot(user_id=222, overrides=ov),
+                    changed=True,
+                ),
+                ReplaceAvailabilityOverridesResult(
+                    availability=UserAvailabilitySnapshot(user_id=222, overrides=ov),
+                    changed=False,
+                ),
+            ]
+        ),
+    )
+    prep_special = PreparedSpecialAvailability(timezone_info=tz_info, overrides=ov)
+    await actions.save_prepared_special_availability(user=222, prepared=prep_special, curr_time=t0)
+    await actions.save_prepared_special_availability(user=222, prepared=prep_special, curr_time=t0)
+    assert events == [(222, None), (222, None)]
+
+    # Clear availability: cleared_anything=True fires, cleared_anything=False does not.
+    monkeypatch.setattr(
+        actions.data_mutations,
+        "clear_user_availability",
+        AsyncMock(
+            side_effect=[
+                ClearUserAvailabilityResult(
+                    availability=UserAvailabilitySnapshot(user_id=222),
+                    scope=AvailabilityClearScope.ALL,
+                    weekly_windows_deleted=1,
+                    overrides_deleted=0,
+                    profile_deleted=True,
+                ),
+                ClearUserAvailabilityResult(
+                    availability=UserAvailabilitySnapshot(user_id=222),
+                    scope=AvailabilityClearScope.ALL,
+                    weekly_windows_deleted=0,
+                    overrides_deleted=0,
+                    profile_deleted=False,
+                ),
+            ]
+        ),
+    )
+    await actions.clear_user_availability(user=222, curr_time=t0)
+    await actions.clear_user_availability(user=222, curr_time=t0)
+    assert events == [(222, None), (222, None), (222, None)]
+
+    # Pause/unpause: changed=True fires (including admin pause notifying target owner_user_id); no-op does not.
+    monkeypatch.setattr(
+        actions.data_mutations,
+        "set_user_availability_paused",
+        AsyncMock(
+            side_effect=[
+                SetUserAvailabilityPausedResult(
+                    availability=UserAvailabilitySnapshot(user_id=222, weekly_windows=weekly, is_paused=True),
+                    changed=True,
+                    has_profile=True,
+                ),
+                SetUserAvailabilityPausedResult(
+                    availability=UserAvailabilitySnapshot(user_id=222, weekly_windows=weekly, is_paused=True),
+                    changed=False,
+                    has_profile=True,
+                ),
+                SetUserAvailabilityPausedResult(
+                    availability=UserAvailabilitySnapshot(user_id=333, weekly_windows=weekly, is_paused=False),
+                    changed=True,
+                    has_profile=True,
+                ),
+            ]
+        ),
+    )
+    await actions.pause_user_availability(user=222, curr_time=t0)
+    await actions.pause_user_availability(user=222, curr_time=t0)
+    admin_ctx = GuildContext(guild_id=111, curr_time=t0)
+    admin_member = MagicMock(spec=discord.Member, id=999, bot=False, system=False)
+    target_member = MagicMock(spec=discord.Member, id=333, bot=False, system=False)
+    target_member.guild = SimpleNamespace(id=111)
+    monkeypatch.setattr(actions, "authorize_server_admin", AsyncMock())
+    await actions.unpause_user_availability(user=target_member, actor=admin_member, ctx=admin_ctx)
+    assert events == [(222, None), (222, None), (222, None), (222, None), (333, None)]

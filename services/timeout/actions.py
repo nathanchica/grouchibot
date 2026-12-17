@@ -10,6 +10,7 @@ from data.timeout.queries import get_user_timeouts
 from services.common import resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.metrics import resolve_metric_user_type
+from services.rotation_hooks import notify_rotation_user_updated
 from services.timeout.errors import TimeoutServiceError
 from services.timeout.parser import parse_timeout_duration, split_first_token
 from utils.metrics import increment_metric
@@ -80,6 +81,7 @@ async def apply_user_timeout(
         metric_key=MetricName.TIMEOUT_CREATED,
         user_type=resolve_metric_user_type(guild_id=ctx.guild_id, user=moderator),
     )
+    notify_rotation_user_updated(user_id=target_id, server_id=ctx.guild_id)
     return ApplyTimeoutResult(timeout=saved)
 
 
@@ -129,6 +131,7 @@ async def cancel_timeout_for_user(
             metric_key=MetricName.TIMEOUT_CANCELLED,
             user_type=resolve_metric_user_type(guild_id=ctx.guild_id, user=moderator),
         )
+        notify_rotation_user_updated(user_id=target_user_id, server_id=ctx.guild_id)
     return CancelTimeoutResult(
         user_id=target_user_id,
         canceled=removed is not None,

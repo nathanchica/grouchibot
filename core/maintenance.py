@@ -5,8 +5,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Final
 
 from data.client import is_client_initialized
-from data.timeout.cache import prune_cached_expired_user_timeouts
+from data.timeout.cache import peek_cached_expired_user_timeouts, prune_cached_expired_user_timeouts
 from services.availability.actions import sweep_expired_special_availability
+from services.rotation_hooks import notify_rotation_user_updated
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +49,11 @@ async def run_daily_maintenance(*, curr_time: datetime, connect_db: bool) -> boo
     Returns whether the availability sweep succeeded. The in-memory prune always runs.
     """
     has_swept = await run_availability_expiration_sweep(curr_time=curr_time, connect_db=connect_db)
+    # Snapshot expired entries before pruning so rotation listeners reconcile newly unblocked users after removal.
+    expired_timeouts = peek_cached_expired_user_timeouts(curr_time=curr_time)
     prune_cached_expired_user_timeouts(curr_time=curr_time)
+    for server_id, user_id in expired_timeouts:
+        notify_rotation_user_updated(user_id=user_id, server_id=server_id)
     return has_swept
 
 
