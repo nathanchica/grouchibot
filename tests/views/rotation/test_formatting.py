@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -25,7 +25,12 @@ from data.rotation.types import (
 from services.errors import CommonErrorCode
 from services.party.errors import PartyError
 from services.party.types import PartyRoleWarningCode
-from services.rotation.errors import RotationError, RotationErrorCode
+from services.rotation.errors import (
+    RotationError,
+    RotationErrorCode,
+    RotationErrorContext,
+    RotationShiftDurationReason,
+)
 from services.rotation.types import (
     AddRotationMembersOutcome,
     CreateRotationSlotOutcome,
@@ -38,6 +43,7 @@ from services.rotation.types import (
     InitialSlotAssignment,
     JoinRotationResult,
     LeaveRotationResult,
+    OverlapConflictContext,
     PromoteRotationLeadersOutcome,
     RemoveRotationMemberOutcome,
     RenameRotationSlotOutcome,
@@ -269,6 +275,117 @@ def test_format_rotation_error_message_covers_all_codes_and_guards() -> None:
         (RotationError.already_stopped(), ("already stopped",)),
         (RotationError.no_slots_configured(alias="hene"), ("`hene`", "no slots configured", "/rotation slot add")),
         (RotationError.no_slots_configured(), ("no slots configured", "/rotation slot add")),
+        (
+            RotationError.permission_denied(action="slot_assign", alias="hene"),
+            ("assign slots in `hene`",),
+        ),
+        (
+            RotationError.permission_denied(action="slot_unassign", alias="hene"),
+            ("unassign slots in `hene`",),
+        ),
+        (
+            RotationError.permission_denied(action="slot_swap", alias="hene"),
+            ("swap slots in `hene`",),
+        ),
+        (
+            RotationError.invalid_shift_duration(reason=RotationShiftDurationReason.MISSING),
+            ("Please provide a shift duration", "30m"),
+        ),
+        (
+            RotationError.invalid_shift_duration(reason=RotationShiftDurationReason.MISSING_UNIT, raw_value="2"),
+            ("`2`", "missing a time unit"),
+        ),
+        (
+            RotationError.invalid_shift_duration(reason=RotationShiftDurationReason.UNPARSEABLE, raw_value="abc"),
+            ("`abc`", "Could not understand"),
+        ),
+        (
+            RotationError.invalid_shift_duration(reason=RotationShiftDurationReason.NON_POSITIVE),
+            ("greater than 0",),
+        ),
+        (
+            RotationError.invalid_shift_duration(reason=RotationShiftDurationReason.TOO_SHORT),
+            ("at least **30m**",),
+        ),
+        (
+            RotationError.invalid_shift_duration(reason=RotationShiftDurationReason.TOO_LONG),
+            ("cannot exceed **18h**",),
+        ),
+        (
+            RotationError.invalid_shift_duration(reason=RotationShiftDurationReason.INVALID_INCREMENT, raw_value="45m"),
+            ("`45m`", "multiple of **30m**"),
+        ),
+        (
+            RotationError.stopped_when_not_allowed(action="slot_assign", alias="hene"),
+            ("stopped", "/rotation start"),
+        ),
+        (
+            RotationError.stopped_when_not_allowed(action="slot_unassign", alias="hene"),
+            ("stopped", "clear pre-start seeds"),
+        ),
+        (
+            RotationError.when_outside_horizon(
+                target_utc=datetime(2026, 12, 17, 12, 0, tzinfo=UTC),
+                horizon_end_utc=datetime(2026, 12, 16, 12, 0, tzinfo=UTC),
+            ),
+            ("outside the current schedule horizon", "<t:"),
+        ),
+        (
+            RotationError.slot_seed_duplicate_user(user_id=222, slot_name="Top", team_name="Team 1"),
+            ("<@222>", "Top", "Team 1", "/rotation slot unassign"),
+        ),
+        (
+            RotationError.target_restricted(user_id=222),
+            ("<@222>", "restricted"),
+        ),
+        (
+            RotationError.target_prerequisites_not_met(
+                user_id=222,
+                missing_prerequisites=(
+                    RotationPrerequisiteFailure.MISSING_TIMEZONE,
+                    RotationPrerequisiteFailure.MISSING_CHARACTER,
+                ),
+            ),
+            ("<@222>", "/settings timezone", "/characters add"),
+        ),
+        (
+            RotationError.assign_off_schedule_duration_required(user_id=222, slot_name="Top"),
+            ("<@222>", "no active availability", "duration"),
+        ),
+        (
+            RotationError.shift_overlap_conflict(
+                user_id=222,
+                conflict=OverlapConflictContext(
+                    conflict_alias="hene",
+                    conflict_team_name="Team 1",
+                    conflict_slot_name="Bottom",
+                    conflict_start_utc=datetime(2026, 12, 16, 12, 0, tzinfo=UTC),
+                    conflict_end_utc=datetime(2026, 12, 16, 14, 0, tzinfo=UTC),
+                    is_same_rotation=True,
+                ),
+            ),
+            ("<@222>", "`hene`", "Team 1 / Bottom", "<t:", "/rotation slot swap"),
+        ),
+        (
+            RotationError.slot_already_open(
+                slot_name="Top",
+                team_name="Team 1",
+                target_utc=datetime(2026, 12, 16, 12, 0, tzinfo=UTC),
+            ),
+            ("Top", "Team 1", "OPEN", "<t:"),
+        ),
+        (
+            RotationError.swap_requires_running(alias="hene"),
+            ("`hene`", "stopped", "/rotation start"),
+        ),
+        (
+            RotationError.swap_same_slot(slot_name="Top"),
+            ("Top", "with itself"),
+        ),
+        (
+            RotationError.swap_no_active_holder(slot_a_name="Top", slot_b_name="Bottom"),
+            ("Top", "Bottom", "active shift holder"),
+        ),
     ]
 
     for err, expected_substrings in cases:
@@ -291,6 +408,77 @@ def test_format_rotation_error_message_covers_all_codes_and_guards() -> None:
     bad_code = RotationError(code="unknown_code", context="bad")  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="Unsupported rotation error"):
         format_rotation_error_message(error=bad_code)
+
+
+def test_format_rotation_overlap_conflict_same_vs_cross_rotation() -> None:
+    start = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+    end = start + timedelta(hours=2)
+
+    same_rot = format_rotation_error_message(
+        error=RotationError.shift_overlap_conflict(
+            user_id=222,
+            conflict=OverlapConflictContext(
+                conflict_alias="hene",
+                conflict_team_name="Team 1",
+                conflict_slot_name="Bottom",
+                conflict_start_utc=start,
+                conflict_end_utc=end,
+                is_same_rotation=True,
+            ),
+        )
+    )
+    _assert_no_em_dash(same_rot)
+    assert "/rotation slot swap" in same_rot
+    assert "`hene`" in same_rot
+    assert "Team 1 / Bottom" in same_rot
+
+    cross_rot = format_rotation_error_message(
+        error=RotationError.shift_overlap_conflict(
+            user_id=222,
+            conflict=OverlapConflictContext(
+                conflict_alias="leafre",
+                conflict_team_name="Main",
+                conflict_slot_name="Top",
+                conflict_start_utc=start,
+                conflict_end_utc=end,
+                is_same_rotation=False,
+            ),
+        )
+    )
+    _assert_no_em_dash(cross_rot)
+    assert "/rotation slot swap" not in cross_rot
+    assert "`leafre`" in cross_rot
+    assert "Main / Top" in cross_rot
+
+    fallback_overlap = format_rotation_error_message(error=RotationError.shift_overlap_conflict(user_id=222))
+    _assert_no_em_dash(fallback_overlap)
+    assert fallback_overlap == "<@222> already holds an overlapping shift at that time."
+
+    multi_same = format_rotation_error_message(error=RotationError.swap_same_slot(slot_name="Top", team_name="CH1"))
+    _assert_no_em_dash(multi_same)
+    assert "**Top** in team **CH1**" in multi_same
+
+    multi_no_holder = format_rotation_error_message(
+        error=RotationError.swap_no_active_holder(
+            slot_a_name="Top",
+            slot_b_name="Top",
+            team_a_name="CH1",
+            team_b_name="CH2",
+        )
+    )
+    _assert_no_em_dash(multi_no_holder)
+    assert "**[CH1] Top**" in multi_no_holder
+    assert "**[CH2] Top**" in multi_no_holder
+
+    for fallback_err in (
+        RotationError(code=RotationErrorCode.SHIFT_OVERLAP_CONFLICT, context=RotationErrorContext(user_ids=("222",))),
+        RotationError.when_outside_horizon(),
+        RotationError.slot_already_open(slot_name="Top"),
+        RotationError.swap_no_active_holder(),
+    ):
+        fallback_msg = format_rotation_error_message(error=fallback_err)
+        assert fallback_msg
+        _assert_no_em_dash(fallback_msg)
 
 
 def test_format_rotation_validation_errors_and_prerequisites() -> None:

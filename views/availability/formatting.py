@@ -764,6 +764,11 @@ def format_availability_error_message(*, error: AvailabilityError) -> str:
                     "Please set your timezone first using `/settings timezone <timezone>` "
                     "before finding available members."
                 )
+            if ctx.action in ("slot_assign", "slot_unassign"):
+                return (
+                    "Please set your timezone first using `/settings timezone <timezone>` "
+                    "before specifying a `when` time."
+                )
             return (
                 "Please set your timezone first using `/settings timezone <timezone>` "
                 "before managing your availability."

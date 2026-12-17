@@ -1,3 +1,4 @@
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -21,10 +22,11 @@ from data.rotation.models import RotationSlot
 from data.server_config.cache import put_cached_server_config
 from services.context import GuildContext
 from services.errors import AdminPermissionError
-from services.rotation.errors import RotationError, RotationErrorCode
+from services.rotation.errors import RotationError, RotationErrorCode, RotationShiftDurationReason
 from services.rotation.types import CreateRotationInput, EditRotationInput, SlotRef, TeamRef
 from services.rotation.validation import (
     map_rotation_validation_error,
+    parse_rotation_shift_duration,
     resolve_rotation_channel,
     resolve_rotation_guild_member_targets,
     resolve_rotation_slot,
@@ -454,3 +456,45 @@ def test_resolve_rotation_team_and_slot_matrix() -> None:
     with pytest.raises(RotationError) as slot_miss:
         resolve_rotation_slot(teams=teams, raw_slot="ch1:missing")
     assert slot_miss.value.code == RotationErrorCode.SLOT_NOT_FOUND
+
+
+@pytest.mark.parametrize(
+    ("raw_duration", "expected_delta"),
+    [
+        ("30m", timedelta(minutes=30)),
+        ("1h", timedelta(hours=1)),
+        ("1h 30m", timedelta(hours=1, minutes=30)),
+        ("2.5h", timedelta(hours=2, minutes=30)),
+        (" 2 hours ", timedelta(hours=2)),
+        ("18h", timedelta(hours=18)),
+    ],
+)
+def test_parse_rotation_shift_duration_valid(raw_duration: str, expected_delta: timedelta) -> None:
+    assert parse_rotation_shift_duration(raw_duration=raw_duration) == expected_delta
+
+
+@pytest.mark.parametrize(
+    ("raw_duration", "expected_reason"),
+    [
+        (None, RotationShiftDurationReason.MISSING),
+        ("", RotationShiftDurationReason.MISSING),
+        ("   ", RotationShiftDurationReason.MISSING),
+        ("2", RotationShiftDurationReason.MISSING_UNIT),
+        ("abc", RotationShiftDurationReason.UNPARSEABLE),
+        ("0m", RotationShiftDurationReason.NON_POSITIVE),
+        ("-1h", RotationShiftDurationReason.NON_POSITIVE),
+        ("15m", RotationShiftDurationReason.TOO_SHORT),
+        ("18h 30m", RotationShiftDurationReason.TOO_LONG),
+        ("20h", RotationShiftDurationReason.TOO_LONG),
+        ("45m", RotationShiftDurationReason.INVALID_INCREMENT),
+        ("1h 15m", RotationShiftDurationReason.INVALID_INCREMENT),
+    ],
+)
+def test_parse_rotation_shift_duration_invalid(
+    raw_duration: str | None,
+    expected_reason: RotationShiftDurationReason,
+) -> None:
+    with pytest.raises(RotationError) as exc_info:
+        parse_rotation_shift_duration(raw_duration=raw_duration)
+    assert exc_info.value.code == RotationErrorCode.INVALID_SHIFT_DURATION
+    assert exc_info.value.context.duration_reason is expected_reason

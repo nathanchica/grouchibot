@@ -1,4 +1,5 @@
 from collections.abc import Mapping, Sequence
+from datetime import timedelta
 from typing import Final, assert_never
 from uuid import UUID
 
@@ -21,16 +22,22 @@ from data.party.validators import (
     PartyName,
 )
 from data.rotation.cache import CachedChannelBinding, lookup_cached_channel_binding
-from data.rotation.constants import ROTATION_SLOT_NAME_MAX_LENGTH, ROTATION_TEAM_NAME_MAX_LENGTH
-from data.rotation.models import RotationSlot, RotationTeam
+from data.rotation.constants import (
+    MAX_SHIFT_DURATION_SECONDS,
+    ROTATION_SLOT_NAME_MAX_LENGTH,
+    ROTATION_TEAM_NAME_MAX_LENGTH,
+    SHIFT_STEP_SECONDS,
+)
+from data.rotation.models import Rotation, RotationSlot, RotationTeam
 from data.rotation.validators import RotationFieldErrorType, RotationSlotName, RotationTeamName
 from data.server_config.cache import peek_cached_server_config
 from services.context import GuildContext
 from services.errors import AdminPermissionError
 from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES
-from services.rotation.errors import RotationError
+from services.rotation.errors import RotationError, RotationShiftDurationReason
 from services.rotation.types import SlotRef, TeamRef
 from utils.discord import GuildChannelStatus, channel_belongs_to_guild, is_thread_channel, resolve_guild_channel
+from utils.duration import DurationErrorCode, InvalidDurationError, parse_duration
 from utils.perms import get_missing_channel_permissions, is_server_admin
 from utils.user import is_bot_or_system_user
 
@@ -203,6 +210,62 @@ def validate_rotation_team_name(*, name: object) -> str:
 def validate_rotation_slot_name(*, name: object) -> str:
     """Validates and single-line normalizes a required rotation slot name (1-30 chars)."""
     return _validate_rotation_field(adapter=_ROTATION_SLOT_NAME_ADAPTER, value=name)
+
+
+def parse_rotation_shift_duration(*, raw_duration: str | None) -> timedelta:
+    """Parses a shift duration string (`30m` to `18h` in `30m` increments) into a validated timedelta."""
+    cleaned_raw = " ".join(raw_duration.strip().split()) if isinstance(raw_duration, str) else None
+    cleaned_raw = cleaned_raw or None
+
+    # Phase 1: Parse natural-language duration within the [30m, 18h] bounds.
+    try:
+        delta = parse_duration(
+            raw_duration=raw_duration,
+            min_seconds=SHIFT_STEP_SECONDS,
+            max_seconds=MAX_SHIFT_DURATION_SECONDS,
+        )
+    except InvalidDurationError as err:
+        match err.code:
+            case DurationErrorCode.MISSING:
+                reason = RotationShiftDurationReason.MISSING
+            case DurationErrorCode.MISSING_UNIT:
+                reason = RotationShiftDurationReason.MISSING_UNIT
+            case DurationErrorCode.UNPARSEABLE:
+                reason = RotationShiftDurationReason.UNPARSEABLE
+            case DurationErrorCode.NON_POSITIVE:
+                reason = RotationShiftDurationReason.NON_POSITIVE
+            case DurationErrorCode.TOO_SHORT:
+                reason = RotationShiftDurationReason.TOO_SHORT
+            case DurationErrorCode.TOO_LONG:
+                reason = RotationShiftDurationReason.TOO_LONG
+            case _:
+                assert_never(err.code)
+
+        raise RotationError.invalid_shift_duration(
+            reason=reason,
+            raw_value=err.context.raw_value or cleaned_raw,
+        ) from err
+
+    # Phase 2: Enforce exact 30-minute step alignment (e.g. reject 45m or 1h 15m).
+    total_seconds = int(delta.total_seconds())
+    if total_seconds % SHIFT_STEP_SECONDS != 0:
+        raise RotationError.invalid_shift_duration(
+            reason=RotationShiftDurationReason.INVALID_INCREMENT,
+            raw_value=cleaned_raw,
+        )
+    return delta
+
+
+def find_rotation_team_and_slot(
+    *,
+    rotation: Rotation,
+    fallback_team: RotationTeam,
+    fallback_slot: RotationSlot,
+) -> tuple[RotationTeam, RotationSlot]:
+    """Resolves the latest `(team, slot)` objects from `rotation`, falling back to prior instances."""
+    updated_team = next((team for team in rotation.teams if team.id == fallback_team.id), fallback_team)
+    updated_slot = next((slot for slot in updated_team.slots if slot.id == fallback_slot.id), fallback_slot)
+    return updated_team, updated_slot
 
 
 def _try_parse_uuid(*, value: str) -> UUID | None:
@@ -531,6 +594,13 @@ def validate_rotation_bound_channel_precheck(
     return None
 
 
+def validate_member_belongs_to_guild(*, member: discord.Member, guild_id: int) -> None:
+    """Raises `RotationError.member_not_found` if `member` is attached to a different guild."""
+    target_guild_id = getattr(getattr(member, "guild", None), "id", None)
+    if isinstance(target_guild_id, int) and not isinstance(target_guild_id, bool) and target_guild_id != guild_id:
+        raise RotationError.member_not_found(user_id=member.id)
+
+
 def _ensure_guild_member_target(*, target: object, guild_id: int) -> int:
     """Verifies `target` is a `discord.Member` belonging to `guild_id` and returns its user ID."""
     if not isinstance(target, discord.Member):
@@ -538,9 +608,7 @@ def _ensure_guild_member_target(*, target: object, guild_id: int) -> int:
         if isinstance(raw_id, int) and not isinstance(raw_id, bool):
             raise RotationError.member_not_found(user_id=raw_id)
         raise TypeError("targets must contain discord.Member instances")
-    target_guild_id = getattr(getattr(target, "guild", None), "id", None)
-    if isinstance(target_guild_id, int) and not isinstance(target_guild_id, bool) and target_guild_id != guild_id:
-        raise RotationError.member_not_found(user_id=target.id)
+    validate_member_belongs_to_guild(member=target, guild_id=guild_id)
     return target.id
 
 

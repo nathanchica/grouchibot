@@ -18,10 +18,15 @@ from data.rotation.constants import (
 )
 from services.errors import CommonErrorCode, EmptyErrorContext
 from services.party.types import PartyRoleWarningCode
-from services.rotation.errors import RotationError, RotationErrorCode, RotationErrorContext
+from services.rotation.errors import (
+    RotationError,
+    RotationErrorCode,
+    RotationErrorContext,
+    RotationShiftDurationReason,
+)
 from services.rotation.types import RotationPrerequisiteFailure
 from utils.constants import GUILD_ONLY_ERROR
-from utils.text import escape_discord_text, format_code_preview, format_english_list
+from utils.text import escape_discord_text, format_code_preview, format_discord_timestamp, format_english_list
 from views.rotation.formatting.common import ROTATION_NO_LONGER_EXISTS_ERROR
 
 _ROTATION_ROLE_WARNING_MESSAGES: Final[dict[PartyRoleWarningCode, str]] = {
@@ -115,6 +120,59 @@ def format_rotation_missing_permissions(*, permissions: Sequence[str]) -> str:
     """Formats Discord permission names into a readable English list."""
     labels = [_PERMISSION_LABELS.get(perm, perm.replace("_", " ").title()) for perm in dict.fromkeys(permissions)]
     return format_english_list(items=labels)
+
+
+def _format_invalid_shift_duration_error(
+    *,
+    reason: RotationShiftDurationReason | None,
+    raw_value: str | None,
+) -> str:
+    """Formats a user-facing validation error for shift duration strings."""
+    examples = "Use 30-minute increments from `30m` to `18h` (for example `30m`, `2h`, `1h 30m`, or `2.5h`)."
+    if reason is None:
+        return f"Invalid shift duration. {examples}"
+
+    preview = format_code_preview(text=raw_value) if raw_value else None
+    match reason:
+        case RotationShiftDurationReason.MISSING:
+            return f"Please provide a shift duration. {examples}"
+        case RotationShiftDurationReason.MISSING_UNIT:
+            if preview:
+                return f"`{preview}` is missing a time unit. {examples}"
+            return f"Shift duration is missing a time unit. {examples}"
+        case RotationShiftDurationReason.UNPARSEABLE:
+            if preview:
+                return f"Could not understand shift duration `{preview}`. {examples}"
+            return f"Could not understand that shift duration. {examples}"
+        case RotationShiftDurationReason.NON_POSITIVE:
+            return f"Shift duration must be greater than 0. {examples}"
+        case RotationShiftDurationReason.TOO_SHORT:
+            return "Shift duration must be at least **30m** (`30m` to `18h` in 30-minute increments)."
+        case RotationShiftDurationReason.TOO_LONG:
+            return "Shift duration cannot exceed **18h** (`30m` to `18h` in 30-minute increments)."
+        case RotationShiftDurationReason.INVALID_INCREMENT:
+            if preview:
+                return (
+                    f"`{preview}` must be a multiple of **30m** "
+                    "(for example `30m`, `1h`, `1h 30m`, or `2h`, up to `18h`)."
+                )
+            return "Shift duration must be a multiple of **30m** (`30m` to `18h`)."
+        case _:
+            assert_never(reason)
+
+
+def _format_slot_in_team_label(
+    *,
+    slot_name: str | None,
+    team_name: str | None,
+    fallback: str,
+) -> str:
+    """Formats an escaped bold slot name with an optional team qualifier."""
+    escaped_slot = escape_discord_text(text=slot_name or fallback, escape_brackets=True)
+    if team_name:
+        escaped_team = escape_discord_text(text=team_name, escape_brackets=True)
+        return f"**{escaped_slot}** in team **{escaped_team}**"
+    return f"**{escaped_slot}**"
 
 
 def format_rotation_error_message(*, error: RotationError) -> str:
@@ -211,6 +269,9 @@ def format_rotation_error_message(*, error: RotationError) -> str:
                 "slot_rename": "rename slots in",
                 "slot_delete": "delete slots from",
                 "slot_priority": "manage slot priorities in",
+                "slot_assign": "assign slots in",
+                "slot_unassign": "unassign slots in",
+                "slot_swap": "swap slots in",
                 "start": "start",
                 "stop": "stop",
             }
@@ -364,6 +425,118 @@ def format_rotation_error_message(*, error: RotationError) -> str:
                     "Add at least 1 slot first with `/rotation slot add`."
                 )
             return "This rotation has no slots configured yet. Add at least 1 slot first with `/rotation slot add`."
+        case RotationErrorCode.INVALID_SHIFT_DURATION:
+            return _format_invalid_shift_duration_error(
+                reason=ctx.duration_reason,
+                raw_value=ctx.raw_value,
+            )
+        case RotationErrorCode.STOPPED_WHEN_NOT_ALLOWED:
+            if ctx.action == "slot_unassign":
+                return (
+                    "This rotation is currently stopped, so you can only clear pre-start seeds now. "
+                    "Omit `when` (or use `now`) to clear the seed, or start the rotation first with `/rotation start`."
+                )
+            return (
+                "This rotation is currently stopped, so pre-start seeds take effect when `/rotation start` runs. "
+                "Omit `when` (or use `now`) to set a pre-start seed, or start the rotation first."
+            )
+        case RotationErrorCode.WHEN_OUTSIDE_HORIZON:
+            if ctx.horizon_end_utc is not None:
+                horizon_ts = format_discord_timestamp(timestamp=ctx.horizon_end_utc, style="f")
+                return (
+                    f"That time is outside the current schedule horizon (through {horizon_ts}). "
+                    "Choose `now` or a time before the horizon ends."
+                )
+            return "That time is outside the current schedule horizon. Choose `now` or an earlier time."
+        case RotationErrorCode.SLOT_SEED_DUPLICATE_USER:
+            slot_label = _format_slot_in_team_label(
+                slot_name=ctx.slot_name,
+                team_name=ctx.team_name,
+                fallback="another slot",
+            )
+            return (
+                f"<@{ctx.user_id}> is already pre-seeded on {slot_label}. "
+                "Clear that seed first with `/rotation slot unassign` before seeding them here."
+            )
+        case RotationErrorCode.TARGET_RESTRICTED:
+            return (
+                f"<@{ctx.user_id}> is currently restricted from rotations "
+                "(active timeout or blocked role) and cannot be assigned."
+            )
+        case RotationErrorCode.TARGET_PREREQUISITES_NOT_MET:
+            items = "\n".join(
+                f"• {format_rotation_prerequisite_failure(failure=failure, for_self=False)}"
+                for failure in ctx.missing_prerequisites
+            )
+            return f"<@{ctx.user_id}> does not meet all rotation prerequisites yet:\n{items}"
+        case RotationErrorCode.ASSIGN_OFF_SCHEDULE_DURATION_REQUIRED:
+            return (
+                f"<@{ctx.user_id}> has no active availability covering that start time. "
+                "Pass an explicit `duration` (from `30m` to `18h` in 30-minute increments) to assign them anyway."
+            )
+        case RotationErrorCode.SHIFT_OVERLAP_CONFLICT:
+            conflict = ctx.overlap_conflict
+            if conflict is None:
+                return f"<@{ctx.user_id}> already holds an overlapping shift at that time."
+            escaped_team = escape_discord_text(text=conflict.conflict_team_name, escape_brackets=True)
+            escaped_slot = escape_discord_text(text=conflict.conflict_slot_name, escape_brackets=True)
+            start_ts = format_discord_timestamp(timestamp=conflict.conflict_start_utc, style="t")
+            end_ts = format_discord_timestamp(timestamp=conflict.conflict_end_utc, style="t")
+            base = (
+                f"<@{ctx.user_id}> already holds an overlapping shift in `{conflict.conflict_alias}` "
+                f"(**{escaped_team} / {escaped_slot}**, {start_ts} - {end_ts})."
+            )
+            if conflict.is_same_rotation:
+                return (
+                    f"{base} Use `/rotation slot swap` to swap active holders within this rotation, "
+                    "or unassign their other shift first."
+                )
+            return f"{base} Unassign or adjust that shift in `{conflict.conflict_alias}` first."
+        case RotationErrorCode.SLOT_ALREADY_OPEN:
+            slot_label = _format_slot_in_team_label(
+                slot_name=ctx.slot_name,
+                team_name=ctx.team_name,
+                fallback="That slot",
+            )
+            if ctx.target_utc is not None:
+                target_ts = format_discord_timestamp(timestamp=ctx.target_utc, style="t")
+                return f"Slot {slot_label} is already `OPEN` at {target_ts}."
+            return f"Slot {slot_label} is already `OPEN` at that time."
+        case RotationErrorCode.SWAP_REQUIRES_RUNNING:
+            if ctx.alias is not None:
+                return (
+                    f"Rotation `{ctx.alias}` is stopped. Start it first with `/rotation start` "
+                    "before swapping live slot holders."
+                )
+            return "You can only swap slots while the rotation is running. Start it first with `/rotation start`."
+        case RotationErrorCode.SWAP_SAME_SLOT:
+            if ctx.slot_name:
+                slot_label = _format_slot_in_team_label(
+                    slot_name=ctx.slot_name,
+                    team_name=ctx.team_name,
+                    fallback="",
+                )
+                return f"Cannot swap {slot_label} with itself. Choose two different slots."
+            return "Choose two different slots to swap."
+        case RotationErrorCode.SWAP_NO_ACTIVE_HOLDER:
+            if len(ctx.slot_names) == 2:
+                if len(ctx.team_names) == 2:
+                    label_a = (
+                        f"**[{escape_discord_text(text=ctx.team_names[0], escape_brackets=True)}] "
+                        f"{escape_discord_text(text=ctx.slot_names[0], escape_brackets=True)}**"
+                    )
+                    label_b = (
+                        f"**[{escape_discord_text(text=ctx.team_names[1], escape_brackets=True)}] "
+                        f"{escape_discord_text(text=ctx.slot_names[1], escape_brackets=True)}**"
+                    )
+                else:
+                    label_a = f"**{escape_discord_text(text=ctx.slot_names[0], escape_brackets=True)}**"
+                    label_b = f"**{escape_discord_text(text=ctx.slot_names[1], escape_brackets=True)}**"
+                return (
+                    f"Neither {label_a} nor {label_b} has an active shift holder right now. "
+                    "At least one slot must be occupied to swap."
+                )
+            return "Neither selected slot has an active shift holder right now. At least one slot must be occupied."
         case _:
             assert_never(error.code)
 

@@ -63,7 +63,12 @@ class ServerEligibilityState:
     active_timeouts: Mapping[int, object]
     blocked_role_ids: frozenset[int]
 
-    def check_restriction(self, *, user_id: int) -> MemberRestrictionReason | None:
+    def check_restriction(
+        self,
+        *,
+        user_id: int,
+        member: discord.Member | None = None,
+    ) -> MemberRestrictionReason | None:
         """Returns `'departed'` or `'restricted'` if `user_id` is ineligible in this guild, else `None`."""
         discord_member = self.guild.get_member(user_id) if self.guild is not None else None
         # Only treat missing cached members as departed when the guild member cache is fully chunked.
@@ -71,15 +76,14 @@ class ServerEligibilityState:
             return "departed"
         if user_id in self.active_timeouts:
             return "restricted"
-        if (
-            self.blocked_role_ids
-            and discord_member is not None
-            and is_role_blocked(
-                user=discord_member,
-                blocked_role_ids=self.blocked_role_ids,
-            )
-        ):
-            return "restricted"
+        if self.blocked_role_ids:
+            # Check both the guild cache member and any direct Member object passed by the caller.
+            for candidate in (discord_member, member):
+                if candidate is not None and is_role_blocked(
+                    user=candidate,
+                    blocked_role_ids=self.blocked_role_ids,
+                ):
+                    return "restricted"
         return None
 
 
@@ -98,6 +102,23 @@ def _resolve_recompute_horizon(
     requested = extend_horizon_end_utc if extend_horizon_end_utc is not None else default_horizon
     target = max(current_horizon, requested) if current_horizon is not None else requested
     return target, (current_horizon is None or target > current_horizon)
+
+
+def resolve_rotation_effective_horizon_end(
+    *,
+    current_horizon: datetime | None,
+    now_utc: datetime,
+) -> datetime:
+    """Returns the effective horizon end UTC, advancing stale or unset horizons to the 24h default."""
+    resolved_now = ensure_utc_datetime(now_utc)
+    normalized_current = ensure_utc_datetime(current_horizon) if current_horizon is not None else None
+    target_horizon, _ = _resolve_recompute_horizon(
+        current_horizon=normalized_current,
+        default_horizon=compute_horizon_end_utc(now_utc=resolved_now),
+        extend_horizon_end_utc=None,
+        recompute_start_utc=compute_default_recompute_start_utc(now_utc=resolved_now),
+    )
+    return target_horizon
 
 
 async def load_server_eligibility_state(

@@ -830,6 +830,12 @@ def test_format_availability_errors_exhaustive_and_safe() -> None:
     assert "finding available members" in formatting.format_availability_error_message(
         error=AvailabilityError.timezone_required(user_id=100, action="find"),
     )
+    for override_action in ("slot_assign", "slot_unassign"):
+        override_tz_msg = formatting.format_availability_error_message(
+            error=AvailabilityError.timezone_required(user_id=100, action=override_action),
+        )
+        assert "before specifying a `when` time." in override_tz_msg
+        assert "—" not in override_tz_msg
     assert "managing your availability" in formatting.format_availability_error_message(
         error=AvailabilityError.timezone_required(user_id=100),
     )
