@@ -5,13 +5,14 @@ from sqlalchemy.exc import NoResultFound
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.common.retry import run_transaction
-from data.common.types import UNSET, SnowflakeInput, UnsetType
+from data.common.types import SnowflakeInput
 from data.daily_levelup import executors
 from data.daily_levelup.models import ServerDailyLevelupConfig
 from data.daily_levelup.validators import (
     DeleteDailyLevelupConfigInput,
     UpdateDailyLevelupConfigInput,
 )
+from utils.types import UNSET, UnsetType
 
 
 async def handle_update_daily_levelup_config(

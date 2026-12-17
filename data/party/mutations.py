@@ -1,7 +1,7 @@
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 
-from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
+from data.common.types import SnowflakeInput, UUIDInput
 from data.party.constants import PartyAccess, PartyCategory
 from data.party.models import Party
 from data.party.mutation_handlers import (
@@ -28,6 +28,7 @@ from data.party.types import (
     UpdatePartyMemberResult,
     UpdatePartyResult,
 )
+from utils.types import UNSET, UnsetType
 
 
 async def create_party(

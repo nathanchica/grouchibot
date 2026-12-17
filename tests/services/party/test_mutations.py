@@ -7,7 +7,6 @@ import discord
 import pytest
 
 from data.common.errors import PartyChannelAlreadyAssignedError
-from data.common.types import UNSET
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from services.party.errors import PartyError, PartyErrorCode
 from services.party.members import (
@@ -48,6 +47,7 @@ from tests.services.party.helpers import (
     make_role_obj,
     patch_party_data_store,
 )
+from utils.types import UNSET
 
 
 async def test_create_and_edit_server_party_rules_and_permissions(monkeypatch: pytest.MonkeyPatch):

@@ -7,7 +7,6 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict
 
 from data.classicrank.types import ClassicRankCharacter
-from data.common.types import UNSET
 from data.common.validators import validate_positive_snowflake
 from data.party.constants import PartyAccess
 from data.party.models import PartyMember
@@ -34,6 +33,7 @@ from data.rotation.types import (
 from services.context import GuildContext
 from services.party.types import DEFAULT_PARTY_LOCKS, PartyRoleWarningCode
 from utils.lock import KeyedAsyncLock
+from utils.types import UNSET
 
 type RotationId = UUID
 

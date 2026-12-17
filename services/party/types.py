@@ -6,7 +6,6 @@ from uuid import UUID
 import discord
 
 from data.classicrank.types import ClassicRankCharacter
-from data.common.types import UNSET, UnsetType
 from data.common.validators import ensure_utc_datetime
 from data.party.constants import PartyAccess, PartyCategory, PartyMembershipType
 from data.party.models import Party, PartyMember
@@ -14,6 +13,7 @@ from data.party.types import PartyListPage, PartyMembersPage, PartySummary
 from services.availability.types import AVAILABILITY_FIND_LOOKAHEAD_DAYS, require_positive_int
 from services.context import GuildContext
 from utils.lock import KeyedAsyncLock
+from utils.types import UNSET, UnsetType
 
 type PartyId = UUID
 

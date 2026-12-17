@@ -9,7 +9,6 @@ from data.common.errors import (
     PartyCapacityError,
     PartyLeaderCapacityError,
 )
-from data.common.types import UNSET, UnsetType
 from data.metrics.constants import MetricName, MetricUserType
 from data.party.constants import (
     PARTY_MAX_MEMBERS,
@@ -79,6 +78,7 @@ from services.party.validation import (
 )
 from utils.lock import KeyedAsyncLock
 from utils.metrics import increment_metric
+from utils.types import UNSET, UnsetType
 from utils.user import is_bot_or_system_user
 
 logger = logging.getLogger(__name__)

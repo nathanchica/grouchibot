@@ -30,12 +30,32 @@ class _WorkerStub:
 def _iter_imported_modules(path: Path) -> set[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     imported: set[str] = set()
+    rel_parts = path.resolve().relative_to(REPO_ROOT).parts
+    package_parts = rel_parts[:-1]
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 imported.add(alias.name)
-        elif isinstance(node, ast.ImportFrom) and node.module is not None:
-            imported.add(node.module)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0:
+                if node.module is None:
+                    continue
+                imported.add(node.module)
+                for alias in node.names:
+                    if alias.name != "*":
+                        imported.add(f"{node.module}.{alias.name}")
+            else:
+                # Resolve relative imports (e.g. `from . import rotation` or `from ..rotation import hooks`).
+                up_levels = node.level - 1
+                base_parts = package_parts[:-up_levels] if up_levels > 0 else package_parts
+                module_parts = tuple(node.module.split(".")) if node.module else ()
+                prefix_parts = base_parts + module_parts
+                if prefix_parts:
+                    imported.add(".".join(prefix_parts))
+                for alias in node.names:
+                    if alias.name != "*":
+                        imported.add(".".join((*prefix_parts, alias.name)))
     return imported
 
 
@@ -121,6 +141,49 @@ def test_identity_guarded_and_partial_clear_for_functions_and_bound_methods() ->
     assert extra_server_events == [3]
 
 
+def test_partial_register_preserves_other_slot_and_none_clears_explicitly() -> None:
+    user_events: list[tuple[int, int | None]] = []
+    server_events: list[int] = []
+
+    register_rotation_hook_listeners(on_user_updated=lambda uid, sid: user_events.append((uid, sid)))
+    register_rotation_hook_listeners(on_server_config_updated=lambda sid: server_events.append(sid))
+
+    notify_rotation_user_updated(user_id=11, server_id=22)
+    notify_rotation_server_config_updated(server_id=33)
+    assert user_events == [(11, 22)]
+    assert server_events == [33]
+
+    # Passing None explicitly clears only that slot while leaving the other slot intact.
+    register_rotation_hook_listeners(on_user_updated=None)
+    notify_rotation_user_updated(user_id=44, server_id=55)
+    notify_rotation_server_config_updated(server_id=66)
+    assert user_events == [(11, 22)]
+    assert server_events == [33, 66]
+
+
+def test_same_listener_ignores_non_method_objects_with_none_method_attrs() -> None:
+    class _CallableWithNoneAttrs:
+        __self__ = None
+        __func__ = None
+
+        def __init__(self) -> None:
+            self.calls: list[tuple[int, int | None]] = []
+
+        def __call__(self, user_id: int, server_id: int | None) -> None:
+            self.calls.append((user_id, server_id))
+
+    listener = _CallableWithNoneAttrs()
+
+    def _plain_fn(_user_id: int, _server_id: int | None) -> None:
+        pass
+
+    register_rotation_hook_listeners(on_user_updated=listener)
+    clear_rotation_hook_listeners(on_user_updated=_plain_fn)
+
+    notify_rotation_user_updated(user_id=77, server_id=88)
+    assert listener.calls == [(77, 88)]
+
+
 def test_notify_suppresses_and_debug_logs_listener_exceptions(caplog: pytest.LogCaptureFixture) -> None:
     def _boom_user(_user_id: int, _server_id: int | None) -> None:
         raise RuntimeError("user hook boom")
@@ -142,10 +205,21 @@ def test_notify_suppresses_and_debug_logs_listener_exceptions(caplog: pytest.Log
     assert any("server-config-updated hook failure" in msg for msg in messages)
 
 
-def test_rotation_hooks_has_zero_non_stdlib_imports_and_external_domains_never_import_rotation() -> None:
+def test_rotation_hooks_only_imports_stdlib_or_utils_types_and_external_domains_never_import_rotation() -> None:
+    utils_init_imports = _iter_imported_modules(REPO_ROOT / "utils" / "__init__.py")
+    assert {name.split(".", 1)[0] for name in utils_init_imports} <= sys.stdlib_module_names
+
+    utils_types_imports = _iter_imported_modules(REPO_ROOT / "utils" / "types.py")
+    assert {name.split(".", 1)[0] for name in utils_types_imports} <= sys.stdlib_module_names
+
     hooks_imports = _iter_imported_modules(REPO_ROOT / "services" / "rotation_hooks.py")
-    top_levels = {name.split(".", 1)[0] for name in hooks_imports}
-    assert top_levels <= sys.stdlib_module_names
+    allowed_utils_types = {"utils.types", "utils.types.UNSET", "utils.types.UnsetType"}
+    disallowed_hooks_imports = {
+        name
+        for name in hooks_imports
+        if name not in allowed_utils_types and name.split(".", 1)[0] not in sys.stdlib_module_names
+    }
+    assert disallowed_hooks_imports == set()
 
     external_targets = [
         REPO_ROOT / "core" / "maintenance.py",
@@ -163,3 +237,22 @@ def test_rotation_hooks_has_zero_non_stdlib_imports_and_external_domains_never_i
             if mod == "services.rotation" or mod.startswith("services.rotation."):
                 offenders.append((str(py_file.relative_to(REPO_ROOT)), mod))
     assert offenders == []
+
+
+def test_iter_imported_modules_catches_from_services_import_rotation() -> None:
+    fake_file = REPO_ROOT / "services" / "_fake_probe.py"
+    original_read_text = Path.read_text
+
+    def _fake_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        if self == fake_file:
+            return "from services import rotation\nfrom . import rotation as rel_rot\n"
+        return original_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr(Path, "read_text", _fake_read_text)
+        imported = _iter_imported_modules(fake_file)
+    finally:
+        monkeypatch.undo()
+
+    assert "services.rotation" in imported

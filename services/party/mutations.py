@@ -3,7 +3,6 @@ import logging
 import discord
 
 from data.common.errors import DuplicateRecordError, PartyChannelAlreadyAssignedError
-from data.common.types import UNSET, UnsetType
 from data.common.validators import ensure_utc_datetime
 from data.metrics.constants import MetricName
 from data.party.mutations import create_party, delete_party, update_party
@@ -53,6 +52,7 @@ from services.party.validation import (
     validate_party_name,
 )
 from utils.metrics import increment_metric
+from utils.types import UNSET, UnsetType
 
 logger = logging.getLogger(__name__)
 

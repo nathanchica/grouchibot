@@ -5,11 +5,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from data.availability import executors as availability_executors
 from data.availability.cache import invalidate_user_availability_cache
 from data.common.retry import run_transaction
-from data.common.types import UNSET, SnowflakeInput, UnsetType
+from data.common.types import SnowflakeInput
 from data.user_settings import executors
 from data.user_settings.cache import invalidate_user_settings_cache
 from data.user_settings.models import UserSettings
 from data.user_settings.validators import DeleteUserSettingsInput, UpdateUserSettingsInput
+from utils.types import UNSET, UnsetType
 
 
 async def handle_update_user_settings(

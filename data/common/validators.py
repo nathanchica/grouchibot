@@ -7,10 +7,10 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
-from data.common.types import UnsetType
 from utils.constants import MAX_BIGINT as MAX_BIGINT
 from utils.constants import MIN_BIGINT as MIN_BIGINT
 from utils.emoji import normalize_emoji
+from utils.types import UnsetType
 
 
 def ensure_utc_datetime(value: datetime) -> datetime:

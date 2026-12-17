@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import case, delete, func, insert, select, update
@@ -12,6 +13,27 @@ from data.party.models import PartyLeader, PartyMember
 from data.rotation.constants import RotationCheckinStatus, RotationFillStatus
 from data.rotation.models import RotationFillRequest, RotationShift, RotationSlot, RotationSlotPriority
 from data.rotation.types import VacatedRotationShift
+
+
+def _build_vacated_rotation_shift(
+    *,
+    row: Any,
+    vacated_start_utc: datetime,
+    was_active: bool,
+) -> VacatedRotationShift:
+    """Builds a `VacatedRotationShift` DTO from a selected shift projection row."""
+    return VacatedRotationShift(
+        shift_id=row.id,
+        slot_id=row.slot_id,
+        user_id=int(row.user_id),
+        original_start_utc=row.start_utc,
+        original_end_utc=row.end_utc,
+        vacated_start_utc=vacated_start_utc,
+        vacated_end_utc=row.end_utc,
+        was_active=was_active,
+        checkin_status=row.checkin_status,
+        checkin_message_id=(int(row.checkin_message_id) if row.checkin_message_id is not None else None),
+    )
 
 
 async def count_rotation_members(
@@ -239,7 +261,9 @@ async def vacate_rotation_shifts_for_users(
     unique_user_ids = list(dict.fromkeys(user_ids))
     if not unique_user_ids:
         return []
+    resolved_curr_time = ensure_utc_datetime(curr_time)
 
+    # Phase 1: Fetch all active and upcoming shifts for the target users.
     shifts_statement = (
         select(
             RotationShift.id,
@@ -253,7 +277,7 @@ async def vacate_rotation_shifts_for_users(
         .where(
             RotationShift.rotation_id == rotation_id,
             RotationShift.user_id.in_(unique_user_ids),
-            RotationShift.end_utc > curr_time,
+            RotationShift.end_utc > resolved_curr_time,
         )
         .order_by(RotationShift.start_utc.asc(), RotationShift.id.asc())
     )
@@ -261,11 +285,11 @@ async def vacate_rotation_shifts_for_users(
     if not shift_rows:
         return []
 
-    active_rows = [row for row in shift_rows if ensure_utc_datetime(row.start_utc) < curr_time]
-    future_rows = [row for row in shift_rows if ensure_utc_datetime(row.start_utc) >= curr_time]
+    active_rows = [row for row in shift_rows if ensure_utc_datetime(row.start_utc) < resolved_curr_time]
+    future_rows = [row for row in shift_rows if ensure_utc_datetime(row.start_utc) >= resolved_curr_time]
     affected_ids = [row.id for row in shift_rows]
 
-    # Cancel active fill requests before updating/deleting shifts so ON DELETE SET NULL(shift_id)
+    # Phase 2: Cancel active fill requests before updating/deleting shifts so ON DELETE SET NULL(shift_id)
     # cannot orphan a future shift's request and active shifts do not keep stale gap_end_utc prompts.
     await session.execute(
         update(RotationFillRequest)
@@ -277,41 +301,35 @@ async def vacate_rotation_shifts_for_users(
             status=RotationFillStatus.CANCELLED,
             shift_id=None,
             next_escalation_at=None,
-            updated_at=curr_time,
+            updated_at=resolved_curr_time,
         )
         .execution_options(synchronize_session=False)
     )
 
+    # Phase 3: Truncate active shifts at resolved_curr_time and reset checkin_status so they leave partial wake indexes.
     vacated: list[VacatedRotationShift] = []
     if active_rows:
         active_ids = [row.id for row in active_rows]
-        # Reset checkin_status to not_required so truncated historical shifts drop out of partial wake indexes.
         await session.execute(
             update(RotationShift)
             .where(RotationShift.id.in_(active_ids))
             .values(
-                end_utc=curr_time,
+                end_utc=resolved_curr_time,
                 checkin_status=RotationCheckinStatus.NOT_REQUIRED,
-                updated_at=curr_time,
+                updated_at=resolved_curr_time,
             )
             .execution_options(synchronize_session=False)
         )
         for row in active_rows:
             vacated.append(
-                VacatedRotationShift(
-                    shift_id=row.id,
-                    slot_id=row.slot_id,
-                    user_id=int(row.user_id),
-                    original_start_utc=row.start_utc,
-                    original_end_utc=row.end_utc,
-                    vacated_start_utc=curr_time,
-                    vacated_end_utc=row.end_utc,
+                _build_vacated_rotation_shift(
+                    row=row,
+                    vacated_start_utc=resolved_curr_time,
                     was_active=True,
-                    checkin_status=row.checkin_status,
-                    checkin_message_id=(int(row.checkin_message_id) if row.checkin_message_id is not None else None),
                 )
             )
 
+    # Phase 4: Delete upcoming shifts.
     if future_rows:
         future_ids = [row.id for row in future_rows]
         await session.execute(
@@ -319,20 +337,14 @@ async def vacate_rotation_shifts_for_users(
         )
         for row in future_rows:
             vacated.append(
-                VacatedRotationShift(
-                    shift_id=row.id,
-                    slot_id=row.slot_id,
-                    user_id=int(row.user_id),
-                    original_start_utc=row.start_utc,
-                    original_end_utc=row.end_utc,
+                _build_vacated_rotation_shift(
+                    row=row,
                     vacated_start_utc=row.start_utc,
-                    vacated_end_utc=row.end_utc,
                     was_active=False,
-                    checkin_status=row.checkin_status,
-                    checkin_message_id=(int(row.checkin_message_id) if row.checkin_message_id is not None else None),
                 )
             )
 
+    # Phase 5: Return summaries in deterministic (vacated_start_utc, slot_id, shift_id) order.
     vacated.sort(key=lambda item: (item.vacated_start_utc, item.slot_id, item.shift_id))
     return vacated
 

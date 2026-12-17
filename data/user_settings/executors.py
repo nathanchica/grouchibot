@@ -5,8 +5,8 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from data.common.types import UNSET, UnsetType
 from data.user_settings.models import UserSettings
+from utils.types import UNSET, UnsetType
 
 
 async def select_user_settings(

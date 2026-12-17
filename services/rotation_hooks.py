@@ -1,5 +1,8 @@
 import logging
 from collections.abc import Callable
+from types import MethodType
+
+from utils.types import UNSET, UnsetType
 
 logger = logging.getLogger(__name__)
 
@@ -14,23 +17,26 @@ def _same_listener(registered: object, expected: object) -> bool:
     """Matches either identical callables or distinct bound-method wrappers for the same instance and function."""
     if registered is expected:
         return True
-    if hasattr(registered, "__self__") and hasattr(registered, "__func__"):
-        return (
-            getattr(expected, "__self__", None) is registered.__self__
-            and getattr(expected, "__func__", None) is registered.__func__
-        )
+    if isinstance(registered, MethodType) and isinstance(expected, MethodType):
+        return registered.__self__ is expected.__self__ and registered.__func__ is expected.__func__
     return False
 
 
 def register_rotation_hook_listeners(
     *,
-    on_user_updated: UserUpdatedHook | None = None,
-    on_server_config_updated: ServerConfigUpdatedHook | None = None,
+    on_user_updated: UserUpdatedHook | UnsetType | None = UNSET,
+    on_server_config_updated: ServerConfigUpdatedHook | UnsetType | None = UNSET,
 ) -> None:
-    """Registers process-wide listeners for rotation user and server-config updates."""
+    """Registers process-wide listeners for rotation user and server-config updates.
+
+    Omitted parameters leave their existing listener slot unchanged; pass `None`
+    explicitly to clear a slot.
+    """
     global _on_user_updated, _on_server_config_updated
-    _on_user_updated = on_user_updated
-    _on_server_config_updated = on_server_config_updated
+    if not isinstance(on_user_updated, UnsetType):
+        _on_user_updated = on_user_updated
+    if not isinstance(on_server_config_updated, UnsetType):
+        _on_server_config_updated = on_server_config_updated
 
 
 def clear_rotation_hook_listeners(

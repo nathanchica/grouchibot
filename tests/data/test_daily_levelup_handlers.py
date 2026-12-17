@@ -8,7 +8,6 @@ from pydantic import ValidationError
 from sqlalchemy.exc import NoResultFound
 
 from data import client
-from data.common.types import UNSET
 from data.daily_levelup import executors
 from data.daily_levelup.constants import (
     DAILY_LEVELUP_MAX_ALLOWED_ROLES,
@@ -17,6 +16,7 @@ from data.daily_levelup.constants import (
 from data.daily_levelup.models import ServerDailyLevelupConfig, ServerDailyLevelupRole
 from data.daily_levelup.mutations import delete_daily_levelup_config, update_daily_levelup_config
 from data.daily_levelup.queries import get_active_daily_levelup_configs, get_daily_levelup_config
+from utils.types import UNSET
 
 
 @pytest.fixture(autouse=True)

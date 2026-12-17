@@ -22,7 +22,7 @@ from data.availability.types import (
     WeeklyAvailabilityWindow,
 )
 from data.classicrank.types import ClassicRankCharacter
-from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
+from data.common.types import SnowflakeInput, UUIDInput
 from data.daily_levelup.constants import (
     DAILY_LEVELUP_MAX_ALLOWED_ROLES,
     DAILY_LEVELUP_MESSAGE_MAX_LENGTH,
@@ -95,6 +95,7 @@ from data.rotation.types import (
     VacatedRotationShift,
     VacateRotationShiftsForUsersResult,
 )
+from utils.types import UNSET, UnsetType
 
 EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
     "data.availability.queries": {

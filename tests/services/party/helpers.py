@@ -14,7 +14,7 @@ from data.common.errors import (
     PartyLeaderCapacityError,
 )
 from data.common.pagination import compute_page_bounds
-from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
+from data.common.types import SnowflakeInput, UUIDInput
 from data.party.constants import (
     DEFAULT_PARTY_MEMBERS_PAGE_SIZE,
     DEFAULT_PARTY_PAGE_SIZE,
@@ -52,6 +52,7 @@ from services.context import GuildContext
 from services.party.types import PartyActionContext
 from tests.factories import make_party, make_party_member, make_server_config
 from utils.lock import KeyedAsyncLock
+from utils.types import UNSET, UnsetType
 
 GUILD_ID = 111000000000000001
 OTHER_GUILD_ID = 111000000000000002

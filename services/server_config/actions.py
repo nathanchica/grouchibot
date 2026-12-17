@@ -79,6 +79,19 @@ async def _raise_overlap_from_latest_config(
     ) from err
 
 
+def _notify_if_blocked_roles_changed(
+    *,
+    server_id: int,
+    previous_config: ServerConfig | None,
+    saved_config: ServerConfig,
+) -> None:
+    """Notifies rotation listeners when blocked roles changed or the prior cache state was cold."""
+    if previous_config is None or frozenset(saved_config.blocked_role_ids) != frozenset(
+        previous_config.blocked_role_ids
+    ):
+        notify_rotation_server_config_updated(server_id=server_id)
+
+
 async def update_embed_color(
     *,
     ctx: GuildContext,
@@ -164,8 +177,11 @@ async def update_blocked_roles(
             err=err,
         )
     # Notify when the blocked role set actually changed or when the cache was cold before saving.
-    if previous_config is None or frozenset(saved.blocked_role_ids) != frozenset(previous_config.blocked_role_ids):
-        notify_rotation_server_config_updated(server_id=ctx.guild_id)
+    _notify_if_blocked_roles_changed(
+        server_id=ctx.guild_id,
+        previous_config=previous_config,
+        saved_config=saved,
+    )
     return saved
 
 
@@ -241,8 +257,11 @@ async def reset_server_config(
         fame_emoji_id=None,
         defame_emoji_id=None,
     )
-    if previous_config is None or bool(previous_config.blocked_role_ids):
-        notify_rotation_server_config_updated(server_id=ctx.guild_id)
+    _notify_if_blocked_roles_changed(
+        server_id=ctx.guild_id,
+        previous_config=previous_config,
+        saved_config=saved,
+    )
     return saved
 
 

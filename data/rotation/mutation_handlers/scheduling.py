@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.client import ClientCacheScope
 from data.common.errors import RotationNoSlotsError
-from data.common.types import UNSET, SnowflakeInput, UUIDInput
+from data.common.types import SnowflakeInput, UUIDInput
 from data.rotation.cache import set_cached_rotation_status
 from data.rotation.constants import RotationStatus
 from data.rotation.executors import scheduling as scheduling_executors
@@ -30,6 +30,7 @@ from data.rotation.validators import (
     StopRotationInput,
     SyncRotationShiftsInput,
 )
+from utils.types import UNSET
 
 
 async def _apply_shift_diff_or_raise_conflict(

@@ -11,7 +11,6 @@ from typing import Final, NoReturn
 import discord
 
 from data.common.errors import DuplicateRecordError, PartyChannelAlreadyAssignedError
-from data.common.types import UNSET, UnsetType
 from data.metrics.constants import MetricName
 from data.party.constants import PartyAccess, PartyMembershipType
 from data.rotation.constants import DEFAULT_ROTATION_PAGE_SIZE, MAX_TEAM_SLOTS, RotationStatus
@@ -58,6 +57,7 @@ from services.rotation.validation import (
     validate_rotation_alias,
 )
 from utils.metrics import increment_metric
+from utils.types import UNSET, UnsetType
 from utils.user import resolve_display_names
 
 MAX_ROTATION_AUTOCOMPLETE_RESULTS: Final[int] = 25

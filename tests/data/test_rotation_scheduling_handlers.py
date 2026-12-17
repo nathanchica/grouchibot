@@ -15,7 +15,6 @@ from data.common.errors import (
     RotationShiftConflictError,
     RotationStatusConflictError,
 )
-from data.common.types import UNSET
 from data.party.constants import PartyAccess, PartyCategory, PartyKind
 from data.party.models import Party
 from data.rotation import cache as rotation_cache
@@ -50,6 +49,7 @@ from data.rotation.types import (
     RunningRotationRef,
     StickyChannelState,
 )
+from utils.types import UNSET
 
 
 class _StatefulFakeSession:

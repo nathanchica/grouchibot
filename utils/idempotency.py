@@ -5,11 +5,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Final
 
 from utils.lock import KeyedAsyncLock
+from utils.types import UNSET, UnsetType
 
 DEFAULT_IDEMPOTENCY_TTL: Final[timedelta] = timedelta(minutes=20)
 DEFAULT_IDEMPOTENCY_MAXSIZE: Final[int] = 4096
-
-_UNSET: Final[object] = object()
 
 
 def _resolve_utc_now(*, curr_time: datetime | None = None) -> datetime:
@@ -40,7 +39,7 @@ def build_message_idempotency_key(*, guild_id: int | str | None, message_id: int
 def extract_message_idempotency_key(
     *,
     message: object | None,
-    guild: object = _UNSET,
+    guild: object = UNSET,
 ) -> tuple[str, str] | None:
     """Extracts `(scope, message_id)` from a message/guild pair, returning None if message ID is invalid."""
     raw_message_id = getattr(message, "id", None)
@@ -50,7 +49,7 @@ def extract_message_idempotency_key(
     if not normalized_message_id:
         return None
 
-    resolved_guild = getattr(message, "guild", None) if guild is _UNSET else guild
+    resolved_guild = getattr(message, "guild", None) if isinstance(guild, UnsetType) else guild
     raw_guild_id = getattr(resolved_guild, "id", None) if resolved_guild is not None else None
     if isinstance(raw_guild_id, bool) or not isinstance(raw_guild_id, int | str):
         guild_id: str | None = None

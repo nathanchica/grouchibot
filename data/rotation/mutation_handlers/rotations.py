@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from data.client import ClientCacheScope
 from data.common.errors import PartyChannelAlreadyAssignedError
-from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
+from data.common.types import SnowflakeInput, UUIDInput
 from data.party.constants import PartyAccess, PartyCategory, PartyKind
 from data.party.models import Party, PartyLeader
 from data.rotation.cache import (
@@ -29,6 +29,7 @@ from data.rotation.validators import (
     DeleteRotationInput,
     UpdateRotationInput,
 )
+from utils.types import UNSET, UnsetType
 
 
 async def handle_create_rotation(

@@ -23,7 +23,7 @@ from data.common.errors import (
     PartyLeaderCapacityError,
 )
 from data.common.pagination import compute_page_bounds
-from data.common.types import UNSET, SnowflakeInput, UnsetType, UUIDInput
+from data.common.types import SnowflakeInput, UUIDInput
 from data.party.constants import (
     PARTY_MAX_LEADERS,
     PARTY_MAX_MEMBERS,
@@ -72,6 +72,7 @@ from tests.factories import (
     make_rotation_team,
     make_server_config,
 )
+from utils.types import UNSET, UnsetType
 
 GUILD_ID = 111000000000000001
 OTHER_GUILD_ID = 111000000000000002
