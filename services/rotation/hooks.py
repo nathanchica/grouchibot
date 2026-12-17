@@ -15,7 +15,8 @@ import discord
 from data.common.validators import ensure_utc_datetime, validate_positive_float, validate_positive_snowflake
 from data.rotation.cache import peek_cached_server_channel_bindings
 from data.rotation.constants import RotationStatus
-from data.rotation.mutations import remove_rotation_member, vacate_rotation_shifts_for_users
+from data.rotation.mutations.hooks import vacate_rotation_shifts_for_users
+from data.rotation.mutations.roster import remove_rotation_member
 from data.rotation.queries import (
     get_guild_rotation_roster_members,
     get_rotation_scheduled_holder_ids,

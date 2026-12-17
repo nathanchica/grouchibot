@@ -19,7 +19,7 @@ from data.rotation.grid import (
     round_nearest_30m,
 )
 from data.rotation.models import Rotation, RotationShift, RotationSlot, RotationTeam
-from data.rotation.mutations import start_rotation_schedule, stop_rotation_schedule
+from data.rotation.mutations.scheduling import start_rotation_schedule, stop_rotation_schedule
 from data.rotation.queries import get_rotation_scheduling_snapshot
 from data.user_characters.models import UserCharacter
 from data.user_characters.queries import get_first_user_characters

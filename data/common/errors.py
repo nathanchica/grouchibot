@@ -17,7 +17,7 @@ from sqlalchemy.exc import (
 )
 
 from data.client import DatabaseNotInitializedError
-from data.rotation.constants import RotationStatus
+from data.rotation.constants import RotationCheckinStatus, RotationFillStatus, RotationStatus
 
 PG_UNIQUE_VIOLATION_SQLSTATE: Final[str] = "23505"
 PG_CHECK_VIOLATION_SQLSTATE: Final[str] = "23514"
@@ -356,6 +356,94 @@ class RotationSwapNoActiveHolderError(ValueError):
         self.slot_a_id = slot_a_id
         self.slot_b_id = slot_b_id
         super().__init__(f"Neither slot '{slot_a_id}' nor '{slot_b_id}' has an active shift holder")
+
+
+class RotationShiftNotFoundError(ValueError):
+    """Raised when a target rotation shift row does not exist in the rotation."""
+
+    def __init__(self, *, shift_id: UUID) -> None:
+        self.shift_id = shift_id
+        super().__init__(f"Rotation shift '{shift_id}' was not found")
+
+
+class RotationCheckinStateError(ValueError):
+    """Raised when a handover check-in or no-show operation finds a shift in an invalid state."""
+
+    def __init__(
+        self,
+        *,
+        shift_id: UUID,
+        current_status: RotationCheckinStatus | None = None,
+        expected_status: RotationCheckinStatus | None = None,
+        reason: str | None = None,
+        is_wrong_holder: bool = False,
+    ) -> None:
+        self.shift_id = shift_id
+        self.current_status = current_status
+        self.expected_status = expected_status
+        self.reason = reason
+        self.is_wrong_holder = is_wrong_holder
+        if reason is not None:
+            message = f"Check-in action rejected for shift '{shift_id}': {reason}"
+        elif current_status is not None and expected_status is not None:
+            message = (
+                f"Shift '{shift_id}' has check-in status '{current_status.value}', expected '{expected_status.value}'"
+            )
+        else:
+            message = f"Shift '{shift_id}' is not in a valid state for this check-in action"
+        super().__init__(message)
+
+
+class RotationFillRequestNotFoundError(ValueError):
+    """Raised when a target rotation fill request row does not exist in the rotation."""
+
+    def __init__(self, *, fill_request_id: UUID) -> None:
+        self.fill_request_id = fill_request_id
+        super().__init__(f"Rotation fill request '{fill_request_id}' was not found")
+
+
+class RotationFillRequestStateError(ValueError):
+    """Raised when a fill request operation finds the request closed, unlinked, or otherwise invalid."""
+
+    def __init__(
+        self,
+        *,
+        fill_request_id: UUID,
+        current_status: RotationFillStatus | None = None,
+        reason: str | None = None,
+    ) -> None:
+        self.fill_request_id = fill_request_id
+        self.current_status = current_status
+        self.reason = reason
+        if reason is not None:
+            message = f"Fill request '{fill_request_id}' cannot be updated: {reason}"
+        elif current_status is not None:
+            message = f"Fill request '{fill_request_id}' is '{current_status.value}', expected 'active'"
+        else:
+            message = f"Fill request '{fill_request_id}' is not in a valid state"
+        super().__init__(message)
+
+
+class RotationClaimSelfShiftError(ValueError):
+    """Raised when a player tries to claim a seeking-fill shift that they already hold."""
+
+    def __init__(self, *, shift_id: UUID, user_id: int) -> None:
+        self.shift_id = shift_id
+        self.user_id = user_id
+        super().__init__(f"User '{user_id}' already holds seeking-fill shift '{shift_id}'")
+
+
+class RotationClaimGapUnavailableError(ValueError):
+    """Raised when a target shift gap is already filled, ended, or not yet claimable."""
+
+    def __init__(self, *, slot_id: UUID, reason: str | None = None) -> None:
+        self.slot_id = slot_id
+        self.reason = reason
+        if reason is not None:
+            message = f"Gap on slot '{slot_id}' is unavailable: {reason}"
+        else:
+            message = f"Gap on slot '{slot_id}' is no longer available to claim"
+        super().__init__(message)
 
 
 def get_pg_sqlstate(*, exc: BaseException) -> str | None:

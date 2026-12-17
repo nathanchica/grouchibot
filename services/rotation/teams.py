@@ -10,9 +10,9 @@ from data.common.errors import (
 from data.common.types import UUIDInput
 from data.rotation.cache import get_cached_channel_binding
 from data.rotation.constants import MAX_ROTATION_TEAMS, RotationStatus
-from data.rotation.mutations import create_rotation_team
-from data.rotation.mutations import delete_rotation_team as delete_rotation_team_record
-from data.rotation.mutations import rename_rotation_team as rename_rotation_team_record
+from data.rotation.mutations.teams_slots import create_rotation_team
+from data.rotation.mutations.teams_slots import delete_rotation_team as delete_rotation_team_record
+from data.rotation.mutations.teams_slots import rename_rotation_team as rename_rotation_team_record
 from data.rotation.queries import search_rotation_teams_autocomplete
 from services.common import resolve_now
 from services.context import GuildContext

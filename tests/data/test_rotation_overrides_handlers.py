@@ -42,7 +42,7 @@ from data.rotation.executors import (
     teams_slots as team_slot_executors,
 )
 from data.rotation.models import Rotation, RotationShift, RotationSlot, RotationTeam
-from data.rotation.mutations import (
+from data.rotation.mutations.overrides import (
     apply_rotation_slot_assign,
     apply_rotation_slot_swap,
     apply_rotation_slot_unassign,

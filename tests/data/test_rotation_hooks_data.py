@@ -20,7 +20,7 @@ from data.rotation.executors import hooks as hook_executors
 from data.rotation.executors import roster as roster_executors
 from data.rotation.executors import rotations as rotation_executors
 from data.rotation.models import Rotation
-from data.rotation.mutations import vacate_rotation_shifts_for_users
+from data.rotation.mutations.hooks import vacate_rotation_shifts_for_users
 from data.rotation.queries import (
     get_guild_rotation_roster_members,
     get_rotation_scheduled_holder_ids,

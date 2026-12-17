@@ -12,7 +12,14 @@ from data.rotation.constants import (
     RotationShiftSource,
     RotationStatus,
 )
-from data.rotation.models import Rotation, RotationOptOut, RotationShift, RotationSlot, RotationTeam
+from data.rotation.models import (
+    Rotation,
+    RotationFillRequest,
+    RotationOptOut,
+    RotationShift,
+    RotationSlot,
+    RotationTeam,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -772,6 +779,223 @@ class VacateRotationShiftsForUsersResult:
 
     rotation: Rotation
     vacated_shifts: tuple[VacatedRotationShift, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class MarkShiftCheckinPingedResult:
+    """Outcome of transitioning a pending shift to `pinged` with its Discord message ID."""
+
+    rotation: Rotation
+    shift: RotationShift
+
+
+@dataclass(frozen=True, slots=True)
+class ConfirmShiftCheckinResult:
+    """Outcome of confirming a `pinged` handover check-in."""
+
+    rotation: Rotation
+    shift: RotationShift
+    checkin_message_id: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class DeclineShiftCheckinResult:
+    """Outcome of declining a `pinged` handover check-in and vacating its contiguous chain."""
+
+    rotation: Rotation
+    slot_id: UUID
+    user_id: int
+    chain_start_utc: datetime
+    chain_end_utc: datetime
+    deleted_shift_ids: tuple[UUID, ...]
+    checkin_message_id: int | None
+    superseded_checkin_message_ids: tuple[int, ...] = ()
+    cancelled_fill_prompt_message_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class AutoVacateUnconfirmedNoShowResult:
+    """Outcome of auto-vacating an unconfirmed `seeking_fill` shift at T+15m."""
+
+    rotation: Rotation
+    shift_id: UUID
+    slot_id: UUID
+    user_id: int
+    fill_request: RotationFillRequest
+
+
+@dataclass(frozen=True, slots=True)
+class UserCoverTargetChain:
+    """Active or earliest upcoming contiguous shift chain eligible for `/rotation cover`."""
+
+    rotation_id: UUID
+    team_id: UUID
+    team_name: str
+    slot_id: UUID
+    slot_name: str
+    user_id: int
+    chain_start_utc: datetime
+    chain_end_utc: datetime
+    is_active: bool
+    shift_ids: tuple[UUID, ...]
+
+    def __post_init__(self) -> None:
+        validate_positive_snowflake(value=self.user_id, field_name="user_id")
+        norm_start = ensure_utc_datetime(self.chain_start_utc)
+        norm_end = ensure_utc_datetime(self.chain_end_utc)
+        if norm_end <= norm_start:
+            raise ValueError("chain_end_utc must be after chain_start_utc")
+        object.__setattr__(self, "chain_start_utc", norm_start)
+        object.__setattr__(self, "chain_end_utc", norm_end)
+
+
+@dataclass(frozen=True, slots=True)
+class ReleaseShiftChainForCoverResult:
+    """Outcome of releasing a future shift chain (`>= ceil_30m(now + 15m)`) for `/rotation cover`."""
+
+    rotation: Rotation
+    slot_id: UUID
+    user_id: int
+    effective_cutoff_utc: datetime
+    chain_start_utc: datetime
+    chain_end_utc: datetime
+    superseded_checkin_message_ids: tuple[int, ...] = ()
+    cancelled_fill_prompt_message_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PrepareSeekingFillTailResult:
+    """Outcome of recording an opt-out and clearing the unlocked tail before `seeking_fill` recompute."""
+
+    rotation: Rotation
+    slot_id: UUID
+    user_id: int
+    opt_out_start_utc: datetime
+    chain_end_utc: datetime
+    tail_cutoff_utc: datetime
+    deleted_shift_ids: tuple[UUID, ...] = ()
+    trimmed_shift_id: UUID | None = None
+    superseded_checkin_message_ids: tuple[int, ...] = ()
+    cancelled_fill_prompt_message_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class FinalizeSeekingFillResult:
+    """Outcome of coalescing a `seeking_fill` shift and creating its 1:1 active fill request."""
+
+    rotation: Rotation
+    shift: RotationShift
+    fill_request: RotationFillRequest
+    superseded_checkin_message_ids: tuple[int, ...] = ()
+    cancelled_fill_prompt_message_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class CreateOpenSlotFillRequestResult:
+    """Outcome of creating or coalescing an open-slot (`shift_id IS NULL`) active fill request."""
+
+    rotation: Rotation
+    fill_request: RotationFillRequest
+    coalesced: bool
+    cancelled_fill_prompt_message_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class RecordFillEscalationBatchResult:
+    """Outcome of recording a 10-player fill escalation batch on an active fill request."""
+
+    rotation: Rotation
+    fill_request: RotationFillRequest
+    previous_prompt_message_id: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class KeepSeekingFillShiftResult:
+    """Outcome of the shift holder clicking `Keep Shift` on a `seeking_fill` fill card."""
+
+    rotation: Rotation
+    shift: RotationShift
+    fill_request_id: UUID
+    prompt_message_id: int | None
+    cleared_opt_out_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class DropSeekingFillShiftResult:
+    """Outcome of dropping a `seeking_fill` shift and detaching or closing its fill request."""
+
+    rotation: Rotation
+    slot_id: UUID
+    user_id: int
+    dropped_at: datetime
+    fill_request: RotationFillRequest
+    fill_request_closed: bool
+    prompt_message_id: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class DeclinedShiftCheckinData:
+    """Executor return payload for declining a `pinged` handover check-in."""
+
+    slot_id: UUID
+    chain_start_utc: datetime
+    chain_end_utc: datetime
+    deleted_shift_ids: tuple[UUID, ...]
+    checkin_message_id: int | None
+    superseded_checkin_message_ids: tuple[int, ...] = ()
+    cancelled_fill_prompt_message_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedSeekingFillTailData:
+    """Executor return payload for clearing the unlocked tail before `seeking_fill` recompute."""
+
+    deleted_shift_ids: tuple[UUID, ...] = ()
+    trimmed_shift_id: UUID | None = None
+    superseded_checkin_message_ids: tuple[int, ...] = ()
+    cancelled_fill_prompt_message_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class DroppedSeekingFillShiftData:
+    """Executor return payload for dropping a `seeking_fill` shift."""
+
+    slot_id: UUID
+    user_id: int
+    fill_request: RotationFillRequest
+    fill_request_closed: bool
+    prompt_message_id: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimedRotationGapData:
+    """Executor return payload for claiming an open or `seeking_fill` rotation gap."""
+
+    shift: RotationShift
+    relieved_user_id: int | None
+    claim_start_utc: datetime
+    claim_end_utc: datetime
+    fill_request: RotationFillRequest | None
+    fill_request_closed: bool
+    prompt_message_id: int | None
+    superseded_checkin_message_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimRotationGapResult:
+    """Outcome of atomically claiming an open or `seeking_fill` rotation gap."""
+
+    rotation: Rotation
+    shift: RotationShift
+    slot_id: UUID
+    claimer_user_id: int
+    relieved_user_id: int | None
+    claim_start_utc: datetime
+    claim_end_utc: datetime
+    fill_request: RotationFillRequest | None
+    fill_request_closed: bool
+    prompt_message_id: int | None
+    superseded_checkin_message_ids: tuple[int, ...] = ()
 
 
 def _validate_rotation_ref_fields(

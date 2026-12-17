@@ -40,13 +40,15 @@ from data.rotation.executors import (
     rotations as rotation_executors,
 )
 from data.rotation.models import Rotation, RotationTeam
-from data.rotation.mutations import (
-    create_rotation,
+from data.rotation.mutations.roster import (
     create_rotation_leaders,
     create_rotation_members,
-    delete_rotation,
     delete_rotation_leaders,
     remove_rotation_member,
+)
+from data.rotation.mutations.rotations import (
+    create_rotation,
+    delete_rotation,
     update_rotation,
 )
 from data.rotation.queries import (

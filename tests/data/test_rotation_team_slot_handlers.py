@@ -43,12 +43,12 @@ from data.rotation.executors import (
     teams_slots as team_slot_executors,
 )
 from data.rotation.models import Rotation, RotationSlot, RotationSlotPriority, RotationTeam
-from data.rotation.mutations import (
+from data.rotation.mutations.roster import remove_rotation_member
+from data.rotation.mutations.teams_slots import (
     create_rotation_slot,
     create_rotation_team,
     delete_rotation_slot,
     delete_rotation_team,
-    remove_rotation_member,
     rename_rotation_slot,
     rename_rotation_team,
     set_rotation_slot_priorities,

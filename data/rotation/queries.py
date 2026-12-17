@@ -25,6 +25,7 @@ from data.rotation.query_handlers import (
     handle_get_rotation_teams,
     handle_get_rotations,
     handle_get_running_rotations_for_server,
+    handle_get_user_cover_target_chain,
     handle_get_user_rotations,
     handle_search_rotation_slots_autocomplete,
     handle_search_rotation_teams_autocomplete,
@@ -40,6 +41,7 @@ from data.rotation.types import (
     RotationTeamAutocompleteEntry,
     RotationTeamInspectorSnapshot,
     RunningRotationRef,
+    UserCoverTargetChain,
     UserRotationRef,
     UserShiftOverlapConflict,
 )
@@ -493,4 +495,34 @@ async def get_rotation_scheduled_holder_ids(
         rotation_id=rotation_id,
         server_id=server_id,
         curr_time=curr_time,
+    )
+
+
+async def get_user_cover_target_chain(
+    *,
+    rotation_id: UUIDInput,
+    server_id: SnowflakeInput,
+    user_id: SnowflakeInput,
+    curr_time: datetime,
+    horizon_end_utc: datetime,
+) -> UserCoverTargetChain | None:
+    """Resolves a player's active or earliest upcoming contiguous shift chain for `/rotation cover`.
+
+    Args:
+        rotation_id: Rotation UUID primary key.
+        server_id: Server Discord snowflake ID.
+        user_id: Player Discord snowflake ID.
+        curr_time: Current UTC timestamp.
+        horizon_end_utc: Exclusive schedule horizon upper bound in UTC.
+
+    Returns:
+        A `UserCoverTargetChain`, or `None` if the rotation does not exist or the player has no
+        active or upcoming shifts within `[curr_time, horizon_end_utc)`.
+    """
+    return await handle_get_user_cover_target_chain(
+        rotation_id=rotation_id,
+        server_id=server_id,
+        user_id=user_id,
+        curr_time=curr_time,
+        horizon_end_utc=horizon_end_utc,
     )

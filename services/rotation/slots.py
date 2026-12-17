@@ -19,9 +19,9 @@ from data.rotation.constants import (
     MAX_TEAM_SLOTS,
     RotationStatus,
 )
-from data.rotation.mutations import create_rotation_slot, set_rotation_slot_priorities
-from data.rotation.mutations import delete_rotation_slot as delete_rotation_slot_record
-from data.rotation.mutations import rename_rotation_slot as rename_rotation_slot_record
+from data.rotation.mutations.teams_slots import create_rotation_slot, set_rotation_slot_priorities
+from data.rotation.mutations.teams_slots import delete_rotation_slot as delete_rotation_slot_record
+from data.rotation.mutations.teams_slots import rename_rotation_slot as rename_rotation_slot_record
 from data.rotation.queries import (
     get_rotation_team_inspector,
     search_rotation_slots_autocomplete,

@@ -3,7 +3,7 @@ from collections.abc import Sequence
 import discord
 
 from data.common.errors import PartyLeaderCapacityError
-from data.rotation.mutations import create_rotation_leaders, delete_rotation_leaders
+from data.rotation.mutations.roster import create_rotation_leaders, delete_rotation_leaders
 from services.common import resolve_now
 from services.context import GuildContext, UserTarget, resolve_user_target_id
 from services.rotation.errors import RotationError

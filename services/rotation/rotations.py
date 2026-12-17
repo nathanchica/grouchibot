@@ -15,7 +15,7 @@ from data.metrics.constants import MetricName
 from data.party.constants import PartyAccess, PartyMembershipType
 from data.rotation.constants import DEFAULT_ROTATION_PAGE_SIZE, MAX_TEAM_SLOTS, RotationStatus
 from data.rotation.models import Rotation
-from data.rotation.mutations import create_rotation, delete_rotation, update_rotation
+from data.rotation.mutations.rotations import create_rotation, delete_rotation, update_rotation
 from data.rotation.queries import get_rotation, get_rotation_summary, get_rotations
 from data.rotation.types import RotationListEntry, RotationSlotSummary, RotationSummary, RotationTeamSummary
 from services.common import authorize_server_admin, resolve_now

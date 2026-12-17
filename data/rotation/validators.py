@@ -41,12 +41,16 @@ from data.rotation.constants import (
     ROTATION_SLOT_NAME_MAX_LENGTH,
     ROTATION_TEAM_NAME_MAX_LENGTH,
     SHIFT_STEP_SECONDS,
+    RotationFillReason,
+    RotationOptOutReason,
     RotationStatus,
 )
 from data.rotation.types import RotationShiftEndUpdate, RotationShiftWrite
 from utils.types import UNSET, UnsetType
 
 RotationStatusField = Annotated[RotationStatus, str_enum_validator(RotationStatus)]
+RotationFillReasonField = Annotated[RotationFillReason, str_enum_validator(RotationFillReason)]
+RotationOptOutReasonField = Annotated[RotationOptOutReason, str_enum_validator(RotationOptOutReason)]
 
 
 class RotationFieldErrorType(StrEnum):
@@ -108,7 +112,7 @@ RotationTeamName = Annotated[str, BeforeValidator(_coerce_rotation_team_name)]
 RotationSlotName = Annotated[str, BeforeValidator(_coerce_rotation_slot_name)]
 
 
-def _validate_seed_duration_seconds(value: object) -> int | None:
+def _validate_shift_duration_seconds(value: object) -> int | None:
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, int):
@@ -120,7 +124,7 @@ def _validate_seed_duration_seconds(value: object) -> int | None:
     return value
 
 
-SeedDurationSeconds = Annotated[int | None, BeforeValidator(_validate_seed_duration_seconds)]
+ShiftDurationSeconds = Annotated[int | None, BeforeValidator(_validate_shift_duration_seconds)]
 
 
 class _RotationLookupMixin(DataInputModel):
@@ -518,7 +522,7 @@ class SetRotationSlotSeedInput(DataInputModel):
     server_id: SnowflakeId
     slot_id: NormalizedUUID
     user_id: SnowflakeId
-    duration_seconds: SeedDurationSeconds = None
+    duration_seconds: ShiftDurationSeconds = None
     curr_time: UtcDatetime
 
 
@@ -607,3 +611,199 @@ class VacateRotationShiftsForUsersInput(DataInputModel):
     server_id: SnowflakeId
     user_ids: Annotated[UniqueSnowflakes, Field(min_length=1)]
     curr_time: UtcDatetime
+
+
+class MarkShiftCheckinPingedInput(DataInputModel):
+    """Validated input parameters for marking a pending shift as pinged."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    shift_id: NormalizedUUID
+    checkin_message_id: SnowflakeId
+    curr_time: UtcDatetime
+
+
+class ConfirmShiftCheckinInput(DataInputModel):
+    """Validated input parameters for confirming a pinged handover check-in."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    shift_id: NormalizedUUID
+    user_id: SnowflakeId
+    curr_time: UtcDatetime
+
+
+class DeclineShiftCheckinInput(DataInputModel):
+    """Validated input parameters for declining a pinged handover check-in."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    shift_id: NormalizedUUID
+    user_id: SnowflakeId
+    curr_time: UtcDatetime
+
+
+class AutoVacateUnconfirmedNoShowInput(DataInputModel):
+    """Validated input parameters for auto-vacating an unconfirmed `seeking_fill` shift at T+15m."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    shift_id: NormalizedUUID
+    curr_time: UtcDatetime
+
+
+class GetUserCoverTargetChainInput(DataInputModel):
+    """Validated input parameters for resolving a user's active or earliest upcoming shift chain."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    user_id: SnowflakeId
+    curr_time: UtcDatetime
+    horizon_end_utc: UtcDatetime
+
+    @model_validator(mode="after")
+    def _validate_horizon(self) -> "GetUserCoverTargetChainInput":
+        if self.horizon_end_utc <= self.curr_time:
+            raise ValueError("horizon_end_utc must be after curr_time")
+        return self
+
+
+class ReleaseShiftChainForCoverInput(DataInputModel):
+    """Validated input parameters for releasing a future shift chain (`>= ceil_30m(now + 15m)`) for cover."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    slot_id: NormalizedUUID
+    user_id: SnowflakeId
+    effective_cutoff_utc: UtcDatetime
+    chain_start_utc: UtcDatetime
+    chain_end_utc: UtcDatetime
+    curr_time: UtcDatetime
+
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> "ReleaseShiftChainForCoverInput":
+        if self.chain_end_utc <= self.chain_start_utc:
+            raise ValueError("chain_end_utc must be after chain_start_utc")
+        if self.effective_cutoff_utc < self.chain_start_utc or self.effective_cutoff_utc >= self.chain_end_utc:
+            raise ValueError("effective_cutoff_utc must fall within [chain_start_utc, chain_end_utc)")
+        return self
+
+
+class PrepareSeekingFillTailInput(DataInputModel):
+    """Validated input parameters for recording an opt-out and clearing the unlocked tail before recompute."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    slot_id: NormalizedUUID
+    user_id: SnowflakeId
+    opt_out_start_utc: UtcDatetime
+    chain_end_utc: UtcDatetime
+    tail_cutoff_utc: UtcDatetime
+    reason: RotationOptOutReasonField
+    curr_time: UtcDatetime
+
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> "PrepareSeekingFillTailInput":
+        if self.chain_end_utc <= self.opt_out_start_utc:
+            raise ValueError("chain_end_utc must be after opt_out_start_utc")
+        if self.reason not in (RotationOptOutReason.COVER_REQUESTED, RotationOptOutReason.CHECKIN_UNCONFIRMED):
+            raise ValueError("reason must be cover_requested or checkin_unconfirmed")
+        return self
+
+
+class FinalizeSeekingFillInput(DataInputModel):
+    """Validated input parameters for coalescing a `seeking_fill` shift and creating its 1:1 fill request."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    slot_id: NormalizedUUID
+    user_id: SnowflakeId
+    seeking_start_utc: UtcDatetime
+    max_end_utc: UtcDatetime
+    requested_by_user_id: SnowflakeId | None = None
+    reason: RotationFillReasonField
+    curr_time: UtcDatetime
+
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> "FinalizeSeekingFillInput":
+        if self.max_end_utc <= self.seeking_start_utc:
+            raise ValueError("max_end_utc must be after seeking_start_utc")
+        if self.reason not in (RotationFillReason.COVER_REQUESTED, RotationFillReason.CHECKIN_UNCONFIRMED):
+            raise ValueError("reason must be cover_requested or checkin_unconfirmed")
+        return self
+
+
+class CreateOpenSlotFillRequestInput(DataInputModel):
+    """Validated input parameters for creating or coalescing an open-slot (`shift_id IS NULL`) fill request."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    slot_id: NormalizedUUID
+    gap_start_utc: UtcDatetime
+    gap_end_utc: UtcDatetime
+    reason: RotationFillReasonField
+    requested_by_user_id: SnowflakeId | None = None
+    curr_time: UtcDatetime
+
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> "CreateOpenSlotFillRequestInput":
+        if self.gap_end_utc <= self.gap_start_utc:
+            raise ValueError("gap_end_utc must be after gap_start_utc")
+        if self.reason not in (RotationFillReason.SLOT_VACATED, RotationFillReason.CHECKIN_DECLINED):
+            raise ValueError("reason must be slot_vacated or checkin_declined")
+        return self
+
+
+class RecordFillEscalationBatchInput(DataInputModel):
+    """Validated input parameters for recording a fill escalation ping batch."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    fill_request_id: NormalizedUUID
+    pinged_user_ids: UniqueSnowflakes = ()
+    prompt_message_id: SnowflakeId | None = None
+    next_escalation_at: UtcDatetime | None = None
+    curr_time: UtcDatetime
+
+
+class KeepSeekingFillShiftInput(DataInputModel):
+    """Validated input parameters for confirming a `seeking_fill` shift via `Keep Shift`."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    fill_request_id: NormalizedUUID
+    user_id: SnowflakeId
+    curr_time: UtcDatetime
+
+
+class DropSeekingFillShiftInput(DataInputModel):
+    """Validated input parameters for dropping a `seeking_fill` shift via `Drop Shift`."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    fill_request_id: NormalizedUUID
+    curr_time: UtcDatetime
+
+
+class ClaimRotationGapInput(DataInputModel):
+    """Validated input parameters for claiming an open or `seeking_fill` rotation gap."""
+
+    rotation_id: NormalizedUUID
+    server_id: SnowflakeId
+    user_id: SnowflakeId
+    slot_id: NormalizedUUID
+    fill_request_id: NormalizedUUID | None = None
+    target_gap_start_utc: UtcDatetime | None = None
+    requested_duration_seconds: ShiftDurationSeconds = None
+    is_full: bool = False
+    curr_time: UtcDatetime
+
+    @model_validator(mode="after")
+    def _validate_claim_target(self) -> "ClaimRotationGapInput":
+        if self.fill_request_id is None and self.target_gap_start_utc is None:
+            raise ValueError("Either fill_request_id or target_gap_start_utc must be provided")
+        if self.is_full and self.requested_duration_seconds is not None:
+            raise ValueError("requested_duration_seconds must be None when is_full is True")
+        if not self.is_full and self.requested_duration_seconds is None:
+            raise ValueError("requested_duration_seconds is required when is_full is False")
+        return self

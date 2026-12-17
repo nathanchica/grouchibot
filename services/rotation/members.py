@@ -10,7 +10,7 @@ from data.party.constants import PartyAccess, PartyMembershipType
 from data.party.models import PartyMember
 from data.rotation.constants import DEFAULT_ROTATION_MEMBERS_PAGE_SIZE
 from data.rotation.models import Rotation
-from data.rotation.mutations import create_rotation_members, remove_rotation_member
+from data.rotation.mutations.roster import create_rotation_members, remove_rotation_member
 from data.rotation.queries import get_rotation_members, get_rotation_summary
 from data.user_characters.queries import get_first_user_characters
 from services.classicrank.snapshots import load_cached_classicrank_characters, lookup_cached_classicrank_record

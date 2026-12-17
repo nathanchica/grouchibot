@@ -18,7 +18,7 @@ from data.party.models import PartyMember
 from data.rotation.constants import RotationStatus
 from data.rotation.grid import SHIFT_STEP
 from data.rotation.models import Rotation, RotationOptOut, RotationShift
-from data.rotation.mutations import sync_rotation_shifts
+from data.rotation.mutations.scheduling import sync_rotation_shifts
 from data.rotation.queries import get_rotation_scheduling_snapshot
 from data.rotation.types import RotationShiftEndUpdate, RotationShiftWrite
 from data.server_config.cache import get_cached_server_config

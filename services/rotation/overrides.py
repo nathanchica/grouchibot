@@ -20,7 +20,7 @@ from data.party.constants import PartyMembershipType
 from data.rotation.constants import ROTATION_CHECKIN_LEAD_MINUTES, RotationStatus
 from data.rotation.grid import ceil_30m, floor_30m, round_nearest_30m
 from data.rotation.models import Rotation
-from data.rotation.mutations import (
+from data.rotation.mutations.overrides import (
     apply_rotation_slot_assign,
     apply_rotation_slot_swap,
     apply_rotation_slot_unassign,

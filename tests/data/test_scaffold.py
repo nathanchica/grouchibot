@@ -231,15 +231,20 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "get_user_rotations",
         "get_guild_rotation_roster_members",
         "get_rotation_scheduled_holder_ids",
+        "get_user_cover_target_chain",
     },
-    "data.rotation.mutations": {
+    "data.rotation.mutations.rotations": {
         "create_rotation",
         "update_rotation",
         "delete_rotation",
+    },
+    "data.rotation.mutations.roster": {
         "create_rotation_members",
         "remove_rotation_member",
         "create_rotation_leaders",
         "delete_rotation_leaders",
+    },
+    "data.rotation.mutations.teams_slots": {
         "create_rotation_team",
         "rename_rotation_team",
         "delete_rotation_team",
@@ -247,15 +252,37 @@ EXPECTED_MODULE_FUNCTIONS: dict[str, set[str]] = {
         "rename_rotation_slot",
         "delete_rotation_slot",
         "set_rotation_slot_priorities",
+    },
+    "data.rotation.mutations.scheduling": {
         "sync_rotation_shifts",
         "start_rotation_schedule",
         "stop_rotation_schedule",
+    },
+    "data.rotation.mutations.overrides": {
         "set_rotation_slot_seed",
         "clear_rotation_slot_seed",
         "apply_rotation_slot_assign",
         "apply_rotation_slot_unassign",
         "apply_rotation_slot_swap",
+    },
+    "data.rotation.mutations.hooks": {
         "vacate_rotation_shifts_for_users",
+    },
+    "data.rotation.mutations.checkins": {
+        "mark_shift_checkin_pinged",
+        "confirm_shift_checkin",
+        "decline_shift_checkin",
+        "auto_vacate_unconfirmed_noshow",
+    },
+    "data.rotation.mutations.fills": {
+        "release_shift_chain_for_cover",
+        "prepare_seeking_fill_tail_and_opt_out",
+        "finalize_seeking_fill_shift_and_request",
+        "create_open_slot_fill_request",
+        "record_fill_escalation_batch",
+        "keep_seeking_fill_shift",
+        "drop_seeking_fill_shift",
+        "claim_rotation_gap",
     },
 }
 
@@ -452,6 +479,27 @@ EXPECTED_EXECUTOR_FUNCTIONS: dict[str, set[str]] = {
     },
     "data.rotation.executors.overrides.swap": {
         "apply_two_slot_immediate_swap",
+    },
+    "data.rotation.executors.checkins": {
+        "mark_shift_checkin_pinged",
+        "confirm_shift_checkin",
+        "decline_shift_checkin",
+        "auto_vacate_unconfirmed_noshow",
+    },
+    "data.rotation.executors.fills.cover": {
+        "select_user_cover_target_chain",
+        "release_shift_chain_for_cover",
+        "prepare_seeking_fill_tail_and_opt_out",
+        "finalize_seeking_fill_shift_and_request",
+    },
+    "data.rotation.executors.fills.requests": {
+        "create_open_slot_fill_request",
+        "record_fill_escalation_batch",
+        "keep_seeking_fill_shift",
+        "drop_seeking_fill_shift",
+    },
+    "data.rotation.executors.fills.claim": {
+        "claim_rotation_gap",
     },
 }
 

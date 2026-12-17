@@ -33,7 +33,7 @@ from data.rotation.executors import (
     scheduling as scheduling_executors,
 )
 from data.rotation.models import Rotation, RotationOptOut, RotationShift, RotationSlot, RotationTeam
-from data.rotation.mutations import (
+from data.rotation.mutations.scheduling import (
     start_rotation_schedule,
     stop_rotation_schedule,
     sync_rotation_shifts,

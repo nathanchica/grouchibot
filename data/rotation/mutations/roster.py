@@ -1,0 +1,125 @@
+from collections.abc import Iterable
+from datetime import datetime
+
+from data.common.types import SnowflakeInput, UUIDInput
+from data.rotation.mutation_handlers.roster import (
+    handle_create_rotation_leaders,
+    handle_create_rotation_members,
+    handle_delete_rotation_leaders,
+    handle_remove_rotation_member,
+)
+from data.rotation.types import (
+    CreateRotationLeadersResult,
+    CreateRotationMembersResult,
+    DeleteRotationLeadersResult,
+    RemoveRotationMemberResult,
+)
+
+
+async def create_rotation_members(
+    *,
+    rotation_id: UUIDInput,
+    server_id: SnowflakeInput,
+    user_ids: Iterable[SnowflakeInput],
+    curr_time: datetime,
+) -> CreateRotationMembersResult | None:
+    """Adds one or more permanent members to a rotation roster while enforcing capacity limits.
+
+    Args:
+        rotation_id: Rotation UUID primary key.
+        server_id: Server Discord snowflake ID.
+        user_ids: Non-empty iterable of Discord user IDs to add (deduplicated).
+        curr_time: Current UTC timestamp written to `joined_at` and `updated_at`.
+
+    Returns:
+        A `CreateRotationMembersResult` containing the updated `Rotation`, `created_user_ids`,
+        and `skipped_user_ids`, or `None` if the rotation does not exist.
+    """
+    return await handle_create_rotation_members(
+        rotation_id=rotation_id,
+        server_id=server_id,
+        user_ids=user_ids,
+        curr_time=curr_time,
+    )
+
+
+async def remove_rotation_member(
+    *,
+    rotation_id: UUIDInput,
+    server_id: SnowflakeInput,
+    user_id: SnowflakeInput,
+    curr_time: datetime,
+) -> RemoveRotationMemberResult | None:
+    """Atomically removes a user from a rotation roster, slot priorities, pre-start seeds, and shifts.
+
+    Args:
+        rotation_id: Rotation UUID primary key.
+        server_id: Server Discord snowflake ID.
+        user_id: Target user's Discord snowflake ID.
+        curr_time: Current UTC cutoff timestamp for truncating active shifts, deleting upcoming shifts,
+            and updating `updated_at`.
+
+    Returns:
+        A `RemoveRotationMemberResult` summarizing all cleaned-up state, or `None` if the rotation
+        does not exist.
+    """
+    return await handle_remove_rotation_member(
+        rotation_id=rotation_id,
+        server_id=server_id,
+        user_id=user_id,
+        curr_time=curr_time,
+    )
+
+
+async def create_rotation_leaders(
+    *,
+    rotation_id: UUIDInput,
+    server_id: SnowflakeInput,
+    user_ids: Iterable[SnowflakeInput],
+    curr_time: datetime,
+) -> CreateRotationLeadersResult | None:
+    """Adds one or more leader rows to a rotation without requiring roster membership.
+
+    Args:
+        rotation_id: Rotation UUID primary key.
+        server_id: Server Discord snowflake ID.
+        user_ids: Non-empty iterable of user IDs to promote (deduplicated).
+        curr_time: Current UTC timestamp written to `promoted_at` and `updated_at`.
+
+    Returns:
+        A `CreateRotationLeadersResult` with the updated `Rotation`, `created_user_ids`, and
+        `skipped_user_ids`, or `None` if the rotation does not exist.
+    """
+    return await handle_create_rotation_leaders(
+        rotation_id=rotation_id,
+        server_id=server_id,
+        user_ids=user_ids,
+        curr_time=curr_time,
+    )
+
+
+async def delete_rotation_leaders(
+    *,
+    rotation_id: UUIDInput,
+    server_id: SnowflakeInput,
+    user_ids: Iterable[SnowflakeInput],
+    curr_time: datetime,
+) -> DeleteRotationLeadersResult | None:
+    """Removes one or more leader rows from a rotation (leaderless rotations are permitted).
+
+    Args:
+        rotation_id: Rotation UUID primary key.
+        server_id: Server Discord snowflake ID.
+        user_ids: Non-empty iterable of user IDs to demote (deduplicated).
+        curr_time: Current UTC timestamp written to `updated_at`.
+
+    Returns:
+        A `DeleteRotationLeadersResult` with the updated `Rotation`, `deleted_user_ids`, and
+        `skipped_user_ids`, or `None` if the rotation does not exist.
+    """
+    return await handle_delete_rotation_leaders(
+        rotation_id=rotation_id,
+        server_id=server_id,
+        user_ids=user_ids,
+        curr_time=curr_time,
+    )
