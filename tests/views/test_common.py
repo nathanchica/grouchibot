@@ -28,6 +28,7 @@ from utils.interactions import DeferredNoticeMode
 from views import common as common_views
 from views.common import (
     CALLER_ONLY_CONTROL_ERROR,
+    MAX_DISCORD_ALLOWED_USER_MENTIONS,
     MAX_USER_DISPLAY_NAME_LENGTH,
     ViewContext,
     ViewContextMixin,
@@ -36,6 +37,7 @@ from views.common import (
     authorize_caller_interaction,
     authorize_guild_user_interaction,
     build_paginated_card_items,
+    build_user_allowed_mentions,
     defer_and_authorize_admin_interaction,
     defer_and_authorize_admin_server_config,
     defer_and_authorize_caller_interaction,
@@ -806,3 +808,35 @@ def test_shared_user_display_pagination_and_card_helpers() -> None:
                 fallback="Fallback",
                 max_length=bad_max_len,  # type: ignore[arg-type]
             )
+
+
+def test_build_user_allowed_mentions() -> None:
+    empty_mentions = build_user_allowed_mentions(user_ids=())
+    assert empty_mentions.users is False
+    assert empty_mentions.roles is False
+    assert empty_mentions.everyone is False
+    assert empty_mentions.replied_user is False
+
+    deduped = build_user_allowed_mentions(user_ids=(202, 101, 202, 303))
+    assert deduped.roles is False
+    assert deduped.everyone is False
+    assert deduped.replied_user is False
+    assert isinstance(deduped.users, list)
+    assert [obj.id for obj in deduped.users] == [202, 101, 303]
+
+    capped = build_user_allowed_mentions(user_ids=tuple(range(1, 150)))
+    assert isinstance(capped.users, list)
+    assert len(capped.users) == MAX_DISCORD_ALLOWED_USER_MENTIONS
+    assert [obj.id for obj in capped.users[:3]] == [1, 2, 3]
+    assert capped.users[-1].id == MAX_DISCORD_ALLOWED_USER_MENTIONS
+
+    custom_capped = build_user_allowed_mentions(user_ids=(101, 202, 303), max_mentions=2)
+    assert isinstance(custom_capped.users, list)
+    assert [obj.id for obj in custom_capped.users] == [101, 202]
+
+    for bad_max in (0, -1, True):
+        with pytest.raises(ValueError, match="max_mentions must be positive"):
+            build_user_allowed_mentions(user_ids=(101,), max_mentions=bad_max)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match="cannot exceed"):
+        build_user_allowed_mentions(user_ids=(101,), max_mentions=MAX_DISCORD_ALLOWED_USER_MENTIONS + 1)

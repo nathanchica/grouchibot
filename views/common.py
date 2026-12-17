@@ -64,6 +64,7 @@ CALLER_ONLY_USER_CONTROL_ERROR: Final[str] = "Only the user who ran this command
 MAX_USER_DISPLAY_NAME_LENGTH: Final[int] = 16
 DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH: Final[int] = 100
 MAX_DISCORD_SELECT_OPTIONS: Final[int] = 25
+MAX_DISCORD_ALLOWED_USER_MENTIONS: Final[int] = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -645,6 +646,26 @@ async def safe_edit_layout_view(
         await interaction.edit_original_response(view=view, allowed_mentions=discord.AllowedMentions.none())
     except (discord.NotFound, discord.HTTPException):
         logger.debug("Could not edit %s original response", context_label)
+
+
+def build_user_allowed_mentions(
+    *,
+    user_ids: Sequence[int],
+    max_mentions: int = MAX_DISCORD_ALLOWED_USER_MENTIONS,
+) -> discord.AllowedMentions:
+    """Builds a user-only `AllowedMentions` allowlist capped at `max_mentions` (Discord max 100)."""
+    require_positive_int(value=max_mentions, name="max_mentions")
+    if max_mentions > MAX_DISCORD_ALLOWED_USER_MENTIONS:
+        raise ValueError(f"max_mentions cannot exceed {MAX_DISCORD_ALLOWED_USER_MENTIONS}")
+    deduped = tuple(dict.fromkeys(user_ids))[:max_mentions]
+    if not deduped:
+        return discord.AllowedMentions.none()
+    return discord.AllowedMentions(
+        users=[discord.Object(id=uid) for uid in deduped],
+        roles=False,
+        everyone=False,
+        replied_user=False,
+    )
 
 
 def build_default_channel_values(*, channel_id: int | None) -> list[discord.SelectDefaultValue]:

@@ -1,14 +1,10 @@
 """Static Components V2 LayoutViews for `/rotation start` and `/rotation stop` announcements."""
 
-from collections.abc import Sequence
-
 import discord
 
 from services.rotation.types import StartRotationOutcome, StopRotationOutcome
-from views.rotation.formatting.common import (
-    MAX_DISCORD_ALLOWED_USER_MENTIONS,
-    ROTATION_EMBED_COLOR,
-)
+from views.common import build_user_allowed_mentions
+from views.rotation.formatting.common import ROTATION_EMBED_COLOR
 from views.rotation.formatting.lifecycle import (
     build_rotation_started_sections,
     format_rotation_stopped_card,
@@ -30,7 +26,7 @@ class RotationStartedView(discord.ui.LayoutView):
 
         # Build budgeted sections first so allowed_mentions matches only rendered holder pings.
         sections = build_rotation_started_sections(outcome=outcome)
-        self.allowed_mentions = _build_start_allowed_mentions(mention_user_ids=sections.mention_user_ids)
+        self.allowed_mentions = build_user_allowed_mentions(user_ids=sections.mention_user_ids)
 
         container_items: list[discord.ui.Item] = [
             discord.ui.TextDisplay(sections.header_text),
@@ -69,19 +65,6 @@ class RotationStoppedView(discord.ui.LayoutView):
             accent_color=self.embed_color,
         )
         self.add_item(self.container)
-
-
-def _build_start_allowed_mentions(*, mention_user_ids: Sequence[int]) -> discord.AllowedMentions:
-    """Builds a user-only `AllowedMentions` allowlist capped at Discord's 100-user maximum."""
-    deduped = tuple(dict.fromkeys(mention_user_ids))[:MAX_DISCORD_ALLOWED_USER_MENTIONS]
-    if not deduped:
-        return discord.AllowedMentions.none()
-    return discord.AllowedMentions(
-        users=[discord.Object(id=uid) for uid in deduped],
-        roles=False,
-        everyone=False,
-        replied_user=False,
-    )
 
 
 def build_rotation_started_view(

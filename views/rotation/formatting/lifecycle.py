@@ -16,13 +16,13 @@ from services.rotation.types import (
     StartRotationOutcome,
     StopRotationOutcome,
 )
-from utils.text import escape_discord_text, format_bounded_discord_text, format_discord_timestamp
+from utils.text import format_bounded_discord_text, format_discord_timestamp
+from views.common import MAX_DISCORD_ALLOWED_USER_MENTIONS
 from views.rotation.formatting.common import (
     MAX_COMPACT_START_MENTIONS_CHARS,
-    MAX_DISCORD_ALLOWED_USER_MENTIONS,
     MAX_LAYOUT_VIEW_TEXT_CHARS,
     MAX_ROTATION_INLINE_SLOTS,
-    format_rotation_status_label,
+    format_rotation_card_heading,
     pluralize,
     sum_section_chars,
     truncate_section_to_budget,
@@ -38,19 +38,6 @@ class RotationStartedSections:
     assignments_text: str
     warnings_text: str | None
     mention_user_ids: tuple[int, ...]
-
-
-def _format_lifecycle_heading(
-    *,
-    verb: str,
-    rotation: Rotation,
-    status: RotationStatus,
-) -> str:
-    """Formats the shared `## Rotation <Verb> - [alias] Name` heading for lifecycle cards."""
-    escaped_alias = escape_discord_text(text=rotation.party.alias, escape_brackets=True)
-    escaped_name = escape_discord_text(text=rotation.party.name, escape_brackets=True)
-    status_label = format_rotation_status_label(status=status)
-    return f"## Rotation {verb} - [{escaped_alias}] {escaped_name} `{status_label}`"
 
 
 def _group_initial_assignments_by_team(
@@ -225,7 +212,12 @@ def format_rotation_started_header(
     horizon_end_utc: datetime,
 ) -> str:
     """Formats the title and start/horizon timestamp metadata for the public start announcement."""
-    heading = _format_lifecycle_heading(verb="Started", rotation=rotation, status=RotationStatus.RUNNING)
+    heading = format_rotation_card_heading(
+        title="Rotation Started",
+        alias=rotation.party.alias,
+        name=rotation.party.name,
+        status=RotationStatus.RUNNING,
+    )
     started_ts = format_discord_timestamp(timestamp=started_at, style="t")
     started_rel = format_discord_timestamp(timestamp=started_at, style="R")
     horizon_ts = format_discord_timestamp(timestamp=horizon_end_utc, style="f")
@@ -358,9 +350,10 @@ def build_rotation_started_sections(*, outcome: StartRotationOutcome) -> Rotatio
 
 def format_rotation_stopped_card(*, outcome: StopRotationOutcome) -> str:
     """Formats the non-pinging public confirmation card when a running rotation is stopped."""
-    heading = _format_lifecycle_heading(
-        verb="Stopped",
-        rotation=outcome.rotation,
+    heading = format_rotation_card_heading(
+        title="Rotation Stopped",
+        alias=outcome.rotation.party.alias,
+        name=outcome.rotation.party.name,
         status=RotationStatus.STOPPED,
     )
     stopped_ts = format_discord_timestamp(timestamp=outcome.stopped_at, style="t")

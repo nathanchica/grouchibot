@@ -77,8 +77,11 @@ from views.rotation.formatting.common import (
     MAX_LAYOUT_VIEW_TEXT_CHARS,
     ROTATION_BECAME_LEADERLESS_NOTICE,
     ROTATION_NO_LONGER_EXISTS_ERROR,
+    format_bounded_bullet_section,
     format_rotation_access_label,
+    format_rotation_card_heading,
     format_rotation_slot_duration,
+    format_rotation_slot_label,
     format_rotation_status_label,
     pluralize,
 )
@@ -1419,3 +1422,235 @@ def test_format_rotation_start_stop_and_skipped_seed_warnings() -> None:
     assert len(sections.header_text) + len(sections.assignments_text) < MAX_LAYOUT_VIEW_TEXT_CHARS
     assert sections.warnings_text is None
     assert sections.mention_user_ids == (101, 202)
+
+
+def test_format_rotation_seeded_slot_preview_with_and_without_duration() -> None:
+    rot_id = uuid4()
+    team_id = uuid4()
+    names = {"100": "Alice", "200": "Bob"}
+
+    seeded_with_duration = RotationSlotSummary(
+        slot_id=uuid4(),
+        team_id=team_id,
+        name="Main",
+        sort_order=1,
+        seeded_user_id=100,
+        seeded_duration_seconds=7200,
+        priority_count=0,
+    )
+    seeded_without_duration = RotationSlotSummary(
+        slot_id=uuid4(),
+        team_id=team_id,
+        name="Support",
+        sort_order=2,
+        seeded_user_id=200,
+        seeded_duration_seconds=None,
+        priority_count=0,
+    )
+    seeded_without_duration_and_priority = RotationSlotSummary(
+        slot_id=uuid4(),
+        team_id=team_id,
+        name="Flex",
+        sort_order=3,
+        seeded_user_id=200,
+        seeded_duration_seconds=None,
+        priority_count=2,
+    )
+    unseeded_slot = RotationSlotSummary(
+        slot_id=uuid4(),
+        team_id=team_id,
+        name="Bench",
+        sort_order=4,
+    )
+
+    assert (
+        format_rotation_slot_state(
+            slot=seeded_with_duration,
+            status=RotationStatus.STOPPED,
+            display_names=names,
+        )
+        == "Seeded: [Alice](https://discord.com/users/100) (2h)"
+    )
+    assert (
+        format_rotation_slot_state(
+            slot=seeded_without_duration,
+            status=RotationStatus.STOPPED,
+            display_names=names,
+        )
+        == "Seeded: [Bob](https://discord.com/users/200)"
+    )
+    assert (
+        format_rotation_slot_state(
+            slot=seeded_without_duration_and_priority,
+            status=RotationStatus.STOPPED,
+            display_names=names,
+        )
+        == "Seeded: [Bob](https://discord.com/users/200) • 2 priority"
+    )
+    assert (
+        format_rotation_slot_state(
+            slot=seeded_with_duration,
+            status=RotationStatus.STOPPED,
+            display_names=names,
+            link_user=False,
+        )
+        == "Seeded: Alice (2h)"
+    )
+    assert (
+        format_rotation_slot_state(
+            slot=seeded_without_duration,
+            status=RotationStatus.STOPPED,
+            display_names=names,
+            link_user=False,
+        )
+        == "Seeded: Bob"
+    )
+    assert format_rotation_slot_state(slot=unseeded_slot, status=RotationStatus.STOPPED) == "OPEN"
+
+    team = RotationTeamSummary(
+        team_id=team_id,
+        name="ch19",
+        sort_order=1,
+        slot_count=4,
+        slots=(seeded_with_duration, seeded_without_duration, seeded_without_duration_and_priority, unseeded_slot),
+        seeded_slot_count=3,
+    )
+    stopped_summary = RotationSummary(
+        rotation_id=rot_id,
+        server_id=1,
+        name="Henesys Map",
+        alias="hene",
+        access=PartyAccess.PUBLIC,
+        description=None,
+        role_id=None,
+        channel_id=555,
+        status=RotationStatus.STOPPED,
+        horizon_end_utc=None,
+        sticky_message_id=None,
+        started_at=None,
+        leader_ids=(100,),
+        member_count=2,
+        teams=(team,),
+    )
+
+    inline_teams = format_rotation_info_teams(summary=stopped_summary, display_names=names)
+    assert "• **Main** - Seeded: [Alice](https://discord.com/users/100) (2h)" in inline_teams
+    assert "• **Support** - Seeded: [Bob](https://discord.com/users/200)\n" in inline_teams
+    assert "• **Flex** - Seeded: [Bob](https://discord.com/users/200) • 2 priority" in inline_teams
+    assert "• **Bench** - OPEN" in inline_teams
+    _assert_no_em_dash(inline_teams)
+
+    inspector_text = format_rotation_team_inspector(
+        team=team,
+        slots=team.slots,
+        status=RotationStatus.STOPPED,
+        display_names=names,
+    )
+    assert "• **Main** - Seeded: [Alice](https://discord.com/users/100) (2h)" in inspector_text
+    assert "• **Support** - Seeded: [Bob](https://discord.com/users/200)\n" in inspector_text
+    assert "• **Bench** - OPEN" in inspector_text
+    _assert_no_em_dash(inspector_text)
+
+    header_text, channel_text, leaders_text, teams_text = build_rotation_info_sections(
+        summary=stopped_summary,
+        display_names=names,
+    )
+    total_chars = sum(len(part) for part in (header_text, channel_text, leaders_text, teams_text) if part is not None)
+    assert total_chars < MAX_LAYOUT_VIEW_TEXT_CHARS
+    assert "Seeded: [Alice](https://discord.com/users/100) (2h)" in teams_text
+    assert "Seeded: [Bob](https://discord.com/users/200)" in teams_text
+
+
+def test_format_shared_rotation_heading_slot_label_and_bounded_bullet_section() -> None:
+    heading_plain = format_rotation_card_heading(
+        title="Slot Assigned",
+        alias="hene",
+        name="Henesys [Map]",
+    )
+    assert heading_plain == "## Slot Assigned - [hene] Henesys \\[Map\\]"
+    _assert_no_em_dash(heading_plain)
+
+    heading_status = format_rotation_card_heading(
+        title="Rotation Started",
+        alias="hene",
+        name="Henesys Map",
+        status=RotationStatus.RUNNING,
+    )
+    assert heading_status == "## Rotation Started - [hene] Henesys Map `Running`"
+    _assert_no_em_dash(heading_status)
+
+    assert format_rotation_slot_label(slot_name="Main*1") == "**Main\\*1**"
+    assert format_rotation_slot_label(slot_name="Main", team_name="ch[20]") == "**[ch\\[20\\]] Main**"
+
+    assert (
+        format_bounded_bullet_section(
+            heading="### Items",
+            lines=(),
+            max_chars=100,
+            item_singular="item",
+        )
+        is None
+    )
+    assert (
+        format_bounded_bullet_section(
+            heading="### Items",
+            lines=("• one",),
+            max_chars=0,
+            item_singular="item",
+        )
+        is None
+    )
+
+    unbounded = format_bounded_bullet_section(
+        heading="### Items",
+        lines=("• one", "• two"),
+        max_chars=None,
+        item_singular="item",
+    )
+    assert unbounded == "### Items\n• one\n• two"
+
+    # Greedy packing: fits 2 lines + singular tail ("1 more item"), and 1 line + plural tail ("2 more items").
+    lines = ("• alpha", "• bravo", "• charlie_extra_long_line")
+    singular_tail = format_bounded_bullet_section(
+        heading="### Items",
+        lines=lines,
+        max_chars=len("### Items\n• alpha\n• bravo\n-# (+1 more item)"),
+        item_singular="item",
+    )
+    assert singular_tail == "### Items\n• alpha\n• bravo\n-# (+1 more item)"
+
+    plural_tail = format_bounded_bullet_section(
+        heading="### Items",
+        lines=lines,
+        max_chars=len("### Items\n• alpha\n-# (+2 more items)"),
+        item_singular="item",
+    )
+    assert plural_tail == "### Items\n• alpha\n-# (+2 more items)"
+
+    # Compact omission notice fallback when no bullet line fits.
+    compact_notice = format_bounded_bullet_section(
+        heading="### Items",
+        lines=("• very long bullet line", "• second long bullet line"),
+        max_chars=len("### Items\n-# 2 items omitted due to length."),
+        item_singular="item",
+    )
+    assert compact_notice == "### Items\n-# 2 items omitted due to length."
+
+    # Short tail fallback when even the compact omission notice does not fit.
+    short_tail = format_bounded_bullet_section(
+        heading="### Items",
+        lines=("• very long bullet line", "• second long bullet line"),
+        max_chars=len("-# (+2 items)"),
+        item_singular="item",
+    )
+    assert short_tail == "-# (+2 items)"
+
+    assert (
+        format_bounded_bullet_section(
+            heading="### Items",
+            lines=("• very long bullet line",),
+            max_chars=5,
+            item_singular="item",
+        )
+        is None
+    )
