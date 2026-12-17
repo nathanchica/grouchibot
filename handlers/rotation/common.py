@@ -1,3 +1,5 @@
+"""Shared slash command, autocomplete, and deferred response helpers for rotation handlers."""
+
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from typing import TypeGuard
@@ -17,6 +19,7 @@ from handlers.common import (
     set_command_metric_outcome,
     validate_interaction_guild,
 )
+from services.availability.errors import AvailabilityError
 from services.common import get_embed_color
 from services.context import GuildContext
 from services.errors import AdminPermissionError
@@ -37,10 +40,13 @@ from services.rotation.types import (
 from utils.constants import ADMIN_PERMISSION_ERROR, GENERIC_ERROR
 from utils.interactions import (
     DeferredNoticeMode,
+    delete_deferred_public_placeholder,
     edit_ephemeral_deferred_error,
+    edit_original_view,
     ensure_interaction_deferred,
     send_ephemeral_followup_error,
 )
+from views.availability.formatting import format_availability_error_message
 from views.common import sanitize_db_error_message
 from views.rotation.formatting.errors import format_rotation_error_message
 from views.rotation.formatting.notices import build_rotation_notice_embed
@@ -117,6 +123,102 @@ async def send_ephemeral_embed(
         ephemeral=True,
         allowed_mentions=discord.AllowedMentions.none(),
     )
+
+
+async def send_deferred_ephemeral_embed(
+    *,
+    interaction: discord.Interaction,
+    description: str,
+    embed_color: int,
+    is_ephemeral: bool,
+    log: logging.Logger | None = None,
+) -> None:
+    """Sends a deferred ephemeral embed, cleaning up any public thinking placeholder if a race occurred."""
+    embed = build_rotation_notice_embed(description=description, embed_color=embed_color)
+    if is_ephemeral:
+        # Normal ephemeral defer: edit the private placeholder directly in place.
+        await interaction.edit_original_response(
+            embed=embed,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        return
+
+    # Running -> stopped race: delete the public thinking placeholder first, and abort if deletion fails
+    # so Discord does not turn the ephemeral followup into a public reply.
+    if not await delete_deferred_public_placeholder(interaction=interaction, log=log or logger):
+        return
+
+    await interaction.followup.send(
+        embed=embed,
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+async def publish_public_rotation_view(
+    *,
+    interaction: discord.Interaction,
+    view: discord.ui.LayoutView,
+    is_ephemeral: bool,
+    ephemeral_confirmation: str,
+    allowed_mentions: discord.AllowedMentions | None = None,
+    log: logging.Logger | None = None,
+) -> None:
+    """Posts a rotation `LayoutView` publicly, handling cold-cache ephemeral deferrals cleanly."""
+    if not is_ephemeral:
+        await edit_original_view(
+            interaction=interaction,
+            view=view,
+            allowed_mentions=allowed_mentions,
+        )
+        return
+
+    # Cold-cache deferrals start as an ephemeral thinking placeholder; post publicly to the channel
+    # so holder mentions and announcements remain visible, then resolve the private placeholder.
+    active_log = log or logger
+    resolved_mentions = allowed_mentions if allowed_mentions is not None else discord.AllowedMentions.none()
+    channel = getattr(interaction, "channel", None)
+    send_fn = getattr(channel, "send", None)
+    if not callable(send_fn):
+        # Fall back to the ephemeral response without pinging when no sendable channel is attached.
+        active_log.warning(
+            "Interaction channel %s cannot send publicly; falling back to ephemeral rotation response",
+            getattr(channel, "id", None),
+        )
+        await edit_original_view(
+            interaction=interaction,
+            view=view,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        return
+
+    try:
+        await send_fn(view=view, allowed_mentions=resolved_mentions)
+    except discord.HTTPException:
+        # Fall back to the ephemeral response without pinging if posting to the channel fails.
+        active_log.warning(
+            "Failed to post public rotation view to channel %s; falling back to ephemeral response",
+            getattr(channel, "id", None),
+            exc_info=True,
+        )
+        await edit_original_view(
+            interaction=interaction,
+            view=view,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        return
+    except Exception:
+        # Stop the view before propagating unexpected failures so no dangling view task remains.
+        view.stop()
+        raise
+
+    try:
+        await interaction.edit_original_response(
+            content=ephemeral_confirmation,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    except discord.HTTPException:
+        active_log.debug("Could not update ephemeral placeholder after public rotation post", exc_info=True)
 
 
 def build_rotation_autocomplete_choices(*, entries: Sequence[RotationListEntry]) -> list[app_commands.Choice[str]]:
@@ -284,6 +386,14 @@ async def execute_bound_rotation_command[ResultT](
         await send_deferred_error(
             interaction=interaction,
             message=format_rotation_error_message(error=err),
+            is_ephemeral=is_ephemeral,
+        )
+        return None
+    except AvailabilityError as err:
+        set_command_metric_outcome(target=interaction, outcome=MetricOutcome.REJECTED)
+        await send_deferred_error(
+            interaction=interaction,
+            message=format_availability_error_message(error=err),
             is_ephemeral=is_ephemeral,
         )
         return None

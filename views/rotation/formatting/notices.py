@@ -414,10 +414,10 @@ def format_rotation_skipped_seed_warnings(
         for warning in warnings
     ]
     return format_bounded_bullet_section(
-        heading="### Skipped Seeds",
+        heading="### Skipped Assignments",
         lines=lines,
         max_chars=max_chars,
-        item_singular="skipped seed",
+        item_singular="skipped assignment",
     )
 
 

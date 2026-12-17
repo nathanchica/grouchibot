@@ -9,6 +9,7 @@ from data.rotation.cache import get_cached_channel_binding, lookup_cached_channe
 from handlers.rotation.common import (
     execute_bound_rotation_command,
     is_positive_snowflake,
+    publish_public_rotation_view,
 )
 from services.context import GuildContext
 from services.rotation.lifecycle import (
@@ -16,70 +17,9 @@ from services.rotation.lifecycle import (
     start_server_rotation,
     stop_server_rotation,
 )
-from utils.interactions import edit_original_view
 from views.rotation.lifecycle_views import build_rotation_started_view, build_rotation_stopped_view
 
 logger = logging.getLogger(__name__)
-
-
-async def _publish_lifecycle_view(
-    *,
-    interaction: discord.Interaction,
-    view: discord.ui.LayoutView,
-    is_ephemeral: bool,
-    ephemeral_confirmation: str,
-    allowed_mentions: discord.AllowedMentions | None = None,
-) -> None:
-    """Posts a lifecycle `LayoutView` publicly, handling cold-cache ephemeral deferrals cleanly."""
-    if not is_ephemeral:
-        await edit_original_view(
-            interaction=interaction,
-            view=view,
-            allowed_mentions=allowed_mentions,
-        )
-        return
-
-    # Cold-cache deferrals start as an ephemeral thinking placeholder; post publicly to the channel
-    # so holder mentions and announcements remain visible, then resolve the private placeholder.
-    resolved_mentions = allowed_mentions if allowed_mentions is not None else discord.AllowedMentions.none()
-    channel = getattr(interaction, "channel", None)
-    send_fn = getattr(channel, "send", None)
-    if not callable(send_fn):
-        # Fall back to the ephemeral response without pinging when no sendable channel is attached.
-        logger.warning(
-            "Interaction channel %s cannot send publicly; falling back to ephemeral lifecycle response",
-            getattr(channel, "id", None),
-        )
-        await edit_original_view(
-            interaction=interaction,
-            view=view,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-        return
-
-    try:
-        await send_fn(view=view, allowed_mentions=resolved_mentions)
-    except discord.HTTPException:
-        # Fall back to the ephemeral response without pinging if posting to the channel fails.
-        logger.warning(
-            "Failed to post public lifecycle view to channel %s; falling back to ephemeral response",
-            getattr(channel, "id", None),
-            exc_info=True,
-        )
-        await edit_original_view(
-            interaction=interaction,
-            view=view,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-        return
-
-    try:
-        await interaction.edit_original_response(
-            content=ephemeral_confirmation,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-    except discord.HTTPException:
-        logger.debug("Could not update ephemeral placeholder after public lifecycle post", exc_info=True)
 
 
 async def handle_slash_rotation_start(
@@ -106,12 +46,13 @@ async def handle_slash_rotation_start(
 
     _ctx, outcome, embed_color, is_ephemeral = executed
     view, allowed_mentions = build_rotation_started_view(outcome=outcome, embed_color=embed_color)
-    await _publish_lifecycle_view(
+    await publish_public_rotation_view(
         interaction=interaction,
         view=view,
         is_ephemeral=is_ephemeral,
         ephemeral_confirmation="Rotation started.",
         allowed_mentions=allowed_mentions,
+        log=logger,
     )
 
 
@@ -139,11 +80,12 @@ async def handle_slash_rotation_stop(
 
     _ctx, outcome, embed_color, is_ephemeral = executed
     view = build_rotation_stopped_view(outcome=outcome, embed_color=embed_color)
-    await _publish_lifecycle_view(
+    await publish_public_rotation_view(
         interaction=interaction,
         view=view,
         is_ephemeral=is_ephemeral,
         ephemeral_confirmation="Rotation stopped.",
+        log=logger,
     )
 
 

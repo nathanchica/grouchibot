@@ -9,6 +9,7 @@ from utils.interactions import (
     SLASH_DEFER_POLICY_EXTRA_KEY,
     DeferredNoticeMode,
     SlashDeferPolicy,
+    delete_deferred_public_placeholder,
     edit_ephemeral_deferred_error,
     edit_original_view,
     ensure_interaction_deferred,
@@ -162,6 +163,30 @@ async def test_send_ephemeral_followup_error_handles_delete_success_not_found_an
     with caplog.at_level(logging.WARNING):
         await send_ephemeral_followup_error(interaction=failed_delete, message="kept private")
     failed_delete.followup.send.assert_not_awaited()
+    assert "Failed to delete deferred response (status=500)" in caplog.text
+
+
+async def test_delete_deferred_public_placeholder_handles_success_not_found_and_http_error(
+    caplog: pytest.LogCaptureFixture,
+):
+    custom_log = logging.getLogger("tests.utils.test_interactions.custom")
+
+    ok_ix = _make_interaction()
+    assert await delete_deferred_public_placeholder(interaction=ok_ix, log=custom_log) is True
+    ok_ix.delete_original_response.assert_awaited_once_with()
+
+    missing_ix = _make_interaction()
+    missing_ix.delete_original_response = AsyncMock(
+        side_effect=discord.NotFound(MagicMock(status=404, reason="Not Found"), {"code": 0, "message": "Unknown"})
+    )
+    assert await delete_deferred_public_placeholder(interaction=missing_ix, log=custom_log) is True
+
+    err_ix = _make_interaction()
+    err_ix.delete_original_response = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=500, reason="Error"), {"code": 0, "message": "Err"})
+    )
+    with caplog.at_level(logging.WARNING, logger="tests.utils.test_interactions.custom"):
+        assert await delete_deferred_public_placeholder(interaction=err_ix, log=custom_log) is False
     assert "Failed to delete deferred response (status=500)" in caplog.text
 
 

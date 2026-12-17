@@ -109,10 +109,10 @@ def test_build_rotation_started_view_inline_mentions_and_warnings() -> None:
         _assert_no_em_dash(rendered)
         assert "## Rotation Started - [hene] Henesys Map `Running`" in rendered
         assert "**Main** - <@101>" in rendered
-        assert "(seeded)" in rendered
+        assert "(assigned)" in rendered
         assert "**Support** - <@202>" in rendered
         assert "**Flex** - OPEN" in rendered
-        assert "### Skipped Seeds" in rendered
+        assert "### Skipped Assignments" in rendered
         assert "<@901> skipped (not on the roster)" in rendered
         assert "<@902> skipped (left server)" in rendered
         assert "<@903> skipped (restricted)" in rendered
@@ -219,7 +219,7 @@ def test_build_rotation_started_view_adversarial_capacity_and_mention_limits() -
         rendered_625 = _collect_text(view_625.container)
         _assert_no_em_dash(rendered_625)
         assert "more)" in rendered_625
-        assert "more skipped seed" in rendered_625
+        assert "more skipped assignment" in rendered_625
         assert mentions_625.roles is False
         assert mentions_625.everyone is False
         assert mentions_625.replied_user is False

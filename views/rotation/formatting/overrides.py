@@ -233,15 +233,15 @@ def format_rotation_slot_seeded_message(*, outcome: AssignRotationSlotOutcome) -
         duration_suffix = f" for **{duration_label}**"
 
     if outcome.previous_seeded_user_id == outcome.target_user_id:
-        lead = f"Updated pre-start seed on {slot_label} for <@{outcome.target_user_id}>{duration_suffix}."
+        lead = f"Updated assignment on {slot_label} for <@{outcome.target_user_id}>{duration_suffix}."
     elif outcome.previous_seeded_user_id is not None:
         lead = (
-            f"Pre-start seed set on {slot_label} for <@{outcome.target_user_id}>{duration_suffix}. "
-            f"Replaced previous seed <@{outcome.previous_seeded_user_id}>."
+            f"Assigned <@{outcome.target_user_id}> to {slot_label}{duration_suffix}. "
+            f"Replaced previous assignment for <@{outcome.previous_seeded_user_id}>."
         )
     else:
-        lead = f"Pre-start seed set on {slot_label} for <@{outcome.target_user_id}>{duration_suffix}."
-    return f"{lead} This seed will apply when `/rotation start` runs."
+        lead = f"Assigned <@{outcome.target_user_id}> to {slot_label}{duration_suffix}."
+    return f"{lead} This assignment will take effect when `/rotation start` runs."
 
 
 def format_rotation_slot_seed_cleared_message(*, outcome: UnassignRotationSlotOutcome) -> str:
@@ -254,10 +254,10 @@ def format_rotation_slot_seed_cleared_message(*, outcome: UnassignRotationSlotOu
         slot_name=outcome.slot.name,
     )
     if not outcome.cleared_seed:
-        return f"Slot {slot_label} did not have a pre-start seed set."
+        return f"Slot {slot_label} does not have a player assigned."
     if outcome.previous_seeded_user_id is not None:
-        return f"Cleared pre-start seed (<@{outcome.previous_seeded_user_id}>) from {slot_label}."
-    return f"Cleared pre-start seed from {slot_label}."
+        return f"Unassigned <@{outcome.previous_seeded_user_id}> from {slot_label}."
+    return f"Cleared assignment from {slot_label}."
 
 
 def format_rotation_slot_assigned_card(*, outcome: AssignRotationSlotOutcome) -> str:

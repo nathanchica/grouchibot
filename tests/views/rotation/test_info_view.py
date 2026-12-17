@@ -552,9 +552,9 @@ async def test_rotation_info_view_inline_vs_compact_and_team_inspector_flow(
     try:
         assert _has_select(view.container) is True
         assert [opt.label for opt in view.team_select.options] == ["ch19", "ch20"]
-        assert view.team_select.options[0].description == "20 slots, 5 seeded"
+        assert view.team_select.options[0].description == "20 slots, 5 assigned"
         overview_text = _collect_text(view.container)
-        assert "• **ch19** - 20 slots, 5 seeded" in overview_text
+        assert "• **ch19** - 20 slots, 5 assigned" in overview_text
         assert "• **ch20** - 6 slots" in overview_text
 
         # Non-caller cannot use the Team Select dropdown.
@@ -573,7 +573,7 @@ async def test_rotation_info_view_inline_vs_compact_and_team_inspector_flow(
         assert [opt.default for opt in view.team_select.options] == [False, True]
         inspector_text = _collect_text(view.container)
         assert "### ch20 (6 slots)" in inspector_text
-        assert "**Slot 1** - Seeded: [Alice](https://discord.com/users/100) (1h 30m)" in inspector_text
+        assert "**Slot 1** - Assigned: [Alice](https://discord.com/users/100) (1h 30m)" in inspector_text
         assert "**Slot 2** - OPEN • 1 priority" in inspector_text
         assert "### Channel" not in inspector_text
         assert "### Leaders" not in inspector_text
@@ -685,7 +685,7 @@ async def test_rotation_info_view_inline_vs_compact_and_team_inspector_flow(
         shrunk_text = _collect_text(view.container)
         assert "### Channel" in shrunk_text
         assert "### Leaders" in shrunk_text
-        assert "**Slot 1** - Seeded: [Alice](https://discord.com/users/100) (1h 30m)" in shrunk_text
+        assert "**Slot 1** - Assigned: [Alice](https://discord.com/users/100) (1h 30m)" in shrunk_text
 
         # Concurrent team deletion on Team Select refreshes back to Overview with ephemeral error notice.
         view.set_summary_data(summary=compact_summary)

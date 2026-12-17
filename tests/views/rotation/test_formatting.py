@@ -71,6 +71,7 @@ from views.rotation.formatting.cards import (
     format_rotation_roster_entry,
     format_rotation_slot_state,
     format_rotation_team_inspector,
+    format_rotation_team_status_summary,
 )
 from views.rotation.formatting.common import (
     LEADERLESS_ROTATION_NOTICE,
@@ -324,7 +325,7 @@ def test_format_rotation_error_message_covers_all_codes_and_guards() -> None:
         ),
         (
             RotationError.stopped_when_not_allowed(action="slot_unassign", alias="hene"),
-            ("stopped", "clear pre-start seeds"),
+            ("stopped", "unassign slots immediately"),
         ),
         (
             RotationError.when_outside_horizon(
@@ -394,6 +395,7 @@ def test_format_rotation_error_message_covers_all_codes_and_guards() -> None:
     for err, expected_substrings in cases:
         formatted = format_rotation_error_message(error=err)
         _assert_no_em_dash(formatted)
+        assert "seed" not in formatted.lower()
         for sub in expected_substrings:
             assert sub in formatted
 
@@ -982,7 +984,7 @@ def test_format_rotation_slot_state_inline_compact_and_inspector_sections() -> N
     assert format_rotation_slot_state(slot=open_slot, status=RotationStatus.STOPPED) == "OPEN • 2 priority"
     assert (
         format_rotation_slot_state(slot=seeded_slot, status=RotationStatus.STOPPED, display_names=names)
-        == "Seeded: [Alice](https://discord.com/users/100) (1h 30m) • 1 priority"
+        == "Assigned: [Alice](https://discord.com/users/100) (1h 30m) • 1 priority"
     )
     assert (
         format_rotation_slot_state(slot=active_cover_slot, status=RotationStatus.RUNNING, display_names=names)
@@ -1031,7 +1033,7 @@ def test_format_rotation_slot_state_inline_compact_and_inspector_sections() -> N
     )
     inline_text = format_rotation_info_teams(summary=inline_summary, display_names=names)
     assert inline_text.index("**ch19** (3 slots)") < inline_text.index("**ch20** (0 slots)")
-    assert inline_text.index("**Left** - OPEN • 2 priority") < inline_text.index("**Top** - Seeded:")
+    assert inline_text.index("**Left** - OPEN • 2 priority") < inline_text.index("**Top** - Assigned:")
     assert "*No slots configured yet.*" in inline_text
     _assert_no_em_dash(inline_text)
 
@@ -1070,10 +1072,26 @@ def test_format_rotation_slot_state_inline_compact_and_inspector_sections() -> N
         teams=(large_team_1, large_team_2),
     )
     stopped_text = format_rotation_info_teams(summary=compact_stopped)
-    assert "• **ch19** - 20 slots, 4 seeded" in stopped_text
+    assert "• **ch19** - 20 slots, 4 assigned" in stopped_text
     assert "• **ch20** - 10 slots" in stopped_text
     assert "Select a team below" in stopped_text
     _assert_no_em_dash(stopped_text)
+
+    assert format_rotation_team_status_summary(team=large_team_1, status=RotationStatus.RUNNING) == "12/20 active"
+    assert (
+        format_rotation_team_status_summary(team=large_team_1, status=RotationStatus.STOPPED) == "20 slots, 4 assigned"
+    )
+    assert format_rotation_team_status_summary(team=large_team_2, status=RotationStatus.STOPPED) == "10 slots"
+    single_slot_team = RotationTeamSummary(
+        team_id=uuid4(),
+        name="solo",
+        sort_order=3,
+        slot_count=1,
+        active_slot_count=0,
+        seeded_slot_count=0,
+        slots=(),
+    )
+    assert format_rotation_team_status_summary(team=single_slot_team, status=RotationStatus.STOPPED) == "1 slot"
 
     compact_running = RotationSummary(
         rotation_id=rot_id,
@@ -1254,7 +1272,7 @@ def test_format_rotation_start_stop_and_skipped_seed_warnings() -> None:
     inline_text = format_rotation_started_assignments(outcome=inline_outcome)
     assert inline_text.index("**ch19**") < inline_text.index("**ch20**")
     assert inline_text.index("**Main**") < inline_text.index("**Imminent**")
-    assert f"<@101> (until <t:{int(s1_end.timestamp())}:t>) (seeded)" in inline_text
+    assert f"<@101> (until <t:{int(s1_end.timestamp())}:t>) (assigned)" in inline_text
     assert f"<@202> (starts <t:{int(s2_start.timestamp())}:R>, until <t:{int(s2_end.timestamp())}:t>)" in inline_text
     assert "**OpenSlot** - OPEN" in inline_text
     _assert_no_em_dash(inline_text)
@@ -1359,7 +1377,7 @@ def test_format_rotation_start_stop_and_skipped_seed_warnings() -> None:
     )
     full_warnings = format_rotation_skipped_seed_warnings(warnings=warnings, max_chars=None)
     assert full_warnings is not None
-    assert "### Skipped Seeds" in full_warnings
+    assert "### Skipped Assignments" in full_warnings
     assert "<@11> skipped (not on the roster)" in full_warnings
     assert "<@22> skipped (left server)" in full_warnings
     assert "<@33> skipped (restricted)" in full_warnings
@@ -1373,14 +1391,14 @@ def test_format_rotation_start_stop_and_skipped_seed_warnings() -> None:
     bounded_warnings = format_rotation_skipped_seed_warnings(warnings=warnings, max_chars=180)
     assert bounded_warnings is not None
     assert len(bounded_warnings) <= 180
-    assert "more skipped seed" in bounded_warnings
+    assert "more skipped assignment" in bounded_warnings
     _assert_no_em_dash(bounded_warnings)
 
-    compact_warnings = format_rotation_skipped_seed_warnings(warnings=warnings, max_chars=65)
-    assert compact_warnings == "### Skipped Seeds\n-# 5 skipped seeds omitted due to length."
+    compact_warnings = format_rotation_skipped_seed_warnings(warnings=warnings, max_chars=75)
+    assert compact_warnings == "### Skipped Assignments\n-# 5 skipped assignments omitted due to length."
 
-    short_tail_warnings = format_rotation_skipped_seed_warnings(warnings=warnings, max_chars=30)
-    assert short_tail_warnings == "-# (+5 skipped seeds)"
+    short_tail_warnings = format_rotation_skipped_seed_warnings(warnings=warnings, max_chars=35)
+    assert short_tail_warnings == "-# (+5 skipped assignments)"
 
     assert format_rotation_skipped_seed_warnings(warnings=warnings, max_chars=10) is None
 
@@ -1469,7 +1487,7 @@ def test_format_rotation_seeded_slot_preview_with_and_without_duration() -> None
             status=RotationStatus.STOPPED,
             display_names=names,
         )
-        == "Seeded: [Alice](https://discord.com/users/100) (2h)"
+        == "Assigned: [Alice](https://discord.com/users/100) (2h)"
     )
     assert (
         format_rotation_slot_state(
@@ -1477,7 +1495,7 @@ def test_format_rotation_seeded_slot_preview_with_and_without_duration() -> None
             status=RotationStatus.STOPPED,
             display_names=names,
         )
-        == "Seeded: [Bob](https://discord.com/users/200)"
+        == "Assigned: [Bob](https://discord.com/users/200)"
     )
     assert (
         format_rotation_slot_state(
@@ -1485,7 +1503,7 @@ def test_format_rotation_seeded_slot_preview_with_and_without_duration() -> None
             status=RotationStatus.STOPPED,
             display_names=names,
         )
-        == "Seeded: [Bob](https://discord.com/users/200) • 2 priority"
+        == "Assigned: [Bob](https://discord.com/users/200) • 2 priority"
     )
     assert (
         format_rotation_slot_state(
@@ -1494,7 +1512,7 @@ def test_format_rotation_seeded_slot_preview_with_and_without_duration() -> None
             display_names=names,
             link_user=False,
         )
-        == "Seeded: Alice (2h)"
+        == "Assigned: Alice (2h)"
     )
     assert (
         format_rotation_slot_state(
@@ -1503,7 +1521,7 @@ def test_format_rotation_seeded_slot_preview_with_and_without_duration() -> None
             display_names=names,
             link_user=False,
         )
-        == "Seeded: Bob"
+        == "Assigned: Bob"
     )
     assert format_rotation_slot_state(slot=unseeded_slot, status=RotationStatus.STOPPED) == "OPEN"
 
@@ -1534,9 +1552,9 @@ def test_format_rotation_seeded_slot_preview_with_and_without_duration() -> None
     )
 
     inline_teams = format_rotation_info_teams(summary=stopped_summary, display_names=names)
-    assert "• **Main** - Seeded: [Alice](https://discord.com/users/100) (2h)" in inline_teams
-    assert "• **Support** - Seeded: [Bob](https://discord.com/users/200)\n" in inline_teams
-    assert "• **Flex** - Seeded: [Bob](https://discord.com/users/200) • 2 priority" in inline_teams
+    assert "• **Main** - Assigned: [Alice](https://discord.com/users/100) (2h)" in inline_teams
+    assert "• **Support** - Assigned: [Bob](https://discord.com/users/200)\n" in inline_teams
+    assert "• **Flex** - Assigned: [Bob](https://discord.com/users/200) • 2 priority" in inline_teams
     assert "• **Bench** - OPEN" in inline_teams
     _assert_no_em_dash(inline_teams)
 
@@ -1546,8 +1564,8 @@ def test_format_rotation_seeded_slot_preview_with_and_without_duration() -> None
         status=RotationStatus.STOPPED,
         display_names=names,
     )
-    assert "• **Main** - Seeded: [Alice](https://discord.com/users/100) (2h)" in inspector_text
-    assert "• **Support** - Seeded: [Bob](https://discord.com/users/200)\n" in inspector_text
+    assert "• **Main** - Assigned: [Alice](https://discord.com/users/100) (2h)" in inspector_text
+    assert "• **Support** - Assigned: [Bob](https://discord.com/users/200)\n" in inspector_text
     assert "• **Bench** - OPEN" in inspector_text
     _assert_no_em_dash(inspector_text)
 
@@ -1557,8 +1575,8 @@ def test_format_rotation_seeded_slot_preview_with_and_without_duration() -> None
     )
     total_chars = sum(len(part) for part in (header_text, channel_text, leaders_text, teams_text) if part is not None)
     assert total_chars < MAX_LAYOUT_VIEW_TEXT_CHARS
-    assert "Seeded: [Alice](https://discord.com/users/100) (2h)" in teams_text
-    assert "Seeded: [Bob](https://discord.com/users/200)" in teams_text
+    assert "Assigned: [Alice](https://discord.com/users/100) (2h)" in teams_text
+    assert "Assigned: [Bob](https://discord.com/users/200)" in teams_text
 
 
 def test_format_shared_rotation_heading_slot_label_and_bounded_bullet_section() -> None:

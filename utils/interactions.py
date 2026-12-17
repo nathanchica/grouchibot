@@ -139,17 +139,30 @@ async def send_ephemeral_notice(*, interaction: discord.Interaction, message: st
         )
 
 
-async def send_ephemeral_followup_error(*, interaction: discord.Interaction, message: str) -> None:
-    """Deletes the deferred public thinking placeholder and sends an ephemeral error followup."""
+async def delete_deferred_public_placeholder(
+    *,
+    interaction: discord.Interaction,
+    log: logging.Logger | None = None,
+) -> bool:
+    """Deletes a deferred public thinking placeholder so a subsequent followup can stay ephemeral."""
+    active_log = log or logger
     try:
         await interaction.delete_original_response()
     except discord.NotFound:
-        pass
+        return True
     except discord.HTTPException as err:
-        logger.warning(
-            "Failed to delete deferred response (status=%s); skipping followup to keep error private",
+        # Discord turns a followup on an undeleted public defer into a public message, so abort on failure.
+        active_log.warning(
+            "Failed to delete deferred response (status=%s); skipping ephemeral followup to keep reply private",
             err.status,
         )
+        return False
+    return True
+
+
+async def send_ephemeral_followup_error(*, interaction: discord.Interaction, message: str) -> None:
+    """Deletes the deferred public thinking placeholder and sends an ephemeral error followup."""
+    if not await delete_deferred_public_placeholder(interaction=interaction):
         return
     await interaction.followup.send(message, ephemeral=True)
 
