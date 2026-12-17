@@ -2,10 +2,16 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from data.client import is_client_initialized
 from handlers.rotation.common import (
     handle_slash_rotation_alias_autocomplete,
     handle_slash_rotation_slot_autocomplete,
     handle_slash_rotation_team_autocomplete,
+)
+from handlers.rotation.hooks import (
+    handle_rotation_member_remove,
+    handle_rotation_member_update,
+    handle_rotation_raw_member_remove,
 )
 from handlers.rotation.lifecycle import (
     handle_rotation_channel_or_thread_deleted,
@@ -44,6 +50,11 @@ from handlers.rotation.teams import (
     handle_slash_rotation_team_rename,
 )
 from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES
+from services.rotation.hooks import RotationRecomputeWorker
+from services.rotation_hooks import (
+    clear_rotation_hook_listeners,
+    register_rotation_hook_listeners,
+)
 from utils.interactions import SlashDeferPolicy, slash_defer_extras
 
 
@@ -91,6 +102,36 @@ class RotationCog(
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self.recompute_worker = RotationRecomputeWorker(
+            bot=bot,
+            wait_until_ready_fn=self._wait_until_ready,
+            is_client_initialized_fn=self._is_db_initialized,
+        )
+
+    async def cog_load(self) -> None:
+        """Starts the background rotation recompute worker and registers hook listeners when DB is enabled."""
+        if getattr(self.bot, "connect_db", False) and not self.recompute_worker.is_running:
+            self.recompute_worker.start()
+            register_rotation_hook_listeners(
+                on_user_updated=self.recompute_worker.enqueue_user_update,
+                on_server_config_updated=self.recompute_worker.enqueue_server_config_update,
+            )
+
+    async def cog_unload(self) -> None:
+        """Stops the background rotation recompute worker and unregisters its hook listeners."""
+        try:
+            await self.recompute_worker.aclose()
+        finally:
+            clear_rotation_hook_listeners(
+                on_user_updated=self.recompute_worker.enqueue_user_update,
+                on_server_config_updated=self.recompute_worker.enqueue_server_config_update,
+            )
+
+    def _is_db_initialized(self) -> bool:
+        return is_client_initialized()
+
+    async def _wait_until_ready(self) -> None:
+        await self.bot.wait_until_ready()
 
     async def _autocomplete_all_rotations(
         self,
@@ -606,6 +647,24 @@ class RotationCog(
             channel_id=payload.thread_id,
             reason="thread_deleted",
         )
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
+        """Notifies the rotation recompute worker in O(1) memory when a member's blocked roles change."""
+        await handle_rotation_member_update(bot=self.bot, before=before, after=after)
+
+    @commands.Cog.listener()
+    async def on_member_remove(self, member: discord.Member) -> None:
+        """Cleans up departed members from guild rotations with zero DB work for non-rotation guilds."""
+        await handle_rotation_member_remove(bot=self.bot, member=member)
+
+    @commands.Cog.listener()
+    async def on_raw_member_remove(self, payload: discord.RawMemberRemoveEvent) -> None:
+        """Cleans up uncached departed members from guild rotations when on_member_remove does not fire."""
+        # Cached member departures are already dispatched to `on_member_remove`.
+        if isinstance(payload.user, discord.Member):
+            return
+        await handle_rotation_raw_member_remove(bot=self.bot, payload=payload)
 
 
 async def setup(bot: commands.Bot) -> None:

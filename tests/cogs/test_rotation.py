@@ -1,16 +1,27 @@
-from unittest.mock import AsyncMock, MagicMock, patch
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import discord
+import pytest
 from discord import app_commands
 from discord.ext import commands
 
 from cogs.rotation import RotationCog, _RotationChannelTransformer, setup
 from services.party.types import ALLOWED_PARTY_CHANNEL_TYPES
+from services.rotation.hooks import RotationRecomputeWorker
+from services.rotation_hooks import (
+    clear_rotation_hook_listeners,
+    notify_rotation_server_config_updated,
+    notify_rotation_user_updated,
+)
 from utils.interactions import SLASH_DEFER_POLICY_EXTRA_KEY, SlashDeferPolicy
 
 
-def _make_bot() -> MagicMock:
-    return MagicMock(spec=commands.Bot)
+def _make_bot(*, connect_db: bool = False) -> MagicMock:
+    bot = MagicMock(spec=commands.Bot)
+    bot.connect_db = connect_db
+    bot.wait_until_ready = AsyncMock()
+    return bot
 
 
 async def test_setup_registers_rotation_cog_slash_group_subgroup_and_policies():
@@ -21,10 +32,15 @@ async def test_setup_registers_rotation_cog_slash_group_subgroup_and_policies():
     cog = bot.get_cog("RotationCog")
     assert isinstance(cog, RotationCog)
     assert cog.bot is bot
+    assert isinstance(cog.recompute_worker, RotationRecomputeWorker)
+    assert cog.recompute_worker.is_running is False
     assert {name for name, _ in cog.get_listeners()} == {
         "on_guild_channel_delete",
         "on_thread_delete",
         "on_raw_thread_delete",
+        "on_member_update",
+        "on_member_remove",
+        "on_raw_member_remove",
     }
 
     # Rotations are slash-only (no mention command group).
@@ -538,3 +554,178 @@ async def test_channel_and_thread_delete_listeners_delegate_to_handler():
     with patch("cogs.rotation.handle_rotation_channel_or_thread_deleted", new=AsyncMock()) as mock_h:
         await cog.on_raw_thread_delete(cached_payload)
     mock_h.assert_not_awaited()
+
+
+async def test_member_listeners_delegate_to_handlers():
+    bot = _make_bot()
+    cog = RotationCog(bot)
+    before = MagicMock(spec=discord.Member)
+    after = MagicMock(spec=discord.Member)
+    member = MagicMock(spec=discord.Member)
+
+    with patch("cogs.rotation.handle_rotation_member_update", new=AsyncMock()) as mock_update:
+        await cog.on_member_update(before, after)
+    mock_update.assert_awaited_once_with(bot=bot, before=before, after=after)
+
+    with patch("cogs.rotation.handle_rotation_member_remove", new=AsyncMock()) as mock_remove:
+        await cog.on_member_remove(member)
+    mock_remove.assert_awaited_once_with(bot=bot, member=member)
+
+    uncached_payload = MagicMock(spec=discord.RawMemberRemoveEvent)
+    uncached_payload.user = MagicMock(spec=discord.User)
+    with patch("cogs.rotation.handle_rotation_raw_member_remove", new=AsyncMock()) as mock_raw_remove:
+        await cog.on_raw_member_remove(uncached_payload)
+    mock_raw_remove.assert_awaited_once_with(bot=bot, payload=uncached_payload)
+
+    cached_payload = MagicMock(spec=discord.RawMemberRemoveEvent)
+    cached_payload.user = member
+    with patch("cogs.rotation.handle_rotation_raw_member_remove", new=AsyncMock()) as mock_raw_remove:
+        await cog.on_raw_member_remove(cached_payload)
+    mock_raw_remove.assert_not_awaited()
+
+
+async def test_recompute_worker_lifecycle_and_hook_registration():
+    try:
+        # Does not start or register listeners when connect_db=False or attribute is missing.
+        cog_no_db = RotationCog(_make_bot(connect_db=False))
+        with patch.object(cog_no_db.recompute_worker, "enqueue_user_update") as mock_enq_user:
+            await cog_no_db.cog_load()
+            notify_rotation_user_updated(user_id=222, server_id=111)
+        assert cog_no_db.recompute_worker.is_running is False
+        mock_enq_user.assert_not_called()
+
+        bot_no_attr = MagicMock(spec=commands.Bot)
+        cog_no_attr = RotationCog(bot_no_attr)
+        with patch.object(cog_no_attr.recompute_worker, "enqueue_server_config_update") as mock_enq_srv:
+            await cog_no_attr.cog_load()
+            notify_rotation_server_config_updated(server_id=111)
+        assert cog_no_attr.recompute_worker.is_running is False
+        mock_enq_srv.assert_not_called()
+
+        # Starts worker and wires notifier hooks when connect_db=True, and skips double-start.
+        bot_with_db = _make_bot(connect_db=True)
+        cog = RotationCog(bot_with_db)
+        with patch.object(cog.recompute_worker, "start") as mock_start:
+            await cog.cog_load()
+        mock_start.assert_called_once_with()
+
+        with (
+            patch.object(cog.recompute_worker, "start") as mock_start,
+            patch.object(RotationRecomputeWorker, "is_running", new_callable=PropertyMock, return_value=True),
+        ):
+            await cog.cog_load()
+        mock_start.assert_not_called()
+
+        notify_rotation_user_updated(user_id=222, server_id=111)
+        notify_rotation_server_config_updated(server_id=111)
+        assert cog.recompute_worker._pending_users == {222: {111}}
+        assert cog.recompute_worker._pending_servers == {111}
+        cog.recompute_worker._pending_users.clear()
+        cog.recompute_worker._pending_servers.clear()
+
+        # Unload closes worker and unregisters listeners even if aclose raises.
+        with (
+            patch.object(cog.recompute_worker, "aclose", new=AsyncMock(side_effect=RuntimeError("boom"))),
+            pytest.raises(RuntimeError, match="boom"),
+        ):
+            await cog.cog_unload()
+
+        # Listeners are unregistered even when aclose() raises.
+        notify_rotation_user_updated(user_id=222, server_id=111)
+        notify_rotation_server_config_updated(server_id=111)
+        assert cog.recompute_worker.has_pending_work is False
+
+        # Unloading an older cog never clears a newer cog's registered listeners.
+        new_cog = RotationCog(_make_bot(connect_db=True))
+        with patch.object(new_cog.recompute_worker, "start"):
+            await new_cog.cog_load()
+        with patch.object(cog.recompute_worker, "aclose", new=AsyncMock()):
+            await cog.cog_unload()
+
+        notify_rotation_user_updated(user_id=333, server_id=444)
+        notify_rotation_server_config_updated(server_id=444)
+        assert new_cog.recompute_worker._pending_users == {333: {444}}
+        assert new_cog.recompute_worker._pending_servers == {444}
+
+        with patch.object(new_cog.recompute_worker, "aclose", new=AsyncMock()) as mock_aclose:
+            await new_cog.cog_unload()
+        mock_aclose.assert_awaited_once_with()
+
+        # Helper callbacks delegate to bot readiness and DB initialization check.
+        await cog._wait_until_ready()
+        bot_with_db.wait_until_ready.assert_awaited_once_with()
+        with patch("cogs.rotation.is_client_initialized", return_value=False):
+            assert cog._is_db_initialized() is False
+        with patch("cogs.rotation.is_client_initialized", return_value=True):
+            assert cog._is_db_initialized() is True
+    finally:
+        clear_rotation_hook_listeners()
+
+
+async def test_recompute_worker_end_to_end_cog_load_and_unload():
+    ready_event = asyncio.Event()
+    offline_reconciled = asyncio.Event()
+    server_reconciled = asyncio.Event()
+    user_reconciled = asyncio.Event()
+
+    bot = _make_bot(connect_db=True)
+    bot.wait_until_ready = AsyncMock(side_effect=ready_event.wait)
+
+    async def _fake_offline(**_kwargs):
+        offline_reconciled.set()
+
+    async def _fake_server(**_kwargs):
+        server_reconciled.set()
+
+    async def _fake_user(**_kwargs):
+        user_reconciled.set()
+
+    cog = RotationCog(bot)
+    try:
+        with (
+            patch("cogs.rotation.is_client_initialized", return_value=True),
+            patch(
+                "services.rotation.hooks.reconcile_offline_departures_for_bot",
+                new=AsyncMock(side_effect=_fake_offline),
+            ) as mock_offline,
+            patch(
+                "services.rotation.hooks.reconcile_server_config_update",
+                new=AsyncMock(side_effect=_fake_server),
+            ) as mock_server,
+            patch(
+                "services.rotation.hooks.reconcile_user_update_across_rotations",
+                new=AsyncMock(side_effect=_fake_user),
+            ) as mock_user,
+        ):
+            await cog.cog_load()
+            assert cog.recompute_worker.is_running is True
+            first_task = cog.recompute_worker._worker_task
+
+            # Calling cog_load again keeps the existing live worker task.
+            await cog.cog_load()
+            assert cog.recompute_worker._worker_task is first_task
+
+            # Startup offline departure reconciliation runs once the bot becomes ready.
+            ready_event.set()
+            await asyncio.wait_for(offline_reconciled.wait(), timeout=1.0)
+            mock_offline.assert_awaited_once()
+
+            # Global hook notifications flow through the live worker to both reconcilers.
+            notify_rotation_server_config_updated(server_id=111)
+            notify_rotation_user_updated(user_id=222, server_id=111)
+            await asyncio.wait_for(server_reconciled.wait(), timeout=1.0)
+            await asyncio.wait_for(user_reconciled.wait(), timeout=1.0)
+
+            assert mock_server.await_args.kwargs["server_id"] == 111
+            assert mock_user.await_args.kwargs["user_id"] == 222
+            assert mock_user.await_args.kwargs["server_id"] == 111
+
+            await cog.cog_unload()
+            assert cog.recompute_worker.is_running is False
+
+            # Global notifications are detached after unload.
+            notify_rotation_user_updated(user_id=333, server_id=111)
+            assert cog.recompute_worker.has_pending_work is False
+    finally:
+        await cog.cog_unload()
+        clear_rotation_hook_listeners()
