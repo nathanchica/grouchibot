@@ -469,19 +469,16 @@ def test_format_rotation_card_roster_and_list_sections() -> None:
         total_pages=1,
     )
     roster_text = format_rotation_members_roster(page=roster_page, entries=entries)
-    assert (
-        "`\u00a01` **HeroMain** • Hero Lv. 145\n`\u00a0\u00a0` [Alice](https://discord.com/users/100) (Leader)"
-        in roster_text
-    )
-    assert "`\u00a02` **UnscannedChar**\n`\u00a0\u00a0` [Bob](https://discord.com/users/200)" in roster_text
-    assert "`\u00a03` *No character registered*\n`\u00a0\u00a0` [Cara](https://discord.com/users/300)" in roster_text
+    assert "`\u00a01` **HeroMain** • Hero Lv. 145\n`\u00a0\u00a0` <@100> (Leader)" in roster_text
+    assert "`\u00a02` **UnscannedChar**\n`\u00a0\u00a0` <@200>" in roster_text
+    assert "`\u00a03` *No character registered*\n`\u00a0\u00a0` <@300>" in roster_text
     assert (
         format_rotation_roster_entry(entry=entries[0])
-        == "`\u00a01` **HeroMain** • Hero Lv. 145\n`\u00a0\u00a0` [Alice](https://discord.com/users/100) (Leader)"
+        == "`\u00a01` **HeroMain** • Hero Lv. 145\n`\u00a0\u00a0` <@100> (Leader)"
     )
     assert (
         format_rotation_roster_entry(entry=entries[0], index=16)
-        == "`16` **HeroMain** • Hero Lv. 145\n`\u00a0\u00a0` [Alice](https://discord.com/users/100) (Leader)"
+        == "`16` **HeroMain** • Hero Lv. 145\n`\u00a0\u00a0` <@100> (Leader)"
     )
     roster_page_2 = RotationMembersPage(
         members=tuple(entry.member for entry in entries),
@@ -491,12 +488,9 @@ def test_format_rotation_card_roster_and_list_sections() -> None:
         total_pages=2,
     )
     roster_text_page_2 = format_rotation_members_roster(page=roster_page_2, entries=entries)
-    assert (
-        "`16` **HeroMain** • Hero Lv. 145\n`\u00a0\u00a0` [Alice](https://discord.com/users/100) (Leader)"
-        in roster_text_page_2
-    )
-    assert "`17` **UnscannedChar**\n`\u00a0\u00a0` [Bob](https://discord.com/users/200)" in roster_text_page_2
-    assert "`18` *No character registered*\n`\u00a0\u00a0` [Cara](https://discord.com/users/300)" in roster_text_page_2
+    assert "`16` **HeroMain** • Hero Lv. 145\n`\u00a0\u00a0` <@100> (Leader)" in roster_text_page_2
+    assert "`17` **UnscannedChar**\n`\u00a0\u00a0` <@200>" in roster_text_page_2
+    assert "`18` *No character registered*\n`\u00a0\u00a0` <@300>" in roster_text_page_2
     _assert_no_em_dash(roster_text)
 
     empty_list = RotationListPage(entries=(), page=0, page_size=25, total_count=0, total_pages=1)

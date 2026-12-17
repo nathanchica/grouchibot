@@ -433,10 +433,9 @@ def format_rotation_roster_entry(
     index: int = 1,
     index_width: int | None = None,
 ) -> str:
-    """Formats one code-numbered two-line roster row with character first and indented profile link + leader tag."""
+    """Formats one code-numbered two-line roster row with character first and indented user mention + leader tag."""
     return format_character_roster_row(
         user_id=entry.member.user_id,
-        display_name=entry.display_name,
         character_name=entry.character_name,
         character_job=entry.character_job,
         character_level=entry.character_level,
